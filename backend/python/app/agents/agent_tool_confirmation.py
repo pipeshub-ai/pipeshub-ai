@@ -7,7 +7,8 @@ confirmed the agent, by its confirm action or by saving a change to its tools. A
 have no confirmation, whoever set them up.
 
 A confirmation covers the tools the agent selected when the admin confirmed it (``tools``: builder tool names
-by normalized toolset name) on the toolset instances it used then (``instances``), not the agent as a whole. A
+by normalized toolset name) on the toolset instances it used then (``instances``), each tool on the instance whose
+entry selected it (``instanceTools``, by instance id), not the agent as a whole. A
 run's definition can differ from the one confirmed (a published version older than the saved draft, or a list
 an editor changed where editors may change it): a tool it selects that the admin did not see stays held, and so
 does every tool of a toolset now bound to another instance, since that instance runs with another account.
@@ -118,6 +119,25 @@ def selected_instances(toolsets: object) -> dict[str, list[str]]:
     return {name: sorted(ids) for name, ids in sorted(bound.items())}
 
 
+def selected_instance_tools(toolsets: object) -> dict[str, list[str]]:
+    """The tools each bound instance's entries select, by instance id, in the form a confirmation keeps: a tool is
+    confirmed for the instance whose account runs it. Entries bound to no instance are left out."""
+    picked: dict[str, set[str]] = {}
+    for entry in toolsets if isinstance(toolsets, list | tuple) else []:
+        if not isinstance(entry, dict) or not (instance_id := str(entry.get("instanceId") or "")):
+            continue
+        names = picked.setdefault(instance_id, set())
+        for tool in entry.get("tools") or []:
+            if isinstance(tool, dict) and isinstance(tool_name := tool.get("name"), str) and tool_name:
+                names.add(tool_name)
+    return {instance_id: sorted(names) for instance_id, names in sorted(picked.items())}
+
+
+def confirmed_instance_tools(confirmation: dict[str, Any] | None) -> dict[str, frozenset[str]]:
+    """The tools a confirmation covers on each instance; none for one recorded without them."""
+    return _confirmed(confirmation, "instanceTools")
+
+
 def _confirmed(confirmation: dict[str, Any] | None, field: str) -> dict[str, frozenset[str]]:
     values = (confirmation or {}).get(field)
     if not isinstance(values, dict):
@@ -144,8 +164,12 @@ def covers(confirmation: dict[str, Any] | None, toolsets: object) -> bool:
     if confirmation is None:
         return False
     covered = confirmed_tools(confirmation, toolsets)
+    paired = confirmed_instance_tools(confirmation)
     return all(
         set(names) <= covered.get(name, frozenset()) for name, names in selected_tools(toolsets).items()
+    ) and all(
+        set(names) <= paired.get(instance_id, frozenset())
+        for instance_id, names in selected_instance_tools(toolsets).items()
     )
 
 
@@ -177,6 +201,25 @@ async def credential_versions(
     return versions
 
 
+async def covers_stored_credentials(
+    config_service: ConfigurationService, org_id: str, agent_key: str, confirmation: dict[str, Any] | None,
+    toolsets: object,
+) -> bool:
+    """Whether ``confirmation`` covers the credential the agent now holds on every instance ``toolsets`` bind, as
+    the gate would judge it from the stored record (an admin set it, or it is the version recorded). What an admin
+    is shown as confirmed must not be what a run then holds. A failed read raises."""
+    from app.harness.credentials.legacy_records import legacy_records
+
+    if confirmation is None:
+        return False
+    records = legacy_records(config_service)
+    for instance_id in sorted({i for ids in selected_instances(toolsets).values() for i in ids if i}):
+        record = await records.load("toolset", org_id, instance_id, agent_key, raise_on_error=True)
+        if not admits_credential(confirmation, instance_id, credential_account(record)):
+            return False
+    return True
+
+
 async def confirm(
     config_service: ConfigurationService, org_id: str, agent_key: str, user_id: str, *,
     toolsets: object, reason: str,
@@ -187,6 +230,7 @@ async def confirm(
     record = {
         "confirmedBy": user_id, "confirmedAt": get_epoch_timestamp_in_ms(), "tools": selected_tools(toolsets),
         "instances": selected_instances(toolsets),
+        "instanceTools": selected_instance_tools(toolsets),
         "credentials": await credential_versions(config_service, org_id, agent_key, toolsets),
     }
     # The key is secret-bearing, so set_config may create it but never replace it: a second confirmation would

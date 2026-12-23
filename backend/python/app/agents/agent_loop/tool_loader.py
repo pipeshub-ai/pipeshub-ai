@@ -398,10 +398,14 @@ class PeopleListGate:
         else:
             from app.agents.agent_tool_confirmation import admits_credential
 
+            from app.agents.agent_tool_confirmation import confirmed_instance_tools
+
             confirmed = await self._confirmed_tools()
             covered = {
                 tool for name, names in confirmed.items() if configured_name_matches(ts_name, name) for tool in names
             }
+            # Confirmed for this instance's entry: a tool the admin saw picked on another instance of the type is not.
+            covered &= confirmed_instance_tools(self._confirmation).get(str(instance_id or ""), frozenset())
             held, reason = {t.name for t in listing if _short_name(t) not in covered}, "not_confirmed"
             if len(held) < len(listing) and not admits_credential(self._confirmation, instance_id, account):
                 held, reason = {t.name for t in listing}, "credential_not_confirmed"
@@ -632,7 +636,9 @@ class PipesHubToolLoader:
             if callable(getattr(ts_class, "retired_tools_for_request", None)) else []
         )
         is_internal = ts_meta.get("isInternal", False)
-        selected = None if is_internal else PipesHubToolLoader._selected_tool_names(ts_name, context.agent_toolsets)
+        selected = None if is_internal else PipesHubToolLoader._selected_tool_names(
+            ts_name, context.agent_toolsets, instance_id=instance_id,
+        )
         if selected is not None and retired:
             # An agent saved with a merged tool picked gets what it was merged into.
             selected = selected | {successor for t, successor in retired if _short_name(t) in selected}
@@ -743,16 +749,22 @@ class PipesHubToolLoader:
         return any(configured_name_matches(ts_name, cfg_name) for cfg_name in configured_apps)
 
     @staticmethod
-    def _selected_tool_names(ts_name: str, agent_toolsets: list[dict]) -> set[str] | None:
+    def _selected_tool_names(
+        ts_name: str, agent_toolsets: list[dict], *, instance_id: str | None = None,
+    ) -> set[str] | None:
         """The tool names picked for toolset *ts_name* — in the agent builder,
         narrowed by the chat composer's picks — across every entry for it (the
-        assistant has one per instance). ``None`` when any entry lists no tool:
-        an entry saved without tools has always loaded all of them.
+        assistant has one per instance), or, for one instance's toolset
+        (``instance_id``), across that instance's entries only: another
+        instance's picks run with another account. ``None`` when any entry lists
+        no tool: an entry saved without tools has always loaded all of them.
         """
         selected: set[str] = set()
         for ts in agent_toolsets:
             name = _normalized_toolset_name(ts)
             if not name or not configured_name_matches(ts_name, name):
+                continue
+            if instance_id is not None and str(ts.get("instanceId") or "") != instance_id:
                 continue
             picked = {
                 tool_name for t in ts.get("tools") or []

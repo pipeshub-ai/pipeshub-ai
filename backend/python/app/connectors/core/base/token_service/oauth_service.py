@@ -402,7 +402,11 @@ class OAuthProvider:
     def __init__(
         self, config: OAuthConfig, configuration_service: ConfigurationService, credentials_path: str, connector_name: Optional[str] = None,
         *, refresh_token_of: Optional[Callable[[dict], Optional[str]]] = None,
+        sign_in_fields: Optional[dict[str, Any]] = None,
     ) -> None:
+        # Fields that describe the credential a sign-in stores (who set it, its version), written in the same write
+        # as its tokens: a record whose tokens are new but whose fields describe the old ones must never be stored.
+        self._sign_in_fields = dict(sign_in_fields or {})
         # Where the record at ``credentials_path`` keeps its refresh token, for a record that keeps it elsewhere than
         # ``credentials.refresh_token``: the refresh is stored only while the record still holds the token it used.
         self._refresh_token_of = refresh_token_of or stored_refresh_token
@@ -745,7 +749,10 @@ class OAuthProvider:
         async def write() -> bool:
             return await self.configuration_service.update_config(
                 self.credentials_path,
-                lambda current: {**(current if isinstance(current, dict) else {}), "credentials": credentials, "oauth": oauth},
+                lambda current: {
+                    **(current if isinstance(current, dict) else {}), **self._sign_in_fields,
+                    "credentials": credentials, "oauth": oauth,
+                },
             )
 
         return await self._under_refresh_lock(write)

@@ -3,6 +3,7 @@ import json
 import logging
 import uuid
 from collections.abc import Iterator
+from contextlib import nullcontext
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1451,6 +1452,55 @@ class TestHandleToolsetOAuthCallbackFlows:
         assert result["success"] is True
         saved_val = cs.set_config.call_args[0][1]
         assert saved_val["agentKey"] == "agent-1"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("metadata_write_fails", [False, True], ids=["saved", "metadata_write_fails"])
+    async def test_agent_flow_hands_the_sign_in_its_credential_fields(self, metadata_write_fails: bool) -> None:
+        """The provider stores the setter's role and a new credential version in the same write as the tokens, so
+        neither a pause after that write nor a failure of the route's own write leaves the new tokens under the old
+        record's ``setByAdmin`` or version; the route's write repeats the same version."""
+        from app.api.routes import toolsets as routes
+        from app.api.routes.toolsets import handle_toolset_oauth_callback
+        cs = AsyncMock()
+        cs.get_config = AsyncMock(return_value={"setByAdmin": True, "credentialVersion": "v-old"})
+        cs.set_config = AsyncMock()
+        bridge_cas(cs)
+
+        encoded_state = self._encode_state("orig-state", "i1", "agent-1", is_agent=True)
+        instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "OAUTH", "oauthConfigId": "cfg-1"}]
+        oauth_cfg = {"_id": "cfg-1", "config": {"clientId": "cid", "clientSecret": "cs"}}
+        req = _make_request()
+        req.app.state.toolset_registry = _make_oauth_registry("jira")
+        mock_token = MagicMock()
+        mock_token.access_token = "token123"
+        mock_provider = AsyncMock()
+        mock_provider.handle_callback = AsyncMock(return_value=mock_token)
+        mock_provider.close = AsyncMock()
+        records = MagicMock()
+        records.update = AsyncMock(side_effect=ConnectionError("store down")) if metadata_write_fails else None
+        legacy = patch.object(routes, "legacy_records", return_value=records) if metadata_write_fails else nullcontext()
+
+        with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
+             patch("app.api.routes.toolsets._require_agent_edit_access", new_callable=AsyncMock, return_value={"_key": "a1"}), \
+             patch("app.api.routes.toolsets.credential_setter_is_admin", new_callable=AsyncMock, return_value=False), \
+             patch("app.api.routes.toolsets.retire_tool_confirmation", new_callable=AsyncMock), \
+             patch("app.api.routes.toolsets._load_toolset_instances", new_callable=AsyncMock, return_value=instances), \
+             patch("app.api.routes.toolsets._get_oauth_config_by_id", new_callable=AsyncMock, return_value=oauth_cfg), \
+             patch("app.api.routes.toolsets._build_oauth_config", new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
+             patch("app.api.routes.toolsets.OAuthProvider", return_value=mock_provider) as provider_class, \
+             legacy, \
+             patch("app.connectors.core.base.token_service.startup_service.startup_service", MagicMock(get_toolset_token_refresh_service=MagicMock(return_value=None))):
+            result = await handle_toolset_oauth_callback(req, code="auth-code", state=encoded_state, error=None, base_url=None, config_service=cs)
+
+        fields = provider_class.call_args.kwargs["sign_in_fields"]
+        assert fields["setByAdmin"] is False
+        assert fields["credentialVersion"] not in ("", "v-old")
+        if metadata_write_fails:
+            assert result["success"] is False
+        else:
+            assert result["success"] is True
+            saved = cs.set_config.call_args[0][1]
+            assert (saved["setByAdmin"], saved["credentialVersion"]) == (False, fields["credentialVersion"])
 
     @pytest.mark.asyncio
     async def test_agent_flow_reads_the_setters_role_before_the_code_is_spent(self) -> None:

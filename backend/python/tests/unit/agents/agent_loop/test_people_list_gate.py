@@ -127,6 +127,7 @@ def _config(
         config.put(f"/services/agent-tool-confirmations/{w.ORG}/{w.AGENT}", {
             "confirmedBy": "admin-1", "confirmedAt": 1, "tools": {"jira": sorted(confirmed_tools)},
             "instances": {"jira": [confirmed_instance]}, "credentials": {confirmed_instance: confirmed_version},
+            "instanceTools": {confirmed_instance: sorted(confirmed_tools)},
         })
     return config
 
@@ -161,7 +162,8 @@ async def _classic_context(agent: dict[str, Any], config: FakeConfigurationServi
         "query": "who is on the team?",
         "toolsets": copy.deepcopy(agent["toolsets"]),
         "toolsetConfigs": {
-            w.JIRA: await config.get_config(f"/services/toolsets/{w.JIRA}/{owner}"),
+            ts["instanceId"]: await config.get_config(f"/services/toolsets/{ts['instanceId']}/{owner}")
+            for ts in agent["toolsets"]
         },
         "is_service_account": False,
         "service_agent": service,
@@ -266,6 +268,48 @@ class TestAServiceAccountAgent:
         offered = await _offered(assembly, _agent(service=True), config)
 
         assert LIST_USERS not in offered
+
+
+SECOND = "inst-77"
+
+
+@pytest.mark.parametrize("assembly", sorted(ASSEMBLIES))
+async def test_a_listing_tool_picked_on_one_instance_is_not_offered_on_another(
+    factory: _RecordingFactory, assembly: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two Jira instances, each its own account: the admin confirmed list_users picked on the first. The second's
+    entry picks only search_issues, so it is offered neither list_users nor the first's other picks."""
+    from harness_core.tool_identity import connector_tool_name
+
+    monkeypatch.setenv("INSTANCE_TOOL_IDS", "true")
+
+    def entry(instance: str, tools: list[str]) -> dict[str, Any]:
+        return {
+            "name": "jira", "instanceId": instance, "instanceName": instance, "displayName": "Jira",
+            "tools": [{"name": n, "fullName": f"jira.{n}"} for n in tools],
+        }
+
+    agent = w.agent_doc(
+        isServiceAccount=True, createdBy=CREATOR, mcpServers=[], knowledge=[],
+        toolsets=[entry(w.JIRA, ["list_users", "search_users"]), entry(SECOND, ["search_issues"])],
+    )
+    config = _config()
+    config.put("/services/toolset-instances", [{"_id": i, "orgId": w.ORG, "toolsetType": "jira"} for i in (w.JIRA, SECOND)])
+    config.put(f"/services/agent-tool-confirmations/{w.ORG}/{w.AGENT}", {
+        "confirmedBy": "admin-1", "confirmedAt": 1,
+        "tools": {"jira": ["list_users", "search_issues", "search_users"]}, "instances": {"jira": [w.JIRA, SECOND]},
+        "instanceTools": {w.JIRA: ["list_users", "search_users"], SECOND: ["search_issues"]},
+        "credentials": {w.JIRA: "v-1", SECOND: "v-1"},
+    })
+    context = await ASSEMBLIES[assembly](agent, config)
+    names = set((await PipesHubToolLoader().load(context)).names())
+
+    def tool(instance: str, name: str) -> str:
+        return connector_tool_name("jira", instance, name, shared=True)
+
+    assert {tool(w.JIRA, "list_users"), tool(w.JIRA, "search_users"), tool(SECOND, "search_issues")} <= names
+    assert tool(SECOND, "list_users") not in names
+    assert tool(SECOND, "search_users") not in names
 
 
 async def test_an_enumerate_tool_is_never_offered_by_default(factory: _RecordingFactory) -> None:

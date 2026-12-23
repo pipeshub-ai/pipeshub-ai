@@ -505,6 +505,47 @@ class TestConfirmingAnAgent:
 
         assert answer == {"agents": [{"agentKey": "agent-added", "name": "Added"}]}
 
+    async def test_an_agent_whose_credential_an_editor_changed_since_still_waits(self) -> None:
+        """The confirmation names the credential held when it was given. An editor set another since and its
+        second retirement failed: the gate holds the listing tools, so the admin's list and status must say so."""
+        config = _config()
+        for key in ("agent-done", "agent-changed"):
+            config.put(f"/services/toolsets/{INSTANCE}/{key}", {"isAuthenticated": True, "credentialVersion": "v-1"})
+            await _confirmations().confirm(config, ORG, key, "admin-1", toolsets=STORED_TOOLS, reason="confirm")
+        config.put(f"/services/toolsets/{INSTANCE}/agent-changed", {
+            "isAuthenticated": True, "credentialVersion": "v-2", "setByAdmin": False,
+        })
+        documents = {key: {"_key": key, "isServiceAccount": True, "toolsets": STORED_TOOLS} for key in ("agent-done", "agent-changed")}
+        graph = AsyncMock()
+        graph.get_all_agents = AsyncMock(return_value=[
+            {"_key": "agent-done", "name": "Done", "isServiceAccount": True},
+            {"_key": "agent-changed", "name": "Changed", "isServiceAccount": True},
+        ])
+        graph.get_agent = AsyncMock(side_effect=lambda key, *_, **__: documents[key])
+        with patch.object(toolsets, "_get_graph_provider", return_value=graph), \
+             patch.object(toolsets, "get_user_or_503", new=AsyncMock(return_value={"_key": "k-1"})), \
+             patch("app.api.routes.toolset_resolvers.fetch_caller_role", new=ROLES["admin"]):
+            answer = await toolsets.list_agents_awaiting_confirmation(_request(config))
+        assert answer == {"agents": [{"agentKey": "agent-changed", "name": "Changed"}]}
+
+        statuses = {}
+        for key in ("agent-done", "agent-changed"):
+            with patch.object(toolsets, "_resolve_agent_with_permission", new=AsyncMock(return_value=documents[key])):
+                statuses[key] = (await toolsets.get_agent_tool_confirmation(key, _request(config)))["confirmed"]
+        assert statuses == {"agent-done": True, "agent-changed": False}
+
+    async def test_a_credential_an_admin_set_since_leaves_it_confirmed(self) -> None:
+        config = _config()
+        config.put(f"/services/toolsets/{INSTANCE}/{AGENT}", {"isAuthenticated": True, "credentialVersion": "v-1"})
+        await _confirmations().confirm(config, ORG, AGENT, "admin-1", toolsets=STORED_TOOLS, reason="confirm")
+        config.put(f"/services/toolsets/{INSTANCE}/{AGENT}", {
+            "isAuthenticated": True, "credentialVersion": "v-2", "setByAdmin": True,
+        })
+        agent = {**SERVICE_AGENT, "toolsets": STORED_TOOLS}
+        with patch.object(toolsets, "_resolve_agent_with_permission", new=AsyncMock(return_value=agent)):
+            answer = await toolsets.get_agent_tool_confirmation(AGENT, _request(config))
+        assert answer["confirmed"] is True
+
     async def test_a_member_cannot_list_them(self) -> None:
         with patch("app.api.routes.toolset_resolvers.fetch_caller_role", new=ROLES["editor"]):
             with pytest.raises(HTTPException) as caught:

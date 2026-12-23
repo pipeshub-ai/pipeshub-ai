@@ -3067,14 +3067,22 @@ async def handle_toolset_oauth_callback(
             # fails the callback without leaving new tokens under the previous setByAdmin.
             setter_is_admin = await credential_setter_is_admin(request)
             await retire_tool_confirmation(config_service, agent_key_from_state, by_admin=setter_is_admin)
+            # Stored with the tokens, in the provider's one write: the gate reads these fields to decide whether a
+            # confirmation covers the tokens beside them.
+            sign_in_fields = {
+                "setByAdmin": setter_is_admin,
+                agent_tool_confirmation.CREDENTIAL_VERSION: agent_tool_confirmation.new_credential_version(),
+            }
         else:
             auth_storage_path = _get_user_auth_path(instance_id, user_id)
+            sign_in_fields = None
 
         oauth_config_obj = get_oauth_config(oauth_flow_config)
         oauth_provider = OAuthProvider(
             config=oauth_config_obj,
             configuration_service=config_service,
-            credentials_path=auth_storage_path
+            credentials_path=auth_storage_path,
+            sign_in_fields=sign_in_fields,
         )
 
         try:
@@ -3130,8 +3138,7 @@ async def handle_toolset_oauth_callback(
             updated_auth["updatedAt"] = get_epoch_timestamp_in_ms()
             if is_agent_flow:
                 updated_auth["agentKey"] = agent_key_from_state
-                updated_auth["setByAdmin"] = setter_is_admin
-                updated_auth[agent_tool_confirmation.CREDENTIAL_VERSION] = agent_tool_confirmation.new_credential_version()
+                updated_auth.update(sign_in_fields or {})
             else:
                 updated_auth["updatedBy"] = user_id
             return updated_auth
@@ -3960,13 +3967,18 @@ def _tool_row(toolset_type: str, tool: dict[str, Any]) -> dict[str, Any]:
 _CONFIRMATION_CHECKS_AT_ONCE = 8
 
 
-def _agent_tool_confirmation_answer(agent: dict[str, Any], confirmation: dict[str, Any] | None) -> dict[str, Any]:
+def _agent_tool_confirmation_answer(
+    agent: dict[str, Any], confirmation: dict[str, Any] | None, *, credentials_covered: bool = True,
+) -> dict[str, Any]:
     service_agent = bool(agent.get("isServiceAccount", False))
     return {
         "serviceAccount": service_agent,
         # Only a service agent's tools run with a shared credential; any other agent has nothing to confirm.
-        # A confirmation covers the tools selected when it was given; one this agent added since is unconfirmed.
-        "confirmed": (not service_agent) or agent_tool_confirmation.covers(confirmation, agent.get("toolsets")),
+        # A confirmation covers the tools selected when it was given, with the credentials held then; a tool this
+        # agent added since, or a credential someone who is not an admin set since, is unconfirmed.
+        "confirmed": (not service_agent) or (
+            credentials_covered and agent_tool_confirmation.covers(confirmation, agent.get("toolsets"))
+        ),
         "confirmedAt": (confirmation or {}).get("confirmedAt"),
         "adminOnly": agent_credentials_admin_only(),
     }
@@ -3983,11 +3995,14 @@ async def get_agent_tool_confirmation(agent_key: str, request: Request) -> dict[
             await agent_tool_confirmation.read_confirmation(config_service, current_org_id(), agent_key)
             if agent.get("isServiceAccount") else None
         )
+        credentials_covered = confirmation is None or await agent_tool_confirmation.covers_stored_credentials(
+            config_service, current_org_id(), agent_key, confirmation, agent.get("toolsets"),
+        )
     except Exception as e:
         raise HTTPException(
             status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=action_failed("read this agent's confirmation"),
         ) from e
-    return _agent_tool_confirmation_answer(agent, confirmation)
+    return _agent_tool_confirmation_answer(agent, confirmation, credentials_covered=credentials_covered)
 
 
 @router.post("/agents/{agent_key}/tool-confirmation", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_WRITE))])
@@ -4054,7 +4069,15 @@ async def list_agents_awaiting_confirmation(request: Request) -> dict[str, Any]:
                 if confirmation is None:
                     return False
                 agent = await get_agent_or_503(graph_provider, key, org_id)
-                return agent is None or agent_tool_confirmation.covers(confirmation, agent.get("toolsets"))
+                if agent is None:
+                    return True
+                # And the credentials held then: one someone who is not an admin set since leaves it waiting, as the
+                # gate holds its listing tools.
+                return agent_tool_confirmation.covers(
+                    confirmation, agent.get("toolsets"),
+                ) and await agent_tool_confirmation.covers_stored_credentials(
+                    config_service, org_id, key, confirmation, agent.get("toolsets"),
+                )
 
         checked = [key for key in service_agents if key in with_confirmation]
         done = {key for key, ok in zip(checked, await asyncio.gather(*(covered(k) for k in checked))) if ok}
