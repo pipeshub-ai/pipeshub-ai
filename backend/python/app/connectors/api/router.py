@@ -329,7 +329,7 @@ from app.utils.egress_ips import get_egress_ips
 from app.utils.email_domain import domain_from_email
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import log_failure
-from app.utils.fetch_full_record import _fetch_multiple_records_impl
+from app.utils.fetch_full_record import _fetch_multiple_records_impl, storage_failed
 from app.utils.filename_utils import upload_extension
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
@@ -3080,6 +3080,8 @@ async def get_record_content(
             preparing = unindexed.get("preparing")
             body = {"content": f"{unindexed['context']}\n\n{not_indexed_note(unindexed['status'], preparing=preparing, waited=unindexed.get('waited'))}"}
             return {**body, "preparing": True} if preparing == "waiting" else body
+        if storage_failed(result, record_id):
+            raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to fetch record content")
         return {"content": "No record found"}
 
     try:

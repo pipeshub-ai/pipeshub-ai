@@ -288,6 +288,12 @@ PUBLICATION_ANSWER_ONLY = PublicationAnswerOnly.reason_code
 # more records to be parsed than it may.
 PREPARING = "content_being_prepared"
 
+
+def storage_failed(result: dict[str, Any], record_id: str) -> bool:
+    """The store failed reading the record (the reader logged it where it failed): a route answers an error, never
+    "not found" (docs/logging.md, an outage is not an absence)."""
+    return (result.get("unavailable_reasons") or {}).get(record_id) == STORAGE_ERROR
+
 # Seconds between looks at a record being parsed: quick at first, then every 3.
 _POLL_STEPS = (1, 1, 2, 2)
 _POLL_THEN_EVERY = 3

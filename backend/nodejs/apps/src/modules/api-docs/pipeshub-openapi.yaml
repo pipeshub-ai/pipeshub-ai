@@ -11451,10 +11451,10 @@ components:
         busy queue can take several minutes). A record that cannot be parsed (for example a
         password-protected file) gets the `Not indexed:` paragraph.
 
-        `content` is the literal `No record found` when the caller may read
-        an indexed record but its stored content could not be loaded. An id
-        that does not exist, a record in the trash, and a record the caller
-        may not read all answer `403` instead.
+        When the caller may read an indexed record but the store fails to
+        load its content, the read answers `502`, never a `content` that says
+        the record is missing. An id that does not exist, a record in the
+        trash, and a record the caller may not read all answer `403` instead.
 
         An unbudgeted read returns at most 140,000 characters of `content`. A
         longer record is cut there, the content ends with a marker line, and
@@ -72234,10 +72234,10 @@ paths:
             Successful operation. When the record exists but its content is
             not indexed yet, `content` describes the record (name, link,
             dates) and ends with a `Not indexed:` paragraph naming its
-            indexing status. When the record is indexed but its stored
-            content could not be loaded, `content` is the literal
-            `No record found`. Neither is an error status. An id that does
-            not exist, or a record the caller may not read, answers `403`.
+            indexing status. That is not an error status. When the record is
+            indexed but the store fails to load its content, the read answers
+            `502`. An id that does not exist, or a record the caller may not
+            read, answers `403`.
           content:
             application/json:
               schema:
@@ -72272,6 +72272,15 @@ paths:
             Slack message record can be read in thread mode. Also returned for
             `extract=true` without a `query`, with `startBlock`, or with
             `mode=thread`: an extract reads one record for a question.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The store failed to load the record's content (a graph or blob read
+            failed), for a whole-record read and a budgeted one. It is not a
+            claim that the record is missing: retrying may work.
           content:
             application/json:
               schema:
