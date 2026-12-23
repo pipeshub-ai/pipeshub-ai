@@ -19,7 +19,7 @@ KEY = handover_key(ORG, "u1")
 
 async def _delete(g: FakeGraph, kv: FakeKv) -> None:
     async def record(items: list[dict]) -> None:
-        await record_handover(kv, ORG, "u1", heir_user_id="admin1", heir_key="hk", items=items)
+        await record_handover(g, kv, ORG, "u1", heir_user_id="admin1", heir_key="hk", items=items)
 
     moved = await transfer_user_ownership(g, ORG, user_key="uk", user_id="u1", heir_user_id="admin1", record=record)
     await transfer_skill_author(g, ORG, ["uk", "u1"], moved.heir_key, record=record)
@@ -55,6 +55,25 @@ async def test_restore_gives_back_everything_the_heir_left_alone() -> None:
     assert g.docs["agentSkills"]["org-1_mine"]["updatedAtTimestamp"] > held  # and so is giving it back
     assert g.edge("permission", "users", "uk", "agentSkills", "org-1_mine")["role"] == "OWNER"
     assert KEY not in kv.keys
+
+
+async def test_the_heir_keeps_only_the_access_they_had_before() -> None:
+    g, kv = _with_skill(_world()), FakeKv({})
+    g.link("permission", "users", "hk", "apps", "kb-1", role="READER")
+    g.link("permission", "users", "hk", "agentInstances", "ag-1", role="WRITER")
+    g.link("userAppRelation", "users", "hk", "apps", "kb-1", isExternalUser=True)  # a record in it was shared with them
+    await _delete(g, kv)
+    assert g.edge("permission", "users", "hk", "apps", "kb-1")["role"] == "OWNER"
+    # A crash after the record redelivers the event: the heir is an owner by now, which must not become their old role.
+    first = [{k: v for k, v in i.items() if k != "heirRole"} for i in kv.keys[KEY]["items"]]
+    await record_handover(g, kv, ORG, "u1", heir_user_id="admin1", heir_key="hk", items=first)
+
+    assert await give_back_handover(g, kv, ORG, "u1", "uk") == 7
+
+    left = {(coll, tk): props for (coll, _fc, fk, _tc, tk), props in g.edges.items() if fk == "hk"}
+    assert left.keys() == {("permission", "kb-1"), ("permission", "ag-1"), ("userAppRelation", "kb-1")}
+    assert (left["permission", "kb-1"]["role"], left["permission", "ag-1"]["role"]) == ("READER", "WRITER")
+    assert g.edge("userAppRelation", "users", "uk", "apps", "kb-private") is not None
 
 
 async def test_an_item_the_heir_changed_or_gave_away_stays() -> None:
