@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Box, Button, Callout, Card, Flex, IconButton, Kbd, SegmentedControl, Spinner, Text, Tooltip } from '@radix-ui/themes';
+import { Box, Button, Callout, Card, Flex, IconButton, Kbd, SegmentedControl, Spinner, Text, Tooltip, VisuallyHidden } from '@radix-ui/themes';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
@@ -102,6 +102,19 @@ export function GraphExplorer() {
   const [synced, setSynced] = useState(0);
   const moreText = useMoreText();
   const [detailsOpen, setDetailsOpen] = useState(true);
+  // A closed panel stays drawn while it folds back into the rail (graph-details-out), then goes.
+  const [detailsClosing, setDetailsClosing] = useState(false);
+  const [wasOpen, setWasOpen] = useState(detailsOpen);
+  if (wasOpen !== detailsOpen) {
+    setWasOpen(detailsOpen);
+    setDetailsClosing(!detailsOpen && typeof window !== 'undefined' && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  }
+  useEffect(() => {
+    if (!detailsClosing) return;
+    // Backstop for an animationend that never comes (a hidden tab, a test DOM).
+    const timer = window.setTimeout(() => setDetailsClosing(false), 400);
+    return () => window.clearTimeout(timer);
+  }, [detailsClosing]);
   const [compact, setCompact] = useState(false);
   /** Each tab's picture and place, kept while the other tab is showing, so switching back finds it as it was. */
   const tabs = useRef<Partial<Record<GraphSource, { view: ReturnType<ExplorerController['takeView']>; store: ReturnType<typeof keepOf> }>>>({});
@@ -452,10 +465,11 @@ export function GraphExplorer() {
   }, [controller]);
 
   useEffect(() => {
-    if (!refocusToggle.current) return;
+    // Wait out the fold: until then the toggle in reach is still the panel's own Hide.
+    if (!refocusToggle.current || detailsClosing) return;
     refocusToggle.current = false;
     toggleWrap.current?.querySelector('button')?.focus({ preventScroll: true });
-  }, [detailsOpen]);
+  }, [detailsOpen, detailsClosing]);
 
   useEffect(() => {
     if (!loading) {
@@ -659,6 +673,9 @@ export function GraphExplorer() {
       <div role="status" aria-live="polite" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}>
         {announcement}
       </div>
+      <VisuallyHidden>
+        <h1>{t('graph.knowledgeTitle')}</h1>
+      </VisuallyHidden>
       {/* One header bar, as the data explorer has: the tabs, then the controls in groups, then help. */}
       <Flex align="center" justify="between" gap={narrow ? '2' : '3'} px={narrow ? '3' : '4'} py="2" wrap="wrap" style={{ borderBottom: '1px solid var(--gray-a4)' }}>
         {/* On a phone the left group steps aside (display: contents): the tabs share the first row with the help, the controls take a row of their own. */}
@@ -895,11 +912,14 @@ export function GraphExplorer() {
             </Card>
           ) : null}
         </Box>
-        {detailsOpen ? (
+        {detailsOpen || detailsClosing ? (
           <Flex
             ref={panel}
             tabIndex={-1}
             direction="column"
+            className={`graph-details${compact ? ' is-compact' : ''}${detailsClosing ? ' is-closing' : ''}`}
+            onAnimationEnd={(e) => { if (e.target === e.currentTarget && detailsClosing) setDetailsClosing(false); }}
+            inert={detailsClosing || undefined}
             style={{
               outline: 'none', width: compact ? 'min(360px, 100%)' : 340, flexShrink: 0, borderLeft: '1px solid var(--gray-a4)', background: 'var(--color-panel-solid)', minHeight: 0,
               ...(compact ? { position: 'absolute', top: 0, right: 0, bottom: 0, zIndex: 6, boxShadow: 'var(--shadow-5)' } : {}),

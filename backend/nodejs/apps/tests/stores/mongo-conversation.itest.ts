@@ -22,7 +22,18 @@ import { inMongoDurableTransaction } from '../../src/libs/repositories/agent-har
 import type { Tx } from '../../src/libs/repositories/uow';
 import { MongoConversationRepository, UNLINK_BATCH } from '../../src/libs/repositories/conversation/mongo';
 import { describeConversationContract } from './contract/conversation.contract';
+import { planOf, readsOf, seedProjectWorld, type ProjectWorld } from './project-sections-world';
+import { Logger } from '../../src/libs/services/logger.service';
+import {
+  OWN_PROJECT_CHATS_INDEX,
+  PROJECT_LIST_INDEX,
+  SHARED_PROJECT_CHATS_INDEX,
+  forgetMissingIndexWarnings,
+} from '../../src/libs/repositories/conversation/list/mongo-hints';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import { describePartRegistryContract } from '../modules/agent-harness/support/part-registry-contract';
+import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract/memory-parts.contract';
+import { MongoPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/mongo';
 import { OutboxEvent } from '../../src/libs/repositories/outbox/schema/outbox.schema';
 import { copySessionUpToMessage } from '../../src/modules/enterprise_search/utils/fork-conversation';
 import { setMessageFields } from '../../src/libs/repositories/conversation/row-writer/mongo';
@@ -199,6 +210,42 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       }
     },
   });
+
+  const partsFixture: MemoryPartsFixture = {
+    repo: new MongoConversationRepository(),
+    registry: new MongoPartRegistry(),
+    docStore: 'mongo',
+    newId: () => new mongoose.Types.ObjectId().toHexString(),
+    rewritePartsLikeOldCode: async (orgId, messageId, parts) => {
+      const { modifiedCount } = await ChatSessionMessage.collection.updateOne(
+        { _id: new mongoose.Types.ObjectId(messageId), orgId: new mongoose.Types.ObjectId(orgId) },
+        { $set: { parts } },
+      );
+      expect(modifiedCount).to.equal(1);
+    },
+    dropContentRow: async (orgId, contentKey) => {
+      const { deletedCount } = await mongoose.connection
+        .collection<{ _id: string }>('agentMemoryParts')
+        .deleteOne({ _id: `${orgId}:${contentKey}` });
+      expect(deletedCount).to.equal(1);
+    },
+    standalone: () => process.env.REPLICA_SET_AVAILABLE !== 'true',
+    dropHolderRow: async (orgId, sessionId, messageId) => {
+      const { deletedCount } = await mongoose.connection
+        .collection<{ _id: string }>('agentMemoryPartHolders')
+        .deleteOne({ _id: `${orgId}:${sessionId}:${messageId}` });
+      expect(deletedCount).to.equal(1);
+    },
+    rewriteLikeOldCode: async (orgId, messageId, text) => {
+      const { modifiedCount } = await ChatSessionMessage.collection.updateOne(
+        { _id: new mongoose.Types.ObjectId(messageId), orgId: new mongoose.Types.ObjectId(orgId) },
+        { $set: { content: text } },
+      );
+      expect(modifiedCount).to.equal(1);
+    },
+  };
+  describeMemoryPartsContract(partsFixture);
+  describePartRegistryContract(partsFixture);
 
   it("the audience descriptor names an edition's team share rows, and a row with neither a person nor a team names nobody", async () => {
     const repo = new MongoConversationRepository();
@@ -803,6 +850,48 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     expect(String((await ChatSession.findById(moved).lean())!.projectId)).to.equal(String(elsewhere));
   });
 
+  it('a project delete returns and deletes only the chats still in the project when its write lands', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId();
+    const user = new mongoose.Types.ObjectId();
+    const project = new mongoose.Types.ObjectId();
+    const doc = { orgId: org, userId: user, initiator: user, projectId: project, sessionType: 'chat', status: 'Complete', lastActivityAt: 1 };
+    const [goes, stays] = (await ChatSession.insertMany([doc, doc])).map((d) => String(d._id));
+    // A chat moved out of the project after the delete started, just before its write.
+    const realUpdateMany = ChatSession.updateMany.bind(ChatSession);
+    const updateMany = sinon.stub(ChatSession, 'updateMany').callsFake(((...args: Parameters<typeof ChatSession.updateMany>) =>
+      (async () => {
+        await ChatSession.collection.updateOne({ _id: new mongoose.Types.ObjectId(stays) }, { $set: { projectId: null } });
+        return realUpdateMany(...args);
+      })()) as never);
+    try {
+      const took = await inOrg(String(org), () => repo.softDeleteProjectSessions(String(org), String(project), String(user)));
+      expect(took).to.deep.equal([goes]);
+    } finally {
+      updateMany.restore();
+    }
+    expect((await ChatSession.findById(stays).lean())!.isDeleted).to.not.equal(true);
+    expect((await ChatSession.findById(goes).lean())!.isDeleted).to.equal(true);
+  });
+
+  it('a second project delete by the same user in the same millisecond returns none of the chats the first took', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId();
+    const user = new mongoose.Types.ObjectId();
+    const project = new mongoose.Types.ObjectId();
+    const doc = { orgId: org, userId: user, initiator: user, projectId: project, sessionType: 'chat', status: 'Complete', lastActivityAt: 1 };
+    const ids = (await ChatSession.insertMany([doc, doc])).map((d) => String(d._id));
+    const clock = sinon.stub(Date, 'now').returns(1_700_000_000_000);
+    try {
+      const first = await inOrg(String(org), () => repo.softDeleteProjectSessions(String(org), String(project), String(user)));
+      const second = await inOrg(String(org), () => repo.softDeleteProjectSessions(String(org), String(project), String(user)));
+      expect(first).to.have.members(ids);
+      expect(second).to.deep.equal([]);
+    } finally {
+      clock.restore();
+    }
+  });
+
   it('reads a page of sessions\' messages with one query', async () => {
     const repo = new MongoConversationRepository();
     const org = new mongoose.Types.ObjectId().toHexString();
@@ -945,6 +1034,154 @@ describe('MongoConversationRepository against a real MongoDB', function () {
         ],
       }).explain('queryPlanner');
       expect(JSON.stringify(plan)).to.not.include('COLLSCAN');
+    });
+  });
+
+  describe("a project's chat list by section, as the project route lists it", () => {
+    const repo = new MongoConversationRepository();
+    // The route's scope (any kind, the caller's own, those shared by name, the projects they can read) and no count cap.
+    const listed = (w: ProjectWorld, section?: ConversationListSection) =>
+      readsOf(() =>
+        repo.listConversations({
+          scope: { access: { kind: 'any', owned: true, shareRows: true, projectIds: [w.project, w.elsewhere] } },
+          archived: 'any',
+          projectFilter: { kind: 'project', id: w.project },
+          ...(section && { section }),
+          orgId: w.org, userId: w.me, sort: { lastActivityAt: -1, _id: -1 }, skip: 0, limit: 10, countCap: 0,
+        }),
+      );
+    const ids = (rows: Array<{ _id: unknown }>) => rows.map((r) => String(r._id));
+
+    for (const caller of ['light', 'dense', 'heavy', 'recent'] as const) {
+      it(`reads, for a ${caller} caller, only their own chats in the project for Your chats and the chats others may read for the shared section`, async () => {
+        const w = await seedProjectWorld(caller, 2400);
+
+        const own = await listed(w, 'own');
+        // The scenario first: the page is the caller's ten newest own chats in the project, the count all of them.
+        expect(ids(own.result.rows), caller).to.deep.equal(w.own.slice(0, 10));
+        expect(own.result.total, caller).to.equal(w.own.length);
+        for (const method of ['find', 'countDocuments'] as const) {
+          // Through the caller's own index, page and count, whatever the planner would pick on this version.
+          expect(own.sent.find((s) => s.method === method)?.options.hint, `${caller} own ${method} hint`).to.deep.equal(OWN_PROJECT_CHATS_INDEX);
+          const plan = await planOf(own.sent, method);
+          const said = `${caller} own ${method} ${JSON.stringify(plan)}`;
+          expect(plan.collscan, said).to.equal(false);
+          expect(plan.sorted, said).to.equal(false);
+          // Bounded by the caller's own chats in the project: none of their chats elsewhere, nobody else's.
+          expect(plan.keys, said).to.be.at.most(method === 'find' ? Math.min(12, w.mine) + 1 : w.mine + 1);
+        }
+
+        const shared = await listed(w, 'shared');
+        expect(ids(shared.result.rows), caller).to.deep.equal(w.shared.slice(0, 10));
+        expect(shared.result.total, caller).to.equal(w.shared.length);
+        // Through the index of the chats others may read: the project's index would read past every newer private chat
+        // of the caller's first (a `recent` caller's 1,200), the caller's own index past every own chat.
+        expect(shared.sent.find((s) => s.method === 'find')?.options.hint, `${caller} shared find hint`).to.deep.equal(SHARED_PROJECT_CHATS_INDEX);
+        const page = await planOf(shared.sent, 'find');
+        const paged = `${caller} shared find ${JSON.stringify(page)}`;
+        expect(page.indexes, paged).to.deep.equal(['project_shared_chats']);
+        expect(page.collscan, paged).to.equal(false);
+        expect(page.sorted, paged).to.equal(false);
+        // That index newest first, down to the section's tenth row: a page and a few more, whatever the caller's own chats.
+        expect(w.sharedIndexKeys, 'the world keeps shared rows close together').to.be.at.most(30);
+        expect(page.keys, paged).to.be.at.most(w.sharedIndexKeys + 1);
+
+        // The whole list (the project page's one-row read): page and count through the project's index, as before there
+        // were sections, so a page stops at its rows and a count reads the project alone, however the caller's chats lie.
+        const all = await listed(w);
+        // The two sections split the whole list.
+        expect(all.result.total, caller).to.equal(w.own.length + w.shared.length);
+        for (const method of ['find', 'countDocuments'] as const) {
+          expect(all.sent.find((s) => s.method === method)?.options.hint, `${caller} whole ${method} hint`).to.deep.equal(PROJECT_LIST_INDEX);
+          const plan = await planOf(all.sent, method);
+          const said = `${caller} whole ${method} ${JSON.stringify(plan)}`;
+          expect(plan.indexes, said).to.deep.equal(['projectId_1_orgId_1_isDeleted_1_lastActivityAt_-1__id_-1']);
+          expect(plan.sorted, said).to.equal(false);
+          expect(plan.keys, said).to.be.at.most(method === 'find' ? w.wholePageKeys + 1 : w.projectSize + 1);
+        }
+
+        // The shared count is the whole list's less the caller's own, each counted as its own list counts it.
+        const counts = shared.sent.filter((s) => s.method === 'countDocuments');
+        const sentCount = (reads: typeof shared.sent) => reads.find((s) => s.method === 'countDocuments');
+        expect(counts.map((s) => JSON.stringify(s.filter)), `${caller} shared counts`).to.deep.equal(
+          [sentCount(all.sent), sentCount(own.sent)].map((s) => JSON.stringify(s?.filter)),
+        );
+        expect(counts.map((s) => s.options.hint), `${caller} shared count hints`).to.deep.equal([PROJECT_LIST_INDEX, OWN_PROJECT_CHATS_INDEX]);
+      });
+    }
+
+    it('lists both sections while their indexes are not built yet, and says so once for each missing index, with ids only', async () => {
+      const w = await seedProjectWorld('light', 300);
+      forgetMissingIndexWarnings();
+      const warn = sinon.stub(Logger.prototype, 'warn');
+      const missing = [
+        'userId_1_projectId_1_orgId_1_isDeleted_1_lastActivityAt_-1__id_-1',
+        'project_shared_chats',
+        'projectId_1_orgId_1_isDeleted_1_lastActivityAt_-1__id_-1',
+      ];
+      for (const index of missing) await ChatSession.collection.dropIndex(index);
+      try {
+        for (let i = 0; i < 2; i++) {
+          const own = await listed(w, 'own');
+          // The scenario: the list asked for an index the collection does not have.
+          expect(own.sent.some((s) => s.options.hint !== undefined), 'own was read through a hint').to.equal(true);
+          expect(ids(own.result.rows)).to.deep.equal(w.own.slice(0, 10));
+          expect(own.result.total).to.equal(w.own.length);
+          const shared = await listed(w, 'shared');
+          expect(shared.sent.some((s) => s.options.hint !== undefined), 'shared was read through a hint').to.equal(true);
+          expect(ids(shared.result.rows)).to.deep.equal(w.shared.slice(0, 10));
+          expect(shared.result.total).to.equal(w.shared.length);
+          const all = await listed(w);
+          expect(all.sent.some((s) => s.options.hint !== undefined), 'the whole list was read through a hint').to.equal(true);
+          expect(all.result.rows).to.have.length(10);
+          expect(all.result.total).to.equal(w.own.length + w.shared.length);
+        }
+        // One line for each index that is missing, however many lists read without it: three over six lists.
+        const lines = warn.getCalls().filter((c) => c.args[0] === 'A chat list index is not built yet: lists read without it');
+        expect(lines.map((c) => c.args[1]), 'one line per missing index').to.have.deep.members(
+          missing.map((index) => ({ index, org_id: w.org, project_id: w.project })),
+        );
+        expect(lines).to.have.length(missing.length);
+      } finally {
+        warn.restore();
+        await ChatSession.createIndexes();
+      }
+    });
+
+    it("never counts the shared section below zero when one of the caller's chats is written between its two counts", async () => {
+      // A project with only private chats of the caller's: the shared section is empty.
+      const w = await seedProjectWorld('light', 20);
+      await ChatSession.collection.deleteMany({ projectId: new mongoose.Types.ObjectId(w.project), _id: { $nin: w.own.map((id) => new mongoose.Types.ObjectId(id)) } });
+      // The whole list is counted first; a new private chat of the caller's lands before their own chats are counted.
+      const real = ChatSession.countDocuments.bind(ChatSession);
+      let wholeCounted: () => void = () => undefined;
+      const wholeDone = new Promise<void>((resolve) => { wholeCounted = resolve; });
+      const seen: Array<{ own: boolean; n: number }> = [];
+      const count = sinon.stub(ChatSession, 'countDocuments').callsFake(((filter: never, options: { hint?: object } | undefined) => (async () => {
+        const own = JSON.stringify(options?.hint) === JSON.stringify(OWN_PROJECT_CHATS_INDEX);
+        if (own) {
+          await wholeDone;
+          await ChatSession.collection.insertOne({
+            orgId: new mongoose.Types.ObjectId(w.org), userId: new mongoose.Types.ObjectId(w.me), initiator: new mongoose.Types.ObjectId(w.me),
+            title: 'new', sessionType: 'chat', projectId: new mongoose.Types.ObjectId(w.project), projectVisibility: 'private',
+            isShared: false, sharedWith: [], isDeleted: false, isArchived: false, status: 'Complete', lastActivityAt: new Date(),
+          });
+        }
+        const n = await real(filter, options as never);
+        seen.push({ own, n });
+        if (!own) wholeCounted();
+        return n;
+      })()) as never);
+      try {
+        const shared = await listed(w, 'shared');
+        // The scenario: the whole list counted the caller's chats before the write, their own count after it.
+        expect(seen.find((s) => !s.own)?.n, 'whole list').to.equal(w.own.length);
+        expect(seen.find((s) => s.own)?.n, 'own chats').to.equal(w.own.length + 1);
+        expect(shared.result.rows).to.deep.equal([]);
+        expect(shared.result.total).to.equal(0);
+      } finally {
+        count.restore();
+      }
     });
   });
 

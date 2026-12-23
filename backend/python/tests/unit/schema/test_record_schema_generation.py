@@ -60,10 +60,12 @@ PINNED = {
     # here only; 17 is above both.
     17: "7e0187fba3fd8daa876887c06c08152851fe2dedec33d8f9d7d8c4f6880d3b87",  # 16 + ocrLayerDocumentId, ocrLayerRev (the OCR text layer's layered copy)
     18: "39144a9eaf9e40a7a75552f04e2e87b6e6c14b43d883a41f04d96c51c2103892",  # + indexedRevisionId
+    19: "a6c87411d3dff446d9242e08ded83bd9a901b2630f886a0f1ff5f3cc470c92f7",  # + BOX PERSONAL connectorName
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
     1: "dc77da539f5b1945ade1c17b978919b1eea54a4ad46b0a210670978ef85114d6",  # + repoKey
+    2: "dca9132d25e5109d8e5297f64fc30ce5080db23ce356888bd04205be58e6b77d",  # + BOX PERSONAL connectorName
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {
@@ -81,6 +83,7 @@ APPS_PINNED = {
     9: "cb379a6acc9b408f8b25943d3617d7f19f9a81133f1ce4d18da2bb12c246741e",  # + syncStartClock, syncStartedAtStore (round 14's rule: a database a round-14 build raised to 9 must be widened by 10)
     10: "70bf61d6e62d196528d7a8dc2c66d00d72f96faea9b53b269e3d336617581b00",  # + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt
     11: "eb8613495d79a9dae4c0cced61e444bb2eb12527d65373bccfb7686b75d4c771",  # + failedSyncsInARow
+    12: "239de0ad84910230520c8d70c4db0238f1a7c9a297ee513923232ee8a8a1a16c",  # + syncRunPod, syncStopRequestedFor
 }
 
 

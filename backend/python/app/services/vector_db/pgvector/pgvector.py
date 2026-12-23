@@ -84,6 +84,7 @@ from app.services.vector_db.pgvector.scope import (
 from app.services.vector_db.pgvector.sql_filters import compile_filter, single_org
 from app.services.vector_db.pgvector.visibility import Scope, scope_of
 from app.services.vector_db.storage_layout import refuse_unsupported
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -304,7 +305,7 @@ class PgVectorService(IVectorDBService):
         try:
             await self._catalog.collections()
         except Exception as e:
-            logger.warning("pgvector health check failed: %s", e)       # the detail (host, port, driver text) stays in the log
+            logger.warning("pgvector health check failed: %s", error_text(e))       # the detail (host, port, driver text) stays in the log
             return VectorDBHealth(status=HealthStatus.UNHEALTHY, message=f"catalog unreachable ({type(e).__name__})")
         return VectorDBHealth(
             latency_ms=round((time.monotonic() - start) * 1000, 2),

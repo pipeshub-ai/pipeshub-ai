@@ -12,10 +12,10 @@ import pytest
 import yaml
 from psycopg import errors as pg
 
-from db import boot_assert, bootstrap_roles, lint
+from db import boot_assert, lint
 from db.lib import vetted
 
-from .conftest import BACKEND, EXTENSIONS, run_migrate
+from .conftest import BACKEND, bootstrap_database, run_migrate
 from .rls_fixture import ORG_A, ORG_B
 from .test_integration import (
     HEADS,
@@ -120,8 +120,7 @@ def write_module(root: Path, *, second: bool = True, revoke: bool = True, contra
 
 def seeded_cluster(db):
     cluster, name = db
-    with cluster.admin(name) as c:
-        bootstrap_roles.bootstrap(c, ["kx"], extensions=EXTENSIONS)
+    bootstrap_database(cluster, name, ["kx"])
     return cluster, name
 
 
@@ -219,6 +218,7 @@ def test_a_build_with_the_writers_runs_again_on_its_own_database(db, tmp_path):
 
 # ---- kernel_0016 and kernel_0017 themselves: from the previous revision, and back ----------------------------------------------------------------------
 
+@pytest.mark.superuser_bootstrap
 def test_the_kernel_downgrades_to_the_previous_release_revision_and_upgrades_again(db):
     cluster, name = db
     url = cluster.url(name, MIGRATE)
@@ -240,6 +240,7 @@ def test_the_kernel_downgrades_to_the_previous_release_revision_and_upgrades_aga
         assert {v for (v,) in c.execute("SELECT version_num FROM kernel.alembic_version")} == REVISION_HEADS
 
 
+@pytest.mark.superuser_bootstrap
 def test_the_kernel_does_not_go_back_while_a_pin_exists(db, tmp_path):
     cluster, name = seeded_cluster(db)
     url = cluster.url(name, MIGRATE)
@@ -276,6 +277,7 @@ def _previous_release(tmp_path: Path) -> Path | None:
         return None
 
 
+@pytest.mark.superuser_bootstrap
 def test_upgrade_from_the_previous_release_with_data_in_place(db, tmp_path):
     prev = _previous_release(tmp_path)
     if prev is None:

@@ -16,6 +16,7 @@ from app.config.configuration_service import ConfigurationService
 from app.sources.client.azure.guarded_transport import guarded_transport
 from app.sources.client.http.address_guard import check_url_allowed
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 
 class AzureBlobConfigurationError(Exception):
@@ -404,7 +405,7 @@ class AzureBlobClient(IClient):
             return cls.build_with_connection_string_config(config, public_only=public_only)
 
         except Exception as e:
-            logger.error(f"Failed to build Azure Blob Storage client from services: {e}")
+            logger.error(f"Failed to build Azure Blob Storage client from services: {error_text(e)}")
             raise AzureBlobConfigurationError(f"Failed to build Azure Blob Storage client: {str(e)}")
 
     @staticmethod

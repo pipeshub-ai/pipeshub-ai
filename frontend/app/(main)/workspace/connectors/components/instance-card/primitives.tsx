@@ -43,8 +43,6 @@ export function InfoRow({ label, value }: { label: string; value: string }) {
           color: 'var(--slate-11)',
           width: isMobile ? 'auto' : 164,
           flexShrink: 0,
-          textTransform: 'uppercase',
-          letterSpacing: '0.04px',
           lineHeight: '16px',
         }}
       >
@@ -457,37 +455,9 @@ export function FullSyncButton({
 
 /** Green "Connect" button for the auth-incomplete banner */
 export function ConnectButton({ onClick }: { onClick?: () => void }) {
-  const [isHovered, setIsHovered] = useState(false);
-
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        appearance: 'none',
-        margin: 0,
-        font: 'inherit',
-        outline: 'none',
-        border: 'none',
-        display: 'flex',
-        alignItems: 'center',
-        gap: 6,
-        height: 32,
-        padding: '0 var(--space-3)',
-        borderRadius: 'var(--radius-2)',
-        backgroundColor: isHovered ? 'var(--jade-10)' : 'var(--jade-9)',
-        color: 'white',
-        fontSize: 13,
-        fontWeight: 500,
-        cursor: 'pointer',
-        transition: 'background-color 150ms ease',
-        whiteSpace: 'nowrap',
-        flexShrink: 0,
-      }}
-    >
+    <Button type="button" size="2" className="touch-hit" onClick={onClick} style={{ flexShrink: 0 }}>
       Connect
-    </button>
+    </Button>
   );
 }

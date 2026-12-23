@@ -48,7 +48,7 @@ func TestHandwritten_ErrorResponses(t *testing.T) {
 	_, err = s.Connector.GetRecordContent(ctx, operations.GetRecordContentRequest{RecordID: noUUID})
 	requireStatus(t, 404, err)
 	// ENABLE_SOFT_DELETE is off on the CI app (the default), so the trash refuses.
-	_, err = s.KnowledgeBase.ListTrash(ctx, noUUID, nil, nil, nil)
+	_, err = s.KnowledgeBase.ListTrash(ctx, noUUID, nil, nil)
 	requireStatus(t, 403, err)
 	_, err = s.KnowledgeBase.RestoreRecord(ctx, noUUID)
 	requireStatus(t, 403, err)
@@ -136,9 +136,9 @@ func TestHandwritten_SessionErrorResponses(t *testing.T) {
 		Credentials: components.CreateCredentialsPasswordCredentials(components.PasswordCredentials{
 			Password: "sdk-test-wrong-password",
 		}),
-	}, nil)
+	})
 	requireStatus(t, 401, err)
-	_, err = session.UserAccount.RefreshToken(ctx, operations.RefreshTokenSecurity{ScopedToken: pipeshub.Pointer("sdk-test-invalid-refresh-token")}, nil, nil, nil)
+	_, err = session.UserAccount.RefreshToken(ctx, operations.RefreshTokenSecurity{ScopedToken: pipeshub.Pointer("sdk-test-invalid-refresh-token")})
 	requireStatus(t, 401, err)
 
 	// A personal access token works on the API but not on the routes that manage tokens and apps.

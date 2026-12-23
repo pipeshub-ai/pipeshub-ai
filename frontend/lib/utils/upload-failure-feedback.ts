@@ -134,8 +134,8 @@ function pluralKey(
 }
 
 /**
- * Top-of-screen toast for upload failures. Stays until the user dismisses it;
- * the bottom upload panel holds per-file detail. All per-kind specifics come
+ * Top-of-screen toast for upload failures. It covers the page's buttons, so it
+ * goes away by itself; the bottom upload panel holds per-file detail. All per-kind specifics come
  * from {@link PRESENTATIONS}, so this function never branches on a kind.
  */
 export function notifyUploadFailures(
@@ -179,7 +179,7 @@ export function notifyUploadFailures(
   const dominant = present.find((p) => p.description);
   if (dominant?.description) segments.push(dominant.description(ctxFor(dominant)));
   if (present.length > 1 && summaryParts.length > 0) {
-    segments.push(summaryParts.join(' · '));
+    segments.push(`${summaryParts.join(' · ')}.`);
   }
   segments.push(i18n.t('uploadProgress.rejectionToast.trackerHint'));
 
@@ -192,7 +192,7 @@ export function notifyUploadFailures(
 
   toast[variant](title, {
     placement: 'top',
-    duration: null,
+    duration: 10_000,
     showCloseButton: true,
     description: segments.join(' '),
     action,
