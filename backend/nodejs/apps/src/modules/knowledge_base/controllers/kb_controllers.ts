@@ -1137,7 +1137,9 @@ const streamKbUpload = async (opts: {
         };
         try {
           // Before anything is stored: storage reads a backslash as a folder, and refuses these.
-          if (fileName.split('\\').some((part) => part === '..' || part === '.')) {
+          if (
+            fileName.split('\\').some((part) => part === '..' || part === '.')
+          ) {
             throw new BadRequestError(
               'A file name cannot have ".\\" or "..\\" in it. Rename the file, then upload it again.',
             );

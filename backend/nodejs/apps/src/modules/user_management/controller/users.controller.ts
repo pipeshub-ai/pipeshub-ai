@@ -458,7 +458,7 @@ export class UserController {
       query.blocked = String(isBlocked) === 'true';
     }
     if (isDisabled !== undefined && isDisabled !== '') {
-      query.disabled = String(isDisabled) === 'true';
+      query.disabled = isDisabled === 'true';
     }
 
     // groupIds filter: restrict to users belonging to any of the specified groups
@@ -2395,6 +2395,7 @@ export class UserController {
       }
 
       const email = user?.email;
+      const inviter = req.user?.fullName as string | undefined;
       const userId = req.user?.userId;
       const orgId = req.user?.orgId;
       const authToken = fetchConfigJwtGenerator(
@@ -2425,7 +2426,7 @@ export class UserController {
           usersMails: [email],
           subject: `You are invited to join ${org?.registeredName} `,
           templateData: {
-            invitee: req.user.fullName,
+            invitee: inviter,
             orgName: org?.shortName || org?.registeredName,
             link: `${this.config.frontendUrl}/reset-password#token=${passwordResetToken}`,
           },
@@ -2443,7 +2444,7 @@ export class UserController {
           usersMails: [email],
           subject: `You are invited to join ${org?.registeredName} `,
           templateData: {
-            invitee: req.user.fullName,
+            invitee: inviter,
             orgName: org?.shortName || org?.registeredName,
             link: `${this.config.frontendUrl}/sign-in`,
           },
