@@ -3225,6 +3225,9 @@ class _Walker:
         """Whether ``src[start:end]``, the rest of a line, holds nothing but a `;` or `,` and a comment that ends
         on it. Read in place: a line of a thousand `a = 1; b = 2` members is not copied once per member."""
         found = _TRAILER.match(self.src, start, end)
+        if (found.group("line") or found.group("hash")) and self.cfg.name == "php" and \
+                self.src.find(b"?>", found.end(), end) >= 0:
+            return False  # PHP's `?>` ends a line comment: code may follow on the same line
         if found.group("hash"):
             # `#` opens a comment only where the language says so: not Rust's `#[inline]`, C's `#define` or PHP's
             # `#[Attr]`.

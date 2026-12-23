@@ -232,6 +232,14 @@ async def test_parse_uses_the_extension_it_was_given_when_the_name_has_none() ->
 
 
 @pytest.mark.asyncio
+async def test_parse_masks_cython_when_the_extension_given_is_pyx() -> None:
+    """A name with no extension ("build-script", declared as pyx) is still Cython: `cpdef` is masked."""
+    result = await CodeFileParser().parse(b"cpdef int run(int x):\n    return x\n", "build-script", {"extension": "pyx"})
+
+    assert "run" in _blocks_by_name(result.block_container)
+
+
+@pytest.mark.asyncio
 async def test_parse_prefers_the_file_name_over_the_extension_it_was_given() -> None:
     result = await CodeFileParser().parse(b"x = 1\n", "main.py", {"extension": "go"})
 
@@ -571,6 +579,14 @@ def test_code_between_block_comments_is_not_a_trailing_comment() -> None:
     # `/*/ x */` is still one comment: the `/*/` that opens it is no `*/`.
     assert [s.text for s in parse_code(b"void f() {} /*/ x */\nvoid g() {}\n", "cpp").symbols] == [
         "void f() {} /*/ x */\n", "void g() {}\n"]
+
+
+@pytest.mark.parametrize("comment", [b"//", b"#"])
+def test_a_php_line_comment_ends_at_a_closing_tag(comment: bytes) -> None:
+    """`?>` ends a PHP line comment, so `compute()` after it is code and keeps its call fact."""
+    source = b"<?php\nfunction a() {} " + comment + b" note ?><?= compute() ?><?php\nfunction b() {}\n"
+    parsed = parse_code(source, "php")
+    assert any(p.to_name == "compute" for p in parsed.pending)
 
 
 def test_a_rust_attribute_after_a_definition_is_not_a_trailing_comment() -> None:
