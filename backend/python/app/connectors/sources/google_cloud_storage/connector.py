@@ -1012,7 +1012,7 @@ class GCSConnector(BaseConnector):
         sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
         scope = FolderScope.from_filters(sync_filters)
         if not scope.is_everything:
-            self.logger.info(f"Folder filter for bucket {bucket_name}: {scope.describe()}")
+            self.logger.debug(f"Folder filter for bucket {bucket_name}: {scope.describe()}")
         recorded = await recorded_record_ids(self.data_entities_processor, self.connector_id, bucket_name)
         listed: set[str] = set()
         unrecorded: list[dict] = []
@@ -1099,7 +1099,7 @@ class GCSConnector(BaseConnector):
 
         extensions_filter = sync_filters.get(SyncFilterKey.FILE_EXTENSIONS)
         if extensions_filter and not extensions_filter.is_empty():
-            self.logger.info(
+            self.logger.debug(
                 f"File extensions filter active for bucket {bucket_name}: "
                 f"operator={extensions_filter.operator_value}, extensions={extensions_filter.value}"
             )

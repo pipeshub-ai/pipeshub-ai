@@ -1013,7 +1013,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         if not child_folders:
             return []
 
-        self.logger.info(
+        self.logger.debug(
             f"Found {len(child_folders)} child folder(s) under '{parent_folder_name}'"
         )
 
@@ -1476,7 +1476,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 await self._note_full_read(folder_id, seen_ids)
 
             # Log final summary
-            self.logger.info(f"Folder '{folder_name}' completed: {processed_count} records processed from {message_count} messages")
+            self.logger.debug(f"Folder '{folder_name}' completed: {processed_count} records processed from {message_count} messages")
 
             return processed_count, mail_records
 
@@ -1527,13 +1527,13 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 # API supports 'ge' (greater than or equal) - apply server-side
                 if received_after_iso:
                     filter_string = f"{OutlookODataFields.RECEIVED_DATE_TIME} ge {received_after_iso}Z"
-                    self.logger.info(f"Applying received date filter (server-side): {filter_string}")
+                    self.logger.debug(f"Applying received date filter (server-side): {filter_string}")
 
                 # API doesn't support 'le' - we'll filter client-side
                 if received_before_iso:
                     # Parse ISO string to datetime for client-side comparison
                     received_before_dt = datetime.strptime(received_before_iso, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
-                    self.logger.info(f"Will apply received date filter (client-side): receivedDateTime before {received_before_iso}")
+                    self.logger.debug(f"Will apply received date filter (client-side): receivedDateTime before {received_before_iso}")
 
             first_page = True
 

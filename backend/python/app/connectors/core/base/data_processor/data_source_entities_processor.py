@@ -9189,7 +9189,7 @@ class DataSourceEntitiesProcessor:
             )
 
             if edge_deleted:
-                self.logger.info(f"Deleted BELONGS_TO edge from group {group_internal_id} to org {self.org_id}")
+                self.logger.debug(f"Deleted BELONGS_TO edge from group {group_internal_id} to org {self.org_id}")
             else:
                 self.logger.debug(f"No BELONGS_TO edge found from group {group_internal_id} to org")
 

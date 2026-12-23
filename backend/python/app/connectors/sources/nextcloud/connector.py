@@ -1199,7 +1199,7 @@ class NextcloudConnector(BaseConnector):
                     unread.update(unreadable)
 
             if not entries:
-                self.logger.info(f"No files to sync for {user_email}")
+                self.logger.debug(f"No files to sync for {user_email}")
                 return True
 
             # Sort entries by hierarchy (folders first, by depth)

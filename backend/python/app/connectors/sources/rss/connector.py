@@ -365,7 +365,7 @@ class RSSConnector(BaseConnector):
             await self.data_entities_processor.on_new_record_groups(
                 [(record_group, permissions)]
             )
-            self.logger.info(
+            self.logger.debug(
                 f"✅ Created record group '{record_group_name}' for feed"
             )
 
@@ -467,7 +467,7 @@ class RSSConnector(BaseConnector):
             return
         stored = {group.get("externalGroupId") for group in groups} - {None, ""}
         for feed_url in sorted(stored - set(self.feed_urls)):
-            self.logger.info(f"🗑️ Removing feed {redact_url(feed_url)}, which is no longer in the settings")
+            self.logger.debug(f"🗑️ Removing feed {redact_url(feed_url)}, which is no longer in the settings")
             try:
                 if not await self.data_entities_processor.on_record_group_deleted(feed_url, self.connector_id):
                     self.logger.warning(f"⚠️ Could not remove feed {redact_url(feed_url)}; retrying next sync")
@@ -524,7 +524,7 @@ class RSSConnector(BaseConnector):
         await self.create_record_group(feed_url, feed_title)
 
         if not feed.entries:
-            self.logger.info(f"📭 Feed '{feed_title}' has no entries")
+            self.logger.debug(f"📭 Feed '{feed_title}' has no entries")
             return 0
 
         self.logger.info(f"📰 Feed '{feed_title}' has {len(feed.entries)} entries")

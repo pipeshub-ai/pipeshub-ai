@@ -1054,7 +1054,7 @@ class ReposSync:
         renames: list[tuple[str, str, str]] = []
         if git_delta is not None:
             deletes, adds, modifies = git_delta
-            self.logger.info("Using the git tree diff for %s", repo.full_name)
+            self.logger.debug("Using the git tree diff for %s", repo.full_name)
         else:
             cmp_res = await c.runtime.ds_call(c.data_source.compare_commits, owner, name, from_sha, to_sha)
             if not cmp_res.success or cmp_res.data is None:

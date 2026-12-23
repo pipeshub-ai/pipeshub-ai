@@ -4120,7 +4120,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             unsettled_parents = await self._save_parents_to_retry(project_key, unsettled_parents)
 
         if total_issues_processed == 0:
-            self.logger.info(f"ℹ️ No new/updated issues for project {project_key}")
+            self.logger.debug(f"ℹ️ No new/updated issues for project {project_key}")
         else:
             self.logger.info(f"✅ Synced {total_issues_processed} records for project {project_key}")
 
@@ -6450,7 +6450,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Save any new FileRecords
         if new_file_records:
             await self.data_entities_processor.on_new_records(new_file_records)
-            self.logger.info(f"📎 Created {len(new_file_records)} new FileRecords for attachments added after sync")
+            self.logger.debug(f"📎 Created {len(new_file_records)} new FileRecords for attachments added after sync")
 
         return attachment_children_map
 

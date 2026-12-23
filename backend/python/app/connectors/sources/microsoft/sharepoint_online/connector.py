@@ -1419,7 +1419,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         for site_id in known - self._discovered_site_ids:
             gone, site = await self._graph_probe(lambda s=site_id: self.client.sites.by_site_id(s).get())
             if gone:
-                self.logger.info(f"🗑️ Site {site_id} is gone at the source; removing it")
+                self.logger.debug(f"🗑️ Site {site_id} is gone at the source; removing it")
                 await self.data_entities_processor.on_record_group_deleted(site_id, self.connector_id)
                 continue
             keep.add(site_id)
@@ -1625,7 +1625,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         for group_id in sorted(excluded_ids - removed):
             await self.data_entities_processor.on_record_group_deleted(group_id, self.connector_id)
             await forget(group_id)
-            self.logger.info(f"🗑️ Removed {group_id}: the sync filters exclude it")
+            self.logger.debug(f"🗑️ Removed {group_id}: the sync filters exclude it")
             removed.add(group_id)
         await tracker.remember(removed)
 
@@ -1701,7 +1701,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         keep = set(listed_drive_ids)
         for drive_id in known - listed_drive_ids:
             if await self._graph_says_gone(lambda d=drive_id: self.client.drives.by_drive_id(d).get()):
-                self.logger.info(f"🗑️ Library {drive_id} of site {site_id} is gone at the source; removing it")
+                self.logger.debug(f"🗑️ Library {drive_id} of site {site_id} is gone at the source; removing it")
                 await self.data_entities_processor.on_record_group_deleted(drive_id, self.connector_id)
             else:
                 keep.add(drive_id)

@@ -1769,7 +1769,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             return
         known = (await self.user_sync_point.read_sync_point(_MAILBOXES_SYNC_POINT_KEY) or {}).get("emails") or []
         for email in sorted(set(known) - set(current)):
-            self.logger.info(f"{email} is no longer in the Workspace directory; removing their mailbox grant")
+            self.logger.debug(f"{email} is no longer in the Workspace directory; removing their mailbox grant")
             await self.data_entities_processor.on_new_record_groups([(
                 RecordGroup(
                     name=email,

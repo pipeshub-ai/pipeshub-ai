@@ -2001,7 +2001,7 @@ class WebConnector(BaseConnector):
                 )
                 shared_host_gate.observe(host, raw_result.status_code if raw_result else None, now=self._monotonic())
                 if self._should_try_crawl4ai_fallback(raw_result, url) and await self._ensure_crawl4ai_fetcher():
-                    self.logger.info(
+                    self.logger.debug(
                         "🌐 [crawl4ai fallback] Non-headless strategies failed for %s (status=%s) — trying headless",
                         url, raw_result.status_code if raw_result else "connection error",
                     )
@@ -2500,7 +2500,7 @@ class WebConnector(BaseConnector):
             analysis = analyze_rendering(pre_len, post_len)
 
             if analysis.is_csr:
-                self.logger.info(
+                self.logger.debug(
                     "🔍 CSR detected for %s (verdict=%s, confidence=%s, "
                     "pre_text=%d, post_text=%d, text_ratio=%.2f) "
                     "— auto-enabling headless browser",
@@ -3108,7 +3108,7 @@ class WebConnector(BaseConnector):
                     if self._should_try_crawl4ai_fallback(raw, url):
                         fetcher = await self._ensure_crawl4ai_fetcher()
                         if fetcher:
-                            self.logger.info(
+                            self.logger.debug(
                                 "🌐 [crawl4ai fallback] Non-headless strategies failed for %s (status=%s) — trying headless",
                                 url,
                                 raw.status_code if raw else "connection error",

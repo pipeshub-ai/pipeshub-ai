@@ -1116,7 +1116,7 @@ class AzureBlobConnector(BaseConnector):
         sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
         scope = FolderScope.from_filters(sync_filters)
         if not scope.is_everything:
-            self.logger.info(f"Folder filter for container {container_name}: {scope.describe()}")
+            self.logger.debug(f"Folder filter for container {container_name}: {scope.describe()}")
         recorded = await recorded_record_ids(self.data_entities_processor, self.connector_id, container_name)
         listed: set[str] = set()
         unrecorded: list[dict] = []
@@ -1225,7 +1225,7 @@ class AzureBlobConnector(BaseConnector):
             filter_value = extensions_filter.value
             operator = extensions_filter.get_operator()
             operator_str = operator.value if hasattr(operator, 'value') else str(operator)
-            self.logger.info(
+            self.logger.debug(
                 f"File extensions filter active for container {container_name}: "
                 f"operator={operator_str}, extensions={filter_value}"
             )
@@ -1268,7 +1268,7 @@ class AzureBlobConnector(BaseConnector):
                 raise ConnectionError(response.error or "Unknown error")
 
             if response.data is None:
-                self.logger.info(f"No blobs found in container {container_name}")
+                self.logger.debug(f"No blobs found in container {container_name}")
                 return listed, False
 
             async for blob in self._paced(response.data):

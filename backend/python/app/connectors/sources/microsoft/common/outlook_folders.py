@@ -431,7 +431,7 @@ class OutlookFolderInventoryMixin:
             self._full_sync_incomplete = True
         failed: set[str] = set()
         for folder_id in gone:
-            self.logger.info("Folder %s is gone from %s's mailbox; deleting it", folder_id, user.email)
+            self.logger.debug("Folder %s is gone from %s's mailbox; deleting it", folder_id, user.email)
             if not await self._delete_record_group(folder_id):
                 failed.add(folder_id)
                 continue

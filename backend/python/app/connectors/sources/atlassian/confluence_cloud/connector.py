@@ -2210,7 +2210,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         """
         saved: set[str] = set()
         try:
-            self.logger.info(f"Starting folder synchronization for space {space_key}...")
+            self.logger.debug(f"Starting folder synchronization for space {space_key}...")
             
             # Get last sync checkpoint
             sync_point_key = generate_record_sync_point_key(
@@ -2426,7 +2426,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         page_writes = PageWrites(self.logger)
 
         try:
-            self.logger.info(f"Starting {content_type} synchronization for space {space_key}...")
+            self.logger.debug(f"Starting {content_type} synchronization for space {space_key}...")
             # Get indexing filter settings based on content type (default=True means index if not configured)
             content_ids_filter = None
             if record_type == RecordType.CONFLUENCE_PAGE:

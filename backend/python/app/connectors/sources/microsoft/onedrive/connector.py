@@ -2039,7 +2039,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 self.logger.warning(f"No synced OneDrive answers either; keeping OneDrive {drive_id} this run")
                 await self._keep_stored_drive(drive_id)
                 continue
-            self.logger.info(f"OneDrive {drive_id} of a deleted user is gone at the source; removing its records")
+            self.logger.debug(f"OneDrive {drive_id} of a deleted user is gone at the source; removing its records")
             if await self._delete_drive_records(drive_id):
                 del keep[drive_id]
         await tracker.remember({f"{drive_id}|{owner}" for drive_id, owner in keep.items()})

@@ -473,7 +473,7 @@ class DropboxPermissionsMixin:
                     external_group_id=group_id,
                     connector_id=self.connector_id
                 )
-                self.logger.info(f"Deleted group {group_id}, which an earlier run could not delete")
+                self.logger.debug(f"Deleted group {group_id}, which an earlier run could not delete")
             except Exception as e:
                 log_unexpected(self.logger, f"Deleted group {group_id} still could not be removed, so its members keep "
                     f"its access; will try again next run: {type(e).__name__}", e)
@@ -508,7 +508,7 @@ class DropboxPermissionsMixin:
         await self.data_entities_processor.on_new_user_groups(
             [self._create_user_group_with_permissions(group_id, stored_group.name, members)]
         )
-        self.logger.info(f"Saved the current members of group {group_id}, which an earlier run could not correct")
+        self.logger.debug(f"Saved the current members of group {group_id}, which an earlier run could not correct")
 
     async def _process_group_event(self, event: TeamEvent) -> None:
         """

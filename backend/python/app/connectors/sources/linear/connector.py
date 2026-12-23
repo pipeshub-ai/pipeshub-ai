@@ -1419,7 +1419,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 # whether anything changed at all.
                 if not run.is_full and not run.resumed and not await self._team_has_changes(team_id, run.since):
                     await checkpoint.finish(run)
-                    self.logger.info(f"ℹ️ No new/updated issues for team {team_key}")
+                    self.logger.debug(f"ℹ️ No new/updated issues for team {team_key}")
                     continue
 
                 total_records_processed = 0
@@ -1466,7 +1466,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     summary = ", ".join(parts) if parts else "0 records"
                     self.logger.info(f"✅ Team {team_key}: {summary} ({total_records_processed} total)")
                 else:
-                    self.logger.info(f"ℹ️ No new/updated issues for team {team_key}")
+                    self.logger.debug(f"ℹ️ No new/updated issues for team {team_key}")
 
             except Exception as e:
                 if self._stops_the_sync(e):

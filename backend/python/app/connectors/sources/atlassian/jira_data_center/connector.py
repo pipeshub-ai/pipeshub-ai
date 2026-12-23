@@ -3171,7 +3171,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             await self._keep_stored_records(project_id, self._issues_not_written, close=self._issues_failed_to_build)
 
         if total_issues_processed == 0:
-            self.logger.info(f"ℹ️ No new/updated issues for project {project_key}")
+            self.logger.debug(f"ℹ️ No new/updated issues for project {project_key}")
         else:
             self.logger.info(f"✅ Synced {total_issues_processed} records for project {project_key}")
 
@@ -5361,7 +5361,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         ):
             fallback = self._markdown_from_raw_wiki(fields.get("description"), description_content)
         if fallback is not None:
-            self.logger.info(
+            self.logger.debug(
                 "Jira issue %s: rendered description lost text to an unknown-macro "
                 "placeholder; indexing the raw description instead",
                 resolved_issue_key or issue_id,
@@ -5612,7 +5612,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         # Save any new FileRecords
         if new_file_records:
             await self.data_entities_processor.on_new_records(new_file_records)
-            self.logger.info(f"📎 Created {len(new_file_records)} new FileRecords for attachments added after sync")
+            self.logger.debug(f"📎 Created {len(new_file_records)} new FileRecords for attachments added after sync")
 
         return attachment_children_map
 

@@ -268,7 +268,7 @@ class GitLabProjectsPermissionsMixin:
                         project_id, project_name, getattr(members_res, "error", "unknown"),
                     )
                 else:
-                    self.logger.info("No members found for project %s", project_id)
+                    self.logger.debug("No members found for project %s", project_id)
                 # Access is unknown: the groups are written with no grants (hidden) so the
                 # project's records still sit under their named groups.
                 await c.data_entities_processor.on_new_record_groups(

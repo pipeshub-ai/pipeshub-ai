@@ -207,7 +207,7 @@ class ImageDescriber:
         if cap <= 0:
             return reused
         if len(pending) > cap:
-            self.logger.debug(
+            self.logger.info(
                 "Describing the first %d of %d images in this record (%s caps it)",
                 cap, len(pending), MAX_IMAGES_ENV_VAR,
             )

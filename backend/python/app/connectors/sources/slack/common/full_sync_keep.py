@@ -201,7 +201,7 @@ class SlackFullSyncKeepMixin:
             await self.messages_sync_point.update_sync_point(
                 sync_key, {"last_sync_time": newest_ts}
             )
-            self.logger.info(f"Checkpoint updated for {channel_id}: ts={newest_ts}")
+            self.logger.debug(f"Checkpoint updated for {channel_id}: ts={newest_ts}")
 
         self.logger.info(f"{total_msgs} messages synced for {channel_id}")
 

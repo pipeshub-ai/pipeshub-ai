@@ -545,7 +545,7 @@ class ReposSync:
             if isinstance(opened, GitReady):
                 session = opened.session
             else:
-                self.logger.info("Project %s: code is listed through the API (git: %s)", project_id, getattr(opened, "cause", None))
+                self.logger.debug("Project %s: code is listed through the API (git: %s)", project_id, getattr(opened, "cause", None))
                 if getattr(opened, "lasting", False):
                     self._git_off_pending[project_id] = opened.cause
         linguist_read: LinguistRead | None
@@ -644,7 +644,7 @@ class ReposSync:
             else:
                 # A project synced before the stamp existed gets it here, without a resync.
                 await self._record_synced_commit(project_id, current_sha)
-            self.logger.info(
+            self.logger.debug(
                 "Code repo unchanged for project %s (HEAD %s); skipping",
                 project_id, current_sha[:8],
             )

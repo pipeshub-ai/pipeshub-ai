@@ -534,7 +534,7 @@ class BookStackPermissionsMixin:
         """
         if await self._copies_no_source_access():
             return
-        self.logger.info(f"Processing deletion for user group (External ID: {role_id})")
+        self.logger.debug(f"Processing deletion for user group (External ID: {role_id})")
 
         # Call the data processor to delete the group from the database
         await self.data_entities_processor.on_app_role_deleted(

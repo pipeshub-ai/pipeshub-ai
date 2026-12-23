@@ -1567,7 +1567,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         )
         last_data     = await self.messages_sync_point.read_sync_point(sync_key)
         last_ts: Optional[str] = last_data.get("last_sync_time") if last_data else None
-        self.logger.info(
+        self.logger.debug(
             f"[MsgSync] sync_point read: key={sync_key!r}, "
             f"last_data={last_data!r}, last_ts_from_checkpoint={last_ts!r}"
         )

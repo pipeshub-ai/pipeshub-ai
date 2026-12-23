@@ -864,7 +864,7 @@ class AzureFilesConnector(BaseConnector):
             return set()
         removed: set[str] = set()
         for share_name in sorted({g.get("externalGroupId") for g in groups} - synced - {None, ""}):
-            self.logger.info(f"Removing share {share_name}, which is no longer synced")
+            self.logger.debug(f"Removing share {share_name}, which is no longer synced")
             if await self.data_entities_processor.on_record_group_deleted(share_name, self.connector_id):
                 removed.add(share_name)
             else:
@@ -1111,7 +1111,7 @@ class AzureFilesConnector(BaseConnector):
             filter_value = extensions_filter.value
             operator = extensions_filter.get_operator()
             operator_str = operator.value if hasattr(operator, 'value') else str(operator)
-            self.logger.info(
+            self.logger.debug(
                 f"File extensions filter active for share {share_name}: "
                 f"operator={operator_str}, extensions={filter_value}"
             )
@@ -1143,7 +1143,7 @@ class AzureFilesConnector(BaseConnector):
 
         scope = FolderScope.from_filters(sync_filters)
         if not scope.is_everything:
-            self.logger.info(f"Folder filter for share {share_name}: {scope.describe()}")
+            self.logger.debug(f"Folder filter for share {share_name}: {scope.describe()}")
         list_roots = {p.rstrip("/") for p in scope.list_prefixes}
         chosen_folders = {p for p in list_roots if p}
         batch_records: list[tuple[FileRecord, list[Permission]]] = []

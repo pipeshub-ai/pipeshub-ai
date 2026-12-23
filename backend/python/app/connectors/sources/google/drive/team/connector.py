@@ -1217,7 +1217,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._returning_emails = change.restore
         for email in sorted(change.withdraw):
             removed = await self.data_entities_processor.remove_user_access_to_connector(self.connector_id, email)
-            self.logger.info(f"{email} can no longer sign in to Google Workspace; removed {removed} grant(s)")
+            self.logger.debug(f"{email} can no longer sign in to Google Workspace; removed {removed} grant(s)")
 
     async def _load_audience_groups(self) -> None:
         """The audience groups the store holds, when this process has not written them (a reindex or a failed
@@ -2141,7 +2141,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
             # Submit to processor
             await self.data_entities_processor.on_new_record_groups([(record_group, permissions)])
-            self.logger.info(f"Successfully synced record group '{drive_name}' ({drive_id})")
+            self.logger.debug(f"Successfully synced record group '{drive_name}' ({drive_id})")
 
         except Exception as e:
             self.logger.error(
@@ -2277,7 +2277,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if not await self._shared_drive_is_gone(drive_id):
                 not_removed.append(drive_id)
                 continue
-            self.logger.info(f"Shared drive {drive_id} is no longer in Workspace; removing its records")
+            self.logger.debug(f"Shared drive {drive_id} is no longer in Workspace; removing its records")
             if not await delete_shared_drive_records(
                 self.data_entities_processor, self.connector_id, drive_id, self.logger
             ):
@@ -5560,7 +5560,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         if walk is None:
             walk = DrivePageWalk()
         seen_page_tokens: set[str] = set()
-        self.logger.info(f"Syncing shared with me items for user {user.email}")
+        self.logger.debug(f"Syncing shared with me items for user {user.email}")
 
         context_name = f"shared with me for user {user.email}"
         batch_records: List = []
@@ -5707,7 +5707,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         Returns:
             The ids of the shared drives this user reached, for the placeholder sweep.
         """
-        self.logger.info(f"Syncing shared drives for user {user.email}")
+        self.logger.debug(f"Syncing shared drives for user {user.email}")
         synced_drive_ids: set = set()
         try:
             if user_drives is None:
@@ -5716,7 +5716,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             all_user_drives = [d for d in user_drives if self._pass_drive_ids_filter(d.get("id", ""))]
 
             if not all_user_drives:
-                self.logger.info(f"No shared drives found for user {user.email}")
+                self.logger.debug(f"No shared drives found for user {user.email}")
             else:
                 self.logger.info(f"Found {len(all_user_drives)} shared drives for user {user.email}")
 
@@ -6128,7 +6128,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         # Continue processing other drives
                         continue
 
-                self.logger.info(f"✅ Completed syncing shared drives for user {user.email}")
+                self.logger.debug(f"✅ Completed syncing shared drives for user {user.email}")
 
         except Exception as e:
             self.logger.error(f"❌ Error syncing shared drives for user {user.email}: {e}", exc_info=True)
@@ -6373,7 +6373,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         impersonation fallback loop) can tell a real impersonation apart from a
         failed one and correctly try the next candidate.
         """
-        self.logger.info(f"Using user impersonation for user: {user_email}")
+        self.logger.debug(f"Using user impersonation for user: {user_email}")
         user_drive_client = await GoogleClient.build_from_services(
             service_name="drive",
             logger=self.logger,
@@ -6383,7 +6383,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             user_email=user_email,  # Impersonate this user
             connector_instance_id=self.connector_id
         )
-        self.logger.info(f"User-specific client created for {user_email}")
+        self.logger.debug(f"User-specific client created for {user_email}")
         return user_drive_client.get_client()
 
     async def _get_drive_service_for_user(self, user_email: Optional[str] = None) -> object:

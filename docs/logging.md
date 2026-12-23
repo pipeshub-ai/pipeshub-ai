@@ -1795,6 +1795,9 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   (`raise … from e`), they do not log and re-raise.
 - **Levels**: ERROR = our fault, needs a human. WARNING = degraded, retried, or an upstream 4xx. INFO = lifecycle, about one line
   per unit of work. DEBUG = per item.
+  In a sync, a unit of work is the run, or one container the run syncs as a whole (a project, a space, a mailbox, a channel, a
+  bucket): one INFO line each. A record, file, message, folder or attachment inside one is an item. So is a container that had
+  nothing to do, a container that was removed, a second line about the same container, and one handled change event.
 - **Never log** secrets, tokens, request or response bodies, prompts, document content, emails or names. Log ids, sizes, counts and
   enums. Org and user ids are opaque ids and may be logged; the provider can hash or hide them. Emails and names: see "Personal
   data", which CI checks.

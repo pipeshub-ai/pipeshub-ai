@@ -1272,7 +1272,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 continue
             if external_id in self._kept_folders or await self._keep_shared_folder(external_id, group.get("groupName"), plan):
                 continue
-            self.logger.info(f"Shared folder '{group.get('groupName')}' ({external_id}) is gone for every synced member; deleting it")
+            self.logger.debug(f"Shared folder '{group.get('groupName')}' ({external_id}) is gone for every synced member; deleting it")
             await self.data_entities_processor.on_record_group_deleted(
                 external_group_id=external_id, connector_id=self.connector_id, trash_live_records=True,
             )
@@ -1305,7 +1305,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                     self.connector_id, folder.folder_id
                 )
                 if stored is not None:
-                    self.logger.info(f"Shared folder '{folder.name}' ({folder.folder_id}) is in no member's Dropbox; deleting it")
+                    self.logger.debug(f"Shared folder '{folder.name}' ({folder.folder_id}) is in no member's Dropbox; deleting it")
                     await self.data_entities_processor.on_record_group_deleted(
                         external_group_id=folder.folder_id, connector_id=self.connector_id, trash_live_records=True,
                     )
@@ -1706,7 +1706,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             listed = {m.profile.team_member_id for m in members.raw}
             for user in gone:
                 if user.source_user_id not in listed:
-                    self.logger.info(f"Member {user.source_user_id} left the team; removing their Dropbox home")
+                    self.logger.debug(f"Member {user.source_user_id} left the team; removing their Dropbox home")
                     await self.data_entities_processor.on_record_group_deleted(
                         external_group_id=user.source_user_id, connector_id=self.connector_id,
                         trash_live_records=True,
@@ -2052,7 +2052,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
             # Submit to processor
             await self.data_entities_processor.on_new_record_groups([(record_group, permissions_list)])
-            self.logger.info(f"Successfully synced record group '{folder_name}' ({folder_id})")
+            self.logger.debug(f"Successfully synced record group '{folder_name}' ({folder_id})")
 
         except Exception as e:
             log_unexpected(self.logger, f"Error creating record group for folder '{folder_name}' ({folder_id}): {type(e).__name__}", e)
@@ -2196,7 +2196,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             )
             return
 
-        self.logger.info(f"Creating record group for team folder '{folder_name}' (ID: {folder_id})")
+        self.logger.debug(f"Creating record group for team folder '{folder_name}' (ID: {folder_id})")
 
         # Find team admin user
         team_admin_user = None
@@ -2211,7 +2211,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
         try:
             await self._create_and_sync_single_record_group(folder_id, folder_name, team_admin_user)
-            self.logger.info(f"Successfully processed team_folder_create event for '{folder_name}'")
+            self.logger.debug(f"Successfully processed team_folder_create event for '{folder_name}'")
         except Exception as e:
             log_unexpected(self.logger, f"Error processing team_folder_create event for folder '{folder_name}' ({folder_id}): {type(e).__name__}", e)
 
@@ -2232,7 +2232,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             )
             return
 
-        self.logger.info(f"Renaming record group {folder_id} from '{old_name}' to '{new_name}'")
+        self.logger.debug(f"Renaming record group {folder_id} from '{old_name}' to '{new_name}'")
 
         try:
             await self.data_entities_processor.update_record_group_name(folder_id, new_name, old_name, self.connector_id)
@@ -2247,7 +2247,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             self.logger.warning("Could not extract folder_id from team_folder_permanently_delete event")
             return
 
-        self.logger.info(f"Deleting record group '{folder_name}' ({folder_id})")
+        self.logger.debug(f"Deleting record group '{folder_name}' ({folder_id})")
 
         try:
             # Team folder events run before the drive sync reaches the folder's files.
@@ -2280,7 +2280,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             )
             return
 
-        self.logger.info(
+        self.logger.debug(
             f"Status change for record group '{folder_name}' ({folder_id}): "
             f"{old_status} -> {new_status}"
         )
@@ -2288,7 +2288,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         try:
             # If changing TO active from any other status, treat as creation/reactivation
             if new_status == 'active':
-                self.logger.info(
+                self.logger.debug(
                     f"Folder '{folder_name}' is now active. Syncing as new/reactivated record group."
                 )
 
@@ -2296,14 +2296,14 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
             # If changing FROM active to any other status (archived, etc.), treat as deletion
             elif old_status == 'active':
-                self.logger.info(
+                self.logger.debug(
                     f"Folder '{folder_name}' is no longer active. Deleting record group."
                 )
                 await self._handle_record_group_deleted_event(event)
 
             # For other status transitions (e.g., archived -> permanently_deleted), log but don't act
             else:
-                self.logger.info(
+                self.logger.debug(
                     f"Status change from {old_status} to {new_status} for '{folder_name}'. "
                     f"No action needed (folder was already inactive)."
                 )
