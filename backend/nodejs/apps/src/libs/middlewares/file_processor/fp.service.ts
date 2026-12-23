@@ -282,7 +282,9 @@ export class FileProcessorService implements IFileUploadService {
    * Case carries no meaning in a MIME type and the multipart parser lower-cases
    * it, while the names Office registered (`macroEnabled`) do not.
    */
-  private allowedMimeType(file: Express.Multer.File): string | undefined {
+  private allowedMimeType(
+    file: Pick<Express.Multer.File, 'mimetype'>,
+  ): string | undefined {
     const sent = file.mimetype.toLowerCase();
     return this.configuration.allowedMimeTypes.find(
       (allowed) => allowed.toLowerCase() === sent,
