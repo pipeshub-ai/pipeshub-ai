@@ -344,7 +344,7 @@
       "accessKeyPlaceholder": "輸入存取金鑰",
       "secretKeyLabel": "秘密金鑰（選填）",
       "secretKeyPlaceholder": "輸入秘密金鑰",
-      "credentialsHint": "兩個金鑰皆留空即可使用 EC2/ECS 執行個體 IAM 角色進行驗證。",
+      "credentialsHint": "兩個金鑰皆留空，即使用 PipesHub 所在 Pod 或執行個體（EKS、ECS 或 EC2）的 IAM 角色。",
       "credentialsPartialError": "請同時填寫存取金鑰與秘密金鑰，或將兩者皆留空以使用執行個體 IAM 角色。",
       "bucketLabel": "儲存貯體*",
       "bucketPlaceholder": "輸入儲存貯體",
@@ -361,7 +361,17 @@
       "baseUrlLabel": "基礎 URL（選填）",
       "baseUrlPlaceholder": "例如：http://localhost:3000/files",
       "saveSuccessFallback": "儲存空間設定已儲存。",
-      "saveErrorFallback": "無法儲存儲存空間設定。"
+      "saveErrorFallback": "無法儲存儲存空間設定。",
+      "providerAzure": "Azure Blob 儲存體",
+      "storedSecretPlaceholder": "已儲存。留空即保留",
+      "credentialsLabel": "認證",
+      "credentialsKeepStored": "保留已儲存的存取金鑰組",
+      "credentialsEnterNew": "輸入新的存取金鑰組",
+      "credentialsUseIamRole": "使用 PipesHub 所在 Pod 或執行個體（EKS、ECS 或 EC2）的 IAM 角色",
+      "credentialsNewPairPartialError": "請同時輸入存取金鑰 ID 與私密存取金鑰，或在上方選擇 IAM 角色。",
+      "credentialsKeptOnlyForSameBucket": "已儲存的金鑰組僅適用於儲存時的儲存貯體與區域。請重新輸入金鑰，或選擇 IAM 角色。",
+      "regionPlaceholder": "例如 us-east-1",
+      "reloadFailed": "儲存後無法讀取已儲存的設定。請先重新載入頁面，再次儲存。"
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -469,7 +479,8 @@
       "shared": "分享"
     },
     "share": {
-      "title": "分享產物"
+      "title": "分享產物",
+      "sharedHint": "只有在我們能確認對方有權存取產生此檔案所用的全部內容時，對方才能開啟它。"
     },
     "emptyShared": "尚無與你分享的內容",
     "emptySharedHint": "隊友與你分享的產物會顯示在這裡。",
@@ -3049,6 +3060,9 @@
         "deleteTypedConfirmBodyLine1": "確定要刪除 {{name}} 嗎？此操作無法復原。",
         "deleteTypedConfirmBodyLine2": "與此應用程式相關的所有資料都將被永久移除。",
         "deleteTypedConfirmBodyLine3": "這包括用戶端憑證、token 以及所有授權記錄。",
+        "regenerateTypedConfirmBodyLine1": "確定要為 {{name}} 產生新的用戶端密鑰嗎？此操作無法復原。",
+        "regenerateTypedConfirmBodyLine2": "目前的密鑰以及為此應用程式核發的所有存取與重新整理 token 將立即失效。請在您的應用程式中更新為新密鑰。使用者可能需要重新授權。",
+        "regenerateConfirmAction": "產生新密鑰",
         "revokeTypedConfirmTitle": "撤銷所有 token",
         "revokeTypedConfirmBodyLine1": "確定要撤銷 {{name}} 的所有 token 嗎？此操作無法復原。",
         "revokeTypedConfirmBodyLine2": "為此應用程式核發的所有存取與重新整理 token 將立即失效。使用者需要重新授權才能取得新的 token。",
@@ -3783,7 +3797,8 @@
         "memories": "記憶",
         "aiSettings": "AI 設定",
         "agentActivity": "代理程式活動",
-        "license": "授權"
+        "license": "授權",
+        "storage": "儲存空間"
       }
     },
     "actions": {
@@ -7109,6 +7124,39 @@
           "generic": "發生錯誤。請再試一次。"
         }
       }
+    },
+    "storage": {
+      "title": "儲存空間",
+      "subtitle": "PipesHub 存放上傳檔案及其版本的位置。",
+      "loading": "正在載入儲存空間設定",
+      "loadFailed": "無法載入儲存空間設定。",
+      "retry": "重試",
+      "currentTitle": "目前的儲存空間",
+      "noneSaved": "尚未儲存任何儲存空間。儲存之前，檔案會存放在本機儲存空間。",
+      "notSet": "未設定",
+      "editTitle": "變更儲存空間",
+      "editDescription": "Amazon S3 設定在儲存前會針對儲存貯體進行檢查。私密金鑰一律不顯示；留空即保留已儲存的金鑰。",
+      "save": "儲存",
+      "saving": "正在儲存…",
+      "saved": "儲存空間設定已儲存",
+      "summary": {
+        "provider": "提供者",
+        "bucket": "儲存貯體",
+        "region": "區域",
+        "credentials": "認證",
+        "iamRole": "Pod 或執行個體的 IAM 角色",
+        "account": "帳戶",
+        "connectionString": "連線字串（已儲存）",
+        "container": "容器",
+        "mountName": "掛載名稱",
+        "baseUrl": "基礎 URL",
+        "accessKeyPair": "存取金鑰組（已儲存）"
+      },
+      "switchDialog": {
+        "title": "變更檔案的儲存位置？",
+        "message": "已上傳的檔案會留在原處，不會移動或複製。新檔案會存入新的儲存空間；在切換回目前的儲存空間之前，其中的檔案無法在 PipesHub 中開啟或下載。",
+        "confirm": "變更儲存空間"
+      }
     }
   },
   "filePreview": {
@@ -9312,6 +9360,7 @@
       "title": "記住關於我的事情",
       "description": "開啟：代理程式在你的對話中使用你的記憶並保存新的記憶。關閉：兩者都不做。下方的記憶會一直保留，直到你刪除它們。",
       "unavailable": "目前無法讀取你的記憶設定。請稍後再試。",
+      "unknownState": "暫時無法檢查",
       "failed": "你的記憶設定未能儲存。請稍後再試。"
     },
     "filterLabel": "顯示",
@@ -9832,6 +9881,7 @@
       "credentialMissingMcp": "您的帳戶尚未連接 {{item}}，因此此回答無法使用它。請在 MCP 伺服器中連接後再提問。",
       "connectItem": "連接 {{item}}",
       "signinUnavailable": "此伺服器尚無法使用您的 Claude 帳戶，因此這項工作使用了組織的帳戶。",
+      "memoryUnavailable": "此回答開始時無法檢查您的記憶，因此可能遺漏了您之前告訴過它的內容。",
       "resumed": "此任務曾被中斷（伺服器重新啟動），已從中斷處繼續。",
       "dryRun": "這是一次試執行：此回答中的任何內容都沒有真正被變更、傳送或刪除。",
       "verified": "已檢查：此回答通過了檢查。",
@@ -12116,7 +12166,8 @@
       "createCollectionFirst": "先用「+」建立一個集合，再把檔案上傳到其中。",
       "createSchedule": "點選「新增排程」來建立。",
       "runSchedule": "點選「立即執行」來試試這個排程。",
-      "createScheduleFirst": "先用「新增排程」建立一個排程。"
+      "createScheduleFirst": "先用「新增排程」建立一個排程。",
+      "connectorPanel": "填寫所需內容，然後點擊此按鈕繼續。"
     },
     "back": "返回",
     "goals": {
