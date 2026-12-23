@@ -6,6 +6,8 @@
  * - `x.pipeshub.citations.recorded`: an entry of a deleted record (a record, a block, a tool record) becomes the stub
  *   the worker's own size bound writes (`trimmed`, ids and labels only, `app/harness/citations.py`), which a restore
  *   reads as a record the run knows and cannot cite; its name in `knownRecordNames` is emptied.
+ * - `x.pipeshub.citation.recorded`: a citation of a deleted record keeps its ids and position; its quote, hashes and
+ *   the other verification fields go, as a stored citation's do.
  * - `x.pipeshub.answer.finalized`: the answer of a run that used a deleted record (names or cites it) is removed whole,
  *   as a stored answer is (`rowWithoutRecords`): its answer, part texts, reasoning and citations go, and
  *   `sourceRemoved: true` marks it.
@@ -34,6 +36,7 @@ const isObject = (value: unknown): value is Json =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
 export const CITATIONS_RECORDED = 'x.pipeshub.citations.recorded';
+export const CITATION_RECORDED = 'x.pipeshub.citation.recorded';
 export const ANSWER_FINALIZED = 'x.pipeshub.answer.finalized';
 const TOOL_OUTCOME = 'tool.outcome';
 const CHILD_COMPLETED = 'child.completed';
@@ -59,6 +62,7 @@ const REDACTED_TITLE = '-';
 /** The events whose data names records by the text it holds of them. */
 export const RECORD_NAMING_EVENTS: ReadonlySet<string> = new Set([
   CITATIONS_RECORDED,
+  CITATION_RECORDED,
   ANSWER_FINALIZED,
 ]);
 
@@ -116,6 +120,14 @@ const STUB_KEYS = [
   'record_type',
   'attributes',
 ] as const;
+/** What a `citation.recorded` item keeps once its record is deleted: nothing read from the record. */
+const CITATION_ID_KEYS: ReadonlySet<string> = new Set([
+  'citationId',
+  'recordId',
+  'blockIndex',
+  'virtualRecordId',
+  'sourceKind',
+]);
 const TRIMMED = 'trimmed';
 const ENTRY_LISTS = ['finalResults', 'toolRecords'] as const;
 
@@ -173,6 +185,8 @@ export function journalRecordIds(type: string, data: unknown): string[] {
             : undefined,
         ),
       );
+  } else if (type === CITATION_RECORDED && Array.isArray(data.citations)) {
+    data.citations.forEach((c) => add(entryRecordId(c)));
   } else if (type === ANSWER_FINALIZED && Array.isArray(data.citations)) {
     data.citations.forEach((c) => add(citationRecordId(c)));
   }
@@ -252,6 +266,28 @@ function redactCitationState(
     });
   }
   return changed ? out : null;
+}
+
+function redactRecordedCitations(
+  data: Json,
+  deleted: ReadonlySet<string>,
+): Json | null {
+  if (!Array.isArray(data.citations)) return null;
+  const before = data.citations as unknown[];
+  const citations = before.map((citation) => {
+    const id = entryRecordId(citation);
+    if (id === undefined || !deleted.has(id) || !isObject(citation))
+      return citation;
+    const kept = Object.entries(citation).filter(([key]) =>
+      CITATION_ID_KEYS.has(key),
+    );
+    return kept.length === Object.keys(citation).length
+      ? citation
+      : Object.fromEntries(kept);
+  });
+  return citations.some((citation, i) => citation !== before[i])
+    ? { ...data, citations }
+    : null;
 }
 
 /**
@@ -512,6 +548,8 @@ export function redactEventData(
   const droppedObjects: string[] = [];
   let next: Json | null = null;
   if (type === CITATIONS_RECORDED) next = redactCitationState(data, deleted);
+  else if (type === CITATION_RECORDED)
+    next = redactRecordedCitations(data, deleted);
   else if (type === ANSWER_FINALIZED)
     next = redactAnswer(data, deleted, inScope);
   else if (inScope && TOOL_RESULT_EVENTS.has(type))

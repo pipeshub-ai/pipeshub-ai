@@ -65,6 +65,16 @@ describe('what a deleted record leaves in a journal event', () => {
         ],
       }),
     ).to.deep.equal(['r1']);
+    expect(
+      journalRecordIds('x.pipeshub.citation.recorded', {
+        citations: [
+          { citationId: 'c1', recordId: 'r1' },
+          { citationId: 'c2', recordId: 'https://a', sourceKind: 'web' },
+          { citationId: 'c3', recordId: 'live:x', sourceKind: 'live' },
+          { citationId: 'c4', recordId: 'chat-1', sourceKind: 'chat' },
+        ],
+      }),
+    ).to.deep.equal(['r1']);
     expect(journalRecordIds('tool.outcome', { records: { v: { recordId: 'r1' } } })).to.deep.equal([]);
     expect(journalRecordIds('x.pipeshub.citations.recorded', null)).to.deep.equal([]);
   });
@@ -155,6 +165,35 @@ describe('what a deleted record leaves in a journal event', () => {
     const presented = redactEventData('x.pipeshub.tool.result_presented', { callId: 'c', status: 'completed', content: 'x', savedContent: 'y' }, gone, true);
     expect(presented?.data).to.deep.equal({ callId: 'c', status: 'completed', content: REDACTED_RESULT_TEXT });
     expect(redactEventData('x.pipeshub.tool.result_presented', presented?.data as Record<string, unknown>, gone, true)).to.equal(null);
+  });
+
+  it("a recorded citation of the record keeps its ids alone; another record's and a chat's stay as they were", () => {
+    const kept = [
+      { citationId: 'c2', recordId: 'r2', quote: { exact: 'kept text' }, quoteHash: 'sha256-keptkept' },
+      { citationId: 'c3', recordId: 'r1', sourceKind: 'chat', quoteHash: 'sha256-chatchat' },
+    ];
+    const cited = {
+      citationId: 'c1',
+      recordId: 'r1',
+      blockIndex: 3,
+      virtualRecordId: 'v1',
+      sourceKind: 'indexed',
+      externalRevisionId: 'etag',
+      blockId: 'b1',
+      span: { start: 0, end: 4 },
+      quote: { exact: 'gone text', prefix: 'before' },
+      blockHash: 'sha256-gonegone',
+      quoteHash: 'sha256-gonegone',
+      recordHash: 'sha256-gonegone',
+      fetchedAt: '2026-12-15T10:00:00Z',
+      indexedAt: '2026-12-15T10:00:00Z',
+    };
+    const once = redactEventData('x.pipeshub.citation.recorded', { invocationId: 'i', citations: [cited, ...kept] }, gone, false);
+    expect(once?.data).to.deep.equal({
+      invocationId: 'i',
+      citations: [{ citationId: 'c1', recordId: 'r1', blockIndex: 3, virtualRecordId: 'v1', sourceKind: 'indexed' }, ...kept],
+    });
+    expect(redactEventData('x.pipeshub.citation.recorded', once?.data as Record<string, unknown>, gone, true)).to.equal(null);
   });
 
   it('stubs an entry once, and empties a name once', () => {

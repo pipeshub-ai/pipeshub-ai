@@ -36,8 +36,6 @@ describe('sourcesRead: what a durable run read', () => {
           finalResults: [
             { metadata: { recordId: PRIVATE } },
             { metadata: { recordId: 'https://x', origin: 'WEB_SEARCH' } },
-            // A chat message names no graph record a deletion could take away (MEM-V2-CIT-1a).
-            { metadata: { recordId: 'chat-1', sourceKind: 'chat' } },
           ],
         }),
         recorded('run-1', { callId: 'c2', toolRecords: [{ record_id: 'rec-b' }], knownRecordIds: ['rec-c'] }),
@@ -46,6 +44,17 @@ describe('sourcesRead: what a durable run read', () => {
       ];
       expect(sourcesReadOfRun(events, 'run-1')).to.deep.equal({ recordIds: ['rec-b', 'rec-c', PRIVATE], complete: true });
       expect(sourcesReadOfRun([], 'run-1')).to.equal(undefined);
+    });
+
+    it("a chat message leaves it incomplete and is never listed: its access is its conversation's, not a record's", () => {
+      for (const sourceKind of ['chat', ' Chat ']) {
+        const chat = { metadata: { recordId: 'chat-1', sourceKind } };
+        expect(sourcesReadOfRun([recorded('r', { records: { v1: { id: PRIVATE } }, finalResults: [chat] })], 'r')).to.deep.equal({
+          recordIds: [PRIVATE],
+          complete: false,
+        });
+        expect(sourcesReadOfRun([recorded('r', { toolRecords: [chat] })], 'r')).to.deep.equal({ recordIds: [], complete: false });
+      }
     });
 
     it('an item naming no record, a child nobody could read or too many ids leave it incomplete', () => {

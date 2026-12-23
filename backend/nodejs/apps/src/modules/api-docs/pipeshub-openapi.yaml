@@ -18998,12 +18998,25 @@ components:
       anyOf:
         - required:
             - recordName
+          properties:
+            sourceKind:
+              not:
+                enum:
+                  - chat
         - required:
             - sourceKind
           properties:
             sourceKind:
               enum:
                 - chat
+          not:
+            anyOf:
+              - required:
+                  - quote
+              - required:
+                  - blockText
+              - required:
+                  - recordName
       properties:
         orgId:
           type: string
@@ -19154,6 +19167,9 @@ components:
           type: object
           additionalProperties: false
           description: Offsets in the block's normalised text, end excluded, when narrower than the block. Not yet written.
+          required:
+            - start
+            - end
           properties:
             start:
               type: integer
@@ -19167,13 +19183,19 @@ components:
           description: |
             The verbatim text the citation rests on, with context to find it again (W3C TextQuoteSelector).
             A `chat` citation on an answer never holds one. Removed when the record is deleted. Not yet written.
+          required:
+            - exact
           properties:
             exact:
               type: string
+              minLength: 1
+              maxLength: 8192
             prefix:
               type: string
+              maxLength: 1024
             suffix:
               type: string
+              maxLength: 1024
         blockHash:
           type: string
           pattern: '^[a-z0-9]+-[A-Za-z0-9+/=_-]+$'
