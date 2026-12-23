@@ -613,7 +613,8 @@ def log_skipped_part(logger: logging.Logger, exc: BaseException, message: str, /
     """The line for such a part, at :func:`skipped_part_level`: the stack for our own bug, and the error behind ``exc``
     when it was raised from one. A message that does not quote ``exc`` gets its :func:`failure_reason`, which holds no
     text. Counted on the run, so its ``sync_run.end`` says how many parts it skipped."""
-    from app.connectors.core.sync.run_context import note_skipped_part  # only connectors call this; utils cannot at import
+    # Only connectors call this; utils cannot import them when it loads.
+    from app.connectors.core.sync.run_context import note_skipped_part
 
     note_skipped_part()
     level = skipped_part_level(exc)
