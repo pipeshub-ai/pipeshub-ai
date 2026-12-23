@@ -97,15 +97,19 @@ def test_the_key_scan_reads_code_literals_not_paths_quoted_in_docstrings() -> No
 
 
 def test_a_case_file_a_build_adds_in_a_config_subfolder_counts_as_a_case(tmp_path: Path) -> None:
-    """A build keeps the cases of keys only its own code writes in its own file; the generator reads them with the shared
-    cases, so such a key needs no row in the shared file. A file elsewhere is not read."""
+    """A build keeps the cases of keys only its own code writes in its own file one subfolder down; the generator reads
+    them with the shared cases, so such a key needs no row in the shared file. A file of another name, at the top or two
+    folders down, is not read."""
     generator = _generator()
     shared = {"key": "/services/a", "class": "secret"}
     added = {"key": "/services/b", "class": "secret"}
     (tmp_path / "secret_key_classification_cases.json").write_text(json.dumps({"cases": [shared]}))
-    (tmp_path / "extra").mkdir()
+    (tmp_path / "extra" / "deeper").mkdir(parents=True)
     (tmp_path / "extra" / "secret_key_classification_cases_extra.json").write_text(json.dumps({"cases": [added]}))
-    (tmp_path / "other_cases.json").write_text(json.dumps({"cases": [{"key": "/services/c", "class": "plain"}]}))
+    not_read = {"cases": [{"key": "/services/c", "class": "plain"}]}
+    for path in ("secret_key_classification_cases_top.json", "extra/other_cases.json",
+                 "extra/deeper/secret_key_classification_cases_deep.json"):
+        (tmp_path / path).write_text(json.dumps(not_read))
     generator.CASES = tmp_path / "secret_key_classification_cases.json"
     assert generator.all_cases() == {"cases": [shared, added]}
 

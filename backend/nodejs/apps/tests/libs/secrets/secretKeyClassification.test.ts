@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import {
   InvalidConfigKey,
@@ -21,24 +22,51 @@ const extraPlain = UNENCRYPTED_KEYS.filter((key) => !SECRET_KEY_REGISTRY.unencry
 const builtClass = (key: string, sharedClass: string): string =>
   extraPlain.includes(unscopedPath(key)) ? 'plain' : sharedClass;
 
+/** The shared cases file and any case file this build adds one subfolder down (EXTRA_CASES in scripts/gen_secret_key_registry.py). */
+const caseFilesIn = (config: string): string[] => [
+  path.join(config, 'secret_key_classification_cases.json'),
+  ...fs
+    .readdirSync(config, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name)
+    .sort()
+    .flatMap((dir) =>
+      fs
+        .readdirSync(path.join(config, dir))
+        .filter((f) => /^secret_key_classification_cases.*\.json$/.test(f))
+        .sort()
+        .map((f) => path.join(config, dir, f)),
+    ),
+];
+
 describe('secret key classification (shared cases)', () => {
   const config = path.resolve(__dirname, '../../../../../config');
-  // The shared cases and any case file this build adds in a subfolder (EXTRA_CASES in scripts/gen_secret_key_registry.py).
-  const caseFiles = [
-    path.join(config, 'secret_key_classification_cases.json'),
-    ...fs
-      .readdirSync(config, { withFileTypes: true })
-      .filter((d) => d.isDirectory())
-      .flatMap((d) =>
-        fs
-          .readdirSync(path.join(config, d.name))
-          .filter((f) => /^secret_key_classification_cases.*\.json$/.test(f))
-          .map((f) => path.join(config, d.name, f)),
-      ),
-  ];
-  const cases: { key: string; class: string }[] = caseFiles.flatMap(
+  const cases: { key: string; class: string }[] = caseFilesIn(config).flatMap(
     (file) => JSON.parse(fs.readFileSync(file, 'utf8')).cases,
   );
+
+  it('reads the case files a build adds one config subfolder down, and no other file', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'classification-cases-'));
+    try {
+      const files = [
+        'secret_key_classification_cases.json',
+        'secret_key_classification_cases_top.json',
+        'extra/secret_key_classification_cases_extra.json',
+        'extra/other_cases.json',
+        'extra/deeper/secret_key_classification_cases_deep.json',
+      ];
+      for (const file of files) {
+        fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+        fs.writeFileSync(path.join(dir, file), '{"cases": []}');
+      }
+      expect(caseFilesIn(dir).map((f) => path.relative(dir, f))).to.deep.equal([
+        'secret_key_classification_cases.json',
+        path.join('extra', 'secret_key_classification_cases_extra.json'),
+      ]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it('gives every written key the shared class', () => {
     const wrong = cases.filter((c) => classify(c.key) !== builtClass(c.key, c.class));
