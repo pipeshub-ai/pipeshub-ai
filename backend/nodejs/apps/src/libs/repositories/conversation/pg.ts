@@ -282,6 +282,8 @@ const MACROS = {
   M: MESSAGE_COLS,
   L: LABEL_COLS,
   LIVE: LIVE_ROW,
+  NAMED: NAMED_OR_OWNERS,
+  OWNERS_TIME: IN_OWNERS_TIME,
   C: CITATION_COLS,
   OW: OWNER,
   W: IS_WRITER,
@@ -1693,13 +1695,13 @@ export class PgConversationRepository
       // A row with no author is the owner's of its time (`NAMED_OR_OWNERS`). A participant's
       // harness turn names them by `sender_id` alone: theirs, never the owner's words (NB-16).
       const words = await k.query<{ session_id: string }>(
-        `/* pipeshub:conversation.content_candidate_words */ SELECT DISTINCT m.session_id FROM conversation.chat_messages m
+        SQL(`/* pipeshub:conversation.content_candidate_words */ SELECT DISTINCT m.session_id FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.removed_at IS NULL
             AND (m.author_user_id IS NULL OR m.author_user_id = $3::text) AND (m.requested_by IS NULL OR m.requested_by = $3::text)
             AND (m.sender_id IS NULL OR m.sender_id = $3::text)
             AND m.message_type NOT IN ('tool_call', 'bot_response', 'error') AND m.content ILIKE $4
-            AND ${NAMED_OR_OWNERS}
-          LIMIT $5`,
+            AND @{NAMED}
+          LIMIT $5`),
         [k.orgId, ids, owner, like, limits.sessions + 1],
       );
       const sessionIds = words.rows
@@ -1716,14 +1718,14 @@ export class PgConversationRepository
         content: string;
         parts: unknown[];
       }>(
-        `/* pipeshub:conversation.content_candidate_answers */ SELECT m.id, m.session_id, m.message_type, m.requested_by, m.label_ver,
+        SQL(`/* pipeshub:conversation.content_candidate_answers */ SELECT m.id, m.session_id, m.message_type, m.requested_by, m.label_ver,
             m.content, m.parts FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.removed_at IS NULL
             AND (m.author_user_id IS NULL OR m.author_user_id = $3::text) AND (m.requested_by IS NULL OR m.requested_by = $3::text)
             AND (m.sender_id IS NULL OR m.sender_id = $3::text)
             AND m.message_type IN ('bot_response', 'error') AND m.content ILIKE $4
-            AND ${NAMED_OR_OWNERS}
-          ORDER BY m.id DESC LIMIT $5`,
+            AND @{NAMED}
+          ORDER BY m.id DESC LIMIT $5`),
         [
           k.orgId,
           ids.filter((id) => !matched.has(id)),
@@ -1833,13 +1835,13 @@ export class PgConversationRepository
       assertOrg(k, orgId);
       // The owner's own rows alone: a row names whoever else wrote it, or is its owner's of that time (`NAMED_OR_OWNERS`).
       const { rows } = await k.query<{ session_id: string }>(
-        `/* pipeshub:conversation.search_content */ SELECT m.session_id FROM conversation.chat_messages m
+        SQL(`/* pipeshub:conversation.search_content */ SELECT m.session_id FROM conversation.chat_messages m
           JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
           WHERE m.org_id = $1 AND s.user_id = $2::text AND m.message_type <> 'tool_call' AND m.content ILIKE $3
             AND (m.author_user_id IS NULL OR m.author_user_id = $2::text) AND (m.requested_by IS NULL OR m.requested_by = $2::text)
             AND (m.sender_id IS NULL OR m.sender_id = $2::text) AND m.removed_at IS NULL
-            AND ${NAMED_OR_OWNERS}
-          GROUP BY m.session_id ORDER BY max(m.created_at) DESC, m.session_id DESC LIMIT $4`,
+            AND @{NAMED}
+          GROUP BY m.session_id ORDER BY max(m.created_at) DESC, m.session_id DESC LIMIT $4`),
         [k.orgId, owner, `%${likeEscape(text)}%`, cap + 1],
       );
       return {
@@ -1861,10 +1863,10 @@ export class PgConversationRepository
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, orgId);
       const { rows } = await k.query<{ content: string }>(
-        `/* pipeshub:conversation.artifact_marker_contents */ SELECT m.content FROM conversation.chat_messages m
+        SQL(`/* pipeshub:conversation.artifact_marker_contents */ SELECT m.content FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = $2::text AND m.seq <= $3 AND m.removed_at IS NULL AND m.sender_id IS NULL
-            AND strpos(m.content, '::artifact[') > 0 AND ${IN_OWNERS_TIME}
-          ORDER BY m.seq`,
+            AND strpos(m.content, '::artifact[') > 0 AND @{OWNERS_TIME}
+          ORDER BY m.seq`),
         [k.orgId, sid, lastSeq],
       );
       return rows.map((r) => r.content);
