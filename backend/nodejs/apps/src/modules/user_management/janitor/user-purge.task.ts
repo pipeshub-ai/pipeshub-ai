@@ -202,7 +202,8 @@ const parseResult = (raw: unknown): PurgeResult | null => {
     if (!value || typeof value !== 'object' || !('state' in value)) return null;
     // Answers stored twice could not be read before, so one that names no request can be older than the request that
     // waits now. It counts as missing and the purge is asked for again. A preview erases nothing: it stays readable.
-    const twice = typeof raw === 'string' && typeof JSON.parse(raw) === 'string';
+    const twice =
+      typeof raw === 'string' && typeof JSON.parse(raw) === 'string';
     if (twice && !('requestedAt' in value) && value.state !== 'dryRun')
       return null;
     return value as PurgeResult;
