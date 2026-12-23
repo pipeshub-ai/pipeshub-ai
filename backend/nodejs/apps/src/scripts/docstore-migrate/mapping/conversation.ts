@@ -93,6 +93,7 @@ export const MESSAGE_HARNESS_FIELDS = [
   'command',
   'earlierResults',
   'sourcesRead',
+  'filesPutBy',
 ];
 
 const jsonArray = (col: string, path: string): FieldMap => ({

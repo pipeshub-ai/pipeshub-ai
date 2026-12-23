@@ -198,6 +198,21 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
     // Moves on every write that changes the row's text (`content`, `parts`); absent on a row never rewritten (0).
     // Read only by `currentPartVersions`, never returned in a response.
     contentRev: { type: Number, select: false },
+    // Who put files on the question when that is not its writer: an edit's new files are the editor's, and a question
+    // asked again keeps whose files it carried. Decides who the files open for; never returned in a response.
+    filesPutBy: {
+      type: [
+        new Schema(
+          {
+            recordId: { type: String, required: true },
+            userId: { type: String, required: true },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+      select: false,
+    },
     // A removed row stays, emptied, as a marker that it changed; every read skips it (NOT_REMOVED).
     removedAt: { type: Date },
     removedBy: { type: Schema.Types.ObjectId },

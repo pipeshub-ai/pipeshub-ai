@@ -179,6 +179,19 @@ class TestGalleryList:
         with pytest.raises(ArtifactNotFoundError):
             await service.get(_actor(), "art-1")
 
+        # In more chats than are looked through: the list goes on without it, opening it is an error.
+        chats.opens, chats.undecided = {("org-1", "auth-user-1", "art-2")}, {"art-1"}
+        graph.edges["permission"] += [
+            {"from_id": "user-key-2", "from_collection": "users", "to_id": "art-2", "role": "OWNER"},
+            reader_edge("user-key-1", "art-2", direct=False, chat=True, now=1),
+        ]
+        graph.list_accessible_artifacts = AsyncMock(
+            side_effect=lambda **_: ([dict(row), {**row, "id": "art-2"}], {"mine": 0, "shared": 2}))
+        page = await service.list(_actor(), ArtifactListQuery())
+        assert ([i.artifact_id for i in page.items], page.total_count) == (["art-2"], 1)
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await service.get(_actor(), "art-1")
+
         chats.failure = ConnectionError("refused")
         with pytest.raises(PermissionVerificationUnavailableError):
             await service.list(_actor(), ArtifactListQuery())

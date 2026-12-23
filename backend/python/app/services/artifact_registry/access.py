@@ -16,6 +16,7 @@ import logging
 from typing import Any
 
 from app.config.constants.arangodb import CollectionNames
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.authz.chat_content_access import (
     ChatContentAccess,
     get_chat_content_access,
@@ -233,9 +234,12 @@ class AccessPolicy:
 
     async def _still_open(self, actor: Actor, user_key: str, artifact_id: str, edge: dict[str, Any]) -> bool:
         """Whether a reader's edge grants now: a direct share does, a chat's while the reader may open the chat."""
-        return is_direct_share(edge) or not await closed_chat_files(
-            self._graph_provider, user_key, actor.org_id, [artifact_id],
-        )
+        if is_direct_share(edge):
+            return True
+        found = await closed_chat_files(self._graph_provider, user_key, actor.org_id, [artifact_id])
+        if found.undecided:
+            raise PermissionVerificationUnavailableError()
+        return not found.closed
 
     async def _authorize(
         self, actor: Actor, artifact_id: str, *, require_owner: bool,

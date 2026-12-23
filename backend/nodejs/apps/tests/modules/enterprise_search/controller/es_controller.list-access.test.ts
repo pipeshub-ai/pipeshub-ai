@@ -271,6 +271,41 @@ describe('es_controller list surfaces', () => {
     })
   })
 
+  it('no list tells anyone whose chat it was before a hand-over, and other metadata stays', async () => {
+    const EARLIER = String(oid())
+    const metadata = { forkedFromConversationId: 'source-1', handedOver: [{ from: EARLIER, seq: 3 }] }
+    const seed = (): void => {
+      const store = seedWorld()
+      sinon.stub(ChatSessionMessage, 'aggregate').resolves([])
+      sinon.stub(ChatSession, 'aggregate').callsFake((async ([stage]: [{ $match: Filter }]) =>
+        ChatSession.find(stage.$match as never).lean().exec()) as never)
+      const shared = { orgId: ORG, userId: OWNER, initiator: OWNER, isShared: true, sharedWith: [{ userId: READER, accessLevel: 'read' }], metadata }
+      store.addSession({ ...shared, title: 'archived handed over', isArchived: true, archivedBy: OWNER })
+      store.addSession({ ...shared, title: 'handed over' })
+      store.addSession({ ...shared, title: 'agent handed over', sessionType: 'agent', agentKey: AGENT_KEY })
+    }
+    const routes: Array<[JsonHandler, Parameters<typeof withListScope>[1], Parameters<typeof withListScope>[2], Parameters<typeof call>[2]]> = [
+      [controller.getAllConversations as JsonHandler, 'chat', chatListScope, { query: { source: 'owned' } }],
+      [controller.getAllConversations as JsonHandler, 'chat', chatListScope, { query: { source: 'shared' } }],
+      [controller.listAllArchivesConversation(appConfig) as JsonHandler, 'chat', chatArchivesScope, {}],
+      [controller.searchArchivedConversations(appConfig) as JsonHandler, 'chat', chatArchivesScope, { query: { search: 'archived' } }],
+      [controller.getAllAgentConversations as JsonHandler, 'agent', agentListScope, { params: { agentKey: AGENT_KEY } }],
+    ]
+    let listed = 0
+    for (const [handler, kind, scope, request] of routes) {
+      for (const user of [OWNER, READER]) {
+        seed()
+        const wire = JSON.stringify((await call(withListScope(handler, kind, scope, DEFAULT_SCOPE), user, request)).body)
+        expect(wire).to.not.include(EARLIER)
+        expect(wire).to.not.include('handedOver"')
+        if (wire.includes('source-1')) listed += 1
+        sinon.restore()
+        sinon.stub(ProjectsFeature, 'isEnabled').resolves(true)
+      }
+    }
+    expect(listed, 'lists that showed the chat').to.be.greaterThan(3)
+  })
+
   describe("an archive row of a chat the caller does not own carries no sharedWith", () => {
     const archivedSharedRow = async (route: 'archives' | 'search', user: Types.ObjectId): Promise<Row> => {
       seedWorld()

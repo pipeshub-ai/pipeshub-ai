@@ -908,6 +908,18 @@ describe('es_controller agent-chat sharing: read-only for recipients, owner-only
       expect(asOwner.status).to.equal(200)
     })
 
+    it('neither the owner nor a recipient is told whose chat it was before a hand-over', async () => {
+      const s = setup()
+      shareWith(s, RECIPIENT)
+      const earlier = String(oid())
+      s.store.session(s.agentChatId)?.set({ metadata: { note: 'kept', handedOver: [{ from: earlier, seq: 1 }] } })
+      for (const user of [owner, recipient]) {
+        const out = await callJson(getHandler(), request(user, agentParams(s)))
+        expect(out.status).to.equal(200)
+        expect(JSON.stringify(out.body)).to.not.include(earlier)
+      }
+    })
+
     it('the plain-chat read route does not expose an agent chat shared with the recipient', async () => {
       const s = setup()
       shareWith(s, RECIPIENT)

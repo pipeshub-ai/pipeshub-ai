@@ -114,6 +114,17 @@ describe('HarnessConversationWriter', () => {
     expect(update.firstCall.args).to.deep.equal([{ _id: run.sessionId, orgId: run.orgId }, { $inc: { nextSeq: 1, rev: 1 } }, { session: tx }]);
   });
 
+  it('a question asked again is stored with whose files it carries', async () => {
+    const { rows } = session(stored);
+    const filesPutBy = [{ recordId: 'file-1', userId: '507f191e810c19729de860ec' }];
+    await new HarnessConversationWriter().appendUserTurn(
+      { orgId: run.orgId, sessionId: run.sessionId } as never,
+      { query: 'again?', chatMode: 'quick', attachments: [{ recordId: 'file-1' }], filesPutBy },
+      { id: 'tx' } as never,
+    );
+    expect(rows()[0]!.filesPutBy).to.deep.equal(filesPutBy);
+  });
+
   it('stores an answer as the legacy row writer does: each row stamped from the session, the answer sealed', async () => {
     const { update, rows } = session(stored);
     await new HarnessConversationWriter().saveRunTranscript(

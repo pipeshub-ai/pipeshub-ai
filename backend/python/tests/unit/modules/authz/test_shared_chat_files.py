@@ -12,6 +12,7 @@ from app.modules.authz import shared_chat_files
 from app.modules.authz.shared_chat_files import closed_chat_files
 from app.services.artifact_registry.access import reader_edge
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.utils.chat_helpers import accessible_node_ids
 from tests.support.shared_chats import SharedChats
 
 ORG, OTHER_ORG = "org-1", "org-2"
@@ -128,10 +129,42 @@ async def test_no_answer_is_an_outage_never_access(chats: SharedChats) -> None:
         await _opens(provider)
 
 
-async def test_a_malformed_answer_is_an_outage_too(chats: SharedChats, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("app.services.janitor.node_call.post_to_node", AsyncMock(return_value={}))
+@pytest.mark.parametrize("answer", [{}, {"readable": [FILE]}, {"undecided": []}])
+async def test_a_malformed_answer_is_an_outage_too(
+    chats: SharedChats, monkeypatch: pytest.MonkeyPatch, answer: dict[str, list[str]],
+) -> None:
+    monkeypatch.setattr("app.services.janitor.node_call.post_to_node", AsyncMock(return_value=answer))
     with pytest.raises(PermissionVerificationUnavailableError):
         await _opens(_provider(SHARED))
+
+
+async def test_an_undecided_file_is_left_out_of_a_list_and_is_an_error_to_open(
+    chats: SharedChats, caplog: pytest.LogCaptureFixture,
+) -> None:
+    provider = _provider({**SHARED, MADE: [_edge(BOB, "OWNER"), _edge(CAROL)]})
+    chats.opens, chats.undecided = {(ORG, "u-carol", MADE)}, {FILE}
+    with caplog.at_level("WARNING"):
+        found = await provider.check_access(CAROL, ORG, node_ids=[FILE, MADE], virtual_record_ids=[f"v-{FILE}"])
+    assert (found.node_ids, found.records_by_vrid, found.undecided) == ({MADE}, {}, {FILE})
+    [line] = [r.getMessage() for r in caplog.records if "too many chats" in r.getMessage()]
+    assert line.endswith(": 1")
+    assert not any(name in line for name in (FILE, "u-carol", "u-bob", ORG))
+    assert await provider.filter_accessible_record_ids([FILE, MADE], "u-carol", ORG) == {MADE}
+
+    assert found.opens(MADE)
+    assert not found.opens("no-such-file")
+    with pytest.raises(PermissionVerificationUnavailableError):
+        found.opens(FILE)
+    # A list of one is still a list.
+    assert await accessible_node_ids(provider, {FILE}, "u-carol", ORG) == set()
+    with pytest.raises(PermissionVerificationUnavailableError):
+        await accessible_node_ids(provider, {FILE}, "u-carol", ORG, opening=True)
+
+
+async def test_a_file_one_chat_opens_is_decided(chats: SharedChats) -> None:
+    chats.opens, chats.undecided = {(ORG, "u-carol", FILE)}, {FILE}
+    found = await _provider(SHARED).check_access(CAROL, ORG, node_ids=[FILE])
+    assert found.opens(FILE)
 
 
 NO_OWNER = pytest.mark.parametrize("edges", [
@@ -194,5 +227,5 @@ async def test_a_long_list_is_asked_in_pages(chats: SharedChats) -> None:
     files = {f"f{i}": [_edge(BOB, "OWNER"), _edge(CAROL)] for i in range(450)}
     chats.opens = {(ORG, "u-carol", "f0"), (ORG, "u-carol", "f449")}
     closed = await closed_chat_files(_provider(files), CAROL, ORG, files)
-    assert set(files) - closed == {"f0", "f449"}
+    assert set(files) - closed.closed == {"f0", "f449"}
     assert [len(asked["files"]) for asked in chats.asked] == [200, 200, 50]

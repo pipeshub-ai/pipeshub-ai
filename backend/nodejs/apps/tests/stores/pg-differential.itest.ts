@@ -203,7 +203,7 @@ async function script(r: Repos, step: <T>(label: string, p: Promise<T>) => Promi
   await step('deleteMessages markers', conv.deleteMessages(marked.map((m) => m._id), ORG));
   const q1 = await step('append question to edit', conv.appendMessages(s3._id, ORG, [userMsg('first words', { attachments: [{ recordId: 'att-7' }] })]));
   await step('updateUserQueryContent', conv.updateUserQueryContent(q1[0]!._id, ORG, s3._id, 'edited words'));
-  await step('updateUserQueryContent with files', conv.updateUserQueryContent(q1[0]!._id, ORG, s3._id, 'edited again', [{ recordId: 'att-8', recordName: 'b.pdf' }]));
+  await step('updateUserQueryContent with files', conv.updateUserQueryContent(q1[0]!._id, ORG, s3._id, 'edited again', { attachments: [{ recordId: 'att-8', recordName: 'b.pdf' }], putBy: ALICE }));
   await step('updateUserQueryContent unknown', conv.updateUserQueryContent(newId(), ORG, s3._id, 'x'));
 
   // ---- archive, delete, project links

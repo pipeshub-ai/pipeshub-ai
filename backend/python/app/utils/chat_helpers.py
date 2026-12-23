@@ -1955,6 +1955,7 @@ async def accessible_node_names(
     org_id: str,
     *,
     with_placeholders: bool = False,
+    opening: bool = False,
     timeout: float | None = None,
 ) -> dict[str, str]:
     """The nodes among ``node_ids`` (records, record groups, apps) the user may
@@ -1965,8 +1966,10 @@ async def accessible_node_names(
     A placeholder record is left out: it is shown in listings, but it is not a
     record to read, so a caller that serves a record's content or metadata gets
     the same answer as for one the user cannot read. ``with_placeholders`` keeps
-    placeholders in, for a caller that only names related records. ``timeout``
-    is the check's limit per statement (``check_access``)."""
+    placeholders in, for a caller that only names related records. ``opening``
+    is for a caller about to open what it asks about: a record the check could
+    not decide raises, where a list goes on without it. ``timeout`` is the
+    check's limit per statement (``check_access``)."""
     if not node_ids or not user_id or not org_id:
         return {}
     from app.edition_config import user_lookup_scope
@@ -1981,6 +1984,8 @@ async def accessible_node_names(
     found = await graph_provider.check_access(
         user_key, org_id, node_ids=node_ids, **({"timeout": timeout} if timeout is not None else {}),
     )
+    if opening and found.undecided:
+        raise PermissionVerificationUnavailableError()
     ids = found.node_ids if with_placeholders else found.node_ids - found.placeholder_ids
     return {node_id: found.names.get(node_id, "") for node_id in ids}
 
@@ -1992,10 +1997,11 @@ async def accessible_node_ids(
     org_id: str,
     *,
     with_placeholders: bool = False,
+    opening: bool = False,
 ) -> set[str]:
     """The subset of ``node_ids`` the user may access (``accessible_node_names``)."""
     return set(await accessible_node_names(
-        graph_provider, node_ids, user_id, org_id, with_placeholders=with_placeholders,
+        graph_provider, node_ids, user_id, org_id, with_placeholders=with_placeholders, opening=opening,
     ))
 
 

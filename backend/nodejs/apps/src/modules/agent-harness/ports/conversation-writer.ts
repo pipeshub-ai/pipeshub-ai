@@ -1,3 +1,4 @@
+import type { FilePutBy } from '../../enterprise_search/types/conversation.interfaces';
 import type { RunCommand } from '../domain/commands';
 import { HarnessRun } from '../domain/execution';
 import type { TurnLabel } from '../domain/turn-labels';
@@ -13,6 +14,8 @@ export interface UserTurn {
   appliedFilters?: Record<string, unknown>;
   chatMode: string;
   attachments: Array<Record<string, unknown>>;
+  /** Whose files a question asked again carries: they stay theirs, whoever asks it now. */
+  filesPutBy?: FilePutBy[];
   /** A collaborator sent it (SS2): recorded so history knows whose turn it is. */
   senderId?: string;
   /** The /command `query` was expanded from (SLASH1); a regenerate asks the same text again. */

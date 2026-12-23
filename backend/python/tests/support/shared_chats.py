@@ -12,10 +12,12 @@ if TYPE_CHECKING:
 
 
 class SharedChats:
-    """Stands in for Node's route: ``opens`` holds the (org, reader's user id, record id) a live chat opens now."""
+    """Stands in for Node's route: ``opens`` holds the (org, reader's user id, record id) a live chat opens now,
+    ``undecided`` the record ids that are in more chats than it looks through."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.opens: set[tuple[str, str, str]] = set()
+        self.undecided: set[str] = set()
         self.asked: list[dict[str, Any]] = []
         self.failure: BaseException | None = None
         monkeypatch.setattr("app.services.janitor.node_call.post_to_node", self._answer)
@@ -28,4 +30,7 @@ class SharedChats:
         if self.failure:
             raise self.failure
         asked = [file["recordId"] for file in body["files"]]
-        return {"readable": [rid for rid in asked if (org_id, body["readerId"], rid) in self.opens]}
+        return {
+            "readable": [rid for rid in asked if (org_id, body["readerId"], rid) in self.opens],
+            "undecided": [rid for rid in asked if rid in self.undecided],
+        }

@@ -93,6 +93,11 @@ class TestAuthorizeReadWrite:
                 await read(actor, "art-1")
         assert not await policy.opens_every_version(actor, "art-1")
 
+        chats.undecided = {"art-1"}  # in more chats than are looked through: no "yes", and no "no" either
+        for read in (policy.authorize_read, policy.authorize_version, policy.readable_versions):
+            with pytest.raises(PermissionVerificationUnavailableError):
+                await read(actor, "art-1")
+
         chats.failure = ConnectionError("refused")
         for read in (policy.authorize_read, policy.authorize_version, policy.readable_versions):
             with pytest.raises(PermissionVerificationUnavailableError):

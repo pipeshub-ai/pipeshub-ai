@@ -26,7 +26,8 @@ import { toPlain } from '../../plain';
 import { sessionOf } from '../../mongo';
 import type { Tx } from '../../uow';
 import { orgOfCall } from '../mongo-org';
-import type { MessageDto, NewMessage } from '../types';
+import { filesPutByAfterEdit } from '../chat-files';
+import type { MessageDto, NewMessage, QuestionFiles } from '../types';
 import { appendChanges, inChangeUnit } from '../change-rows/mongo';
 
 type Session = ClientSession | null | undefined;
@@ -89,10 +90,12 @@ const textOf = (row: { content?: unknown; parts?: unknown }): string =>
 
 /** A message row as it leaves the store: never with its label, which no caller returns to a client. */
 export const messageOf = (doc: unknown): MessageDto => {
-  // The content revision is read by `currentPartVersions` alone; a write that hands the row back may carry it.
-  const { contentRev: _contentRev, ...row } = toPlain<
-    MessageDto & { contentRev?: number }
-  >(doc);
+  // The content revision and who put the files there stay in the store; a write that hands the row back may carry them.
+  const {
+    contentRev: _contentRev,
+    filesPutBy: _filesPutBy,
+    ...row
+  } = toPlain<MessageDto & { contentRev?: number; filesPutBy?: unknown }>(doc);
   return withoutLabelFields(row);
 };
 
@@ -484,7 +487,7 @@ export async function rewriteQuestion(
   orgId: string,
   sessionId: string,
   content: string,
-  attachments: unknown,
+  files: QuestionFiles | undefined,
   tx?: Tx,
   onRewritten?: (textChanged: boolean) => void,
 ): Promise<MessageDto | null> {
@@ -504,10 +507,25 @@ export async function rewriteQuestion(
     messageType: 'user_query',
     ...NOT_REMOVED,
   };
+  const before =
+    typeof files?.putBy === 'string'
+      ? await ChatSessionMessage.findOne(question, {
+          'attachments.recordId': 1,
+          filesPutBy: 1,
+        })
+          .session(session ?? null)
+          .lean<{ attachments?: unknown; filesPutBy?: unknown }>()
+      : null;
   const $set: Record<string, unknown> = {
     content,
     changeRev,
-    ...(attachments ? { attachments } : {}),
+    ...(files && {
+      attachments: files.attachments,
+      filesPutBy:
+        typeof files.putBy === 'string'
+          ? filesPutByAfterEdit(before ?? {}, files.attachments, files.putBy)
+          : files.putBy,
+    }),
   };
   // New text is a new version; the same text written again (with new files, say) keeps the one it has. Without a
   // transaction the text can change between the two tries, so they are tried again.

@@ -1,3 +1,4 @@
+import type { FilePutBy } from '../../../modules/enterprise_search/types/conversation.interfaces';
 import type { ChatFileRef, ChatHoldingFiles } from './types';
 
 /** The session metadata key that says whom a chat was taken over from (`transferOwners`). */
@@ -9,7 +10,7 @@ interface HandOver {
   seq: number;
 }
 
-/** A row that attaches a file (`author`: who sent it, where the row says so) or cites one. */
+/** A file on a row (`author`: who put it there, where the row says so). */
 export interface FileRow {
   sessionId: string;
   recordId: string;
@@ -27,10 +28,103 @@ export interface FileChat {
 const handOversOf = (stored: unknown): HandOver[] =>
   Array.isArray(stored) ? (stored as HandOver[]) : [];
 
+/** Whose chat it was when its row `seq` was written. */
+const ownerAt = (
+  chat: Pick<FileChat, 'ownerId' | 'handedOver'>,
+  seq: number,
+): string =>
+  handOversOf(chat.handedOver).find((h) => seq <= h.seq)?.from ?? chat.ownerId;
+
+/** A session's metadata without its hand-overs, which name earlier owners: only `chatsHolding` reads them. */
+export function withoutHandOvers<T extends object>(session: T): T {
+  const { metadata, ...rest } = session as T & { metadata?: unknown };
+  const entries =
+    metadata instanceof Map
+      ? [...(metadata as Map<string, unknown>)]
+      : Object.entries((metadata ?? {}) as Record<string, unknown>);
+  if (!entries.some(([key]) => key === HANDED_OVER)) return session;
+  const kept = entries.filter(([key]) => key !== HANDED_OVER);
+  const shown: unknown = {
+    ...rest,
+    ...(kept.length > 0 && {
+      metadata:
+        metadata instanceof Map ? new Map(kept) : Object.fromEntries(kept),
+    }),
+  };
+  return shown as T;
+}
+
+/** What a row says of who wrote it; ids as either store reads them. */
+export interface RowAuthorship {
+  senderId?: unknown;
+  authorUserId?: unknown;
+  requestedBy?: unknown;
+  /** Copied into a fork: whoever asked in the original did not put its files in this chat. */
+  copied?: boolean | null;
+}
+
+/** Who a row names as its writer; null when it names no one, which makes it the chat owner's. */
+export function writerOf(row: RowAuthorship): string | null {
+  const id =
+    row.senderId ??
+    row.authorUserId ??
+    (row.copied === true ? null : row.requestedBy);
+  return id === undefined || id === null
+    ? null
+    : (id as { toString(): string }).toString();
+}
+
+/** Stored entries of `filesPutBy`; anything else says nothing. */
+export const putByOf = (stored: unknown): FilePutBy[] =>
+  Array.isArray(stored) ? (stored as FilePutBy[]) : [];
+
+const recordIdsOf = (attachments: unknown): string[] =>
+  Array.isArray(attachments)
+    ? (attachments as Array<{ recordId: string }>).map((a) => a.recordId)
+    : [];
+
+/** Who put each file on a question there: as noted when it was put, else the question's writer. */
+export function whoPutFiles(
+  question: RowAuthorship & {
+    seq: number;
+    attachments?: unknown;
+    filesPutBy?: unknown;
+  },
+  chat: Pick<FileChat, 'ownerId' | 'handedOver'>,
+): FilePutBy[] {
+  const noted = new Map(
+    putByOf(question.filesPutBy).map((f) => [f.recordId, f.userId]),
+  );
+  const writer = writerOf(question) ?? ownerAt(chat, question.seq);
+  return [...new Set(recordIdsOf(question.attachments))].map((recordId) => ({
+    recordId,
+    userId: noted.get(recordId) ?? writer,
+  }));
+}
+
 /**
- * Which of `files` each of `chats` holds for the file's own owner. A row speaks for whoever sent it: the author it
- * names, else the person whose chat it was when it was written. So a chat handed over keeps the files its earlier owner
- * put in it, and an id someone else names, the new owner included, counts for nothing. The chat a file was made in
+ * `filesPutBy` of a question whose files an edit replaces with `next`: a file it already had keeps its entry, or none,
+ * and every other is the editor's, whoever wrote the question.
+ */
+export function filesPutByAfterEdit(
+  before: { attachments?: unknown; filesPutBy?: unknown },
+  next: readonly { recordId: string }[],
+  editorId: string,
+): FilePutBy[] {
+  const had = new Set(recordIdsOf(before.attachments));
+  const noted = new Map(
+    putByOf(before.filesPutBy).map((f) => [f.recordId, f.userId]),
+  );
+  return [...new Set(recordIdsOf(next))].flatMap((recordId) => {
+    const userId = had.has(recordId) ? noted.get(recordId) : editorId;
+    return userId === undefined ? [] : [{ recordId, userId }];
+  });
+}
+
+/**
+ * Which of `files` each of `chats` holds for the file's own owner. A file on a row counts for whoever put it there: the
+ * person the row names, else the one whose chat it was when the row was written. So a chat handed over keeps the files
+ * its earlier owner put in it, and an id someone else names, the new owner included, counts for nothing. The chat a file was made in
  * counts while it is, or was, the file owner's.
  */
 export function chatsHolding(
@@ -40,17 +134,22 @@ export function chatsHolding(
 ): ChatHoldingFiles[] {
   const ownerOfFile = new Map(files.map((f) => [f.recordId, f.ownerId]));
   const rowsOf = new Map<string, FileRow[]>();
-  for (const row of rows)
-    rowsOf.set(row.sessionId, [...(rowsOf.get(row.sessionId) ?? []), row]);
+  for (const row of rows) {
+    const known = rowsOf.get(row.sessionId);
+    if (known) known.push(row);
+    else rowsOf.set(row.sessionId, [row]);
+  }
   return chats.flatMap(({ sessionId, agentKey, ownerId, handedOver }) => {
-    const handOvers = handOversOf(handedOver);
-    const ownerAt = (seq: number): string =>
-      handOvers.find((h) => seq <= h.seq)?.from ?? ownerId;
-    const owners = new Set([ownerId, ...handOvers.map((h) => h.from)]);
+    const owners = new Set([
+      ownerId,
+      ...handOversOf(handedOver).map((h) => h.from),
+    ]);
     const recordIds = new Set([
       ...(rowsOf.get(sessionId) ?? [])
         .filter(
-          (r) => ownerOfFile.get(r.recordId) === (r.author ?? ownerAt(r.seq)),
+          (r) =>
+            ownerOfFile.get(r.recordId) ===
+            (r.author ?? ownerAt({ ownerId, handedOver }, r.seq)),
         )
         .map((r) => r.recordId),
       ...files

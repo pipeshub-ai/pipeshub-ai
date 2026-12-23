@@ -23,6 +23,7 @@ from app.harness.contracts.generated.pipeshub.citation_source import (
 )
 from app.models.entities import Record, RecordType
 from app.modules.authz.chat_content_access import NoChatContentAccess
+from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.services.record_content.authorizer import TieredRecordAuthorizer
 from app.services.record_content.models import (
     RecordAccessDeniedError,
@@ -141,6 +142,16 @@ async def test_an_actor_without_a_user_node_reads_nothing(graph, access):
             await authorizer.authorize(_make_actor(), _make_record())
 
     assert access.asked_about == []
+
+
+@pytest.mark.asyncio
+async def test_a_record_the_check_could_not_decide_is_an_outage_to_open_and_left_out_of_a_batch(graph) -> None:
+    graph.check_access = AsyncMock(return_value=AccessCheck(node_ids=frozenset({"rec2"}), undecided=frozenset({"rec1"})))
+    authorizer = TieredRecordAuthorizer(graph)
+    with pytest.raises(RecordContentUnavailableError):
+        await authorizer.authorize(_make_actor(), _make_record())
+    graph.get_typed_records_batch = AsyncMock(return_value={rid: _make_record(record_id=rid) for rid in ("rec1", "rec2")})
+    assert await authorizer.readable(_make_actor(), ["rec1", "rec2"]) == {"rec2"}
 
 
 @pytest.mark.asyncio

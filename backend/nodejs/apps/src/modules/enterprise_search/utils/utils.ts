@@ -68,6 +68,7 @@ import {
   type TurnSessionPatch,
   type NewMessage,
   type NewSessionError,
+  type QuestionFiles,
   type SessionActor,
   type SessionScope,
   type RunStateChange,
@@ -537,7 +538,7 @@ export const updateMessageById = async (
 
 /**
  * Rewrite a stored `user_query` row, used when the user edits the last question and regenerates its answer. Only
- * `content` changes, and `attachments` when the edit replaced them (omitted keeps the stored files); mentions and seq
+ * `content` changes, and the files when the edit replaced them (omitted keeps the stored ones); mentions and seq
  * stay as they were. Scoped to the conversation, so an id from anywhere else matches nothing. The row gets a fresh
  * change stamp, so a reader that already holds it learns of the edit.
  */
@@ -547,14 +548,14 @@ export const updateUserQueryContent = (
   sessionId: { toString(): string } | string,
   orgId: { toString(): string } | string,
   tx?: Tx | null,
-  attachments?: IChatAttachmentRef[],
+  files?: QuestionFiles,
 ): Promise<MessageDto | null> =>
   getConversationRepository().updateUserQueryContent(
     String(messageId),
     String(orgId),
     String(sessionId),
     content,
-    attachments,
+    files,
     tx ?? undefined,
   );
 

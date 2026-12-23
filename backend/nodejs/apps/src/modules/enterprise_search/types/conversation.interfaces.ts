@@ -6,7 +6,10 @@ import type { RunCommand } from '../../agent-harness/domain/commands';
 import type { SourcesRead } from '../../agent-harness/domain/sources-read';
 import type { CutShortReason } from '../../agent-harness/contracts/generated/core/enums';
 import type { OutcomeView } from '../../agent-harness/projection/outcome-view';
-import type { CouldNotDoView, NotFoundView } from '../../agent-harness/projection/timeline';
+import type {
+  CouldNotDoView,
+  NotFoundView,
+} from '../../agent-harness/projection/timeline';
 import type {
   AnswerProvenance,
   LabelHistoryEntry,
@@ -88,11 +91,11 @@ interface IMessageMetadata {
 
 // Reference data item for follow-up queries (stores IDs that were in the response)
 export interface IReferenceDataItem {
-  name?: string;        // Display name shown to user
-  id?: string;         // Technical ID (numeric ID, UUID, etc.)
-  type?: string;       // Item type (e.g., "project", "issue", "file", "notebook", "page")
-  app?: string;        // Application name (jira, confluence, sharepoint, slack, drive, gmail, etc.)
-  webUrl?: string;     // Web URL to open the item in the browser
+  name?: string; // Display name shown to user
+  id?: string; // Technical ID (numeric ID, UUID, etc.)
+  type?: string; // Item type (e.g., "project", "issue", "file", "notebook", "page")
+  app?: string; // Application name (jira, confluence, sharepoint, slack, drive, gmail, etc.)
+  webUrl?: string; // Web URL to open the item in the browser
   /** App-specific fields (e.g. key for Jira, siteId for SharePoint) — extend without schema churn */
   metadata?: Record<string, string>;
 }
@@ -147,6 +150,11 @@ export interface IChatAttachmentRef {
   source?: 'upload' | 'paste-text';
   /** The upload was erased with another conversation that carried it (QA-15G); set by the server only. */
   removed?: boolean;
+}
+/** Who put a file on a question, noted where the question itself does not say it (`filesPutBy`). */
+export interface FilePutBy {
+  recordId: string;
+  userId: string;
 }
 export interface IToolCallItem {
   toolName: string;
@@ -299,7 +307,14 @@ export interface IUnavailableTool {
 }
 
 export interface IMessage {
-  messageType: 'user_query' | 'bot_response' | 'error' | 'feedback' | 'system' | 'tool_call' | 'note';
+  messageType:
+    | 'user_query'
+    | 'bot_response'
+    | 'error'
+    | 'feedback'
+    | 'system'
+    | 'tool_call'
+    | 'note';
   content: string;
   contentFormat?: 'MARKDOWN' | 'JSON' | 'HTML';
   /** Set on a `bot_response` persisted from a cancelled/disconnected run. */
@@ -422,12 +437,12 @@ export interface IConversation {
   lastActivityAt?: Number;
   tags?: Types.ObjectId[];
   conversationSource:
-  | 'enterprise_search'
-  | 'records'
-  | 'connectors'
-  | 'internet_search'
-  | 'personal_kb_search'
-  | 'agent';
+    | 'enterprise_search'
+    | 'records'
+    | 'connectors'
+    | 'internet_search'
+    | 'personal_kb_search'
+    | 'agent';
   conversationSourceRecordId?: Types.ObjectId;
   conversationSourceConnectorIds?: Types.ObjectId[];
   conversationSourceRecordType?: string;
@@ -645,14 +660,15 @@ export interface IChatSessionMessage extends IMessage {
   changeRev?: number;
   /** Moves on every write of the row's text; absent on a row never rewritten. Not selected by default. */
   contentRev?: number;
+  /** Who put files on the question when that is not its writer. Not selected by default. */
+  filesPutBy?: FilePutBy[];
   /** Set on a removed row, which stays only as an emptied marker. */
   removedAt?: Date;
   removedBy?: Types.ObjectId;
 }
 
 export interface IChatSessionMessageDocument
-  extends Document,
-    IChatSessionMessage {
+  extends Document, IChatSessionMessage {
   // Document methods are inherited
 }
 
@@ -665,11 +681,7 @@ export interface AIServiceResponse<T> {
 }
 
 export type AnswerMatchType =
-  | 'Exact Match'
-  | 'Partial Match'
-  | 'No Match'
-  | 'Capability Card'
-  | 'Error';
+  'Exact Match' | 'Partial Match' | 'No Match' | 'Capability Card' | 'Error';
 
 export interface IAIResponse {
   answer: string;

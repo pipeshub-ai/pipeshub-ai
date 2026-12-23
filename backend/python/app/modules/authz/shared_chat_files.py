@@ -9,7 +9,8 @@ Their own file, and one shared with them directly, need no question.
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+import logging
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import TokenScopes
@@ -22,7 +23,9 @@ if TYPE_CHECKING:
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-__all__ = ["CHAT_FILE", "closed_chat_files", "without_closed_chat_files"]
+__all__ = ["CHAT_FILE", "ClosedChatFiles", "closed_chat_files", "without_closed_chat_files"]
+
+logger = logging.getLogger(__name__)
 
 # Set on an access row of a record outside every App that is a chat attachment or an artifact.
 CHAT_FILE = "chatFile"
@@ -37,36 +40,53 @@ _USERS = CollectionNames.USERS.value
 _RECORDS = CollectionNames.RECORDS.value
 
 
+class ClosedChatFiles(NamedTuple):
+    """The files not open to the user."""
+
+    #: Every file to leave out, the undecided ones included.
+    closed: set[str]
+    #: Files in more chats than Node looks through. A list leaves them out; whoever is asked to open one says that
+    #: access could not be checked, never "no".
+    undecided: set[str]
+
+
 async def without_closed_chat_files(
     graph: IGraphDBProvider, user_key: str, org_id: str, rows: list[dict[str, Any]], transaction: str | None = None,
-) -> list[dict[str, Any]]:
-    """The access check's ``rows`` without the files of chats the user can no longer open."""
+) -> tuple[list[dict[str, Any]], frozenset[str]]:
+    """The access check's ``rows`` without the files of chats the user can no longer open, and the ids left out
+    undecided."""
     files = [str(row["id"]) for row in rows if row.get(CHAT_FILE)]
     # Where graph edges grant no chat content, the installed access decides these files instead of the check.
     if not files or not get_chat_content_access().graph_grants_chat_content:
-        return rows
+        return rows, frozenset()
     # Without the user's key no one can say whose grant opened a file.
-    closed = await closed_chat_files(graph, user_key, org_id, files, transaction) if user_key else set(files)
-    return [row for row in rows if row["id"] not in closed]
+    if not user_key:
+        closed, undecided = set(files), set[str]()
+    else:
+        closed, undecided = await closed_chat_files(graph, user_key, org_id, files, transaction)
+    return [row for row in rows if row["id"] not in closed], frozenset(undecided)
 
 
 async def closed_chat_files(
     graph: IGraphDBProvider, user_key: str, org_id: str, record_ids: Iterable[str], transaction: str | None = None,
-) -> set[str]:
+) -> ClosedChatFiles:
     """Of chat files the user holds a grant on, those only a chat gave them and no chat opens to them now.
 
     Raises ``PermissionVerificationUnavailableError`` when the graph or Node can't say: never an answer."""
     try:
-        return await _closed(graph, user_key, org_id, list(dict.fromkeys(record_ids)), transaction)
+        found = await _closed(graph, user_key, org_id, list(dict.fromkeys(record_ids)), transaction)
     except PermissionVerificationUnavailableError:
         raise
     except Exception as exc:
         raise PermissionVerificationUnavailableError() from exc
+    if found.undecided:
+        logger.warning("Files in too many chats to check who may open them: %d", len(found.undecided))
+    return found
 
 
 async def _closed(
     graph: IGraphDBProvider, user_key: str, org_id: str, record_ids: list[str], transaction: str | None,
-) -> set[str]:
+) -> ClosedChatFiles:
     from app.services.artifact_registry.access import is_direct_share
     from app.services.chat_attachments.uploads import (
         UPLOADER_USER_FIELD,
@@ -87,7 +107,7 @@ async def _closed(
         if own and own.get("role") == "READER" and not is_direct_share(own):
             owners[record_id] = next((key for key, edge in by_user.items() if edge.get("role") == "OWNER"), None)
     if not owners:
-        return set()
+        return ClosedChatFiles(set(), set())
 
     people = {
         str(row["id"]): row["userId"]
@@ -115,17 +135,20 @@ async def _closed(
         for record_id, owner_id in owner_ids.items()
     ]
     if user_key not in people or not files:
-        return set(owners)
+        return ClosedChatFiles(set(owners), set())
     teams = [str(row["teamId"]) for row in await graph.get_user_team_roles(user_key, org_id)]
-    return set(owners) - await _open_now(graph, org_id, people[user_key], teams, files)
+    readable, undecided = await _open_now(graph, org_id, people[user_key], teams, files)
+    return ClosedChatFiles(set(owners) - readable, undecided - readable)
 
 
 async def _open_now(
     graph: IGraphDBProvider, org_id: str, reader_id: str, teams: list[str], files: list[dict[str, str]],
-) -> set[str]:
+) -> tuple[set[str], set[str]]:
+    """The files a chat opens to the reader now, and those Node could not decide."""
     from app.services.janitor.node_call import post_to_node
 
     readable: set[str] = set()
+    undecided: set[str] = set()
     for start in range(0, len(files), _ASK_CHUNK):
         async with asyncio.timeout(_ASK_TIMEOUT_SECONDS):
             answer = await post_to_node(
@@ -133,7 +156,8 @@ async def _open_now(
                 {"readerId": reader_id, "teamIds": teams, "files": files[start : start + _ASK_CHUNK]},
             )
         readable |= set(answer["readable"])
-    return readable
+        undecided |= set(answer["undecided"])
+    return readable, undecided
 
 
 async def _by_id(

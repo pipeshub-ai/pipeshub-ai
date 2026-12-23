@@ -3035,7 +3035,7 @@ async def get_record_content(
         else:
             # The one own-access check, `check_access` as the agent's fetch_record runs it; the fetch below reuses
             # its answer.
-            accessible = await accessible_node_ids(graph_provider, {record_id}, user_id, org_id)
+            accessible = await accessible_node_ids(graph_provider, {record_id}, user_id, org_id, opening=True)
         if record_id not in accessible:
             # Without own access, a live `full` publication may still disclose the record (P2.13).
             await _publication_raw_read(

@@ -1,9 +1,6 @@
 import type { NextFunction, Response } from 'express';
 import type { z } from 'zod';
-import {
-  BadRequestError,
-  ServiceUnavailableError,
-} from '../../../../../libs/errors/http.errors';
+import { BadRequestError } from '../../../../../libs/errors/http.errors';
 import type { AuthenticatedServiceRequest } from '../../../../../libs/middlewares/types';
 import { getConversationRepository } from '../../../../../libs/repositories/conversation';
 import { readableChatFilesSchema } from '../../../validators/es_validators';
@@ -11,7 +8,7 @@ import type { IConversationGuards } from '../http/conversation-guards';
 
 type Asked = z.infer<typeof readableChatFilesSchema>['body'];
 
-/** How many of the chats that hold one file are looked at, newest first, before the answer is "try again". */
+/** How many of the chats that hold one file are looked at, newest first, before the file is left undecided. */
 export const CHATS_PER_FILE_MAX = 100;
 const ASKED_AT_ONCE = 8;
 
@@ -20,13 +17,14 @@ const ASKED_AT_ONCE = 8;
  * (`listOwnedChatsHolding`), and that the reader may open by the rule its own read routes apply. Where only the chat's
  * owner sends messages, that is a chat of the file's owner or one handed over from them; where others may send too, a
  * file they attach is theirs and counts in that chat. A message names its attachments as its sender sent them, so an id
- * someone else puts in a chat opens nothing.
+ * someone else puts in a chat opens nothing. `undecided`: files in more chats than are looked at, none of which opened
+ * them: one not looked at may, so "no" would be a guess.
  */
 export async function filesReadableThroughChats(
   guards: Pick<IConversationGuards, 'readersAmong'>,
   orgId: string,
   { readerId, teamIds, files }: Asked,
-): Promise<string[]> {
+): Promise<{ readable: string[]; undecided: string[] }> {
   const chats = await getConversationRepository().listOwnedChatsHolding(
     orgId,
     files,
@@ -61,12 +59,10 @@ export async function filesReadableThroughChats(
     );
     opened.flat().forEach((id) => readable.add(id));
   }
-  // A chat not looked at may be the one that opens the file, so "no" would be a guess.
-  if ([...undecided].some((id) => !readable.has(id)))
-    throw new ServiceUnavailableError(
-      'PipesHub could not check who may open these files. Try again.',
-    );
-  return [...readable];
+  return {
+    readable: [...readable],
+    undecided: [...undecided].filter((id) => !readable.has(id)),
+  };
 }
 
 /**
@@ -86,9 +82,9 @@ export const readableChatFiles =
         throw new BadRequestError('Service token must carry orgId');
       const body = readableChatFilesSchema.shape.body.safeParse(req.body);
       if (!body.success) throw new BadRequestError('Invalid request payload');
-      res.status(200).json({
-        readable: await filesReadableThroughChats(guards, orgId, body.data),
-      });
+      res
+        .status(200)
+        .json(await filesReadableThroughChats(guards, orgId, body.data));
     } catch (error) {
       next(error);
     }

@@ -111,11 +111,21 @@ async def check(world: ChatFiles, chats: SharedChats) -> None:
     chats.opens = {("another-org", carol, world.id("attached"))}
     assert await world.opens("carol") == {"given", "own"}
     ids = [world.id(name) for name in FILES]
-    assert await closed_chat_files(world.graph, world.id("carol"), org, ids) == {
+    assert (await closed_chat_files(world.graph, world.id("carol"), org, ids)).closed == {
         world.id("attached"), world.id("made"), world.id("left"),
     }
 
     assert await world.opens("carol", org=f"other-{world.run}") == set()
+
+    # In too many chats to look through: a list goes on without it, opening it says access could not be checked.
+    chats.opens, chats.undecided = {(org, carol, world.id("made"))}, {world.id("attached")}
+    found = await world.graph.check_access(
+        world.id("carol"), org, node_ids=[world.id("attached"), world.id("made"), world.id("own")],
+    )
+    assert (found.node_ids, found.undecided) == ({world.id("made"), world.id("own")}, {world.id("attached")})
+    with pytest.raises(PermissionVerificationUnavailableError):
+        await world.graph.check_record_access_with_details(carol, org, world.id("attached"))
+    chats.undecided = set()
 
     chats.failure = ConnectionError("refused")
     with pytest.raises(PermissionVerificationUnavailableError):

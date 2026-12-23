@@ -191,6 +191,16 @@ class AccessCheck:
     placeholder_ids: frozenset[str] = frozenset()
     #: Each accessible asked node's current name, read by the same query.
     names: dict[str, str] = field(default_factory=dict)
+    #: Asked records left out of all the above because the check could not decide them (a file in too many chats).
+    #: A list goes on without them.
+    undecided: frozenset[str] = frozenset()
+
+    def opens(self, node_id: str) -> bool:
+        """Whether the user may access this one node, for a caller about to open it: an undecided one raises
+        ``PermissionVerificationUnavailableError`` instead of reading as "no"."""
+        if node_id in self.undecided:
+            raise PermissionVerificationUnavailableError()
+        return node_id in self.node_ids
 
 
 @dataclass(frozen=True)
@@ -9216,7 +9226,7 @@ class IGraphDBProvider(ABC):
                 **({"timeout": timeout} if timeout is not None else {}),
             )
             # Inside the same guard: a chat that can't be asked, or an edition's ancestor read that fails, is a check that could not answer.
-            rows = await without_closed_chat_files(self, user_key, org_id, rows, transaction)
+            rows, undecided = await without_closed_chat_files(self, user_key, org_id, rows, transaction)
             rows = await with_ancestors(self, org_id, rows, scopes)
         except NotImplementedError:
             raise
@@ -9253,6 +9263,7 @@ class IGraphDBProvider(ABC):
                 row["id"] for row in accessible_nodes if row.get("isPlaceholder")
             ),
             names={row["id"]: row.get("name") or "" for row in accessible_nodes},
+            undecided=undecided & asked_nodes,
         )
 
     async def _ref_link_rows(self, doc_ids: list[str], org_id: str | None = None) -> list[dict[str, Any]]:
@@ -10119,7 +10130,7 @@ class IGraphDBProvider(ABC):
             rows = await self._kh_v3_accessible_rows(
                 user_key, org_id, list(asked), [], access=None, transaction=transaction,
             )
-            rows = await without_closed_chat_files(self, user_key, org_id, rows, transaction)
+            rows, _ = await without_closed_chat_files(self, user_key, org_id, rows, transaction)
         except NotImplementedError:
             raise
         except Exception as exc:

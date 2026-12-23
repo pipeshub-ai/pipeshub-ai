@@ -92,6 +92,7 @@ import {
   AiSearchResponse,
   IAgentConversation,
   IAIResponse,
+  FilePutBy,
   IChatAttachmentRef,
   IChatSessionDocument,
   IMessage,
@@ -3238,6 +3239,7 @@ async function regenerateAnswersInternal(
       turnQuery !== null && cardEdit ? cardEdit.intermediateIds : [];
     const originalTitle = existingConversation.title;
     let editedQuestionSaved = false;
+    let filesBeforeEdit: FilePutBy[] = [];
     let answersReplaced = false;
     /** Set once the new answer stands for the turn, so the rows it replaced may go. */
     let turnAnswered = false;
@@ -3247,13 +3249,23 @@ async function regenerateAnswersInternal(
         turnAnswered = true;
         return;
       }
+      if (editedAttachments) {
+        filesBeforeEdit = await getConversationRepository().whoPutQuestionFiles(
+          String(existingConversation.orgId),
+          String(existingConversation._id),
+          shownQuestion._id,
+        );
+      }
       const editedRow = await updateUserQueryContent(
         shownQuestion._id,
         editedQuery,
         existingConversation._id,
         existingConversation.orgId,
         session,
-        editedAttachments,
+        editedAttachments && {
+          attachments: editedAttachments,
+          putBy: String(userId),
+        },
       );
       if (!editedRow) {
         throw new InternalServerError('Failed to save the edited question');
@@ -3298,7 +3310,10 @@ async function regenerateAnswersInternal(
           existingConversation._id,
           existingConversation.orgId,
           session,
-          editedAttachments ? (shownQuestion.attachments ?? []) : undefined,
+          editedAttachments && {
+            attachments: shownQuestion.attachments ?? [],
+            putBy: filesBeforeEdit,
+          },
         );
       } catch (err: unknown) {
         logger.error('Failed to put the original question back', {

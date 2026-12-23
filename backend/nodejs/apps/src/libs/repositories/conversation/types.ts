@@ -11,6 +11,7 @@
  * Methods are use cases, not filters. Who may do what (owner, shared member, project-visible) is decided inside the implementation.
  */
 import type {
+  FilePutBy,
   IAIModel,
   IAppliedFilters,
   IChatAttachmentRef,
@@ -542,6 +543,15 @@ export interface NewMessage extends Omit<IMessage, 'citations'> {
     excerpt?: string;
     context?: string;
   }>;
+  /** Who put files on the question when that is not its writer; stored, never read back with the row. */
+  filesPutBy?: FilePutBy[];
+}
+
+/** The files an edit gives a question. */
+export interface QuestionFiles {
+  attachments: IChatAttachmentRef[];
+  /** Who puts them there; or, to put an earlier version back, who had put each (`whoPutQuestionFiles`). */
+  putBy: string | readonly FilePutBy[];
 }
 
 export interface CitationDto {
@@ -1502,17 +1512,24 @@ export interface ConversationRepository {
     sessionId?: string,
   ): Promise<number>;
   /**
-   * Rewrites a stored `user_query` row of the session (an edited question): only `content`, and `attachments` when given
-   * (omitted keeps the stored files); stamped. Mentions and seq stay. Null when the id is not a live question of that session.
+   * Rewrites a stored `user_query` row of the session (an edited question): only `content`, and its files when given
+   * (omitted keeps the stored ones); stamped. A file the question did not have counts as put there by the editor. Mentions and seq stay. Null when the id is not a live question of that session.
    */
   updateUserQueryContent(
     messageId: string,
     orgId: string,
     sessionId: string,
     content: string,
-    attachments?: IChatAttachmentRef[],
+    files?: QuestionFiles,
     tx?: Tx,
   ): Promise<MessageDto | null>;
+  /** Who put each file on a live question there; none for an id that is no live question of that session. */
+  whoPutQuestionFiles(
+    orgId: string,
+    sessionId: string,
+    messageId: string,
+    tx?: Tx,
+  ): Promise<FilePutBy[]>;
   /**
    * Records one user's feedback, replacing the entry the same `feedbackProvider` gave before; not stamped (a reader
    * only sees their own). The message after the change. A store that projects per row returns it without the fields

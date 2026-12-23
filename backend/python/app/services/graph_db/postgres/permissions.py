@@ -691,7 +691,7 @@ class PermissionsMixin(PgBase):
             return None
         try:
             checked = await self.check_access(user_key, org_id, node_ids=[node_id], transaction=transaction)
-            if node_id not in checked.node_ids:
+            if not checked.opens(node_id):
                 return None
             row = await self._q(lambda tx: tx.fetchrow("""/* pipeshub:graph.get_knowledge_hub_node_access */ SELECT n.coll, n.doc, kb.id AS kb_id FROM graph.nodes n
                 LEFT JOIN graph.nodes kb ON kb.org_id = n.org_id AND kb.coll = 'apps' AND kb.doc->>'type' = 'KB'
@@ -922,7 +922,7 @@ class PermissionsMixin(PgBase):
         if not record:
             return None
         checked = await self.check_access(user_key, org_id, node_ids=[record_id], transaction=transaction)
-        if record_id not in checked.node_ids or record_id in checked.placeholder_ids:
+        if not checked.opens(record_id) or record_id in checked.placeholder_ids:
             return None
         org = current_org_id()
         type_coll = {RecordTypes.FILE.value: CollectionNames.FILES.value, RecordTypes.MAIL.value: CollectionNames.MAILS.value, RecordTypes.TICKET.value: CollectionNames.TICKETS.value}.get(record.get("recordType"))

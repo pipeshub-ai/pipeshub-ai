@@ -77,20 +77,23 @@ describe('files a person may open through a chat', () => {
     setProjectRepository()
   })
 
-  const ask = async (
+  interface Answer { readable: string[]; undecided: string[] }
+  const answerTo = async (
     { reader = CAROL, owner = BOB, teamIds = [] as string[], orgId = ORG as unknown, recordId = 'file-1', conversationId }: {
       reader?: string; owner?: string; teamIds?: string[]; orgId?: unknown; recordId?: string; conversationId?: string
     } = {},
-  ): Promise<string[]> => {
+    more: string[] = [],
+  ): Promise<Answer> => {
     const guards = new DefaultConversationGuards({ projects: {} } as never)
     let failure: Error | undefined
-    let answer: { readable: string[] } | undefined
-    const res = { status: () => res, json: (body: { readable: string[] }) => ((answer = body), res) }
-    const body = { readerId: reader, teamIds, files: [{ recordId, ownerId: owner, ...(conversationId && { conversationId }) }] }
+    let answer: Answer | undefined
+    const res = { status: () => res, json: (body: Answer) => ((answer = body), res) }
+    const body = { readerId: reader, teamIds, files: [{ recordId, ownerId: owner, ...(conversationId && { conversationId }) }, ...more.map((other) => ({ recordId: other, ownerId: owner }))] }
     await readableChatFiles(guards)({ tokenPayload: { orgId }, body } as never, res as never, ((e: Error) => (failure = e)) as never)
     if (failure) throw failure
-    return answer!.readable
+    return answer!
   }
+  const ask = async (question?: Parameters<typeof answerTo>[0]): Promise<string[]> => (await answerTo(question)).readable
 
   it('a member of the project opens a file of its chat, until they are taken out', async () => {
     chats = [projectChat()]
@@ -227,15 +230,15 @@ describe('files a person may open through a chat', () => {
     expect(await ask()).to.deep.equal([])
   })
 
-  it('past the number of chats it looks at, the answer is "try again", never yes or no', async () => {
+  it('past the number of chats it looks at, a file is undecided, never yes or no, and the others are answered', async () => {
     const closed = (count: number) => Array.from({ length: count }, () => sharedChat({ sharedWith: [] }))
-    const outcome = () => ask().catch((e: { statusCode?: number }) => e.statusCode)
     chats = closed(CHATS_PER_FILE_MAX)
-    expect(await outcome()).to.deep.equal([])
-    chats = [...closed(CHATS_PER_FILE_MAX), sharedChat()]
-    expect(await outcome()).to.equal(503)
+    expect(await answerTo()).to.deep.equal({ readable: [], undecided: [] })
+    const other = sharedChat({ files: ['file-2'] })
+    chats = [...closed(CHATS_PER_FILE_MAX), sharedChat(), other]
+    expect(await answerTo({}, ['file-2'])).to.deep.equal({ readable: ['file-2'], undecided: ['file-1'] })
     chats = [sharedChat(), ...closed(CHATS_PER_FILE_MAX)]
-    expect(await outcome()).to.deep.equal(['file-1'])
+    expect(await answerTo()).to.deep.equal({ readable: ['file-1'], undecided: [] })
   })
 
   it("a file's id in a chat of someone who does not own it opens nothing", async () => {

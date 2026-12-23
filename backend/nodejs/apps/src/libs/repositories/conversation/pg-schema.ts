@@ -99,6 +99,8 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     'sourcesRead',
   ]);
   const v = isObj(m) ? m : {};
+  if (Array.isArray(v.filesPutBy))
+    out.filesPutBy = v.filesPutBy.map((f) => pick(f, ['recordId', 'userId']));
   if (isObj(v.errorStop))
     out.errorStop = pick(v.errorStop, ['scope', 'reason']);
   if (isObj(v.command)) {

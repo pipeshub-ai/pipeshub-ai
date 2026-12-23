@@ -4231,11 +4231,15 @@ describe('chatSessions helpers', () => {
     const updateStub = sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves({} as any)
     const sessionId = new mongoose.Types.ObjectId()
     const orgId = new mongoose.Types.ObjectId()
-    const files = [{ recordId: 'rec-1', recordName: 'a.pdf' }]
-    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, files))
-    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, []))
-    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: files }, $inc: { contentRev: 1 } })
-    expect(updateStub.secondCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: [] }, $inc: { contentRev: 1 } })
+    const stored = { attachments: [{ recordId: 'rec-1' }, { recordId: 'rec-2' }], filesPutBy: [{ recordId: 'rec-2', userId: 'ann' }] }
+    sinon.stub(ChatSessionMessage, 'findOne').returns({ session: () => ({ lean: async () => stored }) } as any)
+    const attachments = [{ recordId: 'rec-1', recordName: 'a.pdf' }, { recordId: 'rec-2' }, { recordId: 'rec-3' }]
+    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, { attachments, putBy: 'eve' }))
+    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, { attachments: [], putBy: 'eve' }))
+    // Files it had stay whose they were; the new one is the editor's.
+    const filesPutBy = [{ recordId: 'rec-2', userId: 'ann' }, { recordId: 'rec-3', userId: 'eve' }]
+    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments, filesPutBy }, $inc: { contentRev: 1 } })
+    expect(updateStub.secondCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: [], filesPutBy: [] }, $inc: { contentRev: 1 } })
   })
 
   it('updateUserQueryContent returns null when the row is not a user_query', async () => {

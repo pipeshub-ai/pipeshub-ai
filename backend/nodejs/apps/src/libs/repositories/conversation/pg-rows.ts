@@ -15,6 +15,7 @@ import {
   shapeAttachment,
   shapeHarnessFields,
 } from './pg-schema';
+import { withoutHandOvers } from './chat-files';
 import { clean } from './stored-shapes';
 
 /** Also exported here, beside the row conversions, for callers that import it from this module. */
@@ -200,7 +201,7 @@ export function sessionDto(
     o.sessionType = r.session_type;
     o.nextSeq = r.next_seq ?? 0;
   }
-  return o as unknown as ChatSessionDto;
+  return withoutHandOvers(o) as unknown as ChatSessionDto;
 }
 
 /** The fields a new session is created with, as the document store would have stored them. */
@@ -328,7 +329,11 @@ export function messageDto(
   // Absent when none, as the document schema kept it.
   if (r.unavailable_tools.length) o.unavailableTools = r.unavailable_tools;
   put(o, 'senderId', r.sender_id);
-  if (r.harness) Object.assign(o, r.harness);
+  if (r.harness) {
+    // Who put the files there stays in the store.
+    const { filesPutBy: _filesPutBy, ...harness } = r.harness;
+    Object.assign(o, harness);
+  }
   put(o, 'label', r.label);
   // The answer's provenance and its label history stay in their columns: a row read back never carries them.
   put(o, 'labelVer', r.label_ver);

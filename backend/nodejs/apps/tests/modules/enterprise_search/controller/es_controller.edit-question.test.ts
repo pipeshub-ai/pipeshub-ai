@@ -52,6 +52,8 @@ function editFlow(options: {
   question?: string
   /** Files stored with the question. */
   storedFiles?: Array<typeof FILE_A>
+  /** Who put them there, where that is noted. */
+  storedPutBy?: Array<{ recordId: string; userId: string }>
   /** Files the request sends; omitted sends none. */
   files?: Array<typeof FILE_A>
   /** A card turn the chat went through before the last question. */
@@ -96,7 +98,7 @@ function editFlow(options: {
       }
       const turn = options.turn ?? 'plain'
       if (turn !== 'card-without-question') {
-        store.addMessage(session, { messageType: 'user_query', content: options.question ?? FIRST_QUESTION, attachments: options.storedFiles ?? [] } as never)
+        store.addMessage(session, { messageType: 'user_query', content: options.question ?? FIRST_QUESTION, attachments: options.storedFiles ?? [], filesPutBy: options.storedPutBy } as never)
       }
       if (turn !== 'plain') {
         // The card sits on the reply itself, or in a `tool_call` row of its own.
@@ -155,6 +157,8 @@ const lastQuestion = (run: Awaited<ReturnType<typeof startStream>>) =>
 
 const filesOf = (row: Record<string, unknown> | undefined): string[] =>
   ((row?.attachments as Array<{ recordId: string }> | undefined) ?? []).map((file) => file.recordId)
+const lastQuestionPutBy = (run: Awaited<ReturnType<typeof startStream>>): unknown =>
+  run.messages().filter((m) => m.messageType === 'user_query').at(-1)?.filesPutBy
 const lastQuestionFiles = (run: Awaited<ReturnType<typeof startStream>>) =>
   filesOf(run.messages().filter((m) => m.messageType === 'user_query').at(-1))
 const sentFiles = (run: Awaited<ReturnType<typeof startStream>>) =>
@@ -688,6 +692,8 @@ describe('es_controller editing the last question', () => {
 
       expect(lastQuestionFiles(run)).to.deep.equal(['rec-b'])
       expect(lastQuestion(run)).to.equal('What changed in v2?')
+      expect(lastQuestionPutBy(run), 'the editor put it there').to.deep.equal([{ recordId: 'rec-b', userId: String(OWNER) }])
+      expect(run.res.body, 'and the page is not told').to.not.include('filesPutBy')
     })
 
     it('adds a file next to the stored ones', async () => {
@@ -1040,13 +1046,15 @@ describe('es_controller editing the last question', () => {
 
     it('puts the question, files and title back when the new answer cannot be saved', async () => {
       sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(new Error('database is down'))
-      const run = await start({ edit: 'What changed in v2?', storedFiles: [FILE_A], files: [FILE_B] })
+      const storedPutBy = [{ recordId: 'rec-a', userId: 'someone-else' }]
+      const run = await start({ edit: 'What changed in v2?', storedFiles: [FILE_A], files: [FILE_B], storedPutBy })
 
       run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
       await end(run)
 
       expect(lastQuestion(run)).to.equal(FIRST_QUESTION)
       expect(lastQuestionFiles(run)).to.deep.equal(['rec-a'])
+      expect(lastQuestionPutBy(run), 'as they had been put').to.deep.equal(storedPutBy)
       expect(run.conversation().title).to.equal(FIRST_QUESTION)
       // The error saved after it must not carry the edited title either.
       expect(writtenTitles()).to.deep.equal([])

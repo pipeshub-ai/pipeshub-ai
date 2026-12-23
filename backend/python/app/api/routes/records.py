@@ -67,7 +67,7 @@ async def _check_access(request: Request, graph_provider: Any, record_id: str) -
     user_id = request.state.user.get("userId")
     org_id = request.state.user.get("orgId")
     try:
-        accessible = await accessible_node_ids(graph_provider, {record_id}, user_id, org_id)
+        accessible = await accessible_node_ids(graph_provider, {record_id}, user_id, org_id, opening=True)
         if record_id not in accessible:
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
         doc = await get_document_or_503(graph_provider, record_id, CollectionNames.RECORDS.value)
