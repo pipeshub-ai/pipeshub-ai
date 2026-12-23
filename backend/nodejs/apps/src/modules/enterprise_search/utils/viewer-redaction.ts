@@ -3189,6 +3189,18 @@ export const withoutToolResults = <M extends ViewerMessage>(m: M): M => ({
 /** The turn-start check is on the way to the first token: it gives up sooner and fails closed. */
 const HISTORY_CHECK_TIMEOUT_MS = 5000;
 
+/** `rows` for another person than the chat's owner, those that name nobody naming the owner, whose they are. */
+const namingOwner = <M extends ViewerMessage>(
+  rows: M[],
+  userId: string,
+  ownerId: string | undefined,
+): M[] =>
+  ownerId === undefined || ownerId === userId
+    ? rows
+    : rows.map((m) =>
+        actorNamedBy(m) === undefined ? { ...m, requestedBy: ownerId } : m,
+      );
+
 /**
  * The stored history of a chat as the model may be told it: an answer that used
  * a record `viewer` can no longer read (or cannot be confirmed readable) goes
@@ -3199,12 +3211,18 @@ const HISTORY_CHECK_TIMEOUT_MS = 5000;
 export const historyForModel = async <M extends ViewerMessage>(
   appConfig: AppConfig,
   viewer: Viewer,
-  messages: M[],
+  stored: M[],
   known: Readable = newReadable(),
-  /** The agent whose chat it is (`RedactOptions.agentKey`). */
-  chat: { agentKey?: string } = {},
+  chatOf: {
+    /** The agent whose chat it is (`RedactOptions.agentKey`). */
+    agentKey?: string;
+    /** The chat's owner, whose a row that names nobody is; the viewer, by default. */
+    ownerId?: string;
+  } = {},
 ): Promise<M[]> => {
   const until = Date.now() + HISTORY_CHECK_TIMEOUT_MS;
+  const { ownerId, ...chat } = chatOf;
+  const messages = namingOwner(stored, viewer.userId, ownerId);
   const seen = await redactMessagesFor(
     appConfig,
     viewer,

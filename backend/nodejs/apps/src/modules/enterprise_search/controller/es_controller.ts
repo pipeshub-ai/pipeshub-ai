@@ -3174,7 +3174,7 @@ async function regenerateAnswersInternal(
         viewerOf(userId, orgId),
         regenHistory,
         accessMemo,
-        ofAgent,
+        { ...ofAgent, ownerId: String(existingConversation.userId) },
       ),
       {
         appConfig,

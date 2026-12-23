@@ -6,6 +6,7 @@ import { FakeAIBackend, InMemoryChatStore, RecordedCall } from '../../../control
 import { labelContentHash } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { configureVisibility, includableRows, resetVisibility } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { historyForModel, viewerOf } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { historyForSender } from '../../../../../../src/modules/enterprise_search/utils/follow-up-turn'
 import { accessCheckBreakers } from '../../../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { registerUpstreams } from '../../../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../../../src/modules/tokens_manager/config/config'
@@ -200,5 +201,56 @@ describe("a service agent's answer the history filter emptied", () => {
 
     expect(card.answerHidden).to.not.equal(undefined)
     expect(card).to.not.have.property('_ref')
+  })
+})
+
+describe('an answer of an agent’s chat that names nobody, in the history of a turn', () => {
+  const ANSWER = 'The launch moved to May.'
+  const OTHER = new Types.ObjectId().toHexString()
+
+  beforeEach(() => {
+    configureVisibility({ switchAt: async () => undefined, labelRule: async () => false, closures: undefined })
+    accessCheckBreakers.reset()
+    registerAppUpstreams(appConfig)
+  })
+  afterEach(() => {
+    sinon.restore()
+    resetVisibility()
+    registerUpstreams({})
+  })
+
+  /** What `sender`'s model is told of the owner's answer, which cites a record the agent opens, while they open `opens`. */
+  const told = async (sender: string, opens: string[]) => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const ai = new FakeAIBackend()
+    ai.install()
+    ai.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }: RecordedCall) => ({
+      status: 200,
+      body: { ...(body.agentKey !== undefined && { agentKey: body.agentKey }), accessible: body.agentKey === SVC ? [CITED] : opens, accessibleUrls: [], unmatchedUrls: [] },
+    }))
+    const session = store.addSession({ orgId: ORG, userId: ASKER, initiator: ASKER, sessionType: 'agent', agentKey: SVC, isShared: true, sharedWith: [{ userId: OTHER, accessLevel: 'write' }], aclVersion: 0 })
+    store.addMessage(session, { messageType: 'user_query', content: 'When is the launch?' })
+    const written = store.addMessage(session, {
+      messageType: 'bot_response',
+      content: ANSWER,
+      sourcesRead: { recordIds: [CITED], complete: true, asAgent: true },
+      sourcesGiven: { recordIds: [], complete: true },
+    })
+    const history = await historyForSender(
+      { appConfig } as never,
+      { conversation: session.toObject(), run: { requestedBy: sender } } as never,
+      store.messagesOf(session._id).map((row) =>
+        String(row._id) === String(written._id) ? { ...row, citations: [{ citationData: { metadata: { recordId: CITED } } }] } : row) as never[],
+    )
+    return (history as Array<{ _id?: unknown; content?: string }>).find((m) => String(m._id) === String(written._id))?.content
+  }
+
+  it('is its owner’s: told to them, and to another person only while they can open what it read', async () => {
+    expect(await told(ASKER, [])).to.equal(ANSWER)
+    sinon.restore()
+    expect(await told(OTHER, [])).to.equal('')
+    sinon.restore()
+    expect(await told(OTHER, [CITED])).to.equal(ANSWER)
   })
 })

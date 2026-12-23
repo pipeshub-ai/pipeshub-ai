@@ -7796,7 +7796,7 @@ async function unemptiedServiceAnswers<R extends object>(
         : m,
     ) as ViewerMessage[],
     opts.known,
-    { agentKey },
+    { agentKey, ...(ownerId !== undefined && { ownerId }) },
   );
   const turns = turnsOf(asRows);
   /** Each turn with an emptied answer: whether every such answer of it goes as stored. */

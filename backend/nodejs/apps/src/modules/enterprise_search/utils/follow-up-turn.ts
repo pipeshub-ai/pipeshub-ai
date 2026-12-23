@@ -266,7 +266,10 @@ export const historyForSender = async <M extends IMessage>(
     viewerOf(senderId, orgId),
     rows,
     known,
-    typeof agentKey === 'string' && agentKey !== '' ? { agentKey } : {},
+    {
+      ownerId: String(turn.conversation.userId),
+      ...(typeof agentKey === 'string' && agentKey !== '' && { agentKey }),
+    },
   );
   return includableRows(
     {
