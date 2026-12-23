@@ -13,6 +13,22 @@ import { RunAdmissionService } from '../../../../src/modules/agent-harness/appli
 import { PINNED_HISTORY_FEATURE, principalRefFor } from '../../../../src/modules/agent-harness/domain/run-spec'
 import { fixedRollout, HARNESS_ENABLED } from '../../agent-harness/support/rollout'
 import { FakeAIBackend } from '../controller/chat-test-harness'
+import { InMemoryArtifactReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-artifact-access'
+import { InMemoryJournalTail } from '../../../../src/modules/agent-harness/adapters/in-memory-journal-tail'
+import { InMemoryPayloadStore } from '../../../../src/modules/agent-harness/adapters/in-memory-journal-store'
+import { InMemoryRecordReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-record-access'
+import { JournalService } from '../../../../src/modules/agent-harness/application/journal-service'
+import { RunActivityService } from '../../../../src/modules/agent-harness/application/run-activity-service'
+import { RunFollowupsService } from '../../../../src/modules/agent-harness/application/run-followups-service'
+import { RunTimelineService } from '../../../../src/modules/agent-harness/application/run-timeline-service'
+import { SharedArtifactService } from '../../../../src/modules/agent-harness/application/shared-artifacts'
+import { SharedCitationService } from '../../../../src/modules/agent-harness/application/shared-citations'
+import { type FrameSink, RunStreamService } from '../../../../src/modules/agent-harness/projection/stream-service'
+import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+import { redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils'
+import { parseSse, readJournal } from '../../../contracts/support/durable'
+import { recordCitation, withCitations } from '../../agent-harness/support/citations'
+import { testCipher } from '../../agent-harness/support/data-protection'
 
 /**
  * The two checks the agent harness asks about a person's own answers: which earlier answers a new turn's model may be
@@ -621,5 +637,124 @@ describe("the harness's checks of a person's own answers", () => {
       rows = [ask(1, 'budget?'), answer(2, FACT, { citations: [cite('rec-1')] })]
       expect(await shown(['run-2'])).to.deep.equal([])
     })
+  })
+
+  /** The routes that read a finished run, each over the check above, with a journal that still holds all the run read and wrote. */
+  describe('every route of a finished run whose source was deleted', () => {
+    const journal = withCitations(readJournal('agent_quick_tool_call'), [recordCitation('rec-1', 1)])
+    const ANSWER = 'You get 25 days of paid leave a year.'
+    /** The answer's words, a file its search named, and what the file it cites is called and says. */
+    const LEAKS = ['25 days', 'Leave policy', 'NAME-rec-1', 'SNIPPET-rec-1']
+    const events = journal.events.map((e) => ({ ...e, orgId: ORG, sessionId: CHAT, streamId: CHAT }))
+    const run = {
+      runId: journal.runId,
+      orgId: ORG,
+      sessionId: CHAT,
+      actorId: DANA,
+      status: 'completed',
+      harnessMajor: 2,
+      input: { query: journal.query },
+      followups: [{ text: 'Can the 25 days in Leave policy be carried over?' }],
+      createdAt: 1_000,
+      updatedAt: 2_000,
+    } as unknown as HarnessRun
+    const scope = { orgId: ORG, actorId: DANA, sessionId: CHAT }
+
+    const deps = () => ({
+      runs: { streamAccess: async () => ({ run, access: { audience: 'owner' } }) },
+      executions: { get: async () => run },
+      journal: {
+        readRun: async (_org: string, runId: string, after: number, limit: number) =>
+          events.filter((e) => e.runId === runId && e.seq > after).slice(0, limit),
+      },
+      journals: new JournalService(new InMemoryPayloadStore(), testCipher()),
+      tail: new InMemoryJournalTail(),
+      // The credential's own record check stays open: what is kept back is kept back by the answer's verdict.
+      citations: new SharedCitationService(new InMemoryRecordReadAccess().grant('Bearer dana', 'rec-1')),
+      ownRuns: new OwnRunViews({ get: async () => null }, () => ownAnswerCheck(() => appConfig)),
+    })
+    const written = async (open: (sink: FrameSink) => { done: Promise<void> }): Promise<string> => {
+      let body = ''
+      await open({ write: (chunk) => ((body += chunk), true), end: () => undefined, onDrain: () => undefined, pending: 0 }).done
+      return body
+    }
+    const stream = (lastEventId?: string) => {
+      const { citations, ...rest } = deps()
+      const service = new RunStreamService({
+        ...rest,
+        conversations: {
+          finishedConversation: async () => ({
+            _id: CHAT,
+            initiator: DANA,
+            messages: rows.map(({ _id, ...stored }) => structuredClone(stored)),
+          }),
+        },
+        conversationView: (viewer, conversation, opts) => redactRunConversationFor(appConfig, viewer, conversation, opts),
+        liveBus: null,
+        sharedCitations: citations,
+        sharedArtifacts: new SharedArtifactService(new InMemoryArtifactReadAccess()),
+      } as never)
+      return written((sink) =>
+        service.open({ run, audience: 'owner', authorization: 'Bearer dana', ...(lastEventId !== undefined && { lastEventId }) }, sink),
+      )
+    }
+    /** Where a client that read the run's first frames asks to go on from. */
+    let cursor: string
+
+    const ROUTES: Array<[name: string, read: () => Promise<string>]> = [
+      ['the stream, replayed', () => stream()],
+      ['the stream, reconnected', () => stream(cursor)],
+      [
+        'the timeline',
+        async () =>
+          JSON.stringify(await new RunTimelineService({ ...deps(), workspaces: null, ledger: null } as never).timeline(scope, run.runId, 'Bearer dana')),
+      ],
+      [
+        'the activity',
+        () => written((sink) => new RunActivityService({ ...deps(), bus: null } as never).stream(run, sink, undefined, 'Bearer dana')),
+      ],
+      [
+        'the suggested questions',
+        async () => JSON.stringify(await new RunFollowupsService({ ...deps(), bus: null } as never).read(scope, run.runId, 0)),
+      ],
+    ]
+
+    const answered = (content: string, over: Record<string, unknown>) =>
+      answer(2, content, { runId: run.runId, sourcesRead: FROM_1, sourcesGiven: NONE, ...over })
+
+    beforeEach(async () => {
+      // These rows are the whole chat: its store holds nothing before them.
+      configureVisibility({ rowsUpTo: async () => [] })
+      readable = ['rec-1']
+      rows = [ask(1, journal.query), answered(ANSWER, { citations: [{ citationId: 'c-1', citationData: recordCitation('rec-1', 1) }] })]
+      cursor = parseSse(await stream()).filter((e) => e.id !== undefined)[1]!.id!
+    })
+    afterEach(() => resetVisibility())
+
+    for (const [name, read] of ROUTES) {
+      it(`${name}: nothing of it while the source is in the trash, all of it once restored, nothing once it is gone`, async () => {
+        const nothing = async (when: string) => {
+          const body = await read()
+          for (const leak of LEAKS) expect(body, `${when}: ${leak}`).to.not.include(leak)
+        }
+        expect(await read(), 'open').to.include('25 days')
+
+        readable = []
+        trashed = ['rec-1']
+        await nothing('in the trash')
+
+        readable = ['rec-1']
+        trashed = []
+        expect(await read(), 'restored').to.include('25 days')
+
+        // Gone for good: the chat's row is emptied, the run's journal is not.
+        readable = []
+        trashed = ['rec-1']
+        await nothing('deleted, its row not emptied yet')
+        removed = ['rec-1']
+        rows = [ask(1, journal.query), answered('', { sourceRemoved: true })]
+        await nothing('deleted')
+      })
+    }
   })
 })
