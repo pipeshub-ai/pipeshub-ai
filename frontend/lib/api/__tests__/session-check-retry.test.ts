@@ -69,6 +69,8 @@ beforeEach(() => {
 
 afterEach(() => {
   scheduler.cancel();
+  // Ends the session, which drops a refresh that is still out: the next test must not join it.
+  useAuthStore.getState().logout();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();

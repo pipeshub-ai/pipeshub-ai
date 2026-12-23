@@ -48,7 +48,8 @@ describe('a page whose session cannot be checked yet', () => {
   it('a longer one says so; the button waits while it asks on its own', () => {
     open('slow');
     expect(screen.getByRole('heading', { name: 'Reconnecting…' })).toBeTruthy();
-    expect(screen.getByRole('status').textContent).toContain('Reconnecting…');
+    // The button's spinner is a status too.
+    expect(screen.getAllByRole('status')[0].textContent).toContain('Reconnecting…');
     // Still focusable: a disabled button would drop the keyboard focus of the person who pressed it.
     const again = screen.getByRole('button', { name: /Try again/ }) as HTMLButtonElement;
     expect(again.getAttribute('aria-disabled')).toBe('true');

@@ -280,7 +280,7 @@ describe('the server gives no verdict while the page loads', () => {
     let answer: (r: Response) => void = () => {};
     fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve; }));
     vi.resetModules();
-    const { useAuthStore: auth } = await import('@/lib/store/auth-store');
+    const auth = (await import('@/lib/store/auth-store')).useAuthStore;
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     storage.set(MARK, 'user-b:o1');
     const theirs = tokenFor('user-b');
@@ -309,7 +309,7 @@ describe('the server gives no verdict while the page loads', () => {
     let answer: (r: Response) => void = () => {};
     fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve; }));
     vi.resetModules();
-    const { useAuthStore: auth } = await import('@/lib/store/auth-store');
+    const auth = (await import('@/lib/store/auth-store')).useAuthStore;
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     auth.getState().logout();
     answer(jsonResponse(200, { accessToken: tokenFor('user-a'), refreshToken: 'renewed' }));
@@ -323,7 +323,7 @@ describe('the server gives no verdict while the page loads', () => {
   it('a first attempt that hangs says so after 5 s, and Log out works meanwhile', async () => {
     fetchMock.mockImplementation(() => new Promise<Response>(() => {}));
     vi.resetModules();
-    const { useAuthStore: auth } = await import('@/lib/store/auth-store');
+    const auth = (await import('@/lib/store/auth-store')).useAuthStore;
     await vi.advanceTimersByTimeAsync(4_900);
     expect(auth.getState().sessionCheck).toBeNull();
     await vi.advanceTimersByTimeAsync(200);
