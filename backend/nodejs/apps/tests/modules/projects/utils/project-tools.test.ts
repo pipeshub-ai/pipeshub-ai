@@ -143,6 +143,14 @@ describe("a project's tools as the caller sees and saves them", () => {
     )
   })
 
+  it('the last MCP tool can be removed while the servers cannot be listed, and nothing is asked for it', async () => {
+    const execute = sinon.stub(AIServiceCommand.prototype, 'execute').rejects(new Error('down'))
+    const only = project(['slack.send', HIDDEN[0]!])
+    const removed = [standIn(HIDDEN[0]!)]
+    expect(await toolsToSave(appConfig, req(), only, ['slack.send'], removed)).to.deep.equal(['slack.send'])
+    expect(execute.called).to.equal(false)
+  })
+
   it('with MCP servers switched off, or not allowed to the token, other tools are saved and the MCP ones stay', async () => {
     lookupAnswers(403)
     expect(await saved(['jira.search', ...STORED.slice(1).map(standIn)])).to.deep.equal(['jira.search', ...STORED.slice(1)])

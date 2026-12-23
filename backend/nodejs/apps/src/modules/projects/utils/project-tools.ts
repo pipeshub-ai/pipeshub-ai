@@ -168,7 +168,7 @@ export async function toolsToSave(
   const stored = project.tools.filter((tool) => !gone.has(handleOf(tool)));
   if (!sent) return stored;
   const given = sent.filter((tool) => !isSourceHandle(tool));
-  if (![...project.tools, ...given].some(isMcpTool)) return given;
+  if (![...stored, ...given].some(isMcpTool)) return given;
   const { names, personal, gap } = await callerMcpTools(appConfig, req);
   // A shared tool can have the same full name as a personal one: the plain name is then the shared one's.
   const named = given.map((tool) =>
