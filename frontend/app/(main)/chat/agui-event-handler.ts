@@ -650,7 +650,13 @@ class LivePartsBuilder {
 
   handleReasoningEnd(data: AGUIEventEnvelope): void {
     const runId = typeof data.runId === 'string' ? data.runId : undefined;
-    this.openTurnParts.delete(`${runId ?? ''}:reasoning`);
+    const key = `${runId ?? ''}:reasoning`;
+    const part = this.openTurnParts.get(key);
+    this.openTurnParts.delete(key);
+    // A copy, as `settleLastRootText` makes: the thinking row reads `settled` to stop saying "Thinking".
+    const container = this.containerFor(runId);
+    const i = part ? container.lastIndexOf(part) : -1;
+    if (i >= 0) container[i] = { ...container[i], settled: true };
   }
 
   /** New top-level array reference each call so consumers (React state

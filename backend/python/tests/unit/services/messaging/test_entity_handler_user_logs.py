@@ -99,7 +99,7 @@ async def test_user_added_whose_adoption_fails_logs_the_user_key(caplog: pytest.
 
     _assert_no_personal_data(caplog)
     errors = [r.getMessage() for r in caplog.records if r.name == LOGGER_NAME and r.levelno == logging.ERROR]
-    assert errors == ["Failed to adopt existing person for user graph-key-1: graph down"]
+    assert errors == ["Failed to adopt existing person for user graph-key-1: RuntimeError: graph down"]
 
 
 async def test_user_added_that_fails_still_logs_no_personal_data(caplog: pytest.LogCaptureFixture) -> None:

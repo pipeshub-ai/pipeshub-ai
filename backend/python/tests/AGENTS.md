@@ -41,6 +41,7 @@ flowchart LR
 | `unit/schema/` | Schema parity and no-new-field checks across the graph backends |
 | `unit/test_sys_modules_guard.py`, `unit/test_log_capture_support.py`, `unit/test_fresh_module.py`, `unit/test_descriptors_support.py`, `unit/test_knowledge_fetch_support.py`, `unit/test_page_ocr_model_support.py`, `unit/modules/parsers/test_page_ocr_fixtures.py` | Tests of the helpers above |
 | `integration/` | Real services; each folder's tests skip when their service is missing |
+| `worldgen/` | The synthetic world generator: one org's seeded world built through the write paths, with a manifest of oracle facts (`python -m tests.worldgen`, its `README.md`) |
 | `permissions/`, `perf/`, `evals/` | Permission conformance (`permission-conformance.yml`), benchmarks (`perf-*.yml`), answer-quality evals (`evals/README.md`) |
 
 ## Rules

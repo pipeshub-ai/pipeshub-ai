@@ -171,6 +171,13 @@ describe('Contact support and Send feedback routes', () => {
       }
       expect(send.called).to.equal(false);
     });
+
+    it('cannot read what the form shows about the person and the workspace', async () => {
+      const response = await fetch(`${baseUrl}/support/context`, {
+        headers: { 'x-test-user': '1', 'x-test-oauth': '1' },
+      });
+      expect(response.status).to.equal(403);
+    });
   });
 
   describe('GET /support/context', () => {

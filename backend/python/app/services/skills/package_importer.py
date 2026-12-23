@@ -46,6 +46,7 @@ from app.agent_loop_lib.modules.providers.skills.validator import (
 from app.harness.contracts.workspace import normalize_workspace_file_path
 from app.services.skills.binary_resources import check_file
 from app.services.skills.npm_command_parser import PackageSpec
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 from app.utils.public_http import (
     PublicFetchError,
@@ -281,7 +282,7 @@ def _extract(data: bytes, kind: ArchiveKind | None) -> dict[str, bytes]:
         if exc.reason_code == ENTRY_TOO_LARGE:
             raise PackageImportError(f"Archive member is too large: {exc}") from exc
         if exc.reason_code == UNSAFE_PATH:
-            raise PackageImportError(f"Archive contains an unsafe path ({exc}).") from exc
+            raise PackageImportError(f"{str(exc)[:1].upper()}{str(exc)[1:]}.") from exc
         refusal = _REFUSALS.get(exc.reason_code)
         if refusal is not None:
             raise refusal() from exc
@@ -388,7 +389,7 @@ def _files_to_preview(
         try:
             validator.validate_resource_path(rel)
         except SkillFormatError as e:
-            logger.warning("Skipping resource with an invalid path in archive: %s", e)
+            logger.warning("Skipping resource with an invalid path in archive: %s", error_text(e))
             # Escaped: a path refused for control or bidi characters must not reorder the text it is shown in.
             why = f"{rel}: a skill can't hold a file at this path ({e})"
             refused[rel] = why.encode("ascii", "backslashreplace").decode("ascii")
@@ -463,14 +464,14 @@ class SkillPackageImporter:
         try:
             return await self._fetcher.get(url, limits)
         except UnsafeUrlError as e:
-            logger.info("Blocked skill import download of %s: %s", redact_url(url), e)
+            logger.info("Blocked skill import download of %s: %s", redact_url(url), error_text(e))
             raise PackageImportError(_UNSAFE_URL_MESSAGE) from e
         except ResponseTooLargeError as e:
             raise PackageImportError(
                 f"{label.capitalize()} is too large (limit {limits.max_bytes // _MIB} MB)."
             ) from e
         except PublicFetchError as e:
-            logger.warning("Skill import download of %s failed: %s", redact_url(url), e)
+            logger.warning("Skill import download of %s failed: %s", redact_url(url), error_text(e))
             raise PackageImportError(f"Could not download {label}.") from e
 
     async def _download(
