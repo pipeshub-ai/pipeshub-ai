@@ -300,7 +300,7 @@ async def test_only_active_users_count_as_owners(store) -> None:
     provider = store.provider
 
     assert await provider.count_kb_owners(kb) == 2
-    assert await provider.count_kb_owners(kb, changing=["kbr-off"]) == 3
+    assert await provider.count_kb_owners(kb, besides=["kbr-off", "kbr-on"]) == 1
     info = await provider.get_team_owner_removal_info(team, ["kbr-on", "kbr-off"])
     assert (sorted(info["owners_being_removed"]), info["total_owner_count"], info["inactive_owners"]) == (["kbr-off", "kbr-on"], 2, ["kbr-off"])
     roles = await provider.get_team_permissions_and_owner_count(team, list(people))

@@ -211,8 +211,8 @@ class KbMixin(PgBase):
                 result["teams"][r["from_id"]] = None
         return result
 
-    async def count_kb_owners(self, kb_id: str, transaction: str | None = None, *, changing: Sequence[str] = ()) -> int:
-        """The active users with an OWNER grant (a team's never counts), and those of ``changing`` with one whether active or not.
+    async def count_kb_owners(self, kb_id: str, transaction: str | None = None, *, besides: Sequence[str] = ()) -> int:
+        """The active users with an OWNER grant (a team's never counts), less those of ``besides``.
         A failed read answers 0, so a caller that needs one owner to remain refuses."""
         org = current_org_id()
         try:
@@ -220,8 +220,8 @@ class KbMixin(PgBase):
                 JOIN graph.nodes k ON k.org_id = e.org_id AND k.coll = 'apps' AND k.id = e.to_id AND k.doc->>'type' = $3
                 JOIN graph.nodes u ON u.org_id = e.org_id AND u.coll = 'users' AND u.id = e.from_id
                 WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = 'users' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.doc->>'role' = 'OWNER'
-                  AND ((u.doc->>'isActive' IS DISTINCT FROM 'false' AND u.doc->>'isDisabled' IS DISTINCT FROM 'true') OR u.id = ANY($4::text[]))""",
-                                                      org, kb_id, _KB, list(changing)), transaction)
+                  AND u.doc->>'isActive' IS DISTINCT FROM 'false' AND u.doc->>'isDisabled' IS DISTINCT FROM 'true' AND NOT u.id = ANY($4::text[])""",
+                                                      org, kb_id, _KB, list(besides)), transaction)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="count_kb_owners")
             return 0

@@ -4873,12 +4873,12 @@ class IGraphDBProvider(ABC):
         kb_id: str,
         transaction: str | None = None,
         *,
-        changing: Sequence[str] = (),
+        besides: Sequence[str] = (),
     ) -> int:
         """The active users who own a knowledge base: a removed or deactivated one manages nothing, and a team owns none.
 
-        ``changing`` are the graph keys of owners about to lose the role. They count whether active or not, so the
-        answer less their number is how many active owners stay. A failed read answers 0.
+        ``besides`` are the graph keys of users who do not count: owners about to lose the role. The answer is then how
+        many active owners stay. A failed read answers 0.
         """
         pass
 

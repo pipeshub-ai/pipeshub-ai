@@ -10086,7 +10086,7 @@ class TestRemoveKbPermission:
             result = await connected_provider.remove_kb_permission(
                 "kb1", ["u1"], []
             )
-            assert result is False
+            assert result is True  # another request removed it first
 
     @pytest.mark.asyncio
     async def test_exception_returns_false(self, connected_provider):
@@ -11934,7 +11934,7 @@ class TestRemoveKbPermissionExtended:
     async def test_no_results(self, connected_provider):
         connected_provider.execute_query = AsyncMock(return_value=[])
         result = await connected_provider.remove_kb_permission("kb1", ["u1"], [])
-        assert result is False
+        assert result is True
 
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):

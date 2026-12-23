@@ -21269,9 +21269,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         kb_id: str,
         transaction: str | None = None,
         *,
-        changing: Sequence[str] = (),
+        besides: Sequence[str] = (),
     ) -> int:
-        """The active users who own the knowledge base, and those of ``changing`` who do whether active or not."""
+        """The active users who own the knowledge base, less those of ``besides``."""
         try:
             query = f"""
             // Distinct users: a legacy team edge carrying OWNER is no owner, and
@@ -21282,7 +21282,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER perm.role == 'OWNER'
                     FILTER STARTS_WITH(perm._from, 'users/')
                     LET user = DOCUMENT(perm._from)
-                    FILTER {aql_active_user("user")} OR (user != null AND user._key IN @changing)
+                    FILTER {aql_active_user("user")} AND user._key NOT IN @besides
                     RETURN perm._from
             ))
             """
@@ -21290,7 +21290,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 query,
                 bind_vars={
                     "kb_id": kb_id,
-                    "changing": list(changing),
+                    "besides": list(besides),
                     "@permissions_collection": CollectionNames.PERMISSION.value,
                 },
                 transaction=transaction,
@@ -21333,11 +21333,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 RETURN OLD._key
             """
             results = await self.execute_query(query, bind_vars=bind_vars, transaction=transaction)
-            if results:
-                self.logger.debug(f"✅ Removed {len(results)} permissions from KB {kb_id}")
-                return True
-            self.logger.warning(f"⚠️ No permissions found to remove from KB {kb_id}")
-            return False
+            # None left is no failure: another request removed them first.
+            self.logger.debug(f"✅ Removed {len(results or [])} permissions from KB {kb_id}")
+            return True
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="remove_kb_permission")
             return False

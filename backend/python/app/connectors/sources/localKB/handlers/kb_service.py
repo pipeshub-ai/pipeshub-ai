@@ -2509,8 +2509,7 @@ class KnowledgeBaseService:
         self, kb_id: str, owners: list[str], transaction: str | None = None,
     ) -> dict | None:
         """The refusal when no active owner is left once ``owners`` (graph keys) lose the role; else None."""
-        count = await self.graph_provider.count_kb_owners(kb_id, transaction, changing=owners)
-        if count > len(owners):
+        if await self.graph_provider.count_kb_owners(kb_id, transaction, besides=owners) > 0:
             return None
         return {
             "success": False,

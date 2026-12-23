@@ -22493,18 +22493,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         kb_id: str,
         transaction: str | None = None,
         *,
-        changing: Sequence[str] = (),
+        besides: Sequence[str] = (),
     ) -> int:
-        """The active users who own the KB, and those of ``changing`` who do whether active or not."""
+        """The active users who own the KB, less those of ``besides``."""
         try:
             query = f"""
             MATCH (u:User)-[p:PERMISSION {{role: "OWNER"}}]->(kb:App {{id: $kb_id, type: "KB"}})
-            WHERE {cypher_active_user("u")} OR u.id IN $changing
+            WHERE {cypher_active_user("u")} AND NOT u.id IN $besides
             RETURN count(DISTINCT u) as owner_count
             """
             results = await self.client.execute_query(
                 query,
-                parameters={"kb_id": kb_id, "changing": list(changing)},
+                parameters={"kb_id": kb_id, "besides": list(besides)},
                 txn_id=transaction
             )
             return results[0].get("owner_count", 0) if results else 0

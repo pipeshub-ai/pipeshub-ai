@@ -16,15 +16,15 @@ def provider() -> Neo4jProvider:
     return provider
 
 
-async def test_a_collections_owners_are_the_active_ones_and_those_about_to_change(provider: Neo4jProvider) -> None:
+async def test_a_collections_owners_are_the_active_ones_less_those_about_to_change(provider: Neo4jProvider) -> None:
     provider.client.execute_query.return_value = [{"owner_count": 2}]
 
-    assert await provider.count_kb_owners("kb1", "txn-1", changing=["u1"]) == 2
+    assert await provider.count_kb_owners("kb1", "txn-1", besides=["u1"]) == 2
 
     call = provider.client.execute_query.await_args
-    assert f"WHERE {ACTIVE} OR u.id IN $changing" in call.args[0]
+    assert f"WHERE {ACTIVE} AND NOT u.id IN $besides" in call.args[0]
     assert '{role: "OWNER"}' in call.args[0] and '{id: $kb_id, type: "KB"}' in call.args[0]
-    assert call.kwargs == {"parameters": {"kb_id": "kb1", "changing": ["u1"]}, "txn_id": "txn-1"}
+    assert call.kwargs == {"parameters": {"kb_id": "kb1", "besides": ["u1"]}, "txn_id": "txn-1"}
 
 
 async def test_a_removal_names_the_owners_who_are_not_active(provider: Neo4jProvider) -> None:

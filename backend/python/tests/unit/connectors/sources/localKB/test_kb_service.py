@@ -2326,7 +2326,7 @@ class TestUpdateKbPermission:
         service.graph_provider.get_kb_permissions = AsyncMock(return_value={
             "users": {"gk_u1": "OWNER"}, "teams": {}
         })
-        service.graph_provider.count_kb_owners = AsyncMock(return_value=1)
+        service.graph_provider.count_kb_owners = AsyncMock(return_value=0)
         service.graph_provider.get_document = AsyncMock(return_value={"createdBy": "u1"})
 
         result = await service.update_kb_permission("kb1", "u1", ["u1"], [], "WRITER")
@@ -2417,7 +2417,7 @@ class TestRemoveKbPermission:
         service.graph_provider.get_kb_permissions = AsyncMock(return_value={
             "users": {"u1": "OWNER"}, "teams": {}
         })
-        service.graph_provider.count_kb_owners = AsyncMock(return_value=1)
+        service.graph_provider.count_kb_owners = AsyncMock(return_value=0)
 
         result = await service.remove_kb_permission("kb1", "req1", ["u1"], [])
         assert result["success"] is False
@@ -2566,7 +2566,7 @@ class TestRemoveKbPermission:
         service.graph_provider.get_document = AsyncMock(
             return_value={"createdBy": "creator-mongo", "isHidden": True}
         )
-        service.graph_provider.count_kb_owners = AsyncMock(return_value=1)
+        service.graph_provider.count_kb_owners = AsyncMock(return_value=0)
 
         result = await service.remove_kb_permission("kb1", "req1", ["u1"], [])
         assert result["success"] is False
@@ -2656,8 +2656,8 @@ class _Owners:
         graph.update_kb_permission = AsyncMock(side_effect=self._update)
         graph.remove_kb_permission = AsyncMock(side_effect=self._remove)
 
-    async def _count(self, kb_id: str, transaction: str | None = None, *, changing: tuple[str, ...] = ()) -> int:
-        return sum(r == "OWNER" and (u not in self.inactive or u in changing) for u, r in self.roles.items())
+    async def _count(self, kb_id: str, transaction: str | None = None, *, besides: tuple[str, ...] = ()) -> int:
+        return sum(r == "OWNER" and u not in self.inactive and u not in besides for u, r in self.roles.items())
 
     async def _lock(self, key: str, collection: str, updates: dict, expected: dict, transaction: str | None = None) -> bool:
         assert (key, collection, updates, expected, transaction) == ("kb1", CollectionNames.APPS.value, {}, {"type": "KB"}, "txn-1")
@@ -2721,6 +2721,16 @@ class TestTheLastActiveOwnerStays:
 
         assert (result["success"], result["code"]) == (False, 400)
         assert owners.roles["gk_u1"] == "OWNER" and owners.written_in == []
+
+    async def test_the_same_person_changed_by_another_request_meanwhile_is_no_refusal(self, service: KnowledgeBaseService, how: str) -> None:
+        owners = _Owners(service, "creator", "u2", caller="creator")
+        if how == "update":
+            owners.meanwhile = lambda: owners.roles.update(gk_u2="READER")
+        else:
+            owners.meanwhile = lambda: owners.roles.pop("gk_u2")
+
+        assert (await _step_down(service, how, "u2", caller="creator"))["success"] is True
+        assert owners.roles == ({"gk_creator": "OWNER", "gk_u2": "READER"} if how == "update" else {"gk_creator": "OWNER"})
 
     async def test_a_collection_deleted_meanwhile_is_not_found(self, service: KnowledgeBaseService, how: str) -> None:
         owners = _Owners(service, "u1", "u2")
