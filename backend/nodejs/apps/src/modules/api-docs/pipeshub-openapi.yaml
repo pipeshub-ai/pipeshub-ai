@@ -34866,7 +34866,8 @@ paths:
         a copy each. Adding a file the store already holds changes nothing. A file kept outside such a
         folder (a copy made by an earlier version, or a file uploaded to the collection) does not record
         a file id; when it has the same name and content as the file being added, it is returned and no
-        copy is made. The returned object keeps the requested `file_id`, and `GET .../files/{file_id}`
+        copy is made. The content is compared before a file is returned as the copy; one that takes the
+        place of the copy but has other content is a 409. The returned object keeps the requested `file_id`, and `GET .../files/{file_id}`
         finds the copy by it. `attributes` and `chunking_strategy` are ignored.
       operationId: createVectorStoreFileOpenAI
       security:
@@ -34925,7 +34926,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpenAIModelError'
         '409':
-          description: Another request is adding the same file; try again in a few seconds (`conflict`).
+          description: Another request is adding the same file (try again in a few seconds), or the store has
+            a file with other content in the place of the copy; the message names it (`conflict`).
           content:
             application/json:
               schema:
@@ -34936,8 +34938,9 @@ paths:
       - AI Models Providers
       summary: Retrieve a vector store file (OpenAI-compatible)
       description: OpenAI `GET /v1/vector_stores/{vector_store_id}/files/{file_id}`, by the file's own id
-        or the id it was added with. A copy that does not record the id it was added with (one made by
-        an earlier version) is found by its name and content, and a renamed copy by its content.
+        or the id it was added with. By the id it was added with, a file is found by its folder, name and
+        size, and its content is not compared. So the answer can be a file that someone put in the place
+        of the copy, or one with the same name and size as a copy made by an earlier version.
       operationId: retrieveVectorStoreFileOpenAI
       security:
       - bearerAuth: []
@@ -34987,10 +34990,13 @@ paths:
       - AI Models Providers
       summary: Remove a file from a vector store (OpenAI-compatible)
       description: 'OpenAI `DELETE /v1/vector_stores/{vector_store_id}/files/{file_id}`: deletes the record
-        that holds it in the collection (the copy, for a copied file). Needs `kb:delete`. When it is not
-        certain that a file is the copy made for this id, nothing is deleted and the answer is 409: delete
-        it by its id from `GET .../files`. This is so for a copy made by an earlier version, a renamed
-        copy, and a copy whose original file was deleted, renamed or cannot be read by the caller.'
+        that holds it in the collection (the copy, for a copied file). Needs `kb:delete`. By the id it was
+        added with, a copy is deleted only when its content is the same as the original file''s. When it is
+        not certain that a file is the copy made for this id, nothing is deleted and the answer is 409:
+        delete it by its id from `GET .../files`. This is so for a copy made by an earlier version, a
+        renamed copy, a copy whose original file was changed, renamed or deleted or cannot be read by the
+        caller, a file whose content could not be compared or changed meanwhile, and a file from a
+        connected source that is converted anew on each download.'
       operationId: deleteVectorStoreFileOpenAI
       security:
       - bearerAuth: []
@@ -35111,7 +35117,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpenAIModelError'
         '409':
-          description: Another request is adding the same file; try again in a few seconds (`conflict`).
+          description: Another request is adding the same file (try again in a few seconds), or the store has
+            a file with other content in the place of the copy; the message names it (`conflict`).
           content:
             application/json:
               schema:

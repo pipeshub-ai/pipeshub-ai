@@ -119,6 +119,13 @@ describe('openai_compat files, vector stores and projects against a fake collect
   /** How many listings to come still answer without any file. */
   let staleListings = 0;
   let brokenRead: string | null = null;
+  let brokenStream: string | null = null;
+  /** The ids whose content was asked for. */
+  const streamed: string[] = [];
+  /** False when the storage cannot name the version of a file, as while it is being written. */
+  let tagged = true;
+  /** Runs once the content of this file was sent. */
+  let afterStream: { id: string; run: () => void } | null = null;
   const chatBodies: any[] = [];
   let seq = 0;
 
@@ -177,8 +184,18 @@ describe('openai_compat files, vector stores and projects against a fake collect
     });
     fake.get('/api/v1/knowledgeBase/stream/record/:id', (req, res) => {
       const r = records.get(req.params.id)!;
+      streamed.push(r.id);
+      if (brokenStream === r.id) return void res.status(502).json({ error: 'Storage did not answer' });
+      const etag = `"${r.id}-${r.bytes.toString('base64url')}"`;
+      const asked = req.headers['if-none-match'] !== undefined || req.headers['x-record-content-open'] === '1';
+      if (asked && tagged) res.setHeader('etag', etag);
+      if (tagged && req.headers['if-none-match'] === etag) return void res.status(304).end();
       res.setHeader('content-type', r.mime);
       res.end(r.bytes);
+      if (afterStream?.id === r.id) {
+        afterStream.run();
+        afterStream = null;
+      }
     });
     // As the real collection has it: a path makes folders, and one place holds a name once.
     const intoFolder: express.RequestHandler = (req, res, next) => {
@@ -324,11 +341,15 @@ describe('openai_compat files, vector stores and projects against a fake collect
 
     beforeEach(() => {
       deleteCalls.length = 0;
+      streamed.length = 0;
     });
     afterEach(() => {
       listingLags = false;
       staleListings = 0;
       brokenRead = null;
+      brokenStream = null;
+      tagged = true;
+      afterStream = null;
     });
 
     it('adds both files of the same name and size, and deletes only the one asked for', async () => {
@@ -418,7 +439,7 @@ describe('openai_compat files, vector stores and projects against a fake collect
       }
     });
 
-    it('finds a renamed copy by its content, and deletes it only by its own id', async () => {
+    it('finds a renamed copy, and deletes it only by its own id', async () => {
       const id = place('text');
       const vs = await newStore([id]);
       const [copy] = inKb(kbIdFromVectorStoreId(vs.id)!);
@@ -468,6 +489,71 @@ describe('openai_compat files, vector stores and projects against a fake collect
         expect(texts(vs.id)).to.deep.equal(['mine', 'other']);
       });
 
+      it('neither deletes nor returns a file with other content that has the name of the copy', async () => {
+        for (const text of ['theirs, longer', 'yours']) {
+          const id = place('mine!');
+          const vs = await newStore([id]);
+          records.delete(inKb(kbIdFromVectorStoreId(vs.id)!)[0]!.id);
+          const other = putInFolder(vs.id, id, text, 'same');
+          expect((await remove(vs.id, id)).status).to.equal(409);
+          expect(deleteCalls).to.deep.equal([]);
+          const again = await add(vs.id, id);
+          expect(again.status).to.equal(409);
+          expect((await again.json()).error).to.include({ code: 'conflict' }).and.to.have.property('message').that.contains(other);
+          expect(texts(vs.id)).to.deep.equal([text]);
+          // Without that file the add works again.
+          expect((await remove(vs.id, other)).status).to.equal(200);
+          expect((await add(vs.id, id)).status).to.equal(200);
+          expect(texts(vs.id)).to.deep.equal(['mine!']);
+          deleteCalls.length = 0;
+        }
+      });
+
+      it('returns the renamed copy on add, not the file that took its name', async () => {
+        const id = place('mine');
+        const vs = await newStore([id]);
+        inKb(kbIdFromVectorStoreId(vs.id)!)[0]!.name = 'renamed';
+        putInFolder(vs.id, id, 'theirs', 'same');
+        expect((await add(vs.id, id)).status).to.equal(200);
+        expect((await remove(vs.id, id)).status).to.equal(409);
+        expect(texts(vs.id)).to.deep.equal(['mine', 'theirs']);
+      });
+
+      it('deletes nothing when the original file changed since it was added', async () => {
+        const id = place('first');
+        const vs = await newStore([id]);
+        records.get(recordIdFromFileId(id)!)!.bytes = Buffer.from('later');
+        expect((await remove(vs.id, id)).status).to.equal(409);
+        expect((await add(vs.id, id)).status).to.equal(409);
+        expect((await get(vs.id, id)).status).to.equal(200);
+        expect(texts(vs.id)).to.deep.equal(['first']);
+      });
+
+      it('deletes nothing when the copy is replaced while it is compared', async () => {
+        const id = place('mine');
+        const vs = await newStore([id]);
+        const [copy] = inKb(kbIdFromVectorStoreId(vs.id)!);
+        afterStream = { id: copy!.id, run: () => { copy!.bytes = Buffer.from('new!'); } };
+        expect((await remove(vs.id, id)).status).to.equal(409);
+        expect(texts(vs.id)).to.deep.equal(['new!']);
+      });
+
+      it('deletes nothing when a file cannot be read, or its version is not known', async () => {
+        const id = place('mine');
+        const vs = await newStore([id]);
+        const [copy] = inKb(kbIdFromVectorStoreId(vs.id)!);
+        for (const unreadable of [recordIdFromFileId(id)!, copy!.id]) {
+          brokenStream = unreadable;
+          expect((await remove(vs.id, id)).status).to.equal(409);
+        }
+        brokenStream = null;
+        tagged = false;
+        expect((await remove(vs.id, id)).status).to.equal(409);
+        expect(deleteCalls).to.deep.equal([]);
+        tagged = true;
+        expect((await remove(vs.id, id)).status).to.equal(200);
+      });
+
       it('deletes nothing when two files there have the name of the copy', async () => {
         const id = place('mine');
         const vs = await newStore([id]);
@@ -488,7 +574,23 @@ describe('openai_compat files, vector stores and projects against a fake collect
     });
 
     describe('with a copy that does not record its file id', () => {
-      it('finds it by name and content, and deletes it only by its own id', async () => {
+      it('reads it and polls a batch of it without a download', async () => {
+        const ids = [place('older'), place('elder', 'second')];
+        const vs = await newStore();
+        const kbId = kbIdFromVectorStoreId(vs.id)!;
+        place('older', 'same', kbId);
+        place('elder', 'second', kbId);
+        const batch = await (await json('POST', `/vector_stores/${vs.id}/file_batches`, { file_ids: ids })).json();
+        streamed.length = 0;
+        for (let i = 0; i < 5; i++) {
+          expect((await get(vs.id, ids[0]!)).status).to.equal(200);
+          const polled = await (await json('GET', `/vector_stores/${vs.id}/file_batches/${batch.id}`)).json();
+          expect(polled.file_counts).to.include({ completed: 2, failed: 0, total: 2 });
+        }
+        expect(streamed).to.deep.equal([]);
+      });
+
+      it('finds it by name and size, and deletes it only by its own id', async () => {
         const one = place('older');
         const vs = await newStore();
         const copy = place('older', 'same', kbIdFromVectorStoreId(vs.id)!);
@@ -505,7 +607,8 @@ describe('openai_compat files, vector stores and projects against a fake collect
         const two = place('text2');
         const vs = await newStore();
         place('text1', 'same', kbIdFromVectorStoreId(vs.id)!);
-        expect((await get(vs.id, two)).status).to.equal(404);
+        // Reading goes by name and size; adding and deleting compare the content.
+        expect((await get(vs.id, two)).status).to.equal(200);
         expect((await remove(vs.id, two)).status).to.equal(404);
         expect((await add(vs.id, two)).status).to.equal(200);
         expect(texts(vs.id)).to.deep.equal(['text1', 'text2']);
@@ -570,7 +673,7 @@ describe('openai_compat files, vector stores and projects against a fake collect
       expect(await (await json('GET', `/files/${id}/content`)).text()).to.equal(text);
     }
     // The files collection is a vector store too: a file from elsewhere is not taken for one of these.
-    records.set('else', { id: 'else', kbId: 'elsewhere', name: 'report', ext: 'md', bytes: Buffer.from('two'), mime: 'text/markdown', status: 'COMPLETED' });
+    records.set('else', { id: 'else', kbId: 'elsewhere', name: 'report', ext: 'md', bytes: Buffer.from('other'), mime: 'text/markdown', status: 'COMPLETED' });
     expect((await json('GET', `/vector_stores/vs_${filesKb}/files/file-else`)).status).to.equal(404);
     expect((await json('DELETE', `/files/${second.id}`)).status).to.equal(200);
     expect((await json('DELETE', '/files/file-old')).status).to.equal(200);

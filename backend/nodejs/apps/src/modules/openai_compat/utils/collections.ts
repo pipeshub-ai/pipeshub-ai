@@ -2,6 +2,8 @@
  * The collection and record operations behind OpenAI files and vector stores.
  * Every call goes through the knowledge base routes with the caller's token.
  */
+import { createHash } from 'crypto';
+
 import { ChatRunError } from './chat-run';
 import { asString, isJson, Json } from './openai-format';
 import { ApiCaller, apiJson, callApi, failUnlessOk } from './pipeshub-api';
@@ -331,17 +333,58 @@ export async function uploadFile(
   throw new ChatRunError('The upload returned no file', 502, 'server_error');
 }
 
+const streamFile = (
+  caller: ApiCaller,
+  recordId: string,
+  headers?: Record<string, string>,
+): Promise<Response> =>
+  callApi(
+    caller,
+    `/knowledgeBase/stream/record/${encodeURIComponent(recordId)}`,
+    { accept: '*/*', headers },
+  );
+
 export async function downloadFile(
   caller: ApiCaller,
   recordId: string,
+  headers?: Record<string, string>,
 ): Promise<Response> {
-  const response = await callApi(
-    caller,
-    `/knowledgeBase/stream/record/${encodeURIComponent(recordId)}`,
-    { accept: '*/*' },
-  );
+  const response = await streamFile(caller, recordId, headers);
   await failUnlessOk(response, 'Downloading the file');
   return response;
+}
+
+/**
+ * The checksum of a file's bytes, read as a stream so that a large file is never held in memory (a record keeps no
+ * checksum that is always current), and the tag of the version read, or null when the route gives none.
+ */
+export async function readContent(
+  caller: ApiCaller,
+  recordId: string,
+): Promise<{ sha256: string; etag: string | null }> {
+  // The route answers with an ETag only when asked for one.
+  const response = await downloadFile(caller, recordId, {
+    'X-Record-Content-Open': '1',
+  });
+  const hash = createHash('sha256');
+  if (response.body !== null) {
+    for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>)
+      hash.update(chunk);
+  }
+  return { sha256: hash.digest('hex'), etag: response.headers.get('etag') };
+}
+
+/** Whether the file still has the version `etag` names. */
+export async function isUnchanged(
+  caller: ApiCaller,
+  recordId: string,
+  etag: string,
+): Promise<boolean> {
+  const response = await streamFile(caller, recordId, {
+    'If-None-Match': etag,
+  });
+  await response.body?.cancel();
+  return response.status === 304;
 }
 
 export async function deleteFile(
