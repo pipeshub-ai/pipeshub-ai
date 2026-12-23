@@ -2502,13 +2502,12 @@
         "name": "姓名",
         "email": "電子郵件",
         "role": "角色",
-        "companyDesignation": "公司職稱",
         "groupsCount": "所屬群組數",
-        "teamsCount": "所屬團隊數",
         "status": "狀態",
         "lastActive": "上次活動",
         "dateJoined": "加入日期",
-        "invitedBy": "邀請人"
+        "notFound": "找不到此人",
+        "notFoundDescription": "此人可能已被移除。可在清單中搜尋其他人。"
       },
       "roles": {
         "admin": "管理員",
@@ -2585,7 +2584,11 @@
         "resendPartialError_other": "向 {{count}} 位使用者重新傳送邀請失敗",
         "cancelSuccess_other": "已取消 {{count}} 個邀請",
         "cancelPartialError_other": "取消 {{count}} 個邀請失敗",
-        "andMore_other": "等另外 {{count}} 人"
+        "andMore_other": "等另外 {{count}} 人",
+        "removeConfirmTitle_other": "要移除 {{count}} 位使用者嗎？",
+        "removeConfirmErases": "所選人員的私人聊天、上傳的檔案、工作區、程式碼沙箱和引擎登入將被清除，且無法復原。",
+        "cancelConfirmTitle_other": "要取消 {{count}} 個邀請嗎？",
+        "cancelConfirmMessage": "所選人員將無法再透過收到的邀請加入。"
       },
       "inviteDisabledSmtp": "尚未設定 SMTP。邀請使用者前請先完成電子郵件設定。",
       "bulkLabel": "使用者"

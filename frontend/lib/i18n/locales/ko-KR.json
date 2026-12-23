@@ -2502,13 +2502,12 @@
         "name": "이름",
         "email": "이메일",
         "role": "역할",
-        "companyDesignation": "회사 직책",
         "groupsCount": "소속 그룹 수",
-        "teamsCount": "소속 팀 수",
         "status": "상태",
         "lastActive": "마지막 활동",
         "dateJoined": "가입일",
-        "invitedBy": "초대한 사람"
+        "notFound": "이 사용자를 찾을 수 없습니다",
+        "notFoundDescription": "제거되었을 수 있습니다. 다른 사용자는 목록에서 검색하세요."
       },
       "roles": {
         "admin": "관리자",
@@ -2585,7 +2584,11 @@
         "resendPartialError_other": "사용자 {{count}}명에게 초대를 다시 보내지 못했습니다",
         "cancelSuccess_other": "초대 {{count}}건을 취소했습니다",
         "cancelPartialError_other": "초대 {{count}}건을 취소하지 못했습니다",
-        "andMore_other": "외 {{count}}명"
+        "andMore_other": "외 {{count}}명",
+        "removeConfirmTitle_other": "사용자 {{count}}명을 제거하시겠습니까?",
+        "removeConfirmErases": "선택한 사용자의 비공개 채팅, 업로드한 파일, 워크스페이스, 코드 샌드박스, 엔진 로그인이 삭제됩니다. 되돌릴 수 없습니다.",
+        "cancelConfirmTitle_other": "초대 {{count}}건을 취소하시겠습니까?",
+        "cancelConfirmMessage": "선택한 사용자는 받은 초대로 더 이상 참여할 수 없습니다."
       },
       "inviteDisabledSmtp": "SMTP가 구성되지 않았습니다. 사용자를 초대하기 전에 이메일 설정을 완료하세요.",
       "bulkLabel": "사용자"

@@ -2569,13 +2569,12 @@
         "name": "Nome",
         "email": "Email",
         "role": "Ruolo",
-        "companyDesignation": "Qualifica aziendale",
         "groupsCount": "N. di gruppi di appartenenza",
-        "teamsCount": "N. di team di appartenenza",
         "status": "Stato",
         "lastActive": "Ultima attività",
         "dateJoined": "Data di iscrizione",
-        "invitedBy": "Invitato da"
+        "notFound": "Questa persona non è stata trovata",
+        "notFoundDescription": "Potrebbe essere stata rimossa. Cerca un'altra persona nell'elenco."
       },
       "roles": {
         "admin": "Amministratore",
@@ -2678,7 +2677,15 @@
         "cancelPartialError_many": "Impossibile annullare {{count}} inviti",
         "andMore_one": "e {{count}} altro",
         "andMore_other": "e altri {{count}}",
-        "andMore_many": "e altri {{count}}"
+        "andMore_many": "e altri {{count}}",
+        "removeConfirmTitle_one": "Rimuovere {{count}} utente?",
+        "removeConfirmTitle_many": "Rimuovere {{count}} utenti?",
+        "removeConfirmTitle_other": "Rimuovere {{count}} utenti?",
+        "removeConfirmErases": "Le chat private, i file caricati, le aree di lavoro, le sandbox di codice e gli accessi ai motori delle persone selezionate vengono cancellati. L'operazione non può essere annullata.",
+        "cancelConfirmTitle_one": "Annullare {{count}} invito?",
+        "cancelConfirmTitle_many": "Annullare {{count}} inviti?",
+        "cancelConfirmTitle_other": "Annullare {{count}} inviti?",
+        "cancelConfirmMessage": "Le persone selezionate non potranno più entrare con l'invito ricevuto."
       },
       "inviteDisabledSmtp": "SMTP non è configurato. Configura le impostazioni email prima di invitare utenti.",
       "bulkLabel": "Utenti"

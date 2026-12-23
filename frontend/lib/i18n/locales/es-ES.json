@@ -2547,13 +2547,12 @@
         "name": "Nombre",
         "email": "Correo electrónico",
         "role": "Rol",
-        "companyDesignation": "Cargo en la empresa",
         "groupsCount": "Número de grupos",
-        "teamsCount": "Número de equipos",
         "status": "Estado",
         "lastActive": "Última actividad",
         "dateJoined": "Fecha de incorporación",
-        "invitedBy": "Invitado por"
+        "notFound": "No se encontró a esta persona",
+        "notFoundDescription": "Puede que se haya quitado. Busca en la lista a otra persona."
       },
       "roles": {
         "admin": "Administrador",
@@ -2656,7 +2655,15 @@
         "cancelPartialError_many": "No se han podido cancelar {{count}} invitaciones",
         "andMore_one": "y {{count}} más",
         "andMore_many": "y {{count}} más",
-        "andMore_other": "y {{count}} más"
+        "andMore_other": "y {{count}} más",
+        "removeConfirmTitle_one": "¿Quitar {{count}} usuario?",
+        "removeConfirmTitle_many": "¿Quitar {{count}} usuarios?",
+        "removeConfirmTitle_other": "¿Quitar {{count}} usuarios?",
+        "removeConfirmErases": "Se borran los chats privados, archivos subidos, espacios de trabajo, entornos aislados de código e inicios de sesión de motores de las personas seleccionadas. No se puede deshacer.",
+        "cancelConfirmTitle_one": "¿Cancelar {{count}} invitación?",
+        "cancelConfirmTitle_many": "¿Cancelar {{count}} invitaciones?",
+        "cancelConfirmTitle_other": "¿Cancelar {{count}} invitaciones?",
+        "cancelConfirmMessage": "Las personas seleccionadas ya no podrán unirse con la invitación que recibieron."
       },
       "inviteDisabledSmtp": "SMTP no está configurado. Configure el correo electrónico antes de invitar usuarios.",
       "bulkLabel": "Usuarios"

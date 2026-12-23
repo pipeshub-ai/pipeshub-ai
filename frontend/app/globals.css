@@ -517,7 +517,10 @@ body {
   overflow: hidden;
 }
 
-
+/* The browser gives a plain button its own font. */
+button {
+  font-family: inherit;
+}
 
 /* Override Radix DropdownMenu item hover: the design's soft muted fill, and the text
    pinned to primary text because Radix's solid highlight flips it to the accent contrast. */
@@ -526,6 +529,14 @@ body {
 .radix-themes [role="menuitemcheckbox"][data-highlighted] {
   background-color: var(--fill-muted) !important;
   color: var(--text-primary) !important;
+}
+
+/* An option's second line is gray, and takes the text colour of the solid highlight with its option. */
+.select-option-description {
+  color: var(--gray-11);
+}
+[role="option"][data-highlighted] .select-option-description {
+  color: inherit;
 }
 
 /* Red hover for destructive (delete) menu items */

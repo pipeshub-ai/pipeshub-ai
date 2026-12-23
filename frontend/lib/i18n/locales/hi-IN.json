@@ -2500,13 +2500,12 @@
         "name": "नाम",
         "email": "ईमेल",
         "role": "भूमिका",
-        "companyDesignation": "कंपनी पदनाम",
         "groupsCount": "समूहों की संख्या",
-        "teamsCount": "टीमों की संख्या",
         "status": "स्थिति",
         "lastActive": "अंतिम सक्रियता",
         "dateJoined": "शामिल होने की तिथि",
-        "invitedBy": "द्वारा आमंत्रित"
+        "notFound": "यह व्यक्ति नहीं मिला",
+        "notFoundDescription": "हो सकता है उन्हें हटा दिया गया हो। किसी और को खोजने के लिए सूची में खोजें।"
       },
       "roles": {
         "admin": "प्रशासक",
@@ -2596,7 +2595,13 @@
         "cancelPartialError_one": "{{count}} आमंत्रण रद्द नहीं किया जा सका",
         "cancelPartialError_other": "{{count}} आमंत्रण रद्द नहीं किए जा सके",
         "andMore_one": "और {{count}} अन्य",
-        "andMore_other": "और {{count}} अन्य"
+        "andMore_other": "और {{count}} अन्य",
+        "removeConfirmTitle_one": "{{count}} उपयोगकर्ता को हटाएं?",
+        "removeConfirmTitle_other": "{{count}} उपयोगकर्ताओं को हटाएं?",
+        "removeConfirmErases": "चुने गए लोगों की निजी चैट, अपलोड की गई फ़ाइलें, वर्कस्पेस, कोड सैंडबॉक्स और इंजन साइन-इन मिटा दिए जाते हैं। इसे वापस नहीं किया जा सकता।",
+        "cancelConfirmTitle_one": "{{count}} आमंत्रण रद्द करें?",
+        "cancelConfirmTitle_other": "{{count}} आमंत्रण रद्द करें?",
+        "cancelConfirmMessage": "चुने गए लोग मिले हुए आमंत्रण से अब शामिल नहीं हो सकेंगे।"
       },
       "inviteDisabledSmtp": "SMTP कॉन्फ़िगर नहीं है। उपयोगकर्ताओं को आमंत्रित करने से पहले ईमेल सेटिंग्स सेट करें।",
       "bulkLabel": "उपयोगकर्ता"

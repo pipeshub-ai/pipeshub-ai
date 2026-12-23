@@ -2522,13 +2522,12 @@
         "name": "Name",
         "email": "Email",
         "role": "Role",
-        "companyDesignation": "Company designation",
         "groupsCount": "No. of groups part of",
-        "teamsCount": "No. of teams part of",
         "status": "Status",
         "lastActive": "Last active",
         "dateJoined": "Date joined",
-        "invitedBy": "Invited by"
+        "notFound": "This person was not found",
+        "notFoundDescription": "They may have been removed. Search the list to find somebody else."
       },
       "roles": {
         "admin": "Admin",
@@ -2618,7 +2617,13 @@
         "cancelPartialError_one": "Failed to cancel {{count}} invite",
         "cancelPartialError_other": "Failed to cancel {{count}} invites",
         "andMore_one": "and {{count}} more",
-        "andMore_other": "and {{count}} more"
+        "andMore_other": "and {{count}} more",
+        "removeConfirmTitle_one": "Remove {{count}} user?",
+        "removeConfirmTitle_other": "Remove {{count}} users?",
+        "removeConfirmErases": "The private chats, uploaded files, workspaces, code sandboxes and engine sign-ins of the people you picked are erased. This can't be undone.",
+        "cancelConfirmTitle_one": "Cancel {{count}} invite?",
+        "cancelConfirmTitle_other": "Cancel {{count}} invites?",
+        "cancelConfirmMessage": "The people you picked can no longer join with the invite they got."
       },
       "inviteDisabledSmtp": "SMTP is not configured. Set up email settings before inviting users.",
       "bulkLabel": "Users"

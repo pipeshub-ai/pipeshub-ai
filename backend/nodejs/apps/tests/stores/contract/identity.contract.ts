@@ -609,6 +609,20 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.listByEmails(org, [personEmail])).to.deep.equal([]);
     });
 
+    it('createMany with an address that is taken writes none of the batch', async () => {
+      const org = await fx.newOrg();
+      const taken = await person(org);
+      const [a, b] = [email(), email()];
+      let err: unknown;
+      try {
+        await users.createMany(org, [a, taken.email, b].map((e) => ({ email: e, hasLoggedIn: false, role: 'member' })));
+      } catch (e) {
+        err = e;
+      }
+      expect(err).to.have.property('statusCode', 409);
+      expect(await users.listByEmails(org, [a, b])).to.deep.equal([]);
+    });
+
     it('restoreByEmails restores only removed accounts of that organisation', async () => {
       const [o1, o2] = [await fx.newOrg(), await fx.newOrg()];
       const gone = await person(o1);
@@ -1579,6 +1593,33 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await ids({ blocked: true, hasLoggedIn: true })).to.deep.equal([blockedIn._id, blockedOut._id, free._id].sort());
       expect(await ids({ blocked: false, hasLoggedIn: false })).to.deep.equal([]);
       expect(await ids({ blocked: true, search: 'Bo' })).to.deep.equal([blockedOut._id]);
+    });
+
+    it('listDirectory: disabled true/false, alone and with the other status filters', async () => {
+      const org = await fx.newOrg();
+      const mk = (name: string, extra: Record<string, unknown> = {}) =>
+        users.create(org, { email: email(), fullName: name, ...extra });
+      const active = await mk('Ac', { hasLoggedIn: true });
+      const pending = await mk('Pe', { hasLoggedIn: false });
+      const off = await mk('Of', { hasLoggedIn: true, isDisabled: true });
+      const offPending = await mk('Op', { hasLoggedIn: false, isDisabled: true });
+      const blocked = await mk('Bl', { hasLoggedIn: true });
+      await credentials.savePassword(blocked._id, org, 'hash-value', 'ip');
+      await credentials.reserveAttempt(blocked._id, org, MAX);
+      await credentials.setBlocked(blocked._id, org, new Date(Date.now() + 60000));
+      const q = { skip: 0, limit: 10, includeServiceAccounts: false };
+      const names = async (x: object) => (await users.listDirectory(org, { ...q, ...x })).rows.map((r) => r.fullName);
+      expect(await names({ disabled: true })).to.deep.equal(['Of', 'Op']);
+      expect(await names({ disabled: false })).to.deep.equal(['Ac', 'Bl', 'Pe']);
+      // Active: signed in, neither blocked nor deactivated
+      expect(await names({ hasLoggedIn: true, blocked: false, disabled: false })).to.deep.equal(['Ac']);
+      expect(await names({ blocked: true, disabled: false })).to.deep.equal(['Bl']);
+      // disabled: true with another status means "either condition"
+      expect(await names({ hasLoggedIn: true, blocked: false, disabled: true })).to.deep.equal(['Ac', 'Of', 'Op']);
+      expect(await names({ hasLoggedIn: false, disabled: true })).to.deep.equal(['Of', 'Op', 'Pe']);
+      expect(await names({ blocked: true, disabled: true })).to.deep.equal(['Bl', 'Of', 'Op']);
+      expect(await names({ blocked: true, disabled: true, search: 'O' })).to.include.members(['Of', 'Op']);
+      expect([active, pending, off, offPending].every((u) => u._id)).to.equal(true);
     });
 
     it('listDirectory: groupIds restricts to members; an empty match returns nothing', async () => {
