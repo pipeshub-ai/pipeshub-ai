@@ -306,7 +306,7 @@ export const selectRecordPreviewCacheEnabled = (s: FeatureFlagsStore) =>
 export const selectCustomSourcesEnabled = (s: Pick<FeatureFlagsState, 'flags'>) =>
   s.flags?.ENABLE_CUSTOM_SOURCES === true;
 
-/** The knowledge graph is off until an admin turns it on in Labs; "not yet loaded" reads as off. */
+/** The graph page (knowledge and code graphs) is off until an admin turns it on in Labs; "not yet loaded" reads as off. */
 export const selectKnowledgeGraphEnabled = (s: Pick<FeatureFlagsState, 'flags'>) =>
   s.flags?.ENABLE_KNOWLEDGE_GRAPH_VIEW === true;
 

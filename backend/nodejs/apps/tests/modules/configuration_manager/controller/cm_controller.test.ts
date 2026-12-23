@@ -1849,6 +1849,8 @@ describe('ConfigurationManager Controller', () => {
       const flags = res.json.firstCall.args[0].flags
       const graphFlag = flags.find((f: any) => f.key === 'ENABLE_KNOWLEDGE_GRAPH_VIEW')
       expect(graphFlag).to.exist
+      // The switch turns on both graphs; the label must say so.
+      expect(graphFlag.label).to.equal('Knowledge and Code Graphs')
       expect(graphFlag.defaultEnabled).to.equal(false)
       expect(graphFlag.hidden).to.not.equal(true)
     })

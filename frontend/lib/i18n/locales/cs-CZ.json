@@ -9444,7 +9444,7 @@
       "emptyPrompt": "Vyhledejte nahoře funkci, metodu nebo třídu a uvidíte, co ji volá a co volá ona.",
       "disclosure": "Zobrazuje jen to, k čemu máte přístup.",
       "legendInferred": "Přerušovaná čára: odvozená vazba",
-      "disabled": "Znalostní graf je vypnutý. Správce ho může zapnout v Labs.",
+      "disabled": "Graf je vypnutý. Správce může v Labs zapnout Knowledge and Code Graphs.",
       "search": {
         "repo": "Repozitář",
         "repoPlaceholder": "Vyberte repozitář",

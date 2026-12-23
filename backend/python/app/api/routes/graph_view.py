@@ -57,7 +57,7 @@ logger = logging.getLogger(__name__)
 
 NO_STORE = {"Cache-Control": "private, no-store"}
 UNAVAILABLE = "Graph unavailable."
-GRAPH_OFF = "The graph is turned off. An administrator can turn on Knowledge Graph in Labs."
+GRAPH_OFF = "The graph is turned off. An administrator can turn on Knowledge and Code Graphs in Labs."
 
 
 class _NoStoreRoute(APIRoute):
