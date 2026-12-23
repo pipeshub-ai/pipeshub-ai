@@ -24,6 +24,7 @@ import { AppConfig } from '../../../../src/modules/tokens_manager/config/config'
 import { OrgAuthConfig } from '../../../../src/modules/auth/schema/orgAuthConfiguration.schema';
 import { ValidationError } from '../../../../src/libs/errors/validation.error';
 import type { Request, Response, NextFunction } from 'express';
+import { inRequestOrg } from '../../../helpers/request-org-context';
 import { useCommunitySignInLists } from '../../../helpers/sign-in-lists';
 import { AuthMiddleware } from '../../../../src/libs/middlewares/auth.middleware';
 import { requireSessionAuth } from '../../../../src/libs/middlewares/require-session-auth.middleware';
@@ -229,7 +230,7 @@ describe('POST /updateAuthMethod policy validation', () => {
         if (err === undefined) step.proceeded = true;
         else error = err;
       };
-      await handle(req as unknown as Request, res as unknown as Response, next);
+      await inRequestOrg(handle)(req, res, next);
       if (!step.proceeded) break;
     }
     return { res, error };
