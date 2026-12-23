@@ -65,7 +65,6 @@ import {
 } from './utils';
 import { stripModelAuthoredMarkers } from './answer-markers';
 import { StreamRelay } from './relay-events';
-import { stepsUseUnnamed } from './viewer-redaction';
 import {
   withoutLabelFields,
   withoutSourcesRead,
@@ -280,8 +279,6 @@ export class StreamedTranscript {
   private readonly parts: MessagePart[] = [];
   private readonly calls = new Map<string, MessagePart>();
   private numbered?: NumberedCopy;
-  /** The calls so far, a sub-agent's among them, whose results nothing names (`stepsUseUnnamed`), and whether each ran. */
-  private readonly unnamedCalls = new Map<string, boolean>();
   /** Numbered copies are read only for a run someone else watches (`followNumberedCopies`). */
   private followsNumbered = false;
   /** Where each model call's text began: the part it went into, and that part's length then. */
@@ -324,7 +321,6 @@ export class StreamedTranscript {
       return;
     }
     const { toolCallId } = frame;
-    this.countUnnamed(type, String(toolCallId), frame);
     if (type === 'TEXT_MESSAGE_START') {
       if (!this.fromRoot(frame)) return;
       const start = this.markCallStart(frame.messageId);
@@ -386,33 +382,6 @@ export class StreamedTranscript {
             ? (frame.status as MessagePart['status'])
             : 'completed';
       }
-    }
-  }
-
-  /**
-   * Tells `live` the answer so far. From the start of a call whose result nothing names, what is written may state it, and
-   * nobody but the asker may read that: nothing more is told until the run ends, and the saved answer says why. What was
-   * told before holds nothing of the call. A call that turns out refused, or to wait to be allowed, ran nothing until it
-   * is allowed.
-   */
-  tell(live: LiveAnswer): void {
-    if (![...this.unnamedCalls.values()].includes(true))
-      live.text(this.getLiveAnswer());
-  }
-
-  private countUnnamed(
-    type: string,
-    callId: string,
-    frame: Record<string, unknown>,
-  ): void {
-    if (type === AGUIEventType.TOOL_CALL_START) {
-      const step = { type: 'tool_call', toolName: frame.toolCallName };
-      if (stepsUseUnnamed([step], true)) this.unnamedCalls.set(callId, true);
-    } else if (type === 'TOOL_CALL_RESULT' && this.unnamedCalls.has(callId)) {
-      this.unnamedCalls.set(
-        callId,
-        frame.status !== 'blocked' && frame.status !== 'awaiting_approval',
-      );
     }
   }
 
@@ -1066,7 +1035,7 @@ export class TurnStreamPump {
     ) {
       const live = this.live;
       this.tellLive(() => {
-        this.content.tell(live);
+        live.text(this.content.getLiveAnswer());
       });
     }
     if (eventType === AGUIEventType.RUN_ERROR) {

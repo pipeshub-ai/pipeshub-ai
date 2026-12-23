@@ -54,10 +54,10 @@ const answer = (over: Record<string, unknown> = {}): ReaderRow & Record<string, 
 }
 
 /** What the page gives `userId` of the answer: that it is shown, or why not. */
-const seenBy = async (userId: string, said: { published?: string[]; publishedUnread?: string[] }, row = answer()) => {
+const seenBy = async (userId: string, said: { open?: string[]; published?: string[]; publishedUnread?: string[] }, row = answer()) => {
   const deps: Partial<VisibilityDeps> = {
     readable: async (_who, ids) => ({
-      readable: new Set(),
+      readable: new Set(said.open),
       asked: new Set(ids),
       deleted: new Set(),
       published: new Set(said.published),
@@ -76,6 +76,7 @@ const seenBy = async (userId: string, said: { published?: string[]; publishedUnr
   const reader: Reader = { userId, orgId: ORG, member: true }
   const known = {
     ...newReadable(),
+    ids: new Set(said.open),
     asked: new Set(['i:rec-1']),
     published: new Set(said.published),
     publishedUnread: new Set(said.publishedUnread),
@@ -116,6 +117,41 @@ describe('a labelled answer made from a published record', () => {
     expect(await seenBy(ASKER, {}, nobodys())).to.equal(LOST)
     expect(await seenBy(ASKER, { published: ['rec-1'] }, nobodys({ copied: true }))).to.equal(LOST)
     expect(await seenBy(OTHER, { published: ['rec-1'] }, nobodys())).to.equal('no_access')
+  })
+
+  it('one made with code or a tool no list names stays as its label decided: the label names such a call', async () => {
+    const text = { type: 'text', content: TEXT }
+    for (const toolName of ['coding_sandbox__run_code', 'sql__execute_sql_query']) {
+      const parts = [{ type: 'tool_call', toolCallId: 't1', toolName, status: 'completed' }, text]
+      const row = answer({ parts, sourcesRead: { recordIds: ['rec-1'], complete: false, callsCounted: true } })
+      row.provenance = { ...(row.provenance as object), contentHash: labelContentHash(TEXT, parts) }
+      expect(await seenBy(OTHER, { open: ['rec-1'] }, row), toolName).to.equal('shown')
+      expect(await seenBy(OTHER, {}, row), toolName).to.equal('no_access')
+    }
+    // A list that is short for another reason still counts.
+    expect(await seenBy(OTHER, { open: ['rec-1'] }, answer({ sourcesRead: { recordIds: ['rec-1'], complete: false } }))).to.equal('sources_not_known')
+  })
+
+  it('for a reader who did not ask, the label and the steps must both allow it, whatever the label', async () => {
+    const step = { type: 'tool_call', toolCallId: 't1', toolName: 'mcp_tracker__list', status: 'failed' }
+    const parts = [step, { type: 'text', content: TEXT }]
+    const base = { parts, sourcesRead: { recordIds: ['rec-1'], complete: false, callsCounted: true } }
+    const label = answer().provenance as Record<string, unknown> & { direct: object }
+    const contentHash = labelContentHash(TEXT, parts)
+    const cases: Record<string, unknown> = {
+      'of other steps': label,
+      'short of a part': { ...label, contentHash, complete: false },
+      'with a reason it is short': { ...label, contentHash, incomplete: ['untagged_part:tool'] },
+      'of a version this build does not read': { ...label, contentHash, v: 99 },
+      'with a kind of source this build does not read': { ...label, contentHash, direct: { ...label.direct, later: ['x'] } },
+      'that cannot be read': 'x',
+      'that is not there': undefined,
+      // One that names the asker.
+      'that names the asker': { ...label, contentHash, direct: { ...label.direct, personal: [ASKER] } },
+    }
+    for (const [name, provenance] of Object.entries(cases))
+      expect(await seenBy(OTHER, { open: ['rec-1'] }, answer({ ...base, provenance })), name).to.not.equal('shown')
+    expect(await seenBy(ASKER, { open: ['rec-1'] }, answer({ ...base, provenance: cases['that names the asker'] }))).to.equal('shown')
   })
 
   it('while it cannot be read whether it is published, it is unconfirmed for its asker, and closed to anyone else', async () => {

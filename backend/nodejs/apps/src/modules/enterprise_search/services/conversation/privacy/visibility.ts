@@ -6849,6 +6849,11 @@ export async function readerView<M extends object>(
     });
   const viewed: Array<M | undefined> = new Array<M | undefined>(rows.length);
   if (through.length > 0) {
+    known.byLabel = new Set(
+      [...verdicts].flatMap(([id, v]) =>
+        v.verdict === 'visible' && v.basis === 'label' ? [id] : [],
+      ),
+    );
     const out = await perRecord(
       through.map(({ m }) => m),
       known,

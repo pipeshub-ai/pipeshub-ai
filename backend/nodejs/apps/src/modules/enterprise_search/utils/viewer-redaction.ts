@@ -313,6 +313,8 @@ export interface Readable {
   deadline?: number;
   /** Put to the query service in this read without an answer: not asked again, and still unknown. */
   unsettled?: Set<string>;
+  /** The answers in this read whose own label let the reader have them: the label counted every call of their runs. */
+  byLabel?: ReadonlySet<string>;
   /** Nothing is put to the query service in this read: what it has not settled stays unknown. Its reader is no one. */
   askNoOne?: true;
   /**
@@ -1270,7 +1272,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     if (!isAnswer(m) || !whole) return { ids: [], unknown: false };
     const stored = (m as { sourcesRead?: unknown }).sourcesRead;
     // Its steps count beside its list, whenever it was stored: both must allow it.
-    const unnamed = usedUnnamed(m);
+    // The label that let the reader have it counted its run's calls, and is not doubted here.
+    const byLabel = opts.known?.byLabel?.has(idOfValue(m._id) ?? '') === true;
+    const unnamed = !byLabel && usedUnnamed(m);
     const copied = (m as { copied?: unknown }).copied === true;
     // A copy made before copies kept what its run read and was given can't say either.
     if (copied && m.messageType === 'bot_response' && givenOf(m) === undefined)
@@ -1292,7 +1296,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     );
     return {
       ids: read.recordIds.filter((id) => !id.startsWith(LIVE_RECORD_ID_PREFIX)),
-      unknown: unnamed || live || !read.complete,
+      unknown:
+        unnamed ||
+        live ||
+        (!read.complete && !(byLabel && read.callsCounted === true)),
     };
   };
 
@@ -3088,7 +3095,7 @@ const NO_RESULTS: ReadonlySet<string> = new Set([
  * waits to be allowed, ran nothing. `counted`: its lists were stored with such calls taken into account, so they also
  * speak for work whose own steps are not here (a sub-agent's run, an engine's).
  */
-export const stepsUseUnnamed = (
+const stepsUseUnnamed = (
   parts: ReadonlyArray<object | null>,
   counted: boolean,
 ): boolean =>
