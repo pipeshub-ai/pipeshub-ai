@@ -54,7 +54,11 @@ export class HttpSandboxReaper
     return body.reaped;
   }
 
-  /** No broker configured: this deployment never kept a sandbox folder, so there is none to erase. */
+  /**
+   * No address known: there is no broker to ask, so nothing is counted. An
+   * erasure must not wait here where the address was never set (Helm outside
+   * broker mode).
+   */
   async eraseSession(orgId: string, sessionId: string): Promise<number> {
     const [endpoint, credential] = await Promise.all([
       this.endpoint(),
@@ -90,8 +94,8 @@ export class HttpSandboxReaper
 
   /**
    * Every sandbox and persistent folder of a deleted org (`/v1/erase-org`,
-   * CLEANUP-G1): kept sign-ins are signed out first by the broker. No broker
-   * configured: there is nothing of the org on one.
+   * CLEANUP-G1): kept sign-ins are signed out first by the broker. No address
+   * known: nothing is counted, as for a session; `reap` has refused by then.
    */
   async eraseOrg(
     orgId: string,
