@@ -3077,7 +3077,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect((await repo.listMessagesOfSessions([chat._id], { orgId: org })).get(chat._id)!.map((r) => names(r.dto))).to.deep.equal(read.map(names));
         const labels = await repo.listMessageLabels(org, read.map((m) => m._id));
         for (const row of read) {
-          const { senderId: _senderId, ...asked } = names(row) as Record<string, unknown>;
+          const asked = { ...names(row) } as Record<string, unknown>;
+          delete asked.senderId;
           expect(names((await repo.findMessage(chat._id, org, row._id))!)).to.deep.equal(names(row));
           expect(names(labels.get(row._id)!), 'as the reader check reads it').to.deep.equal(asked);
         }

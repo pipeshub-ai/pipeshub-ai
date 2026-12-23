@@ -511,8 +511,9 @@ describe('the reader check: who may see an answer', () => {
     it("in a chat handed over, an answer that names no one is its earlier owner's: the owner is nobody else's asker", async () => {
       const chat = { ownerId: DANA, handedOver: [{ from: CAROL, seq: 2 }] }
       const at = (seq: number) => {
-        const { requestedBy: _asker, ...row } = answer('R says.', { seq }, { direct: { records: [R] } })
-        return asOfItsOwner(row as ReaderRow, chat)
+        const row: ReaderRow = { ...answer('R says.', { seq }, { direct: { records: [R] } }) }
+        delete row.requestedBy
+        return asOfItsOwner(row, chat)
       }
       const before = at(2)
       const since = at(4)
