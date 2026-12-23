@@ -189,9 +189,9 @@ def derive_stamps(world: World) -> World:
 
 
 def as_confluence(world: World) -> World:
-    """A generated world with every app but KB and APP_LEVEL ones typed as an Intersection-rule connector."""
+    """A generated world with every app but those that open every record typed as an Intersection-rule connector."""
     for n in world.nodes:
-        if n.kind == "app" and n.app_type != "KB" and n.model != "APP_LEVEL":
+        if n.kind == "app" and not n.opens:
             world = world.with_node(replace(n, app_type="CONFLUENCE"))
     return world
 

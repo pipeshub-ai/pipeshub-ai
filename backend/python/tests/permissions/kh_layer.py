@@ -192,7 +192,7 @@ def chain_tops(reference: OracleLayer, world: World, viewer: str, node: str) -> 
     if app_id is None:      # a group of no App: nothing is placed under it
         return set()
     app = world.node(app_id)
-    if target.kind not in ("app", "group") or app.model == "APP_LEVEL" or app.app_type == "KB":
+    if target.kind not in ("app", "group") or app.opens:
         return set()
     _, store = reference._store(world)
     granted = {reference._ns.local(i) for i in oracle.viewer(store, reference._ns.id(viewer), reference._ns.org).granted}

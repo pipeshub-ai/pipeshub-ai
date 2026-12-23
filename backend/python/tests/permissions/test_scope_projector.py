@@ -255,9 +255,9 @@ async def test_a_restricted_space_is_the_container_of_its_plain_pages_and_a_rest
 
 
 def retyped(world, app_type: str):  # noqa: ANN201
-    """Every app but a KB or an APP_LEVEL one typed as this connector."""
+    """Every app but one that opens every record typed as this connector."""
     for n in world.nodes:
-        if n.kind == "app" and n.app_type != "KB" and n.model != "APP_LEVEL":
+        if n.kind == "app" and not n.opens:
             world = world.with_node(replace(n, app_type=app_type))
     return world
 
