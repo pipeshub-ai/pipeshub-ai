@@ -2399,8 +2399,9 @@ export class UserController {
       if (!req.user) {
         throw new NotFoundError('User not found');
       }
-      const org = await getOrgRepository().getLive(req.user.orgId as string);
-      const user = await getUserRepository().getForEdit(req.user.orgId, id);
+      const orgId = req.user.orgId;
+      const org = await getOrgRepository().getLive(orgId as string);
+      const user = await getUserRepository().getForEdit(orgId, id);
       if (!user) {
         throw new NotFoundError('User not found');
       }
@@ -2416,17 +2417,13 @@ export class UserController {
         );
       }
       if (user.purge?.restoredAt !== undefined) {
-        const failure = await this.finishRestore(
-          req.user.orgId as string,
-          user,
-        );
+        const failure = await this.finishRestore(orgId as string, user);
         if (failure) throw failure;
       }
 
       const email = user?.email;
       const inviter = req.user?.fullName as string | undefined;
       const userId = req.user?.userId;
-      const orgId = req.user?.orgId;
       const authToken = fetchConfigJwtGenerator(
         userId as string,
         orgId as string,
