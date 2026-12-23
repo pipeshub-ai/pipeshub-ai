@@ -208,7 +208,7 @@ async def test_a_sites_own_5xx_is_still_a_server_error(
         result = await _fetch(offline, "https://site.example/down")
 
     assert result is not None and result.status_code == 508
-    assert any("Server error 508" in r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR)
+    assert any("Server error 508" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
 
 
 async def test_a_skip_header_sent_by_the_site_is_not_trusted(
@@ -219,7 +219,7 @@ async def test_a_skip_header_sent_by_the_site_is_not_trusted(
     with caplog.at_level(logging.DEBUG, logger=log.name):
         await _fetch(offline, "https://site.example/x")
 
-    assert any("Server error 500" in r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR)
+    assert any("Server error 500" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
     assert not any("Skipping" in r.getMessage() for r in caplog.records)
 
 
