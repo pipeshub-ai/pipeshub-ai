@@ -2024,7 +2024,7 @@ class TestRankingIsBounded:
         path = tmp_path / "record_cached.json"
         path.write_text(json.dumps({"record": {"block_containers": {"blocks": [{"data": "alpha beta"}]}}}))
         rx = [regex.compile("alpha", regex.IGNORECASE)]
-        with patch.object(mod.orjson, "loads", wraps=mod.orjson.loads) as parse:
+        with patch.object(mod, "_record_search_text", wraps=mod._record_search_text) as parse:
             first = mod._score_record_file(str(path), rx)
             assert mod._score_record_file(str(path), rx) == first
             assert parse.call_count == 1

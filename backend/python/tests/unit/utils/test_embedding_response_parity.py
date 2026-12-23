@@ -16,7 +16,6 @@ import time
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-import orjson
 import pytest
 from langchain_openai.embeddings import OpenAIEmbeddings
 from openai._models import construct_type
@@ -203,30 +202,6 @@ def test_providers_outside_the_seam_are_untouched(
         sub = getattr(model, attr, None)
         assert "create" not in getattr(sub, "__dict__", {})
         assert "create" not in getattr(getattr(sub, "embeddings", None), "__dict__", {})
-
-
-def test_orjson_and_json_parse_every_float_shape_servers_emit_to_the_same_bits() -> None:
-    rng = random.Random(SEED)
-    vals: list[str] = []
-    for _ in range(100_000):
-        kind = rng.random()
-        if kind < 0.3:
-            vals.append(repr(struct.unpack("<f", struct.pack("<f", rng.gauss(0, 0.05)))[0]))
-        elif kind < 0.5:
-            vals.append(f"{rng.gauss(0, 1):.{rng.randint(1, 25)}f}")
-        elif kind < 0.7:
-            vals.append(f"{rng.gauss(0, 1):.{rng.randint(1, 20)}e}")
-        elif kind < 0.8:
-            vals.append(repr(struct.unpack("<d", struct.pack("<Q", rng.getrandbits(52) | (rng.randint(1, 2046) << 52)))[0]))
-        elif kind < 0.9:
-            vals.append(rng.choice(["-0.0", "0.0", "0", "-0", "1E5", "1e-320", "4.9e-324", "2.2250738585072014e-308",
-                                    "1.7976931348623157e308", "0.1e1", "-1.0000000000000002", "9007199254740993.0"]))
-        else:
-            vals.append("0." + "".join(rng.choice("0123456789") for _ in range(rng.randint(18, 40))))
-    body = ("[" + ",".join(vals) + "]").encode()
-    bad = [(t, a, b) for t, a, b in zip(vals, orjson.loads(body), json.loads(body), strict=True)
-           if struct.pack("<d", float(a)) != struct.pack("<d", float(b))]
-    assert not bad, bad[:5]
 
 
 def test_generated_bodies_decode_to_the_bits_the_sdk_parse_gives() -> None:

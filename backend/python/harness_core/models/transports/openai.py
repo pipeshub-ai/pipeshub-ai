@@ -13,7 +13,6 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any, override
 
-import orjson
 
 # Private SDK symbol, imported deliberately rather than reimplemented: SSE
 # framing is fiddly (multi-line data, chunk boundaries) and the SDK's decoder is
@@ -787,15 +786,16 @@ class OpenAITransport(LLMTransport):
         CPU per answer. The kwargs here are already plain JSON data (no aliased
         or base64-formatted fields on the Responses params), so the transform is
         a no-op for them. None for a client that is not the SDK's (test stubs)
-        and for data orjson refuses (non-str keys, ints over 64 bits). One
-        difference: orjson writes NaN as null, where json wrote a NaN token the
-        API rejects.
+        and for data the encoder refuses (non-str keys, NaN or infinity, text
+        that is not valid UTF-8): the SDK path then builds the body as before.
         """
         if not isinstance(self._client, self._openai.AsyncOpenAI):
             return None
+        if any(not isinstance(key, str) for key in kwargs):
+            return None
         try:
-            return orjson.dumps(kwargs)
-        except TypeError:
+            return json.dumps(kwargs, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+        except (TypeError, ValueError):
             return None
 
     async def _raw_response_events(self, kwargs: dict[str, Any]) -> AsyncIterator[Any]:
@@ -821,11 +821,7 @@ class OpenAITransport(LLMTransport):
             async for sse in decoder.aiter_bytes(response.iter_bytes()):
                 if sse.data.startswith("[DONE]"):
                     break
-                try:
-                    data = orjson.loads(sse.data)
-                except orjson.JSONDecodeError:
-                    # json also accepts NaN/Infinity tokens and lone surrogates
-                    data = json.loads(sse.data)
+                data = json.loads(sse.data)
                 if isinstance(data, dict) and data.get("error"):
                     error = data["error"]
                     message = error.get("message") if isinstance(error, dict) else None

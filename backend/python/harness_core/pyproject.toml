@@ -14,7 +14,7 @@ dependencies = ["pydantic>=2.6", "jsonschema>=4.18"]
 
 [project.optional-dependencies]
 telemetry = ["opentelemetry-api>=1.30", "opentelemetry-sdk>=1.30"]
-transports = ["openai>=1.40", "httpx>=0.27", "anthropic>=0.40", "langchain-core>=0.3", "google-genai>=1.0", "opik>=1.0", "orjson>=3.9"]
+transports = ["openai>=1.40", "httpx>=0.27", "anthropic>=0.40", "langchain-core>=0.3", "google-genai>=1.0", "opik>=1.0"]
 testing = ["pytest>=8", "pyyaml>=6"]
 # workspace.sealing (AES-GCM objects, P3.2), gateway tokens (Ed25519, E2) and sandbox.remote (the broker's /v1 HTTP API, P5.1).
 sealing = ["cryptography>=42"]

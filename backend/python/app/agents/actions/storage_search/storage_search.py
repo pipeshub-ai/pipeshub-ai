@@ -38,7 +38,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
-import orjson
 import regex
 from pydantic import BaseModel, Field
 
@@ -1931,13 +1930,7 @@ def _record_search_text(raw: str) -> str:
     only its block data strings.
     """
     try:
-        try:
-            doc = orjson.loads(raw)
-        except orjson.JSONDecodeError:
-            # orjson refuses NaN/Infinity, lone surrogates and nesting past 1024,
-            # which json accepts. (Ints past 64 bits come back as floats; only
-            # strings reach the text, so that cannot change it.)
-            doc = json_mod.loads(raw)
+        doc = json_mod.loads(raw)
         rec = doc.get("record")
     except (ValueError, AttributeError, RecursionError):
         return "\n".join(_unescaped_block_data(raw))

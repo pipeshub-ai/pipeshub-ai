@@ -97,6 +97,11 @@ GOOD = [0.5, 1.5]
         ("nan literal", b'{"data": [{"embedding": [NaN, 1.0]}]}', None),
         ("infinity literal", b'{"data": [{"embedding": [Infinity, 1.0]}]}', None),
         ("overflowing number", b'{"data": [{"embedding": [1e999, 1.0]}]}', None),
+        ("negative overflowing number", b'{"data": [{"embedding": [1.0, -1e999]}]}', None),
+        ("overflowing integer", b'{"data": [{"embedding": [1.0, 1%s]}]}' % (b"0" * 400), None),
+        ("-infinity literal", b'{"data": [{"embedding": [-Infinity, 1.0]}]}', None),
+        ("not utf-8", b'{"data": [{"embedding": [1.0]}], "model": "\xff"}', None),
+        ("nested past the recursion limit", b"[" * 100_000 + b"]" * 100_000, None),
         ("string element", _body([{"embedding": [1.0, "2.0"]}]), None),
         ("null element", _body([{"embedding": [1.0, None]}]), None),
         ("bool element", _body([{"embedding": [True, False]}]), None),
@@ -130,10 +135,13 @@ def _cpu(fn: Callable[[], object]) -> float:
 
 
 @pytest.mark.perf
-def test_decoding_50_float_vectors_costs_a_tenth_of_the_sdk_parse() -> None:
-    """Relative to the SDK parse of the same body in the same run: no host-clock bound."""
+def test_decoding_50_float_vectors_costs_a_fifth_of_the_sdk_parse() -> None:
+    """Relative to the SDK parse of the same body in the same run: no host-clock bound.
+
+    About 1/14 when measured (json.loads is most of it); 1/5 leaves room for a loaded CI host.
+    """
     body = _realistic_float_body()
-    decode_embedding_response(body)  # warm numpy and orjson
+    decode_embedding_response(body)  # warm numpy
     ours = _cpu(lambda: decode_embedding_response(body, expected_count=50))
     sdk = _cpu(lambda: construct_type(type_=CreateEmbeddingResponse, value=json.loads(body)))
-    assert ours <= sdk / 10, f"decode {ours * 1000:.1f} ms vs SDK {sdk * 1000:.1f} ms"
+    assert ours <= sdk / 5, f"decode {ours * 1000:.1f} ms vs SDK {sdk * 1000:.1f} ms"

@@ -2,25 +2,25 @@
 
 The OpenAI SDK builds every float of a response through a pure-Python model constructor, and, when a server answers
 with float lists although base64 was requested, spends hundreds of milliseconds on one request holding the event loop.
-This module is the one place that turns the raw body into vectors: ``orjson`` parses the JSON, ``numpy`` decodes base64
-items and checks the values. It is pure (bytes in, vectors out), so a caller can run it on a thread.
+This module is the one place that turns the raw body into vectors: the standard ``json`` module parses the JSON,
+``numpy`` decodes base64 items and checks the values. It is pure (bytes in, vectors out), so a caller can run it on a thread.
 
-Limit: ``orjson.loads`` holds the GIL for the whole parse, so running it on a thread keeps the loop free of the
+Limit: ``json.loads`` holds the GIL for the whole parse, so running it on a thread keeps the loop free of the
 decode's own bookkeeping but not of the parse: the loop cannot run Python while the parse runs. That stall grows with
-the body, about 3 ms per MB of float-list JSON (about 7 ms for the 50-chunk, 2 MB batch the indexing service sends;
-372 ms for a 124 MB body of 2,048 x 3,072 floats). It is far below the SDK's per-float parse it replaces and is
-bounded by the batch size, so keep embedding batches bounded rather than raising them. No process pool is used.
+the body (float-list JSON costs more than base64) and is bounded by the batch size, so keep embedding batches bounded
+rather than raising them. No process pool is used.
 """
 
 from __future__ import annotations
 
 import base64
 import binascii
+import json
+import math
 from dataclasses import dataclass
 from typing import Any, Final, cast
 
 import numpy as np
-import orjson
 
 # Bodies at or above this size are decoded on a thread by the async adapter; below it the hop costs more than it saves.
 OFF_LOOP_BODY_BYTES: Final = 64 * 1024
@@ -62,8 +62,8 @@ def decode_embedding_response(body: bytes, *, expected_count: int | None = None)
     ``expected_count``, ragged dimensions, non-numeric or non-finite values, and base64 that is not whole float32s.
     """
     try:
-        parsed: object = orjson.loads(body)
-    except orjson.JSONDecodeError as exc:  # NaN and infinity literals are refused by the parser too
+        parsed: object = json.loads(body, parse_constant=_refuse_constant)
+    except (ValueError, RecursionError) as exc:  # also bad UTF-8 and NaN or infinity literals
         raise EmbeddingResponseError(f"embeddings response is not valid JSON: {exc}") from exc
     if not isinstance(parsed, dict):
         raise EmbeddingResponseError("embeddings response is not a JSON object")
@@ -92,6 +92,10 @@ def decode_embedding_response(body: bytes, *, expected_count: int | None = None)
     )
 
 
+def _refuse_constant(name: str) -> float:
+    raise ValueError(f"{name} is not a JSON number")
+
+
 def _vector(raw: object, position: int) -> list[float]:
     if isinstance(raw, str):
         return _from_base64(raw, position)
@@ -115,11 +119,15 @@ def _from_base64(text: str, position: int) -> list[float]:
 
 
 def _from_floats(values: list[Any], position: int) -> list[float]:
-    # orjson refuses NaN, infinity and overflowing numbers, so every number here is finite; what is left to check is
-    # that each element is a JSON number (a string, null, bool or nested list is none).
+    # Each element must be a JSON number (a string, null, bool or nested list is none) and finite: the parser refuses
+    # NaN and infinity literals, but reads an overflowing number such as 1e400 as infinity.
     kinds = set(map(type, values))
-    if kinds == {float}:
-        return values  # already the parsed floats, element-exact
-    if kinds <= {float, int}:
-        return [float(x) for x in values]
-    raise EmbeddingResponseError(f"embedding {position} has non-numeric values")
+    if not kinds <= {float, int}:
+        raise EmbeddingResponseError(f"embedding {position} has non-numeric values")
+    try:
+        floats = values if kinds == {float} else [float(x) for x in values]  # floats: already element-exact
+    except OverflowError as exc:  # an integer too large for a float
+        raise EmbeddingResponseError(f"embedding {position} has non-finite values") from exc
+    if not all(map(math.isfinite, floats)):
+        raise EmbeddingResponseError(f"embedding {position} has non-finite values")
+    return floats
