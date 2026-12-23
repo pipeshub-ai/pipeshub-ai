@@ -1828,7 +1828,9 @@ function ChatContent() {
                       store.setActiveSlot(slotId);
                     }
                     store.setTemporaryChat(slotId, true);
-                    writeTemporaryChatSession(store.slots[slotId]?.convId ?? null);
+                    // Refused while an ordinary first question is on its way: that chat stays an ordinary one.
+                    const slot = useChatStore.getState().slots[slotId];
+                    if (slot?.isTemporaryChat) writeTemporaryChatSession(slot.convId ?? null);
                   }}
                 >
                   <MaterialIcon name="history_toggle_off" size={16} color="var(--text-secondary)" />

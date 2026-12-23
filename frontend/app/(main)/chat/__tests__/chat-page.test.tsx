@@ -1456,6 +1456,21 @@ describe('Chat page — keyboard shortcuts and the address bar', () => {
     });
   });
 
+  it('the temporary button changes nothing while an ordinary first question is on its way', () => {
+    renderPage();
+    const store = useChatStore.getState();
+    const slotId = store.createSlot(null);
+    act(() => { store.setActiveSlot(slotId); store.updateSlot(slotId, { sendPending: true }); });
+    const press = () => fireEvent.click(screen.getByRole('button', { name: 'Start a temporary or incognito chat' }));
+    press();
+    expect(useChatStore.getState().slots[slotId].isTemporaryChat).toBeFalsy();
+    expect(readTemporaryChatSession()).toBeNull();
+    act(() => store.updateSlot(slotId, { sendPending: false }));
+    press();
+    expect(useChatStore.getState().slots[slotId].isTemporaryChat).toBe(true);
+    expect(readTemporaryChatSession()).not.toBeNull();
+  });
+
   describe('leaving a temporary chat before the server has named it', () => {
     let slotId = '';
     const open = (patch: { isStreaming?: boolean } = { isStreaming: true }) => {

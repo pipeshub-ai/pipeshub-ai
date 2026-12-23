@@ -5,6 +5,7 @@ import { ChatApi } from '../api';
 import { useChatStore } from '../store';
 import { cancelStreamForSlot } from '../streaming';
 import type { ChatSlot } from '../types';
+import { keepHeldSends } from './queued-send';
 import { clearTemporaryChatPurgePending, clearTemporaryChatSession } from './temporary-chat-session';
 
 /** The setup card holds a refused question of this chat, to be asked again. */
@@ -33,6 +34,7 @@ export function deleteTemporaryChat(slotId: string): void {
   // Without an id yet, the stream deletes the chat as soon as the server names it (`deleteIfClosed`).
   if (slot.convId) {
     clearTemporaryChatPurgePending(slot.convId);
+    keepHeldSends(slot.convId, []);
     void ChatApi.purgeTemporaryConversation(slot.convId).catch(() => undefined);
   }
   toast.info(i18n.t('chat.temporaryChatDeleted'));
