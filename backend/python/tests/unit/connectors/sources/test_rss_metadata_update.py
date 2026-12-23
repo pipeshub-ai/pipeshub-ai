@@ -8,6 +8,7 @@ and ``on_new_records`` rewrites an existing record only when its revision change
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from app.connectors.sources.rss.connector import RSSConnector
 from app.models.entities import FileRecord, Record
@@ -208,3 +209,74 @@ class TestRetitledEntry:
         await _sync(conn, _entry("Retitled"))
 
         assert store.name_of("urn:post-1") == "Retitled"
+
+
+class TestArticleThatDoesNotLoad:
+    """A synced entry whose article page fails keeps its text and takes the feed's metadata."""
+
+    @staticmethod
+    async def _synced(store: FakeRecordStore, entry: dict) -> RSSConnector:
+        conn = _connector(store)
+        conn.fetch_full_content = True
+        with patch.object(conn, "_fetch_article_content", new_callable=AsyncMock,
+                          return_value="The article text."):
+            await _sync(conn, entry)
+        store.content_writes.clear()
+        return conn
+
+    @staticmethod
+    async def _sync_with_failing_article(
+        conn: RSSConnector, store: FakeRecordStore, entry: dict
+    ) -> AsyncMock:
+        with patch.object(conn, "_fetch_article_content", new_callable=AsyncMock,
+                          side_effect=HTTPException(status_code=404)), \
+             patch.object(store, "on_new_records", wraps=store.on_new_records) as new_records:
+            await _sync(conn, entry)
+        return new_records
+
+    @pytest.mark.asyncio
+    async def test_a_new_title_and_link_are_saved_and_the_stored_text_is_kept(self) -> None:
+        store = FakeRecordStore()
+        conn = await self._synced(store, _entry("Post"))
+        before = store.by_external_id["urn:post-1"].model_copy()
+
+        new_records = await self._sync_with_failing_article(
+            conn, store, _entry("Release 2.0", link="https://blog.example.com/moved.pdf"))
+
+        after = store.by_external_id["urn:post-1"]
+        assert after.record_name == "Release 2.0"
+        assert after.weburl == "https://blog.example.com/moved.pdf"
+        assert (after.id, after.external_revision_id, after.md5_hash, after.size_in_bytes) == \
+               (before.id, before.external_revision_id, before.md5_hash, before.size_in_bytes)
+        # The feed gives no dates, and the record is written back whole.
+        assert (after.source_created_at, after.source_updated_at) == \
+               (before.source_created_at, before.source_updated_at)
+        assert store.metadata_updates == ["urn:post-1"]
+        # on_new_records is the path that publishes indexing events.
+        new_records.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_new_feed_date_alone_is_saved(self) -> None:
+        store = FakeRecordStore()
+        entry = _entry("Post") | {"published_parsed": (2026, 1, 1, 0, 0, 0, 0, 1, 0)}
+        conn = await self._synced(store, entry)
+        created = store.by_external_id["urn:post-1"].source_created_at
+
+        await self._sync_with_failing_article(
+            conn, store, entry | {"updated_parsed": (2026, 2, 1, 0, 0, 0, 0, 32, 0)})
+
+        after = store.by_external_id["urn:post-1"]
+        assert after.source_created_at == created
+        assert after.source_updated_at > created
+        assert store.metadata_updates == ["urn:post-1"]
+
+    @pytest.mark.asyncio
+    async def test_an_unchanged_entry_writes_nothing(self) -> None:
+        # No dates in the feed: the time of the sync must not count as a change.
+        store = FakeRecordStore()
+        conn = await self._synced(store, _entry("Post"))
+
+        new_records = await self._sync_with_failing_article(conn, store, _entry("Post"))
+
+        assert store.metadata_updates == []
+        new_records.assert_not_called()
