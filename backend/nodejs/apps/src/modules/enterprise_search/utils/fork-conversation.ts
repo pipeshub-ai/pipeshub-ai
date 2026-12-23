@@ -7,6 +7,7 @@ import {
 import { Logger } from '../../../libs/services/logger.service';
 import { ProjectService } from '../../projects/services/project.service';
 import { CONVERSATION_STATUS } from '../constants/constants';
+import { sourcesGivenToOthers } from '../../agent-harness/domain/sources-given';
 import { FOREIGN_TURN_STUB } from '../../agent-harness/domain/session-audience';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import type {
@@ -247,7 +248,15 @@ function withOwnAuthor(
   message: IMessage,
   authorId: string | undefined,
 ): IMessage {
-  return authorId !== undefined && WRITTEN_ROWS.has(message.messageType)
+  // Another person's answer: its copy is judged by all that the earlier turns it was given had read.
+  if (authorId === undefined)
+    return message.sourcesGiven == null
+      ? message
+      : {
+          ...message,
+          sourcesGiven: sourcesGivenToOthers(message.sourcesGiven),
+        };
+  return WRITTEN_ROWS.has(message.messageType)
     ? { ...message, authorUserId: authorId }
     : message;
 }
@@ -317,7 +326,7 @@ export async function* messagesUpTo(
   for (let skip = 0; ; skip += FORK_COPY_BATCH_SIZE) {
     const rows = await repo.listMessages(
       sessionId,
-      { orgId, skip, limit: FORK_COPY_BATCH_SIZE },
+      { orgId, skip, limit: FORK_COPY_BATCH_SIZE, withLabels: true },
       tx,
     );
     const kept = rows.filter((r) => r.dto.seq <= lastSeq);
@@ -696,6 +705,8 @@ export async function copySessionUpToMessage(
           maxSeq: forkPoint.seq,
           limit: FORK_COPY_BATCH_SIZE,
           rowFilter,
+          // What its run read, and whether that is all of it, holds for the copy too.
+          withLabels: true,
         },
         unit,
       );
@@ -1269,7 +1280,7 @@ export async function replaceTurnWithBranch(
   for (let skip = keep; ; skip += FORK_COPY_BATCH_SIZE) {
     const rows = await repo.listMessages(
       branch._id,
-      { orgId, skip, limit: FORK_COPY_BATCH_SIZE },
+      { orgId, skip, limit: FORK_COPY_BATCH_SIZE, withLabels: true },
       unit,
     );
     if (rows.length > 0) {

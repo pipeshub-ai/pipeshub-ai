@@ -12,6 +12,7 @@ import type { PinnedModelAccess } from './model-access';
 import { canonicalSha256 } from '../contracts/canonical-json';
 import { HarnessRun, RunInputSnapshot, RunProfile } from './execution';
 import { HarnessMajor } from './rollout';
+import type { SourcesGiven } from './sources-given';
 import { joinLabels, type TurnLabel } from './turn-labels';
 import { AgentRunDefinition, bindsDescriptors } from './agent-definition';
 import type { PinnedEngineProfile } from './engine-profiles';
@@ -132,6 +133,15 @@ export interface AdmitRunCommand {
    * behind one (`RUN_ACTIVE`). Kept off the idempotency hash, as a resend replays the turn it named.
    */
   pinnedHistory?: ReadonlyArray<Record<string, unknown>>;
+  /**
+   * With `pinnedHistory`: the harness made it (`SenderHistoryCheck`), as the sender can't open a source of an earlier
+   * answer now. The run stays an ordinary turn of the chat to everyone but its model (`HarnessRun.historyWithheld`).
+   */
+  historyWithheld?: true;
+  /** With `historyWithheld`: names what was left out (`SenderHistory.withheld.key`), and so the workspace the run works in. */
+  withheldKey?: string;
+  /** What the earlier answers the run's model is given used (`SenderHistory.given`), kept on the answer it writes. */
+  sourcesGiven?: SourcesGiven;
   /**
    * With `pinnedHistory`: the fields the host stores on the turn's question and answer rows, and what its own answer
    * fields are made from. The question's are written with it; the rest are kept with the run (`HarnessRun.turnRows`).
@@ -460,6 +470,17 @@ export function rootRunDocument(
       ? { gates: structuredClone(command.gates) }
       : {}),
     ...runPolicyFields(command.resolved),
+    ...(command.pinnedHistory !== undefined && command.historyWithheld === true
+      ? {
+          historyWithheld: true as const,
+          ...(command.withheldKey !== undefined
+            ? { withheldKey: command.withheldKey }
+            : {}),
+        }
+      : {}),
+    ...(command.sourcesGiven !== undefined
+      ? { sourcesGiven: structuredClone(command.sourcesGiven) }
+      : {}),
     checkpointRef: null,
     input:
       placement.input.command !== undefined
@@ -568,6 +589,43 @@ export function withPinnedHistory(
 /** Whether the run's host pinned its earlier turns (`pinned_history`): its model saw those and its own turn only. */
 export const pinsHistory = (run: Pick<HarnessRun, 'requires'>): boolean =>
   (run.requires?.features ?? []).includes(PINNED_HISTORY_FEATURE);
+
+/** A run whose host made it its asker's alone (a group chat's); one that only leaves out withheld answers is not. */
+export const pinnedByHost = (
+  run: Pick<HarnessRun, 'requires' | 'historyWithheld'>,
+): boolean => pinsHistory(run) && run.historyWithheld !== true;
+
+/**
+ * Whether a turn with pinned earlier turns can't go to the session's active run: the model of a run that already has
+ * the session's earlier turns would answer it from them. A turn that only leaves out withheld answers may join its
+ * sender's own run that leaves them out too, or wait behind another person's (its history is decided again then).
+ */
+export const pinnedTurnConflicts = (
+  active: Pick<HarnessRun, 'actorId' | 'requires' | 'historyWithheld'>,
+  command: Pick<
+    AdmitRunCommand,
+    'actorId' | 'pinnedHistory' | 'historyWithheld'
+  >,
+): boolean =>
+  command.pinnedHistory !== undefined &&
+  (command.historyWithheld !== true ||
+    (active.actorId === command.actorId &&
+      !(pinsHistory(active) && active.historyWithheld === true)));
+
+/** A command to queue as a next turn, without what the harness found of its history: it is checked again at its start. */
+export const withoutWithheldHistory = (
+  command: AdmitRunCommand,
+): AdmitRunCommand => {
+  const { sourcesGiven: _given, ...own } = command;
+  if (own.historyWithheld !== true) return own;
+  const {
+    pinnedHistory: _history,
+    historyWithheld: _flag,
+    withheldKey: _key,
+    ...kept
+  } = own;
+  return kept;
+};
 
 /**
  * A run's stored label as anything but its host reads it: a later run's history join, a memory it wrote. A pinned

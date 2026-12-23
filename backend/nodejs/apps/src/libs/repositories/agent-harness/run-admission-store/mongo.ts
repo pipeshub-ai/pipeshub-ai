@@ -35,6 +35,8 @@ import {
   rootRunRequirements,
   withAnswersOnlyHistory,
   withPinnedHistory,
+  pinnedTurnConflicts,
+  withoutWithheldHistory,
   sessionJournalFeatures,
   durableSessionOrigin,
   durableSessionTitle,
@@ -374,7 +376,7 @@ export class MongoRunAdmissionStore
             if (
               command.nextRunId !== undefined ||
               command.regenerate !== undefined ||
-              command.pinnedHistory !== undefined ||
+              pinnedTurnConflicts(activeRun, command) ||
               command.input.sandboxCommand !== undefined
             ) {
               throw new HarnessConflictError(
@@ -384,7 +386,7 @@ export class MongoRunAdmissionStore
             }
             result = waitsAsNextRun(activeRun, command)
               ? await this.enqueueNextRun(
-                  { ...command, absoluteDeadlineAt },
+                  { ...withoutWithheldHistory(command), absoluteDeadlineAt },
                   activeRun,
                   now,
                   mongoSession,

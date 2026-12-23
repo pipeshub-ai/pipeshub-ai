@@ -13,6 +13,7 @@ import { InMemoryExecutionStore } from '../../../src/modules/agent-harness/adapt
 import { ActorReadmission } from '../../../src/modules/agent-harness/application/actor-readmission';
 import { NextRunService } from '../../../src/modules/agent-harness/application/next-run-service';
 import { RunAdmissionService } from '../../../src/modules/agent-harness/application/run-admission-service';
+import type { SenderHistoryCheck } from '../../../src/modules/agent-harness/application/sender-history';
 import { AgentRunDefinition } from '../../../src/modules/agent-harness/domain/agent-definition';
 import { profileExecutor } from '../../../src/modules/agent-harness/domain/run-spec';
 import { ActorAuthority, ActorRefusal } from '../../../src/modules/agent-harness/ports/schedules';
@@ -37,6 +38,7 @@ describe('CPS next-run re-admission: a drained message is admitted as its sender
   let revoked: Set<string>;
   let actorRefusals: Map<string, ActorRefusal>;
   let lines: Array<[string, Record<string, unknown>]>;
+  let senderHistory: SenderHistoryCheck | undefined;
 
   const record = (message: string, meta: Record<string, unknown>) => void lines.push([message, meta]);
   const logger = { debug: () => undefined, info: record, warn: record, error: record };
@@ -56,6 +58,7 @@ describe('CPS next-run re-admission: a drained message is admitted as its sender
       engineProfiles: ceilings,
       modelAccess: testModelAccess({ policies }),
       executors: profileExecutor,
+      senderHistory: () => senderHistory,
       logger,
     });
 
@@ -112,6 +115,7 @@ describe('CPS next-run re-admission: a drained message is admitted as its sender
     revoked = new Set();
     actorRefusals = new Map();
     lines = [];
+    senderHistory = undefined;
   });
 
   it('NR-1: a sender who lost access to the agent while waiting is refused agent_forbidden', async () => {
@@ -172,6 +176,35 @@ describe('CPS next-run re-admission: a drained message is admitted as its sender
     expect(refusedWith()).to.equal('unavailable');
     expect(await store.get(org, runId)).to.equal(null);
   });
+  it('a message that waited is told only what its sender may still be told as it starts', async () => {
+    const { sessionId, runId } = await aliceQueuedBehindBob();
+    const turns = [{ role: 'user_query', content: 'q' }];
+    const given = { recordIds: ['rec-2'], complete: true };
+    senderHistory = async () => ({ withheld: { turns, key: 'k' }, given });
+
+    expect(await drains().drain(org, sessionId)).to.equal('admitted');
+    const run = await store.get(org, runId);
+    expect(run?.input?.previousConversations).to.deep.equal(turns);
+    expect(run).to.deep.include({ historyWithheld: true, sourcesGiven: given });
+  });
+
+  it('a chat store that cannot be read keeps its message waiting, and holds back no other chat', async () => {
+    const held = await aliceQueuedBehindBob();
+    const other = await aliceQueuedBehindBob();
+    senderHistory = async ({ sessionId }) => {
+      if (sessionId === held.sessionId) throw new Error('store down');
+      return { given: { recordIds: [], complete: true } };
+    };
+    store.drainable = async () => [held, other].map(({ sessionId }) => ({ orgId: org, sessionId }));
+
+    expect(await drains().drainDue(10)).to.equal(1);
+    expect(refusedWith()).to.equal(undefined);
+    expect(await store.get(org, held.runId)).to.equal(null);
+    expect(await store.get(org, other.runId)).to.not.equal(null);
+    senderHistory = undefined;
+    expect(await drains().drain(org, held.sessionId)).to.equal('admitted');
+  });
+
   it('FUQ1-1: a message drained after the run it waited behind ended on a question is held to that run’s gates and cap', async () => {
     const first = await send(alice);
     await store.failRun(org, first.run.runId, 'ended', []);

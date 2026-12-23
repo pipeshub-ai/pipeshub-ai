@@ -32,12 +32,14 @@ import {
   runHistoryRecords,
   recordApprovals,
   AGENT_HARNESS_ADMITTED_HISTORY_CHECK,
+  AGENT_HARNESS_SENDER_HISTORY_CHECK,
 } from '../../agent-harness/composition';
 import {
   slackSurface,
   webSurface,
 } from '../../agent-harness/transport/chat-turn-route';
 import { Container } from 'inversify';
+import { senderHistoryCheck } from '../utils/own-answers';
 import { createSessionRoles as createStoredSessionRoles } from '../../../libs/repositories/agent-harness/session-roles';
 import type { SessionRoleLookup } from '../../agent-harness/ports/session-roles';
 import { refuseNonOwnerTurns, storedAsker } from '../utils/turn-role-guard';
@@ -331,6 +333,13 @@ export function createConversationalRouter(container: Container): Router {
         artifacts: artifactEraser,
       }),
     );
+  }
+  // What a turn's model is given of its sender's earlier answers.
+  const configOf = (): AppConfig => container.get<AppConfig>('AppConfig');
+  if (!container.isBound(AGENT_HARNESS_SENDER_HISTORY_CHECK)) {
+    container
+      .bind(AGENT_HARNESS_SENDER_HISTORY_CHECK)
+      .toConstantValue(senderHistoryCheck(configOf));
   }
   const guards = requireConversationGuards(container);
   const turnDeps = requireTurnDeps(container);

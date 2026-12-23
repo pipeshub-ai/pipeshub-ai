@@ -201,3 +201,6 @@ export const ORG_QUERY_SERVICE_ERASER = 'OrgQueryServiceEraser';
 /** The conversation module's check of a newly admitted run's history against record deletes (`AdmittedHistoryCheck`). */
 export const AGENT_HARNESS_ADMITTED_HISTORY_CHECK =
   'AgentHarnessAdmittedHistoryCheck';
+/** The conversation module's check of what a turn's model may be given of the chat's earlier turns (`SenderHistoryCheck`). */
+export const AGENT_HARNESS_SENDER_HISTORY_CHECK =
+  'AgentHarnessSenderHistoryCheck';

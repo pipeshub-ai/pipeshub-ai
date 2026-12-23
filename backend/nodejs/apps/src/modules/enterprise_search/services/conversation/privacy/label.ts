@@ -402,13 +402,18 @@ export function withoutLabelFields<T>(row: T): T {
 }
 
 /**
- * A row as it leaves the server, without the records its run read (`sourcesRead`): they stay here, as its label does,
- * since they name what a reader may not open. The reader check reads them; a frame or a response never carries them.
+ * A row as it leaves the server, without the records its run read or was given (`sourcesRead`, `sourcesGiven`): they
+ * stay here, as its label does, since they name what a reader may not open. The reader check reads them; a frame or a
+ * response never carries them.
  */
 export function withoutSourcesRead<T>(row: T): T {
-  if (row === null || typeof row !== 'object' || !('sourcesRead' in row))
+  if (
+    row === null ||
+    typeof row !== 'object' ||
+    !('sourcesRead' in row || 'sourcesGiven' in row)
+  )
     return row;
-  const { sourcesRead: _read, ...rest } = row as Plain;
+  const { sourcesRead: _read, sourcesGiven: _given, ...rest } = row as Plain;
   return rest as T;
 }
 

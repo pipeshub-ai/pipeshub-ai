@@ -7,6 +7,10 @@ import {
   historyTurns,
   sealedHistoryTurns,
 } from '../../../../modules/enterprise_search/utils/utils';
+import {
+  resultsUnlisted,
+  withoutToolResults,
+} from '../../../../modules/enterprise_search/utils/viewer-redaction';
 import { getConversationRepository } from '../../conversation';
 import { ConversationRef } from '../../../../modules/agent-harness/ports/conversation-writer';
 import { HistorySource } from '../../../../modules/agent-harness/ports/history-source';
@@ -26,11 +30,23 @@ import {
 /**
  * A message as history: its `previousConversations` entries as they travel
  * (JSON), each sealed with its row and version as the legacy stream seals it,
- * so the ledger digests what a model is sent.
+ * so the ledger digests what a model is sent. An answer that can't say what its steps returned goes as its text
+ * (`resultsUnlisted`).
  */
 export const asHistory = (
   message: IMessage & { seq: number },
-): HistoryMessage => ({
+): HistoryMessage => {
+  const unlisted = resultsUnlisted(message);
+  return {
+    ...asStored(unlisted ? withoutToolResults(message) : message),
+    // As the message is: what its label says does not change with what is given of it.
+    provenance: messageProvenance(message),
+    ...(unlisted && { unlisted: true as const }),
+  };
+};
+
+/** A message as the run that wrote it left it in the session's journal: with everything its steps returned. */
+const asStored = (message: IMessage & { seq: number }): HistoryMessage => ({
   seq: message.seq,
   turns: JSON.parse(JSON.stringify(sealedHistoryTurns(message))) as Array<
     Record<string, unknown>
@@ -158,4 +174,6 @@ export const harnessLedgerAfter = (
   nextSeq: number,
   rows: ReadonlyArray<IMessage & { seq: number }>,
 ): HistoryLedger | null =>
-  accountedLedger(ledger, nextSeq, rows.map(asHistory));
+  // As stored: an answer whose results are not to be given again then differs from what the next admission reads, which
+  // replaces the journal's history once.
+  accountedLedger(ledger, nextSeq, rows.map(asStored));

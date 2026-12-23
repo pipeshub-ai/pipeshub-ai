@@ -1,4 +1,5 @@
 import { pinsHistory } from '../domain/admission';
+import { withoutOthersEngineState } from './sender-history';
 import { workerInput } from '../domain/worker-input';
 import { runTreeOf, skippedConnectsIn } from '../domain/answered-run';
 import { CONVERSATION_GRANTS_OFF_MESSAGE } from '../domain/run-policy-fields';
@@ -101,7 +102,11 @@ import {
   TurnLabel,
 } from '../domain/turn-labels';
 import { leftInputs } from '../domain/steering';
-import { SourcesRead, sourcesReadOfRun } from '../domain/sources-read';
+import {
+  SourcesRead,
+  readNothingOf,
+  sourcesReadOfRun,
+} from '../domain/sources-read';
 import {
   assertControlCurrent,
   requestedInteractions,
@@ -1662,9 +1667,16 @@ export class ExecutionService {
     const transcript = runTranscript(events, run.runId);
     if (transcript === null) return undefined;
     const label = await this.turnLabel(run, events);
-    if (transcript.kind !== 'answer') return { ...transcript, label };
-    // What the run's tools read, cited or not, goes on its answer as a classic turn's does.
-    const read = await this.sourcesRead(run, events);
+    // What the run's tools read, cited or not, goes on its answer as a classic turn's does, and on its failure.
+    const read =
+      (await this.sourcesRead(run, events)) ?? readNothingOf(events, run.runId);
+    if (transcript.kind !== 'answer') {
+      return {
+        ...transcript,
+        ...(read !== undefined ? { sourcesRead: read } : {}),
+        label,
+      };
+    }
     return {
       ...transcript,
       completion:
@@ -2053,7 +2065,7 @@ export class ExecutionService {
     }
     const limit = Math.min(Math.max(query.limit, 1), MAX_JOURNAL_PAGE);
     try {
-      return await this.journals.readResolved(() =>
+      const events = await this.journals.readResolved(() =>
         query.scope === 'run'
           ? this.journal.readRun(run.orgId, run.runId, query.afterSeq, limit)
           : this.journal.readStream(
@@ -2063,6 +2075,9 @@ export class ExecutionService {
               limit,
             ),
       );
+      return pinsHistory(run)
+        ? withoutOthersEngineState(events, run.runId)
+        : events;
     } catch (error) {
       if (error instanceof JournalPayloadMissingError) {
         await this.failRun(

@@ -72,6 +72,17 @@ export const runFailureFields = (
   runOutcome: failedOutcome(transcript),
 });
 
+/** What a failed run read and was given, as its answer would have kept them: a later turn may still be told of it. */
+export const failureSources = (
+  run: Pick<HarnessRun, 'sourcesGiven'>,
+  transcript: FailureTranscript,
+): Pick<IMessage, 'sourcesRead' | 'sourcesGiven'> => ({
+  ...(transcript.sourcesRead !== undefined
+    ? { sourcesRead: transcript.sourcesRead }
+    : {}),
+  ...(run.sourcesGiven !== undefined ? { sourcesGiven: run.sourcesGiven } : {}),
+});
+
 /**
  * The durable path's conversation writer on MongoDB: what the legacy stream stored for a turn (the messages, their
  * citations, the session's status and model, the history ledger), through the conversation repository, in the
@@ -195,14 +206,14 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
         run,
         txHandle,
         [
-          withHostFields(
-            run,
-            buildAIFailureResponseMessage(
+          withHostFields(run, {
+            ...buildAIFailureResponseMessage(
               transcript.message,
               transcript.parts as IMessagePart[] | undefined,
               runFailureFields(run.runId, transcript),
             ),
-          ),
+            ...failureSources(run, transcript),
+          }),
         ],
         failed(run, transcript.message, transcript.code),
       );
@@ -360,6 +371,10 @@ const answerOf = (
       ...(label !== undefined ? { label } : {}),
       // Its run was given what earlier turns' tools returned: shown to its asker alone.
       ...(run.earlierResults === true ? { earlierResults: true } : {}),
+      // What the earlier answers its run was given used: it is judged by them too.
+      ...(run.sourcesGiven !== undefined
+        ? { sourcesGiven: run.sourcesGiven }
+        : {}),
     });
     // A turn whose host pinned it: the host's fields, as its own routes store them.
     Object.assign(

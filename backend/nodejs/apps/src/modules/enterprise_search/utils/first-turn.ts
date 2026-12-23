@@ -106,6 +106,8 @@ export async function createPlainFirstTurn(
     run: {
       requestedBy: authorUserId,
       inReplyTo: userRow._id,
+      // Said, not left out: an answer with none is from before it was kept, or can't say what it was given.
+      sourcesGiven: { recordIds: [], complete: true },
       ...sentRunId(body),
     },
   };

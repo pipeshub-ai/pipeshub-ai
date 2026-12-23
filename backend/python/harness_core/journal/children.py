@@ -268,7 +268,8 @@ class ChildWorkspace:
 
 
 def child_workspace(spec: RunSpec) -> ChildWorkspace | None:
-    """The fork a child's spec pins (PipesHub: ``x.pipeshub.workspace``); ``None`` for any other run."""
+    """The workspace a run's spec pins (PipesHub: ``x.pipeshub.workspace``): a child's fork, or the empty one of a root
+    run whose history leaves answers out; ``None`` for any other run."""
     pinned = _pipeshub(spec).get("workspace")
     if not isinstance(pinned, dict):
         return None
@@ -283,7 +284,7 @@ def child_workspace(spec: RunSpec) -> ChildWorkspace | None:
 
 
 def run_workspace(spec: RunSpec, session_id: str) -> str | None:
-    """The workspace a run writes: a child's pinned fork, else its principal's own in the session when
+    """The workspace a run writes: the one its spec pins, else its principal's own in the session when
     ``/workspace`` is mounted (OWD-16), else none (a run that mounts no workspace forks nothing)."""
     pinned = child_workspace(spec)
     if pinned is not None:
