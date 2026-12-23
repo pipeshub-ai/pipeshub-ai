@@ -163,7 +163,7 @@ async def test_a_wait_gives_its_attempt_back_though_the_database_is_away_for_a_m
     consumer.running = True
     nack, failures = queue.nack, [ConnectionLost("closed", retry_safe=True)] * 2
 
-    async def away(*args: Any, **kwargs: Any) -> bool:
+    async def away(*args: object, **kwargs: object) -> bool:
         if failures:
             raise failures.pop()
         return await nack(*args, **kwargs)
