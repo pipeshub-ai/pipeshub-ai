@@ -662,6 +662,7 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/services/principal_lifecycle/user_transfer.py", "batch_create_edges"): "the heir's OWNER permission edge",
     ("app/services/principal_lifecycle/user_transfer.py", "batch_delete_edges"): "the deleted user's permission edge",
     ("app/services/principal_lifecycle/user_handover.py", "batch_delete_edges"): "a former owner's user-to-app edge, not a record or group",
+    ("app/services/principal_lifecycle/project_access.py", "batch_delete_edges"): "a person's own permission and user-to-app edges on a collection, not a record or group",
     # erases a deleted organisation's whole graph: no connector of it is left to be current
     ("app/services/principal_lifecycle/org_purge.py", "delete_org_data_page"): "erases the deleted organisation's graph, connectors included",
     ("app/agents/agent_loop/skills/graph_store.py", "batch_create_edges"): "the heir's owner edge on a skill, not a record",

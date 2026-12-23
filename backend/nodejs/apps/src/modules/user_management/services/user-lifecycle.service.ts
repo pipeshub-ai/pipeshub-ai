@@ -256,6 +256,33 @@ export async function giveBackProjects(
   );
 }
 
+/**
+ * A removal that failed after the projects had moved: while the account is still there they are its own again. Kept by
+ * the heir, a second try would find nothing to hand over, and a later restore nothing to give back. Never throws: the
+ * caller is answering the failure that came first.
+ */
+export async function undoHandOver(
+  orgId: string,
+  userId: string,
+  handOver: Awaited<ReturnType<typeof deactivateUser>>,
+): Promise<void> {
+  const { heirUserId, ...moved } = handOver;
+  if (!heirUserId || moved.handedOverProjects.length === 0) return;
+  try {
+    const user = await getUserRepository().getAny(orgId, userId);
+    if (!user || user.isDeleted) return;
+    await giveBackProjects(orgId, userId, { ...moved, heirUserId });
+  } catch (error) {
+    Logger.getInstance().error('Projects of a failed removal not given back', {
+      orgId,
+      userId,
+      heirUserId,
+      projectIds: moved.handedOverProjects,
+      error,
+    });
+  }
+}
+
 /** The `userDeleted` event of a removal; the connectors service runs its own steps by `reason`. */
 export function userDeletedEvent(
   user: { orgId: unknown; _id: unknown; email: string },

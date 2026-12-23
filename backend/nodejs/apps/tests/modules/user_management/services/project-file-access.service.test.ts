@@ -60,7 +60,7 @@ describe('ProjectFileAccessService', () => {
 
     expect(calls).to.have.length(1);
     expect(calls[0]!.uri).to.equal('http://connectors:8088/api/v1/entity/internal/project-access/end');
-    expect(JSON.parse(calls[0]!.body)).to.deep.equal({ userId: U, keep: ['kb-own'] });
+    expect(JSON.parse(calls[0]!.body)).to.deep.equal({ userId: U, keep: ['kb-own'], restore: false });
     const authorization = Object.entries(calls[0]!.headers).find(([name]) => name.toLowerCase() === 'authorization')![1];
     const claims = jwt.verify(authorization.replace('Bearer ', ''), 'scoped-secret') as Record<string, unknown>;
     expect([claims['orgId'], claims['scopes']]).to.deep.equal([ORG, ['principal:erase']]);
@@ -82,7 +82,7 @@ describe('ProjectFileAccessService', () => {
       handedOverProjects: ['back', 'moved', 'foreign', 'gone'],
     });
 
-    expect(JSON.parse(calls[0]!.body)).to.deep.equal({ userId: U, keep: ['kb-own', 'kb-member', 'kb-back'] });
+    expect(JSON.parse(calls[0]!.body)).to.deep.equal({ userId: U, keep: ['kb-own', 'kb-member', 'kb-back'], restore: true });
   });
 
   it('asks for nothing when the projects cannot be read: an owner must not lose theirs', async () => {

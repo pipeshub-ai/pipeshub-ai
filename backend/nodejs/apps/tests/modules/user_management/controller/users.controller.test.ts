@@ -3325,6 +3325,50 @@ describe('UserController', () => {
       expect(leave.calledOnceWith(req.user.orgId, userId)).to.be.true;
       expect(mockUser.isDeleted).to.be.true;
     });
+
+    it('a removal that fails after the projects moved gives them back, and the second try hands them over again', async () => {
+      const heir = '507f1f77bcf86cd7994390aa';
+      req.user._id = req.user.userId = heir;
+      let owner = userId;
+      const transferOwner = sinon.stub().callsFake(async (_org: string, from: string, to: string) => {
+        if (owner !== from) return [];
+        owner = to;
+        return ['p1'];
+      });
+      setProjectRepository({ transferOwner } as never);
+      const leave = ProjectService.removeUserFromAllProjects as sinon.SinonStub;
+      leave.onFirstCall().rejects(new Error('store down'));
+
+      await controller.deleteUser(req, res, next);
+      expect((next.firstCall.args[0] as Error).message).to.equal('store down');
+      expect(owner, 'the account is still there, and so are its projects').to.equal(userId);
+      expect(removal.called).to.be.false;
+
+      await controller.deleteUser(req, res, next);
+      expect(next.calledOnce).to.be.true;
+      expect(owner).to.equal(heir);
+      const { purge } = removal.firstCall.args[1].$set;
+      expect(purge, 'what a restore gives back').to.deep.equal({ heirUserId: heir, handedOverProjects: ['p1'] });
+      expect(mockEventService.publishEvent.calledOnce).to.be.true;
+    });
+
+    it('a failure after the account is removed leaves the projects with the heir, and one of the give-back hides no error', async () => {
+      const heir = '507f1f77bcf86cd7994390aa';
+      req.user._id = req.user.userId = heir;
+      const transferOwner = sinon.stub().resolves(['p1']);
+      setProjectRepository({ transferOwner } as never);
+      mockEventService.publishEvent.onFirstCall().rejects(new Error('broker down'));
+      await controller.deleteUser(req, res, next);
+      expect(mockUser.isDeleted).to.be.true;
+      expect(transferOwner.calledOnce).to.be.true;
+
+      mockUser.isDeleted = false;
+      transferOwner.onThirdCall().rejects(new Error('projects down'));
+      (ProjectService.removeUserFromAllProjects as sinon.SinonStub).rejects(new Error('store down'));
+      await controller.deleteUser(req, res, next);
+      expect((next.lastCall.args[0] as Error).message).to.equal('store down');
+      expect(transferOwner.calledThrice).to.be.true;
+    });
   });
 
   describe('deleteUser (additional)', () => {

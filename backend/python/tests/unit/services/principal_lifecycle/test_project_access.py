@@ -82,7 +82,7 @@ async def test_only_the_persons_own_access_to_projects_that_are_not_theirs_goes(
     g = _world()
     before = dict(g.edges)
 
-    assert await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=["owned"]) == 3
+    assert await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=["owned"], restore=False) == 3
 
     gone = {(coll, to) for (coll, _, _, _, to) in before.keys() - g.edges.keys()}
     assert gone == {
@@ -95,9 +95,9 @@ async def test_only_the_persons_own_access_to_projects_that_are_not_theirs_goes(
 
 async def test_a_second_run_finds_nothing_and_still_tells_the_caches(told: dict[str, AsyncMock]) -> None:
     g = _world()
-    await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=[])
+    await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=[], restore=False)
     left = dict(g.edges)
-    assert await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=[]) == 0
+    assert await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=[], restore=False) == 0
     assert g.edges == left
     assert told["notify_principals_changed"].await_count == 2
 
@@ -106,7 +106,7 @@ async def test_a_second_run_finds_nothing_and_still_tells_the_caches(told: dict[
 async def test_a_person_of_another_organization_is_as_unknown_as_no_one(org: str, user: str) -> None:
     g = _world()
     before = dict(g.edges)
-    assert await end_project_file_access(g, FakeKv({}), org, user, keep=[]) == 0
+    assert await end_project_file_access(g, FakeKv({}), org, user, keep=[], restore=False) == 0
     assert g.edges == before
 
 
@@ -120,15 +120,16 @@ async def test_a_run_that_stopped_half_way_is_finished_by_the_next(told: dict[st
         return await delete(edges, collection, *a, **k)
 
     with patch.object(g, "batch_delete_edges", fails_on_memberships), pytest.raises(ConnectionError):
-        await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=["owned"])
+        await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=["owned"], restore=False)
     assert g.edge("userAppRelation", "users", "uk", "apps", "opened-first") is not None
 
-    assert await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=["owned"]) == 1
+    assert await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=["owned"], restore=False) == 1
     assert g.edge("userAppRelation", "users", "uk", "apps", "opened-first") is None
     told["notify_principals_changed"].assert_awaited_once()
 
 
-async def test_a_restore_does_not_give_back_a_project_collection_they_only_created() -> None:
+@pytest.mark.parametrize("removed_again", [False, True])
+async def test_a_restore_does_not_give_back_a_project_collection_they_only_created(removed_again: bool) -> None:
     """The hand-over goes by the creator, so an earlier removal recorded it with what was really theirs."""
     g = _world()
     g.put("users", "hk", userId="heir", orgId=ORG, isActive=True)
@@ -141,7 +142,10 @@ async def test_a_restore_does_not_give_back_a_project_collection_they_only_creat
         {"c": "apps", "id": kb, "at": 5, "name": kb, "set": {"createdBy": "u1"}} for kb in ("opened-first", "owned", "shared")
     ]}})
 
-    await end_project_file_access(g, kv, ORG, "u1", keep=["owned"])
+    if removed_again:
+        # The heir owns the projects by now, so nothing is named as the person's: what was recorded stays recorded.
+        await end_project_file_access(g, kv, ORG, "u1", keep=[], restore=False)
+    await end_project_file_access(g, kv, ORG, "u1", keep=["owned"], restore=True)
     assert await give_back_handover(g, kv, ORG, "u1", "uk") == 2
 
     assert g.edge("permission", "users", "uk", "apps", "opened-first") is None
@@ -152,7 +156,7 @@ async def test_a_restore_does_not_give_back_a_project_collection_they_only_creat
 
 class TestTheRoute:
     @staticmethod
-    def _request(graph: Graph, org: str = ORG) -> MagicMock:
+    def _request(graph: Graph, org: str | None = ORG) -> MagicMock:
         request = MagicMock()
         request.state.user = {"orgId": org, "scopes": ["principal:erase"]}
         request.app.state.graph_provider = graph
@@ -161,7 +165,7 @@ class TestTheRoute:
 
     async def test_the_org_is_the_tokens(self) -> None:
         g = _world()
-        body = entity.ProjectAccessEndRequest(userId="u1", keep=["owned"])
+        body = entity.ProjectAccessEndRequest(userId="u1", keep=["owned"], restore=False)
         other = await entity.end_project_access_route(self._request(g, "org-2"), body)
         assert (other.status_code, other.body) == (200, b'{"closed":0}')
         assert g.edge("permission", "users", "uk", "apps", "open") is not None
@@ -169,21 +173,34 @@ class TestTheRoute:
         assert (await entity.end_project_access_route(self._request(g), body)).body == b'{"closed":3}'
         assert g.edge("permission", "users", "uk", "apps", "open") is None
 
+    @pytest.mark.parametrize("org", [None, ""])
+    async def test_a_token_without_an_org_is_refused_and_nothing_is_taken(self, org: str | None) -> None:
+        g = _world()
+        g.put("users", "xk", userId="u1", orgId=org)
+        before = dict(g.edges)
+        with pytest.raises(HTTPException) as refused:
+            await entity.end_project_access_route(
+                self._request(g, org), entity.ProjectAccessEndRequest(userId="u1", keep=[], restore=False),
+            )
+        assert refused.value.status_code == 401
+        assert g.edges == before
+
     async def test_a_failure_answers_503_and_logs_ids_only(self) -> None:
         request = self._request(_world())
         log = request.app.container.logger.return_value
         with patch.object(entity, "end_project_file_access", AsyncMock(side_effect=RuntimeError("name of a person"))):
             with pytest.raises(HTTPException) as refused:
-                await entity.end_project_access_route(request, entity.ProjectAccessEndRequest(userId="u1", keep=[]))
+                await entity.end_project_access_route(request, entity.ProjectAccessEndRequest(userId="u1", keep=[], restore=False))
         assert refused.value.status_code == 503
         assert log.error.call_args.args[1:] == (ORG, "u1", "RuntimeError")
 
     @pytest.mark.parametrize("body", [
-        {"userId": "u1"},
-        {"userId": "u1", "keep": None},
-        {"keep": []},
-        {"userId": "u1", "keep": [], "orgId": "org-2"},
-        {"userId": "../u2", "keep": []},
+        {"userId": "u1", "restore": False},
+        {"userId": "u1", "keep": None, "restore": False},
+        {"userId": "u1", "keep": []},
+        {"keep": [], "restore": False},
+        {"userId": "u1", "keep": [], "restore": False, "orgId": "org-2"},
+        {"userId": "../u2", "keep": [], "restore": False},
     ])
     def test_the_body_names_a_user_and_what_stays_and_no_org(self, body: dict) -> None:
         with pytest.raises(ValidationError):

@@ -173,6 +173,7 @@ import {
   handOverUserApps,
   revokeUserAccess,
   revokeUserSessions,
+  undoHandOver,
   userDeletedEvent,
 } from '../services/user-lifecycle.service';
 import { ProjectFileAccessService } from '../services/project-file-access.service';
@@ -2056,6 +2057,8 @@ export class UserController {
     res: Response,
     next: NextFunction,
   ): Promise<void> {
+    // Set once their projects have moved, for a failure after it.
+    let undo: (() => Promise<void>) | undefined;
     try {
       if (!req.user) {
         throw new UnauthorizedError('Unauthorized to delete the user');
@@ -2143,15 +2146,13 @@ export class UserController {
       await getGroupRepository().removeFromAll(orgId, userId);
 
       // Tokens, PATs and delegation grants end; owned OAuth apps and projects move to the heir.
-      const { heirUserId, handedOverProjects } = await deactivateUser(
-        orgId,
-        userId,
-        {
-          actorUserId: idOf(actorIdRaw),
-          reason: 'delete',
-          deleteData,
-        },
-      );
+      const handOver = await deactivateUser(orgId, userId, {
+        actorUserId: idOf(actorIdRaw),
+        reason: 'delete',
+        deleteData,
+      });
+      undo = () => undoHandOver(orgId, userId, handOver);
+      const { heirUserId, handedOverProjects } = handOver;
 
       await ProjectService.removeUserFromAllProjects(orgId, userId);
 
@@ -2227,6 +2228,7 @@ export class UserController {
 
       res.json({ message: 'User deleted successfully', ...deletedUserFields });
     } catch (error) {
+      await undo?.();
       auditUserRefusal('user.delete', error, {
         target: req.params.id as string,
         targetIsUser: true,

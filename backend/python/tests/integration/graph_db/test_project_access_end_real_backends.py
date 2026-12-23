@@ -56,7 +56,7 @@ async def check_project_access_ends(world: tuple) -> None:  # noqa: F811
         return {p["userId"] for p in await graph.list_kb_permissions(kb) if p.get("userId")}
 
     # An ordinary shared collection is not a project's: nothing goes.
-    assert await end_project_file_access(graph, kv, org_id, user_id, keep=[]) == 0
+    assert await end_project_file_access(graph, kv, org_id, user_id, keep=[], restore=True) == 0
     assert await graph.update_node(kb, APPS, {"isHidden": True})
     before = await seen(world)
     assert before["reader"]["kb_role"] == "READER"
@@ -68,11 +68,11 @@ async def check_project_access_ends(world: tuple) -> None:  # noqa: F811
     assert user_id not in await listed()
     assert (await seen(world))["reader"]["kb_role"] == "READER"
     # A collection that stays theirs, a person of another organization, someone who has it only through a team.
-    assert await end_project_file_access(graph, kv, org_id, user_id, keep=[kb]) == 0
-    assert await end_project_file_access(graph, kv, org_id, "someone-else", keep=[]) == 0
-    assert await end_project_file_access(graph, kv, org_id, users["member"][1], keep=[]) == 0
+    assert await end_project_file_access(graph, kv, org_id, user_id, keep=[kb], restore=True) == 0
+    assert await end_project_file_access(graph, kv, org_id, "someone-else", keep=[], restore=True) == 0
+    assert await end_project_file_access(graph, kv, org_id, users["member"][1], keep=[], restore=True) == 0
 
-    assert await end_project_file_access(graph, kv, org_id, user_id, keep=[]) == 1
+    assert await end_project_file_access(graph, kv, org_id, user_id, keep=[], restore=True) == 1
     # While the account is still removed, and once it is back.
     for active in (False, True):
         await switch("reader", active=active)
@@ -85,10 +85,10 @@ async def check_project_access_ends(world: tuple) -> None:  # noqa: F811
     assert await graph.get_edge(key, USERS, kb, APPS, CollectionNames.PERMISSION.value, raise_on_error=True) is None
 
     # A grant next to a team's: only the person's own goes, and the team's still opens the files.
-    assert await end_project_file_access(graph, kv, org_id, users["both"][1], keep=[]) == 1
+    assert await end_project_file_access(graph, kv, org_id, users["both"][1], keep=[], restore=True) == 1
     assert (await seen(world))["both"]["kb_role"] == before["member"]["kb_role"]
     assert await _admitted(world, "both")
-    assert await end_project_file_access(graph, kv, org_id, user_id, keep=[]) == 0
+    assert await end_project_file_access(graph, kv, org_id, user_id, keep=[], restore=True) == 0
 
 
 async def test_a_left_over_project_grant_is_gone_before_the_person_is_back(world: tuple) -> None:  # noqa: F811

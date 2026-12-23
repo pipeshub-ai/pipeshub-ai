@@ -1195,13 +1195,14 @@ async def erase_personal_instances_route(request: Request, body: PersonalInstanc
 
 
 class ProjectAccessEndRequest(BaseModel):
-    """Whose own access to project files ends, and the collections of the projects that stay theirs. ``keep`` has no
-    default: a caller that could not tell must not have an owner's access taken."""
+    """Whose own access to project files ends, the collections of the projects that stay theirs, and whether the account
+    is about to come back. Nothing has a default: a caller that could not tell must not have an owner's access taken."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
     userId: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
     keep: list[str]
+    restore: bool
 
 
 @router.post(
@@ -1220,6 +1221,7 @@ async def end_project_access_route(request: Request, body: ProjectAccessEndReque
     try:
         closed = await end_project_file_access(
             services["graph_provider"], request.app.container.config_service(), org_id, body.userId, keep=body.keep,
+            restore=body.restore,
         )
     except Exception as e:
         logger.error("project_access.end_failed orgId=%s userId=%s errorType=%s", org_id, body.userId, type(e).__name__)

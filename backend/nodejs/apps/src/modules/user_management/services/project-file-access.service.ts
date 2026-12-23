@@ -32,13 +32,18 @@ type ServiceConfig = Pick<
  * unless all of it is gone (a connectors service without the route included): the caller stops and can be asked again.
  */
 export class ProjectFileAccessService {
-  /** Before an account is removed: all but the collections of the projects they own, which the hand-over takes. */
+  /**
+   * Before an account is removed: all but the collections of the projects they own, which the hand-over takes. Asked
+   * again after the hand-over it finds them the heir's, so only a restore changes what the hand-over recorded.
+   */
   static async endForRemoval(
     config: ServiceConfig,
     orgId: string,
     userId: string,
   ): Promise<void> {
-    await this.end(config, orgId, userId, () => ownedProjects(orgId, userId));
+    await this.end(config, orgId, userId, false, () =>
+      ownedProjects(orgId, userId),
+    );
   }
 
   /**
@@ -51,7 +56,7 @@ export class ProjectFileAccessService {
     userId: string,
     purge: UserPurgeState | undefined,
   ): Promise<void> {
-    await this.end(config, orgId, userId, async () => {
+    await this.end(config, orgId, userId, true, async () => {
       const projects = getProjectRepository();
       const kept = [
         ...(await ownedProjects(orgId, userId)),
@@ -74,6 +79,7 @@ export class ProjectFileAccessService {
     config: ServiceConfig,
     orgId: string,
     userId: string,
+    restore: boolean,
     keptProjects: () => Promise<ProjectDto[]>,
   ): Promise<void> {
     try {
@@ -94,7 +100,7 @@ export class ProjectFileAccessService {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
-        body: { userId, keep: [...new Set(keep)] },
+        body: { userId, keep: [...new Set(keep)], restore },
         timeoutMs: TIMEOUT_MS,
       }).execute();
       if (response.statusCode !== 200) {

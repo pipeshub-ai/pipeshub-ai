@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import NO_CHANGE
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.core.org_context import org_of
 from app.services.cache.invalidation_hooks import (
     notify_kb_records_changed,
     notify_principals_changed,
@@ -38,7 +39,7 @@ async def _project_collections(graph: Any, org_id: str, ids: Collection[str]) ->
     )
     return {
         str(a["id"]) for a in apps
-        if a.get("orgId") == org_id and a.get("type") == Connectors.KNOWLEDGE_BASE.value and a.get("isHidden") is True
+        if org_of(a) == org_id and a.get("type") == Connectors.KNOWLEDGE_BASE.value and a.get("isHidden") is True
     }
 
 
@@ -73,17 +74,20 @@ async def end_project_file_access(
     user_id: str,
     *,
     keep: Collection[str],
+    restore: bool,
 ) -> int:
-    """Takes the person's own grants and memberships on the project collections not in ``keep``, whoever created them, and
-    leaves those collections out of what a restore gives back. What a team or the organization is given stays, and so
-    does any other collection. The person's own edges are read, not the collections' lists of people, which leave out
+    """Takes the person's own grants and memberships on the project collections not in ``keep``, whoever created them. What
+    a team or the organization is given stays, and so does any other collection. With ``restore`` (the account is about
+    to come back) those collections are also left out of what it gives back. A removal must not do that: when it runs
+    again the projects are already the heir's, so ``keep`` no longer names what the hand-over recorded as theirs. The person's own edges are read, not the collections' lists of people, which leave out
     someone removed. A failed read or write raises. Returns how many collections were closed to them; a person this
     organization does not have has none."""
     user = await graph.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id) or {}
     user_key = str(user.get("id") or user.get("_key") or "")
     if not user_key:
         return 0
-    await _forget_recorded(graph, config_service, org_id, user_id, keep)
+    if restore:
+        await _forget_recorded(graph, config_service, org_id, user_id, keep)
     held: set[str] = set()
     for edges in _OWN_ACCESS:
         found = await graph.edge_neighbors(_USERS, [user_key], match=EdgeSpec(edges, "out", _APPS))

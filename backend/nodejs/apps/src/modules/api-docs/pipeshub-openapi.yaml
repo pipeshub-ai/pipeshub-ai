@@ -94456,6 +94456,7 @@ paths:
               required:
                 - userId
                 - keep
+                - restore
               properties:
                 userId:
                   type: string
@@ -94467,6 +94468,12 @@ paths:
                   description: The file collections of the projects that stay the user's.
                   items:
                     type: string
+                restore:
+                  type: boolean
+                  description: |
+                    True before a removed user is restored: the collections not in `keep` are then also
+                    left out of what the restore gives back. False before a removal, which can run again
+                    after the projects have passed to somebody else.
       responses:
         '200':
           description: Nothing of the user's own access is left outside `keep`
@@ -94486,7 +94493,7 @@ paths:
         '403':
           description: Service token missing principal:erase
         '422':
-          description: The body names no user, no `keep`, or anything else
+          description: The body names no user, no `keep`, no `restore`, or anything else
         '503':
           description: The access could not be ended yet; call again
   /connectors/internal/all-scheduled:
