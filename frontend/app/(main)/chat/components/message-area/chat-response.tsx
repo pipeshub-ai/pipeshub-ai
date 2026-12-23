@@ -1370,6 +1370,23 @@ export const ChatResponse = React.memo(function ChatResponse({
         isStreaming={isStreaming}
       />
     );
+    // Above the last answer, or above the notice that it failed: these are finished.
+    const earlierAnswers = earlier.length > 0 && (
+      <Flex direction="column" gap="3" mb="4" data-testid="earlier-replies">
+        {earlier.map((part, index) =>
+          part.type === 'user_input' ? (
+            <SteeringMessage key={`input-${part.messageSeq ?? index}`} part={part} />
+          ) : (
+            <EarlierAnswer
+              key={`reply-${index}`}
+              cited={earlierCited.get(index)}
+              citationCallbacks={citationCallbacks}
+              rowKey={citationMessageRowKey ? `${citationMessageRowKey}::reply-${index}` : null}
+            />
+          ),
+        )}
+      </Flex>
+    );
     switch (activeTab) {
       case 'answer':
         if (answerFailed) {
@@ -1379,6 +1396,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           const cutOffNotice = isCutOffAnswer(streamError?.code) && answer.trim() ? answerErrorText(streamError?.code) : null;
           return (
             <Box style={spacing}>
+              {earlierAnswers}
               {cutOffNotice !== null && <Box mb="3" data-testid="answer-cut-off">{answerContent}</Box>}
               <AnswerFailed
                 message={cutOffNotice ?? answer}
@@ -1485,22 +1503,7 @@ export const ChatResponse = React.memo(function ChatResponse({
               </Box>
             ) : null}
 
-            {earlier.length > 0 && (
-              <Flex direction="column" gap="3" mb="4" data-testid="earlier-replies">
-                {earlier.map((part, index) =>
-                  part.type === 'user_input' ? (
-                    <SteeringMessage key={`input-${part.messageSeq ?? index}`} part={part} />
-                  ) : (
-                    <EarlierAnswer
-                      key={`reply-${index}`}
-                      cited={earlierCited.get(index)}
-                      citationCallbacks={citationCallbacks}
-                      rowKey={citationMessageRowKey ? `${citationMessageRowKey}::reply-${index}` : null}
-                    />
-                  ),
-                )}
-              </Flex>
-            )}
+            {earlierAnswers}
 
             {ext.answerExtras}
 

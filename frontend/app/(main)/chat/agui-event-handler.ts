@@ -70,6 +70,8 @@ interface AGUIStreamState {
  */
 export interface AGUIHandlerCheckpoint {
   textBuffer: string;
+  /** How much of `textBuffer` the server had tidied; absent in a state saved before this was kept. */
+  settledLength?: number;
   rawTextReceived: number;
   state: AGUIStreamState;
   parts: MessagePart[];
@@ -733,7 +735,7 @@ export function createAGUIEventHandler(
   const resume = options.resumeFrom;
   let textBuffer = resume?.textBuffer ?? '';
   // How much of `textBuffer` is the server's tidied answer; the rest is raw text streamed since.
-  let settledLength = 0;
+  let settledLength = resume?.settledLength ?? 0;
   let rawTextReceived = resume?.rawTextReceived ?? 0;
   let awaitingRetryAfterDiscard = false;
   let state: AGUIStreamState = resume
@@ -1230,6 +1232,7 @@ export function createAGUIEventHandler(
   return Object.assign(handle, {
     checkpoint: (): AGUIHandlerCheckpoint => ({
       textBuffer,
+      settledLength,
       rawTextReceived,
       state: { ...state },
       endedRootMessageId,

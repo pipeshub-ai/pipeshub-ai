@@ -268,6 +268,23 @@ describe('UXINT-5: waiting states', () => {
     expect(text).not.toContain('Confidence: High');
   });
 
+  it('UXW-4d: finished answers stay when the answer to the last message fails', () => {
+    slot();
+    renderAnswer({
+      answer: 'The model did not answer.',
+      failed: true,
+      persistedParts: [
+        { type: 'text', content: 'The essay.', runId: RUN },
+        { type: 'user_input', content: '2 plus 100?', messageSeq: 1, runId: RUN },
+      ],
+    });
+    const earlier = screen.getByTestId('earlier-replies');
+    expect(earlier.textContent).toContain('The essay.');
+    expect(earlier.textContent).toContain('2 plus 100?');
+    const text = document.body.textContent ?? '';
+    expect(text.indexOf('The model did not answer.')).toBeGreaterThan(text.indexOf('2 plus 100?'));
+  });
+
   describe('UXW-4c: an earlier answer shows its citations as the last one does', () => {
     const source = (n: number, name = `Doc ${n}`) => ({
       content: name,

@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { apiClient } from '@/lib/api';
-import { createAGUIEventHandler } from '../agui-event-handler';
+import { createAGUIEventHandler, type AGUIHandlerCheckpoint } from '../agui-event-handler';
 import { ChatApi, type StreamMessageCallbacks } from '../api';
 import { canSteerSlot, steerRunningTask } from '../steering';
 import { useChatStore } from '../store';
@@ -101,9 +101,11 @@ describe('ST-8: the live timeline places the steering message where the saved on
     ]);
   });
 
-  it('an answer it had numbered before the message keeps its numbers and their sources when the next is numbered', () => {
+  it.each([false, true])('an answer numbered before the message keeps its numbers and sources (page reloaded in between: %s)', (reload) => {
     let parts: MessagePart[] = [];
-    const handle = createAGUIEventHandler({ onParts: (next) => (parts = [...next]) }, undefined, { replaceRestartedMessages: true });
+    const open = (resumeFrom?: AGUIHandlerCheckpoint) =>
+      createAGUIEventHandler({ onParts: (next) => (parts = [...next]) }, undefined, { replaceRestartedMessages: true, resumeFrom });
+    let handle = open();
     const send = (data: Record<string, unknown>) => handle({ id: 'x', event: String(data.type), data: { runId: 'r', ...data } });
     const answer = (messageId: string, raw: string, numbered: string, recordId: string) => {
       send({ type: 'TEXT_MESSAGE_START', messageId });
@@ -120,6 +122,7 @@ describe('ST-8: the live timeline places the steering message where the saved on
     };
     send({ type: 'RUN_STARTED' });
     answer('m1', 'A is one [source](ref3).', 'A is one [1](/record/r1/preview#blockIndex=0).', 'r1');
+    if (reload) handle = open(JSON.parse(JSON.stringify(handle.checkpoint())) as AGUIHandlerCheckpoint);
     send({ type: 'CUSTOM', name: 'user_input', value: { messageSeq: 1, content: 'and B?' } });
     answer('m2', 'B is two [source](ref4).', 'B is two [1](/record/r2/preview#blockIndex=0).', 'r2');
     expect(parts[0]).toMatchObject({
