@@ -110,7 +110,7 @@ export interface IAppliedFilterNode {
   extension?: string;
   mimeType?: string;
   mentioned?: boolean;
-  /** Only when read back: the source was deleted since. */
+  /** Only when read back: its asker can't open it now, whether it is there or not. */
   deleted?: boolean;
 }
 

@@ -6682,6 +6682,8 @@ export async function readerView<M extends object>(
       idOf(session?.agentKey) !== undefined ||
       idOf(session?.projectId) !== undefined,
   };
+  // An agent's or a project's chat holds its own sources, which its reader may not open: nothing is marked there.
+  const closedIn = chat.agentChat ? undefined : known;
   const perRecord =
     opts.perRecordView ??
     (async <R extends object>(list: R[], settled: Readable): Promise<R[]> =>
@@ -6771,7 +6773,7 @@ export async function readerView<M extends object>(
               rows[i] as M,
               viewer.userId,
               ownerId,
-              known.deleted,
+              closedIn,
             ),
           ),
           replies,
@@ -6889,27 +6891,21 @@ export async function readerView<M extends object>(
   };
   const out = rows.map((m, i) =>
     withoutSourcesRead(
-      othersWithoutRunIds(
-        viewOf(m, i),
-        m,
-        viewer.userId,
-        ownerId,
-        known.deleted,
-      ),
+      othersWithoutRunIds(viewOf(m, i), m, viewer.userId, ownerId, closedIn),
     ),
   );
   return { rows: out, verdicts };
 }
 
-const withDeletedMarked = <M extends object>(
-  view: M,
-  deleted: ReadonlySet<string> | undefined,
-): M => {
+const withClosedMarked = <M extends object>(view: M, known: Readable): M => {
   const filters = (view as { appliedFilters?: unknown }).appliedFilters;
-  if (!deleted?.size || !isPlain(filters)) return view;
-  const isGone = (node: unknown): node is Plain =>
-    isPlain(node) && typeof node.id === 'string' && deleted.has(node.id);
-  if (!Object.values(filters).some((l) => Array.isArray(l) && l.some(isGone)))
+  if (!isPlain(filters)) return view;
+  const isClosed = (node: unknown): node is Plain =>
+    isPlain(node) &&
+    typeof node.id === 'string' &&
+    known.asked.has(`i:${node.id}`) &&
+    !known.ids.has(node.id);
+  if (!Object.values(filters).some((l) => Array.isArray(l) && l.some(isClosed)))
     return view;
   return {
     ...view,
@@ -6918,7 +6914,7 @@ const withDeletedMarked = <M extends object>(
         key,
         Array.isArray(list)
           ? list.map((node: unknown) =>
-              isGone(node) ? { ...node, deleted: true } : node,
+              isClosed(node) ? { ...node, deleted: true } : node,
             )
           : list,
       ]),
@@ -6929,18 +6925,20 @@ const withDeletedMarked = <M extends object>(
 /**
  * Another person's row names none of their runs (a reader follows no run of anyone else's) and holds none of the
  * people they filtered by: those are the asker's alone (`appliedFiltersFor`). The viewer's own row stays, with each
- * source it was asked with that is among `deleted` marked so: the composer shows it as one that can't be opened, or leaves it out.
+ * source it was asked with that `closedIn` says they can't open marked, whether it is there or not (`deleted`): the
+ * composer shows it as one that can't be opened. One the check could not settle is not marked.
  */
 const othersWithoutRunIds = <M extends object>(
   view: M,
   row: M,
   viewerId: string,
   ownerId: string | undefined,
-  deleted?: ReadonlySet<string>,
+  closedIn?: Readable,
 ): M => {
   // A row that names nobody is its sender's turn, as the per-record view reads it.
   const author = rowAuthorOf(row, turnOwnerOf(row, ownerId));
-  if (author === viewerId) return withDeletedMarked(view, deleted);
+  if (author === viewerId)
+    return closedIn === undefined ? view : withClosedMarked(view, closedIn);
   const bare = withoutRunIds(view as unknown as Plain) as unknown as M;
   const filters = (bare as { appliedFilters?: unknown }).appliedFilters;
   if (typeof filters !== 'object' || filters === null) return bare;

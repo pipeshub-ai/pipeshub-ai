@@ -411,7 +411,7 @@ export interface AppliedFilterNode {
    * An empty name without this flag means the check could not answer.
    */
   unavailable?: boolean;
-  /** The source was deleted since the question was asked. */
+  /** The person can't open the source now, whether it is still there or not. */
   deleted?: boolean;
 }
 

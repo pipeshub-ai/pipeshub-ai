@@ -13970,7 +13970,10 @@ components:
         deleted:
           type: boolean
           readOnly: true
-          description: True on the asker's own question when the source was deleted since. Ignored in a request.
+          description: |
+            True on the asker's own question when they can't open the source now: it is not accessible to them, or
+            does not exist. The two are not told apart. Never set in an agent's or a project's chat, nor when access
+            could not be checked. Ignored in a request.
     AppliedFilters:
       type: object
       additionalProperties: false
