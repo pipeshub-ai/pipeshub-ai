@@ -14725,11 +14725,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         if not org_id or not self.client:
             return 0
         deleted = 0
+        # A composite index serves only a query on all its properties, so the code files' (orgId, id) index needs a filter on id too:
+        # every id is above ''. The other type labels have no such index; there the filter could only draw the plan to every org's ids.
+        code_file_label = collection_to_label(CollectionNames.CODE_FILES.value)
         for label in self._record_type_labels():
+            by_id = "t.id > '' AND " if label == code_file_label else ""
             results = await self.client.execute_query(
                 f"""
                 MATCH (t:`{label}` {{orgId: $org_id}})
-                WHERE NOT EXISTS {{ MATCH (:Record {{id: t.id}}) }}
+                WHERE {by_id}NOT EXISTS {{ MATCH (:Record {{id: t.id}}) }}
                   AND NOT EXISTS {{ MATCH (:Record)-[:IS_OF_TYPE]->(t) }}
                 WITH t, t.id AS id
                 DETACH DELETE t
