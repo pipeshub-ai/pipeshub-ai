@@ -142,7 +142,12 @@ export function putIdentityPolicy(keyValueStoreService: KeyValueStoreService) {
   };
 }
 
-const LITELLM_PROXY = 'litellmProxy';
+// The gateway providers whose background work goes out with the connection's service key, and where an admin allows
+// that key a model.
+const BACKGROUND_KEY_ALLOWED_IN: ReadonlyMap<string, string> = new Map([
+  ['litellmProxy', 'in LiteLLM'],
+  ['openAICompatible', 'in your gateway'],
+]);
 // Background work never calls these, and their checks send the model's own key (image and speech reach the proxy's
 // /health; decision builds its client with `apiKey`), so a check could not tell whether the background key is allowed.
 const NO_BACKGROUND_CALLS: ReadonlySet<string> = new Set([
@@ -181,7 +186,7 @@ function forwardingConfiguration(
 }
 
 /**
- * Whether background work (indexing, extraction) on this LiteLLM model will go out with the connection's service key
+ * Whether background work (indexing, extraction) on this gateway model will go out with the connection's service key
  * instead of the model's own key once the settings are saved. The same rule as the AI service's `background_api_key`.
  */
 function usesBackgroundKey(
@@ -191,7 +196,7 @@ function usesBackgroundKey(
 ): boolean {
   if (
     NO_BACKGROUND_CALLS.has(modelType) ||
-    entry.provider !== LITELLM_PROXY ||
+    !BACKGROUND_KEY_ALLOWED_IN.has(entry.provider) ||
     !body.enabled ||
     body.serviceAuth !== 'apiKey'
   ) {
@@ -215,7 +220,7 @@ function backgroundKeyTarget(entry: AIModelConfiguration): string {
 }
 
 /**
- * LiteLLM can allow the service key fewer models than each model's own key, and nothing else tries the key before
+ * A gateway can allow the service key fewer models than each model's own key, and nothing else tries the key before
  * indexing does: the model checks run with the model's own key. So each model of the connection is checked with the
  * settings applied (a check is sent as the service, with the service key) before anything is saved.
  * `checked` maps each model tried to `backgroundKeyTarget`; null when no model uses the key.
@@ -303,7 +308,7 @@ async function checkBackgroundKey(
         status: 'error',
         message:
           `The service API key for background work can't be used with ${name}: ${result.message} ` +
-          'Nothing was saved. Allow this model for the key in LiteLLM, or clear the key.',
+          `Nothing was saved. Allow this model for the key ${BACKGROUND_KEY_ALLOWED_IN.get(entry.provider) ?? 'in your gateway'}, or clear the key.`,
       },
     };
   }

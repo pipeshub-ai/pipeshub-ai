@@ -213,7 +213,7 @@ describe('ai gateway identity', () => {
       return res;
     }
 
-    describe('the service key for background work (LiteLLM)', () => {
+    describe('the service key for background work (gateway providers)', () => {
       it('is tried on every model of the connection, with the new settings, before it is saved', async () => {
         const store = keyedStore({ [MODELS_PATH]: seed() });
         const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-new' });
@@ -263,6 +263,7 @@ describe('ai gateway identity', () => {
         expect(logged).to.not.include('sk-limited').and.to.not.include("isn't allowed");
         expect(res.body.message).to.include("can't be used with b");
         expect(res.body.message).to.include("This LiteLLM key isn't allowed to use b.");
+        expect(res.body.message).to.include('Allow this model for the key in LiteLLM');
         expect(res.body.message).to.include('Nothing was saved');
         expect(res.body.message).to.not.include('sk-limited');
         expect(await store.get(MODELS_PATH)).to.equal(before);
@@ -304,9 +305,30 @@ describe('ai gateway identity', () => {
         expect(await store.get(MODELS_PATH)).to.equal(before);
       });
 
-      it('is not tried on a connection of another provider', async () => {
+      it('is tried on an OpenAI Compatible connection, and a refusal points at the gateway', async () => {
         const models = seed();
         for (const entry of models.llm) entry.provider = 'openAICompatible';
+        const store = keyedStore({ [MODELS_PATH]: models });
+        const before = await store.get(MODELS_PATH);
+        const providers: string[] = [];
+        execute.callsFake(async function (this: { body: string }) {
+          const { configuration, provider } = JSON.parse(this.body);
+          providers.push(provider);
+          return configuration.model === 'b'
+            ? { statusCode: 403, data: { message: 'Model b is not allowed for this key.' } }
+            : { statusCode: 200, data: { status: 'healthy' } };
+        });
+        const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-limited' });
+        expect(res.statusCode).to.equal(400);
+        expect(providers).to.deep.equal(['openAICompatible', 'openAICompatible']);
+        expect(res.body.message).to.include('Allow this model for the key in your gateway');
+        expect(res.body.message).to.not.include('LiteLLM');
+        expect(await store.get(MODELS_PATH)).to.equal(before);
+      });
+
+      it('is not tried on a provider whose background work uses the model\'s own key', async () => {
+        const models = seed();
+        for (const entry of models.llm) entry.provider = 'openAI';
         const store = keyedStore({ [MODELS_PATH]: models });
         const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-new' });
         expect(res.statusCode).to.equal(200);

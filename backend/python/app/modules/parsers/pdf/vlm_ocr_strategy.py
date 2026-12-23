@@ -36,6 +36,7 @@ from app.utils.aimodels import (
     INDEXING_SDK_RETRIES,
     LLMProvider,
     coerce_message_content_to_text,
+    gateway_omits_temperature,
     is_multimodal_llm,
 )
 from app.utils.env_config import env_int, env_positive_int
@@ -521,13 +522,12 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             self.llm_config
             and self.llm_config.get("provider") == LLMProvider.OPENAI_COMPATIBLE.value
         ):
-            invoke_kwargs = {
-                "max_tokens": max_tokens or self.MAX_OUTPUT_TOKENS,
-                "temperature": 0,
-            }
             model_name = str(
                 self.llm_config.get("configuration", {}).get("model", "")
             ).lower()
+            invoke_kwargs = {"max_tokens": max_tokens or self.MAX_OUTPUT_TOKENS}
+            if not gateway_omits_temperature(model_name):
+                invoke_kwargs["temperature"] = 0
             if "qwen" in model_name:
                 invoke_kwargs["extra_body"] = {
                     "chat_template_kwargs": {"enable_thinking": False},

@@ -266,6 +266,25 @@ class TestCallLLMForMarkdown:
         }
 
     @pytest.mark.asyncio
+    async def test_openai_compatible_ocr_sends_no_temperature_to_a_model_that_refuses_it(self):
+        logger = logging.getLogger("test")
+        strategy = VLMOCRStrategy(logger, MagicMock())
+        strategy.llm_config = {
+            "provider": "openAICompatible",
+            "configuration": {"model": "claude-opus-5-5"},
+        }
+
+        mock_response = MagicMock()
+        mock_response.content = "# Header"
+        strategy.llm = AsyncMock()
+        strategy.llm.ainvoke = AsyncMock(return_value=mock_response)
+
+        await strategy._call_llm_for_markdown("data:image/png;base64,abc", 1)
+
+        _, kwargs = strategy.llm.ainvoke.await_args
+        assert "temperature" not in kwargs
+
+    @pytest.mark.asyncio
     async def test_truncated_response_is_rejected(self):
         logger = logging.getLogger("test")
         strategy = VLMOCRStrategy(logger, MagicMock())
