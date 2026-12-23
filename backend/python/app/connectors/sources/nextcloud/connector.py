@@ -1825,7 +1825,7 @@ class NextcloudConnector(BaseConnector):
 
         deadline = time.monotonic() + INCREMENTAL_TIME_BUDGET_SECONDS
         while True:
-            self.logger.info(f"📋 [Incremental Sync] Fetching activities since ID: {last_activity_id}")
+            self.logger.debug(f"📋 [Incremental Sync] Fetching activities since ID: {last_activity_id}")
             response = await self.data_source.get_activities(
                 activity_filter=ACTIVITY_STREAM,
                 since=int(last_activity_id),

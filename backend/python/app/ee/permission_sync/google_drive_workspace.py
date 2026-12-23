@@ -660,7 +660,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             self._sync_ledger.note_incomplete()
             self.logger.error(f"Could not write the members of group {group_id}: {error_text(e)}", exc_info=True)
             return False
-        self.logger.info(f"Group {group_id} is missing from the listing; wrote its {len(app_users)} current members")
+        self.logger.debug(f"A group is missing from the listing; wrote its {len(app_users)} current members")
         return True
 
     async def _process_group(self, group: dict) -> None:

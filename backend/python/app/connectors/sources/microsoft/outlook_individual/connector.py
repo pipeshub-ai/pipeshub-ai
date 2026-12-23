@@ -787,7 +787,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
 
             if not folders:
                 self._full_sync_incomplete = incomplete_before or self._full_sync_incomplete
-                return f"No folders found for {user.email}"
+                return "No folders found"
 
             total_processed = 0
             folder_results = []

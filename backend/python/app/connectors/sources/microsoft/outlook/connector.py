@@ -180,6 +180,9 @@ from app.utils.time_conversion import (
 
 MAILBOX_GROUP_PREFIX = "mailbox:"
 
+# What _process_user_emails answers for a mailbox with no folder to read.
+NO_FOLDERS = "No folders found"
+
 
 class AttachmentListingError(Exception):
     """A mail's attachment list could not be read: the mail must be retried, not half-saved."""
@@ -660,7 +663,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             # Process emails per user
             async for status in self._process_users(org_id, users_to_sync):
-                self.logger.info(status)
+                # A mailbox with nothing to read is not a line an operator needs.
+                (self.logger.debug if status.endswith(NO_FOLDERS) else self.logger.info)(status)
 
             # Before the check below: shared mailboxes are synced even when every user mailbox failed.
             await self._process_shared_mailboxes(org_id, shared_mailboxes)
@@ -767,7 +771,9 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     full_name=mailbox.name,
                 )
                 result = await self._process_user_emails(org_id, owner, grants=grants, denied=denied)
-                self.logger.info(f"Shared mailbox {i+1}/{len(mailboxes)} ({mailbox.object_id}): {result}")
+                (self.logger.debug if result == NO_FOLDERS else self.logger.info)(
+                    f"Shared mailbox {i+1}/{len(mailboxes)} ({mailbox.object_id}): {result}"
+                )
             except Exception as e:
                 log_skipped_part(self.logger, e, f"Shared mailbox {mailbox.object_id} was not synced: {e}")
                 self._skipped["shared mailboxes"] += 1
@@ -1920,7 +1926,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             if not folders:
                 self._full_sync_incomplete = incomplete_before or self._full_sync_incomplete
-                return f"No folders found for {user.email}"
+                return NO_FOLDERS
 
             total_processed = 0
             folder_results = []
