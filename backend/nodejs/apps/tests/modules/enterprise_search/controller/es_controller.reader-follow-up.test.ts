@@ -262,7 +262,7 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
       const messages = await readAs(reader)
       const [open, given, after] = answersOf(messages)
       expect(open.content, reader).to.equal('Launches go out on Tuesdays [1].')
-      expect(given.answerHidden, reader).to.deep.equal({ redacted: true, reason: 'no_access' })
+      expect(given.answerHidden, reader).to.deep.equal({ redacted: true, reason: 'sources_not_known' })
       expect(after.answerHidden, reader).to.deep.equal({ redacted: true, reason: 'no_access' })
       expect(JSON.stringify(messages), reader).to.not.contain(FIRST_SECRET)
     }
@@ -502,6 +502,8 @@ describe("another person's answer a reader may see, in a build whose answers car
     const rows = chat(
       {
         ...plainAnswer(),
+        // Its list speaks for the engine's work, whose steps are not on the row.
+        sourcesRead: { recordIds: [], complete: true, callsCounted: true },
         runId: RUN,
         feedback: [{ isHelpful: true, runId: RUN }],
         parts: [

@@ -141,8 +141,8 @@ describe('an answer whose sources are not all known, in a build whose answers ca
   const danas = (content: string, more: Record<string, unknown> = {}): Row => answer(content, DANA, { provenance: undefined, ...more })
   const chat = (): Row[] => [danas('Themes.'), danas('4.2M.', { earlierResults: true }), danas('Nothing else.')]
 
-  it('says there is no access once it was given earlier tool results, as does what follows it: trying again changes neither', async () => {
-    expect(await reasons(chat(), false)).to.deep.equal([ANSWER_UNCONFIRMED.reason, 'no_access', 'no_access'])
+  it('says its sources are not known once it was given earlier tool results; what follows it says no access: trying again changes neither', async () => {
+    expect(await reasons(chat(), false)).to.deep.equal([ANSWER_UNCONFIRMED.reason, 'sources_not_known', 'no_access'])
   })
 
   it('says to try again while the check gives no answer, whatever it was given', async () => {
