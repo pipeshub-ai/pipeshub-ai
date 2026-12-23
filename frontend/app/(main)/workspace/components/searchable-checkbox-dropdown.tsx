@@ -3,6 +3,7 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Avatar, Badge, Box, Flex, Text } from '@radix-ui/themes';
 import { getInitials } from '@/app/components/ui/user-avatar';
+import { pressable } from '@/app/components/ui/pressable';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
 
@@ -243,10 +244,21 @@ export function SearchableCheckboxDropdown({
     }
   };
 
+  // Down goes from the search field into the list; Up and Down move in it, and Up from the first row goes back.
+  const handleArrowKeys = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!isOpen || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || e.nativeEvent.isComposing) return;
+    const rows = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="checkbox"]') ?? []);
+    const at = rows.indexOf(e.target as HTMLElement);
+    if (at === -1 && e.target !== inputRef.current) return;
+    e.preventDefault();
+    if (e.key === 'ArrowDown') rows[Math.min(at + 1, rows.length - 1)]?.focus();
+    else (rows[at - 1] ?? inputRef.current)?.focus();
+  };
+
   const selectedOptions = options.filter((o) => selectedIds.includes(o.id));
 
   return (
-    <Box ref={dropdownRef} style={{ position: 'relative' }}>
+    <Box ref={dropdownRef} onKeyDown={handleArrowKeys} style={{ position: 'relative' }}>
       {/* Trigger */}
       <Box
         onClick={handleTriggerClick}
@@ -432,7 +444,9 @@ export function SearchableCheckboxDropdown({
                   key={option.id}
                   align="center"
                   gap="3"
-                  onClick={() => toggleOption(option.id)}
+                  {...pressable(() => toggleOption(option.id))}
+                  role="checkbox"
+                  aria-checked={isChecked}
                   onMouseEnter={(e) => {
                     (e.currentTarget as HTMLElement).style.backgroundColor =
                       'var(--slate-a3)';
@@ -444,6 +458,8 @@ export function SearchableCheckboxDropdown({
                   style={{
                     padding: 'var(--space-2) var(--space-4)',
                     cursor: 'pointer',
+                    // The list clips what is drawn outside a row, the focus ring included.
+                    outlineOffset: -2,
                   }}
                 >
                   {/* Custom checkbox */}
