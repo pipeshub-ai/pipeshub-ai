@@ -1,6 +1,7 @@
 """DELETE /api/v1/artifacts/{id} and DELETE /api/v1/artifacts/conversations/{id}:
 status codes, scopes, and that nothing is deleted on a refused request."""
 
+import copy
 from collections.abc import Iterator
 from unittest.mock import AsyncMock, patch
 
@@ -20,6 +21,9 @@ from app.modules.authz.chat_content_access import NoChatContentAccess
 from app.services.artifact_registry.access import ARTIFACT_SHARE_GRANT
 from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.registry import ArtifactRegistryService
+from app.services.janitor.node_call import NodeCallError
+from app.utils.user_messages import DATABASE_UNREACHABLE
+from tests.support.shared_chats import SharedChats
 from tests.unit.services.artifact_registry.fakes import (
     FakeBlobStore,
     FakeGraphProvider,
@@ -248,6 +252,34 @@ class TestDeleteForConversation:
         session["user"] = {"userId": "ghost", "orgId": "org-1"}
 
         assert client.delete("/api/v1/artifacts/conversations/conv-1").status_code == 404
+
+
+@pytest.mark.parametrize(("method", "path"), [
+    ("DELETE", "/api/v1/artifacts/{id}"),
+    ("DELETE", "/api/v1/artifacts/conversations/conv-1"),
+    ("GET", "/api/v1/artifacts/{id}/permissions"),
+    ("POST", "/api/v1/artifacts/{id}/permissions"),
+    ("DELETE", "/api/v1/artifacts/{id}/permissions"),
+])
+async def test_a_reader_whose_chat_could_not_be_checked_is_told_to_try_again(
+    client, graph, blob, session, monkeypatch, method, path,
+) -> None:
+    artifact_id = await _create(graph, blob)
+    _share(graph, artifact_id)
+    del graph.edges[CollectionNames.PERMISSION.value][-1]["grantedVia"]  # theirs through a chat alone
+    session["user"] = dict(READER_SESSION)
+    chats = SharedChats(monkeypatch)
+    chats.failure = NodeCallError("Node answered 500")
+    edges = copy.deepcopy(graph.edges)
+
+    body = {"userIds": ["user-1"]} if path.endswith("permissions") and method != "GET" else None
+    response = client.request(method, path.format(id=artifact_id), json=body)
+
+    assert len(chats.asked) == 1
+    assert (response.status_code, response.json()) == (503, {"detail": DATABASE_UNREACHABLE})
+    assert response.headers["Retry-After"] == "5"
+    assert artifact_id in graph.nodes[RECORDS]
+    assert (graph.edges, blob.purge_calls) == (edges, [])
 
 
 class TestTokens:
