@@ -10,8 +10,11 @@ Outside the Private modes a deployment may name one hosted rerank service in its
 
 from __future__ import annotations
 
+import functools
+import logging
 import os
 from typing import TYPE_CHECKING, Final
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -19,11 +22,17 @@ from app.config.constants.ai_models import DEFAULT_EMBEDDING_SERVER_URL
 from app.modules.reranker.http_reranker import HttpReranker
 from app.modules.reranker.local_model import CPU_RERANKER_MODEL
 from app.modules.reranker.wire_formats import CohereWireFormat, VoyageWireFormat
-from app.utils.model_egress import VettedAsyncBackend, guarded_async_client
+from app.utils.model_egress import (
+    VettedAsyncBackend,
+    env_proxy_applies,
+    guarded_async_client,
+)
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
     from app.modules.reranker.interface import IReranker
+
+logger = logging.getLogger(__name__)
 
 CPU_RERANKER_CLASS: Final = "cpu_small"
 # The client's own bound; the evidence cut waits less and falls back to the retrieval order first.
@@ -85,13 +94,46 @@ def reranker_for_class(reranker_class: str, config_service: ConfigurationService
     )
 
 
+@functools.cache
+def _note_cleartext_refused(host: str) -> None:
+    # Once per host, as this is read on every search. The host only: the rest of a URL can carry a secret.
+    logger.warning(
+        "RERANKER_URL is not used: without https:// the reranker at %r must be a local or private address reached "
+        "directly, not through HTTP(S)_PROXY. Search results are not reranked.", host,
+    )
+
+
+def _is_https(url: str) -> bool:
+    try:
+        return urlsplit(url).scheme.lower() == "https"
+    except ValueError:
+        return False
+
+
+def _may_carry_passages(url: str) -> bool:
+    """Whether the question, the passages and the key may be sent to ``url``: always over https; in cleartext only
+    to this machine or a private network (``endpoint_is_local`` reads the URL's text), and never by way of a proxy,
+    which would look the name up itself."""
+    from app.ai_mode.locality import endpoint_is_local
+
+    if _is_https(url) or (endpoint_is_local(url) and not env_proxy_applies(url)):
+        return True
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        host = None
+    _note_cleartext_refused(host or "<unreadable>")
+    return False
+
+
 def standard_reranker(config_service: ConfigurationService) -> IReranker | None:
     """The hosted rerank service the deployment's environment names, or None when it names none (no URL, no model,
-    or a wire format this build does not speak). Passages sent to it leave the deployment."""
+    a wire format this build does not speak, or a cleartext URL to a public host). Passages sent to it leave the
+    deployment."""
     url = (os.getenv(RERANKER_URL_ENV) or "").strip()
     model = (os.getenv(RERANKER_MODEL_ENV) or "").strip()
     wire_format = _WIRE_FORMATS.get((os.getenv(RERANKER_WIRE_FORMAT_ENV) or "cohere").strip().lower())
-    if not url or not model or wire_format is None:
+    if not url or not model or wire_format is None or not _may_carry_passages(url):
         return None
     entry = {"provider": STANDARD_RERANKER_TYPE, "configuration": {"endpoint": url, "model": model}}
 
@@ -104,9 +146,16 @@ def standard_reranker(config_service: ConfigurationService) -> IReranker | None:
         )
 
     def client(endpoint: str, timeout: float) -> httpx.AsyncClient:
-        from app.ai_mode.guard import guard_http_client
+        from app.ai_mode.guard import (
+            EndpointNotPrivate,
+            _install_dial_guard,
+            guard_http_client,
+        )
 
         guarded = guarded_async_client(endpoint, timeout=timeout)
+        # A name only looks local: in cleartext, every address it resolves to must be, or nothing is sent.
+        if not _is_https(endpoint) and not _install_dial_guard(guarded):
+            raise EndpointNotPrivate("the reranker's connections cannot be checked")
         # Read per call, so a rotated key needs no restart; only ever a header, never part of an error or a log line.
         if key := (os.getenv(RERANKER_API_KEY_ENV) or "").strip():
             guarded.headers["Authorization"] = f"Bearer {key}"

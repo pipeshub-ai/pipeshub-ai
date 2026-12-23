@@ -1001,6 +1001,41 @@ class TestHostedRerank:
         assert two.ranked == expected and len(two.ranked) > 2
         assert set(two.virtual_record_id_to_result) == {"b", "c"}
 
+    @pytest.mark.asyncio
+    async def test_a_record_trimmed_to_fit_keeps_the_passage_the_reranker_preferred(self) -> None:
+        from app.modules.retrieval.context.renderer import render_knowledge
+        from app.utils.chat_helpers import CitationRefMapper
+
+        records = {"a": _record("a")}
+        # Retrieval prefers block 1; the reranker, which counts the query's words, prefers block 5.
+        units = [_unit("a", 1, "weather " * 40, 0.9), _unit("a", 5, "tides moon " * 30, 0.2)]
+
+        def render(shown: list[dict], known: dict, **kwargs: object):  # noqa: ANN202
+            return render_knowledge(
+                shown, known, ref_mapper=CitationRefMapper(), is_multimodal_llm=False, by_relevance=True, **kwargs,
+            )
+
+        # Room for either passage, not for both.
+        room = max(len(render([unit], records).text) for unit in units) + 10
+        build = TestBuilder()._build
+        for evidence, kept in (
+            ({}, 1),
+            ({"evidence": _hosted(2, reranker=SpyReranker())}, 5),
+            ({"evidence": _hosted(2, reranker=SpyReranker(fail=RuntimeError("down")))}, 1),
+        ):
+            knowledge = await build(units, records, {"a": {}}, max_units=2, **evidence)
+            rendered = render(knowledge.ranked, knowledge.virtual_record_id_to_result, max_chars=room)
+            assert [unit["block_index"] for unit in rendered.units] == [kept]
+
+    def test_carrying_an_order_raises_a_score_only_where_a_later_one_is_not_below_it(self) -> None:
+        from app.modules.retrieval.context.ranking import carrying_order
+
+        units = [_unit("a", 0, "x", 0.2), _unit("a", 1, "y", 0.9), _unit("a", 2, "z", 0.5), {"content": "no score"}]
+        carried = carrying_order(units)
+        assert rank_units(carried) == carried and [u["content"] for u in carried] == ["x", "y", "z", "no score"]
+        assert [u["score"] for u in carried[1:]] == [0.9, 0.5, 0.0] and 0.9 < carried[0]["score"] < 0.9001
+        assert units[0]["score"] == 0.2  # copies: the caller's units are left as they were
+
 
 def test_a_shared_word_with_a_digit_counts_twice_and_a_common_one_less() -> None:
     # "wx-7" (a digit) in one text, "widget" in one text, "moon" in both.

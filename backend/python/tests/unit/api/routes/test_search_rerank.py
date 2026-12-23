@@ -28,9 +28,9 @@ QUERY = "canary rollback"
 SERVICE = "https://rerank.example/v2/rerank"
 
 
-def _hit(record: str, score: float, block: int = 0) -> dict[str, Any]:
+def _hit(record: str, score: float, block: int = 0, text: str | None = None) -> dict[str, Any]:
     return {
-        "content": f"passage {block} of {record}", "score": score, "block_index": block,
+        "content": text or f"passage {block} of {record}", "score": score, "block_index": block,
         "metadata": {
             "recordId": record, "virtualRecordId": f"v-{record}", "recordName": f"{record}.md",
             "mimeType": "text/markdown", "webUrl": f"https://pipeshub.test/record/{record}",
@@ -274,3 +274,30 @@ async def test_passages_the_reranker_did_not_score_keep_their_place_after_the_sc
     ]})
     after, _, _ = await _call(route, FOUND, _deployment(monkeypatch), limit=4)
     assert _records(after) == ["r3", "r1", "r0", "r2"]
+
+
+# More than the two asked for; two of the weaker passages hold the typed query, and the last one answers it in
+# other words.
+WORDED = _answer(
+    _hit("r0", 0.9, text="deploy checklist"),
+    _hit("r1", 0.8, text="the canary rollback form"),
+    _hit("r2", 0.7, text="canary rollback history"),
+    _hit("r3", 0.6, text="how to undo a staged release"),
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ROUTES)
+async def test_the_cut_keeps_the_rerankers_best_over_passages_that_only_hold_the_typed_words(route, wire, monkeypatch) -> None:
+    after, _, _ = await _call(route, WORDED, _deployment(monkeypatch), limit=2)
+    assert _records(after) == ["r3", "r2"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ROUTES)
+async def test_without_a_rerank_the_cut_still_keeps_the_passages_holding_the_typed_words(route, wire, monkeypatch) -> None:
+    before, _, _ = await _call(route, WORDED, limit=2)
+    assert _records(before) == ["r1", "r2"]
+    wire.answer = lambda: httpx.Response(500)
+    after, _, _ = await _call(route, WORDED, _deployment(monkeypatch), limit=2)
+    assert len(wire) == 1 and after.body == before.body

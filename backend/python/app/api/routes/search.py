@@ -51,6 +51,7 @@ from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.demo_data.chat import demo_exclusions_for_run
 from app.modules.retrieval.allowed_scope import is_record_level
 from app.modules.retrieval.context.evidence import select_evidence
+from app.modules.retrieval.context.ranking import carrying_order
 from app.modules.retrieval.entity_permissions import (
     SEARCH_DEADLINE_SECONDS as ENTITY_SEARCH_DEADLINE_SECONDS,
 )
@@ -407,18 +408,18 @@ async def _rerank_plan(
         return None
 
 
-async def _reranked(results: dict[str, Any], plan: "EvidencePlan | None") -> dict[str, Any]:
-    """``results`` with its passages in the order the hosted reranker gives them. Nothing is added or dropped, and
-    ``results`` comes back as it is without a plan, with nothing to order, or when the reranker scored nothing (it
-    failed, timed out or was refused)."""
+async def _reranked(results: dict[str, Any], plan: "EvidencePlan | None") -> tuple[dict[str, Any], bool]:
+    """``results`` with its passages in the order the hosted reranker gives them, and whether it gave one. Nothing
+    is added or dropped, and ``results`` comes back as it is without a plan, with nothing to order, or when the
+    reranker scored nothing (it failed, timed out or was refused)."""
     hits = results.get("searchResults")
     if plan is None or not isinstance(hits, list) or len(hits) < 2:  # one passage has no order
-        return results
+        return results, False
     left = seconds_left()
     # The rest of the request keeps the margin the lookup by name leaves it: a slow reranker never costs the answer.
     budget = plan.rerank_timeout_s if left is None else min(plan.rerank_timeout_s, left - BY_NAME_MARGIN_SECONDS)
     if budget <= 0:
-        return results
+        return results, False
     with timed("rerank"):
         selection = await select_evidence(
             [{**hit, "virtual_record_id": _virtual_id(hit), "hit": at} for at, hit in enumerate(hits)],
@@ -428,14 +429,10 @@ async def _reranked(results: dict[str, Any], plan: "EvidencePlan | None") -> dic
             plan=replace(plan, first_stage=len(hits), keep_max=None, rerank_timeout_s=budget),
         )
     if not selection.rerank.get("scored"):
-        return results
+        return results, False
     order = [unit["hit"] for unit in selection.units]
-    ordered = [hits[at] for at in (*order, *sorted(set(range(len(hits))) - set(order)))]
-    # What follows (the cut, a per-record cap, the callers) sorts by score, so each passage scores just above the
-    # ones after it, as a record found by name does.
-    top = -math.inf
-    for hit in reversed(ordered):
-        top = hit["score"] = max(hit.get("score") or 0.0, math.nextafter(top, math.inf))
+    # What follows (the cut, a per-record cap, the callers) sorts by score, as a record found by name's does.
+    ordered = carrying_order([hits[at] for at in (*order, *sorted(set(range(len(hits))) - set(order)))])
     reranked = {**results, "searchResults": ordered}
     if isinstance(results.get("records"), list):
         # Records stay in the order of their best passage.
@@ -443,7 +440,7 @@ async def _reranked(results: dict[str, Any], plan: "EvidencePlan | None") -> dic
         for hit in ordered:
             first_seen.setdefault(_record_id(hit), len(first_seen))
         reranked["records"] = sorted(results["records"], key=lambda r: first_seen.get((r or {}).get("_key"), len(first_seen)))
-    return reranked
+    return reranked, True
 
 
 async def _rewritten_queries(
@@ -782,14 +779,17 @@ def _partial_flags(*answers: dict[str, Any]) -> dict[str, Any]:
 
 def _with_named_records(
     results: dict[str, Any], named: dict[str, Any], virtual_ids: tuple[str, ...], limit: int, typed: str,
+    cut_by: str | None = None,
 ) -> dict[str, Any]:
     """``results`` cut to ``limit``, led by the best passage of each record of ``named``, in the order of ``virtual_ids``.
 
     The content search ranks text, and a file's text seldom repeats its name. ``named`` is an answer of the same
     search, so its records passed the same access check, filters and limits. One text can belong to several records,
     and the search cites one of them: only a record that has the typed name itself leads."""
+    # ``cut_by``: the typed text the cut keeps first; empty after a rerank, whose order the cut follows.
+    cut_by = typed if cut_by is None else cut_by
     if not _answered(named):
-        return {**_apply_result_limit(results, limit, typed), "searchDegraded": True}
+        return {**_apply_result_limit(results, limit, cut_by), "searchDegraded": True}
     best: dict[object, dict[str, Any]] = {}
     for hit in sorted(
         named.get("searchResults") or [], key=lambda h: (-(h.get("score") or 0), h.get("distanceFromMatch") or 0),
@@ -800,7 +800,7 @@ def _with_named_records(
     leading = [best[vid] for vid in virtual_ids if vid in best][:limit]
     partial = _partial_flags(results, named)
     if not leading:
-        return {**_apply_result_limit(results, limit, typed), **partial}
+        return {**_apply_result_limit(results, limit, cut_by), **partial}
     leading_ids = {_record_id(hit) for hit in leading}
     shown = {(_record_id(hit), hit.get("content")) for hit in leading}
     rest = [hit for hit in results.get("searchResults") or [] if (_record_id(hit), hit.get("content")) not in shown]
@@ -810,7 +810,7 @@ def _with_named_records(
         top = math.nextafter(max(top, hit.get("score") or 0.0), math.inf)
         hit["score"] = top
     # Nothing matched by content: the answer is the search that did match.
-    cut = _apply_result_limit({**results, "searchResults": rest}, limit - len(leading), typed) if rest else {}
+    cut = _apply_result_limit({**results, "searchResults": rest}, limit - len(leading), cut_by) if rest else {}
     named_records = {r.get("_key"): r for r in named.get("records") or []}
     records = {key: named_records[key] for hit in leading if (key := _record_id(hit)) in named_records}
     by_virtual_id = {
@@ -946,10 +946,13 @@ async def search(
                     filter_groups.get(key) for key in (ENTITY_FILTERS_KEY, *TAXONOMY_FILTER_KEYS)
                 ):
                     by_name_task = spawn_in_request(search_names())
+                reranked = False
                 if rerank is not None:
                     # Before the records found by name are put first, so they stay first.
                     async def ranked_search() -> dict[str, Any]:
-                        return await _reranked(await run_search(time_range, rerank.search_limit), rerank)
+                        nonlocal reranked
+                        answer, reranked = await _reranked(await run_search(time_range, rerank.search_limit), rerank)
+                        return answer
 
                     searched = ranked_search()
                 elif span is None:
@@ -964,6 +967,8 @@ async def search(
                     searched = _timeline_search(span, period_limit, run_search, logger, automatic=automatic)
                 results = await _with_search_without_dates(searched, run_search, time_range, logger)
                 matches = named = None
+                # The reranker's order is the cut's: a passage holding the typed words is not kept ahead of its best.
+                cut_by = "" if reranked else body.query
                 if by_name_task is not None and results.get("status_code") not in (200, 404):
                     # An error (a filter too broad, an outage) lists no titles: the lookup stops here.
                     by_name_task.cancel()
@@ -979,10 +984,10 @@ async def search(
                     results = named
                 elif named is not None:
                     exact = matches.exact if isinstance(matches, NameMatches) else ()
-                    results = _with_named_records(results, named, exact, limit, body.query)
+                    results = _with_named_records(results, named, exact, limit, body.query, cut_by)
                 elif span is None:
                     # A timeline's ``limit`` is per period, so only a ranked search is cut.
-                    results = _apply_result_limit(results, limit, body.query)
+                    results = _apply_result_limit(results, limit, cut_by)
                 if matches:
                     results = _with_unindexed_matches(results, matches)
                 await hide_record_parents_outside_connection(
@@ -1355,10 +1360,11 @@ async def retrieve(
                     time_range=time_range,
                     **_code_scope_kwargs(body),
                 )
-                # Before the cut and the per-record cap, so both keep the reranker's best.
-                results = await _reranked(results, rerank)
+                # Before the cut and the per-record cap. After a rerank both follow its order, and the cut does not
+                # keep a passage holding the typed words ahead of the reranker's best.
+                results, reranked = await _reranked(results, rerank)
                 if body.maxChunksPerRecord is None:
-                    results = _apply_result_limit(results, body.limit, body.query)
+                    results = _apply_result_limit(results, body.limit, "" if reranked else body.query)
                 # With a cap, nothing is cut here: _retrieve_chunks caps each record
                 # over every candidate, then the page is cut to `limit`. Cutting first
                 # lets one expanded section fill the window and leaves the page short.

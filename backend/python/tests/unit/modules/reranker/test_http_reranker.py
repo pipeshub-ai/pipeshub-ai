@@ -294,3 +294,101 @@ async def test_a_private_mode_never_reaches_the_hosted_reranker(hosted_env, wire
     config.set_mode("cloud")
     assert await reranker.rerank("q", ["a", "b"])
     assert len(wire) == 1
+
+
+_SECRET_PATH = "/v2/rerank?token=tok-never-logged"
+
+
+def _name(monkeypatch, url: str, key: str | None = None) -> None:  # noqa: ANN001
+    from app.modules.reranker import factory
+    from tests.support.ai_mode_world import clear_proxy_env
+
+    clear_proxy_env(monkeypatch)
+    factory._note_cleartext_refused.cache_clear()
+    monkeypatch.setenv("RERANKER_URL", url)
+    monkeypatch.setenv("RERANKER_MODEL", "rerank-v3.5")
+    monkeypatch.delenv("RERANKER_WIRE_FORMAT", raising=False)
+    if key is None:
+        monkeypatch.delenv("RERANKER_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("RERANKER_API_KEY", key)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://api.example.com/v2/rerank",
+        "http://127.0.0.1:8080/rerank",
+        "http://localhost:8080/rerank",
+        "http://10.2.3.4/rerank",
+        "http://192.168.1.20:7997/rerank",
+        "http://tei:8080/rerank",
+        "http://reranker.search.svc.cluster.local/rerank",
+    ],
+)
+@pytest.mark.parametrize("key", [None, _KEY])
+def test_https_anywhere_and_cleartext_to_a_local_or_private_host_are_accepted(monkeypatch, caplog, url, key) -> None:
+    from app.modules.reranker.factory import standard_reranker
+
+    _name(monkeypatch, url, key)
+    with caplog.at_level("WARNING"):
+        assert standard_reranker(object()) is not None
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize("host", ["api.example.com", "8.8.8.8", "169.254.169.254", "reranker.search.svc"])
+@pytest.mark.parametrize("key", [None, _KEY])
+def test_cleartext_to_any_other_host_names_no_service_and_says_so_once_with_the_host_only(
+    monkeypatch, caplog, host, key,
+) -> None:
+    from app.modules.reranker.factory import standard_reranker
+    from tests.support.log_capture import assert_not_logged
+
+    _name(monkeypatch, f"http://user:pw-never-logged@{host}:8080{_SECRET_PATH}", key)
+    with caplog.at_level("WARNING"):
+        assert standard_reranker(object()) is None
+        assert standard_reranker(object()) is None
+    [line] = caplog.records
+    assert host in line.getMessage() and "https://" in line.getMessage()
+    assert_not_logged(caplog.records, _KEY, "tok-never-logged", "pw-never-logged", "/v2/rerank")
+
+
+def test_cleartext_through_a_proxy_names_no_service(monkeypatch, caplog) -> None:
+    from app.modules.reranker.factory import standard_reranker
+
+    # The proxy would look the name up itself: where the passages then go is not this deployment's to check.
+    _name(monkeypatch, "http://tei:8080/rerank")
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:3128")
+    assert standard_reranker(object()) is None
+    monkeypatch.setenv("NO_PROXY", "tei")
+    assert standard_reranker(object()) is not None
+    _name(monkeypatch, "https://api.example.com/v2/rerank")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    assert standard_reranker(object()) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_cleartext_name_that_resolves_outside_the_network_is_never_dialled(monkeypatch) -> None:
+    import socket
+
+    from app.ai_mode import guard
+    from app.modules.reranker.factory import standard_reranker
+    from app.utils.model_egress import backend_wraps
+
+    async def getaddrinfo(host: str, port: int, **_: object) -> list[object]:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port))]
+
+    monkeypatch.setattr(guard.anyio, "getaddrinfo", getaddrinfo)
+    _name(monkeypatch, "http://tei:8080/rerank", _KEY)
+    reranker = standard_reranker(_mode("cloud"))
+    async with reranker._client_factory("http://tei:8080/rerank", 5.0) as client:
+        assert backend_wraps(client._transport._pool._network_backend, guard._PrivateOnlyAsyncBackend)
+        with pytest.raises(httpx.ConnectError):
+            await client.post("http://tei:8080/rerank", json={"documents": ["secret passage"]})
+    with pytest.raises(RerankerError) as raised:
+        await reranker.rerank("q", ["secret passage"])
+    assert _KEY not in str(raised.value)
+    # Over https the certificate names the host, so the address needs no such check.
+    _name(monkeypatch, _HOSTED)
+    async with standard_reranker(_mode("cloud"))._client_factory(_HOSTED, 5.0) as client:
+        assert not backend_wraps(client._transport._pool._network_backend, guard._PrivateOnlyAsyncBackend)

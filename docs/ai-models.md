@@ -145,7 +145,7 @@ Outside the Private AI modes, search merges keyword and vector results and does 
 
    | Variable | Meaning |
    |---|---|
-   | `RERANKER_URL` | The full address of the rerank endpoint, for example `https://api.cohere.com/v2/rerank`. |
+   | `RERANKER_URL` | The full address of the rerank endpoint, for example `https://api.cohere.com/v2/rerank`. Use `https://`; `http://` is accepted only for a local or private host (see below). |
    | `RERANKER_MODEL` | The model name sent to it, for example `rerank-v3.5`. |
    | `RERANKER_API_KEY` | Optional. Sent as `Authorization: Bearer <key>`. Never logged and never part of an error. |
    | `RERANKER_WIRE_FORMAT` | `cohere` (default; also what Jina, LiteLLM, vLLM and Infinity speak) or `voyage`. Any other value means no service is configured. |
@@ -154,12 +154,15 @@ Outside the Private AI modes, search merges keyword and vector results and does 
 
 **What leaves the deployment.** For each search, the question and the text of up to 64 passages (each cut to 1,600 characters, with its record's name) are sent to the service at `RERANKER_URL`. Only passages the asker may read are sent: the step runs after the permission filter, as in the Private modes. Point the URL at a service inside your network if passages must not leave it.
 
+**Encryption in transit.** Over `http://` the question, the passages, the record names and the key travel unencrypted, so an `http://` address is accepted only when it is this machine or a private network: a loopback or private IP address, `localhost`, a single-label name (a Compose or Kubernetes service such as `http://tei:8080/rerank`), or a name ending in `.internal`, `.local`, `.lan` or `.home.arpa` (`endpoint_is_local`, `app/ai_mode/locality.py`). It must be reached directly, not through `HTTP_PROXY`, and each connection is made only if the name resolves to private addresses alone. Any other `http://` address counts as no service configured: search is not reranked, and one warning in the log names the host. An `https://` address is always accepted.
+
 **Where it applies.**
 
-- The first-turn search of a chat and the agents' search tool (`evidence_for` in `RetrievalService.search_with_filters`, consumed by `KnowledgeContextBuilder`).
+- The first-turn search of a chat and the agents' search tool (`evidence_for` in `RetrievalService.search_with_filters`, consumed by `KnowledgeContextBuilder`). When a record is too long to show whole, the passages kept are the ones the reranker put first.
 - The search API: `POST /search`, which the MCP server's search tool and the public search endpoint call, and `POST /retrieve` (`_reranked` in `app/api/routes/search.py`).
   - On `/search` a ranked search is reranked. A timeline search is not: its limit is per period and its order is by date. A record whose name is the typed text still comes first, and the suggestions from outside the asked dates keep the search's order.
-  - On `/retrieve` the candidates are reranked before `maxChunksPerRecord` is applied and the page is cut, so both keep the reranker's best.
+  - On `/retrieve` the candidates are reranked before `maxChunksPerRecord` is applied and the page is cut.
+  - After a rerank the cut to the number asked for follows the reranker's order alone. Without one (the flag is off, or the rerank failed, timed out, was refused or was skipped) the cut keeps a passage holding the typed words ahead of one that does not, as it always did.
   - The reranker reads the query as typed, never the model's rewrites of it (`rewriteQuery`).
   - Each passage's `score` stays the search's own score, raised just enough that sorting by score gives the reranker's order. The reranker's own score is not returned.
 
