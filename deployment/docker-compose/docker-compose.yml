@@ -979,7 +979,7 @@ services:
               ;;
             "")
               # No profile chosen and no data yet: a new install, so nothing older depends on an open store.
-              if [ "$$s" != warn ] && [ -z "$$(ls -A /data/db 2>/dev/null)" ]; then
+              if [ "$$s" != warn ] && [ -z "$$(ls -A /data/db 2>/dev/null | grep -vx lost+found)" ]; then
                 echo "ERROR: MONGO_PASSWORD is empty on a new install: MongoDB will not start without authentication. Set MONGO_PASSWORD (./install.sh creates it), set PIPESHUB_HARDENED=false to keep the compatibility profile, or set STORE_AUTH_CHECK=warn to start anyway." >&2
                 exit 1
               fi
@@ -1101,7 +1101,7 @@ services:
       h=$$(t "$$PIPESHUB_HARDENED"); s=$$(t "$$STORE_AUTH_CHECK");
       case "$$h" in 1|true|yes|on) if [ "$$s" != warn ]; then
       echo "ERROR: REDIS_PASSWORD is empty and PIPESHUB_HARDENED is on: Redis will not start without a password. Set REDIS_PASSWORD (./install.sh --upgrade generates one), or set STORE_AUTH_CHECK=warn to start anyway." >&2; exit 1; fi;;
-      "") if [ "$$s" != warn ] && [ -z "$$(ls -A /data 2>/dev/null)" ]; then
+      "") if [ "$$s" != warn ] && [ -z "$$(ls -A /data 2>/dev/null | grep -vx lost+found)" ]; then
       echo "ERROR: REDIS_PASSWORD is empty on a new install: Redis will not start without a password. Set REDIS_PASSWORD (./install.sh generates one), set PIPESHUB_HARDENED=false to keep the compatibility profile, or set STORE_AUTH_CHECK=warn to start anyway." >&2; exit 1; fi;; esac;
       echo "WARNING: REDIS_PASSWORD is empty: Redis accepts clients without a password, as before (compatibility). Run ./install.sh --upgrade to generate one." >&2; fi;
       exec docker-entrypoint.sh redis-server

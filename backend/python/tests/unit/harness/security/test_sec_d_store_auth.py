@@ -411,6 +411,19 @@ def test_an_open_store_starts_only_over_existing_data_or_by_choice(
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not on PATH")
 @pytest.mark.parametrize("store", ["mongodb", "redis"])
+def test_a_fresh_disk_with_only_lost_and_found_is_a_new_install(tmp_path: Path, store: str) -> None:
+    """A volume bind-mounted on the root of a new ext4 disk holds only lost+found: still no store data."""
+    data = tmp_path / "data"
+    (data / "lost+found").mkdir(parents=True)
+    keyfile = tmp_path / "keyfile"
+    keyfile.write_text("k" * 32)
+    result = _bash(_store_start(store, data, keyfile), MONGO_INITDB_ROOT_PASSWORD="", REDIS_PASSWORD="")
+    assert "STARTED" not in result.stdout and result.returncode != 0, result.stdout
+    assert "will not start" in result.stderr
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not on PATH")
+@pytest.mark.parametrize("store", ["mongodb", "redis"])
 def test_a_store_with_its_credential_starts_on_a_new_install(tmp_path: Path, store: str) -> None:
     data = tmp_path / "data"
     data.mkdir()
