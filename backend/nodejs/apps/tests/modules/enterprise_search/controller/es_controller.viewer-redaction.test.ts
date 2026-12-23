@@ -664,12 +664,23 @@ describe("an answer that states what its own search read, without citing it (sou
     expect(a).to.not.have.property('sourcesRead')
   })
 
-  it("its asker's own read is as before: judged by what it cites", async () => {
-    const calls = stubAccess([])
+  it('its asker reads it while they can open what the run read; one that names a source goes by that source', async () => {
+    const calls = stubAccess(['rec-private'])
     stubConversation([asked(), uncited])
-    const { answer: a } = await fetchAll(OWNER)
-    expect(a.content).to.equal('The code is CANARY-CODE-7Q2.')
-    expect(calls).to.have.length(0)
+    expect((await fetchAll(OWNER)).answer.content).to.equal('The code is CANARY-CODE-7Q2.')
+    expect(calls.flat()).to.include('rec-private')
+
+    sinon.restore()
+    stubAccess(['rec-ok'])
+    stubConversation([asked(), uncited])
+    const { answer: lost } = await fetchAll(OWNER)
+    expect(lost.answerHidden).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+    expect(JSON.stringify(lost)).to.not.include('CANARY-CODE-7Q2')
+
+    sinon.restore()
+    stubAccess(['rec-ok'])
+    stubConversation([asked(), { ...uncited, citations: [{ citationId: citation(CIT_OK, 'rec-ok', 'readable text') }] }])
+    expect((await fetchAll(OWNER)).answer.content).to.equal('The code is CANARY-CODE-7Q2.')
   })
 })
 

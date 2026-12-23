@@ -14,7 +14,7 @@ import { buildAIResponseMessage } from '../../../../src/modules/enterprise_searc
  * reader may open and another may not; the run's search returned one record of it, and the answer is that record's
  * code word, with no citation. The run's answer records what its tools read (`sourcesRead`), and another person reads
  * the answer only while every record it names is readable to them: the reader with no access never, the other until
- * they lose access, nobody once the record is gone. The asker's own reads are as before.
+ * they lose access, nobody once the record is gone. The asker's own answer that shows no source goes by the same list.
  */
 
 const READER_OK = oid()
@@ -149,7 +149,11 @@ describe('an answer that states what its own search returned, without citing it'
       expect(JSON.stringify(view), String(who)).to.not.include(CODE)
       expect(view.every((m) => m.answerHidden !== undefined), String(who)).to.equal(true)
     }
-    // Its asker's own answers are judged as before: by what they cite.
+    // Neither answer names a source, so its asker reads them by what their runs read too.
+    const own = await readAs(run, OWNER)
+    expect(own.every((m) => m.answerHidden !== undefined)).to.equal(true)
+    expect(JSON.stringify(own)).to.not.include(CODE)
+    access(run, () => [PRIVATE, PUBLIC])
     expect((await readAs(run, OWNER)).map((m) => m.content)).to.deep.equal([COLLECTION_ANSWER, CODE])
   })
 

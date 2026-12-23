@@ -371,6 +371,14 @@ describe("the harness's checks of a person's own answers", () => {
       expect((await check())?.given.recordIds).to.deep.equal(['rec-1'])
     })
 
+    it('an answer that shows no source tells the next one what its run read', async () => {
+      readable = ['rec-1']
+      rows = [ask(1, 'budget?'), answer(2, FACT, { sourcesRead: FROM_1, sourcesGiven: NONE, label: label(['rec-1']) })]
+      expect(await check()).to.deep.equal({ given: FROM_1 })
+      readable = []
+      expect(contents(await history())).to.deep.equal(['budget?', ''])
+    })
+
     it('once the source is lost: the repeat and the repeat of the repeat go with it, an answer given neither stays', async () => {
       rows = [
         ask(1, 'budget?'),
@@ -497,6 +505,23 @@ describe("the harness's checks of a person's own answers", () => {
         answer(4, 'The launch is on 3 May.', { citations: [cite('rec-2')] }),
       ]
       expect(await shown(['run-2', 'run-4'])).to.deep.equal(['run-4'])
+    })
+
+    it('not one that names no source once a record its run read is lost, nor what repeats it; both show while it is open', async () => {
+      const read = { recordIds: ['rec-1'], complete: true }
+      const none = { recordIds: [], complete: true }
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, { sourcesRead: read, sourcesGiven: none }),
+        ask(3, 'again'),
+        answer(4, `Again: ${FACT}`, { sourcesRead: none, sourcesGiven: read }),
+        ask(5, 'hello'),
+        answer(6, 'Hello Dana.', { sourcesRead: none, sourcesGiven: none }),
+      ]
+      expect(await shown(['run-2', 'run-4', 'run-6'])).to.deep.equal(['run-6'])
+      expect([await viewsHidden('run-2'), await viewsHidden('run-4'), await viewsHidden('run-6')]).to.deep.equal([true, true, false])
+      readable = ['rec-1']
+      expect(await shown(['run-2', 'run-4', 'run-6'])).to.have.length(3)
     })
 
     it('not a run with no answer in the chat, one removed from it, or one of another org', async () => {

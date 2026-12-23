@@ -109,6 +109,90 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA, agentChat: true })).to.deep.equal(FROM_1)
   })
 
+  describe('its asker’s own answer that shows no source is judged by what its run read', () => {
+    const BOTH = { recordIds: ['rec-1', 'rec-2'], complete: true }
+
+    it('hidden once one of those records is lost, whole again once it opens; so is what was given it', async () => {
+      const first = answer(2, { sourcesRead: BOTH, sourcesGiven: NONE })
+      const given = await sourcesGivenBy(viewerOf(DANA, ORG), [ask(1), first], [ask(1), first], { ownerId: DANA })
+      expect(given).to.deep.equal(BOTH)
+      const rows = [ask(1), first, ask(3), answer(4, { sourcesRead: NONE, sourcesGiven: given })]
+      const seen = async (known: Readable) => (await view(DANA, known, ...rows)).map((m) => (m as { answerHidden?: unknown }).answerHidden)
+      expect(await seen(settled('rec-2'))).to.deep.equal([undefined, LOST, undefined, LOST])
+      expect(await seen(settled('rec-1', 'rec-2'))).to.deep.equal([undefined, undefined, undefined, undefined])
+      expect((await historyForModel(appConfig, viewerOf(DANA, ORG), rows, settled('rec-2'))).map((m) => m.content)).to.deep.equal(['q', '', 'q', ''])
+    })
+
+    it('one that read nothing stays, and so does one whose list is incomplete while what it names is open', async () => {
+      expect(await verdict(DANA, settled(), { sourcesRead: NONE, sourcesGiven: NONE })).to.equal(undefined)
+      const cut = { ...FROM_1, complete: false }
+      expect(await verdict(DANA, settled('rec-1'), { sourcesRead: cut, sourcesGiven: NONE })).to.equal(undefined)
+      expect(await verdict(DANA, settled(), { sourcesRead: cut, sourcesGiven: NONE })).to.deep.equal(LOST)
+      expect(await verdict(DANA, settled(), { sourcesRead: { recordIds: ['live:1'], complete: true }, sourcesGiven: NONE })).to.equal(undefined)
+    })
+
+    it('one that names a source is judged by what it names: a citation, a reference, or what its question picked', async () => {
+      const read = { sourcesRead: BOTH, sourcesGiven: NONE }
+      const open = settled('rec-2')
+      expect(await verdict(DANA, open, { ...read, citations: [cite('rec-2')] })).to.equal(undefined)
+      expect(await verdict(DANA, open, { ...read, referenceData: [{ name: 'Plan', metadata: { recordId: 'rec-2' } }] })).to.equal(undefined)
+      // A reference that names neither a record nor an address says nothing of its source.
+      expect(await verdict(DANA, open, { ...read, referenceData: [{ name: 'Plan' }] })).to.deep.equal(LOST)
+      const picked = { ...ask(1), appliedFilters: { kb: [{ id: 'rec-2', name: 'Plans', nodeType: 'kb', mentioned: false }] } }
+      const seen = async (agentChat: boolean) => {
+        const opts = { known: settled('rec-2'), whole: true, agentChat }
+        return ((await redactMessagesFor(appConfig, viewerOf(DANA, ORG), [picked, answer(2, read)], ownerOf, opts))[1] as { answerHidden?: unknown }).answerHidden
+      }
+      expect(await seen(false)).to.equal(undefined)
+      // The chat's own knowledge is not the asker's pick.
+      expect(await seen(true)).to.deep.equal(LOST)
+    })
+
+    it('a bare failure stays, one that shows its steps does not', async () => {
+      const failed = { messageType: 'error', sourcesRead: FROM_1, sourcesGiven: NONE }
+      expect(await verdict(DANA, settled(), failed)).to.equal(undefined)
+      expect(await verdict(DANA, settled(), { ...failed, parts: [{ type: 'text', content: 'So far' }] })).to.deep.equal(LOST)
+    })
+
+    it('a copy in the reader’s own chat, of their answer or another person’s, is judged the same', async () => {
+      for (const requestedBy of [DANA, CAROL]) {
+        const rows = [ask(1), answer(2, { copied: true, requestedBy, sourcesRead: FROM_1, sourcesGiven: NONE })]
+        const seen = async (known: Readable) =>
+          ((await redactMessagesFor(appConfig, viewerOf(DANA, ORG), rows, () => DANA, { known, whole: true }))[1] as { answerHidden?: unknown }).answerHidden
+        expect(await seen(settled()), requestedBy).to.deep.equal(LOST)
+        expect(await seen(settled('rec-1')), requestedBy).to.equal(undefined)
+      }
+    })
+
+    it('what a service agent read as itself never counts, but for what the asker brought', async () => {
+      const service = {
+        complete: true,
+        direct: { agents: [{ key: 'agent-1', kind: 'service' }], saVrids: [] },
+      }
+      const brought = { ...ask(1), attachments: [{ recordId: 'rec-2', recordName: 'notes.pdf' }] }
+      for (const over of [{ provenance: service, sourcesRead: BOTH }, { sourcesRead: { ...BOTH, asAgent: true } }]) {
+        const read = { ...over, sourcesGiven: NONE }
+        const seen = async (known: Readable, ...rows: Row[]) =>
+          ((await redactMessagesFor(appConfig, viewerOf(DANA, ORG), rows, ownerOf, { known, whole: true, agentChat: true })).at(-1) as { answerHidden?: unknown }).answerHidden
+        expect(await seen(settled(), ask(1), answer(2, read))).to.equal(undefined)
+        expect(await seen(settled('rec-2'), brought, answer(2), ask(3), answer(4, read))).to.equal(undefined)
+        expect(await seen(settled(), brought, answer(2), ask(3), answer(4, read))).to.deep.equal(LOST)
+      }
+    })
+
+    it('in an agent’s chat, an answer from before runs said whom they read as stays', async () => {
+      const seen = async (over: Record<string, unknown>) => {
+        const opts = { known: settled(), whole: true, agentChat: true }
+        const rows = [ask(1), answer(2, { sourcesRead: FROM_1, ...over })]
+        return ((await redactMessagesFor(appConfig, viewerOf(DANA, ORG), rows, ownerOf, opts))[1] as { answerHidden?: unknown }).answerHidden
+      }
+      expect(await seen({})).to.equal(undefined)
+      expect(await seen({ provenance: { complete: false, direct: { agents: [] } } })).to.equal(undefined)
+      expect(await seen({ provenance: { complete: false, direct: { agents: [{ key: 'a', kind: 'config' }] } } })).to.deep.equal(LOST)
+      expect(await seen({ sourcesGiven: NONE })).to.deep.equal(LOST)
+    })
+  })
+
   it('no list of these sources reaches a reader as a citation', async () => {
     const [, seen] = await view(DANA, settled('rec-1'), ask(1), answer(2, { sourcesRead: NONE, sourcesGiven: FROM_1 }))
     expect(seen!.citations).to.deep.equal([])

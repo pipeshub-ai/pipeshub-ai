@@ -9,7 +9,9 @@
  * outage reads as temporary. Answers that name no record are left as stored,
  * except another user's answers while the check cannot answer: those are hidden
  * as unconfirmed too, since free text can quote a record it never cited.
- * Known limit: a record an answer used but did not cite is not detected.
+ * The viewer's own answer that names no source at all is judged by the records
+ * its run read (`readUnshown`). Known limit: a record an answer used but did not
+ * cite, beside a source it names, is not detected on the viewer's own answer.
  *
  * A shared conversation or search is also rendered for the person looking at
  * it: every structured reference to a record the viewer cannot read (citation,
@@ -1252,6 +1254,11 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     ];
   };
 
+  // What the viewer's own answer that shows no source is judged by (`readUnshown`).
+  const brought = broughtByAsker(messages);
+  const unshownOf = (m: M): string[] =>
+    isOthers(m) ? [] : readUnshown(m, brought, opts.agentChat === true);
+
   // A deleted record whose redaction finished everywhere removed the answer that used it (`sourceRemoved`): that is
   // no access loss, so the answer is judged on its other sources. The row (a deleted citation, or a removed source it
   // read) and the store must both say so; a redaction still pending, or not yet finished, still hides the answer.
@@ -1269,7 +1276,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         if (id !== undefined) goneAsked.add(id);
       }
     if (removedFrom(m))
-      for (const id of [...readOf(m).ids, ...givenIds(m)]) goneAsked.add(id);
+      for (const id of [...readOf(m).ids, ...unshownOf(m), ...givenIds(m)])
+        goneAsked.add(id);
   }
   const gone = new Set(
     goneAsked.size === 0
@@ -1290,6 +1298,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     viewer,
     checked.flatMap((m) => [
       ...readOf(m).ids,
+      ...unshownOf(m),
       ...givenIds(m),
       ...(givenOf(m)?.picked ?? []),
       // What `leftOutOfHistory` reads next, in the same request.
@@ -1418,6 +1427,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const namedDeps: Array<{ ids: string[]; urls: string[]; denied: boolean }> = [
     { ids: [], urls: [], denied: false },
   ];
+  // The turns whose question picked a source: any, and one its asker named.
+  const picked = { any: new Set<number>(), named: new Set<number>() };
   let turn = 0;
   const addTo = (
     into: typeof turnDeps,
@@ -1443,6 +1454,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       });
       addTo(turnDeps, all);
       addTo(namedDeps, { ...named, denied: named.denied || all.denied });
+      if (picksSource(m, false)) picked.any.add(turn);
+      if (picksSource(m, true)) picked.named.add(turn);
     }
     turnOf.push(turn);
   }
@@ -1461,6 +1474,11 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const deps = (named ? namedDeps : turnDeps)[t];
     const ids = [...own.ids, ...(deps?.ids ?? [])];
     const urls = [...own.urls, ...(deps?.urls ?? [])];
+    const byAsker = opts.agentChat === true || readsAsAgent(m);
+    if (!(byAsker ? picked.named : picked.any).has(t))
+      ids.push(
+        ...unshownOf(m).filter((id) => !(clearedWhole(m) && gone.has(id))),
+      );
     // A settled denial hides the answer whatever else could not be checked.
     if (
       own.denied ||
@@ -2609,6 +2627,9 @@ export const sourcesGivenBy = async (
         ...filterLists(filters).flatMap(([, list]) => list.flatMap(refIds)),
       );
     }
+    const byAsker = opts.agentChat === true || readsAsAgent(m);
+    if (mine && !questions.some((q) => picksSource(q, byAsker)))
+      part.recordIds.push(...readUnshown(m, brought, opts.agentChat === true));
     if (!namesAllItRead(m)) part.readCut = true;
     const read = parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead);
     if (read !== undefined) {
@@ -2722,6 +2743,63 @@ export const broughtByAsker = (
         ),
       ]),
   );
+
+/** Whether a reference names something the access check can be asked about: a record or an address. */
+const namesPlace = (e: RefEntry | null): boolean =>
+  (e?.recordId ?? (e && refMeta(e)) ?? '') !== '' || (e?.webUrl ?? '') !== '';
+
+/** Whether a question picked a source: a file, a reference or a filter, of the filters only what its asker named if `named`. */
+const picksSource = (m: ViewerMessage, named: boolean): boolean =>
+  attachedIds(m).length > 0 ||
+  (m.referenceData ?? []).some(namesPlace) ||
+  filterLists(
+    (named ? namedByAsker(m.appliedFilters) : m.appliedFilters) as
+      object | undefined,
+  ).some(([, list]) => list.length > 0);
+
+/** Whether the run behind `m` read as a service agent, by its label or by what it says it read. */
+const readsAsAgent = (m: ViewerMessage): boolean =>
+  readAsAgentBy(m, new Set()) !== undefined;
+
+/**
+ * What a person's own answer that shows no source is judged by: the records its run read. Such an answer says nothing of
+ * where its words came from, and may state any of them; one that names a source is judged by what it names, since a
+ * search also returns records its answer never uses.
+ *
+ * - An incomplete list counts for the records it names and for nothing more: that something could not be named is no
+ *   sign that anything was lost, and such an answer would else be hidden from the person it was given to for good.
+ * - What a service agent read as itself is not the asker's to have lost: only what they brought to the chat counts. In
+ *   an agent's chat (`agentChat`) a row from before a run said whom it read as is left as it is.
+ * - A bare error is the product's own words.
+ */
+const readUnshown = (
+  m: ViewerMessage,
+  brought: ReadonlySet<string>,
+  agentChat: boolean,
+): string[] => {
+  if (
+    !isAnswer(m) ||
+    (m.citations ?? []).some((c) => c !== null) ||
+    (m.referenceData ?? []).some(namesPlace) ||
+    (m.messageType === 'error' && (m.parts ?? []).length === 0)
+  )
+    return [];
+  const row = m as ViewerMessage & {
+    sourcesRead?: unknown;
+    sourcesGiven?: unknown;
+    provenance?: { complete?: unknown; direct?: { agents?: unknown } } | null;
+  };
+  const ids = (parseSourcesRead(row.sourcesRead)?.recordIds ?? []).filter(
+    (id) => !id.startsWith(LIVE_RECORD_ID_PREFIX),
+  );
+  if (readsAsAgent(m)) return ids.filter((id) => brought.has(id));
+  const agents = row.provenance?.direct?.agents;
+  const saysWhoRead =
+    (row.sourcesGiven ?? null) !== null ||
+    row.provenance?.complete === true ||
+    (Array.isArray(agents) && agents.length > 0);
+  return agentChat && !saysWhoRead ? [] : ids;
+};
 
 const attachedIds = (m: ViewerMessage): string[] =>
   (m.attachments ?? []).flatMap((a) =>

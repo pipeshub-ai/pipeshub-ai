@@ -144,6 +144,24 @@ describe("an agent's chat: its asker's own answers are not hidden for the agent'
           expect(JSON.stringify(messages)).to.not.include('Birch')
         })
       }
+
+      it(`${chat}: an answer that shows no source and the next one given it are hidden, one that read nothing stays`, async () => {
+        guardedProject({ _id: PROJECT, orgId: ORG, userId: ASKER }, [])
+        configureVisibility({ switchAt: async () => undefined, labelRule: async () => false, closures: undefined })
+        const session = store.addSession({ orgId: ORG, userId: ASKER, initiator: ASKER, title: 'Plans', sessionType: 'chat', ...fields })
+        const read = { recordIds: [CITED], complete: true }
+        for (const [content, sourcesRead, sourcesGiven] of [
+          ['It is Birch.', read, NONE],
+          ['Put differently: Birch.', NONE, read],
+          ['Hello.', NONE, NONE],
+        ] as const) {
+          store.addMessage(session, { messageType: 'user_query', content: 'q' })
+          store.addMessage(session, { messageType: 'bot_response', content, sourcesRead, sourcesGiven } as never)
+        }
+        const messages = await open(session)
+        expect(messages.filter((m) => m.messageType === 'bot_response').map((m) => m.answerHidden)).to.deep.equal([LOST, LOST, undefined])
+        expect(JSON.stringify(messages)).to.not.include('Birch')
+      })
     }
   })
 

@@ -149,7 +149,8 @@ describe('the history a turn sends the AI service follows what its asker can ope
 
       expect(answers(sent).map((t) => t.content)).to.deep.equal([FACT, OTHER, `Again: ${FACT}`])
       expect(answers(sent)[0]?.tool_results?.[0]?.result).to.equal(FACT)
-      expect(run.answer()?.sourcesGiven).to.deep.include({ read: [PLAN] })
+      // The first names no source, so what its run read counts for the asker too.
+      expect(run.answer()?.sourcesGiven).to.deep.include({ recordIds: [PLAN] })
     })
   }
 
