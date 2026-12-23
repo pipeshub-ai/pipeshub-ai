@@ -27,7 +27,7 @@ describe('MongoCredentialRepository.createWithPassword', () => {
     expect(await new MongoCredentialRepository().createWithPassword(input)).to.equal('created');
     const [filter, change, options] = update.secondCall.args as unknown as [Record<string, unknown>, Record<string, unknown>, unknown];
     expect(filter).to.deep.equal({ userId: 'u1', orgId: 'o1', hashedPassword: null });
-    expect(change).to.deep.equal({ $set: { hashedPassword: 'hash' } });
+    expect(change).to.deep.equal({ $set: { hashedPassword: 'hash', ipAddress: '10.0.0.1' } });
     expect(options).to.equal(undefined);
   });
 

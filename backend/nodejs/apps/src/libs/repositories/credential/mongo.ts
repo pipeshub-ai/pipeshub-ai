@@ -175,12 +175,17 @@ export class MongoCredentialRepository implements CredentialRepository {
       { upsert: true },
     );
     if (inserted.upsertedCount > 0) return 'created';
-    // A row with no password (a sign-in code anyone can request for the address) takes this one; otherwise a
-    // public code request made just after the account was saved would make its create fail. `null` also matches
-    // a row that has no hashedPassword field.
+    // A row with no password (a sign-in code anyone can request for the address) takes this one, with this
+    // request's address; otherwise a public code request made just after the account was saved would make its
+    // create fail. `null` also matches a row that has no hashedPassword field.
     const filled = await UserCredentials.updateOne(
       { userId: input.userId, orgId: input.orgId, hashedPassword: null },
-      { $set: { hashedPassword: input.hashedPassword } },
+      {
+        $set: {
+          hashedPassword: input.hashedPassword,
+          ipAddress: input.ipAddress,
+        },
+      },
     );
     return filled.modifiedCount > 0 ? 'created' : 'existing';
   }

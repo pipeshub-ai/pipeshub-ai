@@ -345,14 +345,16 @@ export class PgIdentityPort implements IdentityPort, Importable {
     if (input.ipAddress === undefined || input.ipAddress === '')
       throw new ValidationError('ipAddress is required', []);
     // One statement: a password already stored for the account is never written over. A row with no password (a
-    // sign-in code anyone can request for the address) takes this one, so a public code request made just after
-    // the account was saved cannot make its create fail.
+    // sign-in code anyone can request for the address) takes this one, with this request's address, so a public
+    // code request made just after the account was saved cannot make its create fail, and 'created' always means
+    // the password and the address given here are stored (savePassword returns on it).
     const written = await this.changed(
       input.userId,
       input.orgId,
       `/* pipeshub:identity.credential_create */ INSERT INTO identity.user_credentials AS c (org_id, user_id, password_hash, ip_address)
         VALUES ($1, $2, $3, $4)
-        ON CONFLICT (org_id, user_id) DO UPDATE SET password_hash = excluded.password_hash, updated_at = now()
+        ON CONFLICT (org_id, user_id) DO UPDATE SET password_hash = excluded.password_hash,
+          ip_address = excluded.ip_address, updated_at = now()
         WHERE c.password_hash IS NULL`,
       [input.hashedPassword, stripNul(input.ipAddress, 'identity', 'ip')],
     );
