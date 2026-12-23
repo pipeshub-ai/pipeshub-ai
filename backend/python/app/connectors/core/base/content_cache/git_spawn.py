@@ -8,17 +8,23 @@ than the chunk's budget. ``prlimit`` is not in the product image, and no Python 
 from __future__ import annotations
 
 import asyncio
+import atexit
 import base64
 import contextlib
 import os
 import re
+import tempfile
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
+
+import certifi
 
 from app.connectors.core.base.content_cache.rss_ledger import (
     group_rss_anon,
 )
+from app.utils.web_fetch_proxy import proxy_ca_file
 from harness_core.repos.git_cli import (
     HOUSEKEEPING_OFF,
     config_args,
@@ -31,7 +37,6 @@ from harness_core.repos.git_cli import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
-    from pathlib import Path
 
 SHELL: Final = "/bin/sh"
 _ULIMIT_SCRIPT: Final = 'ulimit -c 0 && ulimit -f "$1" && shift && exec "$@"'
@@ -103,12 +108,39 @@ def fsck_check_args() -> list[str]:
     )
 
 
+# The bundles written by ``_with_public_roots``: (the server's file, its mtime) -> the file git is given.
+_bundles: dict[tuple[str, int], str] = {}
+
+
+def _with_public_roots(ca_file: str) -> str:
+    """The server's CA file with the public roots added, as one file: git trusts nothing but the file it is given, so with a
+    file that holds only a private CA it would refuse github.com. A file that cannot be read or written is given as it is."""
+    try:
+        key = (ca_file, os.stat(ca_file).st_mtime_ns)
+        if (made := _bundles.get(key)) and os.path.exists(made):
+            return made
+        with open(ca_file, "rb") as own, open(certifi.where(), "rb") as public:
+            content = own.read() + b"\n" + public.read()
+        fd, path = tempfile.mkstemp(prefix="git-ca-", suffix=".pem")
+        with os.fdopen(fd, "wb") as out:
+            out.write(content)
+    except OSError:
+        return ca_file
+    atexit.register(Path(path).unlink, missing_ok=True)
+    _bundles[key] = path
+    return path
+
+
 def fetch_config(
     git_dir: Path, url: str, *, threads: int, ca_file: str | None = None, resolve: Sequence[str] = (),
 ) -> list[str]:
     """``-c`` pairs of a blob-by-sha fetch. No ``core.bigFileThreshold`` (git's default is kept); a pack is always
     kept (``unpackLimit=1``) because the chunk's members are read from its index; the URL is on argv only. ``resolve``:
-    ``http.curloptResolve`` entries (``host:port:address[,address]``) that hold the connection to checked addresses."""
+    ``http.curloptResolve`` entries (``host:port:address[,address]``) that hold the connection to checked addresses.
+    ``ca_file``: by default the CA bundle the server is set up with, and the public roots. git's environment is built from nothing, so it is
+    told here, or a host behind a private certificate would answer the API and refuse every fetch."""
+    if not ca_file and (ca_file := proxy_ca_file()) and not os.path.isdir(ca_file):
+        ca_file = _with_public_roots(ca_file)
     pairs = [
         *fetch_config_pairs(),
         ("pack.threads", str(threads)),
@@ -117,7 +149,8 @@ def fetch_config(
         safe_directory(git_dir),
     ]
     if ca_file:
-        pairs.append(("http.sslCAInfo", ca_file))
+        # OpenSSL takes a folder of hashed certificates too; git has a setting of its own for one.
+        pairs.append(("http.sslCAPath" if os.path.isdir(ca_file) else "http.sslCAInfo", ca_file))
     pairs.extend(("http.curloptResolve", entry) for entry in resolve)
     require_housekeeping_off(pairs)
     return [*config_args(pairs), "-c", f"remote.origin.url={url}"]

@@ -132,6 +132,89 @@ async def test_a_leaver_who_rejoins_gets_the_token_ticket_back_without_an_edit(h
     assert {"bob@example.com", "owner@example.com"} <= grants(db, key), grants(db, key)
 
 
+# ---- the token's own account
+def guest_token(gitlab, email: str | None) -> None:
+    """The token signs in as ops-bot, a guest of the project and of nothing above it, whose address GitLab shows as ``email``."""
+    gitlab.token_for(BOT)
+    gitlab.users[BOT].public_email = email
+    del gitlab.groups["acme"].members[BOT]
+    gitlab.projects[WEB].members[BOT] = GUEST
+
+
+async def test_the_token_account_reads_the_confidential_issue_it_wrote(harness, gitlab, db) -> None:
+    """A guest connects GitLab with their own token: GitLab shows them the confidential issue they wrote."""
+    build_acme(gitlab)
+    guest_token(gitlab, "bot@example.com")
+    gitlab.add_issue(WEB, 7, "Finding", "2026-09-07T10:00:00Z", confidential=True, author=BOT)
+    gitlab.add_issue(WEB, 8, "Not theirs", "2026-09-08T10:00:00Z", confidential=True, author=ALICE)
+    await runs(harness, 1)
+    assert "bot@example.com" in grants(db, issue_key(7)), grants(db, issue_key(7))
+    assert "bot@example.com" not in grants(db, issue_key(8))
+
+
+async def test_a_stored_ticket_gives_the_token_account_its_grant_back_without_an_edit(harness, gitlab, db) -> None:
+    build_acme(gitlab)
+    guest_token(gitlab, "bot@example.com")
+    gitlab.add_issue(WEB, 7, "Finding", "2026-09-07T10:00:00Z", confidential=True, author=BOT)
+    gitlab.add_issue(WEB, 90, "Later work", "2026-09-30T10:00:00Z", author=ALICE)
+    await runs(harness, 1)
+    key = issue_key(7)
+    db.record_permissions[key] = [p for p in db.record_permissions[key] if p.email != "bot@example.com"]
+    await runs(harness, 1)
+    assert "bot@example.com" in grants(db, key), grants(db, key)
+
+
+@pytest.mark.parametrize("shown", ["bot@example.com", None], ids=["another_address", "no_address"])
+async def test_a_token_account_linked_to_somebody_else_gives_them_nothing(harness, gitlab, db, monkeypatch, shown) -> None:
+    """The account was once linked to the connector's creator: the lookup answers them, not whom the token belongs to."""
+    build_acme(gitlab)
+    guest_token(gitlab, shown)
+    gitlab.add_issue(WEB, 7, "Finding", "2026-09-07T10:00:00Z", confidential=True, author=BOT)
+    real = db.get_user_by_source_id
+    asked = []
+
+    async def link_is_the_stub(source_user_id, connector_id, **kw) -> object:
+        if str(source_user_id) == str(BOT):
+            asked.append(source_user_id)
+            return SimpleNamespace(id=user_key("alice@example.com"), email="alice@example.com")
+        return await real(source_user_id, connector_id, **kw)
+
+    monkeypatch.setattr(db, "get_user_by_source_id", link_is_the_stub)
+    await runs(harness, 2)
+    assert issue_key(7) in db.records and (asked or not shown)
+    assert "alice@example.com" not in grants(db, issue_key(7)), grants(db, issue_key(7))
+
+
+async def test_the_token_accounts_grant_is_withheld_while_the_members_are_unread(harness, gitlab, db) -> None:
+    """As every other author's is; the grant an earlier version gave the token's id stays, as nothing could give it back."""
+    build_acme(gitlab)
+    guest_token(gitlab, "bot@example.com")
+    gitlab.add_issue(WEB, 7, "Finding", "2026-09-07T10:00:00Z", confidential=True, author=BOT)
+    gitlab.add_issue(WEB, 90, "Later work", "2026-09-30T10:00:00Z", author=ALICE)
+    await runs(harness, 1)
+    key = issue_key(7)
+    db.record_permissions[key].append(OWNER_STUB)
+    gitlab.fail("GET", MEMBERS, 503)
+    await runs(harness, 1)
+    assert "bot@example.com" not in grants(db, key) and "owner@example.com" in grants(db, key), grants(db, key)
+    gitlab.clear_faults()
+    await runs(harness, 1)
+    assert "bot@example.com" in grants(db, key), grants(db, key)
+
+
+async def test_a_token_account_that_gave_up_the_token_and_left_loses_its_own_issue(harness, gitlab, db) -> None:
+    build_acme(gitlab)
+    guest_token(gitlab, "bot@example.com")
+    gitlab.add_issue(WEB, 7, "Finding", "2026-09-07T10:00:00Z", confidential=True, author=BOT)
+    gitlab.add_issue(WEB, 90, "Later work", "2026-09-30T10:00:00Z", author=ALICE)
+    await runs(harness, 1)
+    assert "bot@example.com" in grants(db, issue_key(7))
+    gitlab.token_for(ALICE)
+    del gitlab.projects[WEB].members[BOT]
+    await runs(harness, 3)
+    assert "bot@example.com" not in grants(db, issue_key(7)), grants(db, issue_key(7))
+
+
 # ---- token rotation between runs
 async def test_a_rotated_token_neither_strips_current_members_nor_keeps_the_leaver(harness, gitlab, db) -> None:
     key = await token_ticket(harness, gitlab, db, [BOB, CAROL], scoped=False)
