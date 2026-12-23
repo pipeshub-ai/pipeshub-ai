@@ -1500,10 +1500,11 @@ export function StagedResourcesTab({
 // Versions tab
 // ========================================
 
-/** When a version was saved, as the local date and time; '' when unknown. Seconds or milliseconds since the epoch, or an ISO string. */
+/** When a version was saved, as the local date and time; '' when unknown. Seconds or milliseconds since the epoch, as a number or as digits, or an ISO string. */
 export function versionWhen(at: string | number | null): string {
   if (at === null || at === '') return '';
-  const date = new Date(typeof at === 'number' && at < 1e12 ? at * 1000 : at);
+  const epoch = typeof at === 'number' || /^\d+$/.test(at) ? Number(at) : null;
+  const date = new Date(epoch === null ? at : epoch < 1e12 ? epoch * 1000 : epoch);
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(appLocale(), { dateStyle: 'medium', timeStyle: 'short' });
 }
 
