@@ -67,6 +67,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(local_repos, "get_dispatcher", lambda: dispatcher)
     built = SimpleNamespace(at=10**15)
     monkeypatch.setattr(local_repos, "_graph_status", AsyncMock(side_effect=lambda *a: ("ready", built.at)))
+    ask_build = AsyncMock()
+    monkeypatch.setattr(local_repos, "_ask_for_owed_build", ask_build)
     app = FastAPI()
     app.state.connector_registry, app.state.graph_provider = registry, graph
 
@@ -82,7 +84,8 @@ def world(tmp_path, monkeypatch):
 
     app.add_middleware(local_repos.BodyLimit)
     app.include_router(local_repos.router)
-    return SimpleNamespace(c=TestClient(app), app=app, graph_module=local_repos, built=built, toggle=toggle, registry=registry, created=created, stats=stats, submitted=submitted, graph=graph)
+    return SimpleNamespace(c=TestClient(app), app=app, graph_module=local_repos, built=built, toggle=toggle, registry=registry, created=created, stats=stats, submitted=submitted, graph=graph,
+                           ask_build=ask_build)
 
 
 def put_files(world, **files: str):
@@ -350,6 +353,7 @@ def test_not_ready_while_code_pushed_after_the_last_graph_build_has_no_build_yet
     world.built.at = 1                                                  # the graph was built before the push
     s = world.c.get(f"/api/v1/local-repos/{KEY}").json()
     assert s["state"] == "indexing" and s["codeGraph"] == "stale"
+    world.ask_build.assert_awaited_once_with(world.graph, "org1", "u1", "c1")  # the build no record asked for is asked for here
     world.built.at = 10**15                                             # a build finished afterwards
     assert world.c.get(f"/api/v1/local-repos/{KEY}").json()["state"] == "ready"
 
@@ -409,6 +413,39 @@ async def test_the_graph_status_reads_this_connectors_repository_from_the_code_r
     assert await real(None, "org1", "u1", "c1") == ("ready", 123)
     _set_graph(monkeypatch, [mine], BuildState(last_build=123, pending=True, requested_at=124))
     assert (await real(None, "org1", "u1", "c1"))[0] == "stale"
+
+
+async def test_an_owed_build_is_marked_on_this_connectors_repository_and_a_failure_is_only_logged(monkeypatch):
+    """A commit whose code change the sync wrote no record for (bytes it already held) is owed a build no record asks for: the
+    status read marks it, so the reconciler starts it, instead of the repository reading "stale" for good."""
+    from app.agents.actions.code_graph import repos as repos_mod
+    from app.agents.actions.code_graph.repos import CodeRepo
+    from app.modules.code_graph import build_state
+
+    marked = []
+
+    class Store:
+        def __init__(self, graph) -> None:
+            pass
+
+        async def mark_requested(self, org_id, connector_id, group_id, now_ms):
+            marked.append((org_id, connector_id, group_id))
+
+    async def listing(graph, org_id, user_id):
+        return [CodeRepo(name="other", connector_id="c9", connector_name="Local Repository", group_id="g9"),
+                CodeRepo(name="shop", connector_id="c1", connector_name="Local Repository", group_id="g1")]
+
+    monkeypatch.setattr(repos_mod, "list_code_repos", listing)
+    monkeypatch.setattr(build_state, "BuildStateStore", Store)
+    await local_repos._ask_for_owed_build(None, "org1", "u1", "c1")
+    assert marked == [("org1", "c1", "g1")]
+
+    async def down(graph, org_id, user_id):
+        raise RuntimeError("graph store down")
+
+    monkeypatch.setattr(repos_mod, "list_code_repos", down)
+    await local_repos._ask_for_owed_build(None, "org1", "u1", "c1")  # logged, not raised: the status still answers
+    assert marked == [("org1", "c1", "g1")]
 
 
 async def test_a_graph_status_that_cannot_be_read_is_unknown_and_never_reported_as_ready(monkeypatch):
