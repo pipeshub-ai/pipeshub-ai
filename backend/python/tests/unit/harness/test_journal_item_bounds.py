@@ -22,6 +22,7 @@ from app.harness.citations import (
 from app.harness.knowledge.provenance import untrusted_in
 from app.harness.labels import citation_sources
 from app.modules.parsers.code_parser.code_file_parser import CodeFileParser
+from app.utils.chat_helpers import CitationRefMapper
 from harness_core.contracts import canonical_json
 from harness_core.journal.bounds import (
     COMMIT_MAX_ITEMS,
@@ -140,6 +141,34 @@ def _hit(record_id: str, index: int, **more: Any) -> dict[str, Any]:  # noqa: AN
         "virtual_record_id": f"v-{record_id}", "block_index": index, "content": "x", "score": 1,
         "metadata": {"recordId": record_id, "recordName": "n", "connector": "DRIVE", "orgId": "o", "mimeType": "m", **more},
     }
+
+
+@pytest.mark.parametrize("url", ["https://x/{}", "https://x/{}/" + "a" * 600], ids=["items", "bytes"])
+async def test_a_resumed_run_never_gives_a_number_twice(url: str) -> None:
+    mapper = CitationRefMapper()
+    for i in range(12_000):
+        mapper.get_or_create_ref(url.format(i))
+    delta = _journal(citation_ref_mapper=mapper).delta("c")
+    assert delta is not None and _accepted([NewEvent(EVENT, delta)])
+    assert len(canonical_json(delta)) <= DELTA_MAX_BYTES
+    resumed = _journal()
+    await resumed.restore([SimpleNamespace(type=EVENT, data=delta, seq=1, run_id="r")])  # type: ignore[list-item]
+    after: CitationRefMapper = resumed._state["citation_ref_mapper"]
+    assert len(after.ref_to_url) < 12_000
+    assert after.ref_to_url.items() <= mapper.ref_to_url.items(), "a ref that was not saved names nothing"
+    assert after.get_or_create_ref("https://x/new") == "ref12001"
+    # A page shown again whose ref was not saved gets a new number too.
+    assert after.get_or_create_ref(url.format(11_000)) == "ref12002"
+
+
+def test_the_last_short_id_stays_when_the_ids_do_not_fit() -> None:
+    data: dict[str, Any] = {
+        "shortIds": [{"full": f"r{i}", "short": f"R{i}"} for i in range(9000)],
+        "knownRecordIds": [f"{i}-" + "k" * 1000 for i in range(9000)],
+    }
+    bound_delta(data, log=LOG)
+    assert len(canonical_json(data)) <= DELTA_MAX_BYTES
+    assert data["shortIds"][-1] == {"full": "r8999", "short": "R8999"}
 
 
 def test_a_record_whose_only_hit_was_dropped_is_still_named() -> None:

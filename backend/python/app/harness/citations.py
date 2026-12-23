@@ -117,12 +117,14 @@ def _stub(entry: dict[str, Any], *, mark: bool = True) -> dict[str, Any]:
 
 
 def _entries(data: dict[str, Any], field: str) -> list[tuple[Any, Any]]:
-    """``(key, entry)`` of a list or dict field, newest first."""
+    """``(key, entry)`` of a list or dict field, newest first; but the newest ref, which always stays: a resumed run
+    numbers on from it, so no number is given twice."""
     items = data.get(field)
     if isinstance(items, dict):
         return [(k, items[k]) for k in reversed(items)]
     if isinstance(items, list):
-        return [(i, items[i]) for i in range(len(items) - 1, -1, -1)]
+        last = len(items) - (2 if field == "refs" else 1)
+        return [(i, items[i]) for i in range(last, -1, -1)]
     return []
 
 
@@ -203,10 +205,11 @@ def _drop_while(
 
 
 def _halve_ids(over: Callable[[], bool], data: dict[str, Any], left: _LeftOut) -> int:
-    """Cuts the lists of ids to their newer half while ``over``; how many went."""
+    """Cuts the lists of ids to their newer half while ``over``; how many went. The last short id stays,
+    as the newest ref does."""
     cut = 0
     for field in _ID_FIELDS:
-        while data.get(field) and over():
+        while len(data.get(field) or ()) > (field == "shortIds") and over():
             half = (len(data[field]) + 1) // 2
             data[field] = data[field][half:]
             left.incomplete = True
@@ -532,8 +535,18 @@ class CitationJournal:
             self._log.warning(
                 "citations.delta_failed", callId=call_id, errorType=type(exc).__name__, at=f"{at.name}:{at.lineno}",
             )
-            unnamed: dict[str, JsonValue] = {"toolRecords": [{TRIMMED_KEY: True}]}
+            unnamed: dict[str, JsonValue] = {"toolRecords": [{TRIMMED_KEY: True}], **self._last_numbers()}
             return unnamed if call_id is None else {**unnamed, "callId": call_id}
+
+    def _last_numbers(self) -> dict[str, JsonValue]:
+        """The newest ref and short id not saved yet: the model was shown them, so a resumed run numbers on from them."""
+        last: dict[str, JsonValue] = {}
+        mapper, shortener = self._state.get("citation_ref_mapper"), self._state.get("record_id_shortener")
+        if mapper is not None and len(refs := list(mapper.url_to_ref.items())) > self._refs:
+            last["refs"] = [{"url": refs[-1][0], "ref": refs[-1][1]}]
+        if shortener is not None and len(ids := shortener.entries()) > self._shorts:
+            last["shortIds"] = [{"full": ids[-1][0], "short": ids[-1][1]}]
+        return last
 
     def cited(self, narrow: Callable[[dict[str, JsonValue]], dict[str, JsonValue]]) -> dict[str, JsonValue] | None:
         """The state since the last delta narrowed by ``narrow`` to what an answer cites, then bounded: narrowing comes
