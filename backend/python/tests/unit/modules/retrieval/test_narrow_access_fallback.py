@@ -31,6 +31,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     AccessibleContainers,
 )
 from app.services.vector_db.const.const import CONNECTOR_IDS_FIELD
+from app.services.vector_db.filters import FilterTooLarge
 from app.services.vector_db.models import (
     HybridSearchRequest,
     SearchResult,
@@ -151,7 +152,7 @@ def _graph(access: _Access) -> AsyncMock:
             node_ids_in_scope=nodes,
         )
 
-    async def records(record_ids: list[str], org_id: str) -> list[dict[str, Any]]:
+    async def records(record_ids: list[str], org_id: str, **_: object) -> list[dict[str, Any]]:
         return [{
             "_key": rid, "virtualRecordId": rid.removeprefix("rec-"), "origin": "CONNECTOR",
             "recordName": f"{rid}.txt", "mimeType": "text/plain", "connectorName": "X",
@@ -429,6 +430,21 @@ class _FailingIdStore(_FakeStore):
         return await super().query_nearest_points(collection_name, requests)
 
 
+class _RefusedIdStore(_FakeStore):
+    """Answers the container filter; refuses every record-id query as a list longer than the store's cap."""
+
+    async def query_nearest_points(
+        self, collection_name: str, requests: list[HybridSearchRequest]
+    ) -> list[list[SearchResult]]:
+        if any("virtualRecordId" in req.filter["must"] for req in requests):
+            self.requests.extend(requests)
+            raise FilterTooLarge("OpenSearch", 250_000, 200_000)
+        return await super().query_nearest_points(collection_name, requests)
+
+    def transient_search_error(self, error: BaseException) -> None:
+        return None
+
+
 def _half_readable(seed: int) -> tuple[_Corpus, set[str]]:
     """Half readable: the first container attempt admits about half, so the search moves."""
     corpus = _corpus(seed, records=400)
@@ -472,6 +488,20 @@ class TestFailures:
         assert True in store.used_record_ids()
         assert not mod.narrow_access_memo._entries
         assert "searchIncomplete" not in response
+
+    async def test_a_refused_record_list_keeps_the_page_and_says_it_may_be_short(self) -> None:
+        """The admitted hits are valid, so no 422; but the fill pass can never run for this scope, so the page says it may miss documents."""
+        corpus, readable = _half_readable(10)
+        store = _RefusedIdStore(list(corpus.points))
+
+        response = await _search(_service(store, _graph(_Access(readable, set(readable)))), 10)
+
+        assert response["status"] == mod.Status.SUCCESS.value
+        assert response["searchResults"]
+        assert _vrids(response) <= readable
+        assert True in store.used_record_ids()
+        assert not mod.narrow_access_memo._entries
+        assert response["searchIncomplete"] == mod.SEARCH_PARTIAL_MESSAGE
 
     async def test_an_empty_record_list_with_nothing_admitted_runs_no_vector_query(self) -> None:
         """The record list is empty and the access check admitted nothing: no

@@ -9,10 +9,13 @@ from qdrant_client.http.models import (  # type: ignore
     Batch,
     FieldCondition,
     Filter,
+    IsEmptyCondition,
     MatchAny,
     MatchExcept,
     MatchValue,
     MinShould,
+    NearestQuery,
+    PayloadField,
     QuantizationSearchParams,
     QueryRequest,
     SearchParams,
@@ -23,6 +26,11 @@ from qdrant_client.http.models import (
 )
 
 from app.services.vector_db import scope_expr as sx
+from app.services.vector_db.const.const import (
+    CONNECTOR_IDS_FIELD,
+    RECORD_GROUP_IDS_FIELD,
+    ROOT_RECORD_GROUP_IDS_FIELD,
+)
 from app.services.vector_db.filters import (
     build_generic_conditions,
     canonical_filter_key,
@@ -48,6 +56,7 @@ QDRANT_HNSW_EF_ENV = "QDRANT_HNSW_EF"
 QDRANT_OVERSAMPLING_ENV = "QDRANT_OVERSAMPLING"
 DEFAULT_HNSW_EF = 256
 DEFAULT_OVERSAMPLING = 1.5
+_MEMBERSHIP_ARRAYS = frozenset({CONNECTOR_IDS_FIELD, RECORD_GROUP_IDS_FIELD, ROOT_RECORD_GROUP_IDS_FIELD})
 MAX_HNSW_EF = 4096
 MAX_OVERSAMPLING = 4.0
 MAX_HNSW_EF_CONSTRUCT = 4096
@@ -222,6 +231,29 @@ class QdrantUtils:
         if not parts:
             return Filter(should=[])
         return Filter(**parts)
+
+    @staticmethod
+    def payload_write_filter(flt: Filter, payload: dict) -> Filter:
+        """*flt*, the filter of a payload write, narrowed so a write of only the membership arrays leaves out the points that hold them.
+
+        Qdrant rewrites every point a payload write matches, and a point in an indexed segment is copied (vectors and all) into the
+        appendable segment and indexed again. A membership resync that changed nothing on a large file held the shard's update
+        queue for minutes, and every other write waited behind it until its ``wait_timeout``. A point "holds" an array when it has every
+        value, none other and no more elements than that (order aside; a stored repeat is rewritten, because ``values_count`` filters
+        count it); an empty array is held by an empty or absent field, which every filter reads alike.
+        """
+        arrays = payload.items()
+        if not payload or not payload.keys() <= _MEMBERSHIP_ARRAYS or not all(
+            isinstance(vs, list) and all(isinstance(v, str) for v in vs) for vs in payload.values()
+        ):
+            return flt
+        holds = Filter(
+            must=[FieldCondition(key=k, match=MatchValue(value=v)) for k, vs in arrays for v in dict.fromkeys(vs)]
+            + [FieldCondition(key=k, values_count=ValuesCount(lte=len(set(vs)))) for k, vs in arrays if vs]
+            + [IsEmptyCondition(is_empty=PayloadField(key=k)) for k, vs in arrays if not vs],
+            must_not=[FieldCondition(key=k, match=MatchExcept(**{"except": vs})) for k, vs in arrays if vs] or None,
+        )
+        return flt.model_copy(update={"must_not": [*(flt.must_not or []), holds]})
 
     @staticmethod
     def _generic_to_qdrant(cond: GenericFieldCondition) -> FieldCondition:
@@ -417,11 +449,12 @@ class QdrantUtils:
         # Each leg is searched with the whole filter, as Qdrant applies a fusion
         # query's filter to its prefetches: a leg's candidates are its best
         # ``limit * 2`` after the filter.
+        # Each leg's query is given resolved (a ``NearestQuery``), so the client sends it without copying the vector.
         legs: list[QueryRequest] = []
         if req.dense_query is not None:
             legs.append(
                 QueryRequest(
-                    query=req.dense_query,
+                    query=NearestQuery(nearest=req.dense_query),
                     using="dense",
                     limit=req.limit * 2 + TIE_MARGIN,
                     params=dense_search_params(quantization),
@@ -432,10 +465,10 @@ class QdrantUtils:
         if req.sparse_query is not None:
             legs.append(
                 QueryRequest(
-                    query=QdrantSparseVector(
+                    query=NearestQuery(nearest=QdrantSparseVector(
                         indices=req.sparse_query.indices,
                         values=req.sparse_query.values,
-                    ),
+                    )),
                     using="sparse",
                     limit=req.limit * 2 + TIE_MARGIN,
                     filter=qdrant_filter,

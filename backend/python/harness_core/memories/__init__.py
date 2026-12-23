@@ -31,6 +31,11 @@ from harness_core.memories.types import (
     ProposedMemory,
     RecalledMemory,
 )
+from harness_core.memories.unavailable import (
+    UNAVAILABLE_NOTE,
+    UnavailableMemorySource,
+    check_unavailable,
+)
 
 __all__ = [
     "FORGET_MEMORY_TOOL",
@@ -57,6 +62,9 @@ __all__ = [
     "RecallMemoriesTool",
     "RememberTool",
     "RenderedMemories",
+    "UNAVAILABLE_NOTE",
+    "UnavailableMemorySource",
+    "check_unavailable",
     "memory_slot",
     "memory_text",
     "render_memories",

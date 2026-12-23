@@ -14,18 +14,20 @@ the priority topic runs up to its lane's cap, with no per-org share and no backp
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import socket
 import threading
 import time
 import uuid
 from collections import Counter
+from contextvars import ContextVar
 from logging import Logger
 from typing import TYPE_CHECKING, Any, override
 
+from app import platform_events
 from app.core.db.errors import CommitOutcomeUnknown, ConnectionLost, PoolTimeout
 from app.core.envelope import (
-    INBOX_ERRORS,
     DuplicateEnvelope,
     EnvelopeRejected,
     Inbox,
@@ -51,7 +53,7 @@ from app.modules.indexing.record_progress import (
     new_progress,
 )
 from app.modules.pipeline.leases import holding_record_lease
-from app.services.messaging import record_budget
+from app.services.messaging import broker_events, message_log, record_budget
 from app.services.messaging.config import (
     IndexingEvent,
     MessageHandler,
@@ -85,6 +87,7 @@ from app.services.pg_runtime import QUEUE_CHANNEL, PgListener, listen_dsn
 from app.services.resource_governor.signals import LeaseWaitMeter
 from app.utils import error_class
 from app.utils import indexing_timing as timing
+from app.utils.error_class import error_text
 from app.utils.logging_fields import log_fields, log_once
 from app.utils.request_context import bind_context, context_from_envelope, reset_context
 
@@ -203,6 +206,36 @@ def _queue_write(reason: str) -> "Iterator[None]":
         raise
 
 
+# How the delivery being settled in this task ended, for its ``message.consumed`` event. Set where the queue write is asked for.
+_settled: ContextVar["list[str] | None"] = ContextVar("pg_delivery_settled", default=None)
+
+
+def _note_settled(how: str) -> None:
+    box = _settled.get()
+    if box is not None:
+        box[0] = how
+
+
+def _announce_consumed(d: Delivery, outcome: str, started: float) -> None:
+    """One delivery ended. The message type and the lag are read from the body (its ``eventType``, and the ``timestamp`` its
+    producer stamped, when it has one) only when somebody listens."""
+    if not platform_events.has_listeners("message.consumed"):
+        return
+    try:
+        raw = decode_message(d.value)
+    except ValueError:
+        raw = None
+    body = raw if isinstance(raw, dict) else {}
+    broker_events.consumed(
+        "postgres",
+        d.topic,
+        body.get("eventType"),
+        outcome=outcome,
+        duration_seconds=time.perf_counter() - started,
+        lag=broker_events.lag_ms(body.get("timestamp")),
+    )
+
+
 class _ExpectedOutcome(str):
     """The error text of an outcome nobody acts on (deleted while indexed, refused by
     the source), so settling it does not log a second, warning-level line."""
@@ -303,7 +336,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                         "Could not drop consumer group %s on %s: %s",
                         self.config.group_id,
                         topic,
-                        e,
+                        error_text(e),
                     )
 
     @override
@@ -374,6 +407,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             else min(self.config.block_ms / 1000.0, 1.0)
         )
         assert self._wake is not None
+        failures = message_log.LoopFailures(self.logger)
         while self.running:
             try:
                 if self.capacity_gate is not None and not self.capacity_gate():
@@ -422,9 +456,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                self.logger.error(
-                    "Error in queue consume loop: %s: %s", type(e).__name__, e
-                )
+                failures.failed(e, retry_in_s=1)
                 await asyncio.sleep(1)
 
     async def _claim(self, group: str, topics: list[str], consumer: str, limit: int, visibility_s: float, *, ordered: bool) -> list[Delivery]:
@@ -457,7 +489,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                     floor = poll_s if (due <= 0 and self._ordered) else 0.05
                     wait = min(max(due, floor) + 0.05, _SAFETY_NET_S)
             except Exception as e:
-                self.logger.warning("Could not read the next due time: %s", e)
+                self.logger.warning("Could not read the next due time: %s", error_text(e))
                 wait = poll_s
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self._wake.wait(), timeout=wait)
@@ -500,7 +532,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                         self._handback_log.clear()
             except Exception as e:
                 self.logger.warning(
-                    "Queue heartbeat failed (%d claims held): %s", len(held), e
+                    "Queue heartbeat failed (%d claims held): %s", len(held), error_text(e)
                 )
 
     # -- one delivery --------------------------------------------------------------------------------------------
@@ -517,7 +549,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             self.logger.error(
                 "Unexpected error settling message %s: %s",
                 d.message_id,
-                e,
+                error_text(e),
                 exc_info=True,
             )
         finally:
@@ -536,6 +568,17 @@ class PgMessagingConsumer(IMessagingConsumer):
             self._opened.pop((d.topic, d.message_id, d.attempts), None)
 
     async def _settle_timed(self, d: Delivery) -> None:
+        """Settle ``d`` and announce the delivery as ``message.consumed``, however it ended."""
+        settled = ["retry"]  # left claimed (a lost claim, a shutdown) unless a queue write below says otherwise
+        token = _settled.set(settled)
+        started = time.perf_counter()
+        try:
+            await self._settle_record(d)
+        finally:
+            _settled.reset(token)
+            _announce_consumed(d, settled[0], started)
+
+    async def _settle_record(self, d: Delivery) -> None:
         if not self.indexing:
             await self._decide(d, {})
             return
@@ -592,7 +635,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             reason = type(e).__name__
             timing.note(code=reason, pool=getattr(e, "pool", None), end_level=e.log_level)
             self._handback_log[reason] = self._handback_log.get(reason, 0) + 1
-            self.logger.debug("%s handed back without counting an attempt (%d so far, retry in %.1fs): %s", d.message_id, n, delay, e)
+            self.logger.debug("%s handed back without counting an attempt (%d so far, retry in %.1fs): %s", d.message_id, n, delay, error_text(e))
             if self.stage_admission is not None and e.pauses_consumer and not isinstance(e, ProgressRequeue):
                 self._paused_until = max(self._paused_until, time.monotonic() + delay)     # stop claiming until the stage can run
             # A hand-back that bounds itself by a start carried in the message cannot here (the row's value is not rewritten): this broker's
@@ -603,9 +646,12 @@ class PgMessagingConsumer(IMessagingConsumer):
                     # a parse slot, is given up on here with the reason the other brokers use, so what handles an abandoned
                     # message can tell it apart (a busy server, not a failing file).
                     timing.note(reason="backstop")
+                    # Dead-lettered first, on this claim: the handler released the record lease when it handed the message
+                    # back, so a claim that lapsed meanwhile may have handed the row to a consumer now running the record,
+                    # and the sink must not mark it FAILED under that consumer.
                     await self._abandon(
                         d, await self._parse_for_sink(d), backstop_give_up_reason(e, n, _handback_limit()),
-                        user_reason=getattr(e, "give_up_user_reason", None),
+                        claim_first=True, user_reason=getattr(e, "give_up_user_reason", None),
                     )
                     self._handbacks.pop(key, None)  # only once the message is settled: a failed settle keeps its count
                     return "failed"
@@ -638,6 +684,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                 return "ok"
             # A newer claim of the row (this one expired) is not this delivery's to settle.
             if acked:
+                _note_settled("success")
                 timing.note(disposition="ack")
             else:
                 timing.note(disposition="retry", reason="claim_lost")
@@ -680,7 +727,7 @@ class PgMessagingConsumer(IMessagingConsumer):
         try:
             return await self.inbox.record_and_ack(group, ctx, self.queue, group, d)
         except Exception as e:
-            INBOX_ERRORS.inc("record")
+            platform_events.emit("message.inbox.failed", operation="record")
             if log_once(f"inbox-ack:{group}", 30):    # the counter carries the exact count
                 self.logger.warning("Could not record %s in the consumer inbox; acknowledging it alone: %s", d.message_id, type(e).__name__)
             return await self.queue.ack(group, d)
@@ -691,6 +738,7 @@ class PgMessagingConsumer(IMessagingConsumer):
         if seen is not None:
             seen["parsed"] = parsed
         timing.note(record_id=parsed.payload.get("recordId"), event_type=parsed.eventType)
+        timing.describe_record(connector=parsed.payload.get("connectorName"))
 
     def _count_handback(self, key: tuple[str, int]) -> int:
         """One more hand-back of this message, and how many it has had. The table is bounded: the oldest entries go first."""
@@ -772,6 +820,7 @@ class PgMessagingConsumer(IMessagingConsumer):
         was admitted by a stored admission alone keeps the value it has (an admission must never turn into a fresh signature).
         ``reissued``: that value, already signed again by the caller (``_reissued``).
         """
+        _note_settled("retry")
         mode = self._opened.get((d.topic, d.message_id, d.attempts))
         kwargs: dict[str, Any] = {}
         raw: Any = None
@@ -865,7 +914,7 @@ class PgMessagingConsumer(IMessagingConsumer):
         except ClaimLost:
             raise
         except Exception as e:
-            self.logger.warning("Could not read the exhausted message %s for its record: %s", d.message_id, e)
+            self.logger.warning("Could not read the exhausted message %s for its record: %s", d.message_id, error_text(e))
             return None
 
     async def _read_stale_for_sink(self, d: Delivery, raw: dict) -> StreamMessage | None:
@@ -883,11 +932,18 @@ class PgMessagingConsumer(IMessagingConsumer):
     async def _abandon(
         self, d: Delivery, parsed: StreamMessage | None, reason: str, *, claim_first: bool = False, user_reason: str | None = None
     ) -> None:
+        # Settled as a dead letter only once the write is made: a write that raised or lost the claim settled nothing.
         if claim_first:
-            if not await self.queue.dead(self.config.group_id, d, reason):
+            with _queue_write("dead_letter_failed"):
+                dead = await self.queue.dead(self.config.group_id, d, reason)
+            if dead:
+                _note_settled("dead_letter")
+            if not dead:
+                timing.note(disposition="retry", reason="claim_lost")
                 self._handback_log["claim_lost"] = self._handback_log.get("claim_lost", 0) + 1
                 self.logger.info("Claim on %s was lost before it was dead-lettered; it belongs to another consumer", d.message_id)
                 return
+            timing.note(disposition="dead_letter")
             await notify_abandoned(
                 self.disposition_sink, self.logger, parsed, reason=reason, attempts=d.attempts, user_reason=user_reason
             )
@@ -903,6 +959,8 @@ class PgMessagingConsumer(IMessagingConsumer):
         )
         with _queue_write("dead_letter_failed"):
             dead = await self.queue.dead(self.config.group_id, d, reason)
+        if dead:
+            _note_settled("dead_letter")
         # A newer claim of the row (this one expired) is not this delivery's to settle; in a record's run its index.end says it.
         if not timing.note(**({"disposition": "dead_letter"} if dead else {"disposition": "retry", "reason": "claim_lost"})):
             # An expected outcome was logged once at INFO when the handler raised it.
@@ -979,6 +1037,10 @@ class PgMessagingConsumer(IMessagingConsumer):
         except Exception as e:
             if not _database_unavailable(e):
                 expected = is_expected_outcome(e)
+                terminal = (
+                    MessageErrorClassifier.classify_by_exception(e)
+                    == MessageErrorType.TERMINAL
+                )
                 # In a record's run (the indexing consumer) its index.end writes the failure once.
                 if not timing.note(exc=e):
                     if expected:
@@ -989,13 +1051,11 @@ class PgMessagingConsumer(IMessagingConsumer):
                         )
                     else:
                         # No error text: a pydantic ValidationError quotes the payload, and the handler's own line names the failure.
+                        # A failure that will be retried is a WARNING; the last attempt, or one never retried, keeps its class's level.
                         error_class.log_failure(
-                            self.logger, "message.handler_failed", e, include_error_text=False, message_id=d.message_id
+                            self.logger, "message.handler_failed", e, include_error_text=False,
+                            level=None if final or terminal else logging.WARNING, message_id=d.message_id,
                         )
-                terminal = (
-                    MessageErrorClassifier.classify_by_exception(e)
-                    == MessageErrorType.TERMINAL
-                )
                 if terminal and parsed is not None:
                     parsed.is_final_failure = True
                 reason = f"{error_class.classify_error(e)}: {type(e).__name__}"  # kept in last_error: no text, as above

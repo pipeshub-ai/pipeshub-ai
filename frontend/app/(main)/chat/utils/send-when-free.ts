@@ -64,6 +64,8 @@ export function sendNextQueued(slotId: string): boolean {
     return false;
   }
   if (queued.attachments?.length) request.attachments = queued.attachments;
+  if (queued.requestExtras) request.requestExtras = queued.requestExtras;
+  Object.assign(request, queued.turn);
   Object.assign(request, chatExtension.queue.requestFields(queued));
   markSentFromQueue(queued, request);
   void streamMessageForSlot(slotId, queued.query, request);

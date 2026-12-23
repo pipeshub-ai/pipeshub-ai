@@ -33,20 +33,21 @@ from app.core.org_context import spawn_detached
 from app.edition import check_runtime_settings
 from app.harness.credential_roles import listener_auth
 from app.harness.placement import deployment_region
+from app.harness.plugin_metrics import broker_metrics, metrics_text
 from app.harness.sandbox import docker_broker, docker_policy
 from app.harness.sandbox.docker_broker import (
     VOLUME_PREFIX,
     DockerSandboxBroker,
     WriteBound,
+    docker_unreachable,
 )
 from app.harness.sandbox.docker_client import DockerClientProvider
 from app.harness.sandbox.egress_config import broker_egress_wiring
 from app.harness.sandbox.engine_images import EngineImageAvailability
 from app.harness.sandbox.images import mcp_runner_image, sandbox_image
 from app.harness.supply_chain.images import image_trust_from_env
+from app.plugins import load_plugins
 from app.sandbox.docker_proxy import ENV_BROKER_CALLER_TOKEN
-from app.telemetry.backend import METRICS_BACKEND
-from app.telemetry.modules.sandbox_broker_metrics import BackendBrokerMetrics
 from harness_core.clock import SystemClock
 from harness_core.engines.controller import (
     EngineControllerConfig,
@@ -120,6 +121,9 @@ _DEFAULT_EGRESS_NETWORK = docker_policy.DEFAULT_EGRESS_NETWORK
 EX_CONFIG = 78
 
 _LOG = HarnessLog.named("app.sandbox_broker")
+
+# Before anything is built: the harness's metric ports and its /metrics route come from the plug-ins (app.harness.plugin_metrics).
+plugin_host = load_plugins("sandbox_broker")
 
 
 def allowed_images() -> frozenset[str]:
@@ -332,7 +336,7 @@ async def docker_backend(context: BrokerBackendContext) -> DockerSandboxBroker:
         workspace_quota_mb=workspace_quota_mb(),
         write_bound=write_bound(),
         max_sandboxes=max_sandboxes(),
-        metrics=BackendBrokerMetrics(),
+        metrics=broker_metrics(),
         withheld_runtimes=withheld,
         # Docker does not report a runtime's version: the installer reads the daemon's runsc and records it here.
         runsc_release=os.getenv(GVISOR_RELEASE_ENV),
@@ -373,7 +377,7 @@ async def create_service(
             _LOG.warning("broker.reconcile_failed", errorType=type(exc).__name__)
     # SEC-C-10: the worker's credential on the broker's routes, the scraper's on /metrics, nothing else.
     auth = listener_auth(config_service, "sandbox-broker")
-    app = create_broker_app(broker, auth, region=deployment_region(), metrics=METRICS_BACKEND.serialize)
+    app = create_broker_app(broker, auth, region=deployment_region(), metrics=metrics_text())
     return BrokerService(broker, app)
 
 
@@ -389,7 +393,11 @@ async def _sweep_warm(broker: DockerSandboxBroker, stopped: asyncio.Event) -> No
         try:
             swept = await broker.sweep_warm()
         except Exception as exc:
-            _LOG.error("broker.warm_sweep_failed", exc=exc, errorType=type(exc).__name__)
+            if docker_unreachable(exc):
+                # An outage, not a fault here: the next round sweeps again.
+                _LOG.warning("broker.warm_sweep_failed", errorType=type(exc).__name__)
+            else:
+                _LOG.error("broker.warm_sweep_failed", exc=exc, errorType=type(exc).__name__)
             continue
         if swept:
             _LOG.info("broker.warm_swept", count=swept)

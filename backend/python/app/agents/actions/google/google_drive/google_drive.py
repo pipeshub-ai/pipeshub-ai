@@ -4,6 +4,7 @@ from typing import BinaryIO, Optional
 
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -187,7 +188,7 @@ class GoogleDrive:
             file = self.client.files().get_media(fileId=file_id).execute() # type: ignore
             return True, file
         except Exception as e:
-            logger.error(f"Failed to download file {file_id}: {e}")
+            logger.error(f"Failed to download file {file_id}: {error_text(e)}")
             return False, None
 
 
