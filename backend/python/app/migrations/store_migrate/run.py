@@ -2,9 +2,9 @@
 
 The leader holds a session advisory lock on its own connection to the migrate login (``PG_MIGRATE_URL``, a direct address) and writes
 the row only on that connection, through the vetted job functions. Every attach raises ``gen``. Each save is one statement that
-asserts both that the session running it holds the lock and that the row still carries this leader's ``gen`` (locked, so two
-saves cannot pass on the same one): a session without the lock (another process, a session that ended) refuses, and so does an
-older leader whose server session a pooler handed to a newer one. ``job_checkpoint`` replaces the whole progress, so neither may
+asserts both that the session running it holds the lock and that the row still carries this leader's ``gen``: a session without
+the lock (another process, a session that ended) refuses, and so does an older leader whose server session a pooler handed to a
+newer one. ``job_checkpoint`` replaces the whole progress, so neither may
 write. ``gen`` is also the token the stores the run acts on outside this row check (the document store's flip refuses an older one).
 
 No transaction is held open between saves: the graph's change feed hands out only changes below the cluster's oldest open
@@ -42,8 +42,9 @@ _IS_HELD = f"/* pipeshub:store_migrate.held */ SELECT {_HELD}"
 _RUNNING = ("/* pipeshub:store_migrate.running */ SELECT j.id, j.progress FROM platform.jobs j "
             "WHERE j.kind = $1 AND j.status = 'running' ORDER BY j.id DESC LIMIT 1")
 _START = "/* pipeshub:store_migrate.job_start */ SELECT platform.job_start($1)"
-# Under READ COMMITTED the row lock waits for a concurrent save, then re-checks the generation on the row it wrote.
-_GEN = "EXISTS (SELECT 1 FROM platform.jobs j WHERE j.id = $2 AND COALESCE((j.progress->>'gen')::bigint, 0) = $4 FOR UPDATE)"
+# The generation check needs no row lock: only the session holding RUN_LOCK passes _HELD, and a session runs one statement at a time,
+# so every save that reaches this check sees the one before it.
+_GEN = "EXISTS (SELECT 1 FROM platform.jobs j WHERE j.id = $2 AND COALESCE((j.progress->>'gen')::bigint, 0) = $4)"
 _SAVE = f"/* pipeshub:store_migrate.save */ SELECT platform.job_checkpoint($2, $3) AS ok WHERE {_HELD} AND {_GEN}"
 _FINISH = f"/* pipeshub:store_migrate.finish */ SELECT platform.job_finish($2, $3) AS ok WHERE {_HELD} AND {_GEN}"
 

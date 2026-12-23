@@ -49,6 +49,8 @@ _FORWARD = {m: frozenset(zip(p, p[1:], strict=False)) for m, p in PATHS.items()}
 # After the document store flipped, the graph alone goes back to its fence: these steps take it to the switch again.
 _REFENCE = {Mode.ONLINE: frozenset({(S.FENCED, S.DRAINED), (S.DRAINED, S.VERIFIED_FINAL)}),
             Mode.OFFLINE: frozenset({(S.FENCED, S.BULK), (S.BULK, S.VERIFIED_FINAL)})}
+_REFENCE_STATES = {m: frozenset(s for step in steps for s in step) for m, steps in _REFENCE.items()}   # docs flipped, graph not
+_SWITCHED = frozenset({S.FLIPPED, S.REVERSE_FOLLOWING, S.RETIRED})                                   # both stores moved
 
 
 class IllegalTransition(RuntimeError):
@@ -63,23 +65,46 @@ class Position:
     graph_switched: bool = False    # the graph store's switch committed
     blocked_at: State | None = None  # in needs_operator: the state the run stopped in, and the only one it resumes to
 
+    def __post_init__(self) -> None:
+        if not _consistent(self):        # e.g. a row rebuilt without blocked_at would leave a run with no way out
+            raise ValueError(f"no run can be at {self}")
+
+
+def _consistent(p: Position) -> bool:
+    blocked = p.state is S.NEEDS_OPERATOR
+    if blocked != (p.blocked_at is not None):
+        return False
+    s = p.blocked_at if blocked else p.state
+    if s is S.NEEDS_OPERATOR or (blocked and s in _DONE):
+        return False
+    if s not in PATHS[p.mode] and s is not S.CANCELLED and not (s is S.THAWING and p.mode is Mode.ONLINE):
+        return False
+    if p.graph_switched:
+        return p.docs_flipped and s in _SWITCHED
+    if p.docs_flipped:
+        return s in _REFENCE_STATES[p.mode]
+    return s not in _SWITCHED
+
 
 def _flipped_window(p: Position) -> bool:
     return p.docs_flipped and not p.graph_switched
 
 
 def _may_cancel(p: Position) -> bool:
-    # Offline, the graph's fence may be set from frozen on, and cancelled releases nothing. Before these states no flip is recorded.
+    # Offline, the graph's fence may be set from frozen on, and cancelled releases nothing. Position refuses a flag in these states.
     return p.state in (ONLINE_PATH[:ONLINE_PATH.index(S.FROZEN)] if p.mode is Mode.ONLINE else (S.PLANNED,))
 
 
 def _step(p: Position, dst: State, *, docs_flipped: bool | None, graph_switched: bool | None, resume: bool) -> Position | str:
     """The position ``p`` moves to, or why it may not. Flags are judged on the step: the document store's flip is recorded only by
-    ``verified_final -> verified_final`` or on ``-> flipped``, the graph's switch only on ``-> flipped``, and neither goes back."""
+    ``verified_final -> verified_final``, the graph's switch only on ``-> flipped`` after it, and neither goes back."""
     src, mode = p.state, p.mode
     df = p.docs_flipped if docs_flipped is None else docs_flipped
     gs = p.graph_switched if graph_switched is None else graph_switched
-    nxt = Position(mode, dst, df, gs)
+
+    def nxt() -> Position:
+        return Position(mode, dst, df, gs)
+
     if src in _DONE:
         return f"the run is {src}"
     if (p.docs_flipped and not df) or (p.graph_switched and not gs):
@@ -87,24 +112,26 @@ def _step(p: Position, dst: State, *, docs_flipped: bool | None, graph_switched:
     docs_set, graph_set = df and not p.docs_flipped, gs and not p.graph_switched
     if dst is S.FLIPPED and not (df and gs):
         return "flipped needs the document store flipped and the graph store switched"
-    if (graph_set or docs_set) and dst is not S.FLIPPED and (src, dst, graph_set) != (S.VERIFIED_FINAL, S.VERIFIED_FINAL, False):
-        return "a flag is set only when the document store's flip or the graph's switch is recorded"
+    if docs_set and ((src, dst) != (S.VERIFIED_FINAL, S.VERIFIED_FINAL) or graph_set):
+        return "the document store's flip is recorded only by verified_final -> verified_final, before the graph switch"
+    if graph_set and dst is not S.FLIPPED:
+        return "the graph's switch is recorded only on -> flipped"
     if src is S.NEEDS_OPERATOR:
         if docs_set or graph_set:
             return "a blocked run records no flip"
-        if dst is S.CANCELLED and not resume and _may_cancel(replace(p, state=p.blocked_at)):
-            return nxt
+        if dst is S.CANCELLED and not resume and _may_cancel(replace(p, state=p.blocked_at, blocked_at=None)):
+            return nxt()
         if resume and dst is p.blocked_at:
-            return nxt
+            return nxt()
         return f"a blocked run resumes only to {p.blocked_at}"
     if resume:
         return "only a blocked run resumes"
     if dst is S.NEEDS_OPERATOR:
         return replace(p, state=dst, blocked_at=src)
     if dst is S.CANCELLED:
-        return nxt if _may_cancel(p) else "a reset is allowed only before the freeze"
+        return nxt() if _may_cancel(p) else "a reset is allowed only before the freeze"
     if (src, dst) == (S.VERIFIED_FINAL, S.VERIFIED_FINAL):
-        return nxt if docs_set else "verified_final -> verified_final only records the document store's flip"
+        return nxt() if docs_set else "verified_final -> verified_final only records the document store's flip"
     if _flipped_window(p):
         ok = (dst is S.FENCED and src in (S.FENCED, S.DRAINED, S.BULK, S.VERIFIED_FINAL)) or (src, dst) in _REFENCE[mode] \
             or (src, dst) == (S.VERIFIED_FINAL, S.FLIPPED)
@@ -112,7 +139,7 @@ def _step(p: Position, dst: State, *, docs_flipped: bool | None, graph_switched:
         ok = src in WINDOW if dst is S.THAWING else dst is S.FOLLOWING
     else:
         ok = (src, dst) in _FORWARD[mode]
-    return nxt if ok else f"{mode} run: {src} -> {dst} is not a step"
+    return nxt() if ok else f"{mode} run: {src} -> {dst} is not a step"
 
 
 def can_move(p: Position, dst: State, *, docs_flipped: bool | None = None, graph_switched: bool | None = None,

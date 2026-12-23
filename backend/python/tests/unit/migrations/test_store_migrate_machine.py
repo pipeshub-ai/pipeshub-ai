@@ -71,7 +71,8 @@ def test_no_step_is_skipped_or_taken_backwards(mode, path) -> None:
         for dst in path:
             if (src, dst) in ok:
                 continue
-            assert not can_move(Position(mode, src), dst), (src, dst)
+            moved = src in (S.FLIPPED, S.REVERSE_FOLLOWING, S.RETIRED)       # a position past the switch carries both flags
+            assert not can_move(Position(mode, src, docs_flipped=moved, graph_switched=moved), dst), (src, dst)
 
 
 def test_the_offline_path_has_no_capture_and_no_follow() -> None:
@@ -141,7 +142,8 @@ def test_a_failure_after_the_document_store_flipped_re_fences_the_graph_only(mod
 
 def test_the_graph_only_re_fence_needs_the_document_store_flipped() -> None:
     assert not can_move(Position(Mode.ONLINE, S.VERIFIED_FINAL), S.FENCED)
-    assert not can_move(Position(Mode.ONLINE, S.VERIFIED_FINAL, docs_flipped=True, graph_switched=True), S.FENCED)
+    with pytest.raises(ValueError, match="no run can be"):              # both stores moved: no run is back at verified_final
+        Position(Mode.ONLINE, S.VERIFIED_FINAL, docs_flipped=True, graph_switched=True)
 
 
 @pytest.mark.parametrize("state", [s for s in OFFLINE_PATH if s not in (S.FLIPPED, S.RETIRED)])
