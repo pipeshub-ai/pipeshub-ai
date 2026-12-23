@@ -39,7 +39,7 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 |------|-------------|
 | `-y` / `--yes` | Accept all defaults; skip interactive prompts (CI-friendly) |
 | `--version TAG` | Pin a specific image tag, e.g. `--version 0.7.0` |
-| `--reconfigure` | Re-run the wizard and overwrite an existing `.env` |
+| `--reconfigure` | Re-run the wizard and overwrite an existing `.env`. The saved version, deployment type, stores, public URL and secrets are the defaults, so `--reconfigure --yes` keeps them |
 | `--print-env-only` | Write `.env` and print the compose command without starting containers |
 | `--build` | Build images from your checkout instead of pulling prebuilt ones (cloned repository only) |
 | `--no-pull` | Start from the locally cached image instead of refreshing it (air-gapped hosts, or to keep a known-good image) |

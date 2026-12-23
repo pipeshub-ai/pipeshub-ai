@@ -3692,6 +3692,15 @@ apply_requested_image_repo() {
   export_requested_image_source
 }
 
+# PIPESHUB_COMPOSE_OVERRIDES given to a run that reuses a .env without it: saved, or the next run without the variable
+# would plan other stores. A value already in .env is left as it is.
+apply_requested_overrides() { # args: the value this run was started with
+  [[ -n "$1" && -z "$(env_unquoted PIPESHUB_COMPOSE_OVERRIDES)" ]] || return 0
+  env_line_value PIPESHUB_COMPOSE_OVERRIDES "$1" >/dev/null || exit 1
+  _REQUESTED_SOURCE_VARS+=("PIPESHUB_COMPOSE_OVERRIDES=$1")
+  export_requested_image_source
+}
+
 # Re-applied after every re-read of .env, which still holds the old values until the save below.
 export_requested_image_source() {
   local kv
@@ -3702,7 +3711,10 @@ export_requested_image_source() {
 # MongoDB's checks), so a stopped run leaves .env as it was, and a later plain --upgrade does what this run did.
 persist_requested_image_source() {
   local kv
-  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do persist_env_var "${kv%%=*}" "${kv#*=}"; done
+  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do
+    kv="${kv%%=*}=$(env_line_value "${kv%%=*}" "${kv#*=}")" || exit 1
+    persist_env_var "${kv%%=*}" "${kv#*=}"
+  done
   _REQUESTED_SOURCE_VARS=()
 }
 
@@ -3711,6 +3723,7 @@ persist_requested_image_source() {
 if $FLAG_ROTATE_SIGNING_SECRETS && ! $ENV_EXISTS; then
   die ".env not found. Signing-secret rotation requires an existing install."
 fi
+_overrides_given="$PIPESHUB_COMPOSE_OVERRIDES"
 if $FLAG_UPGRADE; then
   $ENV_EXISTS || die ".env not found. Run ./install.sh (without --upgrade) to set up first."
   info "Upgrade mode — reusing existing .env."
@@ -3719,6 +3732,7 @@ if $FLAG_UPGRADE; then
   # Before the engine check, which reads the capabilities of the image this run will start.
   apply_requested_image_source
   apply_requested_image_repo
+  apply_requested_overrides "$_overrides_given"
   if $FLAG_ENABLE_ENGINES; then engines_check_upgrade; fi
   apply_requested_tag
 elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
@@ -3730,6 +3744,7 @@ elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
   SKIP_WIZARD=true
   apply_requested_image_source
   apply_requested_image_repo
+  apply_requested_overrides "$_overrides_given"
 else
   SKIP_WIZARD=false
   if $INSTALL_SEPARATE && $ENV_EXISTS; then
@@ -3938,7 +3953,13 @@ if ! ${SKIP_WIZARD:-false}; then
   # ── 5. EXISTING VOLUME DETECTION ────────────────────────────────────────────
   header "Existing data detection"
 
-  DETECTED_ARANGO=false; DETECTED_NEO4J=false; DETECTED_ETCD=false; DETECTED_KAFKA=false
+  # What the .env being rewritten says for KEY, so that rewriting the settings does not change what the install runs. A
+  # separate copy starts from the defaults. args: key [default]
+  saved_choice() {
+    if $INSTALL_SEPARATE; then printf '%s' "${2:-}"; else env_unquoted "$1" "${2:-}"; fi
+  }
+
+  DETECTED_ARANGO=false; DETECTED_NEO4J=false; DETECTED_ETCD=false; DETECTED_KAFKA=false; DETECTED_POSTGRES=false
 
   if volume_exists "${PROJECT_NAME}_arango_data"; then
     DETECTED_ARANGO=true
@@ -3956,7 +3977,11 @@ if ! ${SKIP_WIZARD:-false}; then
     DETECTED_KAFKA=true
     success "Found existing Kafka volume: ${PROJECT_NAME}_kafka_data"
   fi
-  if ! $DETECTED_ARANGO && ! $DETECTED_NEO4J; then
+  if volume_exists "${PROJECT_NAME}_postgres_data"; then
+    DETECTED_POSTGRES=true
+    success "Found existing PostgreSQL volume: ${PROJECT_NAME}_postgres_data"
+  fi
+  if ! $DETECTED_ARANGO && ! $DETECTED_NEO4J && ! $DETECTED_POSTGRES; then
     info "No existing graph database volumes found — starting fresh."
   fi
 
@@ -3979,7 +4004,7 @@ if ! ${SKIP_WIZARD:-false}; then
     DEPLOY_TYPE="$PIPESHUB_DEPLOY_TYPE"
     info "Using PIPESHUB_DEPLOY_TYPE=$DEPLOY_TYPE"
   else
-    prompt_choice DEPLOY_TYPE "Deployment type?" "slim" "slim" "full" "eval"
+    prompt_choice DEPLOY_TYPE "Deployment type?" "$(saved_choice DEPLOY_TYPE slim)" "slim" "full" "eval"
   fi
 
   case "$DEPLOY_TYPE" in
@@ -4001,6 +4026,10 @@ if ! ${SKIP_WIZARD:-false}; then
   if $DETECTED_ETCD; then
     DEFAULT_KV="etcd"; info "Defaulting KV store to etcd to reuse existing data volume."
   fi
+  # The stores the install already names win over a volume left from an earlier choice: another store would start empty.
+  case "$(saved_choice DATA_STORE)" in arangodb) DEFAULT_GRAPH="arango" ;; neo4j) DEFAULT_GRAPH="neo4j" ;; esac
+  case "$(saved_choice MESSAGE_BROKER)" in redis) DEFAULT_BROKER="redis" ;; kafka) DEFAULT_BROKER="kafka" ;; esac
+  case "$(saved_choice KV_STORE_TYPE)" in redis) DEFAULT_KV="redis" ;; etcd) DEFAULT_KV="etcd" ;; esac
 
   if [[ "$DEPLOY_TYPE" == "eval" && "$DEFAULT_GRAPH" != "neo4j" ]]; then
     warn "Eval requires Neo4j (search ACLs live in the graph). Using neo4j instead of $DEFAULT_GRAPH."
@@ -4020,15 +4049,30 @@ if ! ${SKIP_WIZARD:-false}; then
     IMAGE_SOURCE="prebuilt"
   else
     # Interactive — only ask if no env override and not --yes
-    IMAGE_SOURCE="prebuilt"
+    IMAGE_SOURCE="$(saved_choice IMAGE_SOURCE prebuilt)"
+    [[ "$IMAGE_SOURCE" == "local" ]] || IMAGE_SOURCE="prebuilt"
     if ! $FLAG_YES; then
       printf "\n  ${BOLD}Image source:${RESET}\n\n"
       printf "  ${GREEN}[1] Prebuilt${RESET}  — Pull from Docker Hub (recommended, fast).\n"
       printf "  [2] Build from source — Compile locally from the repository\n"
       printf "         (developer / contributor option, takes 10–30+ minutes).\n\n"
-      prompt_choice IMAGE_SOURCE "Image source?" "prebuilt" "prebuilt" "local"
-      [[ "$IMAGE_SOURCE" == "local" ]] && FLAG_BUILD=true
+      prompt_choice IMAGE_SOURCE "Image source?" "$IMAGE_SOURCE" "prebuilt" "local"
     fi
+    if [[ "$IMAGE_SOURCE" == "local" ]]; then FLAG_BUILD=true; fi
+  fi
+
+  # The saved tag is the default while the image source stays, so an install pinned to a release is not upgraded here.
+  # A change between the full and the slim image keeps the release and takes its other image.
+  _saved_tag=""
+  if [[ "$IMAGE_SOURCE" == "$(saved_choice IMAGE_SOURCE prebuilt)" ]]; then _saved_tag="$(saved_choice IMAGE_TAG)"; fi
+  _saved_type="$(saved_choice DEPLOY_TYPE)"
+  if [[ "$IMAGE_SOURCE" == "prebuilt" && "$_saved_type" != "$DEPLOY_TYPE" ]]; then
+    case "$_saved_type:$DEPLOY_TYPE:$_saved_tag" in
+      *:full:slim|full:*:latest) _saved_tag="" ;;
+      *:full:*-slim) _saved_tag="${_saved_tag%-slim}" ;;
+      full:*:*-slim) ;;
+      full:*:[0-9]*.[0-9]*.[0-9]*) _saved_tag="${_saved_tag}-slim" ;;
+    esac
   fi
 
   if [[ "$IMAGE_SOURCE" == "local" ]]; then
@@ -4048,8 +4092,8 @@ if ! ${SKIP_WIZARD:-false}; then
     elif [[ -n "${PIPESHUB_VERSION:-}" ]]; then
       IMAGE_TAG="$PIPESHUB_VERSION"
     else
-      IMAGE_TAG="local"
-      info "Building from source — image will be tagged: ${APP_IMAGE_REPO}:local"
+      IMAGE_TAG="${_saved_tag:-local}"
+      info "Building from source — image will be tagged: ${APP_IMAGE_REPO}:${IMAGE_TAG}"
     fi
     SANDBOX_DOCKER_IMAGE="pipeshubai/pipeshub-sandbox:${IMAGE_TAG}"
     warn "First local build can take 10–30+ minutes depending on your machine."
@@ -4058,7 +4102,8 @@ if ! ${SKIP_WIZARD:-false}; then
     IMAGE_SOURCE="prebuilt"
     # Empty lets compose.yml default apply: pipeshubai/pipeshub-sandbox:${IMAGE_TAG}. A mirror (an air-gapped
     # install) names its own copy, which a later --upgrade then leaves alone.
-    SANDBOX_DOCKER_IMAGE="${PIPESHUB_SANDBOX_IMAGE:-}"
+    SANDBOX_DOCKER_IMAGE="${PIPESHUB_SANDBOX_IMAGE:-$(saved_choice SANDBOX_DOCKER_IMAGE)}"
+    if [[ "$SANDBOX_DOCKER_IMAGE" == pipeshubai/pipeshub-sandbox:* ]]; then SANDBOX_DOCKER_IMAGE="${PIPESHUB_SANDBOX_IMAGE:-}"; fi
     if [[ -n "$CLI_VERSION" ]]; then
       IMAGE_TAG="$CLI_VERSION"
       info "Using pinned version from --version flag: $IMAGE_TAG"
@@ -4070,7 +4115,7 @@ if ! ${SKIP_WIZARD:-false}; then
       printf "  - ${GREEN}%s${RESET} (rolling tag — always the latest published release)\n" "$DEFAULT_IMAGE_TAG"
       printf "  - A specific version (e.g. 0.7.0) for reproducible deployments.\n"
       printf "    Available tags: https://hub.docker.com/r/pipeshubai/pipeshub-ai/tags\n\n"
-      prompt_input IMAGE_TAG "Image tag to deploy?" "$DEFAULT_IMAGE_TAG"
+      prompt_input IMAGE_TAG "Image tag to deploy?" "${_saved_tag:-$DEFAULT_IMAGE_TAG}"
     fi
   fi
 
@@ -4223,10 +4268,12 @@ if ! ${SKIP_WIZARD:-false}; then
     prompt_input DESIRED_PORT "Port to expose PipesHub on?" "$DESIRED_PORT"
   fi
 
-  # Validate it's a number
-  [[ "$DESIRED_PORT" =~ ^[0-9]+$ ]] || die "Invalid port: $DESIRED_PORT"
+  # 10#: a leading zero (080) is not octal.
+  [[ "$DESIRED_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$DESIRED_PORT >= 1 && 10#$DESIRED_PORT <= 65535 )) \
+    || die "Invalid port: $DESIRED_PORT. Use a number from 1 to 65535."
+  DESIRED_PORT=$(( 10#$DESIRED_PORT ))
   APP_PORT="$DESIRED_PORT"
-  MAX_PORT=$(( DESIRED_PORT + 20 ))
+  MAX_PORT=$(( DESIRED_PORT + 20 > 65535 ? 65535 : DESIRED_PORT + 20 ))
 
   while port_in_use "$APP_PORT" 2>/dev/null && ! port_owned_by_project "$APP_PORT" && (( APP_PORT < MAX_PORT )); do
     warn "Port ${APP_PORT} is in use, trying $(( APP_PORT + 1 ))..."
@@ -4379,11 +4426,15 @@ if ! ${SKIP_WIZARD:-false}; then
   printf "    • OAuth callbacks from Google, Microsoft, Slack, etc.\n"
   printf "    • Webhook notifications from external services\n"
   printf "    • Correct browser security (prevents white-screen on plain HTTP)\n\n"
-  printf "  Leave blank for local / localhost-only access.\n\n"
+  if [[ -n "$(saved_choice FRONTEND_PUBLIC_URL)" ]]; then
+    printf "  Press Enter to keep the current one; to remove it, clear FRONTEND_PUBLIC_URL in .env.\n\n"
+  else
+    printf "  Leave blank for local / localhost-only access.\n\n"
+  fi
 
   FRONTEND_PUBLIC_URL="${PIPESHUB_PUBLIC_URL:-}"
-  if [[ -z "$FRONTEND_PUBLIC_URL" ]] && ! $FLAG_YES; then
-    prompt_input FRONTEND_PUBLIC_URL "Public HTTPS URL?" ""
+  if [[ -z "$FRONTEND_PUBLIC_URL" ]]; then
+    prompt_input FRONTEND_PUBLIC_URL "Public HTTPS URL?" "$(saved_choice FRONTEND_PUBLIC_URL)"
   fi
   FRONTEND_PUBLIC_URL="${FRONTEND_PUBLIC_URL%/}"  # strip trailing slash
 
