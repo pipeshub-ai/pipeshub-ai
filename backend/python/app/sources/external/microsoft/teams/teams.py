@@ -343,22 +343,6 @@ class TeamsDataSource:
         logger.info("Teams client initialized with 727 methods")
 
     @staticmethod
-    def _safe_response_preview(response: object, limit: int = 1200) -> str:
-        """Create a bounded, non-throwing preview for logging."""
-        try:
-            if response is None:
-                return "None"
-            if isinstance(response, dict):
-                return json.dumps(response, default=str)[:limit]
-            if isinstance(response, (list, tuple)):
-                return json.dumps(response, default=str)[:limit]
-            if hasattr(response, "__dict__"):
-                return json.dumps(vars(response), default=str)[:limit]
-            return str(response)[:limit]
-        except Exception as e:
-            return f"<unserializable response: {e}>"
-
-    @staticmethod
     def _extract_collection_items(payload: Any) -> List[Any]:
         if payload is None:
             return []
@@ -428,9 +412,8 @@ class TeamsDataSource:
         """Handle Teams API response with comprehensive error handling."""
         try:
             logger.info(
-                "Teams API response received type=%s preview=%s",
+                "Teams API response received type=%s",
                 type(response).__name__ if response is not None else "None",
-                self._safe_response_preview(response),
             )
             if response is None:
                 return TeamsResponse(success=False, error="Empty response from Teams API")
@@ -917,10 +900,7 @@ class TeamsDataSource:
         instead of matching user_identifier against the first page of the directory.
         """
         try:
-            logger.info(
-                "teams_send_message_to_user: started user_identifier=%s",
-                user_identifier,
-            )
+            logger.info("teams_send_message_to_user: started")
 
             if not user_identifier or not user_identifier.strip():
                 return TeamsResponse(success=False, error="user_identifier is required")
@@ -952,16 +932,12 @@ class TeamsDataSource:
                         break
 
             if not target_user:
-                logger.warning(
-                    "teams_send_message_to_user: step_1_user_not_found user_identifier=%s",
-                    user_identifier,
-                )
+                logger.warning("teams_send_message_to_user: step_1_user_not_found")
                 return TeamsResponse(success=False, error="User not found")
 
             logger.info(
-                "teams_send_message_to_user: step_1_user_matched user_id=%s display_name=%s",
+                "teams_send_message_to_user: step_1_user_matched user_id=%s",
                 target_user.id,
-                target_user.display_name,
             )
 
             # -------------------------------------------
@@ -1281,9 +1257,8 @@ class TeamsDataSource:
                     .patch(body=patch_payload)
                 )
             logger.info(
-                "teams_update_channel_message: patch completed response_is_none=%s response_preview=%s",
+                "teams_update_channel_message: patch completed response_is_none=%s",
                 response is None,
-                self._safe_response_preview(response),
             )
             if response is None:
                 data = {
@@ -1448,8 +1423,7 @@ class TeamsDataSource:
         try:
             logger.info(
                 "teams_get_conversation_with_user: started "
-                "user_identifier=%s minutes=%s hours=%s days=%s top=%s",
-                user_identifier,
+                "minutes=%s hours=%s days=%s top=%s",
                 minutes,
                 hours,
                 days,
@@ -1479,15 +1453,11 @@ class TeamsDataSource:
                         break
 
             if not target_user:
-                logger.warning(
-                    "teams_get_conversation_with_user: step_1_user_not_found user_identifier=%s",
-                    user_identifier,
-                )
+                logger.warning("teams_get_conversation_with_user: step_1_user_not_found")
                 return TeamsResponse(success=False, error="User not found")
             logger.info(
-                "teams_get_conversation_with_user: step_1_user_matched user_id=%s display_name=%s",
+                "teams_get_conversation_with_user: step_1_user_matched user_id=%s",
                 target_user.id,
-                target_user.display_name,
             )
 
             # -------------------------------------------
@@ -1622,10 +1592,6 @@ class TeamsDataSource:
                 skipped_before_start_time,
                 skipped_missing_sender,
             )
-            logger.info(
-                "teams_get_conversation_with_user: step_5_filtered_results_preview=%s",
-                self._safe_response_preview(results),
-            )
 
             # -------------------------------------------
             # STEP 6: Sort chronologically
@@ -1654,10 +1620,6 @@ class TeamsDataSource:
                 len(results),
                 chat_id,
                 target_user.id,
-            )
-            logger.info(
-                "teams_get_conversation_with_user: final_results_preview=%s",
-                self._safe_response_preview(results),
             )
             
 
@@ -18753,7 +18715,7 @@ class TeamsDataSource:
                 )
 
             response = await self.client.teams.post(body=payload)
-            logger.debug(f"TEAMS create log: {response}")            
+            logger.debug("TEAMS create log: %s", type(response).__name__)            
             if response is None:
                 # Graph create-team is an async operation that can return 202
                 # with an empty body. Treat this as accepted instead of failure.
