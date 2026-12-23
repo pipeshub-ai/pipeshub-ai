@@ -1889,7 +1889,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         ...[
           ...(given.picked ?? []),
           ...(isWhole ? (given.unopened ?? []) : []),
-        ].filter((id) => !pickedAndDeleted(id)),
+          // For another reader a picked source counts also when it is deleted.
+        ].filter((id) => isWhole || !pickedAndDeleted(id)),
       );
       urls.push(
         ...(given.urls ?? []).filter((url) => !readable.unmatched.has(url)),
@@ -1997,7 +1998,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const own = usedBy(m, agentRead);
     const named =
       agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));
-    const askerDeps = judgedWhole(m) ? turnDeps : ownDeps;
+    // A picked source counts for another person's answer also when it is deleted.
+    const askerDeps = ofAnother(m) || judgedWhole(m) ? turnDeps : ownDeps;
     const deps = (named ? namedDeps : askerDeps)[t];
     // A source its question picked that was closed to the asker as they asked gave their answer nothing, but for a
     // service agent's run, which searches as the agent and may have read it.
@@ -2012,6 +2014,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       ...(deps?.ids ?? []),
       ...(deps?.filters ?? []).filter((id) => !unopened.has(id)),
     ];
+    if (named && ofAnother(m))
+      ids.push(...(turnDeps[t]?.filters ?? []).filter(pickedAndDeleted));
     const urls = [...own.urls, ...(deps?.urls ?? [])];
     for (const id of unshownOf(m))
       if (!(clearedWhole(m) && gone.has(id))) ids.push(id);
