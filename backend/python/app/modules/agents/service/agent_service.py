@@ -891,7 +891,8 @@ class AgentService:
         # The checks above hold for the agent as it was read, so it is read again here, where
         # no other save can change it before this one commits.
         current = agent
-        if "knowledge" in body or converting or rebinding:
+        service_tools = final_service_account and any(f in body for f in ("toolsets", "mcpServers", "apiToolsetTools"))
+        if "knowledge" in body or converting or rebinding or service_tools:
             held.transaction = await self._lock_agent(agent_id)
             current = await graph_provider.get_agent(
                 agent_id, org_key, transaction=held.transaction, raise_on_error=True,

@@ -306,6 +306,23 @@ def test_a_refused_save_changes_nothing(client: TestClient, graph: InMemoryGraph
     assert (graph.nodes, graph.edges) == before
 
 
+@pytest.mark.parametrize("tools", [{"toolsets": []}, {"mcpServers": []}, {"apiToolsetTools": []}], ids=lambda t: next(iter(t)))
+def test_a_save_of_a_service_agents_tools_is_checked_against_the_agent_as_it_is_now(
+    client: TestClient, graph: InMemoryGraph, tools: dict[str, Any],
+) -> None:
+    agent = _agent(graph, "sa-bound", "drive-team", STORED)
+    _meanwhile(graph, lambda: graph.nodes[AGENTS][agent].update(serviceAccountUserId=None))
+
+    def save(**body: Any) -> tuple[int, str]:  # noqa: ANN401 - any agent field
+        response = client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json=body)
+        return response.status_code, str(response.json().get("detail"))
+
+    assert save(name="renamed")[0] == 200      # names none of it: the agent is not held
+    assert not graph.calls_to("begin_transaction")
+    assert save(name="again", **tools) == CHANGED
+    assert graph.nodes[AGENTS][agent]["name"] == "renamed"
+
+
 @pytest.mark.parametrize("fields", [{}, {"isServiceAccount": False}], ids=["sources alone", "with what it was"])
 def test_a_save_under_way_does_not_widen_an_agent_turned_into_a_service_agent_meanwhile(
     client: TestClient, graph: InMemoryGraph, fields: dict[str, Any],
