@@ -4264,13 +4264,10 @@
         "description": "聊天和全局智能体使用此语言回答。在 Agent Builder 中创建的智能体仍使用各自的指令。",
         "default": "与提问语言一致（默认）"
       },
-      "fileUploadLimitPlaceholder": "最大 1000",
+      "fileUploadLimitPlaceholder": "最大 1024",
       "callout": "更改将立即应用于所有文件上传，包括 Knowledge Hub 及其他由后端强制执行的上传",
       "toasts": {
-        "saveSuccess": "文件上传限制已保存",
-        "saveSuccessDescription": "您以后可以随时更改此限制",
-        "languageSaveSuccess": "回复语言已保存",
-        "languageSaveSuccessDescription": "从下一条消息起，新的回答将使用该语言",
+        "saveSuccess": "实验室设置已保存",
         "saveWarning": "已保存，但有一条警告",
         "saveError": "更新实验室设置失败",
         "discardSuccess": "已放弃编辑",
@@ -4278,8 +4275,9 @@
       },
       "errors": {
         "fileSizeRequired": "请输入文件大小限制",
-        "fileSizeMax": "文件大小不能超过 1000 MB",
-        "fileSizeMin": "文件大小限制必须大于 0"
+        "fileSizeMax": "文件大小不能超过 1024 MB",
+        "fileSizeMin": "文件大小限制必须大于 0",
+        "fileSizeWhole": "请输入整数（MB）"
       },
       "discardDialog": {
         "title": "放弃更改？",

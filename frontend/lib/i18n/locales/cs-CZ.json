@@ -4434,13 +4434,10 @@
         "description": "Chat a globální agent odpovídají v tomto jazyce. Agenti vytvoření v Agent Builderu zůstávají u svých vlastních pokynů.",
         "default": "Podle otázky (výchozí)"
       },
-      "fileUploadLimitPlaceholder": "max. 1000",
+      "fileUploadLimitPlaceholder": "max. 1024",
       "callout": "Změny se okamžitě projeví u všech nahrávaných souborů, včetně Knowledge Hub a dalších nahrávání vynucovaných backendem",
       "toasts": {
-        "saveSuccess": "Limit velikosti nahrávaných souborů byl uložen",
-        "saveSuccessDescription": "Limit můžete kdykoli později změnit",
-        "languageSaveSuccess": "Jazyk odpovědí uložen",
-        "languageSaveSuccessDescription": "Nové odpovědi ho použijí od další zprávy",
+        "saveSuccess": "Nastavení Labs uloženo",
         "saveWarning": "Uloženo s upozorněním",
         "saveError": "Nepodařilo se aktualizovat nastavení Labs",
         "discardSuccess": "Úpravy byly zahozeny",
@@ -4448,8 +4445,9 @@
       },
       "errors": {
         "fileSizeRequired": "Zadejte prosím limit velikosti souboru",
-        "fileSizeMax": "Velikost souboru nesmí být větší než 1000 MB",
-        "fileSizeMin": "Limit velikosti souboru musí být větší než 0"
+        "fileSizeMax": "Velikost souboru nesmí být větší než 1024 MB",
+        "fileSizeMin": "Limit velikosti souboru musí být větší než 0",
+        "fileSizeWhole": "Zadejte celé číslo v MB"
       },
       "discardDialog": {
         "title": "Zahodit změny?",

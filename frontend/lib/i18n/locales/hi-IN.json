@@ -4178,13 +4178,10 @@
         "description": "चैट और ग्लोबल एजेंट इसी भाषा में उत्तर देते हैं। Agent Builder में बनाए गए एजेंट अपने निर्देशों का ही पालन करते हैं।",
         "default": "प्रश्न की भाषा के अनुसार (डिफ़ॉल्ट)"
       },
-      "fileUploadLimitPlaceholder": "max. 1000",
+      "fileUploadLimitPlaceholder": "max. 1024",
       "callout": "बदलाव Knowledge Hub और बैकएंड द्वारा लागू अन्य अपलोड सहित सभी फ़ाइल अपलोड पर तुरंत लागू होते हैं",
       "toasts": {
-        "saveSuccess": "फ़ाइल अपलोड सीमा सहेजी गई",
-        "saveSuccessDescription": "आप बाद में सीमा बदल सकते हैं",
-        "languageSaveSuccess": "उत्तर की भाषा सहेजी गई",
-        "languageSaveSuccessDescription": "नए उत्तर अगले संदेश से इसी भाषा में होंगे",
+        "saveSuccess": "Labs सेटिंग्स सहेजी गईं",
         "saveWarning": "सहेजा गया, एक चेतावनी के साथ",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "बदलाव छोड़े गए",
@@ -4192,8 +4189,9 @@
       },
       "errors": {
         "fileSizeRequired": "कृपया फ़ाइल आकार सीमा दर्ज करें",
-        "fileSizeMax": "फ़ाइल आकार 1000 MB से अधिक नहीं हो सकता",
-        "fileSizeMin": "फ़ाइल आकार सीमा 0 से अधिक होनी चाहिए"
+        "fileSizeMax": "फ़ाइल आकार 1024 MB से अधिक नहीं हो सकता",
+        "fileSizeMin": "फ़ाइल आकार सीमा 0 से अधिक होनी चाहिए",
+        "fileSizeWhole": "MB में पूर्ण संख्या दर्ज करें"
       },
       "discardDialog": {
         "title": "बदलाव छोड़ें?",

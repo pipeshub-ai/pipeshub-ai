@@ -6,6 +6,9 @@ const AVAILABLE_FLAGS_URL = `${BASE}/feature-flags/available`;
 
 const BYTES_PER_MB = 1024 * 1024;
 
+/** The largest upload limit the settings API takes (1 GB). */
+export const MAX_FILE_SIZE_LIMIT_MB = 1024;
+
 // ========================================
 // Types
 // ========================================
