@@ -137,3 +137,21 @@ class TestAccessibleContainers:
         assert first.fallback_reason == "query_failed"
         assert second.app_ids == frozenset({"a"})
         assert provider.client.execute_query.await_count == 2
+
+
+class TestGrants:
+    async def test_the_users_grants_are_read_each_time_they_are_asked_in_one_turn(self) -> None:
+        provider = _provider()
+        rows = [
+            [{"grantees": ["u1"], "gatedApps": ["kb-1"], "grantSets": [{"connectorId": "kb-1", "ids": ["rg-1"]}]}],
+            [{"grantees": ["u1"], "gatedApps": [], "grantSets": []}],
+        ]
+        provider.client.execute_query = AsyncMock(side_effect=rows)
+
+        async def turn() -> tuple[dict, dict]:
+            return (await provider.get_knowledge_hub_access_v3("u1", "org1"),
+                    await provider.get_knowledge_hub_access_v3("u1", "org1"))
+
+        before, after = await _in_turn(turn)
+        assert "kb-1" in str(before) and "rg-1" in str(before)
+        assert "kb-1" not in str(after) and "rg-1" not in str(after)

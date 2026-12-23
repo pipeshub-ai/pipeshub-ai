@@ -3282,6 +3282,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/actions/google/test_gmail_path_attachments.py` unit
 - `backend/python/tests/unit/agents/actions/google/test_gmail_utils.py` unit
 - `backend/python/tests/unit/agents/actions/google/test_google_drive.py` unit
+- `backend/python/tests/unit/agents/actions/knowledge_graph/test_access_each_call.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_catalog.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_co_mentions.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_connection_limit_agent.py` unit

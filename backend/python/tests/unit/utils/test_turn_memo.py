@@ -8,7 +8,7 @@ import pytest
 from app.utils import turn_memo
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Awaitable, Callable
 
 
 @pytest.mark.asyncio
@@ -204,3 +204,79 @@ async def test_memo_if_asks_again_for_an_answer_it_may_not_keep() -> None:
     assert await turn_memo.memo_if("k", compute, bool) == "outside"
     answers.append(None)
     assert await turn_memo.memo_if("k", compute, bool) is None
+
+
+class TestOneCall:
+    """``call_memo``: one answer for the uses inside one tool call, read again by the next."""
+
+    @staticmethod
+    def _counter() -> tuple[list[int], Callable[[], Awaitable[int]]]:
+        reads: list[int] = []
+
+        async def compute() -> int:
+            reads.append(len(reads) + 1)
+            await asyncio.sleep(0)
+            return len(reads)
+
+        return reads, compute
+
+    async def test_uses_inside_one_call_share_a_read_and_the_next_call_reads_again(self) -> None:
+        reads, compute = self._counter()
+        with turn_memo.one_call():
+            assert await asyncio.gather(*(turn_memo.call_memo("k", compute) for _ in range(3))) == [1, 1, 1]
+            with turn_memo.one_call():
+                assert await turn_memo.call_memo("k", compute) == 1
+        with turn_memo.one_call():
+            assert await turn_memo.call_memo("k", compute) == 2
+        assert reads == [1, 2]
+
+    async def test_outside_a_call_every_use_reads_even_inside_a_chat_turn(self) -> None:
+        reads, compute = self._counter()
+
+        async def turn() -> None:
+            turn_memo.begin_turn()
+            await turn_memo.call_memo("k", compute)
+            await turn_memo.call_memo("k", compute)
+
+        await asyncio.create_task(turn())
+        assert len(reads) == 2
+
+    async def test_calls_running_together_do_not_share(self) -> None:
+        reads, compute = self._counter()
+
+        async def call() -> None:
+            with turn_memo.one_call():
+                await turn_memo.call_memo("k", compute)
+
+        await asyncio.gather(call(), call())
+        assert len(reads) == 2
+
+    async def test_a_failed_read_is_raised_and_read_again(self) -> None:
+        outcomes: list[Exception | str] = [RuntimeError("down"), "ok"]
+
+        async def compute() -> str:
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        with turn_memo.one_call():
+            with pytest.raises(RuntimeError):
+                await turn_memo.call_memo("k", compute)
+            assert await turn_memo.call_memo("k", compute) == "ok"
+
+    async def test_a_read_the_call_left_running_is_stopped(self) -> None:
+        stopped = asyncio.Event()
+
+        async def compute() -> None:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                stopped.set()
+                raise
+
+        with turn_memo.one_call():
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(turn_memo.call_memo("k", compute), timeout=0.01)
+            assert not stopped.is_set()
+        await asyncio.wait_for(stopped.wait(), timeout=1)

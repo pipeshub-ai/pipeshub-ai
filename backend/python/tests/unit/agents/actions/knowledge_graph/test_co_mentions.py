@@ -296,6 +296,21 @@ async def test_an_organisation_search_returned_is_listed_through_its_own_records
     probe.assert_not_awaited()  # the type was known: nothing to resolve
 
 
+async def test_a_remembered_topic_name_is_shown_only_as_a_readable_record_spells_it(listing: AsyncMock) -> None:
+    _typed_listing(listing, "topic", [_record("r1"), _record("r2")])
+    for spelled, heading in ((["Harbor Plan"], '"Harbor Plan"'), (["harbor"], '"harbor"'), ([], "that entity")):
+        state = _state(_ACCOUNT_ROWS)
+        _remember(state, "t-harbor", "topic", "Harbor Plan")
+        state["graph_provider"].get_record_taxonomy_links = AsyncMock(return_value=[{
+            "recordId": "r1", "entityId": "t-harbor", "collection": "topics", "name": "Harbor Plan",
+            "extractedName": spelled[0] if spelled else None, "extractedNames": spelled, "canonical": True,
+        }])
+
+        ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=["t-harbor"])
+
+        assert ok and body.startswith(f"Entities mentioned with {heading}, counted over all 2 readable records")
+
+
 async def test_an_id_no_search_in_the_request_returned_is_listed_as_the_type_its_readable_records_link(
     listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

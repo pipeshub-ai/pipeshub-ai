@@ -82,6 +82,11 @@ class _DeniedGate:
         return {rid: ReadGrant("denied") for rid in ids}
 
 
+async def _still_readable(context: Any, _requested: list[str]) -> dict[str, str]:  # noqa: ANN401 - the agent context
+    """The records shown before can still be read: only the id asked for is refused."""
+    return dict(context.tool_state.get("known_record_names") or {})
+
+
 class _GpuLargeConfig(_ConfigWithoutMode):
     async def _get(self, key: str, *args: object, **kwargs: object) -> dict[str, Any]:
         if key == "/services/aiModels":
@@ -127,6 +132,7 @@ async def _run(case: dict[str, Any], config: type) -> dict[str, Any]:
         ))),
         patch("app.agents.chat_modes.setup.prefetch_retrieval", new=prefetch),
         patch("app.utils.fetch_full_record.RecordReadGate", _DeniedGate),
+        patch("app.agents.actions.knowledge_graph.ops.fetch._readable_known_names", new=_still_readable),
     ):
         response = await askAIStream(
             request=_request({**case["body"], **_TIME}), retrieval_service=_mock_retrieval_service(),

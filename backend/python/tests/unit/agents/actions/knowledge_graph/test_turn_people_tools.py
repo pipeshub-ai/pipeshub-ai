@@ -1220,7 +1220,12 @@ class TestTheGateReadsOncePerToolCall:
             fn = getattr(fn, "__wrapped__", None)
         return False
 
-    @pytest.mark.parametrize("tool", ["navigate", "lookup_record", "list_files"])
+    @pytest.mark.parametrize("tool", [
+        "navigate", "lookup_record", "list_files", "search", "summarize", "search_timeline",
+        "search_entities", "_search_entities_with_queries", "search_by_entities", "find_co_mentioned_entities",
+        "find_records", "find_records_by_entity", "find_records_by_person", "find_records_by_value",
+        "_merged_find_records_by_entity", "_merged_find_records_by_person", "_merged_find_records_by_value",
+    ])
     def test_each_tool_runs_as_one_call(self, tool: str) -> None:
         assert self._runs_as_one_call(getattr(KnowledgeGraph, tool)), tool
 

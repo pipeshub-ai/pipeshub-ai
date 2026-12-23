@@ -23916,29 +23916,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str | None = None,
         timeout: float | None = None,
     ) -> dict[str, Any]:
-        """Memoized for the current chat turn (see `app.utils.turn_memo`); a
-        turn asked for the same answer about six times."""
-        if transaction is not None:
-            return await self._get_knowledge_hub_access_v3(user_key, org_id, transaction=transaction, timeout=timeout)
-        from app.utils.turn_memo import memo
-
-        return await memo(
-            ("kh_access_v3", user_key, org_id),
-            lambda: self._get_knowledge_hub_access_v3(user_key, org_id, timeout=timeout),
-        )
-
-    async def _get_knowledge_hub_access_v3(
-        self,
-        user_key: str,
-        org_id: str,
-        *,
-        transaction: str | None = None,
-        timeout: float | None = None,
-    ) -> dict[str, Any]:
         """Who this user is, and every node granted to them directly.
 
-        Resolved once per request: later queries test ``node.id IN $grantedIds``
-        instead of walking ``PERMISSION`` edges again.
+        Later queries of the same check test ``node.id IN $grantedIds`` instead of
+        walking ``PERMISSION`` edges again. Read each time it is asked, as on the
+        other stores: a caller that needs one answer for several checks passes it on.
 
         Grants are grouped by connector. Every gated app is a key, with an empty
         list when nothing was granted directly inside it (the user may still see

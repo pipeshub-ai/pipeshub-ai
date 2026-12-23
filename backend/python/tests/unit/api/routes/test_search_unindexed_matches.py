@@ -288,7 +288,6 @@ class TestTheLookupItself:
 
         assert [m.record_id for m in found] == ["r2"]
         kwargs = mocks["get_entity_access_context"].await_args.kwargs
-        assert mocks["get_entity_access_context"].await_args.args[0] is None
         assert (kwargs["org_id"], kwargs["user_id"]) == ("org1", "user1")
         assert kwargs["source_ids"] == ["wiki", "kb-1"]
         assert kwargs["strict"] is True

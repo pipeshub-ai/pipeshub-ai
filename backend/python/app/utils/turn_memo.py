@@ -7,6 +7,9 @@ fresh as they were when every caller asked the graph itself.
 
 `memo()` stores the in-flight task rather than the result, so concurrent callers
 inside a turn wait on one query instead of each issuing their own.
+
+`one_call()` and `call_memo()` do the same for the length of one tool call, for
+an answer the next call must read again (what the user can reach).
 """
 from __future__ import annotations
 
@@ -26,12 +29,14 @@ if TYPE_CHECKING:
         Coroutine,
         Hashable,
         Iterable,
+        Iterator,
         Mapping,
     )
 
 P = ParamSpec("P")
 
 _turn: ContextVar[dict[Hashable, asyncio.Task] | None] = ContextVar("pipeshub_turn_memo", default=None)
+_call: ContextVar[dict[Hashable, asyncio.Task] | None] = ContextVar("pipeshub_call_memo", default=None)
 
 
 def begin_turn() -> dict[Hashable, asyncio.Task]:
@@ -53,7 +58,36 @@ async def end_turn(tasks: dict[Hashable, asyncio.Task]) -> None:
 
 
 async def memo(key: Hashable, compute: Callable[[], Awaitable[Any]]) -> Any:  # noqa: ANN401
-    cache = _turn.get()
+    return await _once(_turn.get(), key, compute)
+
+
+@contextlib.contextmanager
+def one_call() -> Iterator[None]:
+    """One tool call for ``call_memo``. A call made inside another shares the outer one's answers."""
+    if _call.get() is not None:
+        yield
+        return
+    tasks: dict[Hashable, asyncio.Task] = {}
+    token = _call.set(tasks)
+    try:
+        yield
+    finally:
+        _call.reset(token)
+        for task in tasks.values():
+            if not task.done():
+                task.cancel()
+        # Work the call left running still holds this dict: what it asks next is read again.
+        tasks.clear()
+
+
+async def call_memo(key: Hashable, compute: Callable[[], Awaitable[Any]]) -> Any:  # noqa: ANN401
+    """``memo`` for the length of one tool call (``one_call``); outside one, every caller reads for itself."""
+    return await _once(_call.get(), key, compute)
+
+
+async def _once(
+    cache: dict[Hashable, asyncio.Task] | None, key: Hashable, compute: Callable[[], Awaitable[Any]],
+) -> Any:  # noqa: ANN401
     if cache is None:
         return await compute()
     task = cache.get(key)

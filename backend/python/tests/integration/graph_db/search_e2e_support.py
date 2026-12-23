@@ -406,7 +406,7 @@ def delegated_world() -> World:
 
 async def _titles(store: Store, reader: str, *, caller: str | None, vectors: MagicMock, publications: GatePublications) -> set[str]:
     with store.scope(ORG_A):
-        context = await get_entity_access_context(None, store.provider, org_id=store.org(ORG_A), user_id=token(reader))
+        context = await get_entity_access_context(store.provider, org_id=store.org(ORG_A), user_id=token(reader))
         found = await find_title_matches(vectors, store.provider, context, "report",
                                          TitleScope(token(reader), caller_user_id=token(caller) if caller else None),
                                          publications=publications)

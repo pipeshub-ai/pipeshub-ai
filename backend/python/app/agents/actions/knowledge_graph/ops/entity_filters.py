@@ -115,7 +115,8 @@ async def load_entity_access_context(
     selection or bound that covers one only in part limits its records.
     ``source_ids`` replaces the apps and collections taken from the turn, for
     a search the model narrowed to some of them. The turn's people
-    (``turn_people``) limit its records as well.
+    (``turn_people``) limit its records as well. The access is read for each
+    tool call, never kept in ``state``.
 
     Its app names are only the sources the run may name (`nameable_source_ids`): an entity tool shows any other
     app without its name.
@@ -126,7 +127,6 @@ async def load_entity_access_context(
     filters = state.get("filters") or {}
     try:
         context = await get_entity_access_context(
-            state,
             state.get("graph_provider"),
             org_id=state.get("org_id", ""),
             user_id=knowledge_user_id_of(state),

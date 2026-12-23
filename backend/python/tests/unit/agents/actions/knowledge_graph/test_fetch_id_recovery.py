@@ -92,6 +92,8 @@ def _context(tool_state: dict[str, Any], graph: _Graph | None = None) -> SimpleN
 async def _fetch(
     record_ids: list[str], tool_state: dict[str, Any], graph: _Graph | None = None,
 ) -> ToolOutput:
+    # What the conversation returned is still readable unless a test says otherwise.
+    graph = graph or _Graph(readable_by={rid: {"user-1"} for rid in tool_state.get("known_record_names") or {}})
     output, _ = await execute_fetch_record(
         context=_context(tool_state, graph),
         virtual_records={},
@@ -127,10 +129,36 @@ class TestUnknownIdRecovery:
         assert output.success is False
         assert output.error == TODAYS_MESSAGE
 
+    async def test_only_records_still_readable_are_listed(self) -> None:
+        shown = {OTHER: "Q3 roadmap", REAL: "Call notes"}
+
+        output = await _fetch([MISTYPED], _shown(shown), _Graph(readable_by={OTHER: {"user-1"}}))
+
+        assert f"- {OTHER} (Q3 roadmap)" in output.error
+        assert REAL not in output.error and "Call notes" not in output.error
+
+    async def test_a_failed_access_check_lists_no_earlier_record(self) -> None:
+        class _Failing(_Graph):
+            def __init__(self) -> None:
+                super().__init__(readable_by={REAL: {"user-1"}})
+                served = self.check_access
+
+                async def check_access(user_key: str, org_id: str, *, node_ids: Iterable[str] = (), **kw: object) -> AccessCheck:
+                    if REAL in node_ids:
+                        raise RuntimeError("down")
+                    return await served(user_key, org_id, node_ids=node_ids, **kw)
+
+                self.check_access = check_access
+
+        output = await _fetch([MISTYPED], _shown({REAL: "Call notes"}), _Failing())
+
+        assert output.success is False
+        assert output.error == TODAYS_MESSAGE
+
     async def test_missing_and_unreadable_ids_get_byte_identical_replies(self) -> None:
         """Otherwise the hint becomes a way to learn that a hidden record exists."""
-        missing_graph = _Graph()
-        unreadable_graph = _Graph(readable_by={MISTYPED: {"someone-else"}})
+        missing_graph = _Graph(readable_by={REAL: {"user-1"}})
+        unreadable_graph = _Graph(readable_by={REAL: {"user-1"}, MISTYPED: {"someone-else"}})
 
         missing = await _fetch([MISTYPED], _shown({REAL: "Call notes"}), missing_graph)
         unreadable = await _fetch([MISTYPED], _shown({REAL: "Call notes"}), unreadable_graph)
@@ -227,7 +255,7 @@ class TestUnknownIdRecovery:
         ):
             output, _ = await execute_fetch_record(
                 # The read gate checks a map entry too, so the user must be able to read it.
-                context=_context(state, _Graph(readable_by={OTHER: {"user-1"}})),
+                context=_context(state, _Graph(readable_by={OTHER: {"user-1"}, REAL: {"user-1"}})),
                 virtual_records={"vr-1": read_now},
                 citation_ref_mapper=ref_mapper,
                 record_ids=[OTHER, MISTYPED],
@@ -442,8 +470,8 @@ class TestStorageSearchRecovery:
 
     async def test_missing_and_unreadable_ids_stay_byte_identical(self, tmp_path: Path) -> None:
         _seed(tmp_path, VRID_A, "marker call notes")
-        missing_graph = _Graph()
-        unreadable_graph = _Graph(readable_by={MISTYPED: {"someone-else"}})
+        missing_graph = _Graph(readable_by={REAL: {"user-1"}})
+        unreadable_graph = _Graph(readable_by={REAL: {"user-1"}, MISTYPED: {"someone-else"}})
 
         missing_state, _ = await _storage_search(tmp_path, {VRID_A: (REAL, "Call notes")})
         unreadable_state, _ = await _storage_search(tmp_path, {VRID_A: (REAL, "Call notes")})

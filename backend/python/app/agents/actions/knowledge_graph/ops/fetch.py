@@ -47,6 +47,9 @@ _DEFAULT_FULL_RECORD_MAX_BLOCKS = 200
 
 FETCH_RECORD_TOOL_NAME = "knowledgegraph__fetch_record"
 
+# The latest records shown whose access is read again before the reply for an unknown id lists some of them.
+_KNOWN_RECORDS_CHECKED = 200
+
 DEFAULT_FETCH_REASON = "Fetching full record content for comprehensive answer"
 
 # Records this request has shown by relevance. An explicit `start_block=0` on
@@ -299,6 +302,31 @@ async def _ids_outside_scope(context: "AgentContext", record_ids: list[str]) -> 
             if kept is not None:
                 published &= kept
     return [record_id for record_id in outside if record_id not in published]
+
+
+async def _readable_known_names(context: "AgentContext", requested: list[str]) -> dict[str, str]:
+    """The records this conversation returned earlier that can still be read, with their names, in the order shown.
+    Empty when that cannot be checked: the reply then lists none, never an earlier list."""
+    known = (context.tool_state or {}).get("known_record_names")
+    if not isinstance(known, dict):
+        return {}
+    skip = set(requested)
+    asked = [rid for rid in known if rid not in skip][-_KNOWN_RECORDS_CHECKED:]
+    if not asked:
+        return {}
+    from app.harness.knowledge.caller import caller_user_id_of
+    from app.harness.knowledge.read_gate import RecordReadGate
+
+    gate = RecordReadGate(
+        context.graph_provider, context.org_id, context.user_id,
+        caller_user_id=caller_user_id_of(getattr(context, "user_info", None)),
+    )
+    try:
+        decided = await gate.decide_many(asked)
+    except Exception as exc:
+        log_failure(logger, "fetch_record.recovery_list_unchecked", exc, include_error_text=False)
+        return {}
+    return {rid: known[rid] for rid in asked if decided.get(rid, "denied") != "denied"}
 
 
 async def _ids_outside_filters(context: "AgentContext", outside: list[str]) -> list[str]:
@@ -733,18 +761,17 @@ async def _execute_fetch_record(
         error = unavailable_message() if isinstance(exc, PermissionVerificationUnavailableError) else str(exc)
         return ToolOutput(success=False, error=error), citation_ref_mapper
 
-    def _recovery_hint() -> str:
-        reasons = result.get("unavailable_reasons", {})
-        unresolved = [
-            rid for rid in result.get("not_available_ids", [])
-            if reasons.get(rid, UNAVAILABLE) == UNAVAILABLE
-        ]
-        return unresolved_id_hint(
-            unresolved,
-            requested=record_ids,
-            known_record_names=context.tool_state.get("known_record_names"),
-            shortener=record_id_shortener,
-        )
+    reasons_now = (result.get("unavailable_reasons") or {}) if isinstance(result, dict) else {}
+    unresolved_now = [
+        rid for rid in (result.get("not_available_ids") or [])
+        if reasons_now.get(rid, UNAVAILABLE) == UNAVAILABLE
+    ] if isinstance(result, dict) else []
+    recovery_hint = unresolved_id_hint(
+        unresolved_now,
+        requested=record_ids,
+        known_record_names=await _readable_known_names(context, record_ids),
+        shortener=record_id_shortener,
+    ) if unresolved_now else ""
 
     # A record still being indexed is described by name and status (KN-09) whatever branch answers below; it is named
     # among the call's records as a read one is, so the answer's label lists it and only its readers see the answer.
@@ -803,7 +830,7 @@ async def _execute_fetch_record(
         budget.charge_framing_chars(
             len(CITE_BLOCK_REFS_HINT)
             + len(unavailable_note)
-            + len(_recovery_hint())
+            + len(recovery_hint)
         )
 
         estimates = [estimate_render_chars(record, start_block) for record in records]
@@ -937,7 +964,7 @@ async def _execute_fetch_record(
             # denser text (CJK after ASCII) is cut here to what is left once every note after it is counted.
             within = fetch_text_within(text, private_tokens, (
                 (focus_note if focus and selected_now else "") + entity_note + CITE_BLOCK_REFS_HINT
-                + unavailable_note + _recovery_hint()
+                + unavailable_note + recovery_hint
             ))
             if within != text:
                 # The cut keeps a prefix: a record whose render it does not hold whole was not read to its end, and
@@ -956,7 +983,7 @@ async def _execute_fetch_record(
             text = record_id_shortener.shorten_record_ids_in_text(text)
         text += CITE_BLOCK_REFS_HINT
         text += unavailable_note
-        text += _recovery_hint()
+        text += recovery_hint
         if private_tokens is not None:
             note_fetch_spent(context, text)
 
@@ -1050,7 +1077,7 @@ async def _execute_fetch_record(
             result["not_available_ids"], result.get("unavailable_reasons", {}), record_id_shortener,
             result.get("not_indexed_records"), turn_filter_name(context.tool_state),
         )
-        message += _recovery_hint()
+        message += recovery_hint
         reasons = result.get("unavailable_reasons") or {}
         if all(reasons.get(rid) == OUTSIDE_FILTERS for rid in result["not_available_ids"]):
             # The tool worked: the user's own filters leave these out. Not a failure, and not a missing record.

@@ -576,7 +576,6 @@ async def _unindexed_matches(
                 _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filter_groups)
                 source_ids += unreached_source_ids(scopes)
         context = await get_entity_access_context(
-            None,
             graph_provider,
             org_id=org_id,
             user_id=user_id,

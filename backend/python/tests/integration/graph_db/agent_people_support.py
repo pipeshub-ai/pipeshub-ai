@@ -149,7 +149,7 @@ async def answer(
         "filters": {},
     }
     with store.scope(org):
-        context = await get_entity_access_context(None, store.provider, org_id=org_id, user_id=token(reader))
+        context = await get_entity_access_context(store.provider, org_id=org_id, user_id=token(reader))
         with patch.object(people_args, "load_entity_access_context", AsyncMock(return_value=context)):
             try:
                 resolved = await resolve_people_args(state, people)  # type: ignore[arg-type]
@@ -658,7 +658,7 @@ async def check_twin_vrid_search_answer_ignores_the_unreadable_copy(store: Store
                 "filters": {},
             }
             with store.scope(rp.ORG):
-                context = await get_entity_access_context(None, store.provider, org_id=org_id, user_id=token(rp.MEI))
+                context = await get_entity_access_context(store.provider, org_id=org_id, user_id=token(rp.MEI))
                 with patch.object(people_args, "load_entity_access_context", AsyncMock(return_value=context)):
                     clauses, reply = await people_clauses_or_answer(state, ask)  # type: ignore[arg-type]
             if reply is not None:
