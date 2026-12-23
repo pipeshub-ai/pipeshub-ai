@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import pytest
-
 from harness_core.models.stream_watch import ModelStalled
 from tests.contracts.golden_support import Scenario
 from tests.contracts.test_durable_goldens import run_durably
 
 if TYPE_CHECKING:
+    import pytest
+
     from tests.unit.agents.adapter.support.scripted_transport import ScriptedTransport
 
 
