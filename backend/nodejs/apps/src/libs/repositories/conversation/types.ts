@@ -217,8 +217,8 @@ export interface ListAccess {
   shareRows: boolean;
   /** Chats shared to these projects, which the caller can view (never archived ones). */
   projectIds: readonly string[];
-  /** Leaves out every chat in a project: the sidebar's shared list, whose project chats are in their project's list. */
-  noProjectChats?: boolean;
+  /** Leaves out the chats in these projects: the sidebar's shared list, for the projects whose own list the caller can open. */
+  excludedProjectIds?: readonly string[];
 }
 
 /** Who a list shows chats to: the default policy's rule, or a policy's own condition (MongoDB only). */

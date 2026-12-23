@@ -1913,6 +1913,23 @@ export function describeConversationContract(fx: ConversationFixture): void {
       ]);
     });
 
+    it('listConversations: the projects left out of a shared list take their chats with them, page and count, and no others', async () => {
+      const org = fx.newId(), owner = fx.newId(), reader = fx.newId(), opens = fx.newId(), closed = fx.newId();
+      for (const [title, projectId] of [['in no project', undefined], ['project they open', opens], ['project they cannot open', closed]] as const) {
+        const chat = await open(org, owner, { title, ...(projectId && { projectId }) });
+        await repo.setSharing(CHAT, chat._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }] });
+      }
+      const shared = async (over: Partial<ListAccess>) => {
+        const page = await list(org, reader, { scope: { access: access({ kind: 'any', owned: false, shareRows: true, ...over }) }, archived: 'no' }, { countCap: 10 });
+        expect(page.total).to.equal(page.rows.length);
+        return titles(page.rows);
+      };
+      expect(await shared({ excludedProjectIds: [opens] })).to.deep.equal(['in no project', 'project they cannot open']);
+      const everything = ['in no project', 'project they cannot open', 'project they open'];
+      expect(await shared({ excludedProjectIds: [] })).to.deep.equal(everything);
+      expect(await shared({})).to.deep.equal(everything);
+    });
+
     it('listConversations: a list read by the project way only (neither own chats nor share rows), its page and its count', async () => {
       const org = fx.newId(), owner = fx.newId(), reader = fx.newId(), project = fx.newId();
       await open(org, owner, { title: 'in project', projectId: project, projectVisibility: 'project' });
