@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
+import aiohttp
 import httpx
 import pytest
 import requests
@@ -78,7 +79,7 @@ class _Sent:
 def _graph(guard: ReadOnlyGuard, sent: _Sent) -> GraphServiceClient:
     """The Graph client the SharePoint connector builds, its last hop answered by ``sent``."""
     adapter = credential_graph_adapter(_Credential(), read_only=guard)  # type: ignore[arg-type]
-    adapter._http_client._transport.pipeline._transport = httpx.MockTransport(sent.httpx)
+    adapter._http_client._transport.pipeline._transport._inner = httpx.MockTransport(sent.httpx)
     return GraphServiceClient(request_adapter=adapter)
 
 
@@ -213,6 +214,23 @@ class TestAmbiguousRequestsAreRefused:
         session = holder.network_session.network_client.requests_session  # type: ignore[union-attr]
         _box_refused(lambda: session.get("https://api.box.com/2.0/files/1",
                                          headers={"X-HTTP-Method-Override": "DELETE"}), guard, network)
+
+    @pytest.mark.parametrize("body", [
+        '{"requests":[{"id":"1","method":"GET","url":"/me","headers":[["X-HTTP-Method","DELETE"]]}]}',
+        '{"requests":[{"id":"1","method":"GET","url":"/me","headers":"X-HTTP-Method: DELETE"}]}',
+        '{"requests":[{"id":"1","method":"GET","url":"/me"}],"atomicityGroup":"g"}',
+        '{"requests":[{"id":"1","method":"GET","url":"/me","verb":"DELETE"}]}',
+        '{"requests":[{"id":"1","method":"GET","url":"/me"}],"x":{"method":"DELETE"}}',
+        '[{"id":"1","method":"GET","url":"/me"}]',
+    ], ids=["headers-as-pairs", "headers-as-text", "unknown-top-key", "unknown-request-key", "extra-object",
+            "not-an-object"])
+    def test_a_batch_with_a_key_or_shape_a_batch_does_not_have(self, body: str) -> None:
+        """A key this check does not read could carry a write on some server: only the known keys pass."""
+        assert not reads_only("POST", f"{GRAPH}/$batch", body.encode())
+
+    def test_known_keys_in_any_case_still_read(self) -> None:
+        body = '{"Requests":[{"ID":"1","Method":"GET","URL":"/me","Headers":{"ConsistencyLevel":"eventual"},"dependsOn":[]}]}'
+        assert reads_only("POST", f"{GRAPH}/$batch", body.encode())
 
     def test_a_batch_of_gets_with_ordinary_inner_headers_still_reads(self) -> None:
         body = {"requests": [{"id": "1", "method": "GET", "url": "/me", "headers": {"ConsistencyLevel": "eventual"}}]}
@@ -422,12 +440,13 @@ class TestTheCensusFindsEveryUnguardedClient:
     async def test_the_guarded_clients_pass(self, guard, monkeypatch: pytest.MonkeyPatch) -> None:
         census = ClientCensus().watch(monkeypatch)
         credential_graph_adapter(_Credential(), read_only=guard)  # type: ignore[arg-type]
+        await aiohttp.ClientSession(middlewares=(guard.aiohttp_middleware(),)).close()
         guard.httpx_client()
         box_network_session(4, guard)
         client = await BoxClient.build_with_config(
             BoxCCGConfig(client_id="c", client_secret="s", enterprise_id="1", read_only=guard))
         await client.get_client().create_client()
-        assert await assert_every_client_refuses_writes(census, monkeypatch) >= 4
+        assert await assert_every_client_refuses_writes(census, monkeypatch) >= 5
 
 
 class TestTheGuardedClientKeepsTheEnvironmentProxy:

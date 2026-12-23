@@ -810,6 +810,19 @@ class TestAHeldSiteFilterLastsOnlyInsideTheBound:
         assert OPS_RECORDS <= set(db.records)
         assert checkpoints.values_for(SITE_FILTER_APPLIED_SYNC_POINT_KEY)["at"] >= began
 
+    async def test_held_runs_do_not_restart_the_bound(
+        self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        """A hold whose clock restarted on each held run would never lapse."""
+        set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
+        await filter_applied_hours_ago(synced, 1.5)
+        applied = checkpoints.values_for(SITE_FILTER_APPLIED_SYNC_POINT_KEY)["at"]
+
+        await run_full_sync(synced, db, checkpoints)
+        await run_full_sync(synced, db, checkpoints)
+
+        assert checkpoints.values_for(SITE_FILTER_APPLIED_SYNC_POINT_KEY)["at"] == applied
+
     async def test_a_run_that_applies_the_filter_restarts_the_bound(
         self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:

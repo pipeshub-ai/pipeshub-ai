@@ -1,8 +1,9 @@
 """Read-only HTTP for the Box and SharePoint connectors, enforced where each request leaves the process.
 
-Their sync and permission sync only read, and an install may give them read access only. The clients they use
-(the Box SDK's requests session, the Microsoft Graph client's middleware, the SharePoint REST httpx client) send
-every request through ``ReadOnlyGuard.check``. It lets through GET and HEAD, and the few POSTs that only read
+Their sync and permission sync only read, and an install may give them read access only. Every client they use is
+built on the guard: the Box SDK's requests session on its adapters, the Microsoft Graph and SharePoint REST httpx
+clients on their transports (below kiota's middleware, so no handler or redirect sends around it), and a file
+stream's aiohttp session on its middleware. Each sends every request through ``ReadOnlyGuard.check``. It lets through GET and HEAD, and the few POSTs that only read
 (``READ_ONLY_POSTS``). Anything else is refused before it is sent: it raises ``SourceWriteRefused``, is logged, and
 is counted on the guard, so the run fails even when a caller swallows the error (``operation``). However the
 code above builds the call (a bound method passed along, ``getattr``, a raw SDK client, a hand-built request), it
@@ -29,6 +30,7 @@ from app.utils.logging_fields import log_event
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
 
+    from aiohttp import ClientHandlerType, ClientRequest, ClientResponse
     from requests import PreparedRequest, Response
 
 READ_METHODS = frozenset({"GET", "HEAD"})
@@ -56,26 +58,40 @@ def _overrides_method(headers: Mapping[str, str] | None) -> bool:
     return any(str(name).strip().lower() in METHOD_OVERRIDES for name in (headers or {}))
 
 
+# The only keys a Graph JSON batch may hold, case-folded: a server that binds names case-insensitively (and keeps the
+# last of two) must read the same request as this check does, and a key this check does not read could carry a write.
+BATCH_KEYS = frozenset({"requests"})
+BATCH_REQUEST_KEYS = frozenset({"id", "method", "url", "headers", "body", "dependson"})
+
+
 def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    """A JSON object with a key twice reads differently on first-wins and last-wins servers: refuse it."""
-    keys = [key for key, _ in pairs]
+    """A JSON object with a key twice, in any case, reads differently on first-wins, last-wins and case-insensitive
+    servers: refuse it. Keys come back case-folded."""
+    keys = [key.casefold() for key, _ in pairs]
     if len(set(keys)) != len(keys):
         raise ValueError("duplicate key")
-    return dict(pairs)
+    return dict(zip(keys, (value for _, value in pairs), strict=True))
+
+
+def _batch_request_reads_only(request: object) -> bool:
+    return (
+        isinstance(request, dict) and request.keys() <= BATCH_REQUEST_KEYS
+        and str(request.get("method", "")).upper() == "GET"
+        and isinstance(request.get("headers", {}), dict) and not _overrides_method(request.get("headers"))
+    )
 
 
 def _batch_reads_only(body: bytes | None) -> bool:
     """Whether a Graph JSON batch holds only GET requests with no method override. A body that is not strict UTF-8
-    JSON with unique keys does not."""
+    JSON with unique keys (case-folded), or holds a key a batch does not have, does not."""
     try:
-        requests = json.loads((body or b"").decode("utf-8"), object_pairs_hook=_unique_keys).get("requests")
-    except (ValueError, AttributeError):
+        batch = json.loads((body or b"").decode("utf-8"), object_pairs_hook=_unique_keys)
+    except ValueError:
         return False
-    return isinstance(requests, list) and bool(requests) and all(
-        isinstance(r, dict) and str(r.get("method", "")).upper() == "GET"
-        and isinstance(r.get("headers", {}), dict) and not _overrides_method(r.get("headers"))
-        for r in requests
-    )
+    if not isinstance(batch, dict) or not batch.keys() <= BATCH_KEYS:
+        return False
+    requests = batch.get("requests")
+    return isinstance(requests, list) and bool(requests) and all(_batch_request_reads_only(r) for r in requests)
 
 
 def reads_only(method: str, url: str, body: bytes | None, headers: Mapping[str, str] | None = None) -> bool:
@@ -137,17 +153,27 @@ class ReadOnlyGuard:
         yield since
         self.raise_if_refused(since)
 
-    def httpx_transport(self, inner: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncBaseTransport:
-        return _ReadOnlyTransport(self, inner or httpx.AsyncHTTPTransport())
+    def httpx_transport(self, inner: httpx.AsyncBaseTransport | None = None, *,
+                        http2: bool = False) -> httpx.AsyncBaseTransport:
+        return _ReadOnlyTransport(self, inner or httpx.AsyncHTTPTransport(http2=http2))
 
-    def httpx_client(self, **kwargs: object) -> httpx.AsyncClient:
+    def httpx_client(self, *, http2: bool = False, **kwargs: object) -> httpx.AsyncClient:
         """An ``httpx.AsyncClient`` whose every request passes this guard, by its pool or by the proxy the environment
         names (HTTPS_PROXY, NO_PROXY): httpx reads those only when it builds the transport itself, so the proxy
-        transports are built here, each behind the guard."""
+        transports are built here, each behind the guard. ``proxy``, ``mounts`` and ``transport`` would put a
+        transport of httpx's own in front of the guard, so they are refused."""
+        unguarded = {"proxy", "proxies", "mounts", "transport", "app"} & kwargs.keys()
+        if unguarded:
+            raise TypeError(f"a read-only client builds its own transports; not allowed: {sorted(unguarded)}")
         proxies = get_environment_proxies() if kwargs.get("trust_env", True) else {}
-        mounts = {pattern: None if url is None else self.httpx_transport(httpx.AsyncHTTPTransport(proxy=url))
+        mounts = {pattern: None if url is None else self.httpx_transport(httpx.AsyncHTTPTransport(proxy=url, http2=http2))
                   for pattern, url in proxies.items()}
-        return httpx.AsyncClient(transport=self.httpx_transport(), mounts=mounts, **kwargs)  # type: ignore[arg-type]
+        return httpx.AsyncClient(transport=self.httpx_transport(http2=http2), mounts=mounts, **kwargs)  # type: ignore[arg-type]
+
+    def aiohttp_middleware(self) -> ReadOnlyMiddleware:
+        """An aiohttp client middleware (``ClientSession(middlewares=...)``) that checks each request, redirects
+        included, before it is sent."""
+        return ReadOnlyMiddleware(self)
 
     def requests_adapter(self, inner: HTTPAdapter | None = None) -> HTTPAdapter:
         """A requests adapter that checks each request, then sends it through ``inner`` (a new pool by default)."""
@@ -171,6 +197,18 @@ class _ReadOnlyTransport(httpx.AsyncBaseTransport):
 
     async def aclose(self) -> None:
         await self._inner.aclose()
+
+
+class ReadOnlyMiddleware:
+    """An aiohttp client middleware: aiohttp runs it for each request, redirects included. aiohttp sends the body
+    later, so a POST is judged without it: only a read passes."""
+
+    def __init__(self, guard: ReadOnlyGuard) -> None:
+        self.guard = guard
+
+    async def __call__(self, request: ClientRequest, handler: ClientHandlerType) -> ClientResponse:
+        self.guard.check(request.method, str(request.url), None, request.headers)
+        return await handler(request)
 
 
 class _ReadOnlyAdapter(HTTPAdapter):

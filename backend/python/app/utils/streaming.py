@@ -5,6 +5,7 @@ import re
 from collections.abc import AsyncGenerator, Callable, Mapping
 from functools import cache
 from typing import (
+    TYPE_CHECKING,
     Any,
     TypeVar,
 )
@@ -89,6 +90,9 @@ from app.utils.message_chunks import merge_message_chunks_off_loop
 from app.utils.opik import get_llm_invoke_config, get_opik_tracer
 from app.utils.url_fetcher import private_addresses_blocked
 from app.utils.url_redaction import has_signature_query, redact_urls_in_text
+
+if TYPE_CHECKING:
+    from app.sources.client.http.read_only import ReadOnlyGuard
 
 CITE_BLOCK_RE = re.compile(r'(?:\s*\[[^\]]*\]\([^\)]*\))+')
 # search() tries every "[", so a scan stops at the next one: the last "[" before an unfinished
@@ -181,7 +185,10 @@ async def stream_content(
     connector: str | None = None,
     *,
     public_only: bool = True,
+    read_only: "ReadOnlyGuard | None" = None,
 ) -> AsyncGenerator[bytes, None]:
+    """The bytes at a signed URL. With ``read_only`` (a read-only connector's guard), every request the session sends,
+    redirects included, passes that guard."""
     # Validate that signed_url is actually a string, not a coroutine
     if not isinstance(signed_url, str):
         error_msg = f"Expected signed_url to be a string, but got {type(signed_url).__name__}"
@@ -227,6 +234,7 @@ async def stream_content(
             allow_private=not public_only and not private_addresses_blocked(),
             operator_hosts=not public_only,
             timeout=timeout,
+            **({} if read_only is None else {"middlewares": (read_only.aiohttp_middleware(),)}),
         ) as session:
             # Make request - presigned URLs include all necessary authentication in the URL itself
             # We don't modify headers to avoid breaking the signature

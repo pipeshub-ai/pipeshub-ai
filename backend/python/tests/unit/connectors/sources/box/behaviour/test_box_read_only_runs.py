@@ -19,6 +19,7 @@ from app.sources.client.http.read_only import SourceWriteRefused
 from tests.support.read_only_census import (
     ClientCensus,
     assert_every_client_refuses_writes,
+    read_body_offline,
 )
 
 if TYPE_CHECKING:
@@ -68,7 +69,8 @@ class TestEveryClientRefusesWrites:
         await connector.run_sync()
         await connector.run_incremental_sync()
         await connector.reindex_records([db.records["file-1"]])
-        await connector.stream_record(db.records["file-1"])
+        await read_body_offline(await connector.stream_record(db.records["file-1"]), monkeypatch)
+        assert census.aiohttp_sessions, "the file's download session was built and seen"
         await connector.test_connection_and_access()
 
         assert await assert_every_client_refuses_writes(census, monkeypatch) >= 1

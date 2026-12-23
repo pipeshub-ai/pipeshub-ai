@@ -51,6 +51,7 @@ from app.sources.client.http.read_only import SourceWriteRefused
 from tests.support.read_only_census import (
     ClientCensus,
     assert_every_client_refuses_writes,
+    read_body_offline,
 )
 
 
@@ -115,7 +116,8 @@ class TestEveryClientRefusesWrites:
         built = await ready_connector(api, db, checkpoints)
         await built.run_sync()
         await built.reindex_records([db.records["i1"]])
-        await built.stream_record(db.records["i1"])
+        await read_body_offline(await built.stream_record(db.records["i1"]), monkeypatch)
+        assert census.aiohttp_sessions, "the file's download session was built and seen"
         await built.test_connection_and_access()
 
         # The harness hands the Azure credential a requests session on this adapter: its sign-in, not SharePoint.

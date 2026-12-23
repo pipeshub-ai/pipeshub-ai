@@ -5368,6 +5368,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 file_name=record.record_name,
                 connector=self.display_name,
                 public_only=public_only_for_scope(self.scope),
+                read_only=self._read_only,
             ),
             filename=record.record_name,
             mime_type=record.mime_type,
