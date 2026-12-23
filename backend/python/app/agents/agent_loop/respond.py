@@ -149,7 +149,7 @@ class AnswerFinalizer:
         read = read if read is not None else {"recordIds": [], "complete": True}
         # A complete label says it already.
         if (request_label(self._context) or {}).get("complete") is not True and answer_names_all(self._context.tool_state, read):
-            read = {**read, "namesAll": True}
+            read = {**read, "allNamed": True}
         return {"sourcesRead": read}
 
     def _attach_parts(self, completion_data: dict[str, Any], *, final_text: str | None = None, append: bool = False) -> None:

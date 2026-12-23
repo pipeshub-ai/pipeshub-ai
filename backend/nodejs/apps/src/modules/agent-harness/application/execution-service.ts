@@ -108,6 +108,7 @@ import {
   SourcesRead,
   readNothingOf,
   sourcesReadOfRun,
+  withAllNamed,
 } from '../domain/sources-read';
 import {
   assertControlCurrent,
@@ -1670,8 +1671,12 @@ export class ExecutionService {
     if (transcript === null) return undefined;
     const label = await this.turnLabel(run, events);
     // What the run's tools read, cited or not, goes on its answer as a classic turn's does, and on its failure.
-    const read =
-      (await this.sourcesRead(run, events)) ?? readNothingOf(events, run.runId);
+    const read = withAllNamed(
+      (await this.sourcesRead(run, events)) ?? readNothingOf(events, run.runId),
+      run.sourcesGiven,
+      events,
+      run.runId,
+    );
     if (transcript.kind !== 'answer') {
       return {
         ...transcript,

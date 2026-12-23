@@ -1470,7 +1470,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       );
       // Too many to keep: its asker is judged by their chat's earlier answers (`mayRepeat`).
       const byChat = given.tooMany === true && !isWhole;
-      if ((!given.complete && !byChat) || (given.readCut === true && isWhole))
+      if (
+        (!given.complete && !byChat) ||
+        (isWhole && given.readCut === true && given.allNamed !== true)
+      )
         unknown = true;
     }
     return { ids, urls, filters, unknown, denied };
@@ -2783,9 +2786,9 @@ export const sourcesGivenBy = async (
     // What this answer's own question picked while it was closed to them; one it was given from an earlier turn counts there.
     const unopened = new Set(inherited?.unopened ?? []);
     const part: Required<
-      Omit<SourcesGiven, 'readCut' | 'namesAll' | 'tooMany' | 'unopened'>
+      Omit<SourcesGiven, 'readCut' | 'allNamed' | 'tooMany' | 'unopened'>
     > &
-      Pick<SourcesGiven, 'readCut' | 'namesAll' | 'tooMany'> = {
+      Pick<SourcesGiven, 'readCut' | 'allNamed' | 'tooMany'> = {
       recordIds: [],
       urls: [],
       picked: [],
@@ -2850,13 +2853,8 @@ export const sourcesGivenBy = async (
       }
     }
     // It counts what the answer was given among what it names, so it says nothing on a row that lost that list.
-    if (
-      part.readCut === true &&
-      part.complete &&
-      read?.namesAll === true &&
-      inherited !== undefined
-    )
-      part.namesAll = true;
+    if (part.readCut === true && part.complete && saysAllNamed(m))
+      part.allNamed = true;
     parts.push(part, ...(inherited === undefined ? [] : [inherited]));
   }
   return joinSourcesGiven(parts);
@@ -2970,7 +2968,31 @@ export const hasUnnamedResults = (row: object): boolean => {
   if (m.earlierResults !== true) return false;
   const given = parseSourcesGiven(m.sourcesGiven);
   return (
-    given?.complete !== true || given.readCut === true || given.tooMany === true
+    given?.complete !== true ||
+    (given.readCut === true && given.allNamed !== true) ||
+    given.tooMany === true
+  );
+};
+
+/**
+ * Whether the AI backend said of this stored answer that its two lists name all that reached it (`SourcesRead.allNamed`),
+ * where its steps can't say it. It holds with both lists alone, for a whole answer, and not over a live item.
+ */
+const saysAllNamed = (m: ViewerMessage): boolean => {
+  const row = m as {
+    sourcesRead?: unknown;
+    sourcesGiven?: unknown;
+    status?: unknown;
+  };
+  const read = parseSourcesRead(row.sourcesRead);
+  return (
+    read?.allNamed === true &&
+    (row.sourcesGiven ?? null) !== null &&
+    m.messageType !== 'error' &&
+    row.status !== 'stopped' &&
+    !read.recordIds.some((id) => id.startsWith(LIVE_RECORD_ID_PREFIX)) &&
+    // Named by the vendor's id alone, which no check can decide.
+    !(m.referenceData ?? []).some((e) => e !== null && !namesPlace(e))
   );
 };
 

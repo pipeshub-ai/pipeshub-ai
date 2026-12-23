@@ -174,7 +174,7 @@ class TestTheAnswerCarriesIt:
         result = await AnswerFinalizer(context, CitationCollector(context)).run(
             agent_success=True, agent_error=None, agent_output="Done.", streamed_answer="Done.", event_sink=_Sink(),
         )
-        assert result["sourcesRead"] == {"recordIds": [_PRIVATE], "complete": True, "namesAll": True}
+        assert result["sourcesRead"] == {"recordIds": [_PRIVATE], "complete": True, "allNamed": True}
 
     @pytest.mark.parametrize(("label", "says"), [({"complete": False, "sources": []}, True), ({"complete": True, "sources": []}, False)])
     async def test_it_is_left_unsaid_where_the_answer_s_label_says_it(
@@ -187,7 +187,7 @@ class TestTheAnswerCarriesIt:
         result = await AnswerFinalizer(context, CitationCollector(context)).run(
             agent_success=True, agent_error=None, agent_output="Done.", streamed_answer="Done.", event_sink=_Sink(),
         )
-        assert ("namesAll" in result["sourcesRead"], result["label"]) == (says, label)
+        assert ("allNamed" in result["sourcesRead"], result["label"]) == (says, label)
 
     async def test_a_stopped_answer_carries_it_too(self) -> None:
         context = make_context()

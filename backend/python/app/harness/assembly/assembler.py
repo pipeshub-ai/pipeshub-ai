@@ -202,6 +202,7 @@ from harness_core.gates.spec import dry_run, verify_gate
 from harness_core.ids import RandomIds
 from harness_core.journal.types import (
     AGENT_READS,
+    ANSWER_SOURCES,
     ATTACHMENT_COUNT,
     LABEL_UNNAMED_READS,
     OUTCOME_LEDGER,
@@ -1574,6 +1575,7 @@ def _shape(
         model=run.model.model_name,
         history_pinned=run.history_pinned,
         memory_notice=claim.journal_accepts(MEMORY_UNAVAILABLE_NOTICE),
+        lists_sources=claim.journal_accepts(ANSWER_SOURCES) and claim.journal_accepts(LABEL_UNNAMED_READS),
     )
     lazy = lazy_servers(tools.sources)
     disclosure = Disclosure(

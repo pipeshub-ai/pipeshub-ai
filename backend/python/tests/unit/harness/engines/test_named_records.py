@@ -32,6 +32,7 @@ from app.harness.citations import CitationJournal, citations_event
 from app.harness.engines.inputs import run_input_source
 from app.harness.engines.presenter import PipesHubEngineRunPresenter
 from app.harness.labels import (
+    ANSWER_SOURCES,
     HISTORY_LABELLED_EVENT,
     INHERITED_LABEL_KEY,
     MEMORY_RECALLED_EVENT,
@@ -39,6 +40,7 @@ from app.harness.labels import (
     LabelSource,
     SessionSourceLedger,
     call_said,
+    citation_sources,
     inherited_label,
     inherited_records,
     inherited_unnamed_reads,
@@ -802,7 +804,9 @@ class _Turn:
         }
         self.stream, self.ledger, self.turns, self.run_id = stream or Stream(), SessionSourceLedger(), 0, run_id
         context = SimpleNamespace(tool_state=self.state, root_agent_spec=None, conversation_id=None)
-        self.presenter = PipesHubPresenter(context, ToolRegistry(), citations=CitationJournal(context, attempt_id=ATTEMPT))
+        self.presenter = PipesHubPresenter(
+            context, ToolRegistry(), citations=CitationJournal(context, attempt_id=ATTEMPT), lists_sources=True,
+        )
         _ = self.stream.add("run.admitted", {"runKind": "interactive", "principalRef": "p_alice"}, run_id=run_id, writer="node")
         bind_session_records(self.state, lambda: self.ledger.named_records(run_id), self.every)
 
@@ -883,6 +887,40 @@ async def test_a_file_made_after_several_sub_agents_opens_for_whoever_can_open_e
     for person in ("lacks-first", "lacks-last"):
         with pytest.raises(ArtifactNotFoundError):
             _ = await registry.get_content(actor=Actor(org_id=ORG, user_id=person), artifact_id=made.artifact_id)
+
+
+async def test_an_answer_that_ran_code_lists_all_that_reached_it_and_nothing_when_something_is_not_known() -> None:
+    turn = _Turn()
+    await turn.sub_agent(*SEARCHED, reads=["rec-2", "rec-1"])
+    await turn.sub_agent("coding_agent", "run_code")
+    listed = turn.presenter._answer_sources()
+    assert listed is not None and listed.type == CITATIONS_EVENT
+    [entry] = listed.data["skillLabels"]
+    assert entry == {"skill": ANSWER_SOURCES, "label": {
+        "complete": True, "unnamedReads": False,
+        "sources": [{"kind": "indexed", "recordId": "rec-1"}, {"kind": "indexed", "recordId": "rec-2"}],
+    }}
+    # It told the run nothing: the run's label and what a later turn is told are as before.
+    label = citation_sources(listed.data)
+    assert label.complete and not label.sources
+    turn.add([listed])
+    assert turn.every() == frozenset({"rec-1", "rec-2"})
+
+    await turn.sub_agent("coding_agent", "mcp_atlassian_search", "run_code")
+    assert turn.presenter._answer_sources() is None
+
+
+async def test_an_answer_lists_nothing_it_can_t_list_whole_or_to_a_node_that_does_not_read_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    turn = _Turn()
+    await turn.sub_agent(*SEARCHED, reads=["rec-1", "rec-2"])
+    assert turn.presenter._answer_sources() is not None
+    turn.presenter._lists_sources = False
+    assert turn.presenter._answer_sources() is None
+    turn.presenter._lists_sources = True
+    monkeypatch.setattr("app.harness.labels.MAX_LABEL_SOURCES", 1)
+    assert turn.presenter._answer_sources() is None
 
 
 @pytest.mark.parametrize("tools", [("jira__search_issues",), ("mcp_atlassian_search",), ("spawn_agent",)], ids=[

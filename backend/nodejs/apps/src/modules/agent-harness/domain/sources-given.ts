@@ -32,10 +32,10 @@ export interface SourcesGiven {
    */
   readCut?: true;
   /**
-   * Beside `readCut`: a file made of those answers names all it can repeat. The AI backend knows what code was given,
-   * which an answer's steps don't say (`SourcesRead.namesAll`).
+   * Beside `readCut`: these name all that reached those answers all the same. The AI backend knows what code was given,
+   * which an answer's steps don't say (`SourcesRead.allNamed`). Said only when it holds for every one of them.
    */
-  namesAll?: true;
+  allNamed?: true;
   /**
    * Set beside `complete: false` when that is only because there were too many to keep. Its asker is then judged by the
    * earlier answers of their chat too, as an answer from before these were kept is: the answer goes once one of those
@@ -61,8 +61,8 @@ const sorted = (values: Iterable<string>): string[] =>
   [...new Set(values)].sort();
 
 /** Whether a file made of what `part` stands for names all it can repeat. */
-const namesAllForFiles = (part: SourcesGiven): boolean =>
-  (part.complete && part.readCut !== true) || part.namesAll === true;
+const namesAllGiven = (part: SourcesGiven): boolean =>
+  (part.complete && part.readCut !== true) || part.allNamed === true;
 
 /**
  * The sources of every one of `parts`; incomplete when one of them is, or when there are too many to keep. What is
@@ -114,7 +114,7 @@ export function joinSourcesGiven(
   const mayLack = kept.filter((id) => !opened.has(id));
   const cut = over || overRead || all.some((part) => part.readCut === true);
   const complete = !over && all.every((part) => part.complete);
-  const namesAll = !over && !overRead && all.every(namesAllForFiles);
+  const allNamed = !over && !overRead && all.every(namesAllGiven);
   return {
     recordIds: over ? recordIds.slice(0, MAX_SOURCES_GIVEN) : recordIds,
     ...(!over && urls.length > 0 && { urls }),
@@ -123,7 +123,7 @@ export function joinSourcesGiven(
     ...(kept.length > 0 && { read: kept }),
     ...(mayLack.length > 0 && { mayLack }),
     ...(cut && { readCut: true as const }),
-    ...(namesAll && (cut || !complete) && { namesAll: true as const }),
+    ...(allNamed && (cut || !complete) && { allNamed: true as const }),
     ...(tooMany && { tooMany }),
     complete,
   };
@@ -141,7 +141,7 @@ export function sourcesGivenToRun(
   return {
     recordIds: [...new Set([...given.recordIds, ...(given.read ?? [])])],
     ...(given.mayLack !== undefined && { mayLack: given.mayLack }),
-    complete: namesAllForFiles(given),
+    complete: namesAllGiven(given),
   };
 }
 
@@ -159,7 +159,7 @@ export function openedByAsker(given: SourcesGiven): string[] {
  * judged by their chat's earlier answers (`tooMany`), and it is unconfirmed for everyone else.
  */
 export function withLaterAnswer(given: SourcesGiven): SourcesGiven {
-  const { namesAll: _namesAll, ...rest } = given;
+  const { allNamed: _allNamed, ...rest } = given;
   return {
     ...rest,
     readCut: true,
@@ -197,7 +197,7 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
     ...(read.length > 0 && { read }),
     ...(mayLack.length > 0 && { mayLack }),
     ...(given.readCut === true && { readCut: true as const }),
-    ...(given.namesAll === true && { namesAll: true as const }),
+    ...(given.allNamed === true && { allNamed: true as const }),
     ...(given.tooMany === true &&
       given.complete !== true && { tooMany: true as const }),
     complete: given.complete === true,
@@ -240,7 +240,7 @@ export function withSourcesLeft(
       ...((left.readCut === true ||
         !left.complete ||
         (left.urls ?? []).length > 0) && { readCut: true as const }),
-      ...(left.namesAll === true && { namesAll: true as const }),
+      ...(left.allNamed === true && { allNamed: true as const }),
       complete: true,
     },
   ]);
@@ -254,13 +254,13 @@ export function sourcesGivenToOthers(value: unknown): SourcesGiven | undefined {
   const {
     read,
     readCut,
-    namesAll,
+    allNamed,
     unopened,
     mayLack: _mayLack,
     tooMany: _tooMany,
     ...rest
   } = given;
-  const known = namesAll === true && { namesAll };
+  const known = allNamed === true && { allNamed };
   return joinSourcesGiven([
     { ...rest, ...known },
     { recordIds: [], picked: unopened ?? [], complete: true },

@@ -13,6 +13,7 @@ import {
   MAX_SOURCES_READ,
   parseSourcesRead,
   sourcesReadOfRun,
+  withAllNamed,
   readNothingOf,
 } from '../../../src/modules/agent-harness/domain/sources-read';
 import { ExecutionStore } from '../../../src/modules/agent-harness/ports/execution-store';
@@ -140,11 +141,51 @@ describe('sourcesRead: what a durable run read', () => {
       expect(parseSourcesRead({ ...stored, asAgent: 'yes' })).to.deep.equal({ recordIds: ['a'], complete: true });
     });
 
+    describe('the list of all that reached an answer (withAllNamed)', () => {
+      const GIVEN = { recordIds: ['b'], read: ['c'], complete: true };
+      const READ = { recordIds: ['a'], complete: true };
+      const list = (ids: string[], over: Record<string, unknown> = {}) => ({
+        skill: 'harness/answer_sources',
+        label: { complete: true, sources: ids.map((recordId) => ({ kind: 'indexed', recordId })), unnamedReads: false, ...over },
+      });
+      const at = (seq: number, type: string, data: Record<string, unknown>, attemptId = 'a1') => ({ type, runId: 'r', data, seq, attemptId, writer: 'worker' as const });
+      const events = (entry: unknown, attemptId?: string) => [
+        at(1, 'x.pipeshub.citations.recorded', { skillLabels: [entry] }, attemptId),
+        at(2, 'x.pipeshub.answer.finalized', { label: { complete: false, sources: [] } }),
+      ];
+
+      it('counts when every record of it is one the answer names or was given', () => {
+        expect(withAllNamed(READ, GIVEN, events(list(['a', 'b', 'c'])), 'r')).to.deep.equal({ ...READ, allNamed: true });
+        expect(withAllNamed(undefined, GIVEN, events(list(['b'])), 'r')).to.deep.equal({ recordIds: [], complete: true, allNamed: true });
+      });
+
+      it('is no word otherwise', () => {
+        for (const [why, over] of Object.entries({
+          'a record neither names': events(list(['a', 'z'])),
+          'another attempt': events(list(['a']), 'a0'),
+          'not written with the answer': [...events(list(['a'])).slice(0, 1), at(9, 'x.pipeshub.answer.finalized', {})],
+          'an answer after it': [...events(list(['a'])), at(3, 'x.pipeshub.answer.finalized', {})],
+          'reads it says are left out': events(list(['a'], { unnamedReads: true })),
+          'a list that does not say it': events({ ...list(['a']), label: { complete: true, sources: [] } }),
+          'another entry': events({ ...list(['a']), skill: 'notes' }),
+          'no answer': events(list(['a'])).slice(0, 1),
+        }))
+          expect(withAllNamed(READ, GIVEN, over, 'r'), why).to.deep.equal(READ);
+        expect(withAllNamed(READ, undefined, events(list(['a'])), 'r')).to.deep.equal(READ);
+        const cut = { recordIds: ['a'], complete: false };
+        expect(withAllNamed(cut, GIVEN, events(list(['a'])), 'r')).to.deep.equal(cut);
+      });
+
+      it('is nothing the run read: it adds no record to its own list', () => {
+        expect(sourcesReadOfRun(events(list(['a', 'b'])), 'r')).to.equal(undefined);
+      });
+    });
+
     it('reads a stored one back; a malformed one is never read as complete', () => {
       expect(parseSourcesRead({ recordIds: ['a'], complete: true })).to.deep.equal({ recordIds: ['a'], complete: true });
       expect(parseSourcesRead({ recordIds: ['a', 3], complete: true })).to.deep.equal({ recordIds: ['a'], complete: false });
-      expect(parseSourcesRead({ recordIds: ['a'], complete: true, namesAll: true })).to.deep.equal({ recordIds: ['a'], complete: true, namesAll: true });
-      expect(parseSourcesRead({ recordIds: ['a', 3], complete: true, namesAll: true })).to.deep.equal({ recordIds: ['a'], complete: false });
+      expect(parseSourcesRead({ recordIds: ['a'], complete: true, allNamed: true })).to.deep.equal({ recordIds: ['a'], complete: true, allNamed: true });
+      expect(parseSourcesRead({ recordIds: ['a', 3], complete: true, allNamed: true })).to.deep.equal({ recordIds: ['a'], complete: false });
       expect(parseSourcesRead({ recordIds: ['a'] })).to.deep.equal({ recordIds: ['a'], complete: false });
       expect(parseSourcesRead({})).to.equal(undefined);
       expect(parseSourcesRead('x')).to.equal(undefined);

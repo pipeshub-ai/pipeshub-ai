@@ -90,7 +90,7 @@ describe('the sources of the earlier answers an answer was given', () => {
   });
 
   it('a file is told that all is named where the AI backend said so, and only then; readers of the answer are not', () => {
-    const code = { recordIds: ['a'], readCut: true as const, namesAll: true as const, complete: true };
+    const code = { recordIds: ['a'], readCut: true as const, allNamed: true as const, complete: true };
     expect(sourcesGivenToRun(joinSourcesGiven([code]))).to.deep.equal({ recordIds: ['a'], complete: true });
     expect(parseSourcesGiven(joinSourcesGiven([code]))).to.deep.equal(code);
     expect(sourcesGivenToRun(joinSourcesGiven([code, { recordIds: [], readCut: true, complete: true }])).complete).to.equal(false);
@@ -111,7 +111,7 @@ describe('the sources of the earlier answers an answer was given', () => {
     expect(later).to.deep.equal({ recordIds: ['a'], read: ['b'], readCut: true, tooMany: true, complete: false });
     expect(sourcesGivenToOthers(later)).to.deep.equal({ recordIds: ['a', 'b'], complete: false });
     // Nor are all of them named for a file made from it.
-    expect(by({ sourcesGiven: { ...sourcesGiven, namesAll: true }, sourcesGivenThrough: 0 })).to.not.have.property('namesAll');
+    expect(by({ sourcesGiven: { ...sourcesGiven, allNamed: true }, sourcesGivenThrough: 0 })).to.not.have.property('allNamed');
     // Unknown to its asker too where it was before.
     expect(by({ sourcesGiven: { recordIds: [], complete: false }, sourcesGivenThrough: 0 })).to.not.have.property('tooMany');
     // The pinned turns are what its run got; a command from before the check said how far it read is left as it is.

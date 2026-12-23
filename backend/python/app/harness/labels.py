@@ -65,10 +65,16 @@ from harness_core.provenance.types import (
     WebPage,
     join_all,
 )
-from harness_core.security.labels import AskSource, SourceLabel, join_labels, label_of
+from harness_core.security.labels import (
+    MAX_LABEL_SOURCES,
+    AskSource,
+    SourceLabel,
+    join_labels,
+    label_of,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     from pydantic import JsonValue
 
@@ -92,6 +98,9 @@ CALL_READ: Final = "harness/call_read"
 #: The name under which an attempt says, among its first ``skillLabels``, that it marks whatever it hands the model that
 #: no id names. A worker from before it did says nothing.
 MARKS_UNNAMED: Final = "harness/marks_unnamed"
+#: The name under which a run, right before its answer, lists every record that reached the answer: what no step says of
+#: code it ran. It brings the model nothing, so it is no label of what the run was given. No list: not known.
+ANSWER_SOURCES: Final = "harness/answer_sources"
 SourceKind = Literal["indexed", "attachment", "generated", "live"]
 ToolKind = Literal["records", "none", "public", "opaque"]
 
@@ -242,6 +251,8 @@ def skill_labels(data: Mapping[str, JsonValue]) -> list[TurnLabel]:
         return []
     labels: list[TurnLabel] = []
     for entry in entries:
+        if isinstance(entry, dict) and entry.get("skill") == ANSWER_SOURCES:
+            continue
         label = label_from_wire(entry.get("label")) if isinstance(entry, dict) else None
         labels.append(label if label is not None else unknown_label())
     return labels
@@ -257,6 +268,14 @@ def call_said(call_id: str, *, named: bool) -> dict[str, JsonValue]:
     """The entry of a call's ``skillLabels`` that says whether all it brought the run is named (``CALL_READ``)."""
     label: dict[str, JsonValue] = {"complete": True, "sources": [], UNNAMED_READS_KEY: not named}
     return {"skill": f"{CALL_READ}/{call_id}", "label": label}
+
+
+def answer_sources(records: Collection[str]) -> dict[str, JsonValue] | None:
+    """The ``skillLabels`` entry that lists all that reached an answer (``ANSWER_SOURCES``); none when it can't hold it."""
+    if len(records) > MAX_LABEL_SOURCES:
+        return None
+    sources: list[JsonValue] = [{"kind": "indexed", "recordId": rid} for rid in sorted(records)]
+    return {"skill": ANSWER_SOURCES, "label": {"complete": True, "sources": sources, UNNAMED_READS_KEY: False}}
 
 
 def _is_sub_agent(tool_id: str) -> bool:
@@ -1101,7 +1120,9 @@ __all__ = [
     "citation_sources",
     "described_sources",
     "classify_record",
+    "ANSWER_SOURCES",
     "SUB_AGENTS",
+    "answer_sources",
     "derived_output",
     "classified_source_id",
     "inherited_fields",
