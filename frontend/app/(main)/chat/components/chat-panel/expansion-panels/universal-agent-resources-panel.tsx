@@ -529,9 +529,14 @@ export function UniversalAgentResourcesPanel({
 
   // When internalSearch is turned off, snap tab to 'actions' if currently on a disabled tab.
   const internalSearchEnabled = agentCapabilities.internalSearch;
+  // The "+" menu's Actions switch (toolsets and MCP servers) turns both tabs off the same way.
+  const actionsOn = agentCapabilities.actions !== false;
   const disabledTabs = useMemo<TabValue[]>(
-    () => (!internalSearchEnabled ? ['connectors', 'collections', 'extra'] : []),
-    [internalSearchEnabled]
+    () => [
+      ...(!internalSearchEnabled ? (['connectors', 'collections', 'extra'] as TabValue[]) : []),
+      ...(!actionsOn ? (['actions', 'mcp'] as TabValue[]) : []),
+    ],
+    [internalSearchEnabled, actionsOn]
   );
   const hasExtraTab = extraTab !== null;
   const hiddenTabs = useMemo<TabValue[]>(
@@ -550,6 +555,9 @@ export function UniversalAgentResourcesPanel({
       if (fallback) setTab(fallback);
     }
   }, [disabledTabs, hiddenTabs, tab]);
+
+  // Every tab off (Internal search and Actions both switched off): say so instead of a disabled tab's body.
+  const allTabsOff = TAB_VALUES.every((v) => disabledTabs.includes(v) || hiddenTabs.includes(v));
 
   // ── Filtered views ──
 
@@ -969,8 +977,16 @@ export function UniversalAgentResourcesPanel({
         </IconButton>
       </Flex>
 
+      {allTabsOff && (
+        <Text size="2" role="note" style={{ color: 'var(--slate-11)', padding: 'var(--space-2) var(--space-1)' }}>
+          {t('chat.agentResources.allTabsOff', {
+            defaultValue: 'Internal search and Actions are off. Turn one on in the + menu to choose what this chat uses.',
+          })}
+        </Text>
+      )}
+
       {/* Search (Actions + MCP tabs only) */}
-      {(tab === 'actions' || tab === 'mcp') && (
+      {!allTabsOff && (tab === 'actions' || tab === 'mcp') && (
         <Flex align="center" gap="2" style={{ width: '100%', flexShrink: 0 }}>
           <PanelSearchInput value={search} onChange={setSearch} placeholder={searchPlaceholder} />
         </Flex>
@@ -989,7 +1005,7 @@ export function UniversalAgentResourcesPanel({
       <Flex
         direction="column"
         gap="2"
-        style={{ flex: 1, minHeight: 0, overflowY: 'auto', width: '100%' }}
+        style={{ flex: 1, minHeight: 0, overflowY: 'auto', width: '100%', display: allTabsOff ? 'none' : undefined }}
       >
         {/* Connectors + Collections share one CollectionsTab instance. Switching between the
             two tabs changes filterMode (a prop), which refetches the roots of that origin.
