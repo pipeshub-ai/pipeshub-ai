@@ -46,6 +46,16 @@ const shell = ({ main, side }: { main?: ReactNode; side?: ReactNode }) => (
     </div>
   </Theme>
 );
+const reloadOnceForChunk = vi.hoisted(() => vi.fn());
+vi.mock('@/app/components/ui/error-boundary', () => ({ reloadOnceForChunk }));
+const failScript = (src: string) => {
+  const script = document.createElement('script');
+  script.src = src;
+  script.type = 'text/plain';
+  document.body.appendChild(script);
+  act(() => void script.dispatchEvent(new Event('error')));
+  script.remove();
+};
 const cover = () => document.querySelector<HTMLElement>('[data-route-loading="cover"]');
 const advance = (ms: number) =>
   act(() => {
@@ -63,6 +73,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   belowDesktop = false;
   loaderProps.mockClear();
+  reloadOnceForChunk.mockClear();
   useRouteLoadingStore.setState({ pending: 0 });
 });
 afterEach(() => {
@@ -183,6 +194,19 @@ describe('page-change loader', () => {
     advance(2000);
     expect(document.querySelector('[data-ph-sidebar-slot]')?.innerHTML).toBe('');
     expect(cover()).toBeNull();
+  });
+
+  it('loads the page again when a script of it did not arrive, and not for one lost long before', () => {
+    const { rerender } = render(shell({ main: <p>Old page</p> }));
+    failScript('/_next/static/chunks/other.js');
+    advance(11_000);
+    rerender(shell({ main: <Loading /> }));
+    advance(LOADING_SHOW_DELAY_MS);
+    failScript('https://example.com/widget.js');
+    expect(reloadOnceForChunk).not.toHaveBeenCalled();
+
+    failScript('/_next/static/chunks/app/agents/page.js');
+    expect(reloadOnceForChunk).toHaveBeenCalledTimes(1);
   });
 
   it('both slots loading at once show one loader, in the main column', () => {

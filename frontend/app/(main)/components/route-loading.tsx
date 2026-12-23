@@ -1,8 +1,9 @@
 'use client';
 
-import { createContext, useContext, useEffect, useLayoutEffect, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { Flex } from '@radix-ui/themes';
 import { create } from 'zustand';
+import { reloadOnceForChunk } from '@/app/components/ui/error-boundary';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useDeferredLoading } from '@/app/components/ui/use-deferred-loading';
 import { SidebarBase } from '@/app/components/sidebar';
@@ -83,12 +84,34 @@ function SidebarLoading() {
 const ROUTE_LOADING_TIMING = { minVisibleMs: 0 };
 
 /**
+ * Loads the page again when a script of the page being opened did not arrive (an update replaced the files, or the
+ * network dropped it). Next does not always hand that failure to the error page, and the loader would stay for ever.
+ */
+function useReloadOnLostScript(waiting: boolean) {
+  const [lostAt, setLostAt] = useState(0);
+  useEffect(() => {
+    // A script that fails to load tells only its own element: seen here while the event goes down to it.
+    const onError = (event: Event) => {
+      if (event.target instanceof HTMLScriptElement && event.target.src.includes('/_next/static/')) setLostAt(Date.now());
+    };
+    window.addEventListener('error', onError, true);
+    return () => window.removeEventListener('error', onError, true);
+  }, []);
+  useEffect(() => {
+    // One lost long before belongs to an earlier page.
+    if (!waiting || Date.now() - lostAt > 10_000) return;
+    reloadOnceForChunk(Object.assign(new Error('A script of the page did not load'), { name: 'ChunkLoadError' }));
+  }, [lostAt, waiting]);
+}
+
+/**
  * The main column's page-change loader. It fills the main column only (the column is `position: relative`), never
  * the window, so the sidebar beside it stays on screen and on top.
  */
 export function RouteLoadingCover() {
   const pending = useRouteLoadingStore((s) => s.pending > 0);
   const { visible, exiting: fading } = useDeferredLoading(pending, ROUTE_LOADING_TIMING);
+  useReloadOnLostScript(visible && pending);
   if (!visible) return null;
   // With no minimum there is nothing to wait for: the fade starts in the render that brings the page, not a task
   // later, when the arriving page may still be keeping the main thread busy. The hook then removes the loader.

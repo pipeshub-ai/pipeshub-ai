@@ -52,6 +52,7 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetBuilder,
     ToolsetCategory,
 )
+from app.core.org_context import spawn_detached
 from app.core.org_jobs import for_each_org
 from app.modules.agents.qna.chat_state import ChatState, remember_record_ids
 from app.utils.bounded_cache import SizeBoundedCache
@@ -2258,7 +2259,8 @@ async def _shared_listing(connector_dir: str) -> list[tuple[str, str]] | None:
         kept is None or kept[1].get_loop() is not asyncio.get_running_loop()
         or (kept[1].done() and (kept[1].cancelled() or kept[1].exception()))
     ):
-        kept = _listings[connector_dir] = (now, asyncio.create_task(asyncio.to_thread(_list_stored_files, connector_dir)))
+        listing = spawn_detached(asyncio.to_thread(_list_stored_files, connector_dir), name="stored-files-listing")
+        kept = _listings[connector_dir] = (now, listing)
     # Shielded: a search that is cancelled must not take the listing from the others.
     return await asyncio.shield(kept[1])
 
