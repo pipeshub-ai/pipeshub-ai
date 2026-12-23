@@ -2437,6 +2437,35 @@ describe('Knowledge base page — All Records', () => {
     );
   });
 
+  it.each([
+    ['a filter', () => useKnowledgeBaseStore.getState().setAllRecordsFilter({ authorIds: ['u-priya'] })],
+    ['a search', () => useKnowledgeBaseStore.getState().setAllRecordsSearchQuery('budget')],
+  ])('does not go on from the old list when Next is pressed before the list for %s has come', async (_name, narrow) => {
+    withCollections();
+    let answer: () => void = () => {};
+    const page = { page: 1, limit: 50, totalItems: 60, totalPages: 2, startIndex: 1, endIndex: 50, hasNext: true, hasPrev: false, prevCursor: null };
+    api.hub.getAllRootItems.mockImplementation(async (params?: { cursor?: string; authorIds?: string; q?: string }) => {
+      if (params?.cursor) return hubResponse([CONNECTOR_FILE], { pagination: { ...page, page: 2, hasNext: false, nextCursor: null } });
+      if (!params?.authorIds && !params?.q) return hubResponse([CONNECTOR_FILE], { pagination: { ...page, nextCursor: 'unfiltered2' } });
+      await new Promise<void>((resolve) => (answer = resolve));
+      return hubResponse([CONNECTOR_FILE], { pagination: { ...page, nextCursor: 'filtered2' } });
+    });
+    openAt('/knowledge-base?view=all-records');
+    await screen.findByRole('row', { name: 'Budget.xlsx' });
+
+    act(narrow);
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }));
+
+    await waitFor(() => expect(api.hub.getAllRootItems.mock.calls.length).toBe(2));
+    expect(api.hub.getAllRootItems.mock.calls[1][0]).not.toHaveProperty('cursor');
+    await act(async () => answer());
+    await waitFor(() => expect(useKnowledgeBaseStore.getState().isLoadingAllRecordsTable).toBe(false));
+
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }));
+    await waitFor(() => expect(api.hub.getAllRootItems.mock.calls.at(-1)?.[0]).toMatchObject({ cursor: 'filtered2' }));
+    expect(api.hub.getAllRootItems).not.toHaveBeenCalledWith(expect.objectContaining({ cursor: 'unfiltered2' }), expect.anything());
+  });
+
   it('goes on from an empty page that says more follows instead of showing no records', async () => {
     withCollections();
     const later = hubNode({ id: 'rec-later', name: 'Later.xlsx', origin: 'CONNECTOR', connector: 'GOOGLE_DRIVE' });
