@@ -797,6 +797,54 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
         expect(messages.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal(['stub', 'stub', 'BOB question', 'BOB answer']);
       });
 
+      describe('and which the chat\'s page shows them', () => {
+        const recordsOf = (message: StoredMessage) =>
+          message.citations.map((c) => (c.data?.metadata as { recordId?: string }).recordId);
+        /** Bob's fork where the page shows him the answers whose text is in `texts`. */
+        const forkShown = async (s: Scenario, texts: string[]) => {
+          const source = (await world.backend.store.source({ orgId: s.orgId, sessionId: s.sessionId, actorId: s.bob }))!;
+          const asked: unknown[] = [];
+          const outcome = await forkAs(world, s, s.bob, 'key-1', {
+            shown: (scope) => {
+              asked.push(scope);
+              return Promise.resolve(new Set(source.messages.filter((m) => texts.includes(m.content)).map((m) => m.id!)));
+            },
+          });
+          expect(asked).to.deep.equal([{ orgId: s.orgId, sessionId: s.sessionId, actorId: s.bob }]);
+          return world.backend.messages(outcome.sessionId);
+        };
+
+        it('a turn the page hides from Bob is a stub, though its label passes', async () => {
+          const messages = await forkShown(await labelled(), ['BOB answer']);
+          expect(messages.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal(['stub', 'stub', 'BOB question', 'BOB answer']);
+          expect(JSON.stringify(messages)).to.not.include('ALICE-');
+        });
+
+        it('a turn the page shows him still needs a label that passes', async () => {
+          const messages = await forkShown(await labelled(), ['ALICE-A answer', 'ALICE-B answer', 'ALICE-C answer', 'BOB answer']);
+          expect(messages.map((m) => (m.foreignTurn ? 'stub' : m.content))).to.deep.equal([
+            'ALICE-A question', 'ALICE-A answer', 'stub', 'stub', 'BOB question', 'BOB answer',
+          ]);
+        });
+
+        it('his own answer the page hides keeps every citation, so that the copy hides it too', async () => {
+          const s = await labelled();
+          world.records.revoke(bearer(s.bob), 'rec-X');
+          expect(recordsOf((await forkShown(s, [])).at(-1)!)).to.deep.equal(['rec-X']);
+          const shown = await labelled();
+          world.records.revoke(bearer(shown.bob), 'rec-X');
+          expect(recordsOf((await forkShown(shown, ['BOB answer'])).at(-1)!)).to.deep.equal([]);
+        });
+
+        it('nothing is copied when the page can\'t say', async () => {
+          const s = await labelled();
+          const error = await refusalOf(
+            forkAs(world, s, s.bob, 'key-1', { shown: () => Promise.reject(new Error('the chat could not be read')) }),
+          );
+          expect((error as Error).message).to.equal('the chat could not be read');
+        });
+      });
+
       it('NB-16: a group chat\'s fork (stubOthers) stubs every other person\'s turn whose label passes; no text of it is stored or given to a model', async () => {
         const s = await labelled();
         const outcome = await world.service().fork({

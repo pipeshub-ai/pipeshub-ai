@@ -55,6 +55,8 @@ export interface ForkedMessageFields {
 
 /** A source conversation message as the fork reads it (tool rows, reasoning and the like left behind). */
 export interface ForkSourceMessage {
+  /** The stored row's id, which its chat's page is asked about (`ShownAnswers`). */
+  id?: string;
   messageType: string;
   /** Who sent it (SS2); null: the session's owner. */
   senderId: string | null;
@@ -79,6 +81,11 @@ export interface ForkedMessage {
    * credential, whoever owns the session. Never stored.
    */
   passed?: boolean;
+  /**
+   * The forker's own answer that the chat's page hides from them: its citations are all kept, so that the copy hides
+   * it for what it cites as the page does. Never stored.
+   */
+  hidden?: boolean;
 }
 
 /** What another person's run read, as a copy of its answer keeps it: read as a service agent for them, not for the copier. */
@@ -134,23 +141,30 @@ export function forkTranscript(
   forkerId: string,
   ownerId: string,
   passing: ReadonlySet<string> = new Set(),
+  /** The answers the chat's page shows the forker, by index; undefined: not asked. */
+  shown?: ReadonlySet<string>,
 ): ForkedMessage[] {
   const answerOf = turnAnswers(messages);
   const own = (message: ForkSourceMessage): boolean =>
     (message.senderId ?? ownerId) === forkerId;
   const turns = messages
-    .map((message, index) => ({ message, answer: answerOf[index] }))
+    .map((message, index) => ({ message, index, answer: answerOf[index] }))
     .filter(({ message }) => TURN_MESSAGE_TYPES.has(message.messageType));
   return projectTurns<(typeof turns)[number], ForkedMessage>(
     turns,
     ({ message, answer }) => own(message) || passing.has(String(answer)),
-    ({ message }) => ({
+    ({ message, index }) => ({
       messageType: message.messageType as ForkMessageType,
       content: message.content,
       citations: message.citations,
       fields: copiedFields(message, forkerId, ownerId),
       foreignTurn: false,
       ...(own(message) ? {} : { passed: true }),
+      ...(own(message) &&
+      message.messageType === 'bot_response' &&
+      shown?.has(String(index)) === false
+        ? { hidden: true }
+        : {}),
     }),
     stubPair,
   );
@@ -185,6 +199,18 @@ export function foreignAnswers(
     (message.senderId ?? ownerId) !== forkerId
       ? [{ id: String(index), label: message.label ?? null }]
       : [],
+  );
+}
+
+/** The answers the chat's page shows the forker (`shown`, by row id), by message index as `foreignAnswers` names them. */
+export function shownAnswers(
+  messages: readonly ForkSourceMessage[],
+  shown: ReadonlySet<string>,
+): ReadonlySet<string> {
+  return new Set(
+    messages.flatMap((message, index) =>
+      message.id !== undefined && shown.has(message.id) ? [String(index)] : [],
+    ),
   );
 }
 

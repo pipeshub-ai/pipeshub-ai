@@ -165,6 +165,8 @@ async def execute_search_by_entities(
         linking, scope, match_all=match_all, notes=notes, shortener=shortener,
         record_query=knowledge_graph_policy_in(state).record_query,
     )
+    # The preamble says how many records each name is in: the answer is made from every one it counts.
+    remember_named(state, {key for name in scope.per_name for key in name.record_ids})
     if not scope.virtual_record_ids or any(names_look_alikes(result) for result in linking.results):
         note_unnamed(state)
     _log(linking, scope, started)

@@ -249,6 +249,31 @@ describe('agent-harness projection: RunStreamService', () => {
     }
   });
 
+  it("a sub-agent's run whose answer is hidden as it ends: its last state names no goal; a person's own question stays", async () => {
+    const goalAtEnd = async (over: Partial<HarnessRun>, isHidden: boolean) => {
+      const world = new World('agent_quick_tool_call');
+      const query = String(world.run.input?.query);
+      const sink = new Sink();
+      const handle = world.service.open({ run: { ...world.run, ...over }, audience: 'owner' }, sink);
+      world.commit(world.journal.events.find((e) => e.type === 'x.pipeshub.answer.finalized')!.seq);
+      await settle();
+      world.hidden.resolves(isHidden);
+      world.commit(Number.MAX_SAFE_INTEGER);
+      await handle.done;
+      const states = sink
+        .frames()
+        .filter((f) => f.type === 'STATE_SNAPSHOT')
+        .map((f) => f['snapshot'] as Record<string, unknown>)
+        .filter((state) => state['run_id'] === world.run.runId && 'goal_description' in state);
+      return { goal: states.at(-1)!['goal_description'], query };
+    };
+    const child = { parent: { runId: 'run-root' } } as Partial<HarnessRun>;
+    expect((await goalAtEnd(child, true)).goal).to.equal('');
+    expect((await goalAtEnd(child, false)).goal).to.not.equal('');
+    const own = await goalAtEnd({}, true);
+    expect(own.goal).to.equal(own.query);
+  });
+
   it('T2: a new message\'s first delta waits for the journal, so a consumed steering input is shown before it', async () => {
     const world = new World('agent_steered_during_tool', 3);
     const sink = new Sink();

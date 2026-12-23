@@ -57,6 +57,42 @@ describe('sourcesRead: what a durable run read', () => {
       expect(read?.complete).to.equal(false);
     });
 
+    describe('what earlier turns told it', () => {
+      const label = (...ids: string[]) => ({ complete: true, sources: ids.map((recordId) => ({ kind: 'indexed', recordId })) });
+      const given = (...labels: unknown[]) =>
+        ({
+          type: 'x.pipeshub.memory.recalled',
+          runId: 'r',
+          data: { entries: labels.map((l, i) => ({ memoryId: `m${i}`, scope: 'user', kind: 'fact', label: l })), chars: 1, truncated: false },
+        }) as Pick<JournalEvent, 'type' | 'runId' | 'data'>;
+      const found = (...labels: unknown[]) => recorded('r', { callId: 'c1', skillLabels: labels.map((l) => ({ memory: 'm', label: l })) });
+
+      for (const [how, told] of [['given', given], ['looked up', found]] as const) {
+        it(`a memory it was ${how} counts with the records it was learned from`, () => {
+          expect(sourcesReadOfRun([told(label(PRIVATE), label('rec-b'))], 'r')).to.deep.equal({ recordIds: ['rec-b', PRIVATE], complete: true });
+          // One a person typed, or that a turn learned without reading anything, adds nothing.
+          expect(sourcesReadOfRun([told(label())], 'r')).to.equal(undefined);
+        });
+
+        it(`a memory it was ${how} whose sources are not known leaves it incomplete`, () => {
+          const live = { complete: true, sources: [{ kind: 'live', connector: 'DRIVE', externalRecordId: 'f' }] };
+          for (const unknown of [{ complete: false, sources: [] }, null, undefined, { sources: 'x' }, live])
+            expect(sourcesReadOfRun([told(label(PRIVATE), unknown)], 'r')).to.deep.equal({ recordIds: [PRIVATE], complete: false });
+        });
+      }
+
+      it("another run's memories are not its own, and an unreadable list is not known", () => {
+        expect(sourcesReadOfRun([{ ...given(label(PRIVATE)), runId: 'other' }], 'r')).to.equal(undefined);
+        expect(sourcesReadOfRun([{ ...given(), data: {} }], 'r')).to.deep.equal({ recordIds: [], complete: false });
+      });
+
+      it('they do not change whom the run read as', () => {
+        const asAgent = recorded('r', { records: { v1: { id: 'a' } }, asAgent: true });
+        expect(sourcesReadOfRun([given(label('m')), asAgent], 'r')).to.deep.equal({ recordIds: ['a', 'm'], complete: true, asAgent: true });
+        expect(sourcesReadOfRun([given(label('m'))], 'r')).to.deep.equal({ recordIds: ['m'], complete: true });
+      });
+    });
+
     it('a run that named no record read none only where its journal can say so', () => {
       const event = (type: string, data: Record<string, unknown> = {}, runId = 'r') => ({ type, runId, data }) as never;
       const none = { recordIds: [], complete: true };
@@ -175,6 +211,60 @@ describe('sourcesRead: what a durable run read', () => {
       expect(transcript.kind).to.equal('answer');
       if (transcript.kind !== 'answer') return;
       expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds: [PRIVATE], complete: true });
+    });
+
+    it('an answer written from a memory alone, with no tool call, carries what the memory was learned from', async () => {
+      const recalled = (complete: boolean) =>
+        workerEvent(
+          'x.pipeshub.memory.recalled',
+          {
+            entries: [{ memoryId: 'm1', scope: 'user', kind: 'fact', label: { complete, sources: complete ? [{ kind: 'indexed', recordId: PRIVATE }] : [] } }],
+            chars: 10,
+            truncated: false,
+          },
+          { critical: false },
+        );
+      for (const [complete, recordIds] of [[true, [PRIVATE]], [false, []]] as const) {
+        const transcript = await ending([recalled(complete)]);
+        if (transcript.kind !== 'answer') throw new Error('expected an answer');
+        expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds, complete });
+      }
+    });
+
+    describe('a memory counts by its own sources, whatever else the run was given', () => {
+      const memory = (...ids: string[]) =>
+        workerEvent(
+          'x.pipeshub.memory.recalled',
+          {
+            entries: [{ memoryId: 'm1', scope: 'user', kind: 'fact', label: { complete: true, sources: ids.map((recordId) => ({ kind: 'indexed', recordId })) } }],
+            chars: 10,
+            truncated: false,
+          },
+          { critical: false },
+        );
+      /** The normal mode searches before its model runs: what it found is journaled with no call. */
+      const searchedFirst = workerEvent('x.pipeshub.citations.recorded', { records: { v1: { id: 'rec-open' } } }, { critical: false });
+      const listOf = async (...events: Parameters<typeof ending>[0]) => {
+        const transcript = await ending(events);
+        if (transcript.kind !== 'answer') throw new Error('expected an answer');
+        return transcript.completion.sourcesRead;
+      };
+
+      // Agent mode searches only by a call: with its searches off, or on and none called, its journal is the same.
+      it('agent mode, searches off or on and unused, nothing picked: the memory is all it was given', async () => {
+        expect(await listOf(memory(PRIVATE))).to.deep.equal({ recordIds: [PRIVATE], complete: true });
+      });
+
+      it('normal mode: the memory counts beside what the search before the model found', async () => {
+        expect(await listOf(searchedFirst, memory(PRIVATE))).to.deep.equal({ recordIds: [PRIVATE, 'rec-open'].sort(), complete: true });
+        expect(await listOf(searchedFirst)).to.deep.equal({ recordIds: ['rec-open'], complete: true });
+      });
+
+      it('a memory without sources adds none, in either', async () => {
+        expect((await listOf(memory()))?.recordIds ?? []).to.deep.equal([]);
+        expect((await listOf(memory()))?.complete ?? true).to.equal(true);
+        expect(await listOf(searchedFirst, memory())).to.deep.equal({ recordIds: ['rec-open'], complete: true });
+      });
     });
 
     it("a child whose call recorded nothing leaves its parent's list incomplete, unless the child's label is whole", async () => {
