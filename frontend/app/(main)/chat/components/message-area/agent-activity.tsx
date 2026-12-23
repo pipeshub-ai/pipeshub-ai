@@ -848,6 +848,8 @@ const NOTICE_KEYS: Record<string, string> = {
   engine_unavailable: 'chatStream.admission.engineUnavailable',
   // SIGNGAP: the person's own Claude account could not be carried here; the task ran on the org's account.
   signin_unavailable: 'agentActivity.notice.signinUnavailable',
+  // The memory policy or the person's switch could not be read as the turn started: it went without memory.
+  memory_unavailable: 'agentActivity.notice.memoryUnavailable',
   // CH-01: an attempt died under the task (a sandbox or server restart) and the next one carried it on.
   resumed: 'agentActivity.notice.resumed',
   // G-03: nothing the answer says was done was actually done.
