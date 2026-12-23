@@ -94,7 +94,11 @@ export class IamService {
     }
   }
 
-  async getUserByEmail(email: string, authServiceToken: string) {
+  async getUserByEmail(
+    email: string,
+    authServiceToken: string,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each caller reads the fields it needs
+  ): Promise<{ statusCode: number; data: Record<string, any> }> {
     try {
       const config = {
         method: 'get',
