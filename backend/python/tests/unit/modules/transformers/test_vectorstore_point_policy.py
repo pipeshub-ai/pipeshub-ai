@@ -111,6 +111,54 @@ def test_pipe_led_prose_after_a_blank_line_keeps_its_sentence_points(monkeypatch
     assert len(docs) > 1 and docs[-1].metadata["isBlock"]
 
 
+LONG_TABLE = "| Region | Q1 | Q2 |\n| --- | --- | --- |\n" + "\n".join(
+    f"| Acme Inc. East {i} | {i}.5 | {i}.25 |" for i in range(400)
+)
+
+
+def _local_window(limit: int) -> "vs._Window":
+    # A local model's window: counted by its own tokenizer, here cl100k plus the two special tokens.
+    return vs._Window(limit, lambda texts: [vs._token_len(t) + 2 for t in texts])
+
+
+@pytest.mark.parametrize("policy", [None, "W"])
+def test_a_table_over_the_local_window_gets_row_pieces_that_repeat_the_header(
+    policy: str | None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window = _local_window(512)
+    docs = _points(policy, monkeypatch, LONG_TABLE, window=window)
+    *pieces, block = docs
+    assert block.page_content == LONG_TABLE and block.metadata["isBlock"]
+    assert len(pieces) > 1
+    head = "| Region | Q1 | Q2 |\n| --- | --- | --- |\n"
+    assert all(p.page_content.startswith(head) and not p.metadata["isBlock"] for p in pieces)
+    assert all(window.count([p.page_content])[0] <= window.limit for p in pieces)
+    rows = [line for p in pieces for line in p.page_content.split("\n")[2:]]
+    assert rows == LONG_TABLE.split("\n")[2:]  # every row once, whole and in order
+
+
+def test_a_table_inside_the_local_window_stays_one_point(monkeypatch: pytest.MonkeyPatch) -> None:
+    docs = _points(None, monkeypatch, TABLE_TEXT, window=_local_window(1024))
+    assert [(d.page_content, d.metadata["isBlock"]) for d in docs] == [(TABLE_TEXT, True)]
+
+
+def test_prose_before_a_table_keeps_its_sentence_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = LONG + "\n| a | b |\n| --- | --- |\n| 1 | 2 |"
+    docs = _points(None, monkeypatch, text)
+    sentences = [d.page_content for d in docs if not d.metadata["isBlock"]]
+    assert len(sentences) == 20 and all("|" not in s for s in sentences)
+    assert docs[-1].page_content == text
+
+
+def test_table_parts_split_the_lead_the_header_and_the_rows() -> None:
+    assert vs._table_parts(TABLE_TEXT) == (
+        "Chart: Sales by region (bar)\nCategory axis: Region.",
+        "| Region | Q1 | Q2 |\n| --- | --- | --- |",
+        "\n".join(f"| Acme Inc. East {i} | {i}.5 | {i}.25 |" for i in range(30)),
+    )
+    assert vs._table_parts(LONG) is None
+
+
 @pytest.mark.parametrize("raw", ["", "x", "D"])
 def test_unknown_policy_falls_back_to_a(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
     monkeypatch.setenv("EMBED_POINT_POLICY", raw)

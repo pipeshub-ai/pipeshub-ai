@@ -114,16 +114,15 @@ class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
                     continue
                 try:
                     prov = self._generate_prov(frame, slide_ind, text, size)
+                    item = doc.add_text(label=DocItemLabel.TEXT, text=text, parent=group, prov=prov)
+                    if hidden or hidden_slide:
+                        item.content_layer = ContentLayer.INVISIBLE  # as Docling keeps hidden shapes and slides
                 except MemoryError:
                     raise
-                except Exception as exc:  # a frame with a malformed position skips this diagram only
+                except Exception as exc:  # a malformed frame (position, or an item Docling refuses) skips this diagram only
                     logger.warning(
                         "pptx.diagram_text_skipped", extra={"slide_number": slide_ind + 1, "error_type": type(exc).__name__},
                     )
-                    continue
-                item = doc.add_text(label=DocItemLabel.TEXT, text=text, parent=group, prov=prov)
-                if hidden or hidden_slide:
-                    item.content_layer = ContentLayer.INVISIBLE  # as Docling keeps hidden shapes and slides
         return doc
 
     def _diagram_frames(self, shapes: Any, *, hidden: bool) -> Any:  # noqa: ANN401 - python-pptx shapes
@@ -282,9 +281,10 @@ def _categories(axis: Any, x_chart: Any, *, date1904: bool, limit: int) -> tuple
         # A level's point idx is the first leaf it spans; the first level is the leaves'. One label per idx, so
         # duplicate indexes in a crafted part cost nothing per leaf.
         # A parent label repeats on every leaf it spans, so it is cut like a series name: a long one costs no more
-        # than that per row.
-        by_idx = [dict(sorted((int(pt.get("idx")), _cut(pt.findtext(qn("c:v")) or "", MAX_CHART_LABEL_CHARS))
-                              for pt in _xp(lvl, "./c:pt")))
+        # than that per row. A leaf label is kept whole (its tail may be what tells two rows apart); a row too long
+        # for a block is cut when the block is built.
+        leaf_level = levels[0]
+        by_idx = [dict(sorted((int(pt.get("idx")), _parent_or_leaf(pt, lvl is leaf_level)) for pt in _xp(lvl, "./c:pt")))
                   for lvl in reversed(levels)]
         whole = max(declared, max((max(level) + 1 for level in by_idx if level), default=0))
         parents, leaves, labels = [(list(level), level) for level in by_idx[:-1]], by_idx[-1], []
@@ -302,6 +302,11 @@ def _categories(axis: Any, x_chart: Any, *, date1904: bool, limit: int) -> tuple
     if axis is not None and _dates(axis, cat):
         labels = [_serial_to_iso(label, date1904) if label else label for label in labels]
     return labels, declared
+
+
+def _parent_or_leaf(pt: Any, leaf: bool) -> str:  # noqa: ANN401
+    text = pt.findtext(qn("c:v")) or ""
+    return text if leaf else _cut(text, MAX_CHART_LABEL_CHARS)
 
 
 def _spanning(starts: list[int], labels: dict[int, str], leaf: int) -> str:

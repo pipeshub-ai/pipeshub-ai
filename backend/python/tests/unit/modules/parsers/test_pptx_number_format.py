@@ -87,3 +87,27 @@ def test_a_huge_value_or_format_never_raises() -> None:
 )
 def test_review_cases_show_what_the_slide_shows_or_the_stored_value(raw: str, code: str | None, shown: str) -> None:
     assert format_number(raw, code) == shown
+
+
+@pytest.mark.parametrize(
+    ("raw", "code", "shown"),
+    [
+        # An empty first section does not hide the zero or negative section.
+        ("0", ';General;"zero"', "zero"),
+        ("-5", ';"minus "0', "minus 5"),
+        ("5", ';General;"zero"', "5"),
+        # A condition picks the section by value: shown as stored, even around General.
+        ("5", '[>=100]General" kg";General" lb"', "5"),
+        ("5", "[h]General", "5"),
+        # Scientific notation past the double range: shown as stored, not INF or zero.
+        ("1e400", "0.00E+00", "1e400"),
+        ("1e-400", "0.00E+00", "1e-400"),
+        ("12300", "0.00E+00", "1.23E+04"),
+        # Decimal overflow while scaling or converting to a date: shown as stored.
+        ("1e999999", "yyyy-mm-dd hh:mm:ss", "1e999999"),
+        ("1e999999", "0%", "1e999999"),
+        ("1e999999", "0,", "1e999999"),
+    ],
+)
+def test_unrendered_or_out_of_range_values_show_as_stored(raw: str, code: str, shown: str) -> None:
+    assert format_number(raw, code) == shown

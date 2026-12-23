@@ -428,6 +428,55 @@ def test_a_diagram_frame_with_a_malformed_position_is_skipped_and_the_deck_conve
     assert "SURVIVOR qzpos" in texts
 
 
+def _refuse_diagram_item(monkeypatch: pytest.MonkeyPatch, error: type[BaseException]) -> None:
+    from docling_core.types.doc.document import DoclingDocument
+
+    real = DoclingDocument.add_text
+
+    def add_text(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if "qzbaditem" in kwargs.get("text", ""):
+            raise error("refused")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(DoclingDocument, "add_text", add_text)
+
+
+def test_a_diagram_item_docling_refuses_is_skipped_and_the_deck_converts(monkeypatch: pytest.MonkeyPatch) -> None:
+    prs, slide = _deck()
+    slide.shapes.add_textbox(0, 0, 10, 10).text_frame.text = "SURVIVOR qzitem"
+    _diagram(slide, _data(["<a:r><a:t>Node qzbaditem</a:t></a:r>"]))
+    _refuse_diagram_item(monkeypatch, ValueError)
+    texts = "\n".join(_texts(prs))
+    assert "SURVIVOR qzitem" in texts
+    assert "qzbaditem" not in texts
+
+
+def test_running_out_of_memory_while_adding_a_diagram_item_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    prs, slide = _deck()
+    _diagram(slide, _data(["<a:r><a:t>Node qzbaditem</a:t></a:r>"]))
+    _refuse_diagram_item(monkeypatch, MemoryError)
+    with pytest.raises(RuntimeError) as failed:  # Docling's pipeline wraps what the backend raises
+        _texts(prs)
+    assert isinstance(failed.value.__cause__, MemoryError)
+
+
+def test_long_multi_level_leaf_labels_stay_whole_so_rows_stay_distinct() -> None:
+    from app.modules.parsers.pptx import chart_smartart
+
+    chart = _multilevel_chart(4, 0)
+    leaves, parent = chart._chartSpace.xpath("//c:multiLvlStrCache/c:lvl")
+    leaf_values = leaves.xpath("./c:pt/c:v")
+    leaf_values[0].text = "L" * 85 + "-East"
+    leaf_values[1].text = "L" * 85 + "-West"
+    plot = chart._chartSpace.chart.plotArea.xpath("./c:barChart")[0]
+    labels, _ = chart_smartart._categories(None, plot, date1904=False, limit=5)
+    assert labels[:2] == ["G0 / " + "L" * 85 + "-East", "G0 / " + "L" * 85 + "-West"]
+    blocks = chart_smartart.chart_text(chart, 1)
+    assert all(len(block) <= chart_smartart.CHART_BLOCK_CHARS for block in blocks)
+    text = "\n".join(blocks)
+    assert "-East" in text and "-West" in text
+
+
 def test_running_out_of_memory_while_naming_the_chart_type_fails_instead_of_falling_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

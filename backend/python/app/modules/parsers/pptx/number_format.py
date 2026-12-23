@@ -36,17 +36,21 @@ def format_number(raw: str, code: str | None, *, date1904: bool = False) -> str:
         return raw
     try:
         return _format(value, (code or "")[:_MAX_FORMAT_CHARS], date1904=date1904) or _general(value)
-    except (InvalidOperation, ValueError, OverflowError):
+    except (ValueError, ArithmeticError):  # ArithmeticError: decimal's Overflow and InvalidOperation, OverflowError
         return raw
 
 
 def _general(value: Decimal) -> str:
     # Office shows at most 15 significant digits; a cached 0.30000000000000004 reads 0.3.
+    shown = Decimal(format(_double(value), ".15g")).normalize()
+    return format(shown, "f")
+
+
+def _double(value: Decimal) -> float:
     as_float = float(value)
     if not math.isfinite(as_float) or (as_float == 0 and value != 0):
         raise ValueError("value outside the double range")  # Office cannot show it either: shown as stored
-    shown = Decimal(format(as_float, ".15g")).normalize()
-    return format(shown, "f")
+    return as_float
 
 
 def _sections(code: str) -> list[str]:
@@ -70,8 +74,6 @@ def _sections(code: str) -> list[str]:
 def _format(value: Decimal, code: str, *, date1904: bool) -> str | None:
     """The shown text, or None to show the value as General."""
     sections = _sections(code)
-    if not sections[0].strip():
-        return None
     sign = ""
     if value < 0 and len(sections) > 1:
         section, value = sections[1], -value
@@ -81,6 +83,8 @@ def _format(value: Decimal, code: str, *, date1904: bool) -> str | None:
         section = sections[0]
         if value < 0:
             sign, value = "-", -value
+    if not section.strip() or _unrendered_tag(section):
+        return None
     general = _GENERAL.search(section)
     if general and section[:general.start()].count('"') % 2 == 0:
         # General is a token: the section's text around it stays ("General;-General", "[Red]General").
@@ -91,10 +95,6 @@ def _format(value: Decimal, code: str, *, date1904: bool) -> str | None:
     unquoted: list[str] = []  # characters outside quotes and escapes: only these can be date or fraction codes
     for quoted, escaped, tag, exponent, char in _TOKEN.findall(section):
         if tag:
-            if tag[:1] in "<>=":
-                return None  # a condition picks the section by value: not rendered
-            if not tag.lower().strip("hms"):
-                return None  # elapsed time ([h], [mm], [ss]) is a duration, never a date: not rendered
             if tag.startswith("$"):
                 pieces.append((False, tag[1:].split("-")[0]))
             continue  # a colour or a locale
@@ -131,6 +131,17 @@ def _format(value: Decimal, code: str, *, date1904: bool) -> str | None:
     return (sign + prefix + _digits(value, pattern) + suffix).strip() or None
 
 
+def _unrendered_tag(section: str) -> bool:
+    for _, _, tag, _, _ in _TOKEN.findall(section):
+        if not tag:
+            continue
+        if tag[0] in "<>=":
+            return True  # a condition picks the section by value: not rendered
+        if not tag.lower().strip("hms"):
+            return True  # elapsed time ([h], [mm], [ss]) is a duration, never a date: not rendered
+    return False
+
+
 def _plain_text(part: str) -> str:
     """The literal text of a part of a section: its characters, quoted and escaped text and currency symbols."""
     texts = []
@@ -147,7 +158,7 @@ def _digits(value: Decimal, pattern: str) -> str:
     if "E" in pattern:  # the exponent token is stored upper case
         mantissa = pattern.split("E")[0]
         decimals = sum(c in _PLACEHOLDERS for c in mantissa.partition(".")[2])
-        return f"{float(value):.{min(decimals, _MAX_DIGITS)}E}"  # float: a two-digit exponent, as Office shows
+        return f"{_double(value):.{min(decimals, _MAX_DIGITS)}E}"  # float: a two-digit exponent, as Office shows
     whole, _, fraction = pattern.partition(".")
     most = sum(c in _PLACEHOLDERS for c in fraction)
     least = fraction.count("0")
