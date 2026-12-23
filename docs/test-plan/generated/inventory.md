@@ -760,6 +760,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/fu2-failed-call-retraction.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/ga05-run-digest.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/ga07-connect-wait.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/projection/live-sources.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/live-transport.redis.itest.ts` integration
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/livebus.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/ma1-model-projection.test.ts` unit
