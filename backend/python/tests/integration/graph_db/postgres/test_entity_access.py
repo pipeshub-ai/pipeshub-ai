@@ -390,7 +390,7 @@ async def test_the_apps_a_user_reaches(w: World) -> None:
     await context_world(w)
     got = await w.p.get_entity_access_context("uid-c1", w.org)
     assert got["user_key"] == "c1" and {a["id"]: a["type"] for a in got["apps"]} == {"conn": "JIRA", "appl": "SLACK", "kb": "KB", "src": "DRIVE"}      # hidden, other org's and unlinked ones out
-    assert next(a for a in got["apps"] if a["id"] == "kb") == {"id": "kb", "name": "KB1", "type": "KB", "permissionModel": None}
+    assert next(a for a in got["apps"] if a["id"] == "kb") == {"id": "kb", "name": "KB1", "type": "KB", "permissionModel": None, "accessLimit": None}
     assert {a["id"] for a in (await w.p.get_entity_access_context("uid-c1", w.org, source_ids=["conn", "hid", "nolink"]))["apps"]} == {"conn", "hid"}      # named, but only what they reach
     assert {a["id"] for a in (await w.p.get_entity_access_context("uid-c1", w.org, exclude_app_ids=frozenset({"conn", "kb"})))["apps"]} == {"appl", "src"}
     assert {a["id"] for a in (await w.p.get_entity_access_context("uid-c1", w.org, source_ids=["conn"], exclude_app_ids=frozenset({"conn"})))["apps"]} == set()
