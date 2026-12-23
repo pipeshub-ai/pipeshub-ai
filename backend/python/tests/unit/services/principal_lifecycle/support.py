@@ -144,6 +144,13 @@ class FakeGraph:
     ) -> dict | None:
         return self.edge(collection, from_collection, from_id, to_collection, to_id)
 
+    async def external_memberships_kept(self, memberships: list[tuple], transaction: str | None = None) -> list[tuple]:
+        """Only the person's own grant on a live record of the app."""
+        return [
+            (coll, key, app) for coll, key, app in memberships
+            if any(k[:4] == ("permission", coll, key, "records") and self.docs["records"][k[4]]["connectorId"] == app for k in self.edges)
+        ]
+
     async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict]:
         return [
             {"teamId": k[4], "role": props.get("role")} for k, props in self.edges.items()
@@ -155,7 +162,7 @@ class FakeGraph:
         assert match.direction == "in"
         out: dict[str, list[str]] = {}
         for (ec, fc, fk, tc, tk) in self.edges:
-            if ec == match.collection and tc == collection and tk in keys:
+            if ec == match.collection and tc == collection and tk in keys and match.other_collection in (None, fc):
                 out.setdefault(tk, []).append(f"{fc}/{fk}")
         return out
 

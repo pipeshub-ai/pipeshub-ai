@@ -15,6 +15,7 @@ from app.scripts import (
     content_document_dates,
     kg_record_people,
     kg_taxonomy,
+    leftover_memberships,
     named_entity_reextract,
 )
 
@@ -27,6 +28,7 @@ class _Stop(ValueError):
     (content_document_dates, "backfill_content_dates", ["--org", "org-7"]),
     (named_entity_reextract, "queue_reextractions", ["--org", "org-7"]),
     (kg_record_people, "backfill", ["backfill", "--org", "org-7"]),
+    (leftover_memberships, "remove_leftover_memberships", ["--org", "org-7"]),
     (kg_taxonomy, "run", ["duplicates", "--org", "org-7"]),
 ])
 async def test_the_work_runs_under_the_org_given(monkeypatch: pytest.MonkeyPatch, module, work: str, argv: list[str]) -> None:

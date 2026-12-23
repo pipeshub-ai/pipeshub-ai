@@ -14,6 +14,7 @@ import pytest
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.core.org_context import OrgContext, bind
+from app.scripts.leftover_memberships import remove_leftover_memberships
 from app.services.messaging.kafka.handlers.entity import EntityEventService
 from app.services.principal_lifecycle.user_handover import (
     give_back_handover,
@@ -483,6 +484,14 @@ async def a_collection_given_back_leaves_the_heir_what_they_had(graph: Any, org_
             assert (of_heir or {}).get("role") == role_before
             assert await graph.get_edge(keys["heir"], users, kb, apps, membership, raise_on_error=True) is None
             assert (await graph.get_edge(keys["gone"], users, kb, apps, permission, raise_on_error=True))["role"] == "OWNER"
+
+            # The operator command on what an earlier give-back left: only the heir's membership goes, and only with apply.
+            await graph.ensure_app_membership(keys["heir"], users, kb, is_external=False)
+            for apply in (False, True):
+                result = await remove_leftover_memberships(graph, org_id, apply=apply)
+                assert result["found"] == ([] if had else [{"collection": kb, "user": keys["heir"]}]), result
+                assert await reads("heir", files) is (had or not apply)
+            assert (await reads("gone", files), await reads("stranger", files)) == (True, False)
         finally:
             await graph.delete_nodes_and_edges([old, new], records)
             await graph.delete_nodes_and_edges([kb], apps)

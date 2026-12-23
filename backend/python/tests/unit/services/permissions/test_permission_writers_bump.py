@@ -189,6 +189,7 @@ NO_BUMP = {
     ),
     "services/principal_lifecycle/user_handover.py::write": "the writes of `_give_back_team`, which bumps after the commit, and `_give_back_item`",
     "services/principal_lifecycle/user_handover.py::_give_back_item": "`give_back_handover` bumps once the items are back, or when one failed",
+    "scripts/leftover_memberships.py::write": "an operator's removal of a leftover membership: `remove` bumps after the commit",
     # The harness's versioned agents (update_agent writes through the draft).
     "harness/knowledge/directory.py::_erase": (
         "publication edges of a container being deleted or an org being erased; no viewer scope reads publications "
