@@ -9,6 +9,7 @@ import json
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
+from uuid import uuid4
 
 import pytest
 
@@ -49,6 +50,7 @@ from app.harness.labels import (
     unknown_label,
 )
 from app.harness.presentation import PipesHubPresenter
+from app.harness.web_reachability import PageReview, mark_org_only_reads
 from app.models.entities import ArtifactType
 from app.modules.agents.privacy.ledger import remember_named
 from app.services.artifact_registry.access import ArtifactNotFoundError
@@ -63,9 +65,16 @@ from harness_core.interactions.ports import RunBinding
 from harness_core.journal.types import InputArtifactRef
 from harness_core.kernel.core.messages import AssistantMessage
 from harness_core.kernel.core.types import ToolCall, ToolResult
+from harness_core.kernel.hooks.events import HookEvent
+from harness_core.kernel.hooks.middleware.context import (
+    ToolCallContext,
+    ToolResultContext,
+)
+from harness_core.kernel.hooks.registry import HookRegistry
 from harness_core.logs import HarnessLog
 from harness_core.memories import MEMORY_LABEL_PREFIX
 from harness_core.security.labels import SourceLabel, file_records, named_records
+from harness_core.security.reachability import PublicReachability
 from harness_core.testing.contracts.source_ledger import (
     ATTEMPT,
     EARLIER,
@@ -73,7 +82,14 @@ from harness_core.testing.contracts.source_ledger import (
     Stream,
 )
 from harness_core.testing.engines.durable import engine_profile
+from harness_core.tools.base import ToolOutput
 from harness_core.tools.registry import ToolRegistry
+from harness_core.tools.tags import (
+    TAG_SINK_EXTERNAL,
+    TAG_SINK_NONE,
+    TAG_SINK_SELF,
+    Tag,
+)
 from harness_core.workspace.forks import session_scope
 from harness_core.workspace.memory import InMemoryBinaryObjectStore
 from tests.unit.harness.assembly import world as w
@@ -908,6 +924,129 @@ async def test_an_answer_that_ran_code_lists_all_that_reached_it_and_nothing_whe
 
     await turn.sub_agent("coding_agent", "mcp_atlassian_search", "run_code")
     assert turn.presenter._answer_sources() is None
+
+
+def _page(url: str | None, **more: object) -> str:
+    return json.dumps({"ok": True, "result_type": "url_content", **({"url": url} if url else {}), "blocks": [], **more})
+
+
+def _addressed(turn: _Turn, entries: list[str] | None) -> HookRegistry:
+    """The hooks of a run whose organization declares `entries` as its own addresses; `None`: they can't be read."""
+
+    async def reachability() -> PublicReachability:
+        if entries is None:
+            raise RuntimeError("not read")
+        return PublicReachability.of(entries)
+
+    async def resolve(host: str) -> list[str]:
+        return {"wiki.example.com": ["203.0.113.4"], "docs.example.org": ["151.101.0.223"]}[host]
+
+    hooks = HookRegistry()
+    mark_org_only_reads(hooks, PageReview(reachability, resolve), turn.state)
+    return hooks
+
+
+def _scope(name: str) -> Any:  # noqa: ANN401
+    """The scope of a call as `resolve_tool_name` reads it, whichever agent of the run makes it."""
+    tools = SimpleNamespace(has_path=lambda _path: True, resolve=lambda _path: SimpleNamespace(name=name))
+    return SimpleNamespace(turn=SimpleNamespace(run=SimpleNamespace(runtime=SimpleNamespace(tool_registry=tools))))
+
+
+async def _fetched(hooks: HookRegistry, content: str, *, name: str = "dynamic__fetch_url", success: bool = True) -> None:
+    _ = await hooks.on(HookEvent.POST_TOOL_USE).dispatch(ToolResultContext(
+        tool_path="/dynamic/fetch_url", tool_use_id=uuid4(), tool_response=ToolOutput(success=success, data=content),
+        scope=_scope(name),
+    ))
+
+
+async def _runs_code(hooks: HookRegistry, *tags: Tag, denied: bool = False) -> None:
+    ctx = ToolCallContext(tool_path="/toolsets/coding_sandbox/run_code", tool_input={}, tags=tags)
+    if denied:
+        ctx.deny("no")
+    _ = await hooks.on(HookEvent.PRE_TOOL_USE).dispatch(ctx)
+
+
+def _whole(turn: _Turn) -> tuple[bool, bool, bool]:
+    """Whether the run, a file made now and an answer written now each name all that reached them."""
+    return turn.every() is not None, request_sources(turn.state) is not None, turn.presenter._answer_sources() is not None
+
+
+OWN_PAGES = [
+    (["203.0.113.0/24"], _page("https://wiki.example.com/plan")),
+    (["*.example.com"], _page("https://wiki.example.com/plan")),
+    # An address no lookup answers for, a result that names no page, and a list that can't be read: not checked.
+    (["203.0.113.0/24"], _page("https://gone.example.net/")),
+    (["wiki.example.com"], _page(None)),
+    (None, _page("https://docs.example.org/3/")),
+]
+
+
+@pytest.mark.parametrize(("entries", "content"), OWN_PAGES, ids=["a-range", "a-name", "unresolved", "no-address", "unread"])
+@pytest.mark.parametrize(("agent", "tools"), [
+    ("web_agent", ("dynamic__fetch_url",)), ("coding_agent", ("dynamic__fetch_url", "web_agent", "run_code")),
+])
+async def test_a_sub_agent_s_page_from_an_address_only_the_organization_reaches_leaves_the_run_unnamed(
+    entries: list[str] | None, content: str, agent: str, tools: tuple[str, ...],
+) -> None:
+    turn = _Turn()
+    hooks = _addressed(turn, entries)
+    await turn.sub_agent(*SEARCHED, reads=["rec-1"])
+    await turn.sub_agent("coding_agent", "run_code")
+    assert _whole(turn) == (True, True, True)
+    call, invocation = turn.asked(agent)
+    await _fetched(hooks, content)
+    turn.worked(*tools, agent)
+    # A file made while the sub-agent is still at work is not said to be whole either.
+    assert request_sources(turn.state) is None
+    await turn.answered(call)
+    _outcome(turn.stream, turn.run_id, invocation, "ok")
+    assert _whole(turn) == (False, False, False)
+
+
+@pytest.mark.parametrize(("entries", "content", "success"), [
+    (["203.0.113.0/24"], _page("https://docs.example.org/3/"), True),
+    (["wiki.example.com"], _page("https://gone.example.net/"), True),
+    ([], _page("https://wiki.example.com/plan"), True),
+    ([], _page(None), True),
+    (["203.0.113.0/24"], json.dumps({"ok": False, "error_type": "blocked"}), True),
+    (None, json.dumps({"ok": False, "error_type": "blocked"}), True),
+    (["203.0.113.0/24"], "", False),
+], ids=["a-public-page", "names-only", "none-declared", "none-declared-no-address", "failed", "failed-unread", "error"])
+async def test_a_sub_agent_s_public_page_or_one_it_could_not_read_leaves_the_run_named(
+    entries: list[str] | None, content: str, success: bool,
+) -> None:
+    turn = _Turn()
+    hooks = _addressed(turn, entries)
+    call, invocation = turn.asked("coding_agent")
+    await _fetched(hooks, content, success=success)
+    turn.worked("dynamic__fetch_url", "web_agent", "run_code", "coding_agent")
+    await turn.answered(call)
+    _outcome(turn.stream, turn.run_id, invocation, "ok")
+    assert _whole(turn) == (True, True, True)
+
+
+@pytest.mark.parametrize("agent", ["coding_agent", None], ids=["a-sub-agent-s", "the-run-s-own"])
+async def test_code_that_reaches_the_network_is_unnamed_where_the_organization_declares_addresses(agent: str | None) -> None:
+    for entries, tags, whole in (
+        (["wiki.example.com"], (), False),
+        (["203.0.113.0/24"], (TAG_SINK_EXTERNAL,), False),
+        (None, (), False),
+        ([], (), True),
+        (["wiki.example.com"], (TAG_SINK_NONE,), True),
+        (["wiki.example.com"], (TAG_SINK_SELF,), True),
+    ):
+        turn = _Turn()
+        hooks = _addressed(turn, entries)
+        call, invocation = turn.asked(agent or "run_code", None if agent else "pipeshub@coding_sandbox/run_code")
+        await _runs_code(hooks, *tags, denied=True)
+        assert request_sources(turn.state) is not None
+        await _runs_code(hooks, *tags)
+        # Noted before the code runs: the files it leaves are registered with its result.
+        assert (request_sources(turn.state) is not None) is whole, (entries, tags)
+        turn.worked("run_code", *([agent] if agent else []))
+        await turn.answered(call)
+        _outcome(turn.stream, turn.run_id, invocation, "ok")
+        assert _whole(turn) == (whole, whole, whole), (entries, tags)
 
 
 async def test_an_answer_lists_nothing_it_can_t_list_whole_or_to_a_node_that_does_not_read_it(
