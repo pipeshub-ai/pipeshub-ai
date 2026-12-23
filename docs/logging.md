@@ -366,6 +366,8 @@ the auth middleware bound.
   `http.request.error` at INFO, with the same class. A token, session or handoff cookie that was sent and refused stays
   WARNING, and so does a refusal an audit event names (a sign-in step sent without its session, a scoped link with no
   token).
+- Node: the 404 of `GET /api/v1/build-info` where it is not offered writes its `http.request.error` at INFO,
+  with the same class (`not_found`) and `error_type`. Every other 404 stays WARNING.
 - `connector.route.failed` (`log_failure`, no text), `op=rollback`: a connector create (`connectors/api/router.py`) that fails
   after its instance write takes back its config and then the instance (an OAuth app it created or updated is left as it is).
   `step` is the one it could not undo, `config` or `instance` (also when the instance's own org edge was not written), with

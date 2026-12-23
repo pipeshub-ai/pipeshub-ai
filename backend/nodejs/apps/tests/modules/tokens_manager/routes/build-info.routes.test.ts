@@ -8,7 +8,8 @@ import {
   type BuildInfoRouterDeps,
 } from '../../../../src/modules/tokens_manager/routes/build-info.routes';
 import { userAdminCheck } from '../../../../src/modules/user_management/middlewares/userAdminCheck';
-import { NotFoundError } from '../../../../src/libs/errors/http.errors';
+import { ExpectedRefusalError, NotFoundError } from '../../../../src/libs/errors/http.errors';
+import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware';
 import { BUILD_EDITION, buildInfoOffered } from '../../../../src/edition';
 import { createMockRequest } from '../../../helpers/mock-request';
 
@@ -92,9 +93,59 @@ describe('GET /api/v1/build-info', () => {
     const res = fakeRes();
     const next = sinon.stub();
     handlers[3]!(createMockRequest(), res, next);
-    expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError);
+    expect(next.firstCall.args[0]).to.be.instanceOf(ExpectedRefusalError);
+    expect(next.firstCall.args[0]).to.include({ statusCode: 404, code: 'HTTP_NOT_FOUND', message: 'Not found' });
     expect(res.json.called).to.equal(false);
     expect(res.headers['Cache-Control']).to.equal('no-store');
+  });
+
+  describe('the log line of the 404', () => {
+    let originalLogger: unknown;
+    let log: { error: sinon.SinonStub; warn: sinon.SinonStub; info: sinon.SinonStub };
+
+    beforeEach(() => {
+      log = { error: sinon.stub(), warn: sinon.stub(), info: sinon.stub() };
+      originalLogger = (ErrorMiddleware as any).logger;
+      (ErrorMiddleware as any).logger = log;
+    });
+    afterEach(() => {
+      (ErrorMiddleware as any).logger = originalLogger;
+    });
+
+    /** What the error middleware answers and logs for `error`. */
+    const answer = (error: Error) => {
+      const res = fakeRes();
+      ErrorMiddleware.handleError()(error, createMockRequest(), res, sinon.stub());
+      return { status: res.status.firstCall.args[0], body: res.json.firstCall.args[0] };
+    };
+
+    it('is info where it is not offered, with the answer and fields of any other 404, which stays a warning', () => {
+      const { handlers } = routeOf({
+        offered: () => false,
+        edition: 'community',
+        build: () => ({ version: null, commitId: null }),
+      });
+      const next = sinon.stub();
+      handlers[3]!(createMockRequest(), fakeRes(), next);
+
+      const notOffered = answer(next.firstCall.args[0]);
+      expect(log.warn.called, 'not offered: no warning').to.equal(false);
+      expect(log.error.called).to.equal(false);
+      expect(log.info.calledOnce).to.equal(true);
+
+      const plain = answer(new NotFoundError('Not found'));
+      expect(log.info.calledOnce, 'a plain 404 is not info').to.equal(true);
+      expect(log.warn.calledOnce).to.equal(true);
+
+      expect(notOffered).to.deep.equal(plain);
+      expect(notOffered.status).to.equal(404);
+      const [message, { error: _refusal, ...fields }] = log.info.firstCall.args;
+      const [plainMessage, { error: _plain, ...plainFields }] = log.warn.firstCall.args;
+      expect(message).to.equal('http.request.error');
+      expect(message).to.equal(plainMessage);
+      expect(fields).to.deep.equal(plainFields);
+      expect(fields).to.include({ status: 404, error_class: 'not_found', error_type: 'NotFoundError' });
+    });
   });
 
   it("this build's edition seam", () => {
