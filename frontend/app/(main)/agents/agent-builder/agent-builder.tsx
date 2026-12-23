@@ -14,7 +14,7 @@ import {
 } from '@xyflow/react';
 import { Box, Flex, Text, Button, Dialog, Callout, VisuallyHidden, IconButton, Tooltip } from '@radix-ui/themes';
 import { AgentPublishIncompleteError, AgentsApi } from '../api';
-import { extractAgentConfigFromFlow } from './extract-agent-config';
+import { changedFields, extractAgentConfigFromFlow } from './extract-agent-config';
 import { useAgentBuilderData } from './hooks/use-agent-builder-data';
 import { useAgentBuilderState } from './hooks/use-agent-builder-state';
 import { useAgentBuilderNodeTemplates } from './hooks/use-node-templates';
@@ -38,7 +38,7 @@ import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmati
 import { hasUnpublishedChanges, nextVersionNumber } from './versions';
 import { useWorkspaceDrawerNestedModalHost } from '@/workspace/components/workspace-right-panel';
 import type { BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
-import type { AgentWebSearchAttachment, FlowNodeData } from './types';
+import type { AgentFormPayload, AgentWebSearchAttachment, FlowNodeData } from './types';
 import type { AgentDetail } from '../types';
 import type { WebSearchProviderType } from '../../workspace/web-search/types';
 import { normalizeDisplayName } from './display-utils';
@@ -72,6 +72,8 @@ const SVC_ACCT_TOOLSET_BLOCK_TOAST_MS = 9000;
 
 // ── Dirty-tracking helpers ───────────────────────────────────────────────────
 type CleanSnapshot = {
+  nodes: Node[];
+  edges: Edge[];
   nodesJson: string;
   edgesJson: string;
   agentName: string;
@@ -439,6 +441,8 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       setNodes(n);
       setEdges(e);
       setCleanSnapshot({
+        nodes: n,
+        edges: e,
         nodesJson: serializeNodes(n),
         edgesJson: serializeEdges(e),
         agentName: agentSrc.name || '',
@@ -818,8 +822,27 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     [agentName, bindingToSend, edges, isServiceAccount, loadedAgent, nameField, nodes, shareWithOrg]
   );
 
+  /** Of what a save would send for an existing agent, only what changed since it was loaded or last saved. */
+  const changedOnly = useCallback(
+    (config: AgentFormPayload): Partial<AgentFormPayload> => {
+      if (!loadedAgent || !cleanSnapshot) return config;
+      const before = extractAgentConfigFromFlow(
+        cleanSnapshot.agentName,
+        cleanSnapshot.nodes as Parameters<typeof extractAgentConfigFromFlow>[1],
+        cleanSnapshot.edges as Parameters<typeof extractAgentConfigFromFlow>[2],
+        loadedAgent,
+        cleanSnapshot.shareWithOrg,
+        Boolean(loadedAgent.isServiceAccount)
+      );
+      return { ...changedFields(before, config), ...nameField.payloadFields() };
+    },
+    [cleanSnapshot, loadedAgent, nameField]
+  );
+
   const markClean = useCallback(() => {
     setCleanSnapshot({
+      nodes,
+      edges,
       nodesJson: serializeNodes(nodes),
       edgesJson: serializeEdges(edges),
       agentName: agentName.trim(),
@@ -865,7 +888,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     setError(null);
     setBanner(null);
     try {
-      const updated = await AgentsApi.updateAgent(loadedAgent._key, flowPayload(), {
+      const updated = await AgentsApi.updateAgent(loadedAgent._key, changedOnly(flowPayload()), {
         ...nameField.requestOptions(),
         suppressErrorToast: true,
         publish: false,
@@ -894,7 +917,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       setSaving(false);
       saveRef.current = false;
     }
-  }, [blockedSave, flowPayload, focusAgentNameInput, harnessOn, loadedAgent, markClean, nameField, refreshAgent, setError, setSaving, t]);
+  }, [blockedSave, changedOnly, flowPayload, focusAgentNameInput, harnessOn, loadedAgent, markClean, nameField, refreshAgent, setError, setSaving, t]);
 
   const requestPublish = useCallback(() => {
     if (!loadedAgent || blockedSave()) return;
@@ -918,7 +941,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
         let version: number | null = null;
         let created = true;
         if (isDirty) {
-          const updated = await AgentsApi.updateAgent(loadedAgent._key, flowPayload(), {
+          const updated = await AgentsApi.updateAgent(loadedAgent._key, changedOnly(flowPayload()), {
             ...nameField.requestOptions(),
             suppressErrorToast: true,
             versionNote: note,
@@ -971,7 +994,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
         saveRef.current = false;
       }
     },
-    [flowPayload, focusAgentNameInput, isDirty, loadedAgent, markClean, nameField, refreshAgent, setError, setSaving, t, versionsOpen]
+    [changedOnly, flowPayload, focusAgentNameInput, isDirty, loadedAgent, markClean, nameField, refreshAgent, setError, setSaving, t, versionsOpen]
   );
 
   /** OWD-14: a rollback rewrote the draft; load it into the editor in place of the edits it discarded. */
@@ -1020,11 +1043,13 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       };
 
       if (currentAgent) {
-        const updated = await AgentsApi.updateAgent(currentAgent._key, agentConfig, { ...nameField.requestOptions(), suppressErrorToast: true });
+        const updated = await AgentsApi.updateAgent(currentAgent._key, changedOnly(agentConfig), { ...nameField.requestOptions(), suppressErrorToast: true });
         invalidateModelsForContext(currentAgent._key);
         setServiceAccountConfirmOpen(false);
         await refreshAgent(currentAgent._key, { knownAgent: updated });
         setCleanSnapshot({
+          nodes,
+          edges,
           nodesJson: serializeNodes(nodes),
           edgesJson: serializeEdges(edges),
           agentName: agentName.trim(),
@@ -1037,6 +1062,8 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
         invalidateModelsForContext(created._key);
         setServiceAccountConfirmOpen(false);
         setCleanSnapshot({
+          nodes,
+          edges,
           nodesJson: serializeNodes(nodes),
           edgesJson: serializeEdges(edges),
           agentName: agentName.trim(),
@@ -1065,6 +1092,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     agentName,
     bindingToSend,
     canPersist,
+    changedOnly,
     edges,
     serviceAccountUserId,
     hasToolsets,
