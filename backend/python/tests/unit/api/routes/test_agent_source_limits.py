@@ -22,13 +22,17 @@ from tests.support.agent_routes import (
     make_client,
     user_key,
 )
+from tests.support.edition import (  # noqa: F401 - fixtures
+    default_chat_hooks,
+    org_wide_service_account_agents,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from fastapi.testclient import TestClient
 
-CLOSED = ["gone", "kb-bob", "drive-bob", "drive-limited"]
+CLOSED = ["no-such-source", "kb-bob", "drive-bob", "drive-limited"]
 SERVICE_AGENTS = ["sa", "sa-bound"]
 STORED = {"records": ["f1", "f2"], "recordGroups": ["g1"]}
 NOT_WIDER = (400, "You can keep, reduce or remove what this agent searches in a source you can't open, not extend it. "
