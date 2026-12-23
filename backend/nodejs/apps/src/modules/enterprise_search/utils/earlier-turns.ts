@@ -33,9 +33,9 @@ const isAskResult = (row: unknown): boolean => {
 
 /**
  * Whether history turns give a model what earlier turns' tools returned: a tool result other than a question card the
- * person answered, or the reference data an earlier answer's tools returned. Nothing records which records those came
- * from, so the rows a turn given them writes are marked (`earlierResults`), and the reader check hides that answer from
- * everyone but its asker. In a chat others read a turn is given none (`answersOnlyTurns`).
+ * person answered, or the reference data an earlier answer's tools returned. The rows a turn given them writes are
+ * marked (`earlierResults`), and the reader check hides that answer from everyone but its asker unless the row also
+ * keeps a whole list of what those came from (`sourcesGiven`, `hasUnnamedResults`). In a chat others read a turn is given none (`answersOnlyTurns`).
  */
 export const givesEarlierResults = (
   turns: ReadonlyArray<Record<string, unknown>>,
