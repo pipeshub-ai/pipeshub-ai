@@ -10,7 +10,7 @@ import {
   markTemporaryChatPurgePending,
   readTemporaryChatSession,
   writeTemporaryChatSession,
-  temporaryChatIdToPurgeOnNavigate,
+  leavesTemporaryChat,
 } from '../utils/temporary-chat-session';
 
 vi.mock('@/lib/api', () => ({
@@ -122,40 +122,50 @@ describe('temporary chat store and API', () => {
 
   it('purges when leaving a temporary chat for another conversation or scoped new chat', () => {
     expect(
-      temporaryChatIdToPurgeOnNavigate({
+      leavesTemporaryChat({
         leavingIsTemporary: true,
+        leavingStarted: true,
         leavingConvId: 'temp-1',
         conversationId: 'other',
         scopedNewChat: false,
       }),
-    ).toBe('temp-1');
+    ).toBe(true);
     expect(
-      temporaryChatIdToPurgeOnNavigate({
+      leavesTemporaryChat({
         leavingIsTemporary: true,
+        leavingStarted: true,
         leavingConvId: 'temp-1',
         conversationId: null,
         scopedNewChat: true,
       }),
-    ).toBe('temp-1');
+    ).toBe(true);
   });
 
   it('does not purge a temporary chat on refresh of the same /chat/ URL', () => {
     expect(
-      temporaryChatIdToPurgeOnNavigate({
+      leavesTemporaryChat({
         leavingIsTemporary: true,
+        leavingStarted: true,
         leavingConvId: 'temp-1',
         conversationId: null,
         scopedNewChat: false,
       }),
-    ).toBeNull();
+    ).toBe(false);
     expect(
-      temporaryChatIdToPurgeOnNavigate({
+      leavesTemporaryChat({
         leavingIsTemporary: false,
+        leavingStarted: true,
         leavingConvId: 'regular-1',
         conversationId: 'other',
         scopedNewChat: false,
       }),
-    ).toBeNull();
+    ).toBe(false);
+  });
+
+  it('counts a started chat whose id is still on the way, and not one nothing was sent in', () => {
+    const leave = { leavingIsTemporary: true, leavingConvId: null, conversationId: 'other', scopedNewChat: false };
+    expect(leavesTemporaryChat({ ...leave, leavingStarted: true })).toBe(true);
+    expect(leavesTemporaryChat({ ...leave, leavingStarted: false })).toBe(false);
   });
 
   it('cancels a pending tab-close purge when the same tab refreshes', () => {

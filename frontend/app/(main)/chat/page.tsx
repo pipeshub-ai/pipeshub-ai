@@ -32,10 +32,10 @@ import {
   consumeTemporaryChatPurgePending,
   markTemporaryChatPurgePending,
   readTemporaryChatSession,
-  temporaryChatIdToPurgeOnNavigate,
+  leavesTemporaryChat,
   writeTemporaryChatSession,
 } from '@/chat/utils/temporary-chat-session';
-import { deleteTemporaryChat } from '@/chat/utils/delete-temporary-chat';
+import { deleteTemporaryChat, temporaryChatStarted } from '@/chat/utils/delete-temporary-chat';
 import { useAuthStore } from '@/config';
 import { restoreSession } from '@/lib/store/auth-store';
 import {
@@ -426,11 +426,7 @@ function ChatContent() {
       const projectIdInUrl = !agentIdInUrl && rawProjectInUrl?.trim() ? rawProjectInUrl : null;
 
       const leaving = store.activeSlotId ? store.slots[store.activeSlotId] : null;
-      if (store.activeSlotId && leaving?.isTemporaryChat && leaving.convId) {
-        deleteTemporaryChat(store.activeSlotId, leaving.convId);
-      } else if (leaving?.isTemporaryChat) {
-        clearTemporaryChatSession();
-      }
+      if (store.activeSlotId && leaving?.isTemporaryChat) deleteTemporaryChat(store.activeSlotId);
 
       // 1. Detach visible thread only — background streams keep running (parallel chats)
       store.clearActiveSlot();
@@ -682,13 +678,14 @@ function ChatContent() {
     }
 
     const leaving = store.activeSlotId ? store.slots[store.activeSlotId] : null;
-    const leavingTempId = temporaryChatIdToPurgeOnNavigate({
+    const leavesTemporary = leavesTemporaryChat({
       leavingIsTemporary: Boolean(leaving?.isTemporaryChat),
+      leavingStarted: Boolean(leaving && temporaryChatStarted(leaving)),
       leavingConvId: leaving?.convId,
       conversationId,
       scopedNewChat: Boolean(agentId || projectId),
     });
-    if (store.activeSlotId && leavingTempId) deleteTemporaryChat(store.activeSlotId, leavingTempId);
+    if (store.activeSlotId && leavesTemporary) deleteTemporaryChat(store.activeSlotId);
 
     if (!conversationId) {
       const activeSlot = store.activeSlotId ? store.slots[store.activeSlotId] : null;
@@ -980,6 +977,9 @@ function ChatContent() {
         const { messages: formattedMessages, unansweredAskUserQuestion } = loadHistoricalMessages(messages, {
           runInProgress: detail.conversation.status === 'Inprogress',
         });
+        // Opened by its address: marked, and kept through a refresh, like the one started in this tab.
+        const isTemporaryChat = (detail.conversation as { isTemporary?: boolean }).isTemporary === true;
+        if (isTemporaryChat) writeTemporaryChatSession(convId);
         const remoteRunId = detail.conversation.status === 'Inprogress' && isOwner ? remoteRunIdOf(messages) : null;
         useChatStore.getState().updateSlot(activeSlotId, {
           messages: formattedMessages,
@@ -993,6 +993,7 @@ function ChatContent() {
           remoteStopRequested: Boolean(remoteRunId && slotBefore?.remoteStopRequested && slotBefore.remoteRunId === remoteRunId),
           isOwner,
           isShared,
+          ...(isTemporaryChat ? { isTemporaryChat } : {}),
           durable: (detail.conversation as { durable?: boolean }).durable === true,
           ...(typeof detail.conversation.access?.accessLevel === 'string'
             ? { accessLevel: detail.conversation.access.accessLevel }
@@ -1734,7 +1735,7 @@ function ChatContent() {
     const slotId = store.activeSlotId;
     const current = slotId ? store.slots[slotId] : undefined;
     if (!slotId || !current) return;
-    if (current.convId) {
+    if (temporaryChatStarted(current)) {
       useCommandStore.getState().dispatch('newChat');
       return;
     }

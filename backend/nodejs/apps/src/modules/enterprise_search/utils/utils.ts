@@ -2647,6 +2647,7 @@ export const buildConversationResponse = (
     projectVisibility: conversation.projectVisibility,
     // Runs on the durable harness (LC2FIX): the chat's commands follow the session, not its latest answer.
     durable: conversation.harnessVersion === 'durable-v1',
+    isTemporary: conversation.isTemporary === true ? true : undefined,
     messages: viewMessages(messages, userId, ownerIdOf(conversation)).map(
       (message) => ({
         ...withoutLabelFields(message),

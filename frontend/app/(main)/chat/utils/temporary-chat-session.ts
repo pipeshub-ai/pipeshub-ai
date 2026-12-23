@@ -73,21 +73,20 @@ export function clearTemporaryChatSession(): void {
   }
 }
 
-/** Conversation id to hard-delete when leaving a temporary chat, or null to keep it. */
-export function temporaryChatIdToPurgeOnNavigate(opts: {
+/** Whether this address leaves a temporary chat that was started, which deletes it. */
+export function leavesTemporaryChat(opts: {
   leavingIsTemporary: boolean;
+  /** Its first question was sent; the id may still be on the way. */
+  leavingStarted: boolean;
   leavingConvId: string | null | undefined;
   conversationId: string | null | undefined;
   scopedNewChat: boolean;
-}): string | null {
-  if (!opts.leavingIsTemporary || !opts.leavingConvId) return null;
-  if (opts.conversationId && opts.leavingConvId !== opts.conversationId) {
-    return opts.leavingConvId;
-  }
+}): boolean {
+  if (!opts.leavingIsTemporary || !opts.leavingStarted) return false;
+  if (opts.conversationId) return opts.leavingConvId !== opts.conversationId;
   // Temporary chats have no conversationId in the URL. Agent/project new-chat
   // is still a leave. F5 on /chat/ is not — that restores from sessionStorage.
-  if (!opts.conversationId && opts.scopedNewChat) return opts.leavingConvId;
-  return null;
+  return opts.scopedNewChat;
 }
 
 function readPending(): PendingPurge[] {

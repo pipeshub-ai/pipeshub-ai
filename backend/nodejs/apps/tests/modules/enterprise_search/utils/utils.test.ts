@@ -1427,6 +1427,13 @@ describe('Enterprise Search Utils', () => {
   // buildConversationResponse
   // -----------------------------------------------------------------------
   describe('buildConversationResponse', () => {
+    it('says a chat is temporary, and nothing for any other', () => {
+      const page = { page: 1, limit: 20, skip: 0, totalMessages: 0, hasNextPage: false, hasPrevPage: false }
+      const chat: any = { _id: 'conv-1', userId: VALID_OID, orgId: VALID_OID2, initiator: new mongoose.Types.ObjectId(VALID_OID), sharedWith: [] }
+      expect(buildConversationResponse({ ...chat, isTemporary: true }, VALID_OID, page, []).isTemporary).to.equal(true)
+      expect(buildConversationResponse({ ...chat, isTemporary: false }, VALID_OID, page, []).isTemporary).to.equal(undefined)
+    })
+
     it('should build response from conversation document', () => {
       const initiatorId = new mongoose.Types.ObjectId(VALID_OID)
       const conversation: any = {
