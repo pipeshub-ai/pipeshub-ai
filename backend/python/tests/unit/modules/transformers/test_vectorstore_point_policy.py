@@ -91,6 +91,26 @@ def test_prose_after_a_table_keeps_its_sentence_points(monkeypatch: pytest.Monke
     assert len(docs) > 1 and docs[-1].metadata["isBlock"]
 
 
+PIPE_PROSE = "|x| is the absolute value. It must be positive. " + LONG
+
+
+@pytest.mark.parametrize(
+    ("text", "table"),
+    [
+        (TABLE_TEXT + "\n\n" + PIPE_PROSE, False),  # a blank line ends the table, even before a leading pipe
+        (TABLE_TEXT + "\n\n\n", True),  # trailing blank lines are still a table only
+        (TABLE_TEXT, True),
+    ],
+)
+def test_a_blank_line_ends_the_table(text: str, table: bool) -> None:
+    assert vs._is_table_text(text) is table
+
+
+def test_pipe_led_prose_after_a_blank_line_keeps_its_sentence_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    docs = _points(None, monkeypatch, TABLE_TEXT + "\n\n" + PIPE_PROSE)
+    assert len(docs) > 1 and docs[-1].metadata["isBlock"]
+
+
 @pytest.mark.parametrize("raw", ["", "x", "D"])
 def test_unknown_policy_falls_back_to_a(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
     monkeypatch.setenv("EMBED_POINT_POLICY", raw)

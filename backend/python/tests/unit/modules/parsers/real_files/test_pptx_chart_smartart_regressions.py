@@ -417,3 +417,102 @@ def test_series_names_cut_to_fit_a_header_stay_distinct(name: str) -> None:
     assert sorted(min(values) for values in cells.values()) == [str(year) for year in years]
     if name.endswith("{year}"):  # the distinguishing tail is kept
         assert sorted(cell[-4:] for cell in cells) == [str(year) for year in years]
+
+
+def test_a_diagram_frame_with_a_malformed_position_is_skipped_and_the_deck_converts() -> None:
+    prs, slide = _deck()
+    slide.shapes.add_textbox(0, 0, 10, 10).text_frame.text = "SURVIVOR qzpos"
+    _diagram(slide, _data(["<a:r><a:t>Node qzbadpos</a:t></a:r>"]))
+    slide.shapes._spTree.xpath("./p:graphicFrame/p:xfrm/a:off")[-1].set("x", "bad")
+    texts = "\n".join(_texts(prs))
+    assert "SURVIVOR qzpos" in texts
+
+
+def test_running_out_of_memory_while_naming_the_chart_type_fails_instead_of_falling_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pptx.chart.plot import PlotTypeInspector
+
+    from app.modules.parsers.pptx.chart_smartart import chart_text
+
+    def out_of_memory(_plot: object) -> None:
+        raise MemoryError
+
+    prs, slide = _deck()
+    chart = _chart(slide)
+    monkeypatch.setattr(PlotTypeInspector, "chart_type", staticmethod(out_of_memory))
+    with pytest.raises(MemoryError):
+        chart_text(chart, 1)
+
+
+def test_multi_level_categories_report_every_declared_leaf_and_cut_long_parent_labels() -> None:
+    from app.modules.parsers.pptx import chart_smartart
+
+    chart = _multilevel_chart(4, 0)
+    leaves, parent = chart._chartSpace.xpath("//c:multiLvlStrCache/c:lvl")
+    leaves.append(etree.fromstring(f'<c:pt xmlns:c="{_C}" idx="99"><c:v>LATE</c:v></c:pt>'))
+    parent.xpath("./c:pt/c:v")[0].text = "P" * 10_000
+    plot = chart._chartSpace.chart.plotArea.xpath("./c:barChart")[0]
+    labels, total = chart_smartart._categories(None, plot, date1904=False, limit=5)
+    assert total == 100  # the largest leaf index, not the row limit
+    assert len(labels) == 5
+    assert labels[0] == "P" * (chart_smartart.MAX_CHART_LABEL_CHARS - 1) + "\u2026 / L0-0"
+
+
+def test_a_data_label_format_applies_to_the_plotted_value_not_x_values_or_bubble_sizes() -> None:
+    from pptx.chart.data import BubbleChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+
+    from app.modules.parsers.pptx.chart_smartart import chart_text
+
+    prs, slide = _deck()
+    data = BubbleChartData(number_format="General")
+    data.add_series("S").add_data_point(0.5, 0.25, 0.75)
+    chart = slide.shapes.add_chart(XL_CHART_TYPE.BUBBLE, 0, 0, 3000000, 2000000, data).chart
+    plot = chart.plots[0]
+    plot.has_data_labels = True
+    plot.data_labels.number_format = "0%"
+    plot.data_labels.number_format_is_linked = False
+    rows = chart_text(chart, 1)[0].split("\n")
+    assert rows[-1] == "| S | 0.5 | 25% | 0.75 |", rows
+
+
+def test_a_row_longer_than_a_block_is_cut_so_the_block_keeps_its_header_and_fits() -> None:
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+
+    from app.modules.parsers.pptx.chart_smartart import CHART_BLOCK_CHARS, chart_text
+
+    prs, slide = _deck()
+    data = CategoryChartData(number_format="0")
+    data.categories = ["L" * 1_000 + "|" * 50, "short"]
+    data.add_series("Sales", (1, 2))
+    chart = slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, 0, 0, 3000000, 2000000, data).chart
+    blocks = chart_text(chart, 1)
+    assert all(len(block) <= CHART_BLOCK_CHARS for block in blocks), [len(b) for b in blocks]
+    rows = [line for block in blocks for line in block.split("\n")[3:]]
+    assert rows[0].startswith("| LLL") and rows[0].endswith("\u2026 | 1 |") and rows[1] == "| short | 2 |"
+
+
+def _unescaped_pipes(cell: str) -> int:
+    return len(cell.replace("\\|", "").split("|")) - 1
+
+
+def test_header_names_stay_distinct_across_groups_and_against_unchanged_names() -> None:
+    from app.modules.parsers.pptx.chart_smartart import _header_names
+
+    first, second = "A" * 14 + "1" + "Z" * 50, "A" * 14 + "2" + "Z" * 50
+    lookalike = "A" * 14 + "1" + "Z" * 4 + "\u2026#2"  # exactly what the first name's numbered cut would be
+    (cells,) = _header_names(["Cat", first, second, lookalike], [[1, 2, 3]], [22])
+    assert len(set(cells)) == 4 and cells[3] == lookalike and all(len(c) <= 22 for c in cells), cells
+    # Cut names in different column groups that would read the same are numbered too.
+    one, two = _header_names(["Cat", first, second], [[1], [2]], [22, 22])
+    assert one[1] != two[1] and one[1].endswith("#2") and two[1].endswith("#3"), (one, two)
+
+
+def test_a_header_cut_never_splits_an_escaped_pipe() -> None:
+    from app.modules.parsers.pptx.chart_smartart import _header_names
+
+    for name in ("R" * 30 + "|" + "T" * 6, "R" * 13 + "|" + "T" * 30, "|" * 40):
+        ((_, cell),) = _header_names(["Cat", name], [[1]], [22])
+        assert len(cell) <= 22 and _unescaped_pipes(cell) == 0, cell

@@ -1342,7 +1342,12 @@ def _is_table_text(text: str) -> bool:
     """Text that ends in a markdown table, as a slide chart's blocks do. Its rows are not sentences: a sentence point
     per row would carry no header, so the block stays one point."""
     separator = _TABLE_SEPARATOR.search(text)
-    return separator is not None and all(line.startswith("|") for line in text[separator.end():].split("\n") if line.strip())
+    if separator is None:
+        return False
+    lines = text[separator.end():].split("\n")
+    # A blank line ends the table: whatever follows it is prose, even when it starts with a pipe ("|x| is ...").
+    rows = next((i for i, line in enumerate(lines) if i and not line.strip()), len(lines))
+    return all(line.startswith("|") for line in lines[1:rows]) and not any(line.strip() for line in lines[rows:])
 
 
 def _is_code_text(block: object) -> bool:

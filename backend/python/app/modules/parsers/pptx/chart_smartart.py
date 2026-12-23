@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 from bisect import bisect_right
-from collections import Counter, defaultdict
+from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
 from docling.backend.mspowerpoint_backend import (
@@ -61,6 +61,7 @@ _DIAGRAM_URI = _DGM[1:-1]
 _NS = {"c": "http://schemas.openxmlformats.org/drawingml/2006/chart", "a": _A[1:-1]}
 _VALUE_PATH = f"./{{{_NS['c']}}}val//{{{_NS['c']}}}pt/{{{_NS['c']}}}v"
 _XY_PLOTS = frozenset({"scatterChart", "bubbleChart"})
+_LABELLED_VALUES = frozenset({"c:val", "c:yVal"})
 # Points a diagram's author types into; the others (doc, pres, parTrans, sibTrans) hold layout, not content.
 _TEXT_POINTS = frozenset({"node", "asst"})
 _XML_PARSER = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
@@ -111,10 +112,16 @@ class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
                 text = self._diagram_text(slide, frame, slide_ind + 1)
                 if not text:
                     continue
-                item = doc.add_text(
-                    label=DocItemLabel.TEXT, text=text, parent=group,
-                    prov=self._generate_prov(frame, slide_ind, text, size),
-                )
+                try:
+                    prov = self._generate_prov(frame, slide_ind, text, size)
+                except MemoryError:
+                    raise
+                except Exception as exc:  # a frame with a malformed position skips this diagram only
+                    logger.warning(
+                        "pptx.diagram_text_skipped", extra={"slide_number": slide_ind + 1, "error_type": type(exc).__name__},
+                    )
+                    continue
+                item = doc.add_text(label=DocItemLabel.TEXT, text=text, parent=group, prov=prov)
                 if hidden or hidden_slide:
                     item.content_layer = ContentLayer.INVISIBLE  # as Docling keeps hidden shapes and slides
         return doc
@@ -197,6 +204,8 @@ def _xp(element: Any, expression: str) -> list[Any]:  # noqa: ANN401
 def _kind(x_chart: Any, plot: Any) -> str:  # noqa: ANN401
     try:
         return PlotTypeInspector.chart_type(plot).name.lower().replace("_", " ")
+    except MemoryError:
+        raise
     except Exception:  # a plot python-pptx cannot classify (3-D, stock, surface): named by its element
         return etree.QName(x_chart).localname.removesuffix("Chart")
 
@@ -272,14 +281,17 @@ def _categories(axis: Any, x_chart: Any, *, date1904: bool, limit: int) -> tuple
     if levels:
         # A level's point idx is the first leaf it spans; the first level is the leaves'. One label per idx, so
         # duplicate indexes in a crafted part cost nothing per leaf.
-        by_idx = [dict(sorted((int(pt.get("idx")), pt.findtext(qn("c:v")) or "") for pt in _xp(lvl, "./c:pt")))
+        # A parent label repeats on every leaf it spans, so it is cut like a series name: a long one costs no more
+        # than that per row.
+        by_idx = [dict(sorted((int(pt.get("idx")), _cut(pt.findtext(qn("c:v")) or "", MAX_CHART_LABEL_CHARS))
+                              for pt in _xp(lvl, "./c:pt")))
                   for lvl in reversed(levels)]
-        count = min(max(declared, max((max(level) + 1 for level in by_idx if level), default=0)), limit)
+        whole = max(declared, max((max(level) + 1 for level in by_idx if level), default=0))
         parents, leaves, labels = [(list(level), level) for level in by_idx[:-1]], by_idx[-1], []
-        for i in range(count):
+        for i in range(min(whole, limit)):
             parts = [_spanning(starts, level, i) for starts, level in parents] + [leaves.get(i, "")]
             labels.append(" / ".join(p for p in parts if p))
-        return labels, max(declared, count)
+        return labels, whole
     points = {}
     for pt in _xp(cat, ".//c:pt"):
         idx = int(pt.get("idx"))
@@ -330,7 +342,11 @@ def _values(
     if not found:
         return {}, 0
     source = found[0]
-    label_format = _unlinked_format(_xp(ser, "./c:dLbls/c:numFmt")) or _unlinked_format(_xp(x_chart, "./c:dLbls/c:numFmt"))
+    # A data label's format is the plotted value's: X values and bubble sizes keep their axis or cache format.
+    label_format = (
+        _unlinked_format(_xp(ser, "./c:dLbls/c:numFmt")) or _unlinked_format(_xp(x_chart, "./c:dLbls/c:numFmt"))
+        if tag in _LABELLED_VALUES else None
+    )
     cache_format = "".join(_xp(source, ".//c:formatCode/text()")) or None
     declared = _count(source)
     points: dict[int, str] = {}
@@ -383,23 +399,85 @@ def _escaped(cell: object) -> str:
     return str(cell).replace("|", "\\|").replace("\n", " ")
 
 
-def _header_cells(cells: list[str], numbers: list[int], limit: int) -> list[str]:
-    """*cells* cut to *limit* from the middle, so names that share a start keep the tail that tells them apart
-    ("Net revenue Nort…ment 2017"). Cut cells that still collide get their column number ("…#3") instead."""
-    shown = [_middle_cut(cell, limit) for cell in cells]
-    counts = Counter(shown)
-    return [
-        _cut(cell, limit - len(f"#{number}")) + f"#{number}"
-        if counts[cut] > 1 and cut != cell and limit > len(f"#{number}") + 1 else cut
-        for cell, cut, number in zip(cells, shown, numbers, strict=True)
-    ]
+def _header_names(header: list[str], groups: list[list[int]], limits: list[int]) -> list[list[str]]:
+    """Each group's header cells (escaped), cut to that group's limit from the middle, so names that share a start keep
+    the tail that tells them apart ("Net revenue Nort…ment 2017"). Cut names that match another column's anywhere in
+    the chart get their column number ("…#3") instead, never one another column already shows."""
+    shown = [[_middle_fit(header[c], limit) for c in [0, *group]] for group, limit in zip(groups, limits, strict=True)]
+    columns_by_name: dict[str, set[int]] = defaultdict(set)
+    for group, names in zip(groups, shown, strict=True):
+        for c, name in zip([0, *group], names, strict=True):
+            columns_by_name[name].add(c)
+
+    def clashes(c: int, name: str) -> bool:
+        return len(columns_by_name[name]) > 1 and name != _escaped(header[c])
+
+    taken = {name for group, names in zip(groups, shown, strict=True)
+             for c, name in zip([0, *group], names, strict=True) if not clashes(c, name)}
+    numbered: dict[tuple[int, int], str] = {}
+    out = []
+    for group, names, limit in zip(groups, shown, limits, strict=True):
+        cells = []
+        for c, name in zip([0, *group], names, strict=True):
+            if not clashes(c, name) or limit <= len(f"#{c + 1}") + 1:
+                cells.append(name)
+                continue
+            if (c, limit) not in numbered:
+                tag, k = f"#{c + 1}", 0
+                while (candidate := _fit(header[c], limit - len(tag)) + tag) in taken:
+                    k += 1
+                    tag = f"#{c + 1}.{k}"
+                taken.add(candidate)
+                numbered[(c, limit)] = candidate
+            cells.append(numbered[(c, limit)])
+        out.append(cells)
+    return out
 
 
-def _middle_cut(text: str, limit: int) -> str:
-    if len(text) <= limit or limit < 8:
-        return _cut(text, limit)
-    tail = (limit - 1) // 3
-    return text[:limit - 1 - tail] + "\u2026" + text[-tail:]
+def _escaped_len(text: str) -> int:
+    return len(text) + text.count("|")
+
+
+def _head(text: str, room: int) -> str:
+    """The longest start of *text* whose escaped form fits *room*: an escape pair is never split."""
+    used = 0
+    for end, char in enumerate(text):
+        used += 2 if char == "|" else 1
+        if used > room:
+            return text[:end]
+    return text
+
+
+def _fit(text: str, limit: int) -> str:
+    """*text* escaped, cut at the end to *limit* characters."""
+    if _escaped_len(text) <= limit:
+        return _escaped(text)
+    return _escaped(_head(text, limit - 1)) + "\u2026"
+
+
+def _middle_fit(text: str, limit: int) -> str:
+    """*text* escaped, cut from the middle to *limit* characters."""
+    if _escaped_len(text) <= limit or limit < 8:
+        return _fit(text, limit)
+    tail = _head(text[::-1], (limit - 1) // 3)[::-1]
+    return _escaped(_head(text, limit - 1 - _escaped_len(tail))) + "\u2026" + _escaped(tail)
+
+
+def _fitted_line(row: list[str], room: int) -> str:
+    """A table row in at most *room* characters where it can: the longest cells are cut first, short ones stay."""
+    line = _markdown_line(row)
+    if len(line) <= room:
+        return line
+    budget = room - 4 - 3 * (len(row) - 1)
+    lengths = sorted(_escaped_len(str(cell)) for cell in row)
+    cap = max(budget, 1)
+    for i, length in enumerate(lengths):
+        share = budget // (len(lengths) - i)
+        if length > share:
+            cap = max(share, 1)
+            break
+        budget -= length
+    return "| " + " | ".join(_fit(str(cell), cap) for cell in row) + " |"
 
 
 def _blocks(lead: list[str], header: list[str], rows: list[list[str]], *, grouped: bool) -> list[str]:
@@ -416,10 +494,12 @@ def _blocks(lead: list[str], header: list[str], rows: list[list[str]], *, groupe
             width = 4 + _header_width(header[0])
         groups[-1].append(column)
         width += _header_width(header[column])
+    limits = [max((share - 9 * (len(group) + 1) - 4) // (len(group) + 1), 1) for group in groups]
+    names = _header_names(header, groups, limits)
     blocks: list[str] = []
-    for group in groups:
+    for group, cells in zip(groups, names, strict=True):
         columns = [0, *group]
-        blocks.extend(_packed(lead_text, share, columns, [header[c] for c in columns], [[row[c] for c in columns] for row in rows]))
+        blocks.extend(_packed(lead_text, cells, [[row[c] for c in columns] for row in rows]))
     return blocks
 
 
@@ -428,15 +508,15 @@ def _header_width(cell: str) -> int:
     return min(len(cell), MIN_HEADER_CELL_CHARS) + 9
 
 
-def _packed(lead_text: str, share: int, columns: list[int], header: list[str], rows: list[list[str]]) -> list[str]:
-    """*rows* packed into blocks under the chart's lines and *header* (the table's *columns*), its cells cut to fit
-    *share* (one row at least)."""
-    cell_chars = max((share - 9 * len(header) - 4) // len(header), 1)
-    cells = _header_cells([_escaped(cell) for cell in header], [c + 1 for c in columns], cell_chars)
-    head = "\n".join([lead_text, "| " + " | ".join(cells) + " |", _markdown_line(["---"] * len(header))])
+def _packed(lead_text: str, cells: list[str], rows: list[list[str]]) -> list[str]:
+    """*rows* packed into blocks under the chart's lines and the header *cells* (already escaped and cut). A row too
+    long for a block on its own has its longest cells cut, so no block passes ``CHART_BLOCK_CHARS`` and gets split
+    into windows that lose the header."""
+    head = "\n".join([lead_text, "| " + " | ".join(cells) + " |", _markdown_line(["---"] * len(cells))])
+    room = CHART_BLOCK_CHARS - len(head) - 1
     blocks, current, size = [], [], len(head)
     for row in rows:
-        line = _markdown_line(row)
+        line = _fitted_line(row, room)
         if current and size + 1 + len(line) > CHART_BLOCK_CHARS:
             blocks.append("\n".join([head, *current]))
             current, size = [], len(head)

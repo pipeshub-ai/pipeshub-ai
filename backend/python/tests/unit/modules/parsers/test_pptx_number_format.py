@@ -54,3 +54,36 @@ def test_a_1904_workbook_counts_dates_from_1904() -> None:
 def test_a_huge_value_or_format_never_raises() -> None:
     assert format_number("1e400", "0.00") == "1e400"
     assert format_number("1.5", "0" * 10_000 + ".0") == "1.5"
+
+
+@pytest.mark.parametrize(
+    ("raw", "code", "shown"),
+    [
+        # The section is picked before General applies: a zero or negative section still shows.
+        ("0", 'General;General;"zero"', "zero"),
+        ("-5", "General;General", "5"),
+        ("-5", "General;-General", "-5"),
+        ("-5", "General", "-5"),
+        ("5", "[Blue]General", "5"),
+        ("5", 'General" pts"', "5 pts"),
+        # A quoted or escaped letter is literal text, not a date code.
+        ("1", '"d"', "d"),
+        ("1", "0\\d", "1d"),
+        # Elapsed time is a duration: shown as stored, never as a date.
+        ("1.5", "[h]:mm", "1.5"),
+        ("1.5", "[mm]:ss", "1.5"),
+        # Office's 1900 calendar has a false 29 February: serials before it start a day later.
+        ("1", "yyyy-mm-dd", "1900-01-01"),
+        ("59", "yyyy-mm-dd", "1900-02-28"),
+        ("60", "yyyy-mm-dd", "60"),
+        ("61", "yyyy-mm-dd", "1900-03-01"),
+        # A time that rounds up to midnight is the next day.
+        ("45000.99999999", "yyyy-mm-dd hh:mm:ss", "2023-03-16T00:00:00"),
+        ("45000.99999999", "yyyy-mm-dd", "2023-03-15"),
+        # Past the double range General cannot show it: shown as stored.
+        ("1E+400", "General", "1E+400"),
+        ("1E-400", None, "1E-400"),
+    ],
+)
+def test_review_cases_show_what_the_slide_shows_or_the_stored_value(raw: str, code: str | None, shown: str) -> None:
+    assert format_number(raw, code) == shown
