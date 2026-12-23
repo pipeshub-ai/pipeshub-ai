@@ -3879,9 +3879,11 @@ echo "== The stores' own logins: a new install has them, an upgrade only with --
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   val() { grep "^$1=" "$work/.env" | tail -1 | cut -d= -f2-; }
-  run() { # volumes-that-exist args...
-    local vols="$1"; shift
-    (cd "$work" && DOCKER_SHIM_VOLUMES="$vols" bash ./install.sh --yes --print-env-only "$@" >"$work/out.txt" 2>&1)
+  run() { # volumes-that-exist args...: the installer, which must exit 0 for what the checks after it read to mean anything
+    local vols="$1" rc=0; shift
+    (cd "$work" && DOCKER_SHIM_VOLUMES="$vols" bash ./install.sh --yes --print-env-only "$@" >"$work/out.txt" 2>&1) || rc=$?
+    [[ "$rc" -eq 0 ]] || { fail "install.sh --print-env-only $* exits 0 (got $rc)"; tail -3 "$work/out.txt" | sed 's/^/        /'; }
+    return "$rc"
   }
   hex32() { [[ "$1" =~ ^[0-9a-f]{32}$ ]]; }
   rm -f "$work/.env"
@@ -3936,6 +3938,7 @@ echo "== The stores' own logins: a new install has them, an upgrade only with --
   run "mongodb_data neo4j_data" --store-users
   check_exact "and --store-users" "$(val MONGO_APP_PASSWORD)" "'two words'"
   # Compose prefers the exported value to --env-file's: an upgrade must hand it the value, not the quotes around it.
+  rm -f "$work/compose.env"
   (cd "$work" && DOCKER_SHIM_VOLUMES="mongodb_data neo4j_data" DOCKER_SHIM_ENV="$work/compose.env" \
     bash ./install.sh --yes --upgrade --no-pull >"$work/out.txt" 2>&1)
   check_exact "an upgrade's Compose gets the saved passwords without their quotes" \
@@ -3945,27 +3948,53 @@ echo "== The stores' own logins: a new install has them, an upgrade only with --
   # Compose expands ${VAR} in an unquoted or double-quoted .env value and reads a single-quoted one literally: the
   # exported value must be the one it would read.
   printf "${base}MONGO_APP_USERNAME=pipeshub_app\nMONGO_APP_PASSWORD='\${MONGO_PASSWORD}x'\nNEO4J_MIGRATOR_PASSWORD=\"\${NEO4J_PASSWORD}_migration\"\n" >"$work/.env"
+  rm -f "$work/compose.env"
   (cd "$work" && DOCKER_SHIM_VOLUMES="mongodb_data neo4j_data" DOCKER_SHIM_ENV="$work/compose.env" \
     bash ./install.sh --yes --upgrade --no-pull >"$work/out.txt" 2>&1)
   check_exact "an upgrade's Compose gets a saved \${VAR} reference expanded, and a single-quoted one as written" \
     "$(grep -E '^(MONGO_APP_PASSWORD|NEO4J_MIGRATOR_PASSWORD)=' "$work/compose.env" 2>/dev/null | sort | tr '\n' ';')" \
     'MONGO_APP_PASSWORD=${MONGO_PASSWORD}x;NEO4J_MIGRATOR_PASSWORD=n_migration;'
+  # Bash, which reads .env back and exports what it reads, expands a ~ at the start or after a colon; Compose reads it as
+  # written. The saved value goes into single quotes, which both read literally, so Compose gets its own reading.
+  printf "${base}MONGO_APP_USERNAME=pipeshub_app\nMONGO_APP_PASSWORD=~\nNEO4J_MIGRATOR_PASSWORD=x:~\n" >"$work/.env"
+  rm -f "$work/compose.env"
+  (cd "$work" && DOCKER_SHIM_VOLUMES="mongodb_data neo4j_data" DOCKER_SHIM_ENV="$work/compose.env" \
+    bash ./install.sh --yes --upgrade --no-pull >"$work/out.txt" 2>&1)
+  check_exact "an upgrade's Compose gets a saved ~ as Compose reads it, not a home directory" \
+    "$(grep -E '^(MONGO_APP_PASSWORD|NEO4J_MIGRATOR_PASSWORD)=' "$work/compose.env" 2>/dev/null | sort | tr '\n' ';')" \
+    'MONGO_APP_PASSWORD=~;NEO4J_MIGRATOR_PASSWORD=x:~;'
+  check_exact "and .env holds it in single quotes" "$(val MONGO_APP_PASSWORD):$(val NEO4J_MIGRATOR_PASSWORD)" "'~':'x:~'"
+  printf "${base}MONGO_APP_USERNAME=pipeshub_app\nMONGO_APP_PASSWORD=~\n" >"$work/.env"
+  run "mongodb_data neo4j_data" --reconfigure
+  check_exact "as --reconfigure writes it" "$(val MONGO_APP_PASSWORD)" "'~'"
+  check_exact "which sources as Compose reads it" "$(env -i HOME=/h bash -c 'set -a; . "$1" && echo "$MONGO_APP_PASSWORD"' _ "$work/.env" 2>/dev/null)" "~"
+  # A form the two read differently that no quoting makes alike ($$: Bash's process id, Compose's $) stops the run before
+  # any write, naming the key and never the value.
+  printf "${base}MONGO_APP_USERNAME=pipeshub_app\nNEO4J_MIGRATOR_PASSWORD=a\$\$b\n" >"$work/.env"
+  ec=0; (cd "$work" && DOCKER_SHIM_VOLUMES="mongodb_data neo4j_data" bash ./install.sh --yes --print-env-only >"$work/out.txt" 2>&1) || ec=$?
+  [[ "$ec" -ne 0 ]] && pass "a value the two read differently stops the run" || fail "a value the two read differently stops the run"
+  check "naming the key" "$(cat "$work/out.txt")" "NEO4J_MIGRATOR_PASSWORD in"
+  check_exact "and leaves it as it was" "$(val NEO4J_MIGRATOR_PASSWORD)" 'a$$b'
   # A save cut short leaves .env as it was before the key that failed (persist_env_var puts the copy back), so each prefix
   # of STORE_USER_ENV_KEYS is a state a failed --store-users can leave. A plain re-run must not end with a login's name
-  # saved without its password: mongodb-users and arango-users refuse to start on one, and the app with them.
+  # saved without its password: mongodb-users and arango-users refuse to start on one, and the app with them. Each login
+  # ends with both its name and its password or with neither, on an ArangoDB install, from a re-run that exits 0.
   eval "$(sed -n '/^STORE_USER_ENV_KEYS=(/,/)/p' "$work/install.sh")"
   torn=""
   for ((i = 1; i < ${#STORE_USER_ENV_KEYS[@]}; i++)); do
-    printf "${base/DATA_STORE=neo4j/DATA_STORE=arangodb\nARANGO_PASSWORD=a}" >"$work/.env"
+    printf "${base/DATA_STORE=neo4j/DATA_STORE=arangodb}" >"$work/.env"
+    printf 'ARANGO_PASSWORD=a\n' >>"$work/.env"
     for k in "${STORE_USER_ENV_KEYS[@]:0:i}"; do
       case "$k" in *_USERNAME) echo "$k=pipeshub_app" ;; *) echo "$k=$(printf '%032d' "$i")" ;; esac >>"$work/.env"
     done
-    run "mongodb_data arango_data"
+    run "mongodb_data arango_data" || torn+=" exit@$i"
+    [[ "$(val DATA_STORE)" == arangodb ]] || torn+=" store@$i"
     for p in MONGO_APP ARANGO_APP; do
-      [[ -z "$(val "${p}_USERNAME")" || -n "$(val "${p}_PASSWORD")" ]] || torn+=" ${p}@$i"
+      u="$(val "${p}_USERNAME")"; w="$(val "${p}_PASSWORD")"
+      [[ ( -n "$u" && -n "$w" ) || ( -z "$u" && -z "$w" ) ]] || torn+=" ${p}@$i"
     done
   done
-  check_exact "a save cut short after any key never leaves a name without its password" "$torn" ""
+  check_exact "a save cut short after any key leaves each login whole after a re-run" "$torn" ""
   # An .env from before DATA_STORE on an ArangoDB volume: the repair picks ArangoDB, and --store-users gives it its logins.
   printf "${base/DATA_STORE=neo4j/ARANGO_PASSWORD=a}" >"$work/.env"
   run "mongodb_data arango_data" --store-users

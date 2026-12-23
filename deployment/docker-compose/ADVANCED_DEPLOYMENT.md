@@ -713,7 +713,8 @@ The app's MongoDB name and password go into its connection string as written, so
 digits and `. _ ~ -` in them (the installer generates hex) and refuses any other before it writes the user.
 
 An existing MongoDB user keeps its roles when `mongodb-users` runs again, so taking `readWrite` away (as a move to
-PostgreSQL does) lasts across restarts.
+PostgreSQL does) lasts across restarts. An existing user of that name with a role on any other database (`admin`
+included) is not the app's: `mongodb-users` refuses it and leaves it unchanged.
 
 `./install.sh --upgrade` keeps an existing install's app on the administrator's logins and says so.
 `./install.sh --upgrade --store-users` generates the passwords, and the next start creates the logins and moves the

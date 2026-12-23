@@ -1129,8 +1129,10 @@ services:
         if (!app.getRole("pipeshub_app_ttl"))
           app.createRole({ role: "pipeshub_app_ttl", privileges: [{ resource: { db: dbName, collection: "" }, actions: ["collMod"] }], roles: [] });
         const existing = admin.getUser(user);
-        if (existing && existing.roles.some((r) => r.db === "admin")) {
-          print("ERROR: MongoDB user " + user + " holds a role on admin: it is not the app's own login; choose another MONGO_APP_USERNAME.");
+        // A role outside the app's database (admin included) means another login: refused before its password changes. Roles on
+        // the app's database stay as they are (see above).
+        if (existing && existing.roles.some((r) => r.db !== dbName)) {
+          print("ERROR: MongoDB user " + user + " holds a role outside " + dbName + ": it is not the app's own login; choose another MONGO_APP_USERNAME.");
           quit(1);
         }
         if (existing) admin.updateUser(user, { pwd: pwd });

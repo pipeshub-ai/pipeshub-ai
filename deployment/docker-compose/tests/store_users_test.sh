@@ -200,6 +200,18 @@ print("mkuser=" + r(() => conn.getDB("es").createUser({user: "x", pwd: "y", role
     expect "cannot write admin" '[[ "$out" == *admin=refused:13* ]]'
     expect "cannot write another database" '[[ "$out" == *other=refused:13* ]]'
     expect "cannot read the users or create one" '[[ "$out" == *users=refused:13* && "$out" == *mkuser=refused:13* ]]'
+    # A user of another name that already exists with a role outside es is not the app's own login: mongodb-users refuses it
+    # before changing its password, so it keeps neither the password in .env nor any role it had.
+    out="$(mongo_js admin ROOT_PW 'conn.getDB("admin").createUser({user: "pipeshub_other", pwd: process.env.ROOT_PW,
+      roles: [{role: "readWrite", db: "es"}, {role: "readWrite", db: "other"}]}); print("made")')"
+    cp "$WORK/$PROJECT.env" "$WORK/env.kept"
+    sed -i 's/^MONGO_APP_USERNAME=.*/MONGO_APP_USERNAME=pipeshub_other/' "$WORK/$PROJECT.env"
+    out+="$(run_users mongodb-users)"
+    mv "$WORK/env.kept" "$WORK/$PROJECT.env"
+    expect "mongodb-users refuses an existing user with a role on another database" \
+      '[[ "$out" == *made* && "$out" == *"holds a role outside es"* && "$out" != *"password of pipeshub_other"* ]]'
+    out="$(mongo_js pipeshub_other ROOT_PW 'print("signin=" + conn.getDB("es").runCommand({ping: 1}).ok)')"
+    expect "and leaves its password as it was" '[[ "$out" == *signin=1* ]]'
   fi
   if want arango; then
     out="$(run_users arango-users)"

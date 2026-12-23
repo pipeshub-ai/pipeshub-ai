@@ -550,9 +550,25 @@ heal_regenerable_credentials() {
 # rights, and the ArangoDB fencer's and Neo4j migrator's that a move to PostgreSQL uses apart from it. A store whose volume is not
 # created yet gets them; an existing one only when asked (--store-users), so an upgrade keeps the app on the administrator's login
 # it ran with. A saved value is always kept, in the form .env holds it (quotes too). Sets the variables; prints nothing.
+# A saved login value in a form `. .env` and Compose read alike: the installer exports what it sources, and Compose prefers that
+# to its own reading of .env. A single-quoted value, and a variable reference (braced or not) unquoted or in double quotes, stay as
+# written (both read them alike); any other goes through sourceable_env_value, which single-quotes a ~ that Bash would expand
+# and Compose would not. Dies, naming the key and never the value, on one no form keeps ($$, $(...), a backslash, a comment).
+store_user_saved() { # args: key -> the saved value in that form, "" when unset
+  local v r re='^([A-Za-z0-9_.:/@%+=,-]|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*)*$'
+  v="$(existing_or_new "$1" "")"
+  if [[ ${#v} -ge 2 && "$v" == \'*\' && "${v:1:${#v}-2}" != *[\'\\]* ]]; then printf '%s' "$v"; return 0; fi
+  if [[ "$v" == *\$* ]]; then
+    r="$v"; [[ ${#r} -lt 2 || "$r" != \"*\" ]] || r="${r:1:${#r}-2}"
+    if [[ "$r" =~ $re ]]; then printf '%s' "$v"; return 0; fi
+  elif r="$(sourceable_env_value "$v")"; then
+    printf '%s' "$r"; return 0
+  fi
+  die "${1} in ${ENV_FILE} would be read one way by this installer and another by Compose. Write it in single quotes, or with only letters, digits, . _ : / @ % + = , - and variable references, then run again."
+}
 store_user_password() { # args: key generate(true|false) -> the saved value; else a new one when asked; else nothing
   local v
-  v="$(existing_or_new "$1" "")"
+  v="$(store_user_saved "$1")" || exit
   [[ -n "$v" || "$2" != true ]] || v="$(gen_secret 16)"
   printf '%s' "$v"
 }
@@ -570,9 +586,9 @@ store_user_credentials() { # args: asked(true|false) mongo_password; reads PROJE
   ARANGO_FENCER_PASSWORD="$(store_user_password ARANGO_FENCER_PASSWORD "$arango")"
   NEO4J_MIGRATOR_PASSWORD="$(store_user_password NEO4J_MIGRATOR_PASSWORD "$neo4j")"
   # A password saved without its name (the opt-in Compose file of an earlier release named the user pipeshub_app by default).
-  MONGO_APP_USERNAME="$(existing_or_new MONGO_APP_USERNAME "")"
+  MONGO_APP_USERNAME="$(store_user_saved MONGO_APP_USERNAME)"
   [[ -z "$MONGO_APP_PASSWORD" || -n "$MONGO_APP_USERNAME" ]] || MONGO_APP_USERNAME=pipeshub_app
-  ARANGO_APP_USERNAME="$(existing_or_new ARANGO_APP_USERNAME "")"
+  ARANGO_APP_USERNAME="$(store_user_saved ARANGO_APP_USERNAME)"
   [[ -z "$ARANGO_APP_PASSWORD" || -n "$ARANGO_APP_USERNAME" ]] || ARANGO_APP_USERNAME=pipeshub_app
 }
 # Saved in this order, each password before its name: a save cut short leaves at most a password without its name, which the
@@ -5312,9 +5328,10 @@ if ${SKIP_WIZARD:-false}; then
   store_user_credentials "$FLAG_STORE_USERS" "$(env_unquoted MONGO_PASSWORD)"
   _added=""
   for _k in "${STORE_USER_ENV_KEYS[@]}"; do
-    [[ -n "${!_k}" && "$(get_existing_val "$_k" "")" != "${!_k}" ]] || continue
+    _saved="$(get_existing_val "$_k" "")"
+    [[ -n "${!_k}" && "$_saved" != "${!_k}" ]] || continue
     persist_env_var "$_k" "${!_k}"
-    [[ "$_k" != *_PASSWORD ]] || _added+=" $_k"
+    [[ "$_k" != *_PASSWORD || -n "$(_unquote "$_saved")" ]] || _added+=" $_k"   # a saved one put in quotes is not new
   done
   # .env keeps the saved form; Compose prefers the exported value to --env-file's, so it gets the one Compose would read from
   # .env, as sourcing .env gives it: quotes removed, a variable reference expanded unquoted and in double quotes, none in single.
