@@ -2377,6 +2377,23 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.listArtifactMarkerContents(s._id, fx.newId(), 3)).to.deep.equal([]);
     });
 
+    it("listArtifactMarkerContents returns the owner's own messages, whichever field names who wrote one", async () => {
+      const org = fx.newId(), user = fx.newId(), other = fx.newId();
+      const s = await open(org, user, {}, userMsg('plain'));
+      const by = (word: string, over: object) => botMsg(`::artifact[${word}](x)`, over as Partial<NewMessage>);
+      await repo.appendMessages(s._id, org, [
+        by('unnamed', {}),
+        by('asked', { requestedBy: user }),
+        by('sent', { senderId: user }),
+        by('others-asked', { requestedBy: other }),
+        by('others-sent', { senderId: other }),
+        // A copied message names who asked in the chat it came from; the copy is its owner's.
+        by('copied', { requestedBy: other, copied: true }),
+      ]);
+      const found = await repo.listArtifactMarkerContents(s._id, org, 100);
+      expect(found.map((text) => /\[(.*?)\]/.exec(text)?.[1])).to.deep.equal(['unnamed', 'asked', 'sent', 'copied']);
+    });
+
     it('searchArchived merges archived chats and agent chats, counting each', async () => {
       const org = fx.newId(), user = fx.newId();
       const c = await open(org, user, { title: 'budget chat' });
