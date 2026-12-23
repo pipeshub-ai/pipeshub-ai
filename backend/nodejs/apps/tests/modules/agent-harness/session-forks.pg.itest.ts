@@ -185,6 +185,9 @@ for (const bin of pgBins()) {
                   } as unknown as NewMessage,
                 ]);
               }
+              // Handed over after its last message.
+              const last = owners.findIndex((h) => h.seq === conversation.messages.length);
+              if (last >= 0) await repo().transferOwners(orgId, [session._id], owners[last]!.from, owners[last + 1]?.from ?? ownerId);
               return session._id;
             }),
           memoryOff: async (sessionId) => {
