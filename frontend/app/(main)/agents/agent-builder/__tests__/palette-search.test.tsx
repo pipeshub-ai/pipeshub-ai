@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, screen, within } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
-import { installBrowserShims, renderInTheme } from './agent-builder-harness';
+import { installBrowserShims, openPaletteSections, renderInTheme } from './agent-builder-harness';
 import type { BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import type { McpMyServerEntry } from '../../../workspace/mcp-servers/types';
 import type { NodeTemplate } from '../types';
@@ -124,7 +124,7 @@ describe('palette search helpers', () => {
 });
 
 function renderSidebar(extra: Partial<React.ComponentProps<typeof AgentBuilderSidebar>> = {}) {
-  return renderInTheme(
+  const view = renderInTheme(
     <AgentBuilderSidebar
       open
       width={320}
@@ -144,6 +144,7 @@ function renderSidebar(extra: Partial<React.ComponentProps<typeof AgentBuilderSi
       {...extra}
     />,
   );
+  return view;
 }
 
 const typeQuery = (value: string) =>
@@ -158,6 +159,34 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+});
+
+describe('the palette while closed', () => {
+  it('says on each section header how many items it holds', () => {
+    renderSidebar();
+    const mcp = screen.getByRole('button', { name: /^MCP servers/, expanded: false });
+    expect(mcp.querySelector('.agent-builder-section-count')?.textContent).toBe('1');
+  });
+
+  it('opens and closes a group when its name is clicked, not only its chevron', () => {
+    renderSidebar();
+    fireEvent.click(screen.getByRole('button', { name: /^Tools/ }));
+    const row = document.querySelector('.agent-builder-sidebar-category-row') as HTMLElement;
+    const chevron = row.querySelector('[aria-expanded]') as HTMLElement;
+    const name = row.querySelector('[draggable], .rt-Text') as HTMLElement;
+    expect(chevron.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(name);
+    expect(chevron.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(name);
+    expect(chevron.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('hides from a button in its own header', () => {
+    const onHide = vi.fn();
+    renderSidebar({ onHide });
+    fireEvent.click(screen.getByRole('button', { name: 'Hide palette' }));
+    expect(onHide).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('palette search box', () => {
@@ -207,8 +236,7 @@ describe('palette search box', () => {
 
   it('clears the search after adding a server from the catalog, so the new one and its sign-in are in view', async () => {
     renderSidebar();
-    // Closed before searching: adding still opens it.
-    fireEvent.click(screen.getByText('MCP servers'));
+    // Closed before searching (the default): adding still opens it.
     expect(screen.queryByText('Docs Server')).toBeNull();
     typeQuery('plan cycles');
 
@@ -223,11 +251,13 @@ describe('palette search box', () => {
   it('restores the palette when the query is cleared', () => {
     renderSidebar();
     typeQuery('pdf');
+    expect(screen.getByText('Pdf')).toBeTruthy();
     typeQuery('');
-    expect(screen.getByText('Xlsx')).toBeTruthy();
-    expect(screen.getByText('Sales playbook')).toBeTruthy();
-    expect(screen.getByText('Team Gmail')).toBeTruthy();
-    expect(screen.queryByText('GPT-4o')).toBeNull();
+    // Back to the closed sections the palette starts with, every one of them listed.
+    for (const title of ['AI models', 'Knowledge', 'Tools', 'MCP servers', 'Skills']) {
+      expect(screen.getByRole('button', { name: new RegExp(`^${title}`), expanded: false })).toBeTruthy();
+    }
+    expect(screen.queryByText('Pdf')).toBeNull();
     expect(screen.queryByText('No results found')).toBeNull();
   });
 
@@ -284,6 +314,7 @@ describe('R30-LAT-FU-1: the palette pages and searches the catalogs on the serve
   it("Show more on Collections reads the catalog's next page once the rows read are all shown, and counts what the org holds", () => {
     const collections = paging({ hasMore: true, total: 250 });
     renderSidebar({ catalogs: { knowledgeBases: collections, connectors: paging(), toolsets: paging() } });
+    openPaletteSections();
     const more = screen.getByRole('button', { name: 'Show more (248)' });
     fireEvent.click(more);
     expect(collections.more).toHaveBeenCalledTimes(1);

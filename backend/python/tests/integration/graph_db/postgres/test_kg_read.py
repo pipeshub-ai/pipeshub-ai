@@ -29,6 +29,7 @@ from app.services.graph_db.postgres.kg.drainer import drain_org
 from tests.permissions import gen
 from tests.permissions.graph import Namespace
 from tests.permissions.runner import ConformanceRunner, targets
+from tests.permissions.runner import vrids as world_vrids
 from tests.permissions.scenario import load_all
 from tests.support import plan_gate
 
@@ -144,9 +145,9 @@ def decided(monkeypatch: pytest.MonkeyPatch) -> Counter:
     return seen
 
 
-async def _ask(prov, org: str, uid: str, ids: list[str], access: dict, switch: str | None) -> dict[str, dict]:
+async def _ask(prov, org: str, uid: str, ids: list[str], access: dict, switch: str | None, vrids: list[str] | None = None) -> dict[str, dict]:
     with _switch(switch), _bound(org):
-        return {r["id"]: r for r in await prov._kh_v3_accessible_rows(uid, org, ids, [], access=access, transaction=None)}
+        return {r["id"]: r for r in await prov._kh_v3_accessible_rows(uid, org, ids, vrids or [], access=access, transaction=None)}
 
 
 async def _gate(layer: KgLayer, prov, worlds: list, tag: str, decided: Counter, *, need_kg: bool = True) -> None:
@@ -157,11 +158,14 @@ async def _gate(layer: KgLayer, prov, worlds: list, tag: str, decided: Counter, 
     under: list[str] = []
     rows: list[str] = []
     per_node: list[str] = []
+    per_vrid: list[str] = []
+    admitted_by_vrid = 0
     pairs = 0
     for i, w in enumerate(worlds):
         ns = await layer._ns(w)
         org = _hex(ns.org)
         ids = [ns.id(n) for n in targets(w)]
+        vrids = [ns.id(v) for v in world_vrids(w)]
         for viewer in w.users():
             uid = ns.id(viewer)
             with _bound(org):
@@ -172,6 +176,10 @@ async def _gate(layer: KgLayer, prov, worlds: list, tag: str, decided: Counter, 
             for switch in ("0", None):
                 probed = await _ask(prov, org, uid, ids, gate, switch)
                 per_node += [f"{tag}{i} {viewer} {switch} {x}" for x in sorted({*probed, *walk}) if probed.get(x) != walk.get(x)]
+            for asked in ([], ids[::2]):                                   # by virtual record id alone, and with some of the nodes asked by id too
+                by_walk, by_kg = [await _ask(prov, org, uid, asked, gate, switch, vrids) for switch in ("0", None)]
+                per_vrid += [f"{tag}{i} {viewer} {len(asked)} {x}" for x in sorted({*by_walk, *by_kg}) if by_walk.get(x) != by_kg.get(x)]
+                admitted_by_vrid += len(by_kg)
             pairs += len(ids)
             over += [f"{tag}{i} {viewer} {x}" for x in sorted(set(got) - set(walk))]
             under += [f"{tag}{i} {viewer} {x}" for x in sorted(set(walk) - set(got))]
@@ -186,6 +194,8 @@ async def _gate(layer: KgLayer, prov, worlds: list, tag: str, decided: Counter, 
     assert under == [], under[:10]
     assert rows == [], rows[:10]
     assert per_node == [], per_node[:10]
+    assert per_vrid == [], per_vrid[:10]
+    assert admitted_by_vrid > 0 or not need_kg
     assert pairs > 0
     assert not need_kg or (decided["admit"] > 0 and decided["denied"] > 0), f"kg decided too little to prove anything: {dict(decided)}"
 
@@ -282,6 +292,37 @@ async def _case(layer: KgLayer, prov, db, *, literal_kind: int | None = None) ->
 
 async def _same_as_walk(prov, c: Case) -> None:
     assert await _ask(prov, c.org, c.uid, c.ids, c.access, None) == await _ask(prov, c.org, c.uid, c.ids, c.access, "0")
+
+
+async def test_a_virtual_record_id_is_decided_from_kg(layer, pg_provider, pg_db, monkeypatch) -> None:
+    c = await _case(layer, pg_provider, pg_db)
+    vrids = [c.ns.id(v) for v in world_vrids(c.world)]
+    want = await _ask(pg_provider, c.org, c.uid, [], c.access, "0", vrids)
+    left: list[int] = []
+    orig = kg_read._read
+
+    async def spy(*a: object, **k: object) -> tuple:
+        got = await orig(*a, **k)
+        left.append(len(got[2]))
+        return got
+    monkeypatch.setattr(kg_read, "_read", spy)
+    assert await _ask(pg_provider, c.org, c.uid, [], c.access, None, vrids) == want
+    assert left and left[0] < len(vrids)                                 # not all of them were left to the walk
+    left.clear()
+    assert await _ask(pg_provider, c.org, c.uid, [], c.access, None, [*vrids, "v" * 201]) == want
+    assert left == [len(vrids) + 1]                                      # an id the vetted read refuses: the walk answers for all
+
+
+async def test_a_record_the_source_deleted_asked_by_virtual_record_id_takes_the_walk(layer, pg_provider, pg_db) -> None:
+    c = await _case(layer, pg_provider, pg_db)
+    vrids = [c.ns.id(v) for v in world_vrids(c.world)]
+    by_kg = await _ask(pg_provider, c.org, c.uid, [], c.access, None, vrids)
+    assert by_kg
+    x = sorted(by_kg)[0]
+    await _admin("UPDATE graph.nodes SET doc = doc || '{\"isDeletedAtSource\": true}'::jsonb WHERE org_id = $1 AND coll = 'records' AND id = $2", c.org, x)
+    want = await _ask(pg_provider, c.org, c.uid, [], c.access, "0", vrids)
+    assert x in want                    # the walk keeps a record the source deleted when it is asked by its virtual record id
+    assert await _ask(pg_provider, c.org, c.uid, [], c.access, None, vrids) == want
 
 
 @pytest.mark.parametrize("value", [None, "", "1"])
@@ -413,6 +454,23 @@ async def test_a_decision_reads_its_nodes_grants_with_its_literals_and_no_sort_s
     assert await _ask(pg_provider, c.org, c.uid, c.ids, gate, None) == await _ask(pg_provider, c.org, c.uid, c.ids, gate, "0")
 
 
+async def test_a_check_reads_each_thing_in_one_statement(layer, pg_provider, pg_db) -> None:
+    """A check of nodes kg decides, or of their virtual record ids, whose classes and literals are kept for the epoch: the gate, the rows, who serves (with the epoch), the grants (with the
+    nodes granted) and the admitted rows (with their record groups). It answers as the walk does, record groups included."""
+    c = await _case(layer, pg_provider, pg_db, literal_kind=3)
+    admit = sorted((await _decide(pg_db, c.org, c.ids, c.access)).admit)
+    vrids = sorted({r["vrid"] for r in (await _ask(pg_provider, c.org, c.uid, admit, None, None)).values() if r["vrid"]})
+    assert admit and vrids
+    for ids, vs, read in ((admit, [], "graph.access_admitted"), ([], vrids, "graph.records_by_virtual_id")):
+        want = await _ask(pg_provider, c.org, c.uid, ids, None, "0", vs)
+        assert await _ask(pg_provider, c.org, c.uid, ids, None, None, vs) == want
+        with pytest.MonkeyPatch.context() as m, statements(m) as sent:
+            assert await _ask(pg_provider, c.org, c.uid, ids, None, None, vs) == want
+        once = ("graph.access_gate_one", "kg.read_rows", "kg.serving_state", read)
+        assert all(sent[t] == 1 for t in once) and sent["graph.access_grants_of"] == 1, sent
+        assert not any(sent[t] for t in ("kg.read_epoch", "kg.read_classes", "kg.read_literals", "graph.access_groups")), sent
+
+
 async def _epoch(db, org: str) -> int:
     with _bound(org):
         return await db.run(lambda tx: tx.fetchval(kg_read.EPOCH, org))
@@ -499,6 +557,7 @@ async def test_a_class_row_that_is_missing_takes_the_walk(layer, pg_provider, pg
     with _bound(c.org):
         cid = await pg_db.run(go)
     await _admin("DELETE FROM kg.scope_classes WHERE org_id = $1 AND id = $2", c.org, cid)
+    kg_read.LITERALS_KEPT.by_org.clear()                                 # the classes read above are kept for the epoch, and a delete by hand moves no epoch
     d = await _decide(pg_db, c.org, c.ids, c.access)
     assert c.x in d.walk and c.x not in d.admit
     await _same_as_walk(pg_provider, c)
@@ -546,6 +605,7 @@ async def test_a_blocked_or_slow_read_hands_the_call_to_the_walk_at_once(layer, 
     # a read that runs past the statement limit
     _replace(monkeypatch, "PROFILE", "'2s'", "'100ms'")
     _replace(monkeypatch, "CLASSES", "WHERE k.org_id = $1", "WHERE (SELECT pg_sleep(2)) IS NOT NULL AND k.org_id = $1")
+    kg_read.LITERALS_KEPT.by_org.clear()                                 # the classes kept above would leave the slow statement unsent
     fell: list[tuple[str, ...]] = []
     monkeypatch.setattr(kg_metrics.READ_FALLBACKS, "inc", SimpleNamespace(inc=lambda *labels, value=1.0: fell.append(labels)).inc)
     t0 = time.perf_counter()

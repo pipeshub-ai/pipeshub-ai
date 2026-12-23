@@ -76,9 +76,25 @@ async def cite_listed_records(
     open. Returns nothing when the records cannot be loaded; the listing is
     then shown without Citation IDs, as before. Nothing either for a run that
     has no answer to cite into (``LISTING_CITATIONS_OFF_KEY``: an API route).
+
+    A record the turn's own filters leave out (its people or dates, held the way
+    ``fetch_record`` holds them) gets no Citation ID, so an answer never cites
+    what a read of that record would refuse. The listing still shows the row.
+    When the filters cannot be checked, no record is cited.
     """
     if not facts or state.get(LISTING_CITATIONS_OFF_KEY):
         return {}
+    from app.agents.actions.knowledge_graph.ops.scope import ids_by_turn_filters
+
+    try:
+        kept = await ids_by_turn_filters(state, graph_provider, org_id, list(facts))
+    except Exception:
+        logger.warning("Could not check the turn's filters for %d listed records; none cited", len(facts), exc_info=True)
+        return {}
+    if kept is not None:
+        facts = {rid: text for rid, text in facts.items() if rid in kept}
+        if not facts:
+            return {}
     frontend_url = await resolve_frontend_url(state.get("config_service"))
     try:
         docs = await graph_provider.get_records_by_record_ids(list(facts), org_id)

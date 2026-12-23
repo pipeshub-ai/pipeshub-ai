@@ -162,7 +162,7 @@ export function McpAuthDialog({ instance, template, open, onOpenChange, onAuthen
 
         <Flex justify="end" gap="2" mt="5">
           <Dialog.Close>
-            <Button type="button" variant="soft" color="gray" size="2" disabled={isSaving}>
+            <Button type="button" variant="outline" color="gray" size="2" disabled={isSaving}>
               {t('common.cancel')}
             </Button>
           </Dialog.Close>

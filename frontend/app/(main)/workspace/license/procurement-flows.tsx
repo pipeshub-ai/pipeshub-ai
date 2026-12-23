@@ -151,7 +151,7 @@ function EmailCode({
               {t('workspace.license.procurement.sendCode')}
             </Button>
             {/* Locked while a request runs, so its answer never reopens a flow that was cancelled. */}
-            <Button variant="soft" color="gray" onClick={onCancel} disabled={busy}>
+            <Button variant="outline" color="gray" onClick={onCancel} disabled={busy}>
               {t('workspace.license.procurement.cancel')}
             </Button>
           </Flex>
@@ -179,7 +179,7 @@ function EmailCode({
             >
               {verifyLabel}
             </Button>
-            <Button variant="soft" color="gray" onClick={() => setStep('email')} disabled={busy}>
+            <Button variant="outline" color="gray" onClick={() => setStep('email')} disabled={busy}>
               {t('workspace.license.procurement.cancel')}
             </Button>
           </Flex>

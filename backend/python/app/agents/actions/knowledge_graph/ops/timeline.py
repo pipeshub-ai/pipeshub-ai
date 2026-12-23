@@ -121,6 +121,7 @@ from app.modules.retrieval.turn_filters import (
 from app.services.graph_db.dated_scope import shared_dated_scope
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.utils.env_utils import enabled_unless_off
+from app.utils.error_class import error_text
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
@@ -730,7 +731,7 @@ async def execute_timeline_search(
     except STORE_FAILURES as exc:
         raise RunAborted("The settings the search needs can't be read") from exc
     except Exception as exc:
-        log.error("knowledgegraph__search_timeline error: %s", exc, exc_info=True)
+        log.error("knowledgegraph__search_timeline error: %s", error_text(exc), exc_info=True)
         return _json("error", f"Timeline search error: {exc}")
     finally:
         if outside_task is not None and not outside_task.done():

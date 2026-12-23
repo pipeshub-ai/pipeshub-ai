@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.connector.connector_service import connector_sync_lock
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync.sync_coordinator import LocalSyncCoordinator
 from app.connectors.core.sync.task_manager import reindex_task_manager
@@ -2302,6 +2303,25 @@ class TestConnectorCacheIsBounded:
             await service._store_connector("idle", self._connector())
 
         assert "busy" in mock_container.connectors_map
+
+    @pytest.mark.asyncio
+    async def test_a_connector_linking_a_new_user_is_not_evicted(
+        self, service, mock_container, monkeypatch
+    ) -> None:
+        """Linking a new user holds the connector's sync lock without being a sync."""
+        monkeypatch.setenv("CONNECTOR_CACHE_MAX", "1")
+        mock_container = self._with_cache(service)
+        linking = self._connector()
+
+        with current_coordinator() as stm:
+            stm.is_running_here.return_value = False
+            await service._store_connector("linking", linking)
+            async with connector_sync_lock("linking"):
+                await service._store_connector("other", self._connector())
+
+        await asyncio.sleep(0)
+        assert "linking" in mock_container.connectors_map
+        linking.cleanup.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_the_connector_just_stored_is_not_the_one_evicted(

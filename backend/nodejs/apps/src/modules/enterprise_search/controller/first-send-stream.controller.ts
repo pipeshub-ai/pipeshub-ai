@@ -60,6 +60,7 @@ import {
 import {
   conversationForViewer,
   extractModelInfo,
+  aliveDuring,
   keepRunAlive,
   streamFrameOf,
 } from '../utils/utils';
@@ -129,6 +130,7 @@ export const firstSendStream = (
       // Before the stream opens, so a project the caller cannot use is refused
       // with its own status rather than a 200 stream that ends in RUN_ERROR.
       const link = await resolveProjectLink(
+        target,
         String(orgId),
         String(userId),
         body,
@@ -268,8 +270,8 @@ export const firstSendStream = (
       };
 
       // Opening failed: no stream will ever close the detached cap, so it is ended here (a scheduled turn's).
-      const stream = await streamRun
-        .open(() =>
+      const stream = await aliveDuring(
+        streamRun.open(() =>
           startAIStream(
             aiCommandOptions,
             responder.target.kind === 'agent'
@@ -277,11 +279,14 @@ export const firstSendStream = (
               : 'Chat Stream',
             upstreamAbort.signal,
           ),
-        )
-        .catch((error: unknown) => {
-          upstreamAbort.dispose();
-          throw error;
-        });
+        ),
+        conversation._id,
+        undefined,
+        gate.lease,
+      ).catch((error: unknown) => {
+        upstreamAbort.dispose();
+        throw error;
+      });
       if (!stream) {
         upstreamAbort.dispose();
         // The lost-lease or abandon path already ended the turn.

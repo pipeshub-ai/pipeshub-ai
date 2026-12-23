@@ -15,6 +15,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -131,7 +132,7 @@ async def has_code_connector_configured(
             )
         )
     except Exception as exc:
-        logger.warning("Code connector check failed: %s", exc)
+        logger.warning("Code connector check failed: %s", error_text(exc))
         return False
 
 
