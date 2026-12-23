@@ -65762,7 +65762,10 @@ paths:
             `serviceAccountUserId` changes).
             A source, folder, record group or record this save adds must be one the
             caller can open; one that is not and one that does not exist are refused
-            in the same words. What the agent already has is kept.
+            in the same words. What the agent already has is kept. On a service-account
+            agent, a source it has that the caller can't open can be kept, limited to fewer
+            of the same folders, record groups and records, or removed; any other limit is
+            refused as a source that does not exist (`Knowledge source(s) not found: ...`).
           content:
             application/json:
               schema:
@@ -66054,6 +66057,14 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AgentVersionPublished' }
+        '400':
+          description: |
+            The version can't be saved as the agent is now. On a service-account agent this includes a version
+            that would add a source the caller can't open, or lets the agent search more of one, answered as a
+            source that does not exist (`Knowledge source(s) not found: ...`). Nothing was changed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '401': { description: Not authenticated }
         '403': { description: "The caller cannot edit the agent, or the token lacks agent:write" }
         '404': { description: "No such agent or version, or the caller cannot read the agent" }

@@ -562,6 +562,83 @@ async def sources_not_open_to(
     return [cid for cid in added if cid not in apps or cid in closed], [i for i in nodes if i not in opens]
 
 
+def _other_filter_keys(entry: dict[str, Any]) -> dict[str, object]:
+    """What a source's ``filters`` say besides its limit and the titles saved with it. Nothing reads these keys."""
+    stored = entry.get("filters")
+    if not (isinstance(stored, str) and stored.strip()):
+        stored = entry.get("filtersParsed", stored)
+    if isinstance(stored, str):
+        try:
+            stored = json.loads(stored)
+        except ValueError:
+            return {}
+    return {k: v for k, v in stored.items() if v and k not in (*_NARROWING_KEYS, "nodes")} if isinstance(stored, dict) else {}
+
+
+async def limits_widened_unseen(
+    graph_provider: IGraphDBProvider,
+    incoming: dict[str, dict[str, Any]],
+    stored_knowledge: Sequence[object],
+    user_id: str,
+    user_key: str,
+    org_id: str,
+    *,
+    is_admin: bool,
+    added_too: bool,
+) -> list[str]:
+    """The sources of a service agent that a save would let it search beyond their stored limit, and that the caller cannot
+    open or that are gone; the two are never told apart. Such an agent searches with an access that is not the caller's.
+    A new limit is inside the stored one only when it lists some of the same ids, in the same list: another id is
+    outside even if it lies under a stored folder, no limit is the widest, and a filter this version does not know must not
+    change. Under a source stored without a limit, a new limit must name nodes of that source that the caller can open.
+    With ``added_too`` a source the agent does not have now counts as well; else ``sources_not_open_to`` answers for those.
+    A failed read raises."""
+    stored = [k for k in stored_knowledge or [] if isinstance(k, dict) and k.get("connectorId")]
+    before, after = source_reach(stored), source_reach(incoming.values())
+    others = {str(k["connectorId"]).strip(): _other_filter_keys(k) for k in stored}
+    wider: set[str] = set()
+    first_limit: dict[str, tuple[tuple[str, ...], ...]] = {}
+    for cid, limit in after.items():
+        if cid not in before:
+            if added_too:
+                wider.add(cid)
+            continue
+        had = before[cid]
+        if _other_filter_keys(incoming[cid]) != others[cid]:
+            wider.add(cid)
+        elif had is None:
+            if limit is not None:
+                first_limit[cid] = limit
+        elif limit is None or any(not set(new) <= set(old) for new, old in zip(limit, had, strict=True)):
+            wider.add(cid)
+    changed = [cid for cid in after if cid in wider or cid in first_limit]
+    if not changed:
+        return []
+    closed, _ = await sources_not_open_to(
+        graph_provider, {cid: {"connectorId": cid} for cid in changed}, [], user_id, user_key, org_id, is_admin=is_admin,
+    )
+    for cid in closed:
+        if cid in first_limit and not await _are_open_nodes_of(graph_provider, cid, first_limit[cid], user_key, org_id):
+            wider.add(cid)
+    return [cid for cid in closed if cid in wider]
+
+
+async def _are_open_nodes_of(
+    graph_provider: IGraphDBProvider, source_id: str, limit: tuple[tuple[str, ...], ...], user_key: str, org_id: str,
+) -> bool:
+    """Whether every record group and record of ``limit`` is one of the source's that the caller can open."""
+    asked = {i for ids in limit for i in ids}
+    if not asked <= (await graph_provider.check_access(user_key, org_id, node_ids=sorted(asked))).node_ids:
+        return False
+    for collection, ids in zip((CollectionNames.RECORD_GROUPS, CollectionNames.RECORDS), limit, strict=True):
+        found = await graph_provider.get_nodes_by_field_in(
+            collection.value, "id", list(ids), return_fields=["id", "connectorId"], raise_on_error=True,
+        ) if ids else []
+        if {str(n.get("id")) for n in found if n.get("connectorId") == source_id} != set(ids):
+            return False
+    return True
+
+
 async def hide_gone_nodes(
     graph_provider: IGraphDBProvider, knowledge_lists: Iterable[list[object]], org_id: str, logger: Logger,
 ) -> None:
@@ -712,6 +789,7 @@ __all__ = [
     "hide_names_the_viewer_cannot_open",
     "keep_gone_nodes",
     "keep_hidden_titles",
+    "limits_widened_unseen",
     "project_files_knowledge",
     "read_source_limit",
     "resolve_agent_filters",

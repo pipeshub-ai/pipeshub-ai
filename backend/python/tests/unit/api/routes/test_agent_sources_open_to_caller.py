@@ -216,15 +216,12 @@ def test_changing_the_binding_answers_the_same_for_every_source_the_caller_canno
     assert not graph.calls_to("update_agent")
 
 
-@pytest.mark.parametrize("agent", ["private", "sa", "sa-bound"])
-def test_a_rollback_keeps_every_source_of_the_version_the_caller_cannot_open(client, graph, agent) -> None:
+def test_a_rollback_keeps_every_source_of_the_version_the_caller_cannot_open(client, graph) -> None:
     """Gone or closed, whatever kind it is: the answer is the same, and the version comes back whole."""
     answers = set()
     for source in CLOSED:
-        key = f"{agent}-{source}"
-        graph.add_agent(key, "alice", **{
-            k: v for k, v in graph.nodes[AGENTS][agent].items() if k in ("isServiceAccount", "serviceAccountUserId")
-        })
+        key = f"private-{source}"
+        graph.add_agent(key, "alice")
         _attach(graph, key, source)
         for body in ({"instructions": "with the source"}, {"knowledge": []}):
             assert client.put(f"/api/v1/agent/{key}", headers=as_user("alice"), json=body).status_code == 200

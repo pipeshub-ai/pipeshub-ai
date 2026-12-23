@@ -8,7 +8,7 @@ import copy
 import json
 import logging
 import uuid
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import aclosing
 from logging import Logger
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -145,6 +145,7 @@ from app.modules.agents.knowledge_scope import (
     hide_names_the_viewer_cannot_open,
     keep_gone_nodes,
     keep_hidden_titles,
+    limits_widened_unseen,
     project_files_knowledge,
     resolve_agent_filters,
     service_account_knowledge,
@@ -1669,11 +1670,11 @@ def _write_hooks(
     async def document_fields(org_key: str, agent_key: str, stored: dict[str, Any] | None) -> dict[str, Any]:
         return await _agent_document_fields(request, services, org_key, agent_key, body, stored, user_key)
 
-    async def not_open(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> tuple[list[str], list[str]]:
+    async def checked(check: Callable[..., Awaitable[Any]], *args: object, **options: bool) -> Any:  # noqa: ANN401 - what `check` answers
         try:
-            return await sources_not_open_to(
-                services["graph_provider"], incoming, stored_knowledge, _get_user_context(request)["userId"], user_key,
-                current_org_id(), is_admin=is_request_admin(request),
+            return await check(
+                services["graph_provider"], *args, _get_user_context(request)["userId"], user_key, current_org_id(),
+                is_admin=is_request_admin(request), **options,
             )
         except Exception as e:
             error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
@@ -1683,14 +1684,20 @@ def _write_hooks(
             ) from e
 
     async def check_sources(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
-        sources, nodes = await not_open(incoming, stored_knowledge)
+        sources, nodes = await checked(sources_not_open_to, incoming, stored_knowledge)
         if sources:
             raise InvalidRequestError(f"Knowledge source(s) not found: {', '.join(sources)}.")
         if nodes:
             raise InvalidRequestError(f"Folder(s) or item(s) not found: {', '.join(nodes)}.")
 
     async def closed_sources(source_ids: list[str]) -> list[str]:
-        return (await not_open({cid: {} for cid in source_ids}, []))[0]
+        return (await checked(sources_not_open_to, {cid: {} for cid in source_ids}, []))[0]
+
+    async def check_limits(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        # A rollback has no check of the sources it adds, so they are weighed here: else removing a source and rolling
+        # back would lift its limit.
+        if wider := await checked(limits_widened_unseen, incoming, stored_knowledge, added_too=not keep_gone):
+            raise InvalidRequestError(f"Knowledge source(s) not found: {', '.join(wider)}.")
 
     async def keep_titles(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
         # The nodes in the trash came to the editor left out (hide_gone_nodes): put them back. A rollback writes a stored
@@ -1708,6 +1715,7 @@ def _write_hooks(
         # A rollback writes a stored version, and a node it was limited to may since be gone.
         check_sources=check_sources if keep_gone else None,
         closed_sources=closed_sources,
+        check_limits=check_limits,
         keep_missing_sources=not keep_gone,
     )
 

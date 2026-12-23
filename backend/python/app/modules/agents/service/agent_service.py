@@ -109,6 +109,9 @@ class AgentWriteHooks:
     check_sources: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
     # `closed_sources(source_ids)`: those the caller cannot open or that do not exist, never told apart.
     closed_sources: Callable[[list[str]], Awaitable[list[str]]] | None = None
+    # `check_limits(incoming, stored_knowledge)` refuses, on a service agent, a save that lets it search more of a source
+    # the caller cannot open, in the words of one that does not exist.
+    check_limits: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
     # A save that writes a stored version back: each of its sources counts as one already on the agent, so it is kept
     # whether it is closed to the caller or has gone since.
     keep_missing_sources: bool = False
@@ -698,6 +701,8 @@ class AgentService:
             )
 
         if "knowledge" in body:
+            if final_service_account and self._hooks.check_limits is not None:
+                await self._hooks.check_limits(_parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [])
             await self._check_sources(_parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [])
 
         if "serviceAccountUserId" in body:
