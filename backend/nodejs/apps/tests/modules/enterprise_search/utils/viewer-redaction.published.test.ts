@@ -1,6 +1,7 @@
 import { expect } from 'chai'
 import sinon from 'sinon'
 import {
+  givenWithPicks,
   historyForModel,
   newReadable,
   readableRecordIds,
@@ -114,5 +115,9 @@ describe('an answer made from a record published to its asker', () => {
     expect([...known.ids]).to.deep.equal(['rec-2'])
     expect([...known.published!]).to.deep.equal(['rec-1'])
     expect([...known.publishedUnread!]).to.deep.equal(['rec-3'])
+    // Picked with a question: only the one that is neither open nor published to its asker gives the answer nothing.
+    const given = { recordIds: [], complete: true }
+    const filters = { kb: ['rec-1', 'rec-2', 'rec-3', 'rec-4'] }
+    expect(await givenWithPicks(appConfig, viewerOf(DANA, ORG), filters, given)).to.deep.equal({ ...given, unopened: ['rec-4'] })
   })
 })

@@ -39,6 +39,7 @@ import {
   joinSourcesGiven,
   parseSourcesGiven,
   sourcesGivenToOthers,
+  withPicksClosed,
   type SourcesGiven,
 } from '../../agent-harness/domain/sources-given';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
@@ -1323,6 +1324,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       ...unshownOf(m),
       ...givenIds(m),
       ...(givenOf(m)?.picked ?? []),
+      ...(givenOf(m)?.unopened ?? []),
       // What `leftOutOfHistory` reads next, in the same request.
       ...(opts.agentReadsCount === true && isAnswer(m)
         ? [...recordsRead(m), ...readGiven(m)]
@@ -1366,7 +1368,14 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     m: M,
     // What a service agent's run read as the agent (`readAsServiceAgent`): not the viewer's to have lost.
     agentRead?: ReadonlySet<string>,
-  ): { ids: string[]; urls: string[]; unknown: boolean; denied: boolean } => {
+  ): {
+    ids: string[];
+    urls: string[];
+    /** What the message named as filters. */
+    filters: string[];
+    unknown: boolean;
+    denied: boolean;
+  } => {
     const ids: string[] = [];
     const urls: string[] = [];
     let unknown = false;
@@ -1419,8 +1428,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       )
         urls.push(e.webUrl as string);
     }
-    for (const [, l] of filterLists(m.appliedFilters))
-      ids.push(...l.flatMap(refIds));
+    const filters = filterLists(m.appliedFilters).flatMap(([, l]) =>
+      l.flatMap(refIds),
+    );
     const read = readOf(m);
     // A record only read is proved gone by the answer cleared whole.
     ids.push(...read.ids.filter((id) => !(clearedWhole(m) && gone.has(id))));
@@ -1429,7 +1439,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     if (given !== undefined) {
       ids.push(
         ...givenIds(m).filter((id) => !(clearedWhole(m) && gone.has(id))),
-        ...(given.picked ?? []).filter((id) => !pickedAndDeleted(id)),
+        ...[
+          ...(given.picked ?? []),
+          ...(ofAnother(m) ? (given.unopened ?? []) : []),
+        ].filter((id) => !pickedAndDeleted(id)),
       );
       urls.push(
         ...(given.urls ?? []).filter((url) => !readable.unmatched.has(url)),
@@ -1442,25 +1455,29 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       )
         unknown = true;
     }
-    return { ids, urls, unknown, denied };
+    return { ids, urls, filters, unknown, denied };
   };
   // Turns: a question that opens one, up to the next. A turn's rows go with its hidden answer
   // wherever they sit (the live path saves a card before its answer, a regeneration after it).
   const turnOf: number[] = [];
-  const turnDeps: Array<{ ids: string[]; urls: string[]; denied: boolean }> = [
-    { ids: [], urls: [], denied: false },
-  ];
+  type TurnDeps = Omit<ReturnType<typeof usedBy>, 'unknown'>;
+  const noDeps = (): TurnDeps => ({
+    ids: [],
+    urls: [],
+    filters: [],
+    denied: false,
+  });
+  const turnDeps: TurnDeps[] = [noDeps()];
   // The same, with only the sources the asker named with @ among the questions' filters (`namedByAsker`).
-  const namedDeps: Array<{ ids: string[]; urls: string[]; denied: boolean }> = [
-    { ids: [], urls: [], denied: false },
-  ];
+  const namedDeps: TurnDeps[] = [noDeps()];
   let turn = 0;
   const addTo = (
-    into: typeof turnDeps,
-    { ids, urls, denied }: (typeof turnDeps)[number],
+    into: TurnDeps[],
+    { ids, urls, filters, denied }: TurnDeps,
   ): void => {
-    const deps = into[turn] ?? { ids: [], urls: [], denied: false };
+    const deps = into[turn] ?? noDeps();
     deps.ids.push(...ids);
+    deps.filters.push(...filters);
     deps.urls.push(...urls);
     deps.denied ||= denied;
     into[turn] = deps;
@@ -1468,8 +1485,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   for (const m of messages) {
     if (startsTurn(m)) {
       turn += 1;
-      turnDeps[turn] = { ids: [], urls: [], denied: false };
-      namedDeps[turn] = { ids: [], urls: [], denied: false };
+      turnDeps[turn] = noDeps();
+      namedDeps[turn] = noDeps();
     }
     if (m.messageType === 'user_query') {
       const all = usedBy(m);
@@ -1495,7 +1512,14 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const named =
       agentRead !== undefined || (opts.agentChat === true && !isOthers(m));
     const deps = (named ? namedDeps : turnDeps)[t];
-    const ids = [...own.ids, ...(deps?.ids ?? [])];
+    // A source its question picked that was closed to the asker as they asked gave their answer nothing.
+    const unopened = new Set(ofAnother(m) ? [] : (givenOf(m)?.unopened ?? []));
+    const ids = [
+      ...own.ids,
+      ...own.filters,
+      ...(deps?.ids ?? []),
+      ...(deps?.filters ?? []).filter((id) => !unopened.has(id)),
+    ];
     const urls = [...own.urls, ...(deps?.urls ?? [])];
     for (const id of unshownOf(m))
       if (!(clearedWhole(m) && gone.has(id))) ids.push(id);
@@ -2624,6 +2648,9 @@ export const historyForModel = async <M extends ViewerMessage>(
   });
 };
 
+/** A turn waits this long to learn which of the sources its question picks are open to its asker. */
+const PICKS_CHECK_MS = 5000;
+
 /**
  * What the answers among `given` used, for the answer their history is given to (`SourcesGiven`): what the check above
  * judges each by. `given` is what the model gets of `stored`, the same rows as they are stored; one a check withheld, or
@@ -2679,7 +2706,15 @@ export const sourcesGivenBy = async (
     const mine =
       (actorNamedBy(m) ?? opts.ownerId ?? viewer.userId) === viewer.userId;
     const agentRead = mine ? readAsAgentBy(m, brought) : undefined;
-    const part: Required<Omit<SourcesGiven, 'readCut' | 'tooMany'>> &
+    const before = (m as { sourcesGiven?: unknown }).sourcesGiven;
+    const inherited = mine
+      ? parseSourcesGiven(before)
+      : sourcesGivenToOthers(before);
+    // What this answer's own question picked while it was closed to them; one it was given from an earlier turn counts there.
+    const unopened = new Set(inherited?.unopened ?? []);
+    const part: Required<
+      Omit<SourcesGiven, 'readCut' | 'tooMany' | 'unopened'>
+    > &
       Pick<SourcesGiven, 'readCut' | 'tooMany'> = {
       recordIds: [],
       urls: [],
@@ -2716,7 +2751,9 @@ export const sourcesGivenBy = async (
           ? (namedByAsker(row.appliedFilters) as object | undefined)
           : row.appliedFilters;
       part.picked.push(
-        ...filterLists(filters).flatMap(([, list]) => list.flatMap(refIds)),
+        ...filterLists(filters)
+          .flatMap(([, list]) => list.flatMap(refIds))
+          .filter((id) => !unopened.has(id)),
       );
     }
     if (mine)
@@ -2735,15 +2772,55 @@ export const sourcesGivenBy = async (
         if (!whole) part.complete = false;
       }
     }
-    const before = (m as { sourcesGiven?: unknown }).sourcesGiven;
-    parts.push(
-      part,
-      ...[
-        mine ? parseSourcesGiven(before) : sourcesGivenToOthers(before),
-      ].filter((inherited) => inherited !== undefined),
-    );
+    parts.push(part, ...(inherited === undefined ? [] : [inherited]));
   }
   return joinSourcesGiven(parts);
+};
+
+/**
+ * `given`, for the answer to a question that picks `filters`: beside it, which of those sources its asker can't open as
+ * they ask (`SourcesGiven.unopened`). One that is published to them, or that the check could not settle, is not among
+ * them, so it counts as any picked one.
+ * In an agent's chat only what the asker named themself is theirs (`namedByAsker`). It never rejects.
+ */
+export const givenWithPicks = async (
+  appConfig: AppConfig | undefined,
+  viewer: Viewer,
+  filters: object | null | undefined,
+  given: SourcesGiven | Promise<SourcesGiven>,
+  opts: { agentChat?: boolean; timeoutMs?: number } = {},
+): Promise<SourcesGiven> => {
+  const asked = filters ?? undefined;
+  const picks = filterLists(
+    opts.agentChat === true
+      ? (namedByAsker(asked) as object | undefined)
+      : asked,
+  ).flatMap(([, list]) => list.flatMap(refIds));
+  if (picks.length === 0) return given;
+  const [before, readable] = await Promise.all([
+    given,
+    appConfig === undefined
+      ? newReadable()
+      : readableRecordIds(
+          appConfig,
+          viewer,
+          picks,
+          [],
+          newReadable(),
+          opts.timeoutMs ?? PICKS_CHECK_MS,
+        ),
+  ]);
+  return withPicksClosed(
+    before,
+    picks,
+    picks.filter(
+      (id) =>
+        readable.asked.has(`i:${id}`) &&
+        !readable.ids.has(id) &&
+        readable.published?.has(id) !== true &&
+        readable.publishedUnread?.has(id) !== true,
+    ),
+  );
 };
 
 /**

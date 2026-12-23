@@ -140,6 +140,7 @@ import {
   connectionLimitOf,
   redactSearchesFor,
   redactWithTurns,
+  givenWithPicks,
   sourcesGivenBy,
   viewerOf,
   withShownProvenance,
@@ -3207,17 +3208,21 @@ async function regenerateAnswersInternal(
       turnRun = { ...turnRun, earlierResults: true };
       run = turnRun;
     }
+    const agentChat =
+      typeof existingConversation.agentKey === 'string' &&
+      existingConversation.agentKey !== '';
     turnRun = {
       ...turnRun,
-      sourcesGiven: await sourcesGivenBy(
+      // The question is asked now, so what it picks is judged by what its asker can open now.
+      sourcesGiven: await givenWithPicks(
+        appConfig,
         viewerOf(userId, orgId),
-        regenHistory,
-        regenGiven,
-        {
+        askedQuestion.appliedFilters,
+        sourcesGivenBy(viewerOf(userId, orgId), regenHistory, regenGiven, {
           ownerId: String(existingConversation.userId),
-          ...(typeof existingConversation.agentKey === 'string' &&
-            existingConversation.agentKey !== '' && { agentChat: true }),
-        },
+          ...(agentChat && { agentChat }),
+        }),
+        { agentChat },
       ),
     };
     run = turnRun;
