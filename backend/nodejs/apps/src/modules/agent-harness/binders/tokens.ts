@@ -206,3 +206,6 @@ export const AGENT_HARNESS_SENDER_HISTORY_CHECK =
   'AgentHarnessSenderHistoryCheck';
 /** The conversation module's check of which of a person's own answers their chat shows them now (`OwnAnswerCheck`). */
 export const AGENT_HARNESS_OWN_ANSWER_CHECK = 'AgentHarnessOwnAnswerCheck';
+
+/** The parts layer's change consumer and reconciler (MEM-V2 V1.1). */
+export const AGENT_HARNESS_MEMORY_PARTS = 'AgentHarnessMemoryParts';

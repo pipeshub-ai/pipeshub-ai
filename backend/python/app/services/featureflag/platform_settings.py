@@ -654,7 +654,7 @@ async def is_knowledge_publications_enabled(
     instead, for a caller that must tell "off" from "not known"."""
     flag = CONFIG.ENABLE_KNOWLEDGE_PUBLICATIONS
     if not raise_on_error or config_service is None or pinned_stage(flag) is not None:
-        return await _platform_flag(config_service, flag)
+        return await _platform_flag(config_service, CONFIG.ENABLE_KNOWLEDGE_PUBLICATIONS)
     settings = await config_service.get_config(PLATFORM_SETTINGS_KEY, default={}, use_cache=False, raise_on_error=True)
     return _flags_from_settings(settings, {flag: platform_flag_default(flag)})[flag]
 

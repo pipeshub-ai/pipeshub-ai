@@ -165,6 +165,10 @@ export interface StoredMessage {
   citations: Array<{ citationId: string; data: ForkCitationData | null }>;
   /** The fields the stored message holds (so a test can see nothing else was copied). */
   fields: string[];
+  /** When it was said (ms), where the backend stores it; absent for the in-memory one. */
+  saidAt?: number;
+  /** The author the parts registry reads for a copied turn of another member (`metadata.partAuthorId`), if stored. */
+  partAuthorId?: string;
 }
 
 export interface ForkBackend<Tx> {
@@ -435,7 +439,19 @@ const STUB_PAIR = [
 
 const COPIED_FIELDS = new Set(['messageType', 'content', 'citations', 'contentFormat', 'status', 'confidence', 'followUpQuestions', 'modelInfo', 'appliedFilters', 'metadata', 'foreignTurn', 'copied']);
 
-export function describeSessionForkContract<Tx>(name: string, createBackend: () => ForkBackend<Tx>): void {
+/** What a backend stores that a case checks: declared, so a store that stops keeping it fails rather than skips. */
+export interface ForkBackendCapabilities {
+  /** Each message's time said (`saidAt`). */
+  keepsSaidAt?: boolean;
+  /** The parts registry's author of a copied turn (`metadata.partAuthorId`). */
+  keepsPartAuthor?: boolean;
+}
+
+export function describeSessionForkContract<Tx>(
+  name: string,
+  createBackend: () => ForkBackend<Tx>,
+  capabilities: ForkBackendCapabilities = {},
+): void {
   describe(`continue privately (SS3): ${name}`, function () {
     this.timeout(60_000);
     let world: ForkWorld<Tx>;
@@ -683,6 +699,29 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
       }
     });
 
+    // Registered only for a backend that keeps the time said: one that stops keeping it fails this case.
+    if (capabilities.keepsSaidAt)
+    it('a copy keeps each message\'s original time, so the parts layer sees the same words, not new ones (MEM-V2 V1.1)', async () => {
+      const id = (): string => new Types.ObjectId().toString();
+      const [orgId, owner] = [id(), id()];
+      const sessionId = await world.backend.seed({
+        orgId,
+        ownerId: owner,
+        shares: [],
+        title: 'said when?',
+        messages: [
+          { messageType: 'user_query', senderId: null, content: 'I live in Pune' },
+          { messageType: 'bot_response', senderId: null, content: 'Noted' },
+        ],
+      });
+      const source = await world.backend.messages(sessionId);
+      expect(source.every((m) => Number.isFinite(m.saidAt)), 'the store keeps each time said').to.equal(true);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const outcome = await world.service().fork({ orgId, sessionId, actorId: owner, requestKey: 'said-at', authorization: bearer(owner) });
+      const copies = await world.backend.messages(outcome.sessionId);
+      expect(copies.map((m) => [m.content, m.saidAt])).to.deep.equal(source.map((m) => [m.content, m.saidAt]));
+    });
+
     it('FK-12: no copier while there are artifacts to copy, or no workspace service for an owner: 503, nothing written', async () => {
       const s = await aliceAndBob(world);
       expect(await refusalOf(forkAs(world, s, s.bob, 'k-a', { copier: null }))).to.be.instanceOf(HarnessUnavailableError);
@@ -765,6 +804,10 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
         ]);
         expect(messages[1]!.citations.map((c) => (c.data?.metadata as { recordId?: string }).recordId)).to.deep.equal(['rec-A']);
         expect(messages.every((m) => m.senderId === null)).to.equal(true);
+        // Alice's copied turn stays hers in the parts registry (review #8109); Bob's own turn needs no author.
+        if (capabilities.keepsPartAuthor) {
+          expect(messages.map((m) => m.partAuthorId)).to.deep.equal([s.alice, s.alice, undefined, undefined, undefined, undefined]);
+        }
         expect(world.records.queries.every((q) => q.authorization === bearer(s.bob))).to.equal(true);
         const dump = JSON.stringify(messages);
         for (const hidden of ['ALICE-B', 'ALICE-C', 'rec-B']) expect(dump, hidden).to.not.include(hidden);

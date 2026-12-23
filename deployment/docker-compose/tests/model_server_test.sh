@@ -381,7 +381,7 @@ PATH="$TMP_ROOT/own-group:$PATH"
 # and could not read them. A verified file is made readable; one whose mode cannot be changed is refused, not served.
 (
   script="$COMPOSE_DIR/scripts/local-ai-model.sh"
-  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$script" | head -1)"
+  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$script" | sed -n 1p)"
   bin="$TMP_ROOT/staged-bin"; mkdir -p "$bin"
   printf '#!/bin/sh\necho "%s  $1"\n' "$pinned" >"$bin/sha256sum"; chmod +x "$bin/sha256sum"
   stage() { mkdir -p "$1"; : >"$1/gemma-4-E4B_q4_0-it.gguf"; chmod 600 "$1/gemma-4-E4B_q4_0-it.gguf"; chmod 700 "$1"; }
@@ -406,7 +406,7 @@ PATH="$TMP_ROOT/own-group:$PATH"
 # that died is taken over, and the interrupted download resumes.
 (
   script="$COMPOSE_DIR/scripts/local-ai-model.sh"
-  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$script" | head -1)"
+  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$script" | sed -n 1p)"
   bin="$TMP_ROOT/race-bin"; mkdir -p "$bin"
   printf '#!/bin/sh\nif [ "$(cat "$1")" = whole-weights ]; then echo "%s  $1"; else echo "0  $1"; fi\n' "$pinned" >"$bin/sha256sum"
   # Writes the weights in two parts with a pause between, as a long download does, and logs each call.

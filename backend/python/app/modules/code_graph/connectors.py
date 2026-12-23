@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "CODE_CONNECTOR_TYPES",
+    "CODE_GROUP_SUFFIX",
     "NORMALIZED_CODE_TYPES",
     "agent_knowledge_has_code_connector",
     "connector_instances_have_code",
@@ -47,6 +48,12 @@ CODE_CONNECTOR_TYPES = frozenset({
     # A repository pushed by a client and mirrored on the server (connectors/sources/local_repo/)
     Connectors.LOCAL_REPO.value,
 })
+
+
+# Every git connector files code under `<repo id>-code-repository`
+# (github_teams/projects.py, gitlab/projects.py); the plain GitHub and
+# GitLab Personal connectors reuse those syncs.
+CODE_GROUP_SUFFIX = "-code-repository"
 
 
 def normalize_connector_type(value: object) -> str:
