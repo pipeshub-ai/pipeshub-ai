@@ -600,19 +600,26 @@ export const pinnedByHost = (
 /**
  * Whether a turn with pinned earlier turns can't go to the session's active run: the model of a run that already has
  * the session's earlier turns would answer it from them. A turn that only leaves out withheld answers may join its
- * sender's own run that leaves them out too, or wait behind another person's (its history is decided again then).
+ * sender's own run that leaves out the same ones, or wait behind another person's (its history is decided again then).
  */
 export const pinnedTurnConflicts = (
-  active: Pick<HarnessRun, 'actorId' | 'requires' | 'historyWithheld'>,
+  active: Pick<
+    HarnessRun,
+    'actorId' | 'requires' | 'historyWithheld' | 'withheldKey'
+  >,
   command: Pick<
     AdmitRunCommand,
-    'actorId' | 'pinnedHistory' | 'historyWithheld'
+    'actorId' | 'pinnedHistory' | 'historyWithheld' | 'withheldKey'
   >,
 ): boolean =>
   command.pinnedHistory !== undefined &&
   (command.historyWithheld !== true ||
     (active.actorId === command.actorId &&
-      !(pinsHistory(active) && active.historyWithheld === true)));
+      !(
+        pinsHistory(active) &&
+        active.historyWithheld === true &&
+        active.withheldKey === command.withheldKey
+      )));
 
 /**
  * What the run of `command` was given, by the history its store read for it: an answer can be written between the check
