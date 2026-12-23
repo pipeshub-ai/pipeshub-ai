@@ -321,7 +321,8 @@ def _used_reference(state: StateInline, key: str, after: int) -> int | None:
     if key not in state.env["references"]:
         return None
     # Keyed by the inline text that uses it, so markdown_prose puts the address where the link is, in reading order.
-    state.env.setdefault("_used_references", {}).setdefault(state.src, []).append(key)
+    # A dict keeps first-use order and holds each key once: a label used thousands of times stores one entry.
+    state.env.setdefault("_used_references", {}).setdefault(state.src, {})[key] = None
     return after
 
 
@@ -553,7 +554,9 @@ def markdown_prose(text: str) -> str:
     for token in tokens:
         if token.type == "inline":
             parts.append(_inline_prose(token.children or []))
-            for key in used.get(token.content, ()):
+            # Identical inline texts use the same definitions, all placed after the first of them, so each text's
+            # keys are read once rather than once per repeat of the paragraph.
+            for key in used.pop(token.content, ()):
                 ref = references.get(key)
                 if key not in placed and isinstance(ref, dict) and ref.get("href"):
                     placed.add(key)

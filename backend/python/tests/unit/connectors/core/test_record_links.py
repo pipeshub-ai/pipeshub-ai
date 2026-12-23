@@ -502,6 +502,25 @@ class TestMarkdownProse:
         quarter = cost(MAX_MARKDOWN_CHARS // 4)
         assert cost(MAX_MARKDOWN_CHARS) < 10 * quarter + 0.05
 
+    @pytest.mark.parametrize("unit", ["[a]\n\n", "[a][a]\n\n", "[b] [a]\n\n"])
+    def test_a_reference_repeated_in_many_paragraphs_costs_linear_time(self, unit: str) -> None:
+        # The definition comes first so the cut at the limit keeps it; each paragraph is the same inline text, and
+        # a pass over every use of a label once per paragraph grows sixteen-fold from a quarter of the limit.
+        definitions = "[a]: https://docs.example.com/a\n[b]: https://docs.example.com/b\n\n"
+
+        def cost(chars: int) -> float:
+            body = definitions + unit * ((chars - len(definitions)) // len(unit))
+            runs = []
+            for _ in range(3):
+                started = time.process_time()
+                prose = markdown_prose(body)
+                runs.append(time.process_time() - started)
+            assert prose.count("https://docs.example.com/a") == 1
+            return min(runs)
+
+        quarter = cost(MAX_MARKDOWN_CHARS // 4)
+        assert cost(MAX_MARKDOWN_CHARS) < 10 * quarter + 0.05
+
     @pytest.mark.parametrize(
         ("body", "address"),
         [
