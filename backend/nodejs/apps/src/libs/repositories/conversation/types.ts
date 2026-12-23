@@ -676,6 +676,10 @@ export interface ContentMatches {
 }
 
 export interface AttachmentsAndCitedRecords {
+  messageType?: string;
+  senderId?: string;
+  authorUserId?: string;
+  requestedBy?: string;
   attachments?: Array<{ recordId?: string }>;
   citations?: Array<{
     citationId?:

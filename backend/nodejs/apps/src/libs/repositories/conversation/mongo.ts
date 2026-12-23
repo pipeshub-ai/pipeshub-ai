@@ -3068,7 +3068,14 @@ export class MongoConversationRepository implements ConversationRepository {
   ): Promise<AttachmentsAndCitedRecords[]> {
     const rows = await ChatSessionMessage.find(
       { sessionId, orgId: ambientOrg() },
-      { attachments: 1, citations: 1 },
+      {
+        messageType: 1,
+        senderId: 1,
+        authorUserId: 1,
+        requestedBy: 1,
+        attachments: 1,
+        citations: 1,
+      },
     )
       .populate({
         path: 'citations.citationId',

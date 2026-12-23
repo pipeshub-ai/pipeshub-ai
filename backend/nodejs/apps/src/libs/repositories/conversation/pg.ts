@@ -3694,13 +3694,20 @@ export class PgConversationRepository
     if (!sid) return [];
     return inUnit(undefined, { write: false }, async (k) => {
       const { rows } = await k.query<MessageSqlRow>(
-        SQL(`/* pipeshub:conversation.attachments_and_cited */ SELECT m.id, m.attachments, m.citations FROM conversation.chat_messages m
+        SQL(`/* pipeshub:conversation.attachments_and_cited */ SELECT m.id, m.message_type, m.sender_id, m.author_user_id, m.requested_by,
+            m.attachments, m.citations FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = $2::text ORDER BY m.seq`),
         [k.orgId, sid],
       );
       const docs = await citationDocs(k, citationIdsOf(rows));
       return rows.map((r) => ({
         _id: r.id,
+        messageType: r.message_type,
+        ...(r.sender_id !== null ? { senderId: r.sender_id } : {}),
+        ...(r.author_user_id !== null
+          ? { authorUserId: r.author_user_id }
+          : {}),
+        ...(r.requested_by !== null ? { requestedBy: r.requested_by } : {}),
         attachments: r.attachments,
         citations: r.citations.map((c) => {
           const d = docs.get(String(c.citationId));
