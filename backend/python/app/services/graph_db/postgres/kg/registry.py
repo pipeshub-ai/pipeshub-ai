@@ -81,6 +81,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "update_node_fields_if": (PROJECTED, ""),
     "update_node_fields_if_match": (PROJECTED, ""),
     "update_sync_point_if": (NO_PROJECTION, _SYNC),
+    "create_sync_point_if_absent": (NO_PROJECTION, _SYNC),
     "upsert_authenticated_as": (PROJECTED, ""),
     "upsert_sync_point": (NO_PROJECTION, _SYNC),
     # the attempt-start write takes any record fields, as the update_node it replaces did
@@ -104,7 +105,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "migrate_agent_hub_knowledge": (NO_PROJECTION, "agent knowledge sources and their edges to the agents: kg holds no agent data"),
     # permissions.py
     "batch_update_team_member_roles": (PROJECTED, ""), "delete_all_team_permissions": (PROJECTED, ""), "remove_user_access_to_connector": (PROJECTED, ""),
-    "remove_unlinked_user_access_to_connector": (PROJECTED, ""), "remove_grants_on_records_owned_by": (PROJECTED, ""),
+    "remove_grants_on_records_owned_by": (PROJECTED, ""),
     # core.py, lookups.py: an edge's document changes (a grant's role or type is what the projection reads of it), and the sync's edges and the stale external memberships go
     "update_edge": (PROJECTED, ""), "delete_connector_sync_edges": (PROJECTED, ""), "reap_stale_external_app_relations": (PROJECTED, ""),
     # delete.py: a connector instance and everything of it goes in one unit
@@ -137,6 +138,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "batch_create_entity_relations": (NO_PROJECTION, _NAMED),
     "delete_record_entity_relations": (NO_PROJECTION, _NAMED),
     "replace_record_entity_relations": (NO_PROJECTION, _NAMED),
+    "replace_records_entity_relations": (NO_PROJECTION, _NAMED),
     "stamp_external_org_parents": (NO_PROJECTION, "parentOrgId of an external organization: kg holds that an organization exists, no field of its document"),
 }
 

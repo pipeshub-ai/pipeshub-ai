@@ -178,7 +178,7 @@ PY
 running_image() {
   local id
   id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT}" \
-        --filter "label=com.docker.compose.service=pipeshub-ai" | head -1 || true)"
+        --filter "label=com.docker.compose.service=pipeshub-ai" | sed -n 1p || true)"
   [[ -n "$id" ]] || return 1
   docker inspect "$id" --format '{{.Config.Image}}' 2>/dev/null
 }
@@ -275,7 +275,7 @@ DATA_STORE_AFTER="$(env_file_val DATA_STORE || true)"
 
 restarts="$(docker inspect "$(docker ps -aq \
   --filter "label=com.docker.compose.project=${PROJECT}" \
-  --filter "label=com.docker.compose.service=pipeshub-ai" | head -1)" \
+  --filter "label=com.docker.compose.service=pipeshub-ai" | sed -n 1p)" \
   --format '{{.RestartCount}}' 2>/dev/null || echo 0)"
 [[ "${restarts:-0}" -lt 2 ]] || die "app restarted ${restarts} times after upgrade (crash loop)"
 

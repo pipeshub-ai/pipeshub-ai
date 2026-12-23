@@ -127,6 +127,10 @@ class FairSchedulerConfig:
     # every connector; past it the lane stops as it did before. 0 keeps the
     # earlier behaviour of parking whole messages within the buffer.
     max_remembered_positions: int = 0
+    # Each org's share of the buffer while other orgs have work: the buffer divided by the orgs with work, never less
+    # than this; one org alone keeps this many places free for the next. 0 turns the share off (one org may fill the
+    # buffer, and a second org's events wait until it drains), so a bulk sync in one org cannot hold every place.
+    org_share_floor: int = 0
 
     @property
     def entity_depth(self) -> int:

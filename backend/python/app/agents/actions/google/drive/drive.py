@@ -1,4 +1,4 @@
-import asyncio
+import functools
 import io
 import json
 import logging
@@ -40,6 +40,7 @@ from app.connectors.sources.google.common.scopes import GOOGLE_TOOLSET_SCOPES
 from app.modules.agents.qna.chat_state import ChatState
 from app.sources.client.google.google import GoogleClient
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,16 @@ def _execute_media_download(request: object) -> bytes:
         _, done = downloader.next_chunk()
     buffer.seek(0)
     return buffer.read()
+
+
+def _name_contains(term: str) -> str:
+    """A plain-text query as Drive syntax. The model often quotes the phrase itself; wrapping that again
+    gave ``name contains ""phrase""``, which Drive rejects with 400. Inner quotes and backslashes are escaped."""
+    term = term.strip()
+    if len(term) >= 2 and term[0] == term[-1] and term[0] in "\"'":
+        term = term[1:-1].strip()
+    escaped = term.replace("\\", "\\\\").replace('"', '\\"')
+    return f'name contains "{escaped}"'
 
 
 def _is_structured_query(query: str) -> bool:
@@ -277,7 +288,7 @@ class GoogleDrive:
         if supports_all_drives is not None:
             kwargs["supportsAllDrives"] = supports_all_drives
         request = api.files().get_media(**kwargs)  # type: ignore
-        return await asyncio.to_thread(_execute_media_download, request)
+        return await self._download(request)
 
     async def _files_export_media_bytes(self, file_id: str, export_mime: str) -> bytes:
         api = _raw_drive_service(self.client)
@@ -285,7 +296,12 @@ class GoogleDrive:
             fileId=file_id,
             mimeType=export_mime,
         )  # type: ignore
-        return await asyncio.to_thread(_execute_media_download, request)
+        return await self._download(request)
+
+    async def _download(self, request: object) -> bytes:
+        # Through the data source's lock: the download shares its httplib2 connection with every other
+        # call of this toolset, and two threads on one TLS connection corrupt memory and crash the process.
+        return await self.client.execute(functools.partial(_execute_media_download, request))
 
     @tool(
         path="/tools/drive/get_files_list",
@@ -354,10 +370,10 @@ class GoogleDrive:
                 if _is_size_query(query):
                     # Size operators are unsupported server-side; fetch all files
                     # and apply client-side filtering after the API call.
-                    logger.warning(f"Query contains unsupported operator: {query}. Ignoring query parameter.")
+                    logger.warning("Query contains an unsupported operator. Ignoring query parameter.")
                     formatted_query = None
                 elif not _is_structured_query(query):
-                    formatted_query = f'name contains "{query}"'
+                    formatted_query = _name_contains(query)
                 else:
                     # Clean up the query - remove spaces around operators
                     formatted_query = query.replace(' = ', '=').replace(' =', '=').replace('= ', '=')
@@ -431,7 +447,7 @@ class GoogleDrive:
 
             return True, json.dumps(response_data)
         except Exception as e:
-            logger.error(f"Failed to get files list: {e}")
+            logger.error(f"Failed to get files list: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     def _filter_files_by_size(self, files: list, size_condition: str) -> list:
@@ -466,7 +482,7 @@ class GoogleDrive:
             return filtered_files
 
         except Exception as e:
-            logger.error(f"Error filtering files by size: {e}")
+            logger.error(f"Error filtering files by size: {error_text(e)}")
             return files
 
     @tool(
@@ -515,7 +531,7 @@ class GoogleDrive:
 
             return True, json.dumps(file)
         except Exception as e:
-            logger.error(f"Failed to get file details for {fileId}: {e}")
+            logger.error(f"Failed to get file details for {fileId}: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -595,7 +611,7 @@ class GoogleDrive:
                 "folder_webViewLink": folder.get("webViewLink", "")
             })
         except Exception as e:
-            logger.error(f"Failed to create folder {folderName}: {e}")
+            logger.error(f"Failed to create folder {folderName}: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -636,7 +652,7 @@ class GoogleDrive:
         try:
             # Convert simple text queries to proper Google Drive query syntax
             if not _is_structured_query(query):
-                formatted_query = f'name contains "{query}"'
+                formatted_query = _name_contains(query)
             else:
                 formatted_query = query
 
@@ -657,7 +673,7 @@ class GoogleDrive:
                 "formatted_query": formatted_query
             })
         except Exception as e:
-            logger.error(f"Failed to search files with query '{query}': {e}")
+            logger.error("Failed to search files (%s)", type(e).__name__)
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -689,7 +705,7 @@ class GoogleDrive:
                 "importFormats": about.get("importFormats", {})
             })
         except Exception as e:
-            logger.error(f"Failed to get drive info: {e}")
+            logger.error(f"Failed to get drive info: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -732,7 +748,7 @@ class GoogleDrive:
                 "totalResults": len(drives.get("drives", []))
             })
         except Exception as e:
-            logger.error(f"Failed to get shared drives: {e}")
+            logger.error(f"Failed to get shared drives: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -775,7 +791,7 @@ class GoogleDrive:
                 "file_id": file_id
             })
         except Exception as e:
-            logger.error(f"Failed to get permissions for file {file_id}: {e}")
+            logger.error(f"Failed to get permissions for file {file_id}: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
 
@@ -895,7 +911,7 @@ class GoogleDrive:
                 return True, json.dumps(serialized)
             return False, json.dumps(serialized)
         except Exception as e:
-            logger.error("Failed to get content for file %s: %s", file_id, e)
+            logger.error("Failed to get content for file %s: %s", file_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # @tool(

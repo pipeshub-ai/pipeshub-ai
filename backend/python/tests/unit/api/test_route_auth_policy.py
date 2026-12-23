@@ -68,6 +68,8 @@ _SERVICE_TOKEN_ROUTES = {
     ("chatbot", "DELETE", "/chat/artifacts/permissions"): {"conversation:permissions"},
     # Node's erasure job (E7): a deleted conversation's artifacts, discarded drafts.
     ("chatbot", "POST", "/chat/artifacts/erase"): {"conversation:erase"},
+    # ...and a record delete's artifacts: those made from the record, or by a run that read it, lose their content.
+    ("chatbot", "POST", "/chat/artifacts/redact"): {"conversation:erase"},
     # ...and the chat attachments its messages carried (QA15-F4).
     ("chatbot", "POST", "/chat/attachments/erase"): {"conversation:erase"},
     # Node's unsent-upload collector (CLEANUP-G5): the token's org's uploads waiting for a message, and marking

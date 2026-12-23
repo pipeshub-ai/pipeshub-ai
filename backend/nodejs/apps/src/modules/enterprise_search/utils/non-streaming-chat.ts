@@ -42,6 +42,7 @@ import {
   userFacingStatusError,
 } from './chat-error-messages';
 import {
+  aliveDuring,
   appendMessages,
   asTurnSession,
   isClassifiedFailureAnswer,
@@ -86,7 +87,8 @@ export const nonStreamingRunDeadlineMs = (): number => {
 
 /** Creates the session and its first message in one short unit of work. */
 export const openConversation = (
-  fields: NewSession,
+  // A first turn starts a conversation: it never copies one.
+  fields: Omit<NewSession, 'copyOf'>,
   userMessage: IMessage,
 ): Promise<{
   conversation: TurnSession;
@@ -249,7 +251,7 @@ export const completeTurn = async (
 
   let response: AIServiceResponse<IAIResponse>;
   try {
-    response = await new AIServiceCommand<IAIResponse>({
+    const call = new AIServiceCommand<IAIResponse>({
       uri: `${options.aiBackend}${options.request.path}`,
       method: HttpMethod.POST,
       headers: { ...options.headers, 'Content-Type': 'application/json' },
@@ -260,7 +262,13 @@ export const completeTurn = async (
       signal: options.signal,
       // Aborting the call also stops the run: the AI service checks for a gone client between frames.
       timeoutMs: nonStreamingRunDeadlineMs(),
-    }).execute();
+    });
+    response = await aliveDuring(
+      call.execute(),
+      conversation._id,
+      undefined,
+      options.run?.lease,
+    );
   } catch (error: unknown) {
     // Our own signal stopped the call because the client left: nobody is waiting, and nothing failed on our side.
     const clientLeft = options.signal?.aborted === true;

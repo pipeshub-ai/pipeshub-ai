@@ -45,6 +45,9 @@ on:
       - 'deployment/neo4j/**'
       - 'deployment/docker-compose/neo4j/**'
       - 'deployment/helm/pipeshub-ai/files/neo4j-memory-entrypoint.sh'
+      # test_pipe_readers_under_pipefail.py reads the root installer and every deployment shell script.
+      - 'install.sh'
+      - 'deployment/**/*.sh'
       - 'deployment/docker-compose/tests/capacity_blank_env_test.sh'
       - 'deployment/helm/pipeshub-ai/templates/deployment.yaml'
       - 'deployment/helm/pipeshub-ai/values.yaml'
@@ -55,6 +58,12 @@ on:
       - '.github/actions/pr-changes/**'
       - '.github/workflows/unit-test.yml'
       # The integration-suite guards run in integration-suite-guards.yml.
+
+  # Main canary: every suite on main each night, so a shard that goes red on main is seen the next morning rather
+  # than inherited by the next pull request that touches it. Any event but pull_request runs every check.
+  schedule:
+    - cron: '23 0 * * *'
+  workflow_dispatch:
 
   workflow_call:
     inputs:
@@ -103,6 +112,22 @@ jobs:
             .github/actions
       - id: changes
         uses: ./.github/actions/pr-changes
+
+  # main.yml checks the inventory on each pull request, but two that each regenerate it can merge into a stale main;
+  # the nightly canary catches that on main itself.
+  harness-test-inventory:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check the harness test inventory is current
+        run: python3 scripts/harness_test_inventory.py --check
 
   nodejs-unit-tests:
     needs: changes
@@ -231,7 +256,7 @@ jobs:
       matrix:
         # Must list exactly the shards in scripts/unit_shards.py, in its order;
         # scripts/test_unit_shards.py checks this.
-        shard: [connectors-a, api, connectors-ms, connectors-b, connectors-c, messaging, sharepoint, agents, pipeline, services, gateway, governor, modules, harness, harness-contracts, core]
+        shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, git-hosts, messaging, sharepoint, agents, pipeline, services, gateway, governor, modules, harness, harness-contracts, core]
 
     steps:
       - name: Checkout code
@@ -390,6 +415,13 @@ jobs:
           # run here. It also brings pytest-xdist and pytest-cov.
           requirements/install.sh dev --project . --editable
 
+      # The legacy skew test (CPD10-83) loads the agent route of the last release before the resolved-turn header from
+      # git; the shallow checkout has no tags. It fails, never skips, without them.
+      # From the public repo by URL, not origin: a copy of this workflow in a repo without the tag (a fork) still works.
+      - name: Fetch the release the legacy skew test loads
+        if: ${{ matrix.shard == 'harness' }}
+        run: git fetch --no-tags --depth=1 https://github.com/pipeshub-ai/pipeshub-ai.git +refs/tags/v1.3.0:refs/tags/v1.3.0
+
       - name: Check whether this shard runs the BM25 golden test
         id: bm25
         working-directory: backend/python
@@ -485,18 +517,20 @@ jobs:
           pip install --require-hashes --no-deps -r requirements-test.lock
           pytest -p no:cacheprovider tests/test_kv_access_map.py -m "not postgres" --timeout=300 -q
 
-      # The real odt and rtf conversions, and the chat .ppt conversions, run again with a report of their
-      # own, so a LibreOffice the runner lost fails the build instead of skipping them.
+      # The real odt and rtf conversions, the chat .ppt conversions and the slide-to-PDF-page check run again
+      # with a report of their own, so a LibreOffice the runner lost fails the build instead of skipping them.
       - name: LibreOffice conversion suite ran in full
         if: ${{ matrix.shard == 'modules' }}
         working-directory: backend/python
         run: |
           pytest -p no:cacheprovider tests/unit/modules/parsers/real_files/test_realfile_libreoffice_types.py \
             tests/unit/modules/parsers/real_files/test_chat_ppt.py \
+            tests/unit/modules/parsers/real_files/test_pptx_slide_numbers.py \
             --timeout=300 --junitxml=junit-libreoffice.xml
           python3 ../../scripts/assert_no_skips.py junit-libreoffice.xml --min-tests 1 \
             --expect-suite 'tests.unit.modules.parsers.real_files.test_realfile_libreoffice_types=15' \
-            --expect-suite 'tests.unit.modules.parsers.real_files.test_chat_ppt=13'
+            --expect-suite 'tests.unit.modules.parsers.real_files.test_chat_ppt=13' \
+            --expect-suite 'tests.unit.modules.parsers.real_files.test_pptx_slide_numbers=3'
 
       # upload-artifact skips dotfiles unless told otherwise, and every coverage
       # data file is one. Not named python-coverage-report-*: weekly-coverage.yml
@@ -988,6 +1022,9 @@ jobs:
           REDIS_MODE: cluster
           REDIS_CLUSTER_ENDPOINTS: 127.0.0.1:17000,127.0.0.1:17001,127.0.0.1:17002
           TS_NODE_PROJECT: tsconfig.test.json
+          # One process loads every spec (the parallel jobs split them over workers), and its peak is close to
+          # V8's default heap on the runner: the run died at "heap out of memory" near 3.9 GB. The runner has 16 GB.
+          NODE_OPTIONS: --max-old-space-size=8192
         run: npx mocha --no-parallel
 
       - name: Dump Redis Cluster logs

@@ -17,7 +17,6 @@ import type { ExternalStoreAdapter } from '@assistant-ui/react';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, projectAgentCapabilities } from './store';
 import { streamMessageForSlot, cancelStreamForSlot } from './streaming';
-import { showNoModelToast } from './utils/no-model-toast';
 import { showRemoteRunInProgressToast } from './utils/remote-run-toast';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
 import {
@@ -80,6 +79,7 @@ import type { HistoryLoadOptions, RowCustom } from './chat-extension';
 import { parseUnavailableTools } from './unavailable-tools';
 import { ANSWER_FAILED } from './stream-error';
 import { resendScope } from './utils/restore-applied-filters';
+import { getCurrentUserId } from './utils/current-user-id';
 
 /** Non-empty query required by the chat API when the user sends attachments only (matches Slack bot). */
 export const ATTACHMENT_ONLY_STREAM_QUERY = 'See below attached file(s).';
@@ -310,9 +310,7 @@ export function buildStreamChatRequestForSlot(
   const modelCtxKey = ctxKeyFromAgent(effectiveAgentId ?? null);
   // A compared slot keeps its own model for card and approval follow-ups, whatever the composer shows.
   const rawModel = compareModelForSlot(slotId) ?? getEffectiveModel(modelCtxKey);
-  if (!rawModel) {
-    showNoModelToast();
-  }
+  // No model in the list (yet): the server picks the org's default, or refuses with SETUP_REQUIRED and the setup card.
   const effectiveModel = rawModel ?? { modelKey: '', modelName: '', modelFriendlyName: '' };
   const reasoningEffort = getRequestReasoningEffort(modelCtxKey, effectiveModel);
 
@@ -383,6 +381,19 @@ export function buildStreamChatRequestForSlot(
       : chatFilters;
   const turnFilters = resent ? (turnComposerScope(resent)?.filters ?? {}) : (composerApi?.filters ?? {});
   const resolvedFilters: ChatKnowledgeFilters = { ...placeFilters, ...turnFilters };
+  // A project's sources nobody narrowed are not sent: the server expands them, so they never count against the
+  // request's id limit with the composer's people. The question still shows them (`placeApplied`).
+  const projectUnnarrowed = !isAgent && unnarrowed && !resent && mentionIds.size === 0;
+  const sentFilters: ChatKnowledgeFilters = projectUnnarrowed ? { apps: [], kb: [], ...turnFilters } : resolvedFilters;
+  // Every project source turned off is not nothing picked: the server then searches only the project's own files.
+  // A retry reads it back from the question, which keeps an empty scope for it (nothing narrowed keeps the defaults).
+  const projectPick = !isAgent && projectScope && !isWebSearch ? currentState.projectKnowledgeScope : null;
+  const noSources =
+    !isAgent &&
+    Boolean(projectScope) &&
+    !isWebSearch &&
+    mentionIds.size === 0 &&
+    (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(projectPick)));
   const buildAppliedFilterNodes = (ids: string[]): AppliedFilterNode[] =>
     ids
       .filter((id) => id.trim().length > 0)
@@ -414,7 +425,7 @@ export function buildStreamChatRequestForSlot(
           ? { recordsExact: buildAppliedFilterNodes(resolvedFilters.recordsExact) }
           : {}),
       }
-    : isAgent || hasComposerFilters
+    : isAgent || hasComposerFilters || noSources
       ? { apps: [], kb: [] }
       : undefined;
   // A resent question carries the people it was first sent with; otherwise the composer's go with it.
@@ -434,13 +445,18 @@ export function buildStreamChatRequestForSlot(
       : buildStreamRequestModeFields(currentState.settings, isAgent)),
     timezone: getClientTimezone(),
     currentTime: getClientCurrentTime(),
-    filters: resolvedFilters,
+    filters: sentFilters,
+    ...(noSources ? { noSources: true } : {}),
     ...(appliedFilters ? { appliedFilters } : {}),
     conversationId: currentSlot.convId || undefined,
     // Only meaningful for a brand-new conversation — once `convId` exists the
     // session row is the source of truth and this is ignored server-side.
     ...(!currentSlot.convId && currentSlot.projectId
-      ? { projectId: currentSlot.projectId }
+      ? {
+          projectId: currentSlot.projectId,
+          // Only "Only you" is taken from the slot: it can but narrow who reads the chat.
+          ...(currentSlot.projectVisibility === 'private' ? { projectVisibility: 'private' as const } : {}),
+        }
       : {}),
     ...chatHarnessField(turnHarnessChoice(currentSlot, currentState.settings.queryMode, isAgent)),
     ...newChatEngineField(currentSlot.convId, effectiveAgentId ?? null),
@@ -989,8 +1005,10 @@ export function loadHistoricalMessages(
         lastUnansweredCard = askCard;
       }
 
-      // Each rating is appended to `feedback`, so the last entry is the one the user chose.
-      const feedbackHistory = (msg.feedback as Array<{ isHelpful?: boolean }> | undefined) ?? [];
+      // Each rating is appended to `feedback`, so the last entry is the one the user chose. Everyone who can read a
+      // shared chat may rate its answers: only this person's own rating counts (an entry without a name is theirs).
+      const feedbackHistory = ((msg.feedback as Array<{ isHelpful?: boolean; feedbackProvider?: string }> | undefined) ?? [])
+        .filter((entry) => !entry.feedbackProvider || entry.feedbackProvider === getCurrentUserId());
       const feedbackEntry = feedbackHistory[feedbackHistory.length - 1];
       const feedbackInfo = feedbackEntry?.isHelpful === true
         ? { value: 'like' as const }
@@ -1019,7 +1037,8 @@ export function loadHistoricalMessages(
       }
 
       if (mergeNextBotIntoId) {
-        if (!answerText.trim() && !msg.parts?.length && !stoppedUnwritten) {
+        // A reply removed because a record it used was deleted is empty, and still carries its notice to the card's row.
+        if (!answerText.trim() && !msg.parts?.length && !stoppedUnwritten && msg.sourceRemoved !== true) {
           mergeNextBotIntoId = null;
           continue;
         }
@@ -1031,6 +1050,7 @@ export function loadHistoricalMessages(
           delete prevCustomRest.status;
           // The row shows this reply's answer: its not-found fact is this reply's, never the asking row's.
           delete prevCustomRest.notFound;
+          delete prevCustomRest.sourceRemoved;
           delete prevCustomRest.limits;
           // Whether this reader may see the answer is the reply's own: a hidden card says nothing of it, nor a shown one.
           delete prevCustomRest.answerHidden;
@@ -1055,6 +1075,7 @@ export function loadHistoricalMessages(
                 ...(msg.truncatedBy ? { truncatedBy: msg.truncatedBy } : {}),
                 ...(msg.budgetScope ? { budgetScope: msg.budgetScope } : {}),
                 ...(msg.notFound !== undefined ? { notFound: msg.notFound } : {}),
+                ...(msg.sourceRemoved !== undefined ? { sourceRemoved: msg.sourceRemoved } : {}),
             ...(msg.limits !== undefined ? { limits: msg.limits } : {}),
                 ...(msg.limits !== undefined ? { limits: msg.limits } : {}),
                 ...(msg.answerHidden ? { answerHidden: msg.answerHidden } : {}),
@@ -1087,6 +1108,7 @@ export function loadHistoricalMessages(
             ...(msg.truncatedBy ? { truncatedBy: msg.truncatedBy } : {}),
             ...(msg.budgetScope ? { budgetScope: msg.budgetScope } : {}),
             ...(msg.notFound !== undefined ? { notFound: msg.notFound } : {}),
+            ...(msg.sourceRemoved !== undefined ? { sourceRemoved: msg.sourceRemoved } : {}),
             ...(msg.answerHidden ? { answerHidden: msg.answerHidden } : {}),
             ...(capturedPayload
               ? { persistedAskUserQuestion: capturedPayload }

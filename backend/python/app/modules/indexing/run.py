@@ -58,6 +58,8 @@ from app.services.vector_db.strategy import (
     DeleteScope,
     RecordContext,
 )
+from app.utils.error_class import error_text
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # Module-level stub to allow tests to patch FastEmbedSparse even though
 # it is only lazily imported inside VectorStore (not used here directly).
@@ -367,7 +369,7 @@ class IndexingPipeline:
         mapping = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
         if row is None:
             await self.graph_provider.create_node_if_absent(
-                virtual_record_id, mapping, {"id": virtual_record_id, "orgId": org_id}
+                virtual_record_id, mapping, {"id": virtual_record_id, "orgId": org_id, "updatedAt": get_epoch_timestamp_in_ms()}
             )
         elif not _mapping_row_org(row):
             await self.graph_provider.update_node_fields_if_match(
@@ -719,7 +721,7 @@ class IndexingPipeline:
                 self.logger.error(
                     "Could not scan %s for exclusively owned virtual record ids: %s",
                     name,
-                    e,
+                    error_text(e),
                 )
         return ScanResult(found, complete)
 
@@ -754,7 +756,7 @@ class IndexingPipeline:
                         "Could not confirm surviving points in %s; keeping the "
                         "mapping rows for this batch: %s",
                         name,
-                        e,
+                        error_text(e),
                     )
                     survivors.update(batch)
                     continue
@@ -1128,7 +1130,7 @@ class IndexingPipeline:
                 "%s: %s",
                 len(wanted),
                 collection_name,
-                e,
+                error_text(e),
             )
             return {}, set(wanted)
 
@@ -1388,7 +1390,7 @@ class IndexingPipeline:
             except Exception as e:
                 complete = False
                 self.logger.error(
-                    "Could not scan %s for connector virtual record ids: %s", name, e
+                    "Could not scan %s for connector virtual record ids: %s", name, error_text(e)
                 )
         return ScanResult(found, complete)
 
@@ -1551,7 +1553,7 @@ class IndexingPipeline:
                 return {"virtual_record_ids_processed": 0, "success": True}
 
             self.logger.info(
-                f"🗑️ Starting bulk deletion candidate evaluation for {len(normalized_virtual_record_ids)} virtual record IDs"
+                f"Starting bulk deletion candidate evaluation for {len(normalized_virtual_record_ids)} virtual record IDs"
             )
 
             # Never "every org": a missing org fails here, before the per-batch handler that logs and continues.
@@ -1591,13 +1593,13 @@ class IndexingPipeline:
 
             if outcome.busy:
                 self.logger.info(
-                    "⏭️ Left %d virtual record(s) another task holds for the orphan sweep: %s",
+                    "Left %d virtual record(s) another task holds for the orphan sweep: %s",
                     len(outcome.busy),
                     outcome.busy[:20],
                 )
             if outcome.skipped:
                 self.logger.info(
-                    f"⏭️ Skipped {len(outcome.skipped)} virtual record IDs during bulk deletion safety checks"
+                    f"Skipped {len(outcome.skipped)} virtual record IDs during bulk deletion safety checks"
                 )
             if outcome.refused:
                 return {
@@ -1608,7 +1610,7 @@ class IndexingPipeline:
                 }
 
             self.logger.info(
-                f"✅ Bulk deletion complete: embeddings deleted for {len(outcome.deleted)} virtual record IDs"
+                f"Bulk deletion complete: embeddings deleted for {len(outcome.deleted)} virtual record IDs"
             )
 
             return {
@@ -1622,7 +1624,7 @@ class IndexingPipeline:
         except VirtualRecordBusy:
             raise
         except Exception as e:
-            self.logger.error(f"Failed to bulk delete embeddings: {str(e)}")
+            self.logger.error(f"Failed to bulk delete embeddings: {error_text(e)}")
             raise EmbeddingDeletionError(
                 f"Bulk embedding deletion failed: {str(e)}",
                 record_id="bulk_delete",
@@ -1669,7 +1671,7 @@ class IndexingPipeline:
             except Exception as e:
                 outcome.skipped.append(virtual_record_id)
                 self.logger.error(
-                    f"❌ Failed to validate virtual_record_id {virtual_record_id} before bulk deletion: {e}. "
+                    f"Failed to validate virtual_record_id {virtual_record_id} before bulk deletion: {error_text(e)}. "
                     f"Skipping this ID to avoid accidental data loss."
                 )
 
@@ -1705,7 +1707,7 @@ class IndexingPipeline:
                 outcome.skipped.append(virtual_record_id)
                 self.logger.error(
                     f"Failed to confirm virtual_record_id {virtual_record_id} "
-                    f"before deletion: {e}. Skipping to avoid data loss."
+                    f"before deletion: {error_text(e)}. Skipping to avoid data loss."
                 )
 
         safe_virtual_record_ids = confirmed_virtual_record_ids
@@ -1778,7 +1780,7 @@ class IndexingPipeline:
                 self.logger.info(f"Deleted embeddings for batch {batch_num}")
 
             except Exception as e:
-                self.logger.error(f"Failed to delete embeddings for batch {batch_num}: {e}")
+                self.logger.error(f"Failed to delete embeddings for batch {batch_num}: {error_text(e)}")
                 # Continue with next batch even if one fails
                 continue
 

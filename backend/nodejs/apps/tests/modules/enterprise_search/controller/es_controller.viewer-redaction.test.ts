@@ -224,7 +224,7 @@ const stubPeerConversation = (messages: unknown[]) =>
 const fetchConversation = async (userId: string, handler: () => any = getChat) => {
   const r = res()
   const next = sinon.stub()
-  await handler()(req(userId, { params: { conversationId: SESSION } }), r, next)
+  await handler()(req(userId, { params: { conversationId: SESSION, agentKey: 'agent-1' } }), r, next)
   sinon.assert.notCalled(next)
   return r.json.firstCall.args[0].conversation.messages[0]
 }
@@ -640,6 +640,21 @@ describe('one read asks the access check about each id once', () => {
     ])
     expect(second.failed).to.equal(true)
   })
+})
+
+describe('the run id of a question that is still being answered', () => {
+  afterEach(() => sinon.restore())
+
+  for (const [kind, extra, handler] of [['assistant chat', {}, getChat], ['agent chat', { agentKey: 'agent-1' }, getAgentChat]] as const) {
+    it(`${kind}: its asker gets it, to stop the run after a reload; a reader of the shared chat does not`, async () => {
+      stubAccess([])
+      stubConversation([{ ...asked(), runId: 'live-run' }], undefined, extra)
+      expect((await fetchConversation(OWNER, handler)).runId).to.equal('live-run')
+      const read = await fetchConversation(VIEWER, handler)
+      expect(read.content).to.equal(QUESTION)
+      expect(read).to.not.have.property('runId')
+    })
+  }
 })
 
 describe("an answer that states what its own search read, without citing it (sourcesRead)", () => {
@@ -1375,7 +1390,7 @@ describe("a viewer never sees another person's reasoning or tool steps", () => {
     for (const leaked of HIDDEN) expect(JSON.stringify(message), leaked).to.not.contain(leaked)
   })
 
-  it("keeps a background job's card, without its steps or the asker's run ids, and drops any other sub-agent", async () => {
+  it("keeps a background job's card, without its steps, its task or the asker's run ids, and drops any other sub-agent", async () => {
     stubAccess(ALL)
     const job = { type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'read', resultPreview: TOOL_TEXT }] }
     stubConversation([{ ...richAnswer(), parts: [...richAnswer().parts, job] }])
@@ -1383,9 +1398,10 @@ describe("a viewer never sees another person's reasoning or tool steps", () => {
 
     expect(message.parts).to.deep.equal([
       { type: 'text', content: 'visible answer text', isFinal: true },
-      { type: 'sub_agent', goal: 'Summarise the pages', status: 'completed', parts: [] },
+      // The goal is the task the asker's run gave the job: theirs, as its steps are.
+      { type: 'sub_agent', status: 'completed', parts: [] },
     ])
-    for (const leaked of [...HIDDEN, 'job-1', 'turn-1']) expect(JSON.stringify(message), leaked).to.not.contain(leaked)
+    for (const leaked of [...HIDDEN, 'job-1', 'turn-1', 'Summarise the pages']) expect(JSON.stringify(message), leaked).to.not.contain(leaked)
   })
 
   it("a turn's response to a collaborator reads a message without a sender as the initiator's", async () => {

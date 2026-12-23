@@ -13,6 +13,11 @@ export const TEAM_CONNECTOR_VISIBILITY_WARNINGS: Readonly<Record<string, { hasPe
   MinIO: { hasPersonal: true },
   PostgreSQL: { hasPersonal: true },
   MariaDB: { hasPersonal: true },
+  'Cloudflare R2': { hasPersonal: true },
+  Snowflake: { hasPersonal: true },
+  SMB: { hasPersonal: true },
+  Web: { hasPersonal: true },
+  RSS: { hasPersonal: true },
 };
 
 export function getTeamVisibilityWarning(

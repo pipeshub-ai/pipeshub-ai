@@ -496,8 +496,33 @@ instead. The org pass:
 
 Costs and caveats:
 
-- Turning extraction on or off changes the marker, so every org pass runs once
-  more, taxonomy and people pages included. Points whose text, membership and
+- The setting is read for each org, in that org (`_named_settings`), when the
+  org is first listed, with the config keys that read used recorded
+  (`recording_reads`). It is read again only when the configuration change
+  feed announces one of those keys, on the next tick, so a settled deployment
+  reads no setting at all. While the feed is not shown to deliver (the
+  heartbeat the rebuilder published a window earlier never came back, as on a
+  store that notifies no one or an etcd store watching only its own keys),
+  every org is read again each
+  `NAMED_SETTINGS_RECHECK_MS` (a minute). A tick reads at most
+  `NAMED_SETTINGS_READS_PER_TICK` orgs' settings, `NAMED_SETTINGS_READ_CONCURRENCY`
+  at a time, and leaves the rest to the next ticks at the busy interval, so a
+  start or a full re-read never holds the leader for long. Either way a flip
+  reaches the rebuild within about a minute. Notifications published while
+  the subscriber reconnects are lost, so every reconnect (Redis, PostgreSQL
+  `LISTEN`, an etcd watch) delivers `__CLEAR_ALL__` to this process alone:
+  its configuration cache is dropped and every org's setting is read again.
+- The orgs are listed once a minute. When every org's setting is the same, the
+  graph picks the due org under that one marker. Otherwise each listed org is
+  judged under its own marker from the list, and one the list shows due is read
+  again before it runs; an org reset since it was listed (a migration clearing
+  its state) is picked up at the next listing. While every setting is the same,
+  the graph's pick finds an org created since the listing, which is read on the
+  spot; one whose setting differs from the others' lists the orgs again at once.
+  While settings differ, a new org waits for the next listing (at most a
+  minute) rather than every tick listing every org.
+- Turning extraction on or off changes the org's marker, so its org pass runs
+  once more, taxonomy and people pages included. Points whose text, membership and
   model are unchanged are not rewritten. Turning it off removes no point: search
   ignores named-entity points while it is off, and the sweep removes only those
   whose node is gone, merged or another org's.
@@ -604,7 +629,7 @@ delivery. The per-record stats keep `vector_failures` and `graph_failures`
 (failed attempts, so a record that resolved after one retry shows 1), and a
 deferred record logs `entity_resolution deferred: ...` with them.
 
-Metrics live in `app/telemetry/modules/entity_resolution_metrics.py`:
+Metrics live in `app/plugins/telemetry/modules/entity_resolution_metrics.py`:
 names by outcome, model calls by result, fallbacks by reason and per-record
 latency. Each record also logs one `entity_resolution mode=... tier0_hits=...`
 line.

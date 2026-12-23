@@ -90,6 +90,11 @@ class ResourceSnapshot:
     purely for observability/logging (plan: "Fix 1 — Baseline Memory
     Reservation"). Defaults to ``None`` so callers/tests built before this
     field existed keep working unchanged."""
+    mem_host_short_bytes: int | None = None
+    """Bytes added to both working sets because the machine had less memory
+    available than the cgroup's own headroom: the container's limit is larger
+    than what its host can still give it. ``None`` or 0 when the cgroup's
+    headroom fits in the host's ``MemAvailable``."""
     mem_baseline_bytes: int | None = None
     """Bytes subtracted from the raw working set before it became
     ``mem_working_set_bytes`` — the probe's estimate of co-located idle
@@ -162,6 +167,21 @@ class ResourceSnapshot:
         if resident is None:
             return None
         return resident / self.mem_limit_bytes
+
+    @property
+    def mem_own_bytes(self) -> int | None:
+        """What this cgroup itself holds: the raw working set without the host's
+        shortfall (``mem_host_short_bytes``). The shortfall is room the host
+        cannot give now, not memory this process allocated: brakes and room
+        read the full raw figure, but anything learned from the reading (the
+        idle footprint, what a record costs) reads this one, or a busy host
+        would be remembered as this process's memory after it recovers."""
+        resident = self.mem_working_set_raw_bytes
+        if resident is None:
+            resident = self.mem_working_set_bytes
+        if resident is None:
+            return None
+        return max(0, resident - (self.mem_host_short_bytes or 0))
 
 
 @dataclass(frozen=True)
@@ -279,6 +299,9 @@ class PoolState:
     healthy_streak: int = 0
     cooldown_until: float = 0.0
     in_slow_start: bool = True
+    # A pool that began narrow because the container was already full (policy.start_state): its growth stays linear until a
+    # sample really shrinks it. A hold at its floor, where nothing is shrunk, does not re-arm slow start.
+    linear_start: bool = False
     slow_start_step: int = 1
     prev_grow_mem_pressure: float | None = None
     prev_grow_cpu_utilisation: float | None = None

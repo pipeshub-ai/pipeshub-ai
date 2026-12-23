@@ -22,10 +22,18 @@ from psycopg import errors as pg
 from psycopg import sql as pgsql
 from psycopg.types.json import Jsonb
 
-from db import bootstrap_roles, lint, surface, vetted_harness
+from db import lint, surface, vetted_harness
 from db.lib import vetted
 
-from .conftest import BACKEND, EXTENSIONS, VETTED, _drop_roles, _free_port, run_migrate
+from .conftest import (
+    BACKEND,
+    MANAGED_ADMIN,
+    VETTED,
+    _drop_roles,
+    _free_port,
+    fresh_database,
+    run_migrate,
+)
 from .rls_fixture import ORG_A, ORG_B, OrgDb, start_pgbouncer, uow
 
 CORE = BACKEND / "db" / "versions" / "kernel" / "vetted" / "manifest.yaml"
@@ -104,12 +112,7 @@ def vdb(cluster, tmp_path_factory):
     pgb = os.environ.get("MIGRATE_TEST_PGBOUNCER") or shutil.which("pgbouncer")
     if not pgb:
         pytest.skip("no pgbouncer (set MIGRATE_TEST_PGBOUNCER)")
-    with cluster.admin() as admin:
-        admin.execute(f"DROP DATABASE IF EXISTS {DB_NAME} WITH (FORCE)")
-        _drop_roles(admin)
-        admin.execute(f"CREATE DATABASE {DB_NAME}")
-    with cluster.admin(DB_NAME) as admin:
-        bootstrap_roles.bootstrap(admin, ["kt", "ku", *VETTED], extensions=EXTENSIONS)
+    fresh_database(cluster, DB_NAME, ["kt", "ku", *VETTED])
     r = run_migrate(cluster.url(DB_NAME, "pipeshub_migrate"), PG_MIGRATE_SURFACE_CHECK="skip")       # the fixture adds roles and schemas
     assert r.returncode == 0, r.stdout
     with cluster.admin(DB_NAME) as admin:
@@ -886,7 +889,8 @@ def test_a_vetted_owner_holds_nothing_outside_its_schema_and_nobody_is_its_membe
         assert c.execute("SELECT has_table_privilege('pipeshub_vetted_kt', 'kt.secrets', 'SELECT')").fetchone()[0] is False
         members = c.execute("SELECT m.member::regrole::text, m.inherit_option, m.set_option FROM pg_auth_members m "
                             "WHERE m.roleid IN (SELECT oid FROM pg_roles WHERE rolname LIKE 'pipeshub\\_vetted\\_%')").fetchall()
-        assert set(members) == {("pipeshub_owner", False, False)}                  # ADMIN only: it can hand the role out, never act as it
+        # ADMIN only: it can hand the role out, never act as it (and so may a managed service's administrator, which created the role)
+        assert set(members) == {("pipeshub_owner", False, False), *([(MANAGED_ADMIN, False, False)] if MANAGED_ADMIN else [])}
 
 
 def test_a_function_of_one_schema_cannot_read_another_schemas_tables(vdb):
@@ -1062,3 +1066,101 @@ def test_an_allowlist_can_remove_a_line_of_the_base_state(tmp_path):
     base = tmp_path / "surface.txt"
     base.write_text("old line\nkept line\n")
     assert surface.expected_lines([base, f]) == {"new line", "kept line"}
+
+
+GOOD_READ = "RETURN QUERY SELECT n.id FROM kt.notes n WHERE n.org_id = v_org AND n.title = p_x LIMIT 5;"
+
+
+def test_an_org_read_that_filters_what_it_reads_by_the_organisation_and_declares_it_is_accepted():
+    vetted.parse(entry(reads=["kt.notes"], body=GOOD_READ))
+    # a catalog joined on its key is declared global and needs no organisation filter
+    vetted.parse(entry(reads=["kt.notes", "kt.tokens"], global_reads=["kt.tokens"],
+                       body="RETURN QUERY SELECT n.id FROM kt.notes n JOIN kt.tokens t ON t.user_id = n.id WHERE n.org_id = v_org LIMIT 5;"))
+
+
+@pytest.mark.parametrize("kw, message", [
+    # the body reads kt.notes with no org predicate: the prologue returns no rows for no organisation, but nothing confines a bound one
+    ({"reads": ["kt.notes"], "body": "RETURN QUERY SELECT n.id FROM kt.notes n WHERE n.title = p_x LIMIT 5;"}, "filters 0 by org_id = v_org"),
+    # one of two reads is unfiltered
+    ({"reads": ["kt.notes", "kt.secrets"],
+      "body": "RETURN QUERY SELECT n.id FROM kt.notes n JOIN kt.secrets s ON s.id = n.id WHERE n.org_id = v_org LIMIT 5;"}, "reads 2 table(s)"),
+    # the body reads a table of its schema that reads does not list
+    ({"reads": ["kt.notes"],
+      "body": "RETURN QUERY SELECT s.id FROM kt.secrets s WHERE s.org_id = v_org LIMIT 5;"}, "which reads/writes/fanout/audit does not list"),
+    ({"reads": ["kt.notes"], "global_reads": ["kt.tokens"], "body": GOOD_READ}, "global_reads names a table that reads does not"),
+])
+def test_an_org_read_that_skips_the_organisation_filter_or_a_table_it_declares_is_refused(kw, message):
+    with pytest.raises(vetted.ManifestError, match=re.escape(message)):
+        vetted.parse(entry(**kw))
+
+
+def test_the_pair_of_arrays_of_a_vetted_read_is_checked_before_any_organisation_is_looked_at():
+    fn = vetted.parse(entry(reads=["kt.notes"], body=GOOD_READ, args=[
+        {"name": "p_keys", "type": "text[]", "max_items": 4, "item_not_null": True},
+        {"name": "p_vals", "type": "jsonb[]", "max_items": 4, "item_not_null": True, "same_length_as": "p_keys"}]))
+    sql = vetted.render(fn)
+    assert sql.index("cardinality(p_vals) <> cardinality(p_keys)") < sql.index("v_org IS NULL THEN RETURN")
+
+
+@pytest.mark.parametrize("old, new, message", [
+    ("WHERE e.org_id = v_org AND e.coll = ANY(p_colls)", "WHERE e.coll = ANY(p_colls)", "filters 0 by org_id = v_org"),
+    ("    reads: [graph.edges]\n    custom_plan: true\n    body: |\n      -- the highest", "    reads: [graph.nodes]\n    custom_plan: true\n    body: |\n      -- the highest",
+     "graph.edges, which reads/writes/fanout/audit does not list"),
+])
+def test_the_graph_build_counters_read_cannot_lose_its_organisation_filter_or_its_declared_table(tmp_path, old, new, message):
+    """Graph functions are not in the generated foreign-organisation suite (their tables are not in its fixture schema), so the manifest itself
+    refuses a body that reads a table with no ``org_id = v_org``, or one that reads a table it does not declare."""
+    text = GRAPH.read_text(encoding="utf-8")
+    assert old in text
+    bad = tmp_path / "manifest.yaml"
+    bad.write_text(text.replace(old, new, 1), encoding="utf-8")
+    with pytest.raises(vetted.ManifestError, match=re.escape(message)):
+        vetted.load(bad)
+
+
+@pytest.mark.parametrize("body, message", [
+    # the comma join: a second reference to the same table, unfiltered, which returned another organisation's rows
+    ("RETURN QUERY SELECT x.id FROM kt.notes n, kt.notes x WHERE n.org_id = v_org LIMIT 5;", "reads 2 table(s)"),
+    # no schema: search_path resolves the name to a table of the function's schema
+    ("RETURN QUERY SELECT n.id FROM notes n WHERE n.org_id = v_org LIMIT 5;", "without a schema"),
+    ("RETURN QUERY SELECT n.id FROM kt.notes n JOIN notes m ON m.id = n.id WHERE n.org_id = v_org LIMIT 5;", "without a schema"),
+    # the session's organisation reassigned
+    ("v_org := p_x; RETURN QUERY SELECT n.id FROM kt.notes n WHERE n.org_id = v_org LIMIT 5;", "assigns v_org"),
+    ("v_org = p_x; RETURN QUERY SELECT n.id FROM kt.notes n WHERE n.org_id = v_org LIMIT 5;", "assigns v_org"),
+    ("SELECT p_x INTO v_org; RETURN QUERY SELECT n.id FROM kt.notes n WHERE n.org_id = v_org LIMIT 5;", "assigns v_org"),
+])
+def test_the_bodies_an_earlier_review_got_past_the_manifest_are_refused(body, message):
+    with pytest.raises(vetted.ManifestError, match=re.escape(message)):
+        vetted.parse(entry(reads=["kt.notes"], body=body))
+
+
+def test_a_common_table_expression_a_function_call_and_a_distinct_from_are_not_unqualified_tables():
+    vetted.parse(entry(reads=["kt.notes"], body="""RETURN QUERY WITH m AS MATERIALIZED (SELECT n.id FROM kt.notes n WHERE n.org_id = v_org AND n.title IS NOT DISTINCT FROM p_x)
+        SELECT m.id FROM m, unnest(ARRAY[1]) u LIMIT 5;"""))
+
+
+def test_a_table_declared_global_that_the_registry_holds_as_org_scoped_is_reported(vdb):
+    """``global_reads`` lifts the org-filter rule for a table: the catalog must agree it is a global one."""
+    fn = FNS["kt.notes_by_title(text, int)"]
+    with vdb.admin() as c:
+        found = vetted.problems(c, {**FNS, fn.signature: dataclasses.replace(fn, global_reads=("kt.notes",))})
+    assert ("71 function declares a table global that the registry holds as org-scoped", "kt.notes_by_title(text,integer) -> kt.notes") in found
+
+
+def test_every_vetted_functions_grants_are_the_ones_the_surface_snapshot_records():
+    """A manifest's ``grants`` renders into the function's GRANT lines and the snapshot records the live ones, so an edit of one that the
+    other does not follow (a stray replace that dropped a role from another function) fails here, before the surface check does."""
+    snapshot = {}
+    for line in (BACKEND / "db" / "surface.snapshot.txt").read_text(encoding="utf-8").splitlines():
+        if line.startswith("funcacl "):
+            _, sig, role, _priv = line.split(" ", 3)
+            snapshot.setdefault(sig, set()).add(role)
+    compared, off = 0, []
+    for fn in FNS.values():
+        sig = f"{fn.schema}.{fn.name}({','.join('integer' if a.type == 'int' else a.type for a in fn.args)})"
+        if sig in snapshot:
+            compared += 1
+            if set(vetted._grants(fn)) != snapshot[sig] and fn.qualified != "platform.job_checkpoint":      # that one also grants the import role
+                off.append((fn.qualified, sorted(vetted._grants(fn)), sorted(snapshot[sig])))
+    assert compared > 90, compared
+    assert off == [], off

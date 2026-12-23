@@ -45,3 +45,22 @@ def test_st1_discovery_ignores_what_earlier_tests_left_and_leaves_it() -> None:
         assert len(found) > 20
         assert get_toolset_registry() is polluted
         assert list(polluted.get_all_toolsets()) == ["h5fake"]
+
+
+def test_st2_an_instance_created_but_not_initialised_goes_back_to_that_state() -> None:
+    """The singleton can exist before its `__init__` ran (`ToolsetRegistry.__new__` alone): what the body registers into
+    it is taken back, and it is left uninitialised as it was."""
+    saved = ToolsetRegistry._instance  # pyright: ignore[reportPrivateUsage]
+    try:
+        ToolsetRegistry._instance = None  # pyright: ignore[reportPrivateUsage]
+        bare = ToolsetRegistry.__new__(ToolsetRegistry)
+        assert bare._initialized is False  # pyright: ignore[reportPrivateUsage]
+        with toolset_registry_restored():
+            registry = ToolsetRegistry()
+            assert registry is bare
+            registry.register_toolset(_Fake)
+            assert "h5fake" in registry.get_all_toolsets()
+        assert ToolsetRegistry._instance is bare  # pyright: ignore[reportPrivateUsage]
+        assert bare._initialized is False and not hasattr(bare, "_toolsets")  # pyright: ignore[reportPrivateUsage]
+    finally:
+        ToolsetRegistry._instance = saved  # pyright: ignore[reportPrivateUsage]

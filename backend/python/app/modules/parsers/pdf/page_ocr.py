@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app import platform_events
 from app.config.constants.ai_models import OCRProvider
 from app.config.constants.service import config_node_constants
 from app.exceptions.indexing_exceptions import (
@@ -31,12 +32,12 @@ from app.modules.parsers.pdf.opencv_layout_analyzer import (
 from app.modules.parsers.pdf.pdf_inspection import (
     TextlessScan,
     extract_pages,
+    has_scanned_page,
     textless_pages,
 )
 from app.modules.pipeline.ai_mode import indexing_mode
 from app.services.paid_cache.orphan import RecordGone
 from app.services.resource_governor.kinds import ParseKind
-from app.telemetry.modules.page_ocr_metrics import PAGES_UNREAD
 from app.utils import error_class
 from app.utils.aimodels import is_multimodal_llm
 from app.utils.env_config import env_int
@@ -257,7 +258,7 @@ class PageOcrPlan:
                 # Logged once, below, as the failure of every selected page.
                 unread(extracted, "error")
         for number in causes:
-            PAGES_UNREAD.inc(causes[number])
+            platform_events.emit("document.page.left_unread", reason=causes[number])
         asked = bool(extracted) and (self.handler is not None or self.handler_error is not None)
         asked = asked and not isinstance(raised, MultimodalModelNotConfiguredError)
         if asked and not (set(replaced) - set(causes)):
@@ -267,14 +268,18 @@ class PageOcrPlan:
                 # stay as parsed). Never the error's text: a model's answer can quote the page.
                 if raised is not None:
                     error_class.log_failure(
-                        logger, "page_ocr.all_pages_failed", raised, level=logging.ERROR, include_error_text=False,
+                        logger, "page_ocr.all_pages_failed", raised, include_error_text=False,
+                        level=error_class.key_refusal_level(raised) or logging.ERROR,
                         pages=len(extracted), error_classes=type(raised).__name__, record_id=record_id,
                     )
                 else:
                     # Each page failed on its own and the strategy contained it: no one exception, so the line names
                     # the classes that failed (comma-separated: a log field is a scalar).
+                    # Every page refused as misconfigured is the model key (each page's line already passed the gate).
+                    refused = set(failure_classes) == {"misconfigured"}
                     log_event(
-                        logger, "page_ocr.all_pages_failed", level=logging.ERROR, outcome="failure",
+                        logger, "page_ocr.all_pages_failed", outcome="failure",
+                        level=(error_class.model_key_level("misconfigured") if refused else None) or logging.ERROR,
                         error_classes=",".join(sorted(set(failure_classes))), pages=len(extracted), record_id=record_id,
                     )
             else:
@@ -300,6 +305,33 @@ class PageOcrPlan:
         return PdfPagesParsed(
             pages=pages, ocr_pages=ocr_pages, unread_pages=unread_pages, detection_failed=self.detection_failed,
         )
+
+
+def _raise_or_contain(error: Exception, logger: logging.Logger) -> None:
+    """A failed look for pages to read: raised when the record is to be tried again, otherwise logged."""
+    if must_propagate(error) or worker_deaths.is_retrying_death(error):
+        raise error
+    if isinstance(error, MemoryError):
+        governor = parse_pool._State.governor
+        if governor is not None:
+            governor.report_memory_incident("page_ocr_detection")
+    logger.warning("Could not look for pages without a text layer: %s", type(error).__name__)
+
+
+async def needs_page_ocr_for_a_scan(content: bytes, logger: logging.Logger) -> bool:
+    """Whether a text PDF holds a scanned page, which only the layout parser reads (``plan_page_ocr``).
+
+    False when page OCR is turned off, and when the look fails: the file then takes the route it had.
+    """
+    if page_ocr_max_pages() <= 0 or not content:
+        return False
+    try:
+        return await parse_pool.submit(
+            has_scanned_page, content, label="page-ocr-route", size=len(content), kind=ParseKind.INSPECT,
+        )
+    except Exception as e:
+        _raise_or_contain(e, logger)
+        return False
 
 
 async def plan_page_ocr(
@@ -328,13 +360,7 @@ async def plan_page_ocr(
             cap, label="page-ocr-detect", size=size, kind=ParseKind.INSPECT,
         )
     except Exception as e:
-        if must_propagate(e) or worker_deaths.is_retrying_death(e):
-            raise
-        if isinstance(e, MemoryError):
-            governor = parse_pool._State.governor
-            if governor is not None:
-                governor.report_memory_incident("page_ocr_detection")
-        logger.warning("Could not look for pages without a text layer: %s", type(e).__name__)
+        _raise_or_contain(e, logger)
         return PageOcrPlan(empty, None, logger, detection_failed=True)
     if not scan.counted:
         logger.warning("Could not count the characters of the pages, so pages without a text layer were not looked for")

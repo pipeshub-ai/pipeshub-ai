@@ -21,6 +21,9 @@ from app.config.redaction import (
     REDACTED_PLACEHOLDER,
     hide_secrets_by_default,
 )
+from app.config.replace_unreadable import read_for_save
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 from app.utils.user_lookup import raise_if_unavailable
 
 logger = logging.getLogger(__name__)
@@ -88,9 +91,11 @@ async def get_oauth_credentials_for_toolset(
                 own_app = (personal or {}).get("auth") or {}
                 if own_app.get("clientId") and own_app.get("clientSecret"):
                     return dict(own_app)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             if logger:
-                logger.warning(f"Could not fetch instance to get oauthConfigId: {e}")
+                logger.warning(f"Could not fetch instance to get oauthConfigId: {error_text(e)}")
 
     if not oauth_config_id:
         raise ValueError(
@@ -165,11 +170,13 @@ async def get_toolset_by_id(
             # Checked again on every use, not only when saved: a name can start resolving elsewhere.
             await assert_public_addresses(personal.get("auth") or {})
         except AddressNotAllowedError as e:
-            logger.warning(f"Not using personal toolset instance {instance_id}: {e}")
+            logger.warning(f"Not using personal toolset instance {instance_id}: {error_text(e)}")
             return None
         return personal
+    except SecretUnavailable:
+        raise
     except Exception as e:
-        logger.error(f"Failed to fetch toolset instance '{instance_id}': {e}", exc_info=True)
+        logger.error(f"Failed to fetch toolset instance '{instance_id}': {error_text(e)}", exc_info=True)
         return None
 
 
@@ -231,7 +238,9 @@ async def load_instances_for_mutation(
     The whole list is written back, so a store that can't be read must fail the
     mutation rather than read as no instances and be overwritten."""
     try:
-        instances_data = await config_service.get_config(DEFAULT_TOOLSET_INSTANCES_PATH, default=[], raise_on_error=True)
+        instances_data = await read_for_save(
+            config_service, DEFAULT_TOOLSET_INSTANCES_PATH, default=[], raise_on_error=True,
+        )
         if not isinstance(instances_data, list):
             raise HTTPException(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,

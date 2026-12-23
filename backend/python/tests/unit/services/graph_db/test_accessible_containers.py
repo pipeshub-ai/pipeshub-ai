@@ -40,7 +40,7 @@ SOURCES = {
     "arango": ("app/services/graph_db/arango/arango_http_provider.py", METHOD),
     # The body behind the per-turn memo.
     "neo4j": ("app/services/graph_db/neo4j/neo4j_provider.py", "_get_accessible_containers"),
-    "postgres": ("app/services/graph_db/postgres/permissions.py", METHOD),
+    "postgres": ("app/services/graph_db/postgres/permissions.py", "_get_accessible_containers"),
 }
 BACKENDS = sorted(SOURCES)
 
@@ -165,8 +165,8 @@ class TestRequestedScopeIds:
         assert requested_scope_ids(filters) is None
 
     def test_union_is_ordered_apps_first_and_deduplicated(self):
-        """Order matters to the record-id path: a VRID shared by two scoped
-        apps resolves to the one queried first."""
+        """The scope keeps the caller's order, apps first, without repeats. (Which record a file shared by two scoped apps maps to is the
+        smallest record id, not the app queried first.)"""
         got = requested_scope_ids({"kb": ["k1", "a1"], "apps": ["a2", "a1"]})
         assert got == ("a2", "a1", "k1")
 
@@ -444,11 +444,14 @@ async def _render_containers(backend: str, filters=None, rows=(), user=True) -> 
                 captured["query"], captured["params"] = query, {"org_id": args[0], "app_ids": args[1], "scope_ids": args[2]}
                 return list(rows)
 
-        async def _q(fn: object, transaction: str | None) -> object:
+            async def fetchrow(self, query: str, *args: object) -> dict | None:      # the user, read in the same unit
+                return {"doc": {"id": "user-key"}} if user else None
+
+        async def _q(fn: object, transaction: str | None, **_: object) -> object:
             return await fn(_Tx())
 
         provider._q = _q
-        provider.get_user_by_user_id = AsyncMock(return_value={"id": "user-key"} if user else None)
+        provider._gate = AsyncMock(return_value=([], access["gated_app_ids"], []))
     else:
         from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 

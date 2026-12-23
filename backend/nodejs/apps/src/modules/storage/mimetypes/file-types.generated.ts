@@ -1,7 +1,7 @@
 // Generated from backend/python/app/config/file_types.py. Do not edit by hand:
 // run `python -m app.config.file_types --emit node` from backend/python.
 
-export const REGISTRY_VERSION = 5;
+export const REGISTRY_VERSION = 7;
 
 export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   '3gp': 'video/3gpp',
@@ -119,6 +119,7 @@ export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   otp: 'application/vnd.oasis.opendocument.presentation-template',
   ots: 'application/vnd.oasis.opendocument.spreadsheet-template',
   ott: 'application/vnd.oasis.opendocument.text-template',
+  p7m: 'application/pkcs7-mime',
   pages: 'application/x-iwork-pages-sffpages',
   patch: 'text/plain',
   pdf: 'application/pdf',
@@ -269,4 +270,4 @@ export const CHAT_ATTACHMENT_MAX_BYTES: Readonly<Record<string, number>> = {
 };
 
 export const CONTENT_SHA256 =
-  '6582b381d597e8c28ce9b7676e688a950e86912279a05f9e4cc0303f18d5daaa';
+  '4dc0cdd4ea401a1efb084857b8046dd1b017b1f4489def1c107b30c14706b426';

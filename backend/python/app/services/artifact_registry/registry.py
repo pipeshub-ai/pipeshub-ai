@@ -518,6 +518,14 @@ class ArtifactRegistryService:
                         mime_type=source.mime_type, expected_version=copy.version, writer=wrote,
                     )
                     versions[version] = added.version
+            if copy is not None:
+                # Each copied version keeps what it was made from, so a deleted record's redaction reaches the copy.
+                for provenance in await self._lineage.provenance_of(artifact_id):
+                    if provenance.version in versions:
+                        await self._lineage.record_derivation(
+                            output_artifact_id=copy.artifact_id, output_version=versions[provenance.version],
+                            provenance=provenance.model_copy(update={"version": versions[provenance.version]}),
+                        )
         except Exception:
             if copy is not None:
                 await self._discard_copy(copy.artifact_id)
@@ -642,6 +650,10 @@ class ArtifactRegistryService:
         )
         for artifact_doc in candidates:
             artifact_id = artifact_doc.get("_key") or artifact_doc.get("id")
+            # A tombstone (its source record was deleted) has no content: a run that writes the name again makes a
+            # new artifact.
+            if artifact_doc.get("lifecycleStatus") == LifecycleStatus.SOURCE_REMOVED.value:
+                continue
             try:
                 record, served = await self._access.authorize_version(actor, artifact_id)
             except Exception:
@@ -721,6 +733,12 @@ class ArtifactRegistryService:
         # Pinned unless it is the current version, which is what an unpinned link serves.
         pinned = None if served == record.get("version", 1) else served
         return await self._blob_store.get_record_stream_url(artifact_id, version=pinned)
+
+    async def note_shown_version(self, artifact_id: str, version: int) -> None:
+        """Note `version` of the artifact as read by the request, for an answer that shows it although no link to it
+        could be made (`get_download_url` notes the read only once it authorizes). A run that only shows a file another
+        run wrote must name that run as a parent of its answer either way: its answer is judged as the writer's."""
+        await _note_read_by_id(self._graph_provider, artifact_id, version)
 
     async def _resolve_storage_version(
         self, artifact_id: str, record: dict, version: int | None,

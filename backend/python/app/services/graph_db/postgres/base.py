@@ -6,6 +6,8 @@ import json
 import uuid
 from typing import TYPE_CHECKING, Any
 
+import msgspec
+
 from app.config.constants.arangodb import CollectionNames
 from app.core.db.errors import DbTimeout, FailedTransaction, LockTimeout
 from app.core.db.uow import QUERY_LOG_SKIP
@@ -15,7 +17,7 @@ from app.services.graph_db.common.grant_locks import lock_targets
 from app.utils.db_query_log import CALLER_FRAME, caller_origin
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
     from logging import Logger
 
     from app.core.db import KernelDB, Tx
@@ -26,6 +28,8 @@ _IN_FAILED_TRANSACTION = "25P02"      # a statement sent after an earlier one ab
 _VALIDATOR = NodeSchemaValidator()
 # The bound of the vetted lookups of graph_0007 and graph_0008 (value mentions: one more): a read that returns that many rows may be partial, and the caller reads with its own statement.
 VETTED_BOUND = 100_000
+_RECORDS_BY_MD5_PAGE = 10_000      # the function's largest LIMIT
+_RECORDS_BY_MD5 = "/* pipeshub:graph.records_by_md5 */ SELECT node_id FROM graph.records_by_md5($1, $2)"
 MENTIONS_BOUND = 100_001
 
 
@@ -37,8 +41,13 @@ def _j(v: Any) -> str:  # noqa: ANN401
     return json.dumps(v, default=str)
 
 
+_DOC = msgspec.json.Decoder(dict)
+
+
 def _doc(raw: Any) -> dict:  # noqa: ANN401
-    return json.loads(raw) if isinstance(raw, str) else dict(raw)
+    if not isinstance(raw, str):
+        return dict(raw)
+    return _DOC.decode(raw)      # several times json's speed on the documents a chat's access checks read, and an integer wider than 64 bits stays whole
 
 
 def _node(doc: dict, coll: str) -> dict:
@@ -91,10 +100,23 @@ def _timeout_ms(timeout: float | None) -> int | None:
     return max(1, int(timeout * 1000)) if timeout is not None else None
 
 
+# Edge collection -> the fields that make an edge a row of its own beside the pair's plain edge: an edge that sets one (not null or false) is
+# keyed by the first such field (``_ekey``), so a write of the pair's plain edge (a sync rewriting a user's link to an app) never replaces it, and
+# the pair's single-row readers read the plain row (``ekey = ''``). One module-level registry for the process, none here: a module that keeps
+# such edges names its collection's fields when it is imported (``PARALLEL_EDGE_FIELDS[coll] = (...)``), before its provider writes one.
+PARALLEL_EDGE_FIELDS: dict[str, tuple[str, ...]] = {}
+# Collections whose edges have keys of their own (a hierarchy edge is its pair's ``ekey = ''`` row): ``_ekey`` refuses fields named for one.
+_KEYED_COLLECTIONS = frozenset({"permission", CollectionNames.AUTHENTICATED_AS.value, CollectionNames.ENTITY_RELATIONS.value,
+                                CollectionNames.NODE_RELATIONS.value})
+
+
 def _ekey(coll: str, props: dict) -> str:
     """What tells parallel edges of one pair apart: a link's relation type, a grant's type (a user's own grant and the organization's grant to
     the same record are two edges), an authenticated-as link's connector (one link per connector, as on the other stores), an entity relation's type (a record
-    created by and assigned to one user holds two edges, as ``batch_create_entity_relations`` merges on Neo4j); empty for the rest, one edge per pair."""
+    created by and assigned to one user holds two edges, as ``batch_create_entity_relations`` merges on Neo4j), the field of ``PARALLEL_EDGE_FIELDS`` an
+    edge sets (an edge of its own beside the pair's plain one); empty for the rest, one edge per pair."""
+    if coll in PARALLEL_EDGE_FIELDS and coll in _KEYED_COLLECTIONS:      # checked here, however the registry was filled
+        raise ValueError(f"{coll} edges have keys of their own; no field can key a parallel edge there")
     if coll == "permission":
         return str(props.get("type") or "")
     if coll == CollectionNames.AUTHENTICATED_AS.value:      # a directory link and an authenticator link of one pair are two edges
@@ -104,7 +126,7 @@ def _ekey(coll: str, props: dict) -> str:
     rt = props.get("relationshipType")
     if coll == CollectionNames.NODE_RELATIONS.value and rt not in (None, *_HIER):
         return f"{rt}\x1f{props['constraintName']}" if props.get("constraintName") else rt     # two foreign keys of one type between one pair are two edges
-    return ""
+    return next((f for f in PARALLEL_EDGE_FIELDS.get(coll, ()) if props.get(f) is not None and props.get(f) is not False), "")    # 0 is a value
 
 
 class TransactionClosed(RuntimeError):
@@ -127,7 +149,9 @@ class _Txn:
         self._db = db
         # a read-only repeatable-read unit: every call reads one snapshot (custom plans, as the listing's own reads)
         self.snapshot = snapshot
-        self._opts: dict[str, Any] = {"isolation": "repeatable_read", "custom_plan": True} if snapshot else {"write": True}
+        # A write transaction (a sync slice) runs many short keyed statements: planned once per server connection, not on every call
+        # (custom plans re-prune the 16 graph partitions each time, which costs more than running them). fetch_custom_plan still plans per call.
+        self._opts: dict[str, Any] = {"isolation": "repeatable_read", "custom_plan": True} if snapshot else {"write": True, "generic_plan": True}
         self._who = (ctx.kind, ctx.org_id)       # the org the transaction began under; every call must run under it
         self._q: asyncio.Queue | None = None
         self._task: asyncio.Task | None = None
@@ -251,12 +275,18 @@ class PgBase:
 
     # ---- plumbing ----------------------------------------------------------------------------------------------
     async def _q(self, fn: Callable[[Tx], Awaitable[Any]], transaction: str | None, *, write: bool = False,
-                 isolation: str = "read_committed", timeout_ms: int | None = None) -> Any:  # noqa: ANN401
+                 isolation: str = "read_committed", timeout_ms: int | None = None, generic_plan: bool = False,
+                 settings: Mapping[str, str] | None = None) -> Any:  # noqa: ANN401
         """``fn`` in the caller's transaction, or in a unit of its own (``isolation`` applies to that unit only);
-        ``timeout_ms`` lowers that unit's statement limit (an open transaction keeps its own)."""
+        ``timeout_ms`` lowers that unit's statement limit (an open transaction keeps its own); ``generic_plan``: the unit's statements keep one
+        plan per server connection (``KernelDB.run``), set with the unit's prologue; ``settings``: the planner settings of its first read (the same)."""
         if transaction:
             return await self._txn(transaction).run(fn)
         limit = {"timeout_ms": timeout_ms} if timeout_ms else {}
+        if generic_plan:
+            limit["generic_plan"] = True
+        if settings:
+            limit["settings"] = settings
         # Fails closed: no ambient org raises MissingOrgContext. A system context (org enumeration at start-up) reads through the jobs role.
         return await self._db.run(fn, write=write, isolation=isolation, jobs=current_or_system().kind == "system", **limit)
 
@@ -354,6 +384,14 @@ class PgBase:
     async def _one(self, sql: str, *args: Any, transaction: str | None = None) -> dict | None:  # noqa: ANN401
         r = await self._q(lambda tx: tx.fetchrow(sql, *args), transaction)
         return _doc(r["doc"]) if r else None
+
+    async def _md5_candidates(self, md5: object, transaction: str | None = None) -> list[str] | None:
+        """The ids of the org's records with this checksum, by the vetted read of graph_0043; the caller narrows its own statement to them by primary key.
+        None when the read cannot answer whole (a checksum it refuses, or a full page): the caller then runs its statement unnarrowed."""
+        if not isinstance(md5, str) or not 0 < len(md5) <= 200:
+            return None
+        rows = await self._q(lambda tx: tx.fetch(_RECORDS_BY_MD5, md5, _RECORDS_BY_MD5_PAGE), transaction)
+        return None if len(rows) >= _RECORDS_BY_MD5_PAGE else [r["node_id"] for r in rows]
 
     @staticmethod
     def _shape(doc: dict, collection: str, fields: list[str] | None) -> dict:

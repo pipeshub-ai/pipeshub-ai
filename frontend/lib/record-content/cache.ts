@@ -19,7 +19,7 @@
 
 import { clearSessionCache, captureSession, onSessionEnd } from '@/lib/api/session-cache';
 import { getOrgIdFromToken, getUserIdFromToken } from '@/lib/utils/jwt';
-import { consumeGrant, type Grant } from './grant';
+import { consumeGrant, peekGrant, type Grant } from './grant';
 
 export type Variant = 'original' | 'pdf';
 
@@ -250,6 +250,17 @@ export class RecordContentCache {
   has(recordId: string, variant: Variant): boolean {
     const owner = this.ownerFn();
     return owner !== null && this.entries.has(this.keyOf(owner, recordId, variant));
+  }
+
+  /**
+   * True when `acquire` with this grant would hand out a retained copy with no request (the same owner, grant and
+   * freshness checks). Does not spend the grant, so the open that follows still can.
+   */
+  hasReusable(recordId: string, variant: Variant, grant?: Grant): boolean {
+    const owner = this.ownerFn();
+    if (owner === null || owner !== this.owner || !this.enabledFn()) return false;
+    const entry = this.entries.get(this.keyOf(owner, recordId, variant));
+    return entry !== undefined && this.isLabelHit(entry, peekGrant(grant, recordId, owner));
   }
 
   // ── Opening ────────────────────────────────────────────────────────────

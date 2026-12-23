@@ -64,7 +64,8 @@ VALUES_FILE="$CHART/values-local.yaml"
 KIND_NODES=1
 case "$VARIANT" in
   neo4j-kafka)
-    VARIANT_ARGS=()
+    # The local preset's broker is Redis; this leg keeps Kafka under test.
+    VARIANT_ARGS=(--set messageBroker.type=kafka)
     ;;
   arangodb-redis)
     # Also the code sandbox on a small DinD sidecar (requests = limits).
@@ -167,7 +168,7 @@ image_capabilities() {
     return 0
   fi
   if out="$(docker buildx imagetools inspect "$APP_IMAGE" --format '{{ json .Image }}' 2>/dev/null)" && [[ -n "$out" ]]; then
-    out="$(printf '%s' "$out" | grep -oE '"ai\.pipeshub\.capabilities": *"[^"]*"' | head -1 | sed -E 's/.*: *"([^"]*)"/\1/')"
+    out="$(printf '%s' "$out" | grep -oE '"ai\.pipeshub\.capabilities": *"[^"]*"' | sed -n 1p | sed -E 's/.*: *"([^"]*)"/\1/')"
     printf '%s' "${out:-none}"
   fi
 }
@@ -211,7 +212,7 @@ kubectl get pods -n "$NAMESPACE"
 # A few restarts are normal while the databases come up; a pod that is still
 # restarting after helm reported Ready is not.
 RESTARTS_BEFORE="$(kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/component=main \
-  -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' | head -1)"
+  -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' | sed -n 1p)"
 
 kubectl port-forward -n "$NAMESPACE" "svc/${RELEASE}" "${PORT}:3001" >"$WORK/port-forward.log" 2>&1 &
 PF_PID=$!
@@ -245,7 +246,7 @@ UI_CODE="$(curl --connect-timeout 5 --max-time 30 -s -o /dev/null -w '%{http_cod
 [[ "$UI_CODE" == "200" ]] || die "UI returned HTTP ${UI_CODE} (expected 200)"
 
 RESTARTS_AFTER="$(kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/component=main \
-  -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' | head -1)"
+  -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' | sed -n 1p)"
 if [[ "${RESTARTS_AFTER:-0}" != "${RESTARTS_BEFORE:-0}" ]]; then
   die "app restarted after it was Ready (${RESTARTS_BEFORE} -> ${RESTARTS_AFTER} restarts)"
 fi
@@ -318,9 +319,9 @@ print(params.get("replication_factor"))
 if params.get("replication_factor") != 2:
     raise SystemExit(1)
 ' || die "qdrant replication_factor is not 2"
-  kubectl exec -n "$NAMESPACE" "$REDIS_POD" -- redis-cli INFO replication | grep -q 'connected_slaves:1' \
+  kubectl exec -n "$NAMESPACE" "$REDIS_POD" -- redis-cli INFO replication | grep 'connected_slaves:1' >/dev/null \
     || die "redis replica is not connected"
-  kubectl exec -n "$NAMESPACE" "$REDIS_POD" -- redis-cli CONFIG GET maxmemory-policy | grep -q noeviction \
+  kubectl exec -n "$NAMESPACE" "$REDIS_POD" -- redis-cli CONFIG GET maxmemory-policy | grep noeviction >/dev/null \
     || die "redis maxmemory-policy is not noeviction"
 fi
 
@@ -429,8 +430,10 @@ parsing_liveness() {
   esac
   echo "${LOG_PREFIX}: parsing_liveness: enabling the parsing service"
   # Trimmed so it schedules beside everything else on the one 4-CPU node; the service itself is unchanged.
+  # kindnet does not enforce NetworkPolicy, so the parsing pods reach the paid-result routes in log mode, not deny.
   helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values \
     --set parsing.enabled=true \
+    --set config.internalRoutesPublicAccess=log \
     --set parsing.resources.requests.cpu=250m \
     --set parsing.resources.requests.memory=1Gi \
     --set parsing.resources.limits.cpu=2 \

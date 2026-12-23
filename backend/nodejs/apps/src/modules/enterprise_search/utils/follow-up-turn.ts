@@ -122,7 +122,9 @@ export async function appendPlainFollowUp(
     body.chatMode,
     input.attachments,
     input.command,
-    { authorUserId },
+    // The run's id too, so its asker can still stop it after a reload.
+    { authorUserId, ...sentRunId(body) },
+    body.reasoningEffort,
   );
   const sessionPatch = {
     status: CONVERSATION_STATUS.INPROGRESS,
