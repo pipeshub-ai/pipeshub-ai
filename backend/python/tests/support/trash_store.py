@@ -169,6 +169,12 @@ class TrashStore(MockTransactionStore):
                      if d["connectorId"] == connector_id and d.get("externalRevisionId") == external_revision_id
                      and matches_visibility(d, visibility)), None)
 
+    async def get_records_by_file_path(self, connector_id: str, path: str) -> list[Record]:
+        """Trashed records too, as every provider answers."""
+        files = self._s.collections.get(CollectionNames.FILES.value, {})
+        return [self._doc_to_record(d) for d in self._records.values()
+                if d["connectorId"] == connector_id and files.get(d["_key"], {}).get("path") == path]
+
     async def get_file_record_by_id(self, record_id: str) -> FileRecord | None:
         doc, file_doc = self._records.get(record_id), self._s.get_node(CollectionNames.FILES.value, record_id)
         return FileRecord.from_arango_record(file_doc, doc) if doc and file_doc else None
@@ -184,6 +190,12 @@ class TrashStore(MockTransactionStore):
     ) -> RecordGroup | None:
         return next((RecordGroup.from_arango_base_record_group(d) for d in self._s.collections.get(GROUPS, {}).values()
                      if d.get("connectorId") == connector_id and d.get("externalGroupId") == external_id), None)
+
+    async def take_back_kept_record_group(self, group_id: str) -> bool:
+        group = self._s.get_node(GROUPS, group_id)
+        if group is not None:
+            group.update(isDeletedAtSource=False, deletedAtSourceTimestamp=None)
+        return group is not None
 
     async def get_record_group_organization(self, *_: object, **__: object) -> None:
         return None      # no record group stands for a customer's organization
@@ -228,6 +240,9 @@ class TrashStore(MockTransactionStore):
     async def reap_stale_external_app_relations(self, connector_id: str) -> int:
         return 0
 
+    async def ensure_team_app_edge(self, connector_id: str, org_id: str) -> None:
+        """The edge that lets the org's team pass the connector gate: no test here reads it."""
+
     async def get_edge(
         self, from_id: str, from_collection: str, to_id: str, to_collection: str, collection: str,
         *, raise_on_error: bool = False,
@@ -242,6 +257,11 @@ class TrashStore(MockTransactionStore):
 
     async def get_app_users(self, org_id: str, connector_id: str, *, raise_on_error: bool = False) -> list[AppUser]:
         return await super().get_app_users(org_id, connector_id)
+
+    async def get_app_user_by_email(self, email: str, connector_id: str, **_: object) -> AppUser | None:
+        users = self._s.collections.get(USERS, {}).values()
+        org_id = next((u["orgId"] for u in users if u["email"] == email), "")
+        return next((u for u in await self.get_app_users(org_id, connector_id) if u.email == email), None)
 
     async def get_app_user_links(self, org_id: str, connector_id: str) -> list[dict]:
         """The connector's source users that have a PipesHub account, by its id."""
