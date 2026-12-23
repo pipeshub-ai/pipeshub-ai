@@ -769,6 +769,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.countByProject(org, fx.newId(), [project])).get(project)).to.equal(1);
     });
 
+    it("countByProject leaves archived chats out, as the project's chat list does", async () => {
+      const org = fx.newId(), user = fx.newId(), project = fx.newId();
+      await open(org, user, { projectId: project });
+      const archived = await open(org, user, { projectId: project });
+      await repo.setArchived(CHAT, archived._id, org, { by: user });
+      const visible = { access: { kind: 'any' as const, owned: true, shareRows: false, projectIds: [project] } };
+      expect((await repo.countByProject(org, user, [project])).get(project)).to.equal(1);
+      expect((await repo.countByProject(org, user, [project], visible)).get(project)).to.equal(1);
+      await repo.setArchived(CHAT, archived._id, org, null);
+      expect((await repo.countByProject(org, user, [project])).get(project)).to.equal(2);
+    });
+
     it('bumpAclVersion moves the access version of the named sessions of the org, or is refused', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);

@@ -501,7 +501,8 @@ export const getProjectConversations =
           orgId,
           userId,
           scope: listScopeOf(req),
-          archived: 'any',
+          // As the spec says and the main list does: an archived chat is in Archived chats, not the project's lists.
+          archived: 'no',
           projectFilter: { kind: 'project', id: projectId },
           ...(section && { section }),
           sort: { lastActivityAt: -1, _id: -1 },

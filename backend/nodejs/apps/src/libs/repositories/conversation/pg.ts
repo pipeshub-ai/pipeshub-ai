@@ -1943,7 +1943,7 @@ export class PgConversationRepository
       assertOrg(k, orgId);
       const { rows } = await k.query<{ project_id: string; n: number }>(
         `/* pipeshub:conversation.count_by_projects */ SELECT s.project_id, count(*)::int AS n FROM conversation.chat_sessions s
-          WHERE s.org_id = $1 AND s.project_id = ANY($2::text[]) AND NOT s.is_deleted AND NOT s.is_temporary
+          WHERE s.org_id = $1 AND s.project_id = ANY($2::text[]) AND NOT s.is_deleted AND NOT s.is_temporary AND NOT s.is_archived
             AND ($6::text IS NULL OR s.session_type = $6) AND ($7::text IS NULL OR s.agent_key = $7)
             AND (($4::boolean AND s.user_id = $3)
               OR ($5::boolean AND s.is_shared AND NOT (s.is_archived AND s.session_type = 'agent') AND EXISTS (SELECT 1 FROM conversation.chat_session_members w

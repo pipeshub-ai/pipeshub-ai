@@ -1395,6 +1395,8 @@ export class MongoConversationRepository implements ConversationRepository {
                 },
             { orgId: oid(orgId) },
             { projectId: { $in: oids(projectIds) } },
+            // As the project's chat list: an archived chat is in Archived chats.
+            { isArchived: false },
             // A Compare models branch is opened by its id, never listed.
             { compareOf: { $exists: false } },
           ],

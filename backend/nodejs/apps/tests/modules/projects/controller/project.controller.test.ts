@@ -729,6 +729,20 @@ describe('project.controller', () => {
       expect(body.pagination).to.deep.equal({ page: 1, limit: 20, totalCount: 0, totalPages: 0 })
     })
 
+    it('leaves archived chats out, so one archived from the project rail does not come back when the rail reloads', async () => {
+      stubNoTeamMemberships()
+      sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProjectDoc() })
+      const findStub = sinon.stub(ChatSession, 'find').returns(makeFindChain([]) as any)
+      sinon.stub(ChatSession, 'countDocuments').resolves(0)
+
+      const req = createMockRequest({ params: { projectId: PROJECT_ID }, query: { page: 1, limit: 20 } })
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter: { $and: [] } })
+      await getProjectConversations(createMockAppConfig())(req, createMockResponse(), createMockNext())
+
+      const members = (findStub.firstCall.args[0] as any).$and as Array<Record<string, unknown>>
+      expect(members.filter((member) => member.isArchived === false)).to.have.length(1)
+    })
+
     it('ANDs the guard\'s list filter with the project id instead of building its own access predicate', async () => {
       stubNoTeamMemberships()
       sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProjectDoc() })
