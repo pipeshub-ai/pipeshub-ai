@@ -86,7 +86,8 @@ def _graph() -> tuple[list, list]:
 
 
 @pytest.fixture(scope="module")
-async def graph(neo4j_settings, arango_settings) -> None:
+async def graph(neo4j_provider, arango_provider, neo4j_settings, arango_settings) -> None:
+    # The providers are asked for first: each empties its store when it is set up.
     nodes, edges = _graph()
     await load_into_neo4j(neo4j_settings, nodes, edges)
     await load_into_arango(arango_settings, *arango_shape(nodes, edges))
