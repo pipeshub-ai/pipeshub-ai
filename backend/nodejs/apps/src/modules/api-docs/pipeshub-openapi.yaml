@@ -938,6 +938,8 @@ components:
             skill:write: Create and manage custom agent skills
             prompt:read: Read saved and published prompts
             prompt:write: Create and manage saved prompts
+            notification:read: Read your notifications
+            notification:write: Mark your notifications as read, archive and remove them
             mcp:read: Read MCP servers and their tools
             mcp:write: Add, configure and authenticate MCP servers
             mcp:delete: Remove MCP servers and their credentials
@@ -992,6 +994,8 @@ components:
             skill:write: Create and manage custom agent skills
             prompt:read: Read saved and published prompts
             prompt:write: Create and manage saved prompts
+            notification:read: Read your notifications
+            notification:write: Mark your notifications as read, archive and remove them
             mcp:read: Read MCP servers and their tools
             mcp:write: Add, configure and authenticate MCP servers
             mcp:delete: Remove MCP servers and their credentials
@@ -35423,6 +35427,7 @@ paths:
       operationId: listInAppNotifications
       security:
         - bearerAuth: []
+        - oauth2: [notification:read]
       parameters:
         - name: status
           in: query
@@ -35504,6 +35509,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -35528,6 +35535,7 @@ paths:
       operationId: getNotificationStats
       security:
         - bearerAuth: []
+        - oauth2: [notification:read]
       responses:
         '200':
           description: Counts retrieved successfully
@@ -35562,6 +35570,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -35585,6 +35595,7 @@ paths:
       operationId: markAllInAppNotificationsRead
       security:
         - bearerAuth: []
+        - oauth2: [notification:write]
       responses:
         '200':
           description: Notifications updated
@@ -35615,6 +35626,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -35637,6 +35650,7 @@ paths:
       operationId: markInAppNotificationRead
       security:
         - bearerAuth: []
+        - oauth2: [notification:write]
       parameters:
         - name: id
           in: path
@@ -35677,6 +35691,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
         '404':
           description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or archived
           content:
@@ -35705,6 +35721,7 @@ paths:
       operationId: markInAppNotificationUnread
       security:
         - bearerAuth: []
+        - oauth2: [notification:write]
       parameters:
         - name: id
           in: path
@@ -35745,6 +35762,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
         '404':
           description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or archived
           content:
@@ -35775,6 +35794,7 @@ paths:
       operationId: archiveInAppNotification
       security:
         - bearerAuth: []
+        - oauth2: [notification:write]
       parameters:
         - name: id
           in: path
@@ -35815,6 +35835,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
         '404':
           description: No notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or already archived
           content:
@@ -35845,6 +35867,7 @@ paths:
       operationId: unarchiveInAppNotification
       security:
         - bearerAuth: []
+        - oauth2: [notification:write]
       parameters:
         - name: id
           in: path
@@ -35885,6 +35908,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
         '404':
           description: No archived notification with this id is visible to the caller — unknown id, another user's, deleted, older than 30 days, or not archived
           content:
@@ -35914,6 +35939,7 @@ paths:
       operationId: dismissInAppNotification
       security:
         - bearerAuth: []
+        - oauth2: [notification:write]
       parameters:
         - name: id
           in: path
@@ -35955,6 +35981,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/NotificationMessageResponse'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
         '404':
           description: No notification with this id is visible to the caller — unknown id, another user's, already deleted, or older than 30 days
           content:
