@@ -834,7 +834,7 @@ class TestUserDeleted:
         svc = _make_entity_service(graph_provider=graph_provider)
         assert await svc.process_event("userDeleted", {"orgId": "org-1", "userId": "u-old", "email": "alice@test.com"}) is True
         written = graph_provider.batch_upsert_nodes.call_args[0][0][0]
-        assert (written["id"], written["email"], written["isActive"]) == ("key-old", "old@test.com", False)
+        assert (written["id"], written["isActive"], "email" in written) == ("key-old", False, False)
 
     @pytest.mark.asyncio
     async def test_a_failed_skill_erasure_fails_the_event_so_it_is_redelivered(self) -> None:
