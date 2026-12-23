@@ -432,6 +432,32 @@ describe('buildStreamChatRequestForSlot — project scope', () => {
       expect(ask().agentStreamTools).toEqual(['slack.read']);
       expect(ask()).not.toHaveProperty('noSources');
     });
+
+    it('nothing taken off in the project: never asks with the pick made for chats outside it', () => {
+      useChatStore.setState({
+        settings: { ...useChatStore.getState().settings, queryMode: 'agent' },
+        universalAgentStreamTools: ['x:other.tool'],
+      });
+      expect(ask()).not.toHaveProperty('agentStreamTools');
+      expect(ask(null).agentStreamTools).toEqual(['other.tool']);
+    });
+
+    it('actions taken off stay off when only the sources are read back from the question', () => {
+      const { restoreProjectKnowledgeScope } = useChatStore.getState();
+      restoreProjectKnowledgeScope('p1', { apps: ['app-1'], kb: [] }, []);
+      restoreProjectKnowledgeScope('p1', { apps: ['app-1'], kb: [] });
+      expect(useChatStore.getState().projectStreamTools).toEqual([]);
+      restoreProjectKnowledgeScope('p2', null);
+      expect(useChatStore.getState().projectStreamTools).toBeNull();
+    });
+  });
+
+  it('in agent mode says so when every action is taken off, which is not the same as nothing narrowed', () => {
+    useChatStore.getState().setProjectScope(makeScope());
+    useChatStore.getState().setProjectStreamTools([]);
+    useChatStore.setState({ settings: { ...useChatStore.getState().settings, queryMode: 'agent' } });
+    const slotId = useChatStore.getState().createSlot(null);
+    expect(buildStreamChatRequestForSlot(slotId, 'hello')?.agentStreamTools).toEqual([]);
   });
 
   it('sends the per-turn narrowed project scope when set', () => {

@@ -24,7 +24,7 @@ import { planStreamCallbacks } from './plan-stream';
 import { hasSavedDurableStream } from './durable-run-stream';
 import { AgentsApi } from '@/app/(main)/agents/api';
 import { confirmNewChatEngine } from './new-chat-engine';
-import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, projectAgentCapabilities } from './store';
+import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, assistantStreamTools, projectAgentCapabilities } from './store';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
 import { buildChatArtifact } from './utils/build-chat-artifact';
 import { appendResumeParts, settledSteps, withQuestionOnAsk } from './utils/tool-display';
@@ -2959,15 +2959,15 @@ export async function streamRegenerateForSlot(
       const { chatMode } = buildStreamRequestModeFields(store.settings, false);
       // Universal agent mode: read current tool selection at regen time
       const isUniversalAgent = store.settings.queryMode === 'agent';
-      const universalToolsSel = useChatStore.getState().universalAgentStreamTools;
+      const regenProjectId = slot.projectId ?? useChatStore.getState().projectScope?.projectId ?? null;
+      const toolsSel = assistantStreamTools(useChatStore.getState(), regenProjectId);
       // null → "all tools": left out, as a normal send does. A list without a web_search entry turns
       // web search off, and the catalog has none. Array → explicit subset.
       // Strip instanceId prefix from internal keys before putting on the wire.
       const regenStreamTools =
-        isUniversalAgent && universalToolsSel !== null
-          ? [...new Set([...universalToolsSel].map(stripInstancePrefix))]
+        isUniversalAgent && toolsSel !== null
+          ? [...new Set(toolsSel.map(stripInstancePrefix))]
           : undefined;
-      const regenProjectId = slot.projectId ?? useChatStore.getState().projectScope?.projectId ?? null;
       const regenCaps = regenProjectId
         ? projectAgentCapabilities(useChatStore.getState().scopedAgentCapabilities, regenProjectId)
         : store.settings.agentCapabilities;

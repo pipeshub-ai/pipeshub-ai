@@ -14337,9 +14337,11 @@ components:
           description: |
             Optional list of tool identifiers (fully-qualified action names such as
             "jira.create_issue") that the AI agent is permitted to invoke for this
-            request. When omitted the agent may use any configured tool. Applicable
-            only when `chatMode` is `agent`. Web search is not governed by this
-            list; `agentCapabilities.webSearch` turns it on or off.
+            request. When omitted the agent may use any configured tool; an empty
+            list leaves out all of them. A chat in a project never gets more than
+            the project's own tools. Applicable only when `chatMode` is `agent`.
+            Web search is not governed by this list;
+            `agentCapabilities.webSearch` turns it on or off.
             `agentCapabilities.actions` set to `false` leaves out every toolset
             and MCP tool, whatever this list names.
           example: ["jira.create_issue", "confluence.search_content"]
@@ -15095,7 +15097,10 @@ components:
           description: |
             Optional list of tool identifiers (fully-qualified action names
             such as `jira.create_issue`) the agent may invoke when
-            regenerating. Applicable only in agent chat modes. Regenerating
+            regenerating. When omitted the agent may use any configured tool;
+            an empty list leaves out all of them. A chat in a project never gets
+            more than the project's own tools.
+            Applicable only in agent chat modes. Regenerating
             in the assistant's agent mode, web search is not governed by this
             list; `agentCapabilities.webSearch` turns it on or off.
             Regenerating a named agent's message (`AgentRegenerateRequest`),

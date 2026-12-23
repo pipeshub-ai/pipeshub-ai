@@ -15,7 +15,7 @@ import { runFailureWords } from './run-failure-words';
 import { i18n } from '@/lib/i18n';
 import type { ExternalStoreAdapter } from '@assistant-ui/react';
 import type { ThreadMessageLike } from '@assistant-ui/react';
-import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, projectAgentCapabilities } from './store';
+import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, assistantStreamTools, projectAgentCapabilities } from './store';
 import { streamMessageForSlot, cancelStreamForSlot } from './streaming';
 import { showRemoteRunInProgressToast } from './utils/remote-run-toast';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
@@ -298,9 +298,7 @@ export function buildStreamChatRequestForSlot(
   const toolsSel = effectiveAgentId
     ? currentState.agentStreamTools
     : isUniversalAgentMode
-      ? projectScope || (pickAhead && currentState.projectStreamTools)
-        ? currentState.projectStreamTools
-        : currentState.universalAgentStreamTools
+      ? assistantStreamTools(currentState, projectIdForCaps)
       : null;
 
   const toolCatalog = effectiveAgentId

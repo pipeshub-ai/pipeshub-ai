@@ -187,6 +187,25 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       expect(payload.tools).to.deep.equal(['jira.search'])
     })
 
+    it('a project turn with every tool turned off has none, for the assistant and for an agent', () => {
+      sinon.stub(ProjectService, 'buildContext').returns({
+        projectId: 'p1',
+        knowledgeScope: { apps: ['app-1'], kb: [] },
+        tools: ['jira.search'],
+        linkedKnowledgeBaseId: null,
+      } as never)
+      for (const target of [{ kind: 'assistant' }, { kind: 'agent', agentKey: 'a1' }] as const) {
+        const turn = (body: Record<string, unknown>) =>
+          buildAiChatRequest(target, { query: 'q', chatMode: 'agent', ...body }, context({ project: {} as never })).payload
+
+        expect(turn({ tools: [] }).tools).to.deep.equal([])
+        // The sources are a choice of their own.
+        expect(turn({ tools: [] }).filters).to.deep.include({ apps: ['app-1'] })
+        // No list sent is nothing turned off.
+        expect(turn({}).tools).to.deep.equal(['jira.search'])
+      }
+    })
+
     it('a project turn with every source turned off searches only the project\'s own files', () => {
       sinon.stub(ProjectService, 'buildContext').returns({
         projectId: 'p1',

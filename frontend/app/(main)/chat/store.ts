@@ -84,6 +84,23 @@ export function projectAgentCapabilities(
   return scoped[projectCapabilitiesKey(projectId)] ?? { ...DEFAULT_AGENT_CAPABILITIES };
 }
 
+/**
+ * The actions left on for an assistant question: the project's own pick in a project chat, else the assistant's.
+ * `null` is all of them and `[]` none. A pick counts only for the project it was made in; until that project is
+ * known, nothing was taken off.
+ */
+export function assistantStreamTools(
+  state: Pick<
+    ChatState,
+    'projectScope' | 'projectKnowledgeScopeRestoredFor' | 'projectStreamTools' | 'universalAgentStreamTools'
+  >,
+  projectId: string | null,
+): string[] | null {
+  if (!projectId) return state.universalAgentStreamTools;
+  const pickedIn = state.projectScope?.projectId ?? state.projectKnowledgeScopeRestoredFor;
+  return pickedIn === projectId ? state.projectStreamTools : null;
+}
+
 function lsSetAgentCapabilities(caps: AgentCapabilities, agentId?: string): void {
   if (typeof window === 'undefined') return;
   try {
@@ -1921,8 +1938,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return {
         projectKnowledgeScope: scope,
         projectKnowledgeScopeRestoredFor: loaded ? null : projectId,
-        // Unsaid, the loaded project's stay; another project's never carry over.
-        projectStreamTools: tools !== undefined ? tools : loaded ? state.projectStreamTools : null,
+        // Unsaid, this project's stay, loaded or handed over ahead of it; another project's never carry over.
+        projectStreamTools:
+          tools !== undefined
+            ? tools
+            : loaded || state.projectKnowledgeScopeRestoredFor === projectId
+              ? state.projectStreamTools
+              : null,
       };
     }),
 

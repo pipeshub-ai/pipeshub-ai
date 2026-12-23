@@ -9,6 +9,8 @@ export interface SearchScopeState {
   slots: Record<string, { projectId?: string | null } | undefined>;
   projectScope: Pick<ProjectChatScope, 'projectId'> | null;
   projectKnowledgeScope: ChatKnowledgeFilters | null;
+  /** The project the pick was handed over or restored for, while its details have not loaded. */
+  projectKnowledgeScopeRestoredFor: string | null;
   /** The project in the page's URL: known before the project's details load, and after they fail to. */
   activeProjectId: string | null;
 }
@@ -35,9 +37,10 @@ export interface SearchScopeFields {
  */
 export function searchScopeOf(state: SearchScopeState, agentId: string | null): SearchScopeFields {
   if (agentId) return { filters: buildAssistantApiFilters(state.settings.filters) };
-  const projectScope = state.projectScope;
+  // The project the pick was made in, also while its details have not loaded.
+  const projectScope = state.projectScope ?? { projectId: state.projectKnowledgeScopeRestoredFor };
   const slot = state.activeSlotId ? state.slots[state.activeSlotId] : undefined;
-  const projectId = slot?.projectId ?? projectScope?.projectId ?? state.activeProjectId ?? null;
+  const projectId = slot?.projectId ?? state.projectScope?.projectId ?? state.activeProjectId ?? null;
   if (!projectId) return { filters: buildAssistantApiFilters(state.settings.filters) };
   const picked = projectScope?.projectId === projectId ? state.projectKnowledgeScope : null;
   return {

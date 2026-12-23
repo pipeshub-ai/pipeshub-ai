@@ -475,10 +475,10 @@ describe('project-context', () => {
       expect(payload.tools).to.deep.equal(['project-tool'])
     })
 
-    it('treats an explicit empty tools array the same as "not narrowed" (falls back to the whole project set)', () => {
+    it('keeps an empty tools list empty: every tool was turned off, which is not the same as no list', () => {
       const payload: Record<string, unknown> = { tools: [] }
       applyProjectScope(payload, makeProject({ tools: ['project-tool'] }))
-      expect(payload.tools).to.deep.equal(['project-tool'])
+      expect(payload.tools).to.deep.equal([])
     })
 
     it('sets tools to [] when the project has none configured', () => {

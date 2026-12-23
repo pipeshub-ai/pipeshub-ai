@@ -408,6 +408,24 @@ describe('streamRegenerateForSlot — reasoningEffort forwarding', () => {
     expect((await regenerate(null)).agentStreamTools).toEqual(['jira.search_issues']);
   });
 
+  it("asks a project's question again with the actions left on in the project, not the assistant's own pick", async () => {
+    registerModel(ASSISTANT_CTX, { isReasoning: false });
+    useChatStore.setState({
+      universalAgentStreamTools: ['x:other.tool'],
+      projectScope: { projectId: 'p1' } as never,
+    });
+    try {
+      for (const [picked, sent] of [[[], []], [['i1:slack.read'], ['slack.read']]]) {
+        useChatStore.setState({ projectStreamTools: picked });
+        expect((await regenerate(null)).agentStreamTools).toEqual(sent);
+      }
+      useChatStore.setState({ projectStreamTools: null });
+      expect(await regenerate(null)).not.toHaveProperty('agentStreamTools');
+    } finally {
+      useChatStore.setState({ projectScope: null, projectStreamTools: null, universalAgentStreamTools: null });
+    }
+  });
+
   it('leaves answers out of an ordinary regenerate', async () => {
     registerModel(ASSISTANT_CTX, { isReasoning: false });
     expect(await regenerate(null)).not.toHaveProperty('answers');
