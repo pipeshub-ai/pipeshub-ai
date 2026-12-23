@@ -1,6 +1,10 @@
 import { Response, NextFunction } from 'express';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
-import { getNotificationRepository } from '../../../libs/repositories/notification';
+import {
+  getNotificationRepository,
+  type NotificationRow,
+  type NotificationScope,
+} from '../../../libs/repositories/notification';
 import {
   buildTokenScopeFilter,
   clampPageSize,
@@ -21,7 +25,19 @@ export interface INotificationContextResolver {
     req: AuthenticatedUserRequest,
     rows: readonly { type: string; payload?: Record<string, unknown> }[],
   ): Promise<ReadonlyMap<number, object>>;
+  /** The same rows, in order, without the parts of a payload their reader may not see now. Unset, as stored. */
+  shown?<T extends { type: string; payload?: Record<string, unknown> }>(
+    req: AuthenticatedUserRequest,
+    rows: readonly T[],
+  ): Promise<readonly T[]>;
 }
+
+const shownRows = async (
+  req: AuthenticatedUserRequest,
+  rows: readonly NotificationRow[],
+  context?: INotificationContextResolver,
+): Promise<readonly NotificationRow[]> =>
+  context?.shown ? context.shown(req, rows) : rows;
 
 /** Without a context resolver the response is exactly the stored rows. */
 export const listNotifications =
@@ -68,10 +84,11 @@ export const listNotifications =
       const contexts = context
         ? await context.resolve(req, page.notifications)
         : new Map<number, object>();
+      const shown = await shownRows(req, page.notifications, context);
       const notifications =
         contexts.size === 0
-          ? page.notifications
-          : page.notifications.map((row, index) => {
+          ? shown
+          : shown.map((row, index) => {
               const ctx = contexts.get(index);
               return ctx ? { ...row, context: ctx } : row;
             });
@@ -127,112 +144,54 @@ export async function markAllRead(
   }
 }
 
-export async function markRead(
-  req: AuthenticatedUserRequest,
-  res: Response,
-  next: NextFunction,
-): Promise<void> {
-  try {
-    const authContext = resolveNotificationAuthContext(req.user);
-    if (!authContext) {
-      res.status(401).json({ message: 'Unauthorized' });
-      return;
+/** Answers with the one notification `change` wrote, as its reader may see it now. */
+const changeNotification =
+  (
+    change: (
+      scope: NotificationScope,
+      id: string,
+    ) => Promise<NotificationRow | null>,
+  ) =>
+  (context?: INotificationContextResolver) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const authContext = resolveNotificationAuthContext(req.user);
+      if (!authContext) {
+        res.status(401).json({ message: 'Unauthorized' });
+        return;
+      }
+      const scope = { ...authContext, ...buildTokenScopeFilter(req.user) };
+      const doc = await change(scope, req.params.id as string);
+      if (!doc) {
+        res.status(404).json({ message: 'Notification not found' });
+        return;
+      }
+      const [notification] = await shownRows(req, [doc], context);
+      res.json({ notification });
+    } catch (err) {
+      next(err);
     }
-    const scope = { ...authContext, ...buildTokenScopeFilter(req.user) };
-    const doc = await getNotificationRepository().setStatus(
-      scope,
-      req.params.id as string,
-      'read',
-    );
-    if (!doc) {
-      res.status(404).json({ message: 'Notification not found' });
-      return;
-    }
-    res.json({ notification: doc });
-  } catch (err) {
-    next(err);
-  }
-}
+  };
 
-export async function markUnread(
-  req: AuthenticatedUserRequest,
-  res: Response,
-  next: NextFunction,
-): Promise<void> {
-  try {
-    const authContext = resolveNotificationAuthContext(req.user);
-    if (!authContext) {
-      res.status(401).json({ message: 'Unauthorized' });
-      return;
-    }
-    const scope = { ...authContext, ...buildTokenScopeFilter(req.user) };
-    const doc = await getNotificationRepository().setStatus(
-      scope,
-      req.params.id as string,
-      'unread',
-    );
-    if (!doc) {
-      res.status(404).json({ message: 'Notification not found' });
-      return;
-    }
-    res.json({ notification: doc });
-  } catch (err) {
-    next(err);
-  }
-}
+export const markRead = changeNotification((scope, id) =>
+  getNotificationRepository().setStatus(scope, id, 'read'),
+);
 
-export async function archiveNotification(
-  req: AuthenticatedUserRequest,
-  res: Response,
-  next: NextFunction,
-): Promise<void> {
-  try {
-    const authContext = resolveNotificationAuthContext(req.user);
-    if (!authContext) {
-      res.status(401).json({ message: 'Unauthorized' });
-      return;
-    }
-    const scope = { ...authContext, ...buildTokenScopeFilter(req.user) };
-    const doc = await getNotificationRepository().setStatus(
-      scope,
-      req.params.id as string,
-      'archived',
-    );
-    if (!doc) {
-      res.status(404).json({ message: 'Notification not found' });
-      return;
-    }
-    res.json({ notification: doc });
-  } catch (err) {
-    next(err);
-  }
-}
+export const markUnread = changeNotification((scope, id) =>
+  getNotificationRepository().setStatus(scope, id, 'unread'),
+);
 
-export async function unarchiveNotification(
-  req: AuthenticatedUserRequest,
-  res: Response,
-  next: NextFunction,
-): Promise<void> {
-  try {
-    const authContext = resolveNotificationAuthContext(req.user);
-    if (!authContext) {
-      res.status(401).json({ message: 'Unauthorized' });
-      return;
-    }
-    const scope = { ...authContext, ...buildTokenScopeFilter(req.user) };
-    const doc = await getNotificationRepository().unarchive(
-      scope,
-      req.params.id as string,
-    );
-    if (!doc) {
-      res.status(404).json({ message: 'Notification not found' });
-      return;
-    }
-    res.json({ notification: doc });
-  } catch (err) {
-    next(err);
-  }
-}
+export const archiveNotification = changeNotification((scope, id) =>
+  getNotificationRepository().setStatus(scope, id, 'archived'),
+);
+
+export const unarchiveNotification = changeNotification((scope, id) =>
+  getNotificationRepository().unarchive(scope, id),
+);
 
 export async function deleteNotification(
   req: AuthenticatedUserRequest,

@@ -65,7 +65,8 @@ export class NotificationProducer {
    * only `payload`, so the whole notification has to be inside it (`NotificationConsumer` reads it from there and
    * ignores the top level). With signing off it is sent as before.
    */
-  async publishEvent(event: Event): Promise<void> {
+  /** Whether the broker took the event. Never throws. */
+  async publishEvent(event: Event): Promise<boolean> {
     const value = notificationMessage(event.payload);
     const message: StreamMessage<Record<string, unknown>> = {
       key: event.payload.id as string, // the broker key, when the payload carries an id
@@ -82,12 +83,14 @@ export class NotificationProducer {
         event_type: event.eventType,
         topic: this.topic,
       });
+      return true;
     } catch (error) {
       this.logger.error('broker.event.publish_failed', {
         event_type: event.eventType,
         topic: this.topic,
         error,
       });
+      return false;
     }
   }
   

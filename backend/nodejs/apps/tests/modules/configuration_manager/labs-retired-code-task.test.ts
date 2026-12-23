@@ -11,14 +11,14 @@ import { PLATFORM_FEATURE_FLAGS } from '../../../src/modules/configuration_manag
 import { getPlatformSettingsFromStore } from '../../../src/modules/configuration_manager/utils/util';
 
 const storeHolding = (stored: unknown): KeyValueStoreService =>
-  ({ get: async () => (stored === null ? null : JSON.stringify(stored)) }) as unknown as KeyValueStoreService;
+  ({ get: async () => (stored === null ? null : `encrypted:${JSON.stringify(stored)}`) }) as unknown as KeyValueStoreService;
 
 describe('S1R: the retired Labs flag ENABLE_CODE_TASK', () => {
   const secret = process.env.SECRET_KEY;
   beforeEach(() => {
     process.env.SECRET_KEY = secret ?? '2ceac6f36363c6246a64cca805cd43ca7a01b14eb2fcc532ceec3f60f2f7df1c';
     sinon.stub(EncryptionService, 'getInstance').returns({
-      decrypt: (text: string) => text,
+      decrypt: (text: string) => text.replace('encrypted:', ''),
     } as unknown as EncryptionService);
   });
   afterEach(() => {

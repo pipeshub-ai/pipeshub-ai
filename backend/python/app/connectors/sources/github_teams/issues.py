@@ -30,6 +30,10 @@ from app.config.constants.arangodb import (
     RecordRelations,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.data_processor.record_links import (
+    markdown_prose,
+    mentions_in,
+)
 from app.connectors.core.base.error.stream_errors import (
     not_found_at_source,
     raise_for_stream_fetch,
@@ -609,6 +613,10 @@ class IssuesSync:
             related_records = await self._related_from_dependencies(
                 repo, issue.number, raw_payload.get("issue_dependencies_summary")
             )
+            if related_records is not None:
+                # Only beside the dependency links: the record's links are replaced as a whole, so mentions
+                # alone (dependencies unread) would drop the stored ones.
+                related_records += mentions_in(issue.title or "", markdown_prose(getattr(issue, "body", "") or ""))
 
             ticket_record = TicketRecord(
                 id=str(uuid.uuid4()),

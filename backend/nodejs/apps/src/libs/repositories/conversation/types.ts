@@ -23,6 +23,7 @@ import type {
   IToolCallItem,
 } from '../../../modules/enterprise_search/types/conversation.interfaces';
 import type { Tx } from '../uow';
+import type { SettledApproval } from './record-redaction';
 
 /** Plain chats and agent chats share one collection; an agent scope may name the agent. */
 export type SessionScope =
@@ -118,6 +119,14 @@ export interface NewSession {
   harnessLedger?: HarnessLedgerDto;
   isTemporary?: boolean;
   expiresAt?: Date;
+  /** False: the person turned memory off for this conversation. Absent: on (unless `copyOf` says otherwise). */
+  memoryOn?: boolean;
+  /**
+   * The conversation of the org this one is a copy of (a fork, a Compare branch). The copy takes the settings that follow
+   * a conversation's content from it, in the same write: today its memory switch, so a copy of a conversation kept out
+   * of memory stays out of it. Every path that copies a conversation names its source here.
+   */
+  copyOf?: string;
 }
 
 export interface MessageCitationDto {
@@ -170,6 +179,7 @@ export interface MessageDto {
   runOutcome?: IMessage['runOutcome'];
   notFound?: IMessage['notFound'];
   limits?: IMessage['limits'];
+  sourceRemoved?: IMessage['sourceRemoved'];
   command?: IMessage['command'];
   earlierResults?: IMessage['earlierResults'];
   sourcesRead?: IMessage['sourcesRead'];
@@ -207,12 +217,17 @@ export interface ListAccess {
   shareRows: boolean;
   /** Chats shared to these projects, which the caller can view (never archived ones). */
   projectIds: readonly string[];
+  /** Leaves out every chat in a project: the sidebar's shared list, whose project chats are in their project's list. */
+  noProjectChats?: boolean;
 }
 
 /** Who a list shows chats to: the default policy's rule, or a policy's own condition (MongoDB only). */
 export type ListScope =
   | { access: ListAccess; editionFilter?: undefined }
   | { editionFilter: EditionSessionFilter; access?: undefined };
+
+/** A section of a list, as the caller sees it (`ConversationListFilter.section`). */
+export type ConversationListSection = 'own' | 'shared';
 
 /** The rows of a list beyond who may see them: the request's state, constraints and search, all ANDed. */
 export interface ConversationListFilter {
@@ -233,6 +248,11 @@ export interface ConversationListFilter {
   startDate?: Date;
   endDate?: Date;
   isSharedFilter?: boolean;
+  /**
+   * One section of the list, for its caller: `own` is the caller's own chats with nobody else in them and not readable
+   * by their project; `shared` is every other row the list shows.
+   */
+  section?: ConversationListSection;
   /** Title matches, or a session whose content matched (`contentMatchIds`, from `findContentMatches`). */
   search?: { escaped: string; contentMatchIds: readonly string[] };
 }
@@ -679,6 +699,8 @@ export interface HarnessSessionRow {
   harnessVersion?: HarnessVersionDto;
   harnessLedger?: HarnessLedgerDto;
   erasureRequestedAt?: number;
+  /** Present only when the person turned memory off for this conversation. */
+  memoryOff?: true;
 }
 
 /** The agent harness's fields a write sets, with the session's status and activity when given. Only the fields present are written. */
@@ -761,6 +783,11 @@ export interface ErasureRequestDto {
 export interface RecordRedactionDto {
   citations: number;
   messages: number;
+  /**
+   * The approvals still asking that this call settled as expired in the rows (present when any was). The caller refuses
+   * each in its own store too: a saved card is only what the person sees.
+   */
+  approvals?: SettledApproval[];
 }
 
 export interface SessionDeletionDto {
@@ -823,6 +850,89 @@ export interface UndatedDeletedSession {
   id: string;
   lastActivityAt?: number;
   updatedAt?: number;
+}
+
+/** A live agent chat that is in a project, as the move-out of agent chats from projects reads it. */
+export interface AgentSessionInProject {
+  orgId: string;
+  id: string;
+  userId: string;
+  agentKey?: string;
+  projectId: string;
+  projectVisibility?: 'private' | 'project';
+  /** Whether anyone is named on it (share rows). */
+  hasMembers: boolean;
+}
+
+/**
+ * What a write did to a conversation, as the change row written in the write's own transaction says it (on a
+ * standalone MongoDB server, after it: there a row can be missing, and reconciliation repairs that). A row only
+ * names what changed: a reader takes the current state from the store (`currentPartVersions`), so rows that arrive late,
+ * twice or out of order mislead nobody.
+ */
+export type ConversationChangeKind =
+  /** Rows appended: a turn, a durable run's rows, a fork's copies. */
+  | 'messages.added'
+  /** A row's text changed in place: a regenerate, an edited question, a redaction. */
+  | 'messages.rewritten'
+  /** Rows removed: retired to an emptied marker, or deleted. */
+  | 'messages.removed'
+  /** The conversation was deleted, discarded, expired or erased. */
+  | 'session.deleted'
+  /** Who it is shared with changed. */
+  | 'session.sharing'
+  /** It was linked to, moved between or unlinked from a project. */
+  | 'session.project'
+  /** Who can see it changed with no share change: its visibility within its project, or it was archived or restored. */
+  | 'session.visibility'
+  /** It was handed to another owner. */
+  | 'session.owner'
+  /** Its memory switch was turned on or off. */
+  | 'session.memory'
+  /** An edition's own write of the session. */
+  | 'session.updated';
+
+export interface ConversationChange {
+  orgId: string;
+  sessionId: string;
+  kind: ConversationChangeKind;
+  /** The rows the change touched; empty for a change of the conversation itself. */
+  messageIds: readonly string[];
+}
+
+/**
+ * Who can read a conversation, as the store says it now: its owner, the people and teams it is shared with, and the
+ * project it is open to. A descriptor, never expanded members: no project or team directory is asked.
+ */
+export interface AudienceDescriptor {
+  owner: string;
+  /** Sorted, each once. */
+  shareUsers: string[];
+  /** Sorted, each once. Teams an edition shares with (its `teamId` share rows); none in this edition's own sharing. */
+  shareTeams: string[];
+  /** The project the conversation is open to; absent when private to its owner (in a project or not). */
+  openProject?: string;
+}
+
+/** A message's current version and the state of its conversation, as one batched read gives them. */
+export interface PartVersionDto {
+  messageId: string;
+  sessionId: string;
+  /** Moves on every write that changes the row's text (`content`, `parts`); 0 for a row never rewritten. */
+  contentRev: number;
+  /** Retired: the row stays only as an emptied marker. */
+  removed: boolean;
+  session: {
+    /** Not deleted. */
+    live: boolean;
+    temporary: boolean;
+    /** The conversation's own memory switch (`setMemoryOn`); on unless the person turned it off. */
+    memoryOn: boolean;
+    ownerId: string;
+    agentKey: string | null;
+    projectId: string | null;
+    audience: AudienceDescriptor;
+  };
 }
 
 export interface ConversationRepository {
@@ -1240,8 +1350,16 @@ export interface ConversationRepository {
     tx?: Tx,
     keep?: readonly string[],
   ): Promise<number>;
-  /** The ids of the live sessions linked to a project, private ones of every member included. */
-  liveSessionIdsOfProject(orgId: string, projectId: string): Promise<string[]>;
+  /**
+   * Soft-deletes every live session linked to a project as by `deletedBy`, private ones of every member included. Returns
+   * the ids this call deleted: never one deleted before it, nor one moved out of the project before its write.
+   */
+  softDeleteProjectSessions(
+    orgId: string,
+    projectId: string,
+    deletedBy: string,
+    tx?: Tx,
+  ): Promise<string[]>;
   /** Soft-deletes every live session linked to a project, private ones of every member included. Returns how many changed. */
   softDeleteByProject(
     orgId: string,
@@ -1588,6 +1706,25 @@ export interface ConversationRepository {
     write: DurableRowsWrite,
     tx: Tx,
   ): Promise<MessageDto[] | null>;
+  /**
+   * The current version of each of `messageIds` that the org holds, with its conversation's state, in a constant
+   * number of reads whatever the count. A message the org does not hold (deleted with its conversation, another org's,
+   * a malformed id) is left out. Read from the primary, never from a cache: it is the authority on what exists now.
+   */
+  currentPartVersions(
+    orgId: string,
+    messageIds: readonly string[],
+  ): Promise<PartVersionDto[]>;
+  /**
+   * Turns the conversation's memory switch on or off, with its change row. Its owner only; false when no such
+   * conversation of the org is theirs (a deleted one included), and then nothing is written.
+   */
+  setMemoryOn(
+    id: string,
+    actor: SessionActor,
+    on: boolean,
+    tx?: Tx,
+  ): Promise<boolean>;
   /** False when the session does not exist. */
   setHarnessFields(
     id: string,
@@ -1666,8 +1803,25 @@ export interface ConversationRepository {
     opts?: {
       /** Runs after the rows are cleared and before the citations are marked (the caller's other stores of the text). */
       beforeMarking?: () => Promise<void>;
+      /**
+       * The request the caller recorded first (`requestRedaction`), stored only with a record nobody requested yet, so a
+       * later caller's request that reached the record meanwhile stays the one `finishRedaction` matches. When absent,
+       * one is made and recorded as a new request. `finishRedaction` with it marks the records finished only while no
+       * later request replaced it.
+       */
+      request?: string;
     },
   ): Promise<RecordRedactionDto>;
+  /**
+   * The answer rows of the org that name any of these records, and their sessions, for the stores that kept what a run
+   * read of them (run histories): rows that cite them (redacted citations too), rows whose `sourcesRead` lists them,
+   * and rows from before `sourcesRead` in a session with a row citing them (they cannot say what their tools read).
+   * Read only.
+   */
+  rowsNamingRecords(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<{ rowIds: string[]; sessionIds: string[] }>;
   /**
    * The record ids that unredacted citations of the org name, those of graph records only (`namesGraphRecord`), in
    * order after `after`, from at most `limit` citations; `next` is where the following page starts, null at the end.
@@ -1694,7 +1848,40 @@ export interface ConversationRepository {
   listRedactedRecordIds(
     orgId: string,
     recordIds: readonly string[],
+    /** `finished`: only those whose redaction is finished at `CURRENT_REDACTION_VERSION` (`finishRedaction`). */
+    opts?: { finished?: boolean },
   ): Promise<string[]>;
+  /**
+   * Records the redaction request of the records (committed on its own): from here they are requested and unfinished
+   * for `request`. A record delete records it before any step reads a store, so a concurrent delete and a run admitted
+   * meanwhile see the records as requested. `redactRecordText` given that `request` does not record it again.
+   */
+  requestRedaction(
+    orgId: string,
+    recordIds: readonly string[],
+    request: string,
+  ): Promise<void>;
+  /**
+   * Marks the records' redaction finished at `CURRENT_REDACTION_VERSION`: every step of the record delete ran (the
+   * caller's, around `redactRecordText`). A new request of the record makes it unfinished again: with `request` (the one
+   * `redactRecordText` was given), a record a later request reached stays unfinished for that request's caller.
+   */
+  finishRedaction(
+    orgId: string,
+    recordIds: readonly string[],
+    request?: string,
+  ): Promise<void>;
+  /**
+   * A page of the org's requested records whose redaction is unfinished: requested and not yet finished, or finished at
+   * an older `CURRENT_REDACTION_VERSION`. In record id order after `after`; `next` is the cursor of the following page.
+   */
+  listUnfinishedRedactions(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }>;
+  /** Whether a redaction of the org is unfinished, or finished at or after `sinceMs`. */
+  redactionsSince(orgId: string, sinceMs: number): Promise<boolean>;
   /** For each record id some message of the org attaches, one session whose message does. */
   findAttachmentCarriers(
     orgId: string,
@@ -1788,6 +1975,26 @@ export interface ConversationRepository {
   setDeletedAtIfUndated(
     dates: ReadonlyArray<{ orgId: string; id: string; deletedAt: number }>,
   ): Promise<number>;
+  /** Live agent chats of every org that are in a project, by id after `after`. */
+  listAgentSessionsInProjects(
+    after: string | null,
+    limit: number,
+  ): Promise<AgentSessionInProject[]>;
+  /** The chat as `listAgentSessionsInProjects` lists it, read again: null unless it is still a live agent chat in a project. */
+  findAgentSessionInProject(
+    orgId: string,
+    id: string,
+  ): Promise<AgentSessionInProject | null>;
+  /**
+   * Takes an agent chat out of its project as an unlink does: clears `projectId` and `projectVisibility`, applies
+   * `accessUpdate` (the access policy's own placement and access-version change, as a document-store update; a store that
+   * keeps none refuses a non-empty one) and moves `rev`. Only while it is still a live agent chat of `orgId` in
+   * `projectId`, so running it again writes nothing. True when it wrote.
+   */
+  moveAgentSessionOutOfProject(
+    session: { orgId: string; id: string; projectId: string },
+    accessUpdate: Record<string, unknown>,
+  ): Promise<boolean>;
   /**
    * The pre-migration copies (MongoDB's `conversations` or `agentconversations`) the chat sessions migration flagged,
    * by id after `after`: the ones whose session exists are deleted unless `dryRun`. Copies without a session are left.

@@ -48,7 +48,7 @@ from langchain_core.embeddings import Embeddings
 
 from app import platform_events
 from app.config.constants.ai_models import TOKENIZE_MAX_CHARS, TOKENIZE_MAX_ITEMS
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, EventTypes
 from app.connectors.core.constants import ConnectorStateKeys
 from app.core.org_context import (
     MissingOrgContext,
@@ -143,7 +143,7 @@ from app.services.llm_gateway.embedding_gateway import (
 from app.services.llm_gateway.limiter import Reservation, ReservationHold
 from app.services.llm_gateway.rate_bucket import RepackNeeded
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
-from app.services.messaging.config import messaging_env
+from app.services.messaging.config import Topic, messaging_env
 from app.services.messaging.consumer_concurrency import RecordLeaseHeld
 from app.services.messaging.error_classifier import format_exception_chain
 from app.services.messaging.precision_flip import FenceMoved, PrecisionFlip
@@ -225,8 +225,11 @@ _REKEY_BLOCKS_PER_READ = 100
 _REKEY_PAGE = 500
 # Records whose stray sweep stopped at its bound, with where to resume (per process; losing it only restarts that record's sweep).
 _SWEEP_RESUME_RECORDS = 2048
+# Bound on the graph read that names the connector of a queued membership sync.
+_CONNECTOR_READ_TIMEOUT_S = 5.0
 if TYPE_CHECKING:
     from app.modules.pipeline.leases import LeaseHandle, RecordLeases
+    from app.modules.pipeline.publisher import DeferredPublisher
 
 RECORD_SUMMARY_BLOCK_ID_SUFFIX = "_summary"
 CODE_RESIDUE_BLOCK_ID_SUFFIX = "_code_residue"
@@ -1953,6 +1956,10 @@ class VectorStore(Transformer):
     #: without a lease manager) nothing is held.
     vrid_leases: ClassVar["RecordLeases | None"] = None
 
+    #: Bound by the indexing service before its record consumer starts: where a resync that a store outage stopped is queued again.
+    #: Unbound (another service, tests) nothing is queued, and the ``membership.resync_deferred`` line is all that is left.
+    membership_sync_publisher: ClassVar["DeferredPublisher | None"] = None
+
     def _vrid_lease(self, owner: str, org_id: str | None, virtual_record_id: str | None) -> AbstractAsyncContextManager[None]:
         return hold_virtual_record(owner, org_id, virtual_record_id)
 
@@ -2602,7 +2609,9 @@ class VectorStore(Transformer):
         # Written outside ``apply``, so its bump is sent here, before the first write, for the whole of the write and its resync.
         with org_scope:
             async with _bump_unless_fresh(virtual_record_id):
-                tokens = await self._bind_membership(virtual_record_id, org_id=org_id)
+                # The record in hand is the fallback, as in ``apply``: a graph read that finds no record for the id
+                # (a lagging read, a replay) must not leave the summary point without its connector.
+                tokens = await self._bind_membership(virtual_record_id, record, org_id=org_id)
                 # Written outside ``apply``, so it collects the epochs it wrote under itself and is checked once it is written.
                 own = _PointLog()
                 handle = _POINTED.set(own)
@@ -2916,9 +2925,11 @@ class VectorStore(Transformer):
             await mark_scope_stale(
                 self.vector_db_service, self.collection_locator, virtual_record_id, None if unavailable else self.logger,
             )
-            if not unavailable:
+            if unavailable:
                 # A store outage is not a membership problem: a walk now would only fail every VRID of the connector on
-                # the same slow store, and spend the backfill's attempts. The stale marker is what is redone afterwards.
+                # the same slow store, and spend the backfill's attempts. This one VRID is synced again from the broker.
+                await self._queue_membership_sync(record_id, virtual_record_id)
+            else:
                 await self._request_membership_repair(record_id, virtual_record_id)
 
     @staticmethod
@@ -2931,6 +2942,50 @@ class VectorStore(Transformer):
         if bound is None or bound.sync_token is None or not (coverage.vrid == virtual_record_id == bound.vrid):
             return None
         return bound
+
+    async def _queue_membership_sync(self, record_id: str | None, virtual_record_id: str) -> None:
+        """Queue one ``syncVectorMembership`` for a VRID whose resync a store outage stopped: the indexing consumer recomputes
+        the membership from the graph and retries it with its own backoff. The consumer does not come through here, so a sync
+        that fails again queues nothing more. Never raises: the points are written, and the index must not fail for this."""
+        publisher = self.membership_sync_publisher
+        if publisher is None:
+            return
+        try:
+            org_id = org_for_filter()
+            sent = await publisher.send_event(
+                Topic.RECORD_EVENTS.value,
+                EventTypes.SYNC_VECTOR_MEMBERSHIP.value,
+                {
+                    "virtualRecordId": virtual_record_id,
+                    "orgId": org_id,
+                    "connectorId": await self._connector_of(record_id),
+                },
+                key=virtual_record_id,
+            )
+            if not sent:
+                raise VectorStoreError("The broker did not accept the membership sync")
+        except Exception as exc:
+            log_failure(
+                self.logger, "membership.sync_queue_failed", exc,
+                level=logging.ERROR, include_error_text=False,
+                virtual_record_id=virtual_record_id, record_id=record_id,
+            )
+
+    async def _connector_of(self, record_id: str | None) -> str | None:
+        """The record's connector, which only picks the queued sync's scheduling lane. The graph may be the store that is out,
+        so the read is short, and None (the shared lane) is a good enough answer."""
+        if not record_id:
+            return None
+        try:
+            async with asyncio.timeout(_CONNECTOR_READ_TIMEOUT_S):
+                doc = await self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value)
+        except Exception as exc:
+            log_failure(
+                self.logger, "membership.connector_read_failed", exc,
+                level=logging.DEBUG, include_error_text=False, record_id=record_id,
+            )
+            return None
+        return (doc or {}).get("connectorId")
 
     async def _request_membership_repair(self, record_id: str | None, virtual_record_id: str) -> None:
         """Have the record's connector walked again by the vector membership backfill, which recomputes every VRID it
@@ -2954,9 +3009,9 @@ class VectorStore(Transformer):
                 connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.VECTOR_MEMBERSHIP_BACKFILLED: False},
             )
         except Exception as exc:
+            # At its class's level: the stale marker the caller wrote is redone anyway, so an outage is a WARNING.
             log_failure(
-                self.logger, "membership.repair_request_failed", exc,
-                level=logging.ERROR, include_error_text=False,
+                self.logger, "membership.repair_request_failed", exc, include_error_text=False,
                 virtual_record_id=virtual_record_id, record_id=record_id,
             )
 
@@ -3720,6 +3775,8 @@ class VectorStore(Transformer):
             except asyncio.CancelledError:
                 raise
             except Exception as e:
+                if wire.refused_by_allowance(e):
+                    raise  # the job's send allowance is spent: not this text's failure
                 if gateway is not None:
                     limited = gateway.hand_back_throttle(e)
                     if limited is not None:
@@ -3797,6 +3854,11 @@ class VectorStore(Transformer):
             except asyncio.TimeoutError as e:
                 last_error = e
             except Exception as e:
+                if wire.refused_by_allowance(e):
+                    # The stage job has used its sends: the request never left, and every further one of this run is
+                    # refused the same way. Not a provider failure to retry (an SDK reports it as a connection error):
+                    # it goes to the job, which waits for its next run.
+                    raise
                 # A remote provider's failure is classified by the gateway (a 500 is transient there); the local
                 # server keeps the narrower filter.
                 retriable = (
@@ -4800,12 +4862,16 @@ class VectorStore(Transformer):
 
             # ── Text blocks ──
             repo_record = (getattr(record, "connector_name", None), getattr(record, "record_type", None))
+            # True when the no-point rule below is the whole reason nothing is embedded: every block is text it drops.
+            only_unpointed_repo_text = False
             if text_blocks and is_repo_file_without_points(
                     *repo_record, getattr(record, "record_name", None), getattr(record, "external_record_id", None)):
                 if is_reconciliation or not is_fresh_vrid(virtual_record_id):
                     # Points an earlier index wrote for them go too.
                     await self.delete_blocks_by_ids(
                         {b.id for b in text_blocks}, virtual_record_id, collection_name, org_id=org_id)
+                only_unpointed_repo_text = len(text_blocks) == len(blocks) and not class_groups and not any(
+                    str(getattr(g.type, "value", g.type)).lower() in ("table", "view") for g in block_groups)
                 text_blocks = []
             if text_blocks:
                 try:
@@ -5076,7 +5142,10 @@ class VectorStore(Transformer):
                 )
 
             if not documents_to_embed:
-                self.logger.warning("No documents to embed after filtering by block type")
+                # A repo catalog or font-metrics file gets no points on purpose: routine. Any other record that ends
+                # here lost content (an image without a description, a table without a summary) and keeps the warning.
+                log_no_documents = self.logger.info if only_unpointed_repo_text else self.logger.warning
+                log_no_documents("No documents to embed after filtering by block type")
                 if block_ids_to_delete:
                     await self.delete_blocks_by_ids(block_ids_to_delete, virtual_record_id, collection_name, org_id=org_id)
                 await self._cleanup_orphaned_embeddings_if_needed(

@@ -68,6 +68,33 @@ describe('what a deleted record leaves in a journal event', () => {
     expect(journalRecordIds('x.pipeshub.citations.recorded', null)).to.deep.equal([]);
   });
 
+  it('removes an answer that cites a deleted record whole, though it cites a kept one too, and changes nothing again', () => {
+    const text = 'Intro [2]. Gone [1]. Tail [2].';
+    const answer = {
+      answer: text,
+      partTexts: [text, 'More [2].'],
+      reasoning: [{ content: 'thinking about it' }],
+      citations: [
+        { chunkIndex: 1, content: 'gone text', citationType: 'vectordb|document', metadata: { recordId: 'r1' } },
+        { chunkIndex: 2, content: 'kept text', citationType: 'vectordb|document', metadata: { recordId: 'r2' } },
+      ],
+    };
+    const once = redactEventData('x.pipeshub.answer.finalized', answer, new Set(['r1']), false)!.data as Record<string, unknown>;
+    expect(once).to.deep.include({ answer: '', partTexts: ['', ''], reasoning: [], citations: [], sourceRemoved: true });
+    expect(redactEventData('x.pipeshub.answer.finalized', once, new Set(['r1']), false)).to.equal(null);
+  });
+
+  it('removes the answer of a run that read the record whole, though it cites only kept records', () => {
+    const answer = {
+      answer: 'Bob earns 170k [2].',
+      partTexts: ['Bob earns 170k [2].'],
+      citations: [{ chunkIndex: 2, content: 'kept text', citationType: 'vectordb|document', metadata: { recordId: 'r2' } }],
+    };
+    const once = redactEventData('x.pipeshub.answer.finalized', answer, new Set(['r1']), true)!.data as Record<string, unknown>;
+    expect(once).to.deep.include({ answer: '', partTexts: [''], citations: [], sourceRemoved: true });
+    expect(redactEventData('x.pipeshub.answer.finalized', answer, new Set(['r1']), false)).to.equal(null);
+  });
+
   it('leaves an event that holds nothing of the record, and a tool result of a run that never read it, unchanged', () => {
     expect(
       redactEventData('x.pipeshub.citations.recorded', { records: { v: { recordId: 'r2', content: 'x' } } }, gone, true),
@@ -76,7 +103,12 @@ describe('what a deleted record leaves in a journal event', () => {
       redactEventData('tool.outcome', { invocationId: 'c', status: 'ok', resultRef: { ref: 'inline:e30=', hash: 'h', size: 2 } }, gone, false),
     ).to.equal(null);
     expect(redactEventData('turn.started', { turn: 1 }, gone, true)).to.equal(null);
-    expect(redactEventData('x.pipeshub.answer.finalized', { answer: 'a' }, gone, true)).to.equal(null);
+    expect(redactEventData('x.pipeshub.answer.finalized', { answer: 'a' }, gone, false)).to.equal(null);
+    // A run that read the record: nothing of its answer is left.
+    expect(redactEventData('x.pipeshub.answer.finalized', { answer: 'a' }, gone, true)?.data).to.deep.equal({
+      answer: '',
+      sourceRemoved: true,
+    });
   });
 
   it("replaces every tool result of the record's run with one that still decodes, and drops the sealed blob it named", () => {

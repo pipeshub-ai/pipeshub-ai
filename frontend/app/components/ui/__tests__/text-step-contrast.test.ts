@@ -153,6 +153,12 @@ const EXEMPT: readonly Exempt[] = [
     line: '<MaterialIcon name="arrow_upward" size={14} color="var(--gray-1)" />',
     why: 'text on a solid fill',
   },
+  { file: 'app/(main)/components/getting-started/guide.tsx', line: "color: 'var(--gray-1)',", why: 'text on a solid fill' },
+  {
+    file: 'app/(main)/components/getting-started/guide.tsx',
+    line: '<MaterialIcon name="close" size={14} color="var(--gray-1)" />',
+    why: 'text on a solid fill',
+  },
   { file: 'app/components/ui/segmented-tabs.tsx', line: "color: item.disabled ? 'var(--gray-7)'", why: 'disabled control' },
   {
     file: 'app/(main)/chat/components/chat-panel/expansion-panels/agent-scoped-resources-panel.tsx',
@@ -309,6 +315,8 @@ describe('text colours across the classic UI', () => {
   it('TEXTSTEP-3: every exemption still names a use, so none outlives the code it was written for', () => {
     const used = new Set(USES.map((use) => use.exempt).filter((at): at is number => at !== null));
     expect(EXEMPT.filter((_, at) => !used.has(at))).toEqual([]);
+    // The tour bubble's two exemptions cover one line each: a second match there would be let through unread.
+    expect(USES.filter((use) => use.exempt !== null && EXEMPT[use.exempt].file.endsWith('getting-started/guide.tsx'))).toHaveLength(2);
   });
 
   it("TEXTSTEP-4: Radix's own surface and classic placeholders are gray-a10, and globals.css raises them to gray-a11", () => {
@@ -407,6 +415,24 @@ describe('text colours across the classic UI', () => {
     });
     expect(found).toEqual([]);
     expect(HUE_TEXT.length).toBeGreaterThan(500);
+  });
+
+  it('TEXTSTEP-8: a solid red Badge (the Inbox count) holds its white number at 4.5:1, light and dark', () => {
+    // Radix fills a solid badge with step 9 and writes white on it: 3.9:1 for red, under AA for the 9-12 px count.
+    const fill = (look: Look) => {
+      const theme = look === 'light' ? ':is(.light, .light-theme)' : ':is(.dark, .dark-theme)';
+      const selector = `${theme} .rt-Badge.rt-variant-solid[data-accent-color='red']:not(.rt-high-contrast)`;
+      if (!GLOBALS.includes(`${selector} {`)) return 'red-9';
+      return block(GLOBALS, selector).match(/background-color: var\(--(red-\d+)\);/)?.[1] ?? 'red-9';
+    };
+    const white: Rgb = [255, 255, 255];
+    const found = APPEARANCES.map((look) => [look, fill(look), ratio(white, rgbOf(token(fill(look), look) as string))] as const)
+      .filter(([, , r]) => r < 4.5)
+      .map(([look, step, r]) => `${look}: white on ${step} ${r.toFixed(2)}`);
+    expect(found).toEqual([]);
+    // Why: Radix's own step 9 misses it in both themes.
+    expect(ratio(white, rgbOf(token('red-9', 'light') as string))).toBeLessThan(4.5);
+    expect(ratio(white, rgbOf(token('red-9', 'dark') as string))).toBeLessThan(4.5);
   });
 
   it('TEXTSTEP-7b: the check finds the panel a hue text names, and the soft tint of a Badge or Callout', () => {

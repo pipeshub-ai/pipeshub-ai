@@ -139,6 +139,10 @@ class InMemoryGraph:
         return [(a, k) for m, a, k in self.calls if m == method]
 
     # -- IGraphDBProvider surface used by the agent routes -------------------
+    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict[str, Any]]:
+        # Nobody here is in a team. Not recorded: the recorded call lists are of the agent's own reads and writes.
+        return []
+
     async def get_user_by_user_id(
         self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None,
         **_: Any,  # noqa: ANN401 - a JSON value, model response or caller callable of any shape

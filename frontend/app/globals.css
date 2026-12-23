@@ -1341,6 +1341,16 @@ html:not(.icons-filled-ready) .material-icons {
   color: var(--accent-12);
 }
 
+/* Solid red badges (the Inbox's unread count): Radix writes white on red-9, 3.9:1 in both themes, under WCAG AA's
+   4.5:1 for their 9-12 px number (axe on the Inbox count). Light takes the raised red-11 above (5.9:1), dark red-8
+   (5.4:1): still red, a step darker. TEXTSTEP-8 holds both. */
+:is(.light, .light-theme) .rt-Badge.rt-variant-solid[data-accent-color='red']:not(.rt-high-contrast) {
+  background-color: var(--red-11);
+}
+:is(.dark, .dark-theme) .rt-Badge.rt-variant-solid[data-accent-color='red']:not(.rt-high-contrast) {
+  background-color: var(--red-8);
+}
+
 /* Field placeholders: Radix draws surface and classic ones in gray-a10, 3.9:1 on white, under WCAG AA's 4.5:1 for
    the 14 px hint a placeholder carries (QAFINAL-FU-AXE-2). gray-a11 passes in both themes and still reads lighter
    than a typed value's gray-12. Soft variants keep Radix's accent-12; disabled and read-only fields keep theirs. */
@@ -2552,3 +2562,7 @@ th code {
 .rt-BaseButton.view-activity-chip:where(:hover, [aria-expanded='true']) {
   color: var(--accent-12);
 }
+
+/* Setup list: the highlight follows the pointer (and keyboard focus). */
+.setup-list-row { background: transparent; }
+.setup-list-row:hover, .setup-list-row:focus-visible { background: var(--gray-4); }
