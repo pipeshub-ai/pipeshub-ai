@@ -216,7 +216,7 @@ describe('org, team and service-account audit lines (HTTP)', function () {
     sinon.stub(activityRepo, 'getActivityRepository').returns(fake('activity', { latestSessionEnding: async () => null, latestPasswordChange: async () => null }));
     sinon.stub(pictureRepo, 'getPictureRepository').returns(fake('picture', { listSet: async () => [] }));
     // What a deleted account owned goes to the admin who deletes it.
-    sinon.stub(projectRepo, 'getProjectRepository').returns(fake('project', { transferOwner: async () => [] }));
+    sinon.stub(projectRepo, 'getProjectRepository').returns(fake('project', { transferOwner: async () => [], list: async () => ({ rows: [], total: 0 }) }));
     const tokenApp = { clientId: `svc-system:${orgId}` };
     sinon.stub(oauthAppRepo, 'getOAuthAppRepository').returns(fake('oauth-app', {
       findByClientId: async () => tokenApp,

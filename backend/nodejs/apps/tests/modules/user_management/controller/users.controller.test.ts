@@ -152,7 +152,7 @@ describe('UserController', () => {
     setOAuthTokenRepository(tokenRepo as unknown as OAuthTokenRepository);
     setDelegationRepository({ revokeAllForSubject: sinon.stub().resolves(0) } as never);
     setSessionFamilyRepository(new InMemorySessionFamilies());
-    setProjectRepository({ transferOwner: sinon.stub().resolves([]) } as never);
+    setProjectRepository({ transferOwner: sinon.stub().resolves([]), list: async () => ({ rows: [], total: 0 }) } as never);
     mockConfig = {
       frontendUrl: 'http://localhost:3000',
       scopedJwtSecret: 'test-secret',

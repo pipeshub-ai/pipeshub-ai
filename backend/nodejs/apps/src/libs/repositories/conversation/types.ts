@@ -1974,6 +1974,12 @@ export interface ConversationRepository {
     orgId: string,
     userId: string,
   ): Promise<OwnedForHandover[]>;
+  /** The person's own sessions open to one of these projects are private from now on (deleted ones too); how many. Their named shares stay. */
+  closeToProjects(
+    orgId: string,
+    userId: string,
+    projectIds: readonly string[],
+  ): Promise<number>;
   /** Up to `limit` sessions, not deleted, that were `userId`'s and are someone else's now (`transferOwners`), by id. */
   listTakenFrom(
     orgId: string,

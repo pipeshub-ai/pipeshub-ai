@@ -3666,6 +3666,25 @@ export function describeConversationContract(fx: ConversationFixture): void {
       });
     });
 
+    it('a person\'s sessions open to the named projects become private: nobody else\'s, no other project\'s, no other org\'s', async () => {
+      const org = fx.newId(), user = fx.newId(), other = fx.newId();
+      const [project, elsewhere] = [fx.newId(), fx.newId()];
+      const link = (projectId: string) => ({ projectId, projectVisibility: 'project' as const });
+      const mine = await open(org, user, link(project));
+      const theirs = await open(org, other, link(project));
+      const otherProject = await open(org, user, link(elsewhere));
+      const visibility = async (id: string) => (await repo.findById(id))!.projectVisibility;
+      expect(await repo.closeToProjects(fx.newId(), user, [project]), 'another org').to.equal(0);
+      expect(await repo.closeToProjects(org, user, [])).to.equal(0);
+      expect(await repo.closeToProjects(org, user, ['not-an-id'])).to.equal(0);
+      expect(await visibility(mine._id)).to.equal('project');
+      expect(await repo.closeToProjects(org, user, [project, 'not-an-id'])).to.equal(1);
+      expect(await visibility(mine._id)).to.equal('private');
+      expect((await repo.findById(mine._id))!.projectId, 'still in it').to.equal(project);
+      for (const untouched of [theirs, otherProject]) expect(await visibility(untouched._id)).to.equal('project');
+      expect(await repo.closeToProjects(org, user, [project]), 'again').to.equal(0);
+    });
+
     it("a person's deletion: their own sessions with whether they are shared; a shared one moves to an admin, who no longer holds a share", async () => {
       const org = fx.newId(), user = fx.newId(), reader = fx.newId(), admin = fx.newId();
       const own = await open(org, user);

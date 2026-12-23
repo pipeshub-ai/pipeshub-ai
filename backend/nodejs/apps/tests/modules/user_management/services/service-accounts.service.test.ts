@@ -609,7 +609,7 @@ describe('ServiceAccountsService', () => {
       const events = { start: sinon.stub().resolves(), stop: sinon.stub().resolves(), publishEvent: sinon.stub().resolves() };
       const service = new ServiceAccountsService(events as any, null, null, { handOverUser, assertHandOverPossible } as any);
       storesHold(account);
-      setProjectRepository({ transferOwner: async () => (steps.push('projects'), []) } as never);
+      setProjectRepository({ transferOwner: async () => (steps.push('projects'), []), list: async () => ({ rows: [], total: 0 }) } as never);
 
       await service.remove(orgId, id, 'admin-1');
 
@@ -625,7 +625,7 @@ describe('ServiceAccountsService', () => {
         expect(account.isDeleted).to.equal(false);
         return ['p1'];
       });
-      setProjectRepository({ transferOwner } as never);
+      setProjectRepository({ transferOwner, list: async () => ({ rows: [], total: 0 }) } as never);
 
       await service.remove(orgId, id, 'admin-1');
 

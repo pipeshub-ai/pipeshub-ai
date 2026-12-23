@@ -5074,6 +5074,30 @@ export class PgConversationRepository
     });
   }
 
+  async closeToProjects(
+    orgId: string,
+    userId: string,
+    projectIds: readonly string[],
+  ): Promise<number> {
+    const [user, projects] = [oidOf(userId), oidsOf([...projectIds])];
+    if (!oidOf(orgId) || !user || projects.length === 0) return 0;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ id: string }>(
+        `/* pipeshub:conversation.close_to_projects */ UPDATE conversation.chat_sessions s SET project_visibility = 'private', updated_at = $4
+          WHERE s.org_id = $1 AND s.user_id = $2::text AND s.project_id = ANY($3::text[]) AND s.project_visibility = 'project' RETURNING s.id`,
+        [k.orgId, user, projects, new Date()],
+      );
+      if (rows.length > 0)
+        await this.sessionsChanged(
+          k,
+          'session.visibility',
+          rows.map((r) => r.id),
+        );
+      return rows.length;
+    });
+  }
+
   async listTakenFrom(
     orgId: string,
     userId: string,

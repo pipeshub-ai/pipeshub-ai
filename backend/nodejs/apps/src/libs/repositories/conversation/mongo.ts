@@ -4462,6 +4462,38 @@ export class MongoConversationRepository implements ConversationRepository {
     }));
   }
 
+  async closeToProjects(
+    orgId: string,
+    userId: string,
+    projectIds: readonly string[],
+  ): Promise<number> {
+    const projects = projectIds.filter((id) =>
+      mongoose.Types.ObjectId.isValid(id),
+    );
+    if (projects.length === 0 || !validIds(orgId, userId)) return 0;
+    return inChangeUnit(undefined, async (unit) => {
+      const open = {
+        orgId: oid(orgId),
+        userId: oid(userId),
+        projectId: { $in: oids(projects) },
+        projectVisibility: 'project' as const,
+      };
+      const ids = (
+        await ChatSession.find(open, { _id: 1 }, opts(unit))
+          .batchSize(HANDOVER_BATCH)
+          .lean()
+      ).map((r) => String(r._id));
+      if (ids.length === 0) return 0;
+      await ChatSession.updateMany(
+        { ...open, _id: { $in: oids(ids) } },
+        { $set: { projectVisibility: 'private' } },
+        opts(unit),
+      );
+      await this.sessionsChanged(orgId, 'session.visibility', ids, unit);
+      return ids.length;
+    });
+  }
+
   async listTakenFrom(
     orgId: string,
     userId: string,
