@@ -901,6 +901,34 @@ class TestIncrementalSync:
         assert db.path_of("notes.txt") == "Docs/notes.txt"
         assert store.cursor() == str(server.latest_activity_id)
 
+    async def test_a_folder_moved_into_the_drive_is_saved_with_its_contents(self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        server.move_in("Docs/Handover", {"plan.txt": b"plan", "Old/minutes.txt": b"minutes"})
+
+        await sync(connector)
+
+        assert db.path_of("plan.txt") == "Docs/Handover/plan.txt"
+        assert db.path_of("minutes.txt") == "Docs/Handover/Old/minutes.txt"
+
+    async def test_a_folder_moved_in_and_then_edited_inside_is_saved_with_all_its_contents(
+            self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        server.move_in("Handover", {"plan.txt": b"plan", "other.txt": b"other"})
+        server.change("Handover/plan.txt")
+
+        await sync(connector)
+
+        assert db.path_of("other.txt") == "Handover/other.txt"
+
+    async def test_a_change_to_a_stored_folder_does_not_list_its_contents(self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        before = len(server.calls("PROPFIND"))
+        server.change("Docs")
+
+        await sync(connector)
+
+        assert {r.headers["depth"] for r in server.calls("PROPFIND")[before:]} == {"0"}
+
     async def test_deleting_a_file_the_index_never_had_is_harmless(self, server, db, store) -> None:
         connector = await synced(server, db, store)
         server.add_file("tmp.txt", log=False)

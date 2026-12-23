@@ -2354,7 +2354,7 @@ class NextcloudConnector(BaseConnector):
         For incremental sync, sends new records immediately (no batching needed for small changes).
         Returns the paths that could not be fetched or saved, each with the reason; empty when all were.
         Adds the file ID of every entry Nextcloud listed to ``found_ids``. A folder in
-        ``restored_paths`` is saved with everything below it.
+        ``restored_paths``, or one with no record yet, is saved with everything below it.
         Args:
             file_paths: List of file paths that were modified
             user_id: User ID
@@ -2374,7 +2374,9 @@ class NextcloudConnector(BaseConnector):
             path_to_external_id = {}
 
             failed: dict[str, str] = {}
-            for path in file_paths:
+            # A folder before anything inside it: saved as a missing parent of one of those
+            # paths, it would look already stored and its contents would not be listed.
+            for path in sorted(file_paths, key=get_path_depth):
                 try:
                     parents_ready = await self._ensure_parent_folders(
                         path,
@@ -2421,6 +2423,7 @@ class NextcloudConnector(BaseConnector):
                     file_path_map = await self._build_path_to_external_id_map(entries)
                     path_to_external_id.update(file_path_map)
 
+                    new_folder = False
                     # Process each entry
                     for entry in entries:
                         if found_ids is not None and entry.get('file_id'):
@@ -2443,6 +2446,7 @@ class NextcloudConnector(BaseConnector):
                             elif record_update:
                                 # For incremental sync: send new records immediately, handle updates separately
                                 if record_update.is_new and record_update.record:
+                                    new_folder = bool(entry.get('is_collection'))
                                     await self.data_entities_processor.on_new_records(
                                         [(record_update.record, record_update.new_permissions or [])],
                                     )
@@ -2455,9 +2459,10 @@ class NextcloudConnector(BaseConnector):
                             path_to_external_id.pop(entry.get('path', '').rstrip('/'), None)
                             raise
 
-                    # Nextcloud logs one activity for a restored folder and none for what it held,
-                    # which the folder's deletion removed from the index.
-                    if restored_paths and path in restored_paths and entries[0].get('is_collection'):
+                    # Nextcloud logs one activity for a restored folder, or one moved in from where
+                    # this account couldn't see it, and none for what it holds.
+                    restored = bool(restored_paths) and path in restored_paths and entries[0].get('is_collection')
+                    if new_folder or restored:
                         reason = await self._save_folder_contents(
                             path, user_id, user_email, record_group_id, user_root_path,
                             path_to_external_id, found_ids,
