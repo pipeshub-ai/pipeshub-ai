@@ -473,16 +473,16 @@ class SwapCommitter:
             await asyncio.sleep(keep_old_copy.grace_seconds())
             # Another record may have left the same copy since (it writes a newer mark): the copy goes only when the latest mark's grace is over.
             # A read that fails raises: the copy is left to the sweep rather than released on a mark that was not read.
-            for _ in range(10):
-                row = await self.o.graph_provider.get_document(swap.old_vrid, _MAPPING, raise_on_error=True)
-                mark = (row or {}).get(keep_old_copy.RETIRED_AT_FIELD)
-                left = (mark / 1000 + keep_old_copy.grace_seconds() - time.time()) if isinstance(mark, (int, float)) else 0
-                if left <= 0:
-                    break
-                await asyncio.sleep(left)
-            else:
-                return  # marks kept arriving: the sweep reclaims the copy once the last grace is over
-            with for_org(swap.org_id, job="swap-release"):
+            with for_org(swap.org_id, job="swap-release"):  # detached work starts without an org, and the mapping row belongs to one
+                for _ in range(10):
+                    row = await self.o.graph_provider.get_document(swap.old_vrid, _MAPPING, raise_on_error=True)
+                    mark = (row or {}).get(keep_old_copy.RETIRED_AT_FIELD)
+                    left = (mark / 1000 + keep_old_copy.grace_seconds() - time.time()) if isinstance(mark, (int, float)) else 0
+                    if left <= 0:
+                        break
+                    await asyncio.sleep(left)
+                else:
+                    return  # marks kept arriving: the sweep reclaims the copy once the last grace is over
                 await self.release_old_copy(swap, record)
         except Exception as exc:
             # The old copy has no holder, or a twin holds it: the orphan sweep (after the same grace) or that holder's own run converges.

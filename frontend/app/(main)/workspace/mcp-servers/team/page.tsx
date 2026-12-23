@@ -49,6 +49,7 @@ function TeamMcpServersPageContent() {
   // an empty catalog, and offers the one recovery, deleting the unreadable records (their ids cannot be reused).
   const [storedSettingsError, setStoredSettingsError] = useState<StoredSettingsErrorKind | null>(null);
   const [storeUnavailable, setStoreUnavailable] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [confirmDeleteUnreadable, setConfirmDeleteUnreadable] = useState(false);
   const [isDeletingUnreadable, setIsDeletingUnreadable] = useState(false);
   // The agents that had a deleted unreadable server attached: shown until dismissed, so the admin can reattach the
@@ -103,12 +104,15 @@ function TeamMcpServersPageContent() {
   const loadRequestIdRef = useRef(0);
   /** Settles once the list shows; what each server answers follows, as one that hangs is waited for up to 15 s. */
   const loadData = useCallback(async () => {
-    const showFailure = (error: unknown) => {
+    /** True for a failure that trying again may solve. */
+    const showFailure = (error: unknown): boolean => {
       const kind = claimStoredSettingsError(error);
       setStoredSettingsError(kind);
       const outage = !kind && isStoreUnavailableError(error);
       setStoreUnavailable(outage);
-      if (!kind && !outage) toastApiFailure(error, t('workspace.mcpServers.toasts.loadError'));
+      const retryable = !kind && !outage;
+      if (retryable) toastApiFailure(error, t('workspace.mcpServers.toasts.loadError'));
+      return retryable;
     };
     const requestId = ++loadRequestIdRef.current;
     const s = useMcpTeamStore.getState();
@@ -129,6 +133,7 @@ function TeamMcpServersPageContent() {
       s.setInstances(orgInstancesWithStatus(allInstancesRes.instances, myServersRes.instances));
       setStoredSettingsError(null);
       setStoreUnavailable(false);
+      setLoadFailed(false);
       // Only reading the tools shows that a server is down, blocked or asks for a new sign-in.
       void McpServersApi.getMyMcpServers(true).then(
         ({ instances }) => {
@@ -139,7 +144,7 @@ function TeamMcpServersPageContent() {
         }
       );
     } catch (error: unknown) {
-      if (requestId === loadRequestIdRef.current) showFailure(error);
+      if (requestId === loadRequestIdRef.current) setLoadFailed(showFailure(error));
     } finally {
       if (requestId === loadRequestIdRef.current) s.setLoading(false);
     }
@@ -315,6 +320,7 @@ function TeamMcpServersPageContent() {
           onEdit={(instance) => (canEdit(instance) ? store.openEditInstance(instance) : openServer(instance))}
           onAdd={store.openCreateFromTemplate}
           listUnavailable={storedSettingsError === 'unreadable' || storeUnavailable}
+          onRetry={loadFailed ? refresh : undefined}
           notice={
             storedSettingsError || storeUnavailable || agentsThatLostAServer.length > 0 ? (
               <Flex direction="column" gap="3">

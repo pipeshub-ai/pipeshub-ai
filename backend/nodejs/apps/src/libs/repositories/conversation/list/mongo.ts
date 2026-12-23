@@ -104,7 +104,9 @@ export function accessFilter(
         // A temporary chat is reached by its id alone, never through a list or a search.
         isTemporary: { $ne: true },
         ...kindClause(access),
-        ...(access.noProjectChats === true && { projectId: null }),
+        ...(access.excludedProjectIds?.length && {
+          projectId: { $nin: access.excludedProjectIds.map(oid) },
+        }),
         $or: branches,
       },
     ],

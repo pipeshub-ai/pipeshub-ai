@@ -28,6 +28,7 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.models.entities import AppUser, AppUserGroup
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.http.http_retry import call_with_retry
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -251,7 +252,7 @@ class ZendeskPermissionsMixin:
                 label="zendesk/list_custom_roles",
             )
         except httpx.HTTPStatusError as e:
-            self.logger.error(f"Zendesk list_custom_roles gave up after retries: {e}")
+            self.logger.error(f"Zendesk list_custom_roles gave up after retries: {error_text(e)}")
             return {}, False
         if response.status_code in CUSTOM_ROLES_UNAVAILABLE_STATUSES:
             self.logger.info(
@@ -587,7 +588,7 @@ class ZendeskPermissionsMixin:
             self._skip("organization groups")
             self.logger.warning(
                 f"Zendesk: could not keep the group of organization {org_id}; "
-                f"this full sync unlinks nothing: {e}"
+                f"this full sync unlinks nothing: {error_text(e)}"
             )
 
     async def _add_organizations_missing_from_export(
@@ -624,7 +625,7 @@ class ZendeskPermissionsMixin:
                     organization_id=int(org_id),
                 )
             except Exception as e:
-                self.logger.warning(f"Zendesk: could not check organization {org_id}: {e}")
+                self.logger.warning(f"Zendesk: could not check organization {org_id}: {error_text(e)}")
                 await self._keep_organization_group(org_id)
                 continue
             if response.status_code == HttpStatusCode.NOT_FOUND.value:

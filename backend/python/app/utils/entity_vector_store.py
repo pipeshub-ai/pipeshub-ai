@@ -9,6 +9,8 @@ from __future__ import annotations
 import inspect
 from typing import Any
 
+from app.utils.error_class import error_text
+
 
 async def load_entity_vector_store(
     container: Any, logger_: Any, org_id: str | None,  # noqa: ANN401
@@ -32,7 +34,7 @@ async def load_entity_vector_store(
             return None
         return store
     except Exception as exc:
-        logger_.warning("entity_vector_store unavailable: %s", exc)
+        logger_.warning("entity_vector_store unavailable: %s", error_text(exc))
         return None
 
 
@@ -52,7 +54,7 @@ async def warm_up_entity_vector_store(container: Any, logger_: Any) -> None:  # 
         await store.embedding_fingerprint()
         logger_.info("Entity vector store warmup complete")
     except Exception as exc:
-        logger_.warning("Entity vector store warmup failed (a later search retries): %s", exc)
+        logger_.warning("Entity vector store warmup failed (a later search retries): %s", error_text(exc))
 
 
 async def _wait_for_the_bundled_embedder(container: Any, logger_: Any) -> None:  # noqa: ANN401
