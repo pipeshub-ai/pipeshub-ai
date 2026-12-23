@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from 'vitest';
 vi.hoisted(() => {
   window.localStorage.setItem(
     'pipeshub-agent-capabilities',
-    JSON.stringify({ internalSearch: true, webSearch: true, actions: false, mcpServers: false }),
+    JSON.stringify({ internalSearch: true, webSearch: true, actions: false, unknownKey: false }),
   );
   window.localStorage.setItem('pipeshub-agent-capabilities:agent-old', JSON.stringify({ internalSearch: true, webSearch: false }));
   window.localStorage.setItem('pipeshub-agent-capabilities:agent-off', JSON.stringify({ internalSearch: true, webSearch: true, actions: false }));

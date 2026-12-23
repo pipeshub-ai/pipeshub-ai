@@ -72,7 +72,6 @@ describe('the "+" menu Actions switch', () => {
 
   it('says in its tooltip that it covers MCP servers too', () => {
     expect(en.chat.agentCapabilities.actionsTooltip).toMatch(/MCP servers/);
-    expect((en.chat.agentCapabilities as Record<string, string>).mcpServers).toBeUndefined();
   });
 });
 

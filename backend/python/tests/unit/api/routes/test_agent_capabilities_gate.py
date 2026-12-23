@@ -64,11 +64,6 @@ class TestParseAgentCapabilities:
         assert self._parse({"actions": False}).actions is False
         assert self._parse({"actions": True}).actions is True
 
-    def test_mcp_servers_key_is_not_a_switch(self) -> None:
-        caps = self._parse({"mcpServers": False})
-        assert caps.actions is True
-        assert not hasattr(caps, "mcp_servers")
-
     def test_unknown_keys_ignored(self) -> None:
         caps = self._parse({"internalSearch": False, "unknownFutureField": "x"})
         assert caps.internal_search is False

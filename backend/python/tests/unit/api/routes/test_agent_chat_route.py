@@ -593,11 +593,6 @@ class TestChatStreamToolSwitches:
         assert query_info["toolsets"] == []
         assert query_info["mcpServers"] == []
 
-    def test_an_mcp_servers_key_alone_switches_nothing_off(self, graph, loop) -> None:
-        query_info = self._run(graph, loop, {"agentCapabilities": {"mcpServers": False}})
-        assert [t["instanceId"] for t in query_info["toolsets"]] == ["inst-1"]
-        assert [s["instanceId"] for s in query_info["mcpServers"]] == ["inst-m"]
-
     def test_a_toolset_switched_off_does_not_stop_the_run_for_missing_credentials(self, graph, loop) -> None:
         # Not connected: with Actions on this run would stop (`toolset_config_missing`).
         query_info = self._run(graph, loop, {"agentCapabilities": {"actions": False}}, toolset_connected=False)

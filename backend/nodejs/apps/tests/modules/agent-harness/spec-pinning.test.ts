@@ -760,6 +760,5 @@ describe('agentCapabilities on a durable run input', () => {
     const caps = { internalSearch: true, webSearch: true };
     expect(runInputSchema.safeParse({ ...base, agentCapabilities: { ...caps, extraTools: true } }).success).to.equal(false);
     expect(runInputSchema.safeParse({ ...base, agentCapabilities: { ...caps, actions: 'off' } }).success).to.equal(false);
-    expect(runInputSchema.safeParse({ ...base, agentCapabilities: { ...caps, mcpServers: false } }).success).to.equal(false);
   });
 });

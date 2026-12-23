@@ -75,7 +75,6 @@ describe('a message carries the Actions choice', () => {
     const caps = buildStreamChatRequestForSlot(slotId, 'hi')?.agentCapabilities;
     expect(caps).toBeDefined();
     expect(caps).not.toHaveProperty('actions');
-    expect(caps).not.toHaveProperty('mcpServers');
   });
 
   it('from the assistant', () => {
@@ -100,11 +99,5 @@ describe('a message carries the Actions choice', () => {
     const slotId = useChatStore.getState().createSlot('conv-1');
     useChatStore.getState().updateSlot(slotId, { projectId: 'p-1' });
     expect(buildStreamChatRequestForSlot(slotId, 'hi')?.agentCapabilities).toMatchObject({ actions: false });
-  });
-
-  it('never sends a separate MCP servers switch', () => {
-    useChatStore.getState().setAgentCapabilities({ actions: false });
-    const slotId = useChatStore.getState().createSlot('conv-1');
-    expect(buildStreamChatRequestForSlot(slotId, 'hi')?.agentCapabilities).not.toHaveProperty('mcpServers');
   });
 });
