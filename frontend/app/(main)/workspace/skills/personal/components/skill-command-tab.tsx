@@ -214,7 +214,10 @@ export function SkillCommandTab({
                   size="1"
                   variant="soft"
                   color="gray"
-                  onClick={() => setArgs([...skill.arguments, { name: '' }])}
+                  onClick={() => {
+                    setArgNameLeft(false);
+                    setArgs([...skill.arguments, { name: '' }]);
+                  }}
                   disabled={skill.arguments.length >= 20}
                 >
                   <MaterialIcon name="add" size={14} />

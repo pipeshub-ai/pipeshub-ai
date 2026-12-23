@@ -24,6 +24,7 @@ import { useWorkspaceDrawerNestedModalHost } from '../../../components/workspace
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
+import { useFeatureFlagsStore, selectAgentHarnessOn } from '@/lib/store/feature-flags-store';
 import { SkillFileUpload } from '@/config';
 import { useSkillsStore } from '../store';
 import { SkillsApi, isSkillConflictError, skillInUseOf, stagedFileRefusal, type StagedSkillFile } from '../api';
@@ -164,6 +165,7 @@ const sizeLabel = (bytes: number): string => (bytes === 0 ? '0 B' : formatSize(b
 
 export function SkillEditorPanel() {
   const { t } = useTranslation();
+  const harnessOn = useFeatureFlagsStore(selectAgentHarnessOn);
   const { editorOpen, editingSkillName, editorTab, editorPrefill, closeEditor, setEditorTab, setSkills } = useSkillsStore();
   const isEditMode = !!editingSkillName;
 
@@ -511,7 +513,10 @@ export function SkillEditorPanel() {
                 {t('workspace.skills.tabs.content')}
                 {!skill.body.trim() && <Text as="span" style={{ color: 'var(--red-a11)', marginLeft: 2 }}>*</Text>}
               </Tabs.Trigger>
-              <Tabs.Trigger value="command">{t('workspace.skills.tabs.command')}</Tabs.Trigger>
+              {/* Chat has commands only with the harness; a skill that is one already can still be switched back. */}
+              {(harnessOn || skill.invocation.user) && (
+                <Tabs.Trigger value="command">{t('workspace.skills.tabs.command')}</Tabs.Trigger>
+              )}
               <Tabs.Trigger value="metadata">{t('workspace.skills.tabs.metadata')}</Tabs.Trigger>
               <Tabs.Trigger value="resources">
                 {!isEditMode && staged.length > 0

@@ -126,7 +126,10 @@ from app.modules.retrieval.source_diversity import (
     active_source_diversity,
     record_source,
 )
-from app.modules.transformers.blob_storage import BlobStorage, StorageDocumentNotFoundError
+from app.modules.transformers.blob_storage import (
+    BlobStorage,
+    StorageDocumentNotFoundError,
+)
 from app.services.graph_db.common.record_filter_spec import PeopleSpec
 from app.services.graph_db.interface.graph_db_provider import (
     ALLOWED_FILTER_KEYS,
