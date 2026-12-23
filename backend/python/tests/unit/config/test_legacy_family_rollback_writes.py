@@ -71,7 +71,7 @@ async def test_a_fresh_write_reads_under_the_earlier_release(key: str, value: ob
 async def test_a_plain_key_outside_the_family_stays_plain() -> None:
     inner = InMemoryKeyValueStore(log)
     await _service(inner).update_config("/migrations/some_new_flag_v1", lambda _current: {"done": True})
-    assert json.loads(json.loads(await inner.get_raw("/migrations/some_new_flag_v1"))) == {"done": True}  # JSON, no cipher
+    assert json.loads(await inner.get_raw("/migrations/some_new_flag_v1")) == {"done": True}  # JSON, no cipher
 
 
 async def test_recover_set_strategy_writes_the_form_the_earlier_release_reads() -> None:

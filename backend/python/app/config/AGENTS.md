@@ -64,7 +64,7 @@ Node writes its own address (`http://localhost:3001`) into the endpoints documen
 A backend and `EncryptedKeyValueStore` raise without logging. `ConfigurationService._log_store_failure` writes the one line through `log_failure`. No log line carries a stored value, because values hold credentials. Pinned by `tests/unit/config/test_kv_store_log_hygiene.py`, which runs every store at DEBUG with a secret in the value.
 
 **A key Node reads as plaintext must be listed as unencrypted.**
-`EncryptedKeyValueStore` encrypts every value except keys in `UNENCRYPTED_KEYS` and `UNENCRYPTED_PREFIXES`. A new key that Node reads without the Python encryption belongs in one of them.
+`EncryptedKeyValueStore` encrypts every value except keys in `UNENCRYPTED_KEYS` and `UNENCRYPTED_PREFIXES`. A new key that Node reads without the Python encryption belongs in one of them. Every write of such a key stores one JSON layer, `compare_and_set` (so `update_config` too) as well as `create_key`. A value written before that can still be encoded twice, so Node reads these keys with `readConfig` or `parseStored`, not with one `JSON.parse`. Pinned by `TestUnencryptedKeysAreOneJsonLayer` in `tests/unit/config/test_encrypted_store_behaviour.py`.
 
 **`file_types.py` is the one table of file types. Never keep a second extension or mime list.**
 Derive the list from `file_types`. `tests/unit/config/file_types/test_single_source.py` fails on any new literal list of three or more known extensions or mimes outside the registry, apart from an exact allowlist.

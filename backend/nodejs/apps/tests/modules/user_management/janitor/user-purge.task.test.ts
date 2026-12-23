@@ -208,6 +208,32 @@ describe('userPurge janitor task', () => {
     expect(w.kv.has(key)).to.equal(false);
   });
 
+  it('an answer the connectors service stored encoded twice is read like one stored once', async () => {
+    const twice = (answer: object) => JSON.stringify(JSON.stringify(answer));
+    const live = world();
+    await live.task.runBatch(ctx());
+    live.kv.set(key, twice({ state: 'done', counts: { records: 3 }, requestedAt: NOW.getTime() }));
+    expect((await live.task.runBatch(ctx())).deleted).to.equal(1);
+    expect(live.calls).to.include('hardDelete');
+    expect(live.kv.has(key)).to.equal(false);
+
+    const dry = world();
+    dry.kv.set(key, twice({ state: 'dryRun', counts: { connectors: 2 } }));
+    expect((await dry.task.runBatch(ctx(true))).deleted).to.equal(1);
+    expect(dry.kv.has(key)).to.equal(false);
+    expect(dry.published, 'the preview was read, not asked for again').to.have.length(0);
+  });
+
+  it('an answer that is not JSON counts as no answer', async () => {
+    const w = world();
+    await w.task.runBatch(ctx());
+    for (const stored of ['not json', '"not json either"', '7']) {
+      w.kv.set(key, stored);
+      expect((await w.task.runBatch(ctx())).deleted, stored).to.equal(0);
+    }
+    expect(w.calls).to.not.include('hardDelete');
+  });
+
   it("the admin's choice to delete the data rides on every request, and keeps through a retry", async () => {
     const w = world({ purge: { heirUserId: HEIR, deleteData: true } });
     await w.task.runBatch(ctx());

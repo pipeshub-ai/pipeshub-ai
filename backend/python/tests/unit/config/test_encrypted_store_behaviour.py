@@ -199,8 +199,13 @@ class _WatchResponse:
 class FakeEtcdClient:
     """The slice of etcd3.client the store uses, backed by a dict."""
 
+    timeout = call_credentials = metadata = None
+
     def __init__(self) -> None:
+        from tests.unit.config.test_key_value_store_contract import _FakeKvStub
+
         self.data: dict = {}
+        self.kvstub = _FakeKvStub(self.data)
         self.watches: dict = {}
         self.cancelled: list = []
         self.closed = False
@@ -399,6 +404,7 @@ class TestUnencryptedKeysAreOneJsonLayer:
         config_node_constants.STORAGE.value,
         config_node_constants.DEPLOYMENT.value,
         "/services/platform/artifactRollout/membership/holder-1",
+        "/services/janitor/userPurge/results/org-1/user-1",
     )
 
     @pytest.mark.parametrize("key", UNENCRYPTED)
@@ -437,6 +443,57 @@ class TestUnencryptedKeysAreOneJsonLayer:
         assert await h.store.create_key(ENDPOINTS_KEY, {**value, "nodejs": {"endpoint": "http://n"}}) is True
 
         assert isinstance(json.loads(h.raw_value(ENDPOINTS_KEY).decode("utf-8")), dict)
+
+    @pytest.mark.parametrize("key", UNENCRYPTED)
+    async def test_a_compare_and_set_stores_one_json_object_too(self, h, key) -> None:
+        value = {"state": "done", "counts": {"records": 3}}
+
+        assert await h.store.compare_and_set(key, None, value) is True
+
+        assert json.loads(h.raw_value(key).decode("utf-8")) == value
+        assert await h.store.get_key(key) == value
+
+    @pytest.mark.parametrize("value", [{"k": [1, 2]}, ["a", "b"], 7, 1.5, True, False])
+    async def test_a_compare_and_set_stores_the_bytes_a_write_stores(self, h, value) -> None:
+        assert await h.store.create_key("/services/janitor/a", value) is True
+        assert await h.store.compare_and_set("/services/janitor/b", None, value) is True
+
+        assert h.raw_value("/services/janitor/b") == h.raw_value("/services/janitor/a")
+
+    @pytest.mark.parametrize("value", ["plain", "123", "true", '{"a": 1}'])
+    async def test_a_str_stays_a_str_through_a_compare_and_set(self, redis_harness, value) -> None:
+        store = redis_harness.store
+        assert await store.create_key("/services/janitor/a", value) is True
+        assert await store.compare_and_set("/services/janitor/b", None, value) is True
+
+        assert redis_harness.raw_value("/services/janitor/b") == redis_harness.raw_value("/services/janitor/a")
+        assert await store.get_key("/services/janitor/b") == value
+
+    @pytest.mark.parametrize("layers", [1, 2])
+    async def test_a_swap_matches_a_value_stored_in_either_form_and_leaves_one_layer(self, h, layers) -> None:
+        """An answer stored before the fix holds the doubled form; the next one must still replace it."""
+        key, stored = "/services/janitor/userPurge/results/org-1/user-1", {"state": "busy", "requestedAt": 1}
+        h.put_raw(key, (json.dumps(stored) if layers == 1 else json.dumps(json.dumps(stored))).encode("utf-8"))
+        config = ConfigurationService(LOGGER, h.store)
+
+        assert await config.compare_and_set_config(key, {"state": "failed"}, {"state": "done"}) is False, "another value is stored"
+        assert await config.compare_and_set_config(key, stored, {"state": "done"}) is True
+
+        assert json.loads(h.raw_value(key).decode("utf-8")) == {"state": "done"}
+
+    async def test_postgresql_gets_one_json_object_and_the_bytes_that_were_read(self, env, monkeypatch) -> None:
+        monkeypatch.setenv("KV_STORE_TYPE", "postgres")
+        store = EncryptedKeyValueStore(LOGGER)
+        write = store.store._write = AsyncMock(return_value=True)
+        key, read = "/services/janitor/userPurge/results/org-1/user-1", json.dumps('{"state": "busy"}').encode("utf-8")
+
+        assert await store.compare_and_set(key, None, {"state": "busy"}) is True
+        assert await store.compare_and_set(key, read, {"state": "done"}) is True
+
+        (_insert, _, inserted, _ttl), (swap, _, compared, swapped) = (call.args for call in write.await_args_list)
+        assert json.loads(inserted) == {"state": "busy"} and json.loads(swapped) == {"state": "done"}
+        assert compared == read, "the statement compares the stored bytes, whatever form they hold"
+        assert "WHERE key = $1 AND value = $2" in swap, "compared and written by one statement"
 
     async def test_encrypted_keys_are_unchanged(self, h) -> None:
         key = "/services/connectors/x/config"
