@@ -153,6 +153,14 @@ def test_run01_d1_outcome_1_one_typed_outcome_from_the_ledger() -> None:
     }
 
 
+def test_a_source_s_link_is_kept_whole_or_left_out_never_cut() -> None:
+    link = "https://example.com/?q=" + "x" * 2048
+    kept = fact_wire(SourceGathered("web|1", "web", link[:2048], "A page"))
+    assert kept["url"] == link[:2048]
+    left_out = fact_wire(SourceGathered("web|1", "web", link[:2049], "A page"))
+    assert "url" not in left_out and (left_out["ref"], left_out["title"]) == ("web|1", "A page")
+
+
 def test_run01_d1_outcome_2_the_settled_and_recorded_events_match_their_schemas() -> None:
     from app.harness.contracts.generated.pipeshub.events.x_pipeshub_outcome_recorded import (
         PipeshubOutcomeRecordedEvent,

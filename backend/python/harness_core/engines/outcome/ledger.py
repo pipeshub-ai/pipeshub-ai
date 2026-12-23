@@ -237,7 +237,8 @@ def fact_wire(fact: Fact) -> dict[str, JsonValue]:
         case SourceGathered():
             return {
                 "kind": fact.kind, "ref": fact.ref[:MAX_REF_CHARS], "tool": fact.tool,
-                **({"url": fact.url[:MAX_REF_CHARS]} if fact.url is not None else {}),
+                # Left out when too long: a cut link opens another page.
+                **({"url": fact.url} if fact.url is not None and len(fact.url) <= MAX_REF_CHARS else {}),
                 **({"title": fact.title[:300]} if fact.title is not None else {}),
             }
         case NoteSaved():
