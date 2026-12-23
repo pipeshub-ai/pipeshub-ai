@@ -1122,10 +1122,11 @@ class IdentityMixin(PgBase):
                 "createdAtTimestamp": t.get("createdAtTimestamp"), "updatedAtTimestamp": t.get("updatedAtTimestamp"), "members": members, "memberCount": count,
                 "canEdit": owner, "canDelete": owner and org is not None and t.get("id") != f"all_{org}", "canManageMembers": owner}
 
-    @_soft(lambda: ([], 0))
+    @_soft(lambda: ([], 0), flag=True)
     async def get_user_teams(self, user_key: str, search: str | None = None, page: int = 1, limit: int = 100, created_by: str | None = None,
                              created_after: int | None = None, created_before: int | None = None, transaction: str | None = None, *,
-                             include_service_accounts: bool = False, org_id: str | None = None, is_org_admin: bool = False) -> tuple[list[dict], int]:
+                             include_service_accounts: bool = False, org_id: str | None = None, is_org_admin: bool = False,
+                             raise_on_error: bool = False) -> tuple[list[dict], int]:
         """The user's teams; for an organisation administrator (with ``org_id``), every team of the organisation."""
         everyone = bool(is_org_admin and org_id)
         if everyone and not self._mine(org_id):

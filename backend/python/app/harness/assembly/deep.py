@@ -839,7 +839,7 @@ def _merge(state: dict[str, Any], sources: Mapping[str, Any]) -> None:
     from app.agents.actions.knowledge_graph.ops.results import (
         dedupe_append_final_results,
     )
-    from app.harness.citations import keep_stubs, untrimmed
+    from app.harness.citations import keep_stubs, restore_known, untrimmed
 
     keep_stubs(state, sources)
     sources = untrimmed(sources)
@@ -860,8 +860,7 @@ def _merge(state: dict[str, Any], sources: Mapping[str, Any]) -> None:
             state[key] = [*(existing_items if isinstance(existing_items, list) else []), *cast("list[Any]", items)]
     known = sources.get("knownRecordIds")
     if isinstance(known, list) and known:
-        current = state.get("known_record_ids")
-        state["known_record_ids"] = (current if isinstance(current, set) else set()) | {str(k) for k in cast("list[Any]", known)}
+        restore_known(state, cast("list[Any]", known))
 
 
 # ---- the child's side ----

@@ -1,10 +1,12 @@
 import { expect } from 'chai';
+import { sourcesGivenAsRead } from '../../../src/modules/agent-harness/domain/admission';
 import {
   joinSourcesGiven,
   MAX_READ_GIVEN,
   MAX_SOURCES_GIVEN,
   parseSourcesGiven,
   sourcesGivenToOthers,
+  withPicksClosed,
 } from '../../../src/modules/agent-harness/domain/sources-given';
 
 /** What an answer keeps of the sources of the earlier answers its run was given: all of them, or none and unknown. */
@@ -68,9 +70,38 @@ describe('the sources of the earlier answers an answer was given', () => {
     expect(over).to.deep.equal({ recordIds: [], readCut: true, tooMany: true, complete: false });
   });
 
+  it('an answer written after they were found counts as one not named, for every reader; the ones before it change nothing', () => {
+    const sourcesGiven = { recordIds: ['a'], read: ['b'], complete: true };
+    const read = [{ seq: 1 }, { seq: 2 }];
+    const by = (over: Record<string, unknown>) => sourcesGivenAsRead({ sourcesGiven, sourcesGivenThrough: 2, ...over }, read);
+    expect(by({})).to.equal(sourcesGiven);
+    const later = by({ sourcesGivenThrough: 0 });
+    expect(later).to.deep.equal({ recordIds: ['a'], read: ['b'], readCut: true, tooMany: true, complete: false });
+    expect(sourcesGivenToOthers(later)).to.deep.equal({ recordIds: ['a', 'b'], complete: false });
+    // Unknown to its asker too where it was before.
+    expect(by({ sourcesGiven: { recordIds: [], complete: false }, sourcesGivenThrough: 0 })).to.not.have.property('tooMany');
+    // The pinned turns are what its run got; a command from before the check said how far it read is left as it is.
+    expect(by({ pinnedHistory: [], sourcesGivenThrough: 0 })).to.equal(sourcesGiven);
+    expect(by({ sourcesGivenThrough: undefined })).to.equal(sourcesGiven);
+    expect(by({ sourcesGiven: undefined, sourcesGivenThrough: 0 })).to.equal(undefined);
+  });
+
   it('a copy for someone else is judged by all of it', () => {
     expect(sourcesGivenToOthers({ recordIds: ['a'], read: ['b'], complete: true })).to.deep.equal({ recordIds: ['a', 'b'], complete: true });
     expect(sourcesGivenToOthers(undefined)).to.equal(undefined);
+  });
+
+  it('a picked source closed to the asker as they asked: kept apart, and one like any other for everyone else', () => {
+    const given = withPicksClosed({ recordIds: ['a'], complete: true }, ['kb', 'kb-2'], ['kb']);
+    expect(given).to.deep.equal({ recordIds: ['a'], unopened: ['kb'], complete: true });
+    expect(parseSourcesGiven(JSON.parse(JSON.stringify(given)))).to.deep.equal(given);
+    expect(sourcesGivenToOthers(given)).to.deep.equal({ recordIds: ['a'], picked: ['kb'], complete: true });
+    // Open to one of the turns: it counts.
+    expect(joinSourcesGiven([given, { recordIds: [], picked: ['kb'], complete: true }])).to.deep.equal({ recordIds: ['a'], picked: ['kb'], complete: true });
+    // Asked for again, and open by now: the mark of the earlier turn is not this one's.
+    expect(withPicksClosed(given, ['kb'], [])).to.deep.equal({ recordIds: ['a'], complete: true });
+    expect(joinSourcesGiven([{ recordIds: [], unopened: ids(MAX_SOURCES_GIVEN + 1), complete: true }]).tooMany).to.equal(true);
+    expect(parseSourcesGiven({ recordIds: [], unopened: [1], complete: true })?.complete).to.equal(false);
   });
 
   it('none stored is not known, an empty list is; a malformed one is incomplete', () => {

@@ -2001,6 +2001,24 @@ async def _agent_reader_id(
         raise PermissionVerificationUnavailableError() from exc  # the driver text stays on the cause, off the message
 
 
+async def published_to_reader(
+    graph_provider: IGraphDBProvider, record_ids: list[str], user_id: str, org_id: str, *, timeout: float,
+) -> set[str] | None:
+    """Of ``record_ids`` (asked, and not the reader's own to open), those a publication discloses to them now; None when
+    that could not be read within ``timeout``: it is said apart, so it takes nothing from what they open themselves."""
+    if not record_ids:
+        return set()
+    from app.harness.knowledge.service import KnowledgePublications
+
+    publications = KnowledgePublications(graph_provider, getattr(graph_provider, "config_service", None))
+    try:
+        async with asyncio.timeout(timeout):
+            return await publications.disclosed(user_id, org_id, record_ids)
+    except Exception as exc:
+        log_failure(logger, "record_access.publications_unread", exc, include_error_text=False)
+        return None
+
+
 def _stored_org(node: Mapping[str, Any]) -> Any:  # noqa: ANN401
     """The organization a stored node names (its orgId field), not the caller's."""
     return node.get("orgId")
@@ -2119,7 +2137,8 @@ async def check_viewer_record_access(
     """Which of these records the viewer named in the service token may read, by
     the same `check_access` as search and `fetch_record`. Node signs the viewer's
     own ids after authenticating them, so a shared chat is rendered for the person
-    looking at it, each readable asked node under its current name. One request
+    looking at it, each readable asked node under its current name. A record only
+    published to the viewer is said apart (`published`), never as readable. One request
     answers for every id of one read (up to `RECORD_ACCESS_MAX_IDS`), says which of
     the rest are deleted, and until when (`validUntil`, epoch ms) the answer holds.
     An access check that cannot answer is a 503, never a guess; a viewer whose
@@ -2163,6 +2182,15 @@ async def check_viewer_record_access(
                 )
                 readable = {r: name for r, name in readable.items() if r not in outside}
             deleted = await deleted_among(graph_provider, [r for r in ids if r not in readable], org_id)
+            # A request limited to some sources reaches only what lies inside them, which a publication does not say.
+            # A service agent reads only what is its own to open, so none opens a record to it.
+            closed = [] if payload.knowledgeLimit is not None or payload.agentKey is not None else [
+                r for r in ids if r not in readable and r not in deleted
+            ]
+            published = await published_to_reader(
+                graph_provider, closed, viewer_id, org_id,
+                timeout=min(ACCESS_CHECK_READ_TIMEOUT_SECONDS, (budget_ends - asyncio.get_running_loop().time()) / 2),
+            )
     except InactiveReaderError as exc:
         raise HTTPException(status_code=403, detail="The reader's account is not active") from exc
     except (TimeoutError, PermissionVerificationUnavailableError, SelectionTooLargeError) as exc:
@@ -2189,6 +2217,10 @@ async def check_viewer_record_access(
         # Whose access this answers for, when not the viewer's: the caller takes no other answer for it.
         **({} if payload.agentKey is None else {"agentKey": payload.agentKey}),
         "accessible": accessible,
+        # Not theirs to open, but published to them: the viewer's own answer made from one stays theirs meanwhile.
+        "published": [r for r in closed if published is not None and r in published],
+        # Not theirs to open, and whether one is published to them could not be read.
+        "publishedUnread": closed if published is None else [],
         # Current names, only of the asked nodes the viewer may open, so a shared chat names them as they are now.
         "names": {} if payload.agentKey is not None else {r: readable[r] for r in ids if r in readable},
         "accessibleUrls": [

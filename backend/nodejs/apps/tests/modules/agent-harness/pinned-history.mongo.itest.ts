@@ -27,6 +27,7 @@ import {
   ANSWERS_ONLY_HISTORY_FEATURE,
   PINNED_HISTORY_FEATURE,
 } from '../../../src/modules/agent-harness/domain/run-spec';
+import type { SenderHistoryCheck } from '../../../src/modules/agent-harness/application/sender-history';
 import { HarnessConflictError } from '../../../src/modules/agent-harness/domain/errors';
 import { CollaboratorBackend } from './support/collaborator-turns-contract';
 import { admittedHistory, contractClock, createContractHarness } from './support/execution-store-contract';
@@ -57,8 +58,11 @@ describe('a run whose host pinned its earlier turns, as admission on a MongoDB r
   let ada: string;
   let ben: string;
 
+  let senderHistory: SenderHistoryCheck | undefined;
+
   const admission = (): RunAdmissionService =>
     new RunAdmissionService({
+      senderHistory: () => senderHistory,
       store: backend.admissionStore,
       rollout: fixedRollout(() => V2),
       clock,
@@ -147,6 +151,7 @@ describe('a run whose host pinned its earlier turns, as admission on a MongoDB r
   };
 
   beforeEach(async () => {
+    senderHistory = undefined;
     await resetHarnessMongo();
     clock = contractClock();
     backend = mongoCollaboratorBackend(clock);
@@ -179,6 +184,20 @@ describe('a run whose host pinned its earlier turns, as admission on a MongoDB r
     const { ext } = await claim(pinned.run);
     const memory = ext['memory'] as { recalled?: unknown[]; writeScopes?: string[] } | undefined;
     expect(memory?.writeScopes ?? []).to.not.include('user');
+  });
+
+  it('an answer written after the check of the history is not taken for one whose sources are named', async () => {
+    const given = { recordIds: ['alpha'], complete: true };
+    for (const [through, expected] of [
+      [2, given],
+      [0, { recordIds: ['alpha'], readCut: true, tooMany: true, complete: false }],
+    ] as const) {
+      const sessionId = await adaSearched();
+      senderHistory = async () => ({ given, through });
+      const { run } = await send(ada, sessionId, 'and now?');
+      senderHistory = undefined;
+      expect((await AgentRunModel.findOne({ orgId, runId: run.runId }).lean())?.sourcesGiven).to.deep.equal(expected);
+    }
   });
 
   it('a pinned turn is refused while a run is active, never steered into it or queued behind it', async () => {

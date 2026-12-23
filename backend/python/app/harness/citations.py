@@ -233,6 +233,16 @@ def untrimmed(data: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def restore_known(state: dict[str, Any], ids: Sequence[object]) -> None:
+    """``knownRecordIds`` back into the tools' state: an empty id is the mark of ``note_unnamed``, never a record."""
+    from app.modules.agents.privacy.ledger import note_unnamed
+
+    current = state.get("known_record_ids")
+    state["known_record_ids"] = (current if isinstance(current, set) else set()) | {str(i) for i in ids if i}
+    if "" in ids:
+        note_unnamed(state)
+
+
 def trimmed_only(data: Mapping[str, Any]) -> dict[str, Any]:
     """The entries of ``data`` the trim cut down, by field: what ``untrimmed`` leaves out of the tools' state."""
     out: dict[str, Any] = {}
@@ -310,6 +320,7 @@ class CitationJournal:
         self._tool_records = 0
         self._known: set[str] = set()
         self._named: set[str] = set()
+        self._unnamed = False
         self._web = 0
         self._web_links = 0
         self._names: list[tuple[str, str]] = []
@@ -401,7 +412,10 @@ class CitationJournal:
         if isinstance(known, set) and known - self._known:
             data["knownRecordIds"] = sorted(str(k) for k in known - self._known)
             self._known |= {str(k) for k in known}
-        from app.modules.agents.privacy.ledger import NAMED_STATE_KEY
+        from app.modules.agents.privacy.ledger import (
+            NAMED_STATE_KEY,
+            UNNAMED_STATE_KEY,
+        )
 
         named = state.get(NAMED_STATE_KEY)
         if isinstance(named, set) and named - self._named:
@@ -412,6 +426,11 @@ class CitationJournal:
             fresh = {str(k) for k in named} - self._named
             data["knownRecordIds"] = sorted({*cast("list[str]", data.get("knownRecordIds") or []), *fresh})
             self._named |= fresh
+        if state.get(UNNAMED_STATE_KEY) and not self._unnamed:
+            # Something no id can name (``note_unnamed``): an empty id, which every reader of the event takes for a
+            # source it cannot check, so the run's label and what it read are incomplete.
+            data["knownRecordIds"] = ["", *cast("list[str]", data.get("knownRecordIds") or [])]
+            self._unnamed = True
         self._request_state_delta(state, data)
         if not data:
             return None
@@ -534,10 +553,7 @@ class CitationJournal:
                 ]
                 counts["toolRecords"] += len(data["toolRecords"])
             if data.get("knownRecordIds"):
-                known = state.get("known_record_ids")
-                state["known_record_ids"] = (known if isinstance(known, set) else set()) | set(
-                    data["knownRecordIds"]
-                )
+                restore_known(state, data["knownRecordIds"])
             if data.get("webRecords"):
                 existing_web = state.get("web_records")
                 state["web_records"] = [

@@ -2596,7 +2596,9 @@ class IGraphDBProvider(ABC):
     async def get_virtual_record_ids_for_record_ids(
         self,
         record_ids: list[str],
-        transaction: Optional[str] = None
+        transaction: Optional[str] = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, str]:
         """
         Resolve record _keys to virtualRecordIds (e.g. to fetch blob for child records).
@@ -2604,6 +2606,7 @@ class IGraphDBProvider(ABC):
         Args:
             record_ids (List[str]): List of record _keys
             transaction (Optional[str]): Optional transaction context
+            raise_on_error (bool): Raise a failed read instead of answering that there is none.
 
         Returns:
             Dict[str, str]: Mapping record_id -> virtual_record_id
@@ -4149,6 +4152,8 @@ class IGraphDBProvider(ABC):
         status_filters: list[str] | None = None,
         after_key: str | None = None,
         exclude_statuses: list[str] | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> list['Record']:
         """
         Get all records belonging to a record group up to a specified depth.
@@ -4178,6 +4183,7 @@ class IGraphDBProvider(ABC):
                         paginating a result set that mutates while being iterated.
             exclude_statuses (Optional[List[str]]): Status values to exclude, applied
                         on top of status_filters.
+            raise_on_error (bool): Raise a failed read instead of answering that there is none.
 
         Returns:
             List[Record]: List of properly typed Record instances. Origin is not
@@ -8597,6 +8603,7 @@ class IGraphDBProvider(ABC):
         include_service_accounts: bool = False,
         org_id: str | None = None,
         is_org_admin: bool = False,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
         Get all teams that a user is a member of, or every team in the
@@ -8621,6 +8628,7 @@ class IGraphDBProvider(ABC):
             is_org_admin (bool): With org_id, list every team in that
                 organisation (not only the caller's), each with
                 canEdit/canManageMembers/canDelete as for get_team_with_users.
+            raise_on_error (bool): Raise a failed read instead of answering that there is none.
 
         Returns:
             Tuple[List[Dict], int]: (List of teams with members and permissions, total count)

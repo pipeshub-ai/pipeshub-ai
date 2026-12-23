@@ -302,7 +302,7 @@ export function callResultFrames(call: CallView, runId: string): AguiFrame[] {
 }
 
 export class RunProjector {
-  private readonly timeline: TimelineBuilder;
+  private timeline: TimelineBuilder;
   private position: StreamPosition = { seq: 0, k: 0, n: 0, m: 0 };
   /** The message streaming when the current journal event began (journal frame ids). */
   private before: OpenAt | null = null;
@@ -360,6 +360,15 @@ export class RunProjector {
   ) {
     this.timeline = new TimelineBuilder(context.runId);
     this.heldAsks = new HeldAsks(context.now);
+  }
+
+  /**
+   * What the final frames are made from, folded again from `events`: the run up to here as its reader may still be shown
+   * it. The frames already sent stay as they were.
+   */
+  refold(events: readonly JournalEvent[]): void {
+    this.timeline = new TimelineBuilder(this.context.runId);
+    for (const event of events) this.timeline.apply(event);
   }
 
   /** When a held ask's card is next due (`releaseHeld`); null when none is held. */

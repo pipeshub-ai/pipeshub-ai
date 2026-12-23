@@ -10,6 +10,7 @@ import {
   type Readable,
   type ViewerMessage,
 } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { sourcesGivenToOthers } from '../../../../src/modules/agent-harness/domain/sources-given'
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
 
 /**
@@ -232,6 +233,39 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     })
   })
 
+  describe('a source the question picked that was closed to its asker as they asked', () => {
+    const asked = { ...ask(1), appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb' }] } }
+    const CLOSED = { ...NONE, unopened: ['kb-1'] }
+    const seen = async (who: string, known: Readable, over: Record<string, unknown>, ...more: Row[]) =>
+      (await view(who, known, asked, answer(2, { sourcesRead: NONE, ...over }), ...more))
+        .filter((m) => m.messageType !== 'user_query').map((m) => (m as { answerHidden?: unknown }).answerHidden)
+
+    it('gave their answer nothing, so it shows to them; nobody else reads it while that source is closed to them', async () => {
+      expect(await seen(DANA, settled(), { sourcesGiven: CLOSED })).to.deep.equal([undefined])
+      expect(await seen(CAROL, settled(), { sourcesGiven: CLOSED })).to.deep.equal([LOST])
+      expect(await seen(CAROL, settled('kb-1'), { sourcesGiven: CLOSED })).to.deep.equal([undefined])
+    })
+
+    it('one open to them then and lost since, or an answer that does not say, stays hidden', async () => {
+      for (const over of [{ sourcesGiven: NONE }, {}]) expect(await seen(DANA, settled(), over)).to.deep.equal([LOST])
+    })
+
+    it('what the run read or cited counts all the same', async () => {
+      expect(await seen(DANA, settled(), { sourcesGiven: CLOSED, sourcesRead: FROM_1 })).to.deep.equal([LOST])
+      expect(await seen(DANA, settled(), { sourcesGiven: CLOSED, citations: [cite('rec-1')] })).to.deep.equal([LOST])
+      expect(await seen(DANA, settled(), { sourcesGiven: { ...CLOSED, recordIds: ['kb-1'] } })).to.deep.equal([LOST])
+    })
+
+    it('the next answer keeps it apart too, and shows', async () => {
+      const rows = [asked, answer(2, { sourcesRead: NONE, sourcesGiven: CLOSED })]
+      const given = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA })
+      expect(given).to.deep.equal(CLOSED)
+      const next = [ask(3), answer(4, { sourcesRead: NONE, sourcesGiven: given })]
+      expect(await seen(DANA, settled(), { sourcesGiven: CLOSED }, ...next)).to.deep.equal([undefined, undefined])
+      expect(await seen(CAROL, settled(), { sourcesGiven: CLOSED }, ...next)).to.deep.equal([LOST, LOST])
+    })
+  })
+
   it('no list of these sources reaches a reader as a citation', async () => {
     const [, seen] = await view(DANA, settled('rec-1'), ask(1), answer(2, { sourcesRead: NONE, sourcesGiven: FROM_1 }))
     expect(seen!.citations).to.deep.equal([])
@@ -342,10 +376,17 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       expect(await content(settled('rec-1'), { sourcesGiven: NONE })).to.equal('')
     })
 
-    it('a record removed everywhere is no access lost', async () => {
+    it('a record removed everywhere is no access lost once its answer was emptied: the answers after it keep theirs', async () => {
       setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves(['rec-1']) } as never)
-      const [, seen] = await told(settled(), ask(1), answer(2, { sourcesRead: FROM_1, parts: steps }))
-      expect(seen).to.deep.include({ content: 'answer 2', parts: steps })
+      const after = answer(4, { sourcesRead: NONE, sourcesGiven: NONE, parts: steps })
+      const [, emptied, , kept] = await told(
+        settled(), ask(1), answer(2, { content: '', parts: [], sourceRemoved: true, sourcesRead: FROM_1, sourcesGiven: NONE }), ask(3), after,
+      )
+      expect(emptied).to.not.have.property('answerHidden')
+      expect(kept).to.deep.include({ content: 'answer 4', parts: steps })
+      // One that still has its text holds what the record said.
+      const [, still] = await told(settled(), ask(1), answer(2, { sourcesRead: FROM_1, parts: steps }))
+      expect(still).to.deep.include({ content: '', parts: [], answerHidden: LOST })
     })
   })
 
@@ -380,11 +421,81 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     })
   })
 
+  describe('a shared chat whose turns searched, repeated and searched again', () => {
+    const text = { type: 'text', content: 'It is so.', runId: 'run-1', isFinal: true }
+    const tool = (toolName: string) => ({
+      type: 'tool_call', toolCallId: `call-${toolName}`, toolName, args: {}, status: 'completed', runId: 'run-1',
+      resultPreview: 'found', resultSummary: 'Found it',
+    })
+    const DISCOVERED = [tool('search_tools'), tool('fetch_tools'), tool('knowledgegraph__search'), text]
+    const COMPLETE = { complete: true, sources: [{ kind: 'indexed', recordId: 'rec-1' }] }
+    /** The rows as one store or the other gives them back, each answer given what the ones before it used. */
+    const chat = async (steps: object[], over: Record<string, unknown>, absent: Record<string, unknown>): Promise<Row[]> => {
+      const rows: Row[] = [{ ...absent, ...ask(1) }, { ...absent, ...answer(2, { sourcesRead: FROM_1, sourcesGiven: NONE, parts: steps, ...over }) }]
+      const next = async (seq: number, more: Record<string, unknown>) => {
+        const sourcesGiven = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA })
+        rows.push({ ...absent, ...ask(seq) }, { ...absent, ...answer(seq + 1, { sourcesGiven, ...more }) })
+      }
+      await next(3, { sourcesRead: NONE, parts: [text] })
+      await next(5, { sourcesRead: FROM_1, parts: DISCOVERED })
+      return rows
+    }
+    const hidden = async (who: string, known: Readable, rows: Row[]) =>
+      (await view(who, known, ...rows)).filter((m) => m.messageType !== 'user_query').map((m) => (m as { answerHidden?: unknown }).answerHidden)
+
+    for (const [store, absent] of [
+      ['a document', {}],
+      ['a table', { label: null, provenance: null, copied: null, status: null, referenceData: null, appliedFilters: null, activityWithheld: null }],
+    ] as const) {
+      it(`every answer shows to a reader who can open what they read, none to one who can't (${store})`, async () => {
+        for (const first of ['knowledgegraph__search', 'knowledgegraph__search_entities', 'knowledgegraph__navigate']) {
+          const rows = await chat([tool('fetch_tools'), tool(first), text], {}, absent)
+          expect(await hidden(CAROL, settled('rec-1'), rows), first).to.deep.equal([undefined, undefined, undefined])
+          expect(await hidden(CAROL, settled(), rows), first).to.deep.equal([LOST, LOST, LOST])
+        }
+      })
+
+      it(`after a step that names nothing the later ones stay hidden from others, never from the asker (${store})`, async () => {
+        for (const other of [
+          tool('jira__search_issues'), tool('mcp_tracker__list'), tool('coding_sandbox__run'), tool('load_skill'),
+          tool('knowledgegraph__find_records'), { type: 'sub_agent', runId: 'run-2', roleName: 'explorer', parts: [] },
+        ]) {
+          const rows = await chat([tool('knowledgegraph__search'), other, text], {}, absent)
+          const why = JSON.stringify(other)
+          expect(await hidden(CAROL, settled('rec-1'), rows), why).to.deep.equal([undefined, UNCONFIRMED, UNCONFIRMED])
+          expect(await hidden(DANA, settled('rec-1'), rows), why).to.deep.equal([undefined, undefined, undefined])
+        }
+      })
+
+      it(`names an entity search could not trace close them too (${store})`, async () => {
+        const rows = await chat([tool('knowledgegraph__search_entities'), text], { sourcesRead: { ...FROM_1, complete: false } }, absent)
+        expect((await hidden(CAROL, settled('rec-1'), rows)).slice(1)).to.deep.equal([UNCONFIRMED, UNCONFIRMED])
+      })
+    }
+
+    it('an answer with a label goes by it, whatever its steps are called', async () => {
+      const steps = [tool('jira__search_issues'), text]
+      expect(await hidden(CAROL, settled('rec-1'), await chat(steps, { label: COMPLETE }, {}))).to.deep.equal([undefined, undefined, undefined])
+      expect((await hidden(CAROL, settled('rec-1'), await chat(steps, { label: { ...COMPLETE, complete: false } }, {}))).slice(1)).to.deep.equal([UNCONFIRMED, UNCONFIRMED])
+    })
+
+    it('a copy of the chat is judged the same', async () => {
+      const copied = (rows: Row[]) =>
+        rows.map((m) => (m.messageType === 'user_query' ? m : { ...m, copied: true, sourcesGiven: sourcesGivenToOthers(m.sourcesGiven) }))
+      const plain = copied(await chat(DISCOVERED, {}, {}))
+      expect(await hidden(CAROL, settled('rec-1'), plain)).to.deep.equal([undefined, undefined, undefined])
+      expect(await hidden(CAROL, settled(), plain)).to.deep.equal([LOST, LOST, LOST])
+      const acted = copied(await chat([tool('jira__search_issues'), text], {}, {}))
+      expect((await hidden(CAROL, settled('rec-1'), acted)).slice(1)).to.deep.equal([UNCONFIRMED, UNCONFIRMED])
+    })
+  })
+
   it('which answers name everything they read', () => {
     const named = (over: Record<string, unknown>) => namesAllItRead(answer(2, over))
     const label = (complete: boolean, ...sources: object[]) => ({ complete, sources })
     expect(named({})).to.equal(true)
     expect(named({ sourcesRead: FROM_1, parts: [{ type: 'text', content: 'x' }, step('knowledgegraph__search'), step('web_search')] })).to.equal(true)
+    expect(named({ sourcesRead: FROM_1, sourcesGiven: NONE, parts: [step('knowledgegraph__navigate'), step('fetch_tools')] })).to.equal(true)
     expect(named({ sourcesRead: NONE, parts: [step('jira__search')], label: label(true) })).to.equal(true)
     for (const [why, over] of Object.entries({
       'a connector action': { sourcesRead: NONE, parts: [step('jira__search')] },
@@ -394,6 +505,8 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       'an incomplete label': { sourcesRead: FROM_1, label: label(false) },
       'an incomplete list': { sourcesRead: { recordIds: ['rec-1'], complete: false } },
       'a live item': { sourcesRead: { recordIds: ['live:1'], complete: true } },
+      'a listing from before its folders were named': { sourcesRead: FROM_1, parts: [step('knowledgegraph__navigate')] },
+      'the same from a table': { sourcesRead: FROM_1, sourcesGiven: null, parts: [step('knowledgegraph__search_entities')] },
       'a search that recorded nothing': { parts: [step('knowledgegraph__search')] },
       'a citation with no list': { citations: [cite('rec-1')] },
       'a copy with no label': { copied: true, sourcesRead: NONE },

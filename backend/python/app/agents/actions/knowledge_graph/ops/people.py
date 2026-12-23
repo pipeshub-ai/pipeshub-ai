@@ -34,6 +34,7 @@ from app.agents.actions.knowledge_graph.ops.entity_records import (
 from app.agents.actions.knowledge_graph.views import _read_hint, _trunc
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.config.constants.arangodb import CollectionNames
+from app.modules.agents.privacy.ledger import note_unnamed
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
@@ -105,6 +106,7 @@ async def execute_find_records_by_person(
         cursor = undated_cursor(cursor, context)
         shown = await match_people(state, graph, context, asked, edge_types=edge_types, record_types=wanted_types)
         if len(shown) > 1:
+            note_unnamed(state)
             return True, _ambiguous(asked, [g for g, _ in shown])
         if not shown:
             return True, _dated(_no_match(state, asked, context), context)
@@ -124,6 +126,7 @@ async def execute_find_records_by_person(
     if not page.records:
         # Only the caller or a person with a readable record gets here, so naming them is allowed.
         if page.next_cursor is not None:
+            note_unnamed(state)  # their email, beside no record
             again = _continue_call(
                 asked, group, wanted_roles, wanted_types, dated_cursor(page.next_cursor, context),
                 is_self=is_self, limit=bounded_limit,

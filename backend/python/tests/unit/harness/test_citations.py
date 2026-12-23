@@ -81,6 +81,28 @@ def test_a_delta_says_its_records_were_read_as_a_service_agent() -> None:
     assert "asAgent" not in (delta({**service, "knowledge_user_id": "asker"}) or {})
 
 
+async def test_ct1_something_no_id_can_name_is_journaled_once_and_outlives_a_restore() -> None:
+    """An empty id leaves the run's label incomplete; restored, it is the mark again and never a record to fetch."""
+    from app.harness.labels import citation_sources
+    from app.modules.agents.privacy.ledger import UNNAMED_STATE_KEY, note_unnamed
+
+    state: dict[str, Any] = {"known_record_ids": {"rec-1"}}
+    journal = CitationJournal(_context(state))
+    note_unnamed(state)
+    first = journal.delta("c1")
+    assert first == {"callId": "c1", "knownRecordIds": ["", "rec-1"]}
+    assert citation_sources(first).complete is False
+    assert citation_sources({"knownRecordIds": ["rec-1"]}).complete is True
+    note_unnamed(state)
+    assert journal.delta("c2") is None
+
+    resumed: dict[str, Any] = {}
+    other = CitationJournal(_context(resumed))
+    await other.restore([_event(5, dict(first))])
+    assert resumed["known_record_ids"] == {"rec-1"} and resumed[UNNAMED_STATE_KEY] is True
+    assert other.delta("c3") is None
+
+
 async def test_ct2_a_restore_keeps_numbers_short_ids_and_logs_the_rebuild(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

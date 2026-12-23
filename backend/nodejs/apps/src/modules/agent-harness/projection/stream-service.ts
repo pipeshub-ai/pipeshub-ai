@@ -384,19 +384,31 @@ class RunStream implements StreamHandle {
 
   /** A shared view's access to what `events` cite and present is decided before any of them is projected. */
   private async decided(read: JournalEvent[]): Promise<JournalEvent[]> {
-    const events = (await this.ownAnswerHidden(
+    const wasHidden = this.answerHidden === true;
+    const isHidden = await this.ownAnswerHidden(
       read.some(
         (event) =>
           event.runId === this.request.run.runId &&
           TERMINAL_EVENTS.has(event.type),
       ),
-    ))
-      ? hiddenRunEvents(read)
-      : read;
+    );
+    if (isHidden && !wasHidden) await this.refoldHidden();
+    const events = isHidden ? hiddenRunEvents(read) : read;
     await this.decideOwnerRecords(events);
     await this.decideCitations(events);
     await this.decideArtifacts(events);
     return events;
+  }
+
+  /** What was projected before the answer was hidden is in no frame after it: the last one repeats the whole answer. */
+  private async refoldHidden(): Promise<void> {
+    const projector = this.projector as RunProjector | undefined;
+    const through = projector?.journalSeq ?? 0;
+    if (projector === undefined || through === 0) return;
+    const sent = await this.readRunJournal(this.request.run.runId, 0);
+    projector.refold(
+      hiddenRunEvents(sent.filter((event) => event.seq <= through)),
+    );
   }
 
   /**

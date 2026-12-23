@@ -374,7 +374,8 @@ class RecordsMixin(PgBase):
                 continue
         return typed
 
-    async def get_virtual_record_ids_for_record_ids(self, record_ids: list[str], transaction: str | None = None) -> dict[str, str]:
+    async def get_virtual_record_ids_for_record_ids(self, record_ids: list[str], transaction: str | None = None, *,
+                                                    raise_on_error: bool = False) -> dict[str, str]:
         org = current_org_id()
         if not record_ids:
             return {}
@@ -384,6 +385,8 @@ class RecordsMixin(PgBase):
                                                       org, list(record_ids)), transaction)
             return {r["id"]: r["v"] for r in rows}
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_virtual_record_ids_for_record_ids")
             return {}

@@ -229,6 +229,26 @@ describe('agent-harness projection: RunStreamService', () => {
     expect(world.tail.watching).to.equal(0);
   });
 
+  it('an answer hidden as its run ends is in no frame after that: the last one says how the run ended, as a reconnect does', async () => {
+    const TEXT = 'You get 25 days of paid leave a year.';
+    for (const isHidden of [true, false]) {
+      const world = new World('agent_quick_tool_call');
+      const sink = new Sink();
+      const handle = world.service.open({ run: world.run, audience: 'owner', title: world.journal.query }, sink);
+      const answered = world.journal.events.find((e) => e.type === 'x.pipeshub.answer.finalized')!;
+      world.commit(answered.seq);
+      await settle();
+      expect(text(sink.frames()), 'shown while it ran').to.include('25 days');
+      world.hidden.resolves(isHidden);
+      world.commit(Number.MAX_SAFE_INTEGER);
+      await handle.done;
+      const last = sink.frames().filter((f) => f.type === 'STATE_SNAPSHOT').at(-1)!['snapshot'] as Record<string, unknown>;
+      expect(last).to.deep.include({ final: true, answer: isHidden ? '' : TEXT });
+      expect(JSON.stringify(last).includes('25 days')).to.equal(!isHidden);
+      expect(((last['parts'] ?? []) as unknown[]).length > 0).to.equal(!isHidden);
+    }
+  });
+
   it('T2: a new message\'s first delta waits for the journal, so a consumed steering input is shown before it', async () => {
     const world = new World('agent_steered_during_tool', 3);
     const sink = new Sink();

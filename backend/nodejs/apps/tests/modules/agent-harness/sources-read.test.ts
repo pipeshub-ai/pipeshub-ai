@@ -22,6 +22,7 @@ import { contractClock, createContractHarness, DURABLE_CAPABILITIES } from './su
 import { inMemoryBackend } from './support/in-memory-backend';
 import { testCipher } from './support/data-protection';
 import { HARNESS_ENABLED } from './support/rollout';
+import { workerEvent } from './support/journal-fixtures';
 
 const PRIVATE = 'rec-private-plan';
 const recorded = (runId: string, data: Record<string, unknown>) =>
@@ -46,6 +47,8 @@ describe('sourcesRead: what a durable run read', () => {
 
     it('an item naming no record, a child nobody could read or too many ids leave it incomplete', () => {
       expect(sourcesReadOfRun([recorded('r', { finalResults: [{ content: 'text' }] })], 'r')).to.deep.equal({ recordIds: [], complete: false });
+      // How a worker says a call showed something no id can name.
+      expect(sourcesReadOfRun([recorded('r', { knownRecordIds: ['', 'rec-a'] })], 'r')).to.deep.equal({ recordIds: ['rec-a'], complete: false });
       expect(sourcesReadOfRun([], 'r', [null])).to.deep.equal({ recordIds: [], complete: false });
       expect(sourcesReadOfRun([], 'r', [{ recordIds: ['c'], complete: true }, undefined])).to.deep.equal({ recordIds: ['c'], complete: true });
       const many = Array.from({ length: MAX_SOURCES_READ + 1 }, (_, i) => `r${String(i).padStart(5, '0')}`);
@@ -67,11 +70,19 @@ describe('sourcesRead: what a durable run read', () => {
     it('a run that named no record read none only where its journal can say so', () => {
       const event = (type: string, data: Record<string, unknown> = {}, runId = 'r') => ({ type, runId, data }) as never;
       const none = { recordIds: [], complete: true };
-      const call = event('tool.intent');
+      const call = event('tool.intent', { invocationId: 't1.0' });
+      const other = event('tool.intent', { invocationId: 't1.1' });
+      const web = (callId?: string) => recorded('r', { webRecords: [], ...(callId !== undefined && { callId }) });
       const ended = (complete?: boolean) =>
         event('x.pipeshub.answer.finalized', complete === undefined ? {} : { label: { complete, sources: [] } });
       expect(readNothingOf([ended()], 'r')).to.deep.equal(none);
-      expect(readNothingOf([call, recorded('r', { webRecords: [] }), ended(false)], 'r')).to.deep.equal(none);
+      expect(readNothingOf([call, web('call-1'), ended(false)], 'r')).to.deep.equal(none);
+      expect(readNothingOf([call, other, web('call-1'), web('call-2'), ended(false)], 'r')).to.deep.equal(none);
+      // One call's record says nothing of the call beside it, nor of one it names twice.
+      expect(readNothingOf([call, other, web('call-1'), web('call-1'), ended(false)], 'r')).to.equal(undefined);
+      expect(readNothingOf([call, other, web('call-1'), ended(true)], 'r')).to.deep.equal(none);
+      // What a message brought is no call's.
+      expect(readNothingOf([call, web(), ended(false)], 'r')).to.equal(undefined);
       expect(readNothingOf([call, ended(true)], 'r')).to.deep.equal(none);
       expect(readNothingOf([call, ended(false)], 'r')).to.equal(undefined);
       expect(readNothingOf([call, ended()], 'r')).to.equal(undefined);
@@ -101,7 +112,7 @@ describe('sourcesRead: what a durable run read', () => {
     });
 
     /** The recorded scenario's worker events in one commit that ends the run, after `extra`. */
-    async function ending(extra: JournalEventInput[]): Promise<RunTranscript> {
+    async function ending(extra: JournalEventInput[], child?: JournalEventInput[]): Promise<RunTranscript> {
       const clock = contractClock();
       const backend = inMemoryBackend(clock);
       const h = createContractHarness(backend, clock);
@@ -128,6 +139,12 @@ describe('sourcesRead: what a durable run read', () => {
         RUN_ID,
       );
       const run: HarnessRun = (await service.claim({ orgId: admitted.run.orgId, runId: RUN_ID, ...WORKER, leaseDurationMs: 60_000 })).run;
+      if (child !== undefined) {
+        const write = (streamId: string, runId: string, events: JournalEventInput[]) =>
+          backend.journal.append({ orgId: run.orgId, sessionId: run.sessionId, streamId, runId, writer: 'worker', events }, undefined);
+        await write(run.sessionId, RUN_ID, [workerEvent('child.spawned', { childRunId: 'child-1' })]);
+        await write('child-1', 'child-1', child);
+      }
       const worker = scenario.events.filter((event) => event.writer === 'worker').map(asInput);
       const transition: RunTransition = { status: 'completed', outcome: 'answer' };
       await service.commit({
@@ -158,6 +175,22 @@ describe('sourcesRead: what a durable run read', () => {
       expect(transcript.kind).to.equal('answer');
       if (transcript.kind !== 'answer') return;
       expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds: [PRIVATE], complete: true });
+    });
+
+    it("a child whose call recorded nothing leaves its parent's list incomplete, unless the child's label is whole", async () => {
+      const web = workerEvent('x.pipeshub.citations.recorded', { callId: 'call-search', webRecords: [] }, { critical: false });
+      const call = workerEvent('tool.intent', { invocationId: 't1.0' });
+      const ended = (complete: boolean) => workerEvent('x.pipeshub.answer.finalized', { label: { complete, sources: [] } });
+      for (const [child, complete] of [
+        [[call, ended(false)], false],
+        [[call], false],
+        [[call, ended(true)], true],
+        [[ended(false)], true],
+      ] as const) {
+        const transcript = await ending([web], [...child]);
+        if (transcript.kind !== 'answer') throw new Error('expected an answer');
+        expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds: [], complete });
+      }
     });
 
     it('a run that recorded no record carries none', async () => {

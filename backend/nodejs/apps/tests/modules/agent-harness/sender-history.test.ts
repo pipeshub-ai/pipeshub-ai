@@ -109,21 +109,24 @@ describe("a turn whose sender can't open a source of an earlier answer now", () 
     }
   });
 
+  it('a new chat whose question picks sources: the check says which its sender can open, and the run keeps it', async () => {
+    const given = { recordIds: [], unopened: ['kb-1'], complete: true };
+    const check = sinon.stub().resolves({ given });
+    const { submit } = world(check);
+    const { run } = await submit('first', {
+      input: { query: 'first', recordIds: [], filters: { kb: ['kb-1'] }, attachments: [], model: { chatMode: 'auto' } },
+    });
+    expect(check.calledOnceWithExactly({ orgId: 'org-1', actorId: 'user-1', picks: { filters: { kb: ['kb-1'] } } })).to.equal(true);
+    expect(run.sourcesGiven).to.deep.equal(given);
+  });
+
   it('a new chat whose host pinned earlier turns, and a `/run`, say nothing of what they were given', async () => {
     const { submit } = world(sinon.stub().resolves(null));
     const pinned = await submit('first', { pinnedHistory: TURNS });
     expect(pinned.run.sourcesGiven).to.equal(undefined);
-    const command = await submit('second', {
-      input: {
-        query: '/run ls',
-        recordIds: [],
-        filters: {},
-        attachments: [],
-        model: { chatMode: 'auto' },
-        sandboxCommand: { argv: ['ls'] },
-      } as never,
-    }).catch(() => undefined);
-    expect(command?.run.sourcesGiven).to.equal(undefined);
+    const command = await submit('second', { input: RUN_LS });
+    expect(command.run.requires?.features).to.include('sandbox_command');
+    expect(command.run.sourcesGiven).to.equal(undefined);
   });
 
   const RUN_LS = {
@@ -215,12 +218,14 @@ describe("a turn whose sender can't open a source of an earlier answer now", () 
 
   describe('which active run it may join', () => {
     const active = (over: Partial<HarnessRun> = {}) =>
-      ({ actorId: 'user-1', requires: { foldVersion: 1, features: [PINNED_HISTORY_FEATURE] }, historyWithheld: true, ...over }) as HarnessRun;
-    const command = { actorId: 'user-1', pinnedHistory: TURNS, historyWithheld: true as const };
+      ({ actorId: 'user-1', requires: { foldVersion: 1, features: [PINNED_HISTORY_FEATURE] }, historyWithheld: true, withheldKey: 'k1', ...over }) as HarnessRun;
+    const command = { actorId: 'user-1', pinnedHistory: TURNS, historyWithheld: true as const, withheldKey: 'k1' };
 
-    it("the sender's own that leaves them out too, or behind another person's; no other", () => {
+    it("the sender's own that leaves the same out, or behind another person's; no other", () => {
       expect(pinnedTurnConflicts(active(), command)).to.equal(false);
       expect(pinnedTurnConflicts(active({ historyWithheld: undefined }), command)).to.equal(true);
+      expect(pinnedTurnConflicts(active({ withheldKey: 'k0' }), command), 'more is left out now').to.equal(true);
+      expect(pinnedTurnConflicts(active({ actorId: 'user-2', withheldKey: 'k0' }), command)).to.equal(false);
       expect(pinnedTurnConflicts(active({ actorId: 'user-2', historyWithheld: undefined }), command)).to.equal(false);
       expect(pinnedTurnConflicts(active(), { actorId: 'user-1' })).to.equal(false);
       expect(pinnedTurnConflicts(active({ actorId: 'user-2' }), { actorId: 'user-1', pinnedHistory: TURNS })).to.equal(true);

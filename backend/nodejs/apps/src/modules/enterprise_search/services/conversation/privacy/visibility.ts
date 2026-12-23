@@ -279,6 +279,10 @@ export interface ReadableAnswer {
   asked: ReadonlySet<string>;
   /** Asked ids whose record is gone or deleted: not readable, and said apart for the asker. */
   deleted: ReadonlySet<string>;
+  /** Asked ids they can't open that are published to them now: they count for the reader's own answers alone. */
+  published?: ReadonlySet<string>;
+  /** Asked ids they can't open of which it could not be read whether they are published to them. */
+  publishedUnread?: ReadonlySet<string>;
   failed: boolean;
   validUntil: number;
 }
@@ -683,6 +687,8 @@ export const readableFrom = (
     readable: out.ids,
     asked,
     deleted: out.deleted ?? new Set(),
+    published: out.published ?? new Set(),
+    publishedUnread: out.publishedUnread ?? new Set(),
     failed: out.failed === true && ids.some((id) => !asked.has(id)),
     validUntil: out.validUntil ?? Date.now() + VERDICT_TTL_MS,
   };
@@ -2186,6 +2192,8 @@ class Judge {
     const readable = new Set<string>();
     const asked = new Set<string>();
     const deleted = new Set<string>();
+    const published = new Set<string>();
+    const publishedUnread = new Set<string>();
     let failed = false;
     let validUntil = now + VERDICT_TTL_MS;
     for (let i = 0; i < ids.length; i += READ_IDS_MAX) {
@@ -2205,10 +2213,20 @@ class Judge {
       for (const id of answer.readable) readable.add(id);
       for (const id of answer.asked) asked.add(id);
       for (const id of answer.deleted) deleted.add(id);
+      for (const id of answer.published ?? []) published.add(id);
+      for (const id of answer.publishedUnread ?? []) publishedUnread.add(id);
       failed = failed || answer.failed;
       validUntil = Math.min(validUntil, answer.validUntil);
     }
-    return { readable, asked, deleted, failed, validUntil };
+    return {
+      readable,
+      asked,
+      deleted,
+      published,
+      publishedUnread,
+      failed,
+      validUntil,
+    };
   }
 
   /** How `ver` of `row` fares for the reader; `own` judges its current text, else it is a version a later row was given. */
@@ -2440,6 +2458,7 @@ class Judge {
     const reader = this.reader;
     const asker = this.askerOf(row);
     const isAsker = asker !== undefined && asker === reader.userId;
+    const isNamed = idOf(row.requestedBy) === reader.userId;
     if (row.messageType === 'user_query' || row.messageType === 'note') {
       // A person's own words, quoted: every member reads them. What they quote of an answer is never sent with them.
       return reader.member === true && row.removedAt == null
@@ -2487,14 +2506,14 @@ class Judge {
         files.push(this.fileParent(parent, isAsker, own));
       }
       return combine([
-        this.direct(label, isAsker),
+        this.direct(label, isAsker, isNamed),
         this.fromFold(closure.rest),
         ...files,
       ]);
     }
     if (this.cut.has(`${idOf(row._id) ?? ''}@${ver}`)) return 'parent';
     return combine([
-      this.direct(label, isAsker),
+      this.direct(label, isAsker, isNamed),
       ...this.parents(label, isAsker, own),
     ]);
   }
@@ -2504,10 +2523,30 @@ class Judge {
     const { label, state } = versionAt(row, ver, own);
     if (state !== 'ok' || !label)
       return HIDDEN_BY_STATE[state === 'ok' ? 'missing' : state];
-    return this.direct(label, false);
+    return this.direct(label, false, false);
   }
 
-  private direct(label: AnswerProvenance, isAsker: boolean): Outcome {
+  /**
+   * How a record stands for an answer. One published to the reader counts only for an answer that names them as its
+   * asker (`isNamed`), whose run read it with their rights: anyone else's may have been read with more.
+   */
+  private recordState(
+    id: string,
+    isNamed: boolean,
+  ): 'open' | 'closed' | 'unknown' {
+    if (this.readable.readable.has(id)) return 'open';
+    if (!this.readable.asked.has(id)) return 'unknown';
+    if (isNamed && this.readable.published?.has(id) === true) return 'open';
+    return isNamed && this.readable.publishedUnread?.has(id) === true
+      ? 'unknown'
+      : 'closed';
+  }
+
+  private direct(
+    label: AnswerProvenance,
+    isAsker: boolean,
+    isNamed: boolean,
+  ): Outcome {
     const reader = this.reader;
     const direct: Plain = isPlain(label.direct) ? label.direct : {};
     const outcomes: Outcome[] = [];
@@ -2558,8 +2597,9 @@ class Judge {
     const denied: string[] = [];
     let unsettled = false;
     for (const id of ids) {
-      if (this.readable.readable.has(id)) continue;
-      if (this.readable.asked.has(id)) denied.push(id);
+      const state = this.recordState(id, isNamed);
+      if (state === 'open') continue;
+      if (state === 'closed') denied.push(id);
       // For the asker's own model a record not confirmed readable is lost, as the history filter leaves it.
       else if (isAsker && this.opts.forModel === true) denied.push(id);
       else unsettled = true;
@@ -2756,8 +2796,9 @@ class Judge {
       if ((part.unsure || part.marks) && !isAsker) return 'parent';
       const denied: string[] = [];
       for (const id of part.ids) {
-        if (this.readable.readable.has(id)) continue;
-        if (this.readable.asked.has(id)) denied.push(id);
+        const state = this.recordState(id, key === `u:${reader.userId}`);
+        if (state === 'open') continue;
+        if (state === 'closed') denied.push(id);
         else if (isAsker && this.opts.forModel === true) denied.push(id);
         else unchecked = true;
       }
@@ -2853,7 +2894,9 @@ class Judge {
       if (this.askerOfKey(key) !== reader.userId) continue;
       // A version of their own whose label cannot be read, or that the cap dropped: what it read cannot be told.
       if (part.unread) outcomes.push('sources');
-      outcomes.push(this.direct(asLabel(part), true));
+      outcomes.push(
+        this.direct(asLabel(part), true, key === `u:${reader.userId}`),
+      );
     }
     const judged = (ref: VersionRef, covered: boolean): void => {
       const row = this.rows.get(ref.id);
