@@ -112,6 +112,7 @@ interface AccessCall {
   userId: string
   orgId: string
   recordIds: string[]
+  includePlaceholders?: boolean
 }
 
 /** The query service: teams for the role, and the access check read from the token it is sent. */
@@ -124,8 +125,8 @@ function fakeServices(opts: { access?: 'answers' | 'fails' | 'hangs'; validForMs
     const token = String(this.headers.authorization).replace(/^Bearer /, '')
     const claims = jwt.verify(token, appConfig.scopedJwtSecret) as Record<string, string>
     const body = typeof this.body === 'string' ? JSON.parse(this.body) : this.body
-    const { recordIds } = body as { recordIds: string[] }
-    calls.push({ userId: claims.userId!, orgId: claims.orgId!, recordIds })
+    const { recordIds, includePlaceholders } = body as Pick<AccessCall, 'recordIds' | 'includePlaceholders'>
+    calls.push({ userId: claims.userId!, orgId: claims.orgId!, recordIds, includePlaceholders })
     if (opts.access === 'fails') return { statusCode: 503, data: { detail: 'Access check unavailable' } } as any
     if (opts.access === 'hangs') return new Promise(() => {})
     const opens = new Set(claims.orgId === ORG ? (OPENS[claims.userId!] ?? []) : [])
@@ -193,6 +194,8 @@ describe('project answers name only the sources the caller can open', () => {
     expect(calls[0]!.userId).to.equal(CHEN)
     expect(calls[0]!.orgId).to.equal(ORG)
     expect([...calls[0]!.recordIds].sort()).to.deep.equal(['kb-board', 'kb-notes', 'rec-org', 'rg-team'])
+    // A placeholder folder counts as open to someone who may browse it.
+    expect(calls[0]!.includePlaceholders).to.equal(true)
   })
 
   for (const [who, userId, role] of [
