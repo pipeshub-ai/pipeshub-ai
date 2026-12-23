@@ -578,6 +578,37 @@ async def test_a_version_written_while_a_list_is_read_is_closed_until_its_source
     assert (1 in withheld, 2 in withheld) == (False, True)
 
 
+async def test_an_edited_image_was_made_from_what_the_first_one_was_made_from(world: World) -> None:
+    """Edited by its id in a chat that read none of it: the new version holds the picture, so it opens as that did."""
+    from app.agents.actions.image_generator import image_generator as images
+
+    picture = await world.make(["src"], name="chart.png")
+    await world.give(picture)
+    state = {
+        "org_id": ORG, "user_id": "maker", "conversation_id": "conv-2", "all_tool_results": [],
+        "graph_provider": world.graph, "blob_store": world.blob, "config_service": MagicMock(),
+    }
+    model = SimpleNamespace(provider="p", model="m", edit=AsyncMock(return_value=[b"edited"]))
+    uploads: list[Awaitable[Any]] = []
+    with (
+        patch.object(images, "get_image_generation_config", AsyncMock(return_value={"provider": "p"})),
+        patch("app.utils.llm.build_image_generation_model", AsyncMock(return_value=model)),
+        patch.object(images, "register_task", lambda _chat, task: uploads.append(task)),
+    ):
+        ok, _ = await images.ImageGenerator(state).generate_image("add a title", file_name="chart", record_id=picture)
+        assert ok
+        for upload in uploads:
+            await upload
+
+    assert await world.content(picture, READER, 2) == b"edited"
+    world.lose(user_id="reader")
+    assert not await world.opens(picture, READER, 2)
+    assert await world.opens(picture, MAKER, 2)
+    # The answer that made it says what it took in.
+    read = sources_read_of_state(state)
+    assert read is not None and read["recordIds"] == ["src"]
+
+
 async def test_a_check_that_cannot_be_made_says_to_try_again_and_names_nothing(world: World) -> None:
     from app.connectors.api import router
 
