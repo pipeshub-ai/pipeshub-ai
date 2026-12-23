@@ -2619,7 +2619,7 @@ export class UserController {
       // Asked whatever is found, so the time an answer takes says nothing about an address.
       const seesRemoved = await isUserOrgAdmin(
         String(req.user.userId),
-        String(req.user.orgId),
+        String(currentOrgContext().orgId),
       );
       const candidates = this.normalizeEmails(
         emails.filter((email): email is string => typeof email === 'string'),

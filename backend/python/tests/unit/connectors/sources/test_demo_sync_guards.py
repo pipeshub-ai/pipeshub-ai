@@ -169,7 +169,7 @@ async def test_an_account_created_after_the_sync_gets_its_groups_without_another
     fx = load_fixture()
     new, absent = [p for p in fx["people"] if p.get("login") and p.get("groups")][:2]
 
-    async def account(email: str) -> object | None:
+    async def account(email: str, *, raise_on_error: bool) -> object | None:
         # Whoever has no account may hold a row a sync wrote, which is not active.
         return SimpleNamespace(is_active=email == new["email"])
 
@@ -185,6 +185,28 @@ async def test_an_account_created_after_the_sync_gets_its_groups_without_another
     joined = {group.source_user_group_id for group, members in memberships if new["email"] in {m.email for m in members}}
     assert joined == set(new["groups"])
     assert not processor.on_new_records.called
+
+
+@pytest.mark.parametrize("failing", ["get_user_by_email", "get_user_by_user_id"])
+async def test_a_failed_read_ends_the_link_pass_before_it_changes_a_group(failing: str) -> None:
+    async def down(*_: object, raise_on_error: bool = False, **__: object) -> None:
+        if raise_on_error:
+            raise ConnectionError("graph down")
+
+    processor = MagicMock(
+        org_id=ORG_ID, on_new_app_users=AsyncMock(), on_new_user_groups=AsyncMock(),
+        get_user_by_email=AsyncMock(return_value=SimpleNamespace(is_active=True)),
+        get_user_by_user_id=AsyncMock(return_value=None),
+    )
+    setattr(processor, failing, down)
+    connector = _connector(processor)
+    connector.created_by = "installer-1"
+
+    with pytest.raises(ConnectionError):
+        await connector._link_people()
+
+    assert not processor.on_new_app_users.called
+    assert not processor.on_new_user_groups.called
 
 
 # ------------------------------------------------------- restricted records inherit nothing

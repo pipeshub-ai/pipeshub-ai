@@ -459,6 +459,20 @@ describe('PatService', () => {
     })
   })
 
+  it("takes a reason only the server sets as no reason, from the owner and from an administrator", async () => {
+    sinon.stub(OAuthApp, 'findOne').resolves({ clientId: patClientId } as any)
+    mockOAuthTokenService.revokeAccessTokenById.resolves(true)
+    mockOAuthTokenService.revokeAccessTokenByIdForClient.resolves(true)
+
+    for (const reserved of ['owner_removed', 'owner_deactivated']) {
+      await service.revokeToken(orgId, userId, 'tok-1', reserved)
+      await service.adminRevokeToken(orgId, userId, 'tok-1', reserved)
+    }
+
+    expect(mockOAuthTokenService.revokeAccessTokenById.args.map((a: unknown[]) => a[4])).to.deep.equal(['Revoked by owner', 'Revoked by owner'])
+    expect(mockOAuthTokenService.revokeAccessTokenByIdForClient.args.map((a: unknown[]) => a[3])).to.deep.equal(['Revoked by org admin', 'Revoked by org admin'])
+  })
+
   describe('listAllTokens', () => {
     function stubUsersFind(users: any[]) {
       sinon.stub(Users, 'find').returns({

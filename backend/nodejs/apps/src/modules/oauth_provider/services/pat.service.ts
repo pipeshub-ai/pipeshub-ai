@@ -21,6 +21,10 @@ import {
   PatWithSecret,
 } from '../types/oauth.types'
 import { PAT_TOKEN_PREFIX, PAT_APP_CLIENT_ID_PREFIX } from '../constants/constants'
+import {
+  OWNER_DEACTIVATED,
+  OWNER_REMOVED,
+} from '../../../libs/repositories/oauth-token';
 import { getUserRepository } from '../../../libs/repositories/user'
 import { knowledgeLimitSize } from '../types/knowledge_limit';
 import {
@@ -35,6 +39,10 @@ const SECONDS_PER_DAY = 86400
 // non-expiring option. Tokens minted earlier with no expiry keep their
 // stored expiresAt; verification never looks at these values.
 export const DEFAULT_EXPIRY_DAYS = 30
+
+/** The reason a caller gave. The two values that keep a token listed are the server's to set: from a caller they count as none. */
+const callerReason = (reason?: string): string | undefined =>
+  reason === OWNER_REMOVED || reason === OWNER_DEACTIVATED ? undefined : reason;
 
 function patClientId(orgId: string): string {
   return `${PAT_APP_CLIENT_ID_PREFIX}${orgId}`
@@ -273,7 +281,7 @@ export class PatService {
       clientId,
       userId,
       userId,
-      reason ?? 'Revoked by owner',
+      callerReason(reason) ?? 'Revoked by owner',
     )
     if (!revoked) {
       throw new NotFoundError('Personal access token not found')
@@ -419,7 +427,7 @@ export class PatService {
       tokenId,
       clientId,
       adminUserId,
-      reason ?? 'Revoked by org admin',
+      callerReason(reason) ?? 'Revoked by org admin',
     )
     if (!revoked) {
       throw new NotFoundError('Personal access token not found')

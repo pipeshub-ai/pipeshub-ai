@@ -320,28 +320,32 @@ class DemoConnector(BaseConnector):
             self._volume = volume
             self._fixture = None
 
-    async def _account_for(self, email: str) -> object | None:
+    async def _account_for(self, email: str, **read: bool) -> object | None:
         """The org account for *email*, ignoring rows a connector sync wrote.
 
         Syncing an app user the graph has never seen writes a placeholder row
         carrying the fixture's own id and `isActive` false. Only the handler
         that consumes `userAdded` makes a row somebody can sign in as, and it
-        marks it active, so that is what counts as an account here.
+        marks it active, so that is what counts as an account here. With
+        ``raise_on_error=True`` a failed read raises instead of reading as no account.
         """
-        user = await self.data_entities_processor.get_user_by_email(email)
+        user = await self.data_entities_processor.get_user_by_email(email, **read)
         return user if user is not None and user.is_active else None
 
-    async def _installer_app_user(self) -> AppUser | None:
+    async def _installer_app_user(self, **read: bool) -> AppUser | None:
         """The org user who created this connector, as a demo app user.
 
         Added to the groups the fixture marks `installer_joins`, so the person
         who set the demo up sees the shared data without being an Acme persona.
+        With ``raise_on_error=True`` a failed read raises.
         """
         if not self.created_by:
             return None
         try:
-            user = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
+            user = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id, **read)
         except Exception as exc:  # a missing installer only costs them visibility
+            if read.get("raise_on_error"):
+                raise
             self.logger.warning("Could not resolve the connector creator %s: %s", self.created_by, exc)
             return None
         if user is None or not user.email:
@@ -447,10 +451,14 @@ class DemoConnector(BaseConnector):
 
     async def _link_people(self) -> None:
         """The sync's people and groups, for the company it last loaded and the accounts there are now. It waits for
-        nobody: an account still on its way asks for a pass of its own."""
+        nobody: an account still on its way asks for a pass of its own. A failed read ends the pass before it writes:
+        the groups' members are replaced, and whoever could not be read would drop out of them."""
         fx = await self._load_fixture()
-        absent = {p["email"] for p in fx["people"] if p.get("login") and await self._account_for(p["email"]) is None}
-        app_users, installer = await self._sync_people(fx, absent)
+        absent = {
+            p["email"] for p in fx["people"]
+            if p.get("login") and await self._account_for(p["email"], raise_on_error=True) is None
+        }
+        app_users, installer = await self._sync_people(fx, absent, raise_on_error=True)
         await self._sync_groups(fx, app_users, installer)
 
     async def _known_ids(self) -> tuple[set[str], set[str]]:
@@ -539,7 +547,7 @@ class DemoConnector(BaseConnector):
             after = page[-1].id
 
     async def _sync_people(
-        self, fx: Mapping[str, Any], absent: set[str],
+        self, fx: Mapping[str, Any], absent: set[str], **read: bool,
     ) -> tuple[dict[str, AppUser], AppUser | None]:
         """Members as app users. Users whose email matches an org account get
         linked to this app; the rest exist only as authors."""
@@ -554,7 +562,7 @@ class DemoConnector(BaseConnector):
                 title=p.get("title"),
                 is_active=bool(p.get("login")),
             )
-        installer = await self._installer_app_user()
+        installer = await self._installer_app_user(**read)
         if installer is not None:
             app_users["installer"] = installer
         await self.data_entities_processor.on_new_app_users(list(app_users.values()))

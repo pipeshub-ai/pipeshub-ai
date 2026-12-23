@@ -850,6 +850,10 @@ class EntityEventService(BaseEventService):
                 return False
 
             user_id = existing_user.get("id") or existing_user.get("_key")
+            # A removed account that gave up its address keeps the one it got: an update from before, delivered late,
+            # must not take the address, and the source accounts at it, back from the account that has it now.
+            if existing_user.get("isActive") is False and existing_user.get("email") == released_address(str(payload["userId"])):
+                payload = {**payload, "email": existing_user["email"]}
             user_data = {
                 "id": user_id,
                 "userId": payload["userId"],

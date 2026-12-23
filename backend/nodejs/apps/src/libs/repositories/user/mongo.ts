@@ -1192,12 +1192,16 @@ export class MongoUserRepository implements UserRepository {
     tx?: Tx,
   ): Promise<UserDto | null> {
     const session = sessionOf(tx);
-    const row = await Users.findOneAndUpdate(
-      { _id: id, orgId, email, isDeleted: true },
-      { $set: { email: replacement } },
-      { returnDocument: 'after', ...(session ? { session } : {}) },
-    );
-    return row ? dto(row) : null;
+    try {
+      const row = await Users.findOneAndUpdate(
+        { _id: id, orgId, email, isDeleted: true },
+        { $set: { email: replacement } },
+        { returnDocument: 'after', ...(session ? { session } : {}) },
+      );
+      return row ? dto(row) : null;
+    } catch (error) {
+      throw mapMongoError(error);
+    }
   }
 
   async setDisabledByEmailDomain(

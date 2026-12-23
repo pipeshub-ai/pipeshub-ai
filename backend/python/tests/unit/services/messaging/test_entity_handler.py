@@ -556,6 +556,23 @@ class TestUserUpdated:
     """Tests for __handle_user_updated."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("held", "active", "stored"), [
+        ("removed+u-1@removed.invalid", False, "removed+u-1@removed.invalid"),  # gave its address up: keeps what it got
+        ("removed+u-1@removed.invalid", True, "alice@test.com"),  # restored since
+        ("old@test.com", False, "alice@test.com"),
+    ])
+    async def test_a_late_update_leaves_a_given_up_address_alone(self, held: str, active: bool, stored: str) -> None:
+        graph_provider = AsyncMock()
+        graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "user-key-1", "email": held, "isActive": active})
+        svc = _make_entity_service(graph_provider=graph_provider)
+        svc._relink_source_accounts = AsyncMock()
+
+        assert await svc.process_event("userUpdated", {"userId": "u-1", "orgId": "org-1", "email": "alice@test.com"}) is True
+
+        assert graph_provider.batch_upsert_nodes.call_args[0][0][0]["email"] == stored
+        svc._relink_source_accounts.assert_awaited_once_with("org-1", stored, user_key="user-key-1")
+
+    @pytest.mark.asyncio
     async def test_success(self):
         existing_user = {"id": "user-key-1", "_key": "user-key-1"}
 
