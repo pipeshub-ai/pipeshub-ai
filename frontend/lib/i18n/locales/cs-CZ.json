@@ -362,7 +362,7 @@
       "accessKeyPlaceholder": "Zadejte přístupový klíč",
       "secretKeyLabel": "Tajný klíč (volitelné)",
       "secretKeyPlaceholder": "Zadejte tajný klíč",
-      "credentialsHint": "Ponechte obě pole prázdná, chcete-li se ověřovat pomocí IAM role instance EC2/ECS.",
+      "credentialsHint": "Ponechte oba klíče prázdné, chcete-li použít roli IAM podu nebo instance, na které PipesHub běží (EKS, ECS nebo EC2).",
       "credentialsPartialError": "Zadejte přístupový i tajný klíč, nebo ponechte obě pole prázdná a použijte IAM roli instance.",
       "bucketLabel": "Bucket*",
       "bucketPlaceholder": "Zadejte bucket",
@@ -379,7 +379,17 @@
       "baseUrlLabel": "Základní URL (volitelné)",
       "baseUrlPlaceholder": "např. http://localhost:3000/files",
       "saveSuccessFallback": "Konfigurace úložiště byla uložena.",
-      "saveErrorFallback": "Konfiguraci úložiště se nepodařilo uložit."
+      "saveErrorFallback": "Konfiguraci úložiště se nepodařilo uložit.",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "Uloženo. Ponechte prázdné, aby zůstal",
+      "credentialsLabel": "Přihlašovací údaje",
+      "credentialsKeepStored": "Ponechat uložený pár přístupových klíčů",
+      "credentialsEnterNew": "Zadat nový pár přístupových klíčů",
+      "credentialsUseIamRole": "Použít roli IAM podu nebo instance, na které PipesHub běží (EKS, ECS nebo EC2)",
+      "credentialsNewPairPartialError": "Zadejte ID přístupového klíče i tajný přístupový klíč, nebo výše zvolte roli IAM.",
+      "credentialsKeptOnlyForSameBucket": "Uložený pár klíčů zůstává jen pro bucket a oblast, se kterými byl uložen. Zadejte klíče znovu, nebo zvolte roli IAM.",
+      "regionPlaceholder": "např. us-east-1",
+      "reloadFailed": "Uložené nastavení se po uložení nepodařilo načíst. Před dalším uložením stránku znovu načtěte."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -3951,7 +3961,8 @@
         "memories": "Vzpomínky",
         "aiSettings": "Nastavení AI",
         "agentActivity": "Aktivita agentů",
-        "license": "Licence"
+        "license": "Licence",
+        "storage": "Úložiště"
       }
     },
     "actions": {
@@ -7340,6 +7351,39 @@
           "no_subscription": "Není zde nainstalován žádný zakoupený klíč.",
           "generic": "Něco se pokazilo. Zkuste to znovu."
         }
+      }
+    },
+    "storage": {
+      "title": "Úložiště",
+      "subtitle": "Kde PipesHub uchovává nahrané soubory a jejich verze.",
+      "loading": "Načítání nastavení úložiště",
+      "loadFailed": "Nastavení úložiště se nepodařilo načíst.",
+      "retry": "Zkusit znovu",
+      "currentTitle": "Aktuální úložiště",
+      "noneSaved": "Zatím není uloženo žádné úložiště. Soubory jdou do místního úložiště, dokud nějaké neuložíte.",
+      "notSet": "Nenastaveno",
+      "editTitle": "Změnit úložiště",
+      "editDescription": "Nastavení Amazon S3 se před uložením ověří proti bucketu. Tajné klíče se nikdy nezobrazují; ponechte tajný údaj prázdný, aby zůstal uložený.",
+      "save": "Uložit",
+      "saving": "Ukládání…",
+      "saved": "Nastavení úložiště uloženo",
+      "summary": {
+        "provider": "Poskytovatel",
+        "bucket": "Bucket",
+        "region": "Oblast",
+        "credentials": "Přihlašovací údaje",
+        "iamRole": "Role IAM podu nebo instance",
+        "account": "Účet",
+        "connectionString": "Připojovací řetězec (uložen)",
+        "container": "Kontejner",
+        "mountName": "Název připojení",
+        "baseUrl": "Základní URL",
+        "accessKeyPair": "Pár přístupových klíčů (uložen)"
+      },
+      "switchDialog": {
+        "title": "Změnit, kam se ukládají soubory?",
+        "message": "Již nahrané soubory zůstanou, kde jsou: nepřesouvají se ani nekopírují. Nové soubory půjdou do nového úložiště a soubory v aktuálním úložišti nebude možné v PipesHub otevřít ani stáhnout, dokud se k němu nevrátíte.",
+        "confirm": "Změnit úložiště"
       }
     }
   },

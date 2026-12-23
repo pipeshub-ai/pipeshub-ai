@@ -327,7 +327,7 @@
       "accessKeyPlaceholder": "Zugriffsschlüssel eingeben",
       "secretKeyLabel": "Geheimer Schlüssel (optional)",
       "secretKeyPlaceholder": "Geheimen Schlüssel eingeben",
-      "credentialsHint": "Lassen Sie beide Schlüssel leer, um sich mit der IAM-Rolle der EC2-/ECS-Instanz zu authentifizieren.",
+      "credentialsHint": "Lassen Sie beide Schlüssel leer, um die IAM-Rolle des Pods oder der Instanz zu verwenden, auf der PipesHub läuft (EKS, ECS oder EC2).",
       "credentialsPartialError": "Geben Sie Zugriffsschlüssel und geheimen Schlüssel gemeinsam an oder lassen Sie beide leer, um die IAM-Rolle der Instanz zu verwenden.",
       "bucketLabel": "Bucket*",
       "bucketPlaceholder": "Bucket eingeben",
@@ -344,7 +344,17 @@
       "baseUrlLabel": "Basis-URL (optional)",
       "baseUrlPlaceholder": "z.B.: http://localhost:3000/files",
       "saveSuccessFallback": "Speicherkonfiguration gespeichert.",
-      "saveErrorFallback": "Speicherkonfiguration konnte nicht gespeichert werden."
+      "saveErrorFallback": "Speicherkonfiguration konnte nicht gespeichert werden.",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "Gespeichert. Leer lassen, um ihn zu behalten",
+      "credentialsLabel": "Anmeldedaten",
+      "credentialsKeepStored": "Gespeichertes Zugriffsschlüsselpaar behalten",
+      "credentialsEnterNew": "Neues Zugriffsschlüsselpaar eingeben",
+      "credentialsUseIamRole": "IAM-Rolle des Pods oder der Instanz verwenden, auf der PipesHub läuft (EKS, ECS oder EC2)",
+      "credentialsNewPairPartialError": "Geben Sie die Zugriffsschlüssel-ID und den geheimen Zugriffsschlüssel ein, oder wählen Sie oben die IAM-Rolle.",
+      "credentialsKeptOnlyForSameBucket": "Das gespeicherte Schlüsselpaar bleibt nur für den Bucket und die Region erhalten, mit denen es gespeichert wurde. Geben Sie die Schlüssel erneut ein oder wählen Sie die IAM-Rolle.",
+      "regionPlaceholder": "z. B. us-east-1",
+      "reloadFailed": "Die gespeicherten Einstellungen konnten nach dem Speichern nicht gelesen werden. Laden Sie die Seite neu, bevor Sie erneut speichern."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -3705,7 +3715,8 @@
         "memories": "Erinnerungen",
         "aiSettings": "KI-Einstellungen",
         "agentActivity": "Agentenaktivität",
-        "license": "Lizenz"
+        "license": "Lizenz",
+        "storage": "Speicher"
       }
     },
     "actions": {
@@ -7138,6 +7149,39 @@
           "no_subscription": "Hier ist kein gekaufter Schlüssel installiert.",
           "generic": "Etwas ist schiefgelaufen. Versuchen Sie es erneut."
         }
+      }
+    },
+    "storage": {
+      "title": "Speicher",
+      "subtitle": "Wo PipesHub hochgeladene Dateien und ihre Versionen ablegt.",
+      "loading": "Speichereinstellungen werden geladen",
+      "loadFailed": "Die Speichereinstellungen konnten nicht geladen werden.",
+      "retry": "Erneut versuchen",
+      "currentTitle": "Aktueller Speicher",
+      "noneSaved": "Es ist noch kein Speicher gespeichert. Dateien landen im lokalen Speicher, bis Sie einen speichern.",
+      "notSet": "Nicht festgelegt",
+      "editTitle": "Speicher ändern",
+      "editDescription": "Amazon-S3-Einstellungen werden vor dem Speichern am Bucket geprüft. Geheime Schlüssel werden nie angezeigt; lassen Sie ein Geheimnis leer, um das gespeicherte zu behalten.",
+      "save": "Speichern",
+      "saving": "Wird gespeichert…",
+      "saved": "Speichereinstellungen gespeichert",
+      "summary": {
+        "provider": "Anbieter",
+        "bucket": "Bucket",
+        "region": "Region",
+        "credentials": "Anmeldedaten",
+        "iamRole": "IAM-Rolle des Pods oder der Instanz",
+        "account": "Konto",
+        "connectionString": "Verbindungszeichenfolge (gespeichert)",
+        "container": "Container",
+        "mountName": "Mount-Name",
+        "baseUrl": "Basis-URL",
+        "accessKeyPair": "Zugriffsschlüsselpaar (gespeichert)"
+      },
+      "switchDialog": {
+        "title": "Speicherort für Dateien ändern?",
+        "message": "Bereits hochgeladene Dateien bleiben, wo sie sind: Sie werden weder verschoben noch kopiert. Neue Dateien gehen in den neuen Speicher, und Dateien im aktuellen Speicher können in PipesHub erst wieder geöffnet oder heruntergeladen werden, wenn Sie zu ihm zurückwechseln.",
+        "confirm": "Speicher ändern"
       }
     }
   },

@@ -42,6 +42,17 @@ RECORD_INDEXING_TERMINAL: frozenset[str] = frozenset(
 )
 
 
+def indexed_so_far(graph_provider: GraphProviderProtocol, connector_id: str) -> Callable[[], Awaitable[int]]:
+    """``queue_progress`` for a record queued behind its connector's sync: how many of the
+    connector's records indexing is done with."""
+
+    async def count() -> int:
+        records = await graph_provider.fetch_records_by_type(connector_id, "")
+        return sum(1 for r in records if r.get("indexingStatus") in RECORD_INDEXING_TERMINAL)
+
+    return count
+
+
 async def wait_until_record_indexing_completed(
     graph_provider: GraphProviderProtocol,
     connector_id: str,

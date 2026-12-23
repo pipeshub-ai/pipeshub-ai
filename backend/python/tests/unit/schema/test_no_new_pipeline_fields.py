@@ -20,7 +20,7 @@ from app.schema.arango.documents import (
 from app.schema.node_schema_registry import NODE_SCHEMA_REGISTRY, adapt_schema
 
 #: sha256 of the canonical JSON of the stage-state schema as the previous release defined it.
-PREVIOUS_STAGE_STATE_SCHEMA_SHA256 = "ff3652f8412920f8df105e4dac9581380e2c7b4de50e1966fda00e5a10d0bcb7"  # + followersDue, followersAfterKey, superseded, pausedOutput, pausedFingerprint
+PREVIOUS_STAGE_STATE_SCHEMA_SHA256 = "7793ca15f896f735478c9d1d2b13b34d7c5cb14ef3b4d56a7a9d1b4677aafe8a"  # + followersDue, followersAfterKey, superseded, pausedOutput, pausedFingerprint, forceId, forceAnswered
 
 STAGE_STATE_PROPERTIES = frozenset({
     "attempt", "blocksDigest", "connectorId", "fingerprint", "finishedAtMs", "force", "hasImages", "hasTables",
@@ -33,6 +33,9 @@ STAGE_STATE_PROPERTIES = frozenset({
     # A paid output a pause could not keep in the pause budget (the KV store was down, so it cannot live there). Optional; a
     # release without them accepts the row (additionalProperties) and ignores them.
     "pausedOutput", "pausedFingerprint",
+    # The forced request of the last claim (the sweep sends its job again from here), and the latest ones a run has answered, so
+    # that a copy left over does not run again. Optional; a release without them accepts the row and ignores them, as above.
+    "forceId", "forceAnswered",
 })
 
 #: The record schema's property names: the previous release's, and the ones this release only accepts.

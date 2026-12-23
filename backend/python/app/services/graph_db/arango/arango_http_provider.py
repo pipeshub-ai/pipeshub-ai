@@ -579,6 +579,11 @@ _OWED_SCHEMA_FIELDS = (*sorted(OWED_MARKER_FIELDS), DUPLICATE_RECONCILE_TOKEN_FI
 # Candidates per permitted-records query; see _walk_permitted_windows.
 _PERMITTED_WALK_CHUNK = 100
 _RECORDS_ORG_KEY_INDEX = "records_org_key"
+# The index a read of one repository (an organisation and a record group) is served by, found by its definition (``_repository_hint``).
+_REPOSITORY_INDEX_FIELDS = {
+    CollectionNames.RECORDS.value: ["orgId", "recordGroupId", "indexingStatus"],
+    CollectionNames.BLOCKS.value: ["orgId", "recordGroupId", "_key"],
+}
 # At 1000 groups a pass, far more duplicates than a race leaves.
 _DEDUPE_MAX_PASSES = 10_000
 _RECORDS_ORG_EXTRACTION_INDEX = "records_org_extraction_status"
@@ -4237,6 +4242,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return None
         return self._index_names[cache_key]
 
+    async def _repository_hint(self, collection: str, fields: Collection[str], bind_vars: dict[str, Any]) -> str:
+        """The ``OPTIONS`` that has a read of one repository (its ``fields`` name an organisation and a record group) use the collection's index on the two, its
+        name added to ``bind_vars``; empty for any other read and where the index is not there yet. Left to itself the optimizer takes an index that
+        holds only the organisation, or the record type, as its estimates happen to stand, and reads the organisation. Not forced: a read that must answer."""
+        index_fields = _REPOSITORY_INDEX_FIELDS.get(collection)
+        if index_fields is None or not {"orgId", "recordGroupId"} <= set(fields):
+            return ""
+        name = await self._index_name_by_fields(collection, index_fields)
+        if name is None:
+            return ""
+        bind_vars["repository_index"] = name
+        return "OPTIONS { indexHint: @repository_index }"
+
     def _index_hint_failed(self, error: Exception, cache_key: tuple[str, tuple[str, ...], bool]) -> bool:
         """Whether ``error`` is the server refusing a forced index hint (error 1577: the index is gone, or has another name since a rebuild). The remembered
         name is dropped, so the next call looks the index up again, and the caller skips the scan for this pass."""
@@ -6919,6 +6937,20 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="find_uncalled_blocks")
             return [], None
 
+    async def get_code_file_ids(self, org_id: str, record_group_id: str) -> list[str]:
+        """See IGraphDBProvider.get_code_file_ids."""
+        filters = {"orgId": org_id, "recordGroupId": record_group_id, "recordType": RecordTypes.CODE_FILE.value}
+        conditions, bind_vars = self._filter_conditions(filters)
+        rows = await self.http_client.execute_aql(
+            f"""
+            FOR doc IN {CollectionNames.RECORDS.value} {await self._repository_hint(CollectionNames.RECORDS.value, filters, bind_vars)}
+                FILTER {" AND ".join(conditions)}
+                RETURN doc._key
+            """,
+            bind_vars=bind_vars,
+        )
+        return list(rows or [])
+
     async def get_file_paths_for_records(
         self,
         org_id: str,
@@ -6933,8 +6965,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         # source file that arrived without a codeFiles node -- a .py uploaded to
         # a KB is a plain FILE record, and dispatch is by extension, so it still
         # gets parsed and projected. referencedNames is only on codeFiles.
+        # The hint: for a long list the optimizer reads every record of the organisation instead of the ones asked about.
         query = f"""
-        FOR record IN {CollectionNames.RECORDS.value}
+        FOR record IN {CollectionNames.RECORDS.value} OPTIONS {{ indexHint: "{_RECORDS_ORG_KEY_INDEX}" }}
             FILTER record.orgId == @orgId
                AND record._key IN @record_ids
             LET codeFile = DOCUMENT({CollectionNames.CODE_FILES.value}, record._key)
@@ -7120,7 +7153,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         conditions, bind_vars = self._filter_conditions(filters, in_filters)
         filter_clause = f"FILTER {' AND '.join(conditions)}" if conditions else ""
         query = f"""
-        FOR doc IN {collection}
+        FOR doc IN {collection} {await self._repository_hint(collection, filters or (), bind_vars)}
             {filter_clause}
             COLLECT WITH COUNT INTO count
             RETURN count
@@ -7181,12 +7214,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             )
         else:
             return_expr = "doc"
-        query = f"""
-        FOR doc IN {collection}
-            FILTER {" AND ".join(conditions)}
-            RETURN {return_expr}
-        """
         try:
+            query = f"""
+            FOR doc IN {collection} {await self._repository_hint(collection, filters or (), bind_vars)}
+                FILTER {" AND ".join(conditions)}
+                RETURN {return_expr}
+            """
             return await self.http_client.execute_aql(
                 query, bind_vars=bind_vars, txn_id=transaction
             ) or []
@@ -12365,8 +12398,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return_expr = "doc"
 
             newline = "\n                "
+            # The code symbols of one repository: their index ends with the key, so a page is a range of it. Other collections choose for themselves.
+            hint = await self._repository_hint(collection, filters or (), bind_vars) if collection == CollectionNames.BLOCKS.value else ""
             query = f"""
-            FOR doc IN @@collection
+            FOR doc IN @@collection {hint}
                 {filter_aql}
                 {newline.join(condition_lines)}
                 {sort_aql}
