@@ -143,7 +143,7 @@ from app.harness.skills.pinned_labels import (
 )
 from app.harness.step_display import GatewaySteps
 from app.harness.tool_provenance import added_rules
-from app.harness.web_reachability import PageReview
+from app.harness.web_reachability import PageReview, SitesOnRecord
 from app.harness.websites import LiveFlowHold, RunSites, sites_instructions
 from app.harness.workspace.node_store import (
     NodeKeyProvider,
@@ -815,7 +815,7 @@ class PipesHubEngineAssembler:
             live = LiveFlowHold(sites, egress_control, shelf, log)
             runtime = dataclasses.replace(
                 runtime,
-                sites=live.sites,
+                sites=SitesOnRecord(live.sites, PageReview(org_reachability(policy), log=log), attempt.append),
                 egress_flow=live.narrow,
                 instructions=runtime.instructions
                 + sites_instructions(told)

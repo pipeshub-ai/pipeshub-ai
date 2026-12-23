@@ -62,7 +62,7 @@ from tests.support.knowledge_publications import (
 from .fakes import FakeBlobStore, FakeGraphProvider
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Iterator
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 
     from app.harness.knowledge.service import KnowledgePublications
 
@@ -701,12 +701,14 @@ async def test_an_image_edited_from_one_whose_sources_are_not_known_stays_with_i
     assert request_sources(state) is None
 
 
-async def test_an_image_edited_twice_at_once_has_the_sources_both_times(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+async def _edited_twice_at_once(
+    world: World, monkeypatch: pytest.MonkeyPatch, sources: list[str] | None, second_stored: Callable[[str], Awaitable[None]],
+) -> str:
     """The second edit is stored while the first still waits to learn what the picture was made from."""
     from app.agents.actions.image_generator import image_generator as images
     from app.services.artifact_registry.lineage import LineageTracker
 
-    picture = await world.make(["src"], name="chart.png")
+    picture = await world.make(sources, name="chart.png")
     await world.give(picture)
     state = {
         "org_id": ORG, "user_id": "maker", "conversation_id": "conv-2", "all_tool_results": [],
@@ -734,12 +736,32 @@ async def test_an_image_edited_twice_at_once_has_the_sources_both_times(world: W
         ok, _ = await images.ImageGenerator(state).generate_image("in red", file_name="chart", record_id=picture)
         assert ok
         await uploads[0]
-        assert await world.content(picture, READER, 2) == b"second edit"
-        world.lose(user_id="reader")
-        assert not await world.opens(picture, READER, 2)
+        await second_stored(picture)
         answer.set()
         assert (await first)[0]
         await uploads[1]
+    return picture
+
+
+async def test_an_image_edited_twice_at_once_has_the_sources_both_times(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def second_stored(picture: str) -> None:
+        assert await world.content(picture, READER, 2) == b"second edit"
+        world.lose(user_id="reader")
+        assert not await world.opens(picture, READER, 2)
+
+    picture = await _edited_twice_at_once(world, monkeypatch, ["src"], second_stored)
+    assert not await world.opens(picture, READER, 3)
+
+
+async def test_two_edits_at_once_of_an_image_with_unknown_sources_both_stay_with_its_maker(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def second_stored(picture: str) -> None:
+        assert await world.content(picture, MAKER, 2) == b"second edit"
+        assert not await world.opens(picture, READER, 2)
+
+    picture = await _edited_twice_at_once(world, monkeypatch, None, second_stored)
+    assert await world.opens(picture, MAKER, 3)
     assert not await world.opens(picture, READER, 3)
 
 

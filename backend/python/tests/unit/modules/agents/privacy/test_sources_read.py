@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from app.agents.agent_loop.artifact_provenance import answer_sources_read
 from app.agents.agent_loop.hooks.citations import CitationCollector
 from app.agents.agent_loop.protocol.formatter import AGUIFormatter, LegacyFormatter
 from app.agents.agent_loop.respond import AnswerFinalizer
@@ -155,6 +156,12 @@ class TestWhichToolsNameAllTheyShow:
         own_words = {"ask_user_question", "final_answer", "web_search", "fetch_url"}
         assert _node_list("OPEN_TOOLS") - own_words <= no_content | public
 
+    @pytest.mark.parametrize("name", ["QUIET_TOOLS", "TOLD_TOOLS", "OPEN_TOOLS", "RECORD_TOOLS", "LISTING_TOOLS", "SUB_AGENT_TOOLS"])
+    def test_node_and_the_service_count_the_same_tools_as_named(self, name: str) -> None:
+        for tool in _node_list(name) - {"ask_user_question", "final_answer", "web_search", "fetch_url"}:
+            read = answer_sources_read({"all_tool_results": [{"tool_name": tool, "status": "success"}]})
+            assert read["complete"] is True, tool
+
 
 class TestTheAnswerCarriesIt:
     async def test_an_uncited_answer_carries_what_its_search_read(self) -> None:
@@ -165,7 +172,7 @@ class TestTheAnswerCarriesIt:
             event_sink=_Sink(),
         )
         assert result["citations"] == []
-        assert result["sourcesRead"] == {"recordIds": [_PRIVATE], "complete": True}
+        assert result["sourcesRead"] == {"recordIds": [_PRIVATE], "complete": True, "callsCounted": True}
 
     async def test_an_answer_that_used_code_says_that_its_list_names_all(self) -> None:
         context = make_context()
@@ -174,20 +181,31 @@ class TestTheAnswerCarriesIt:
         result = await AnswerFinalizer(context, CitationCollector(context)).run(
             agent_success=True, agent_error=None, agent_output="Done.", streamed_answer="Done.", event_sink=_Sink(),
         )
-        assert result["sourcesRead"] == {"recordIds": [_PRIVATE], "complete": True, "allNamed": True}
+        assert result["sourcesRead"] == {"recordIds": [_PRIVATE], "complete": True, "allNamed": True, "callsCounted": True}
 
-    @pytest.mark.parametrize(("label", "says"), [({"complete": False, "sources": []}, True), ({"complete": True, "sources": []}, False)])
-    async def test_it_is_left_unsaid_where_the_answer_s_label_says_it(
-        self, monkeypatch: pytest.MonkeyPatch, label: dict, says: bool,
-    ) -> None:
-        monkeypatch.setattr("app.agents.agent_loop.respond.request_label", lambda _context: label)
+    @pytest.mark.parametrize(("calls", "complete"), [
+        ([("mcp_tracker_1__get_issue", "success")], False),
+        ([("mcp_tracker_1__get_issue", "success"), ("knowledgegraph__search", "success")], False),
+        ([("knowledgegraph__search", "success"), ("mcp_tracker_1__get_issue", "success")], False),
+        ([("mcp_tracker_1__get_issue", "error")], False),
+        ([("jira__get_issue", "success")], False),
+        ([("internal_exploration_agent", "success"), ("knowledgegraph__search", "success")], True),
+        ([("internal_exploration_agent", "success"), ("jira__get_issue", "success")], False),
+        ([("knowledgegraph__search", "success"), ("dynamic__web_search", "success")], True),
+        ([("list_toolsets", "success"), ("search_tools", "success"), ("calculator__evaluate_expression", "success")], True),
+        ([("date_calculator__parse_holiday_dates", "success"), ("image_generator__generate_image", "success")], True),
+        # A call that waits to be allowed, or was refused, ran nothing: it is not among the results.
+        ([], True),
+    ])
+    async def test_a_list_is_whole_only_where_every_call_names_what_it_read(self, calls: list, complete: bool) -> None:
         context = make_context()
         context.tool_state["final_results"] = [_BLOCK]
-        context.tool_state["all_tool_results"] = [{"tool_name": "run_code", "status": "success"}]
+        context.tool_state["all_tool_results"] = [{"tool_name": name, "status": status} for name, status in calls]
         result = await AnswerFinalizer(context, CitationCollector(context)).run(
             agent_success=True, agent_error=None, agent_output="Done.", streamed_answer="Done.", event_sink=_Sink(),
         )
-        assert ("allNamed" in result["sourcesRead"], result["label"]) == (says, label)
+        read = {key: value for key, value in result["sourcesRead"].items() if key != "allNamed"}
+        assert read == {"recordIds": [_PRIVATE], "complete": complete, "callsCounted": True}
 
     async def test_a_stopped_answer_carries_it_too(self) -> None:
         context = make_context()
@@ -197,14 +215,14 @@ class TestTheAnswerCarriesIt:
             event_sink=_Sink(), agent_cancelled=True,
         )
         assert result["status"] == "stopped"
-        assert result["sourcesRead"] == {"recordIds": [_PRIVATE], "complete": True}
+        assert result["sourcesRead"] == {"recordIds": [_PRIVATE], "complete": True, "callsCounted": True}
 
     async def test_an_answer_whose_tools_read_no_record_says_so(self) -> None:
         context = make_context()
         result = await AnswerFinalizer(context, CitationCollector(context)).run(
             agent_success=True, agent_error=None, agent_output="Yes.", streamed_answer="Yes.", event_sink=_Sink(),
         )
-        assert result["sourcesRead"] == {"recordIds": [], "complete": True}
+        assert result["sourcesRead"] == {"recordIds": [], "complete": True, "callsCounted": True}
 
 
 class TestNeverForwarded:

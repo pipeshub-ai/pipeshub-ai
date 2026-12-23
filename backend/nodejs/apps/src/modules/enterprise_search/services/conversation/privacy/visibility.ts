@@ -67,6 +67,7 @@ import {
 import {
   ANSWER_LOST,
   ANSWER_UNCONFIRMED,
+  ANSWER_UNNAMED,
   REDACTED,
   beforeDeadline,
   hasUnnamedResults,
@@ -131,6 +132,7 @@ export type Verdict = 'visible' | 'consented' | 'hidden' | 'unchecked';
 
 export type HiddenReason =
   | 'sources'
+  | 'unnamed'
   | 'personal'
   | 'parent'
   | 'agent'
@@ -6277,6 +6279,9 @@ const HIDDEN_UNCHECKED =
 const NOT_THEIRS = {
   no_access:
     "You can't see this answer. It used content you don't have access to.",
+  // What it was made from is not all known, and never will be: trying again changes nothing.
+  [ANSWER_UNNAMED.reason]:
+    "You can't see this answer. It used content you don't have access to.",
   // Read with the asker's own sign-in, tools or skills, or by a service agent on them: whose access, never what.
   personal:
     "You can't see this answer. It was made with the access of the person who asked.",
@@ -6292,6 +6297,7 @@ const notTheirsReason = (
 ): NotTheirs => {
   if (reason === 'personal' || reason === 'agent' || reason === 'deleted')
     return reason;
+  if (reason === 'unnamed') return ANSWER_UNNAMED.reason;
   // Stopped before its label came, or before the label was whole (the run's last event never came), so nothing says
   // what the kept text was made from: its asker stopped it.
   if (
@@ -6873,7 +6879,7 @@ export async function readerView<M extends object>(
       // The per-record view, of an answer no label decided, says it as it always did.
       return hiddenRowFor(row, {
         verdict: reason === ANSWER_UNCONFIRMED.reason ? 'unchecked' : 'hidden',
-        reason: 'sources',
+        reason: reasonOfView(view),
       }) as M;
     }
     const checked = withCheckedReply(shown, replies);
@@ -7073,6 +7079,14 @@ const hiddenByView = (
   return marker.reason === ANSWER_UNCONFIRMED.reason ? 'unchecked' : 'hidden';
 };
 
+/** Why the per-record view hid an answer: what it used is not all known, for good (`ANSWER_UNNAMED`), or a source. */
+const reasonOfView = (view: Plain): 'sources' | 'unnamed' => {
+  const marker = view.answerHidden;
+  return isPlain(marker) && marker.reason === ANSWER_UNNAMED.reason
+    ? 'unnamed'
+    : 'sources';
+};
+
 /** Whether something this read asked the access service got no answer, so what it left unknown may be known later. */
 const checkFailedIn = (known: Readable): boolean =>
   (known.unsettled?.size ?? 0) > 0 || (known.publishedUnread?.size ?? 0) > 0;
@@ -7225,7 +7239,9 @@ function withoutLabels<M extends object>(
     const id = idOf(row._id);
     const viewed = hiddenByView(view as unknown as Plain);
     let hidden = viewed;
-    let reason: 'sources' | 'parent' = 'sources';
+    let reason: 'sources' | 'unnamed' | 'parent' = reasonOfView(
+      view as unknown as Plain,
+    );
     // Unknown although the check answered: what the answer was given is not all named, and trying again changes nothing.
     if (
       another &&
@@ -7234,6 +7250,7 @@ function withoutLabels<M extends object>(
     ) {
       if (hasUnnamedResults(row)) {
         hidden = 'hidden';
+        reason = 'unnamed';
       } else if (before === 'hidden' || viewed === undefined) {
         hidden = before;
         reason = 'parent';

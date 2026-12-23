@@ -472,8 +472,8 @@ describe("another person's answer a reader may see, in a build whose answers car
     tools: [{ toolName: 'read', toolResult: { title: 'TOOL-OUTPUT' } }],
     parts: [
       { type: 'text', content: 'Let me look.', runId: RUN },
-      { type: 'tool_call', toolCallId: 'c1', toolName: 'read', status: 'completed', resultPreview: 'TOOL-OUTPUT', runId: RUN },
-      { type: 'tool_call', toolCallId: 'c2', toolName: 'read', status: 'completed', resultPreview: 'TOOL-OUTPUT', runId: RUN },
+      { type: 'tool_call', toolCallId: 'c1', toolName: 'knowledgegraph__lookup_record', status: 'completed', resultPreview: 'TOOL-OUTPUT', runId: RUN },
+      { type: 'tool_call', toolCallId: 'c2', toolName: 'knowledgegraph__lookup_record', status: 'completed', resultPreview: 'TOOL-OUTPUT', runId: RUN },
       { type: 'text', content: 'Launches go out on Tuesdays.', isFinal: true, runId: RUN },
     ],
     unavailableTools: [{ kind: 'toolset', instanceId: 'inst-1', displayName: 'Tracker', name: 'tracker', problem: 'not_configured', userCanConnect: true, needed: true }],

@@ -119,6 +119,23 @@ async def test_wp96_port_1_each_result_rides_its_provenance_record() -> None:
     assert provenance_from_wire(data["provenance"]) == ResultProvenance("principals", "first_party", (RecordRef("rec-1"),))
 
 
+async def test_wp96_port_1b_a_connector_call_that_went_out_and_failed_says_so_and_asks_no_more() -> None:
+    """What approvals read of a failure is unchanged; the record's rule says that its error is not named (``unnamed_reads``)."""
+    stamp = ProvenanceStamp({"tracker__get": CONNECTOR_RULE, "mcp__get": MCP_RULE}, journal=True)
+
+    def rule(execution: ToolExecution, name: str = "tracker__get") -> tuple[object, object]:
+        data = cast("dict[str, Any]", stamp.stamp(name, "tracker@1/get", "inv-1", execution).events[-1].data)
+        return data["rule"], provenance_from_wire(data["provenance"])
+
+    assert rule(ToolExecution("ok", "found")) == ("connector", ResultProvenance("unknown", "first_party", ()))
+    for failed in (ToolExecution("error", "Bad credentials", error_code="failed"), ToolExecution("timeout", "late", error_code="timeout")):
+        assert rule(failed) == ("connector_failed", ResultProvenance("public", "first_party", ()))
+    # Refused before it went out: it has no error code.
+    assert rule(ToolExecution("error", "not approved")) == ("connector", ResultProvenance("public", "first_party", ()))
+    # An MCP server's errors are not known already.
+    assert rule(ToolExecution("error", "no", error_code="failed"), "mcp__get")[0] == "mcp"
+
+
 def test_wp96_port_2_a_granted_tool_without_a_rule_is_refused() -> None:
     registry = _registry()
     effects = {"docs__search": classify_tool_effect("docs__search", [Tag("category", "read")])}

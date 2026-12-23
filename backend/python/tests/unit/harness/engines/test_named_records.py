@@ -50,7 +50,7 @@ from app.harness.labels import (
     unknown_label,
 )
 from app.harness.presentation import PipesHubPresenter
-from app.harness.web_reachability import PageReview, mark_org_only_reads
+from app.harness.web_reachability import PageReview, SitesOnRecord, mark_org_only_reads
 from app.models.entities import ArtifactType
 from app.modules.agents.privacy.ledger import remember_named
 from app.services.artifact_registry.access import ArtifactNotFoundError
@@ -73,6 +73,8 @@ from harness_core.kernel.hooks.middleware.context import (
 from harness_core.kernel.hooks.registry import HookRegistry
 from harness_core.logs import HarnessLog
 from harness_core.memories import MEMORY_LABEL_PREFIX
+from harness_core.provenance.stamp import PROVENANCE_EVENT
+from harness_core.sandbox.types import EgressDestination
 from harness_core.security.labels import SourceLabel, file_records, named_records
 from harness_core.security.reachability import PublicReachability
 from harness_core.testing.contracts.source_ledger import (
@@ -104,7 +106,7 @@ from tests.unit.harness.pinning.support import EngineRig, PendingHold
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Sequence
 
     from harness_core.journal.types import NewEvent
 
@@ -969,6 +971,78 @@ async def _runs_code(hooks: HookRegistry, *tags: Tag, denied: bool = False) -> N
 def _whole(turn: _Turn) -> tuple[bool, bool, bool]:
     """Whether the run, a file made now and an answer written now each name all that reached them."""
     return turn.every() is not None, request_sources(turn.state) is not None, turn.presenter._answer_sources() is not None
+
+
+def _called(stream: Stream, run_id: str, rule: str, status: str) -> None:
+    """A connector's call of ``run_id``, journaled with the rule its record names."""
+    _intent(stream, run_id, "inv-c", "tracker@1/get")
+    _outcome(stream, run_id, "inv-c", status)
+    provenance = {"readers": "public", "integrity": "first_party", "sources": []}
+    _ = stream.add(PROVENANCE_EVENT, {"invocationId": "inv-c", "toolId": "tracker@1/get", "rule": rule, "provenance": provenance}, run_id=run_id)
+
+
+@pytest.mark.parametrize("run", [EARLIER, ENGINE], ids=["an-earlier-turn-s", "this-run-s"])
+def test_a_connector_call_that_failed_leaves_the_session_s_later_files_unnamed_and_approvals_as_they_were(run: str) -> None:
+    def ledger(*rules: str) -> SessionSourceLedger:
+        stream, sessions = Stream(), SessionSourceLedger()
+        for admitted in (EARLIER, ENGINE):
+            _admit(stream, admitted, "p_alice")
+        PipesHubLedgerWorld().recorded(stream, ENGINE, "inv-1", ["rec-1"])
+        for rule in rules:
+            _called(stream, run, rule, "error")
+        sessions.apply(stream.events)
+        return sessions
+
+    # One refused before it went out keeps the plain rule.
+    for named in (ledger(), ledger("connector")):
+        assert not named.unnamed_reads(ENGINE)
+        assert named.every_source(ENGINE, accounted=adds_no_content) == {"rec-1"}
+    failed = ledger("connector_failed")
+    assert failed.unnamed_reads(ENGINE)
+    assert failed.every_source(ENGINE, accounted=adds_no_content) is None and file_records(failed, ENGINE) is None
+    assert failed.context_label(ENGINE)["unnamedReads"] is True
+    assert failed.label_for(ENGINE) == ledger().label_for(ENGINE)
+
+
+@pytest.mark.parametrize(("entries", "sites", "said"), [
+    (["wiki.example.com"], ("docs.example.com",), True),
+    (None, ("docs.example.com",), True),
+    ([], ("docs.example.com",), False),
+    (["wiki.example.com"], (), False),
+], ids=["own-addresses", "unread", "none-declared", "no-website"])
+async def test_an_engine_turn_that_is_given_websites_leaves_the_run_unnamed_where_the_organization_has_addresses(
+    entries: list[str] | None, sites: tuple[str, ...], said: bool,
+) -> None:
+    """Nothing records what its shell reads there. The run says it before the turn, once."""
+
+    async def reachability() -> PublicReachability:
+        if entries is None:
+            raise RuntimeError("not read")
+        return PublicReachability.of(entries)
+
+    async def bound() -> tuple[EgressDestination, ...]:
+        return tuple(EgressDestination(host, (443,)) for host in sites)
+
+    stream, ledger = Stream(), SessionSourceLedger()
+    _admit(stream, ENGINE, "p_alice")
+    PipesHubLedgerWorld().recorded(stream, ENGINE, "inv-1", ["rec-1"])
+    ledger.apply(stream.events)
+    before = ledger.label_for(ENGINE)
+    journaled: list[NewEvent] = []
+
+    async def append(events: Sequence[NewEvent]) -> None:
+        journaled.extend(events)
+
+    run_sites = SitesOnRecord(bound, PageReview(reachability), append)
+    for _turn in range(2):
+        assert [d.host for d in await run_sites()] == list(sites)
+    assert len(journaled) == said
+    for event in journaled:
+        _ = stream.add(event.type, dict(event.data), run_id=ENGINE)
+    ledger.apply(stream.events)
+    assert ledger.unnamed_reads(ENGINE) is said
+    assert (file_records(ledger, ENGINE) is None) is said
+    assert ledger.label_for(ENGINE) == before
 
 
 OWN_PAGES = [

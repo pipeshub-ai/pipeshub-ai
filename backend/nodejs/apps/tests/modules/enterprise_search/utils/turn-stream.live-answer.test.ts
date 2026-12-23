@@ -53,7 +53,7 @@ const withLive = (live: LiveAnswer | undefined): sinon.SinonSpy => {
   return liveAnswer
 }
 
-const toolStart = (toolCallId: string, extra: Record<string, unknown> = {}) => ({ runId: RUN, toolCallId, toolCallName: 'search', ...extra })
+const toolStart = (toolCallId: string, extra: Record<string, unknown> = {}) => ({ runId: RUN, toolCallId, toolCallName: 'knowledgegraph__search', ...extra })
 
 /** The newest of what was recorded. */
 const last = <T>(list: readonly T[]): T | undefined => list[list.length - 1]
@@ -336,9 +336,9 @@ describe('the answer as it is written, for the run extension (liveAnswer)', () =
     expect(live.steps[0]).to.deep.equal([])
     expect(live.steps[1]).to.deep.equal([
       { type: 'text', content: 'Let me check.' },
-      { type: 'tool_call', toolCallId: 'c1', toolName: 'search', status: 'blocked', displayName: 'Searched' },
+      { type: 'tool_call', toolCallId: 'c1', toolName: 'knowledgegraph__search', status: 'blocked', displayName: 'Searched' },
     ])
-    expect(live.steps[2]).to.deep.include({ type: 'tool_call', toolCallId: 'c1', toolName: 'search', status: 'completed', displayName: 'Searched', resultSummary: '3 files' })
+    expect(live.steps[2]).to.deep.include({ type: 'tool_call', toolCallId: 'c1', toolName: 'knowledgegraph__search', status: 'completed', displayName: 'Searched', resultSummary: '3 files' })
     expect(live.steps[live.steps.length - 1]).to.have.length(2)
     expect(live.texts[live.texts.length - 1]).to.equal('Found it.')
   })
@@ -359,11 +359,11 @@ describe('the answer as it is written, for the run extension (liveAnswer)', () =
       expect(live.steps.length).to.be.greaterThan(0)
       expect(live.steps).to.deep.include([
         { type: 'text', content: 'Let me check.' },
-        { type: 'tool_call', toolCallId: 'c1', toolName: 'search', status: 'blocked', displayName: 'Searched' },
+        { type: 'tool_call', toolCallId: 'c1', toolName: 'knowledgegraph__search', status: 'blocked', displayName: 'Searched' },
       ])
       expect(last(live.steps)).to.deep.equal([
         { type: 'text', content: 'Let me check.' },
-        { type: 'tool_call', toolCallId: 'c1', toolName: 'search', status: 'completed', displayName: 'Searched', resultSummary: '3 files' },
+        { type: 'tool_call', toolCallId: 'c1', toolName: 'knowledgegraph__search', status: 'completed', displayName: 'Searched', resultSummary: '3 files' },
       ])
       expect(last(live.texts)).to.equal('Found it.')
       const [turnRun] = liveAnswer.firstCall.args as unknown as [{ replaces?: unknown; editedQuestion?: unknown }]
@@ -390,6 +390,61 @@ describe('the answer as it is written, for the run extension (liveAnswer)', () =
       expect(turnRun.editedQuestion).to.equal('What changed, in one line?')
       expect(last(live.steps)).to.have.length(2)
       expect(last(live.texts)).to.equal('One line.')
+    })
+  }
+
+  for (const flow of flows) {
+    describe(`${flow.name}: a call whose result nothing names`, () => {
+      const TOOL = { toolCallName: 'mcp_tracker__list' }
+      const result = (status: string) => ({ runId: RUN, toolCallId: 'm1', status, resultSummary: 'x' })
+      /** What the others were told of a run that says 'Before.', then does `during`, then writes. */
+      const told = async (during: Array<[string, Record<string, unknown>]>) => {
+        const live = recordingLive()
+        withLive(live)
+        const run = await startStream(flow)
+        run.ai.send('TEXT_MESSAGE_CONTENT', delta('Before.'))
+        for (const [type, frame] of during) run.ai.send(type, frame)
+        run.ai.send('TEXT_MESSAGE_CONTENT', delta('After.', { messageId: 'm2' }))
+        run.ai.send('RUN_FINISHED', finalAnswer('After.'))
+        run.ai.finish()
+        await run.res.ended
+        // The asker's own answer and frames are as ever.
+        expect(run.answer()?.content).to.equal('After.')
+        return live
+      }
+      const search: Array<[string, Record<string, unknown>]> = [
+        ['TOOL_CALL_START', toolStart('c1')],
+        ['TOOL_CALL_RESULT', { runId: RUN, toolCallId: 'c1', status: 'completed', resultSummary: '3 files' }],
+      ]
+      const start: [string, Record<string, unknown>] = ['TOOL_CALL_START', toolStart('m1', TOOL)]
+
+      it('nothing more is told from its start on, before or after a search, answered or failed', async () => {
+        for (const status of ['completed', 'failed']) {
+          const call: Array<[string, Record<string, unknown>]> = [start, ['TOOL_CALL_RESULT', result(status)]]
+          for (const during of [call, [...search, ...call], [...call, ...search]]) {
+            const live = await told(during)
+            expect(live.texts).to.include('Before.')
+            expect(live.texts.join(' ')).to.not.include('After')
+            expect(JSON.stringify(live.steps)).to.not.include('mcp_tracker')
+            expect(live.ends).to.deep.equal(['complete'])
+          }
+        }
+      })
+
+      it('one that was refused, or still waits to be allowed, ran nothing', async () => {
+        for (const status of ['blocked', 'awaiting_approval'])
+          expect(last((await told([start, ['TOOL_CALL_RESULT', result(status)]])).texts), status).to.equal('After.')
+      })
+
+      it('one that waited and was then allowed counts from its result on', async () => {
+        const live = await told([start, ['TOOL_CALL_RESULT', result('awaiting_approval')], ['TOOL_CALL_RESULT', result('completed')]])
+        expect(live.texts.join(' ')).to.not.include('After')
+      })
+
+      it("a sub-agent's counts as the run's own", async () => {
+        const live = await told([['TOOL_CALL_START', { runId: 'run-child', parentRunId: RUN, toolCallId: 'm1', ...TOOL }]])
+        expect(live.texts.join(' ')).to.not.include('After')
+      })
     })
   }
 

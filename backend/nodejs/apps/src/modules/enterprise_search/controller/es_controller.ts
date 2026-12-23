@@ -3554,7 +3554,7 @@ async function regenerateAnswersInternal(
       );
       if (liveAnswer) {
         tellLiveAnswer(() => {
-          liveAnswer.text(contentAccumulator.getLiveAnswer());
+          contentAccumulator.tell(liveAnswer);
         }, liveConversationId);
       }
     });

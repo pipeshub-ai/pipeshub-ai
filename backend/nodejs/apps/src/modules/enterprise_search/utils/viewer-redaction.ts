@@ -100,6 +100,14 @@ export const ANSWER_UNCONFIRMED = {
   redacted: true,
   reason: 'access_check_unavailable',
 } as const;
+/**
+ * Marker on someone else's answer whose run used something nothing names (a connector's or an MCP server's result, code
+ * whose service did not say what it was given): no check can tell who may read it, now or later.
+ */
+export const ANSWER_UNNAMED = {
+  redacted: true,
+  reason: 'sources_not_known',
+} as const;
 const ANSWER_LOST_TEXT =
   "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
 const SEARCH_OUTSIDE_LIMIT_TEXT =
@@ -1098,7 +1106,8 @@ export const withShownProvenance = async <M extends object>(
 };
 
 // A classified failure is stored as the turn's answer with type `error`, and still carries what it said.
-type HiddenMarker = typeof ANSWER_LOST | typeof ANSWER_UNCONFIRMED;
+type HiddenMarker =
+  typeof ANSWER_LOST | typeof ANSWER_UNCONFIRMED | typeof ANSWER_UNNAMED;
 
 const isAnswer = (m: ViewerMessage): boolean =>
   m.messageType === 'bot_response' || m.messageType === 'error';
@@ -1147,10 +1156,11 @@ const withoutRunIds = (
 /** What the hidden answer keeps: who, when and which message, never what was said. */
 const hiddenAnswer = (
   m: object,
-  marker: typeof ANSWER_LOST | typeof ANSWER_UNCONFIRMED,
+  marker: HiddenMarker,
 ): Record<string, unknown> => ({
   ...m,
-  content: marker === ANSWER_LOST ? ANSWER_LOST_TEXT : ANSWER_UNCONFIRMED_TEXT,
+  content:
+    marker === ANSWER_UNCONFIRMED ? ANSWER_UNCONFIRMED_TEXT : ANSWER_LOST_TEXT,
   citations: [],
   attachments: [],
   referenceData: [],
@@ -1259,6 +1269,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       judgedWhole(m) || (opts.agentReadsCount === true && ofAnother(m));
     if (!isAnswer(m) || !whole) return { ids: [], unknown: false };
     const stored = (m as { sourcesRead?: unknown }).sourcesRead;
+    // Its steps count beside its list, whenever it was stored: both must allow it.
+    const unnamed = usedUnnamed(m);
     const copied = (m as { copied?: unknown }).copied === true;
     // A copy made before copies kept what its run read and was given can't say either.
     if (copied && m.messageType === 'bot_response' && givenOf(m) === undefined)
@@ -1268,7 +1280,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     if (stored === undefined || stored === null)
       return {
         ids: [],
-        unknown: m.messageType === 'bot_response' && givenOf(m) !== undefined,
+        unknown:
+          unnamed ||
+          (m.messageType === 'bot_response' && givenOf(m) !== undefined),
       };
     const read = parseSourcesRead(stored);
     if (read === undefined) return { ids: [], unknown: true };
@@ -1278,7 +1292,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     );
     return {
       ids: read.recordIds.filter((id) => !id.startsWith(LIVE_RECORD_ID_PREFIX)),
-      unknown: live || !read.complete,
+      unknown: unnamed || live || !read.complete,
     };
   };
 
@@ -1394,6 +1408,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     /** What the message named as filters. */
     filters: string[];
     unknown: boolean;
+    /** Something it was made with that no list names. */
+    unnamed: boolean;
     denied: boolean;
   } => {
     const ids: string[] = [];
@@ -1454,7 +1470,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const read = readOf(m);
     // A record only read is proved gone by the answer cleared whole.
     ids.push(...read.ids.filter((id) => !(clearedWhole(m) && gone.has(id))));
-    if (read.unknown) unknown = true;
+    let isUnnamed = read.unknown;
     const given = givenOf(m);
     if (given !== undefined) {
       const isWhole = ofAnother(m) || judgedWhole(m);
@@ -1474,14 +1490,22 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         (!given.complete && !byChat) ||
         (isWhole && given.readCut === true && given.allNamed !== true)
       )
-        unknown = true;
+        isUnnamed = true;
     }
-    return { ids, urls, filters, unknown, denied };
+    return {
+      ids,
+      urls,
+      filters,
+      unknown: unknown || isUnnamed,
+      // No check to come can decide it, unlike a source the check did not answer for.
+      unnamed: isUnnamed,
+      denied,
+    };
   };
   // Turns: a question that opens one, up to the next. A turn's rows go with its hidden answer
   // wherever they sit (the live path saves a card before its answer, a regeneration after it).
   const turnOf: number[] = [];
-  type TurnDeps = Omit<ReturnType<typeof usedBy>, 'unknown'>;
+  type TurnDeps = Omit<ReturnType<typeof usedBy>, 'unknown' | 'unnamed'>;
   const noDeps = (): TurnDeps => ({
     ids: [],
     urls: [],
@@ -1608,7 +1632,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       own.unknown ||
       ids.some((id) => !readable.asked.has(`i:${id}`) || mayBePublished(id)) ||
       urls.some((u) => !readable.asked.has(`u:${u}`));
-    return unverified && fresh?.(m) !== true ? ANSWER_UNCONFIRMED : null;
+    if (!unverified || fresh?.(m) === true) return null;
+    return own.unnamed && isOthers(m) ? ANSWER_UNNAMED : ANSWER_UNCONFIRMED;
   };
   // A turn that runs past what could be read may hold records nobody saw: its answers are
   // unconfirmed too (a settled denial still says lost).
@@ -2950,6 +2975,56 @@ const OPEN_TOOLS: ReadonlySet<string> = new Set([
   'final_answer',
 ]);
 
+/** Tools that bring a run nothing it did not hold: they answer from their own arguments, or say what became of a call. */
+const QUIET_TOOLS: ReadonlySet<string> = new Set([
+  'calculator__calculate_single_operand',
+  'calculator__calculate_two_operands',
+  'calculator__evaluate_expression',
+  'calculator__date_difference',
+  'calculator__count_text',
+  'date_calculator__get_exclusion_dates',
+  'date_calculator__list_weekend_dates',
+  'date_calculator__parse_holiday_dates',
+  'image_generator__generate_image',
+  'artifacts__save_artifact',
+  'artifacts__update_artifact',
+  'artifacts__promote_artifact',
+  'remember',
+  'create_plan',
+  'critique_plan',
+  'verify_result',
+]);
+
+/**
+ * Tools that bring a run what its lists name: its memories, each with the sources it was made from, the agent's own
+ * skills, and the asker's schedules.
+ */
+const TOLD_TOOLS: ReadonlySet<string> = new Set([
+  'recall_memories',
+  'load_skill',
+  'load_skill_resource',
+  'skill_search',
+  'skills_list',
+  'schedule_create',
+  'schedule_delete',
+  'schedule_find',
+  'schedule_update',
+]);
+
+/** The sub-agents that work inside their caller's run: what they brought it are the results of their own steps. */
+const SUB_AGENT_TOOLS: ReadonlySet<string> = new Set([
+  'web_agent',
+  'coding_agent',
+  'internal_exploration_agent',
+]);
+
+/**
+ * The knowledge tools: `sourcesRead` names what they returned, or says that it can't. Not the two that report on records
+ * they don't list. An MCP server's tools are `mcp_…`.
+ */
+const KNOWLEDGE_TOOL =
+  /^(?!knowledgegraph__find_(records|co_mentioned_entities)$)(knowledgegraph|knowledgehub|retrieval)_/;
+
 /** The parts that hold only the run's own words or the person's. */
 const WORDS: ReadonlySet<string> = new Set([
   'text',
@@ -2994,6 +3069,78 @@ const saysAllNamed = (m: ViewerMessage): boolean => {
     // Named by the vendor's id alone, which no check can decide.
     !(m.referenceData ?? []).some((e) => e !== null && !namesPlace(e))
   );
+};
+
+/** The parts beside a run's calls that hold nothing a tool returned: its plan, its cards, and what it went without. */
+const NO_RESULTS: ReadonlySet<string> = new Set([
+  ...WORDS,
+  'plan',
+  'approval',
+  'slash_command',
+  'connect',
+  'mcp_sign_in',
+  'notice',
+]);
+
+/**
+ * Whether one of an answer's steps, or of its sub-agents', brought its run something on no list of what its tools name:
+ * a connector's or an MCP server's tool, answered or failed, code, or a tool nobody looked at. One that was refused, or
+ * waits to be allowed, ran nothing. `counted`: its lists were stored with such calls taken into account, so they also
+ * speak for work whose own steps are not here (a sub-agent's run, an engine's).
+ */
+export const stepsUseUnnamed = (
+  parts: ReadonlyArray<object | null>,
+  counted: boolean,
+): boolean =>
+  parts.some((entry) => {
+    if (entry === null) return false;
+    const part = entry as {
+      type?: unknown;
+      status?: unknown;
+      dryRun?: unknown;
+      parts?: unknown;
+    };
+    if (NO_RESULTS.has(String(part.type))) return false;
+    if (part.type !== 'tool_call')
+      return Array.isArray(part.parts) && part.parts.length > 0
+        ? stepsUseUnnamed(part.parts as Array<object | null>, counted)
+        : !counted;
+    if (
+      part.status === 'blocked' ||
+      part.status === 'awaiting_approval' ||
+      (part.dryRun ?? null) !== null
+    )
+      return false;
+    const tool = toolNameOf(part);
+    // The sub-agents' steps may not be here: a stopped run stores none.
+    if (SUB_AGENT_TOOLS.has(tool))
+      return (
+        !counted &&
+        !parts.some(
+          (p) => (p as { type?: unknown } | null)?.type === 'sub_agent',
+        )
+      );
+    return !(
+      KNOWLEDGE_TOOL.test(tool) ||
+      OPEN_TOOLS.has(tool) ||
+      QUIET_TOOLS.has(tool) ||
+      TOLD_TOOLS.has(tool)
+    );
+  });
+
+/**
+ * Whether an answer's run used something nothing names, by its steps: `sourcesRead` says so too where the build that
+ * stored it counted them (`SourcesRead.callsCounted`). An answer that kept no steps, and whose copy lost them, is judged
+ * by its list alone, where that was counted.
+ */
+const usedUnnamed = (m: ViewerMessage): boolean => {
+  if (saysAllNamed(m)) return false;
+  const counted =
+    parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)
+      ?.callsCounted === true;
+  if ((m as { activityWithheld?: unknown }).activityWithheld === true)
+    return !counted;
+  return stepsUseUnnamed(m.parts ?? [], counted);
 };
 
 /** Whether a stored step asked for records by people: several of one name are then listed, with no record beside them. */
@@ -3052,6 +3199,7 @@ export const namesAllItRead = (row: object): boolean => {
     const tool = toolNameOf(part);
     return (
       OPEN_TOOLS.has(tool) ||
+      QUIET_TOOLS.has(tool) ||
       (saysRead &&
         RECORD_TOOLS.has(tool) &&
         (saysGiven || !asksForPeople(part))) ||

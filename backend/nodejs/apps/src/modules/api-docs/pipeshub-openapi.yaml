@@ -16218,6 +16218,7 @@ components:
             - no_longer_accessible
             - no_access
             - access_check_unavailable
+            - sources_not_known
             - personal
             - agent
             - deleted
@@ -16225,7 +16226,10 @@ components:
           description: |
             `no_longer_accessible`: a record the answer used can no longer be read
             by the reader. `access_check_unavailable`: access could not be
-            confirmed; try again. In a shared chat, someone else's answer, judged
+            confirmed; try again. `sources_not_known`: the answer used something
+            whose readers can't be determined (a connector or MCP tool's result,
+            or code), so only the person who asked can read it; trying again
+            changes nothing. In a shared chat, someone else's answer, judged
             by its label, gives one class of reason and never which source, tool,
             agent or earlier answer it was: `no_access`, it used something the
             reader can't open (also an earlier answer hidden from them, or a label

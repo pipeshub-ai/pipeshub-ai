@@ -88,6 +88,9 @@ MCP_RULE: Final = Fixed("mcp", _UNKNOWN_EXTERNAL, _UNKNOWN_EXTERNAL)
 # (approvals follow main #4313) is that toolset writes run and the flow guard is unchanged, so a connector
 # read must not make the Rule of Two ask on a later write. Outsider-written items it cites (KN-08) still taint.
 CONNECTOR_RULE: Final = Fixed("connector", ResultProvenance("unknown", "first_party", ()))
+# What the record of a connector's call that went out and failed names as its rule. What approvals read of it is
+# unchanged; for what a run read, the call counts as one that names nothing.
+CONNECTOR_FAILED: Final = "connector_failed"
 # The platform's own tool whose result the platform cannot name (code a sandbox ran, a toolset tool no table names).
 OPAQUE_RULE: Final = Fixed("opaque", ResultProvenance("unknown", "first_party", ()))
 # A repository the worker fetched: outsiders write it; public only by the fetch's own claim (WP-83 D1, D4).
@@ -120,6 +123,7 @@ def require_rules(names: Iterable[str], rules: Mapping[str, ProvenanceRule | Non
 
 
 __all__ = [
+    "CONNECTOR_FAILED",
     "CONNECTOR_RULE",
     "DELEGATE_RULE",
     "DERIVED_RULE",

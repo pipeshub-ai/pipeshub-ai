@@ -20,7 +20,13 @@ from typing import TYPE_CHECKING, Final
 
 from harness_core.journal.types import NewEvent
 from harness_core.logs import HarnessLog
-from harness_core.provenance.rules import ProvenanceRule, ResultFacts, require_rules
+from harness_core.provenance.rules import (
+    CONNECTOR_FAILED,
+    CONNECTOR_RULE,
+    ProvenanceRule,
+    ResultFacts,
+    require_rules,
+)
 from harness_core.provenance.types import ResultProvenance, WebPage
 
 if TYPE_CHECKING:
@@ -146,10 +152,14 @@ class ProvenanceStamp:
         unchanged instead of decided again."""
         rule = self._rule(name)
         decided = provenance if provenance is not None else self.provenance(name, execution)
+        named = rule.name if rule is not None else "undeclared"
+        # A call a hook refused has no error code: it never went out.
+        if rule is CONNECTOR_RULE and execution.status != "ok" and execution.error_code is not None:
+            named = CONNECTOR_FAILED
         data: dict[str, JsonValue] = {
             "invocationId": invocation_id,
             "toolId": tool_id,
-            "rule": rule.name if rule is not None else "undeclared",
+            "rule": named,
             "provenance": decided.to_wire(),
         }
         return NewEvent(PROVENANCE_EVENT, data, critical=False)

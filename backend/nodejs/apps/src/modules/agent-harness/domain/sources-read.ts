@@ -15,7 +15,11 @@ import { isChatCitation } from '../../../libs/repositories/conversation/citation
 import type { JournalEvent } from './journal';
 import { MEMORY_RECALLED_EVENT } from './memory';
 import type { SourcesGiven } from './sources-given';
-import { parseTurnLabel } from './turn-labels';
+import {
+  isFailedConnectorCall,
+  parseTurnLabel,
+  type TurnLabel,
+} from './turn-labels';
 
 export interface SourcesRead {
   /** Record ids, sorted, each once; a live item's temporary id (`live:`) too, which no record check can decide. */
@@ -30,6 +34,11 @@ export interface SourcesRead {
    * and it is only for the lists of the row it is stored on.
    */
   allNamed?: true;
+  /**
+   * `complete` was said with the calls that name nothing counted (a connector's or an MCP server's tool, code). Without
+   * it the answer's steps decide.
+   */
+  callsCounted?: true;
   /**
    * The run read all of them as a service agent's own identity, not as the asker: the agent's users read what it
    * found, so the asker's own answer is judged without them (`readAsAgent`). Another person's is judged by them all.
@@ -66,6 +75,14 @@ const firstText = (item: Json, keys: readonly string[]): string | undefined => {
   }
   return undefined;
 };
+
+/** An entry of `skillLabels` in which the worker itself says that not all it read is named. No skill has such a name. */
+const saysUnnamed = (entry: unknown): boolean =>
+  isObject(entry) &&
+  typeof entry.skill === 'string' &&
+  entry.skill.startsWith('harness/') &&
+  isObject(entry.label) &&
+  entry.label.unnamedReads === true;
 
 /** Collects record ids; `add` says false once the item named nothing a record check can decide. */
 class Collector {
@@ -122,7 +139,7 @@ class Collector {
     }
     for (const entry of entries as unknown[]) {
       const label = isObject(entry) ? parseTurnLabel(entry.label) : null;
-      if (label?.complete !== true) this.complete = false;
+      if (label?.complete !== true || saysUnnamed(entry)) this.complete = false;
       for (const source of label?.sources ?? []) {
         if (source.kind === 'live') this.complete = false;
         else this.told.add(source.recordId);
@@ -199,6 +216,26 @@ export function withAllNamed(
 }
 
 /**
+ * `read` as the answer stores it, held against `label`, the run's own and its sub-agents': the list names records alone,
+ * so where the label can't say what the run used, the list is not whole either, unless the worker listed all of it
+ * (`withAllNamed`). A run that ended before it wrote an answer said nothing of its calls, and its steps decide.
+ */
+export const withCallsCounted = (
+  read: SourcesRead | undefined,
+  label: Pick<TurnLabel, 'complete'>,
+  events: readonly RunEvent[],
+  runId: string,
+): SourcesRead | undefined =>
+  read === undefined ||
+  !events.some((e) => e.type === ANSWER_FINALIZED && e.runId === runId)
+    ? read
+    : {
+        ...read,
+        complete: read.complete && (label.complete || read.allNamed === true),
+        callsCounted: true,
+      };
+
+/**
  * What `runId`'s own tool calls read, from its journal; `children` are its child runs' (`sourcesReadOfRun` each, or
  * null for a child that can't say what it read). Undefined when the run read no record.
  */
@@ -211,6 +248,7 @@ export function sourcesReadOfRun(
   for (const event of events) {
     if (event.runId !== runId) continue;
     const data = event.data;
+    if (isFailedConnectorCall(event)) out.unknown();
     if (event.type === MEMORY_RECALLED_EVENT) out.earlier(data?.['entries']);
     if (event.type !== CITATIONS_EVENT) continue;
     if (!isObject(data)) continue;
@@ -300,6 +338,7 @@ export function parseSourcesRead(value: unknown): SourcesRead | undefined {
     recordIds: recordIds.slice(0, MAX_SOURCES_READ),
     complete,
     ...(complete && value.allNamed === true && { allNamed: true as const }),
+    ...(value.callsCounted === true && { callsCounted: true as const }),
     ...(value.asAgent === true && { asAgent: true }),
   };
 }

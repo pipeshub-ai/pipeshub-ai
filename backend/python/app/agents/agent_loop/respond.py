@@ -72,7 +72,7 @@ from app.agent_loop_lib.transport.opik_tracing import (
     maybe_start_named_span,
     record_named_span_output,
 )
-from app.agents.agent_loop.artifact_provenance import answer_names_all
+from app.agents.agent_loop.artifact_provenance import answer_sources_read
 from app.agents.agent_loop.error_classification import _USER_MESSAGES, classify_error, error_detail, model_failure_answer
 from app.agents.agent_loop import parked_turn
 from app.agents.agent_loop.hooks.ask_user_question import _ASK_USER_QUESTION_TOOL_NAMES
@@ -85,7 +85,6 @@ from app.agents.agent_loop.reasoning_persistence import (
 )
 from app.agents.agent_loop.tool_approvals import PENDING_MESSAGE, RESUMING
 from app.models.citation_source import count_live_citations
-from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.agents.qna.helpers import _tool_names_and_results_from_state
 from app.utils.email_domain import domain_from_email
 from app.utils.citations import normalize_citations_and_chunks
@@ -145,12 +144,7 @@ class AnswerFinalizer:
         """What the run's tools read, cited or not, for the answer to carry (`sourcesRead`): Node shows another person's
         answer to a reader only when each record is readable to them. An empty list says that they read none; an answer
         without the list is one nobody can say it of. Nothing here reaches the model."""
-        read = sources_read_of_state(self._context.tool_state)
-        read = read if read is not None else {"recordIds": [], "complete": True}
-        # A complete label says it already.
-        if (request_label(self._context) or {}).get("complete") is not True and answer_names_all(self._context.tool_state, read):
-            read = {**read, "allNamed": True}
-        return {"sourcesRead": read}
+        return {"sourcesRead": answer_sources_read(self._context.tool_state)}
 
     def _attach_parts(self, completion_data: dict[str, Any], *, final_text: str | None = None, append: bool = False) -> None:
         """Fills `completion_data["parts"]` from `context.transcript_

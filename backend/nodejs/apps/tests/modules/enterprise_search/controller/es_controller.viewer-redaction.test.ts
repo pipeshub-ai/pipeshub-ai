@@ -124,8 +124,8 @@ const richAnswer = () => ({
   parts: [
     { type: 'text', content: 'visible answer text', isFinal: true },
     { type: 'reasoning', content: 'thinking prose' },
-    { type: 'tool_call', toolName: 'read', status: 'completed', args: `{"record_id":"${R_NO}"}`, resultPreview: `{"id":"${R_NO}","title":"${TOOL_TEXT}"}`, resultSummary: TOOL_TEXT, resultView: { rows: [{ id: R_NO, name: TOOL_TEXT }] }, artifactId: R_NO },
-    { type: 'sub_agent', roleName: 'worker', parts: [{ type: 'tool_call', toolName: 'read', resultPreview: TOOL_TEXT }] },
+    { type: 'tool_call', toolName: 'knowledgegraph__lookup_record', status: 'completed', args: `{"record_id":"${R_NO}"}`, resultPreview: `{"id":"${R_NO}","title":"${TOOL_TEXT}"}`, resultSummary: TOOL_TEXT, resultView: { rows: [{ id: R_NO, name: TOOL_TEXT }] }, artifactId: R_NO },
+    { type: 'sub_agent', roleName: 'worker', parts: [{ type: 'tool_call', toolName: 'knowledgegraph__lookup_record', resultPreview: TOOL_TEXT }] },
     { type: 'text', content: 'narration between steps' },
   ],
 })
@@ -1405,7 +1405,7 @@ describe("a viewer never sees another person's reasoning or tool steps", () => {
 
   it("keeps a background job's card, without its steps, its task or the asker's run ids, and drops any other sub-agent", async () => {
     stubAccess(ALL)
-    const job = { type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'read', resultPreview: TOOL_TEXT }] }
+    const job = { type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'knowledgegraph__lookup_record', resultPreview: TOOL_TEXT }] }
     stubConversation([{ ...richAnswer(), parts: [...richAnswer().parts, job] }])
     const message = await fetchConversation(VIEWER)
 
@@ -1610,7 +1610,7 @@ const withoutActivity = <T extends object>(view: T, row: object): T => {
   return view
 }
 /** A job that ran for the answer: the per-record view keeps its card, without its steps. */
-const jobCard = () => ({ type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'read', resultPreview: TOOL_TEXT }] })
+const jobCard = () => ({ type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'knowledgegraph__lookup_record', resultPreview: TOOL_TEXT }] })
 const useViewsWithoutActivity = () => {
   useConversationExtensions(undefined)
   useConversationExtensions({ views: { ...conversationExtensions().views, viewOthersRow: withoutActivity } })

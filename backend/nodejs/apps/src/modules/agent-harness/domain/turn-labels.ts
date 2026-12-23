@@ -174,16 +174,30 @@ export function readOutsideContent(
 const holds = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 
+const PROVENANCE_EVENT = 'x.pipeshub.provenance.recorded';
+
+/**
+ * Whether the event records a connector's call that went out and failed: it counts as something the run read that no
+ * list names.
+ */
+export const isFailedConnectorCall = ({
+  type,
+  data,
+}: Pick<JournalEvent, 'type' | 'data'>): boolean =>
+  type === PROVENANCE_EVENT && data?.['rule'] === 'connector_failed';
+
 /**
  * Whether what these events gave a model may rest on reads no label names: a skill or a memory whose label does not
- * say `unnamedReads: false`, or turns taken over from another chat mode, which never say it. A child run's own reads
+ * say `unnamedReads: false`, turns taken over from another chat mode, which never say it, or a connector's call that
+ * failed. A child run's own reads
  * are in its own journal, which the caller reads too.
  */
 export function mayLackReads(
   events: ReadonlyArray<Pick<JournalEvent, 'type' | 'data'>>,
 ): boolean {
   return events.some(({ type, data }) => {
-    if (type === 'session.imported') return true;
+    if (type === 'session.imported' || isFailedConnectorCall({ type, data }))
+      return true;
     const given =
       type === CITATIONS_EVENT
         ? data?.['skillLabels']

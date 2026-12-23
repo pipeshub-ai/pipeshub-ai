@@ -15,6 +15,7 @@ import { AgentChatsOutOfProjectsMigration } from '../../../src/modules/configura
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
 import { labelStateOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/label';
 import { failInterruptedRun, historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
+import { newReadable, redactMessagesFor, viewerOf, type ViewerMessage } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
 import type { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
 
 export interface ConversationFixture {
@@ -2895,6 +2896,32 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(own!.attachments![0]).to.not.have.property('removed');
       // a removed upload is still carried: that message names it
       expect((await repo.findAttachmentCarriers(org, ['up-1'])).has('up-1')).to.equal(true);
+    });
+
+    it("an answer stored before its list told of a connector's calls is kept from others by its steps, and stays its asker's", async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      const did = (toolName: string) =>
+        ({ parts: [{ type: 'tool_call', toolCallId: 't1', toolName, status: 'completed' }, { type: 'text', content: 'ok', isFinal: true }] }) as Partial<NewMessage>;
+      const NONE = { recordIds: [], complete: true };
+      await repo.appendMessages(s._id, org, [
+        botMsg('no list', did('mcp_tracker__list')),
+        botMsg('an empty list from before calls were counted', { ...did('mcp_tracker__list'), sourcesRead: NONE } as Partial<NewMessage>),
+        botMsg('a search', { ...did('knowledgegraph__search'), sourcesRead: NONE } as Partial<NewMessage>),
+      ]);
+      const answers = async (reader: string) => {
+        const rows = (await repo.listMessages(s._id, { orgId: org })).map((r) => r.dto as unknown as ViewerMessage).filter((m) => m.messageType === 'bot_response');
+        const shown = await redactMessagesFor(undefined as never, viewerOf(reader, org), rows, () => user, { known: newReadable(), whole: true });
+        return shown.map((m) => (m as { answerHidden?: unknown }).answerHidden);
+      };
+      setConversationRepository(fx.unbound);
+      try {
+        const unnamed = { redacted: true, reason: 'sources_not_known' };
+        expect(await answers(fx.newId())).to.deep.equal([unnamed, unnamed, undefined]);
+        expect(await answers(user)).to.deep.equal([undefined, undefined, undefined]);
+      } finally {
+        setConversationRepository();
+      }
     });
 
     describe("a deleted record's text leaves the org's conversations", () => {

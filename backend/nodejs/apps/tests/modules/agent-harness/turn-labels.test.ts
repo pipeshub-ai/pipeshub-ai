@@ -176,6 +176,12 @@ describe('agent-harness: turn labels (P2.5a)', () => {
     expect(mayLackReads([{ type: 'session.imported', data: {} }])).to.equal(true);
   });
 
+  it("a connector's call that failed counts as an unnamed read, not one that answered or was refused", () => {
+    const call = (rule: string) => [{ type: 'x.pipeshub.provenance.recorded', data: { invocationId: 'i1', rule } }];
+    expect(mayLackReads(call('connector_failed'))).to.equal(true);
+    expect(mayLackReads(call('connector'))).to.equal(false);
+  });
+
   it('reads a label may leave out: an attempt that took something in and never said that it marks what no id names', () => {
     const by = (attemptId: string, runId = 'run-1', writer: 'worker' | 'node' = 'worker') =>
       (type: string, data: Record<string, unknown>) => ({ type, data, writer, runId, attemptId });
