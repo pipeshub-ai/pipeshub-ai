@@ -184,12 +184,9 @@ SEMICOLON_CSV = b"Name;Qty;City\nAsha;4;Pune\nBen;7;Leeds\nChen;9;Lyon\n"
 
 
 @pytest.mark.parametrize("in_worker", [False, True], ids=["in-process", "parse-worker"])
-@pytest.mark.parametrize(("mode", "columns"), [("cloud", 1), (None, 1), ("gpu_small", 3)])
-async def test_only_a_private_mode_finds_another_separator_in_a_comma_file(
-    mode: str | None, columns: int, in_worker: bool,
-) -> None:
-    """Cloud reads a semicolon file as it always has (one column per comma), below and above the size a parse worker
-    reads; a Private mode finds the semicolons."""
+@pytest.mark.parametrize("mode", ["cloud", None, "gpu_small"])
+async def test_every_mode_finds_another_separator_in_a_comma_file(mode: str | None, in_worker: bool) -> None:
+    """A semicolon file is read by its semicolons, below and above the size a parse worker reads."""
     async def inline(fn: Any, *args: Any, **_kwargs: Any) -> Any:  # noqa: ANN401
         return fn(*args)
 
@@ -204,4 +201,4 @@ async def test_only_a_private_mode_finds_another_separator_in_a_comma_file(
 
     assert submitted.called is in_worker
     [table] = csv_llm.await_args.args[0]
-    assert {len(row) for row in table["raw_rows"]} == {columns}, table["raw_rows"]
+    assert {len(row) for row in table["raw_rows"]} == {3}, table["raw_rows"]

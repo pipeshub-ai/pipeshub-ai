@@ -435,6 +435,10 @@ services:
 
       # Security
       - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
+      - HIDE_EMAIL=${HIDE_EMAIL:-}
+
+      # Data of deleted organizations: "false" erases it after the waiting period, blank only logs it
+      - JANITOR_ORG_PURGE_DRY_RUN=${JANITOR_ORG_PURGE_DRY_RUN:-}
 
       # Auth / tokens
       - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
@@ -509,6 +513,7 @@ services:
       - PAID_CACHE_WRITE=${PAID_CACHE_WRITE:-}
       - PAID_RESULT_REPURGE_CHAIN=${PAID_RESULT_REPURGE_CHAIN:-}
       - QUERY_UVICORN_WORKERS=${QUERY_UVICORN_WORKERS:-}
+      - QUERY_MAX_TURNS_PER_WORKER=${QUERY_MAX_TURNS_PER_WORKER:-}
       # Knowledge Hub read workers on the internal port 8089 (not published). Empty picks by the container's size.
       - KH_READ_WORKERS=${KH_READ_WORKERS:-}
       # Query-service runtime tuning. Defaults reproduce current behaviour:
@@ -1121,10 +1126,14 @@ services:
   postgres:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-4}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-7}
+    # The postmaster must not be PID 1: it reaps orphaned exec processes (the healthcheck's pg_isready), and any one that
+    # exits non-zero, as pg_isready does when the server is slow to answer, makes it restart every backend.
+    init: true
     # The stock entrypoint starts as root: it owns the data directory and the verifier volume for the postgres user
-    # (CHOWN, DAC_OVERRIDE, FOWNER) and drops to it with gosu (SETUID, SETGID).
-    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    # (CHOWN, DAC_OVERRIDE, FOWNER) and drops to it with gosu (SETUID, SETGID). The init stays root as PID 1 and needs
+    # KILL to pass the stop signal on to the postgres user's server.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL]
     # PostgreSQL holds at most max_files_per_process (1000) per backend, judged against this soft limit.
     ulimits:
       nofile:
@@ -1185,7 +1194,7 @@ services:
   pgbouncer:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-4}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-7}
     user: postgres
     # One descriptor per client (max_client_conn 1000 in postgres/pgbouncer.ini) and per server connection: the runtime's
     # default soft limit of 1024 refuses clients before max_client_conn does.
@@ -1367,7 +1376,7 @@ services:
           case "$$rest" in *.*) echo "$${rest#*.}" ;; *) echo "" ;; esac
         }
         first_line() { head -n 1 "$$1" 2>/dev/null | tr -d ' \t\r'; }
-        qdrant_release() { ./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1; }
+        qdrant_release() { ./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | sed -n 1p; }
         rocksdb_state() {
           [ -d "$$storage/collections" ] || { echo none; return 0; }
           sst="$$($${scan_timeout:+timeout "$$scan_timeout"} find "$$storage/collections" -path '*/segments/*' -name '*.sst' -print)" || return 2
@@ -1401,7 +1410,7 @@ services:
           is_release "$$release" || return 1
           command -v bash >/dev/null 2>&1 || return 1
           bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$$1" && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' \
-            _ "$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep -q ' 200' || return 1
+            _ "$${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep ' 200' >/dev/null || return 1
           [ -z "$${QDRANT__STORAGE__RECOVERY_MODE:-}" ] && [ "$${QDRANT_ALLOW_RECOVERY_MODE:-false}" != true ] || return 0
           [ "$$(first_line "$$marker")" = "$$release" ] || return 0
           if [ "$$(major "$$release")" -eq 1 ] && [ "$$(minor "$$release")" -eq 16 ] && [ "$$(first_line "$$drained")" != "$$release" ]; then

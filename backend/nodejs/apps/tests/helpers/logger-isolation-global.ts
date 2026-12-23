@@ -72,7 +72,11 @@ export function mochaGlobalSetup(this: Mocha.Runner & { isParallelMode(): boolea
 }
 
 export const mochaHooks = {
+  // The error middleware takes its logger when it loads. Loaded here, before any test can stub `Logger.getInstance`, so a
+  // file that first loads it under such a stub does not leave it silent for the later files in this worker.
   beforeAll(): void {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    require('../../src/libs/middlewares/error.middleware');
     noteCurrentRoot();
   },
   afterEach(this: Mocha.Context): void {

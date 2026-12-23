@@ -12,6 +12,7 @@ import {
   type OAuthAppDto,
 } from '../../../libs/repositories/oauth-app';
 import { isValidId } from '../../../libs/repositories/ids';
+import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import {
   BadRequestError,
   NotFoundError,
@@ -50,17 +51,30 @@ export const SERVICE_TOKEN_DEFAULT_EXPIRY_DAYS = 90;
 export const SERVICE_TOKEN_MAX_EXPIRY_DAYS = 365;
 
 /**
- * Scopes a service token may not hold in version one, which is read-only.
- *
- * Only `agent:execute` is listed, and that is deliberate. It is the write
- * surface: an agent run can reach connector tools that create Jira issues and
- * send Slack messages. Nothing else in the MCP scope set writes.
+ * The scopes not named `<area>:read` that a read-only token may still hold.
  *
  * `semantic:write` is NOT a write scope despite its name — it is what running
- * a search requires. Banning scopes by their name would take reading away and
- * leave the actual write path open, which is exactly backwards.
+ * a search requires. `conversation:chat` is what asking a question requires.
  */
-export const SERVICE_TOKEN_DENIED_SCOPES: readonly string[] = ['agent:execute'];
+const READING_SCOPES: readonly string[] = [
+  OAuthScopeNames.OPENID,
+  OAuthScopeNames.PROFILE,
+  OAuthScopeNames.EMAIL,
+  OAuthScopeNames.OFFLINE_ACCESS,
+  OAuthScopeNames.SEMANTIC_WRITE,
+  OAuthScopeNames.CONVERSATION_CHAT,
+];
+
+/**
+ * Scopes a service token may not hold in version one, which is read-only:
+ * every scope that changes something. Built from the scope list, so a scope
+ * added later is refused until someone decides that it only reads.
+ */
+export const SERVICE_TOKEN_DENIED_SCOPES: readonly string[] = Object.values(
+  OAuthScopeNames,
+).filter(
+  (scope) => !scope.endsWith(':read') && !READING_SCOPES.includes(scope),
+);
 
 export interface CreateServiceTokenRequest {
   serviceAccountId: string;
@@ -111,7 +125,7 @@ function serviceTokenClientId(orgId: string): string {
  *   - scopes must be chosen explicitly, because the PAT path's convenience of
  *     "omit scopes and get everything" is the wrong default for a credential
  *     nobody is watching;
- *   - `agent:execute` is refused, which is what makes version one read-only;
+ *   - scopes that change something are refused: version one is read-only;
  *   - it always expires.
  */
 @injectable()

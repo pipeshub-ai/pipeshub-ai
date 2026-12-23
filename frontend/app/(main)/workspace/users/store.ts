@@ -200,18 +200,21 @@ export const useUsersStore = create<UsersStore>()(
         set((state) => {
           state.searchQuery = query;
           state.page = 1;
+          state.selectedUsers = new Set();
         }),
 
       setFilters: (filters) =>
         set((state) => {
           state.filters = { ...state.filters, ...filters };
           state.page = 1;
+          state.selectedUsers = new Set();
         }),
 
       clearFilters: () =>
         set((state) => {
           state.filters = {};
           state.page = 1;
+          state.selectedUsers = new Set();
         }),
 
       setSort: (sort) =>
