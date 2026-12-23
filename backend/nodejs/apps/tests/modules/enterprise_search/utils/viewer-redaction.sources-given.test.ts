@@ -484,7 +484,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
         for (const turn of ['right after', 'later']) {
           const given = await next({ ...read, allNamed: true })
           expect(given.allNamed, turn).to.equal(undefined)
-          expect(await verdict(CAROL, settled('rec-1', 'rec-2'), { sourcesRead: NONE, sourcesGiven: given }), turn).to.deep.equal(UNCONFIRMED)
+          expect(await verdict(CAROL, settled('rec-1', 'rec-2'), { sourcesRead: NONE, sourcesGiven: given }), turn).to.deep.equal(UNNAMED)
         }
       }
     })
