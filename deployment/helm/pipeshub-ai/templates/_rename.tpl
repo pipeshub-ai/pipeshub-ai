@@ -33,8 +33,9 @@ release's own annotation, so another release in the namespace is never mistaken 
 carry no annotation: the StatefulSet controller copies its selector labels onto them, so they are matched by the
 release's instance label and a store component. Neither test reads the chart's name, which a rename may change; a
 subchart's claim (Bitnami MongoDB's `<release>-mongodb`, which carries this release's annotation and instance label) is
-left out by its chart and name labels. Roles come from labels, not name suffixes, so a
-release whose name ends in a store name is not misread.
+left out by its chart label; a subchart StatefulSet's claims carry no chart label, and their components are none of the
+chart's store roles. The name label is not read: `nameOverride=redis` gives the chart's own claims that name. Roles come
+from labels, not name suffixes, so a release whose name ends in a store name is not misread.
 */}}
 {{- define "pipeshub-ai.renameCheck" -}}
 {{- if and .Release.IsUpgrade (not (.Values.allowRename | default false)) -}}
@@ -60,7 +61,7 @@ an earlier install may have left. A test pins this list to Chart.yaml. */ -}}
 {{- $component := get $labels "app.kubernetes.io/component" -}}
 {{- $fromSubchart := false -}}
 {{- range $subcharts -}}
-{{- if or (hasPrefix (printf "%s-" .) (get $labels "helm.sh/chart")) (eq . (get $labels "app.kubernetes.io/name")) -}}{{- $fromSubchart = true -}}{{- end -}}
+{{- if hasPrefix (printf "%s-" .) (get $labels "helm.sh/chart") -}}{{- $fromSubchart = true -}}{{- end -}}
 {{- end -}}
 {{- if not $fromSubchart -}}
 {{- if eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $claim) $.Release.Name -}}

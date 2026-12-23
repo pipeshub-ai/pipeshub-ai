@@ -276,6 +276,18 @@ class RenameFilter(unittest.TestCase):
         bare["metadata"]["labels"].pop("app.kubernetes.io/component", None)
         self.assertEqual(self.upgrade("ph", [], [], [bare]).returncode, 0)
 
+    def test_rr_4_a_claim_named_like_a_subchart_by_name_override_still_refuses(self) -> None:
+        # nameOverride=redis or mongodb gives the chart's own claims a subchart's name label; only the chart label tells them apart.
+        for name in ("redis", "mongodb"):
+            pvcs = [p for p in installed("ph", "ns", "--set", f"nameOverride={name}")[2]
+                    if not p["metadata"].get("labels", {}).get("helm.sh/chart", "").startswith(("mongodb-", "redis-"))
+                    and component(p) in ("", "neo4j", "qdrant", "kafka", "zookeeper", "arango", "etcd")
+                    and p["metadata"].get("labels", {}).get("app.kubernetes.io/name") == name]
+            self.assertTrue(pvcs, name)
+            for pvc in pvcs:
+                with self.subTest(name=name, pvc=pvc["metadata"]["name"]):
+                    self.assertRefused(self.upgrade("ph", [], [], [pvc], "--set", "fullnameOverride=renamed"))
+
     def test_rr_4_another_releases_claims_do_not_trip_this_release(self) -> None:
         self.assertEqual(self.upgrade("ph", [], [], self.other[2]).returncode, 0)
 
