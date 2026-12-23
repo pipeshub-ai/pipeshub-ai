@@ -52,7 +52,7 @@ from app.models.entities import (
     edition_fields_of,
 )
 from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, epoch_ms
-from app.modules.agents.privacy.ledger import note_shown
+from app.modules.agents.privacy.ledger import note_named, note_shown
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.qna.prompt_templates import (
     agent_block_group_prompt,
@@ -6536,14 +6536,50 @@ _FK_RELATION_KEYS = (
 def linked_tables_shown(result: dict[str, Any]) -> None:
     """The tables a SQL record's FK relation lists and shared-concept context name, with their record ids,
     are given to the model with it, so the answer's label names them as shown."""
+    if ids := _linked_table_ids(result):
+        note_shown(records=ids)
+
+
+def _linked_table_ids(result: dict[str, Any]) -> list[str]:
     ids = [
         str(rel["record_id"]) for key in _FK_RELATION_KEYS for rel in result.get(key) or []
         if isinstance(rel, dict) and rel.get("record_id")
     ]
     if result.get("concept_context"):
         ids.extend(str(rid) for rid in result.get("concept_context_record_ids") or [] if rid)
-    if ids:
-        note_shown(records=ids)
+    return ids
+
+
+def _address_link_ids(record: dict[str, Any]) -> list[str]:
+    links = record.get("address_links") or {}
+    return [str(row.get("record_id") or "") for direction, _ in _ADDRESS_LINK_SECTIONS for row in links.get(direction) or []]
+
+
+def note_search_neighbours(
+    state: dict[str, Any] | None, units: Iterable[dict[str, Any]], records: Mapping[str, Any],
+) -> None:
+    """The other records a rendered search result names beside its hits (``build_message_content_array``): the record a
+    hit depends on, related and linked records, a table's linked tables. The answer is judged by them too."""
+    ids: list[str] = []
+    seen: set[str] = set()
+    for unit in units:
+        vrid = unit.get("virtual_record_id") or ""
+        record = records.get(vrid)
+        if not isinstance(record, dict):
+            continue
+        ids.append(str((unit.get("parent_node_relation") or {}).get("record_id") or ""))
+        if unit.get("block_type") == GroupType.TABLE.value:
+            ids.extend(_linked_table_ids(unit))
+        if vrid not in seen:
+            seen.add(vrid)
+            ids.extend(str(rel.get("record_id") or "") for rel in record.get("node_relations") or [] if isinstance(rel, dict))
+            ids.extend(_address_link_ids(record))
+    note_named(state, records=[i for i in dict.fromkeys(ids) if i])
+
+
+def note_read_neighbours(state: dict[str, Any] | None, record: dict[str, Any]) -> None:
+    """``note_search_neighbours`` for a record read by id (``record_to_message_content``)."""
+    note_named(state, records=[i for i in dict.fromkeys([*_address_link_ids(record), *_linked_table_ids(record)]) if i])
 
 
 def build_fk_info(result: dict[str, Any]) -> str:

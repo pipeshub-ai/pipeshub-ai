@@ -71,6 +71,12 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await verdict(CAROL, settled('rec-1', 'rec-2'), over)).to.equal(undefined)
   })
 
+  it('a record named beside the one it cites counts too: shown only while both can be opened', async () => {
+    const over = { citations: [cite('rec-1')], sourcesRead: { recordIds: ['rec-1', 'rec-2'], complete: true }, sourcesGiven: NONE }
+    expect(await verdict(CAROL, settled('rec-1'), over)).to.deep.equal(LOST)
+    expect(await verdict(CAROL, settled('rec-1', 'rec-2'), over)).to.equal(undefined)
+  })
+
   it('something unnamed among them: hidden from another reader who can open everything named, never from its asker', async () => {
     const over = { sourcesRead: NONE, sourcesGiven: { ...FROM_1, readCut: true } }
     expect(await verdict(CAROL, settled('rec-1'), over)).to.deep.equal(UNCONFIRMED)

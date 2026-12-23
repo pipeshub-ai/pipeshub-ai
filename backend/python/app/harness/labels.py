@@ -307,9 +307,7 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     # which the chat loop's label leaves out too): the entity search's record hits and previews, the records of an
     # entity, a person or a value, an entity-scoped search and the timeline. ``find_records`` (totals and groups) and
     # ``find_co_mentioned_entities`` report on records they do not list, which the chat loop's label names and the
-    # citation state does not hold: they stay unknown.
-    # shortcut: an entity search also names the apps of records it does not show, which the chat loop's label names as
-    # nodes and this one has no kind for; add a node kind to the label when app names must decide who reads an answer.
+    # citation state does not hold: they stay unknown. An entity search's apps are surfaced ids too (``note_named``).
     records = (INTERNAL_SEARCH_TOOL_NAMES - {INTERNAL_SEARCH_DELEGATE_NAME}) | {
         FETCH_RECORD_TOOL_NAME,
         SUMMARIZE_TOOL_NAME,

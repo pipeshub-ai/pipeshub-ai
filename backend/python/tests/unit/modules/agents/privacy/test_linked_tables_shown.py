@@ -3,11 +3,22 @@
 
 from __future__ import annotations
 
+import re
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 import pytest
 
-from app.utils.chat_helpers import _fk_lines_text, linked_tables_shown
+from app.harness.citations import CitationJournal
+from app.models.blocks import GroupType
+from app.modules.agents.privacy.sources_read import sources_read_of_state
+from app.utils.chat_helpers import (
+    _fk_lines_text,
+    build_message_content_array,
+    linked_tables_shown,
+    note_search_neighbours,
+)
 
 
 def _fk(record_id: str, **fields: str) -> dict[str, str]:
@@ -48,3 +59,31 @@ def test_the_foreign_key_text_notes_the_tables_it_names() -> None:
     with patch("app.utils.chat_helpers.note_shown") as shown:
         _fk_lines_text(record)
     shown.assert_called_once_with(records=["t-parent", "t-child"])
+
+
+def test_every_record_a_search_result_prints_beside_its_hits_is_among_what_was_read() -> None:
+    records = {
+        "v1": {
+            "id": "r-hit", "context_metadata": "Record ID: r-hit",
+            "node_relations": [{"record_id": "r-child", "record_name": "Child", "labels": ["CHILD"]}],
+            "address_links": {"mentioned_in": [{"record_id": "r-from", "record_name": "From"}],
+                              "links_to": [{"record_id": "r-to", "record_name": "To"}]},
+        },
+        "v2": {"id": "r-not-shown", "node_relations": [{"record_id": "r-other", "record_name": "Other"}]},
+    }
+    units = [{
+        "virtual_record_id": "v1", "block_type": GroupType.TABLE.value, "block_index": 0, "block_group_index": 0,
+        "content": ("orders", []), "parent_node_relation": {"record_id": "r-parent", "record_name": "Parent"},
+        "fk_parent_relations": [_fk("r-table", parentTable="customers")],
+    }]
+    parts, _ = build_message_content_array(units, records)
+    text = "".join(item["text"] for part in parts for item in part if item["type"] == "text")
+    printed = set(re.findall(r"\br-(?:hit|child|from|to|parent|table)\b", text))
+    state: dict[str, Any] = {"known_record_ids": {"r-hit"}}
+    note_search_neighbours(state, units, records)
+
+    assert printed == {"r-hit", "r-child", "r-from", "r-to", "r-parent", "r-table"}
+    assert sources_read_of_state(state) == {"recordIds": sorted(printed), "complete": True}
+    # A durable run journals them, so its label names them too.
+    delta = CitationJournal(SimpleNamespace(tool_state=state, root_agent_spec=None)).delta("c1")
+    assert delta is not None and set(delta["knownRecordIds"]) == printed
