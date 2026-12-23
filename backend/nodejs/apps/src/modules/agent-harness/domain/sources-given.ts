@@ -66,6 +66,19 @@ export function joinSourcesGiven(
   };
 }
 
+/**
+ * What a run is told of its history, for the files it makes: a file can repeat an earlier answer as an answer can, and
+ * opens with these records. Whoever reads the file, what those runs read counts, used or not. Never shown.
+ */
+export function sourcesGivenToRun(
+  given: SourcesGiven,
+): Pick<SourcesGiven, 'recordIds' | 'complete'> {
+  return {
+    recordIds: sorted([...given.recordIds, ...(given.read ?? [])]),
+    complete: given.complete && given.readCut !== true,
+  };
+}
+
 /** A stored `sourcesGiven`; undefined when the row has none (written before it was recorded), incomplete when malformed. */
 export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
   if (value === undefined || value === null) return undefined;

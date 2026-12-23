@@ -202,6 +202,9 @@ export const followUpStream = (
           ...(context.historyLabel !== undefined
             ? { historyLabel: context.historyLabel }
             : {}),
+          ...(context.sourcesGiven !== undefined
+            ? { sourcesGiven: context.sourcesGiven }
+            : {}),
           isNewConversation: false,
           extraPayload: {
             ...turns.aiPayloadFields(turn.conversation),

@@ -5,6 +5,7 @@ import {
   MAX_SOURCES_GIVEN,
   parseSourcesGiven,
   sourcesGivenToOthers,
+  sourcesGivenToRun,
 } from '../../../src/modules/agent-harness/domain/sources-given';
 
 /** What an answer keeps of the sources of the earlier answers its run was given: all of them, or none and unknown. */
@@ -45,6 +46,15 @@ describe('the sources of the earlier answers an answer was given', () => {
   it('a copy for someone else is judged by all of it', () => {
     expect(sourcesGivenToOthers({ recordIds: ['a'], read: ['b'], complete: true })).to.deep.equal({ recordIds: ['a', 'b'], complete: true });
     expect(sourcesGivenToOthers(undefined)).to.equal(undefined);
+  });
+
+  it('a run is told every record of them, used or only read, and that not all are named', () => {
+    expect(sourcesGivenToRun({ recordIds: ['b'], urls: ['https://a.test'], picked: ['kb'], read: ['a', 'b'], complete: true })).to.deep.equal({
+      recordIds: ['a', 'b'],
+      complete: true,
+    });
+    expect(sourcesGivenToRun({ recordIds: ['a'], readCut: true, complete: true })).to.deep.equal({ recordIds: ['a'], complete: false });
+    expect(sourcesGivenToRun({ recordIds: ['a'], complete: false })).to.deep.equal({ recordIds: ['a'], complete: false });
   });
 
   it('none stored is not known, an empty list is; a malformed one is incomplete', () => {

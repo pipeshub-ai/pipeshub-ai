@@ -96,6 +96,17 @@ async def test_assistant_turn_people_reach_search() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("given", [{"recordIds": ["rec-1"], "complete": True}, None])
+async def test_what_the_earlier_answers_used_reaches_the_tools(given: dict[str, Any] | None) -> None:
+    query_dict = await _assistant_query_dict(**({"sourcesGiven": given} if given else {}))
+    state = build_initial_state(
+        query_dict, {"userId": "user-1", "orgId": "org-1"}, MagicMock(), logging.getLogger("test"), AsyncMock(),
+        AsyncMock(), None, MagicMock(), "", "", {}, "react", has_sql_connector=False,
+    )
+    assert state["sources_given"] == given
+
+
+@pytest.mark.asyncio
 async def test_assistant_turn_people_reach_the_tools_that_open_records_by_id() -> None:
     """The turn's people also hold for ``fetch_record`` (and every tool reading ``turn_people``): the state built
     from the route asks the record-filter engine with them, for the token user, and a record they did not write

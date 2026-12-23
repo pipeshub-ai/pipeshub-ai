@@ -214,6 +214,8 @@ class ChatState(TypedDict):
     agent_key: str | None
     # The conversation history's confidentiality label as Node joined it (FG2); None: unknown.
     history_label: dict[str, Any] | None
+    # The records the earlier answers sent with the turn used, and whether they are all named; None: unknown.
+    sources_given: dict[str, Any] | None
     # The turn's flow rules as Node resolved them (CPD-10, ``X-PipesHub-Resolved``); None: read per request.
     resolved_flow_rules: tuple[FlowRule, ...] | None
 
@@ -778,6 +780,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "is_service_account": bool(chat_query.get("is_service_account", False)),
         "credential_owner": chat_query.get("credentialOwner"),
         "history_label": chat_query.get("historyLabel"),
+        "sources_given": chat_query.get("sourcesGiven"),
         "resolved_flow_rules": chat_query.get("resolvedFlowRules"),
         "is_placeholder_agent": bool(
             chat_query.get("isPlaceholderAgent", False)

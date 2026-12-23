@@ -205,17 +205,30 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
     if not label.complete or any(source.kind == LIVE_SOURCE_KIND for source in label.sources):
         return None
     reads: list[frozenset[str] | None] = state.get(_READS_KEY) or []
-    return union_sources(frozenset(source.record_id for source in label.sources), *reads)
+    # The answers before this turn may have been written with an agent's own access: what they used counts for everyone
+    # the file is shared with, and for its owner as far as they could open it (`_owner_view`).
+    return union_sources(frozenset(source.record_id for source in label.sources), _answers_used(state), *reads)
+
+
+def _answers_used(state: Mapping[str, Any]) -> frozenset[str]:
+    """The records the earlier answers sent with the turn used, as far as they are named."""
+    given = state.get("sources_given")
+    ids = given.get("recordIds") if isinstance(given, dict) else None
+    return frozenset(rid for rid in ids if isinstance(rid, str) and rid) if isinstance(ids, list) else frozenset()
 
 
 def _earlier_turns_named(state: Mapping[str, Any]) -> bool:
-    """Whether everything the chat's earlier turns read is named: by the session of a durable run, else by the label
-    sent with the history. A turn can repeat what an earlier one read, so what is not known there is not known here."""
+    """Whether everything the chat's earlier turns read is named: by the session of a durable run, else by what the
+    history was sent with (what its answers used, or without that its label). A turn can repeat what an earlier one
+    read, so what is not known there is not known here."""
     named = state.get(_SESSION_NAMED_KEY)
     if callable(named):
         return bool(named())
     if not state.get("previous_conversations"):
         return True
+    given = state.get("sources_given")
+    if isinstance(given, dict):
+        return given.get("complete") is True and isinstance(given.get("recordIds"), list)
     label = label_from_wire(state.get("history_label"))
     return label is not None and label.complete
 
@@ -224,6 +237,7 @@ def _owner_view(state: Mapping[str, Any]) -> dict[str, Any]:
     """The fields of an entry that say what the artifact's owner must still be able to open."""
     label = label_from_wire(state.get("history_label"))
     given = {s.record_id for s in label.sources if s.record_id and not s.publication_id} if label is not None else set()
+    given |= _answers_used(state)
     session = state.get(_SESSION_KEY)
     if callable(session):
         given |= session()

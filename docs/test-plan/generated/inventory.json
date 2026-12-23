@@ -16973,6 +16973,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/adapter/test_artifact_input_sources.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/adapter/test_artifact_owner.py",
      "level": "unit",
      "markers": []

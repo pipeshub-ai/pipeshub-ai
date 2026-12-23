@@ -3426,6 +3426,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/adapter/test_answer_finalizer_transcript.py` unit
 - `backend/python/tests/unit/agents/adapter/test_answer_streamer.py` unit
 - `backend/python/tests/unit/agents/adapter/test_artifact_context.py` unit
+- `backend/python/tests/unit/agents/adapter/test_artifact_input_sources.py` unit
 - `backend/python/tests/unit/agents/adapter/test_artifact_owner.py` unit
 - `backend/python/tests/unit/agents/adapter/test_artifact_pipeline_e2e.py` unit
 - `backend/python/tests/unit/agents/adapter/test_artifact_store.py` unit

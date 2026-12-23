@@ -1,3 +1,7 @@
+import {
+  sourcesGivenToRun,
+  type SourcesGiven,
+} from '../../agent-harness/domain/sources-given';
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
 import { turnDatesOf } from '../../../libs/validators/turn-dates';
 import { ProjectDto } from '../../projects/types/project.interfaces';
@@ -133,6 +137,8 @@ export interface AiChatTurnContext {
   previousConversations: unknown[];
   /** What `previousConversations` read (FG2): today's loop decides its flow guard from it; absent is unknown. */
   historyLabel?: TurnLabel;
+  /** What the answers in `previousConversations` used: a file the turn makes can repeat them. Absent is unknown. */
+  sourcesGiven?: SourcesGiven;
   /** Set on the turn that creates the conversation. */
   isNewConversation: boolean;
   project?: ProjectDto;
@@ -210,6 +216,9 @@ export const buildAiChatRequest = (
     previousConversations: context.previousConversations,
     ...(context.historyLabel !== undefined
       ? { historyLabel: context.historyLabel }
+      : {}),
+    ...(context.sourcesGiven !== undefined
+      ? { sourcesGiven: sourcesGivenToRun(context.sourcesGiven) }
       : {}),
     filters: filtersWithRecordIds(body),
     attachments: body.attachments || [],

@@ -269,6 +269,55 @@ def test_a_turn_after_one_of_unknown_sources_makes_a_file_of_unknown_sources(
     assert request_sources(context) == (frozenset() if known else None)
 
 
+async def test_a_report_of_an_earlier_answer_opens_and_closes_with_what_that_answer_used(world: _World) -> None:
+    """No tool is called for "make a report of that": the answer it repeats says where it came from."""
+    context = world.turn(
+        previous_conversations=[{"role": "bot_response", "content": "a"}], history_label={"complete": False, "sources": []},
+        sources_given={"recordIds": ["rec-A"], "complete": True},
+    )
+    report = await world.saved(context)
+    assert (await world.entry(report)).source_record_ids == ["rec-A"]
+    assert await world.opens(report)
+    world.graph.access.revoke("rec-A", user="maker")
+    assert not await world.opens(report)
+    world.graph.access.grant("rec-A", user="maker")
+    assert await world.opens(report)
+
+
+@pytest.mark.parametrize("given", [{"recordIds": ["rec-A"], "complete": False}, {"recordIds": "rec-A", "complete": True}, {}])
+async def test_a_report_of_an_answer_that_used_a_connector_is_not_known_and_keeps_what_is_named(
+    world: _World, given: dict[str, Any],
+) -> None:
+    context = world.turn(
+        previous_conversations=[{"role": "bot_response", "content": "a"}], history_label={"complete": True, "sources": []},
+        sources_given=given,
+    )
+    entry = await world.entry(await world.saved(context))
+    assert entry.source_record_ids is None
+    assert (entry.named_record_ids or []) == (["rec-A"] if isinstance(given.get("recordIds"), list) else [])
+
+
+async def test_what_an_earlier_answer_read_as_an_agent_is_asked_of_readers_and_not_of_the_maker(world: _World) -> None:
+    world.graph.access.revoke("rec-A", user="maker")
+    context = world.turn(
+        previous_conversations=[{"role": "bot_response", "content": "a"}], sources_given={"recordIds": ["rec-A"], "complete": True},
+    )
+    report = await world.saved(context)
+    entry = await world.entry(report)
+    assert (entry.source_record_ids, entry.named_record_ids) == (["rec-A"], [])
+    assert await world.opens(report)
+
+
+async def test_another_org_s_record_named_with_the_history_is_no_key_to_the_file(world: _World) -> None:
+    world.graph.add_record("rec-X", org_id="org-2", readers=("stranger",))
+    context = world.turn(
+        previous_conversations=[{"role": "bot_response", "content": "a"}], sources_given={"recordIds": ["rec-X"], "complete": True},
+    )
+    report = await world.saved(context)
+    with pytest.raises(ArtifactNotFoundError):
+        _ = await world.registry.get_content(actor=Actor(org_id="org-2", user_id="stranger"), artifact_id=report)
+
+
 @pytest.mark.parametrize("known", [True, False])
 def test_a_durable_run_is_asked_for_its_session_and_not_for_a_label(world: _World, known: bool) -> None:
     context = world.turn(previous_conversations=[{"role": "bot_response", "content": "a"}])

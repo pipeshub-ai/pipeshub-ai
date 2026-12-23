@@ -356,6 +356,8 @@ class ChatQuery(BaseModel):
     previousConversations: list[dict] = []
     # What the conversation so far read (FG2): its messages' labels joined by Node; absent, nobody vouches for it.
     historyLabel: dict[str, Any] | None = None
+    # The records the answers in it used (`recordIds`) and whether they are all named (`complete`); absent, not known.
+    sourcesGiven: dict[str, Any] | None = None
     quickMode: bool = False
     filters: dict[str, Any] | None = None
     retrievalMode: str | None = "HYBRID"
@@ -3950,6 +3952,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "messages": [],
                     "previous_conversations": previous_conversations,
                     "historyLabel": chat_query.historyLabel,
+                    "sourcesGiven": chat_query.sourcesGiven,
                     "quickMode": chat_query.quickMode,
                     "chatMode": chat_query.chatMode,
                     "retrievalMode": chat_query.retrievalMode,
