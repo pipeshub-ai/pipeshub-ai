@@ -2762,7 +2762,7 @@ class _Owners:
         return sum(r == "OWNER" and u not in self.inactive and u not in besides for u, r in self.roles.items())
 
     async def _lock(self, key: str, collection: str, updates: dict, expected: dict, transaction: str | None = None) -> bool:
-        assert (key, collection, updates, expected, transaction) == ("kb1", CollectionNames.APPS.value, {}, {"type": "KB"}, "txn-1")
+        assert (key, collection, updates, expected, transaction) == ("kb1", CollectionNames.APPS.value, {"type": "KB"}, {"type": "KB"}, "txn-1")
         if self.meanwhile:
             self.meanwhile()
         return self.present
