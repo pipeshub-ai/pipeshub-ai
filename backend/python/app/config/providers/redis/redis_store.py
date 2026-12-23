@@ -617,8 +617,6 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         if elsewhere and not owner.is_running():
             logger.debug("Dropped the Redis client of thread %s: its event loop has stopped", thread_id)
             return
-        task = asyncio.current_task()
-        cancels_before = task.cancelling() if task is not None else 0  # not 0 when closing is part of a cancelled caller's cleanup
         try:
             if elsewhere:
                 closing = client.close()
@@ -627,16 +625,21 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 except RuntimeError:  # the loop closed since the check
                     closing.close()
                     return
-                # Bounded: a loop that is busy, or stops before it runs the close, must not hold up the shutdown.
-                await asyncio.wait_for(asyncio.wrap_future(handed), _CLOSE_ELSEWHERE_TIMEOUT_S)
+                closed = asyncio.wrap_future(handed)
+                try:
+                    # Bounded: a loop that is busy, or stops before it runs the close, must not hold up the shutdown.
+                    # ``wait`` raises only the caller's own cancellation, never one by the other loop (it is shutting down).
+                    done, _ = await asyncio.wait({closed}, timeout=_CLOSE_ELSEWHERE_TIMEOUT_S)
+                finally:
+                    handed.cancel()  # does nothing once it is done
+                if not done:
+                    raise TimeoutError("its event loop did not run the close in time")
+                if closed.cancelled():
+                    raise RuntimeError("its event loop cancelled the close")
+                closed.result()
             else:
                 await client.close()
             logger.debug("Closed Redis client for thread %s", thread_id)
-        except asyncio.CancelledError:
-            if task is not None and task.cancelling() > cancels_before:
-                raise  # the caller is being cancelled
-            # The other loop cancelled the close (it is shutting down): the remaining clients are still to be closed.
-            logger.warning("Error closing Redis client for thread %s: its event loop cancelled the close", thread_id)
         except Exception as e:
             logger.warning("Error closing Redis client for thread %s: %s", thread_id, error_text(e))
 

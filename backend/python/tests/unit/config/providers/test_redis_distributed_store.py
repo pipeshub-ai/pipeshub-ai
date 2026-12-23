@@ -478,6 +478,23 @@ class TestClose:
         own.close.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_a_cancellation_pending_when_the_close_starts_is_not_swallowed(self):
+        store = _make_store()
+
+        async def close():
+            await asyncio.sleep(0)
+
+        async def caller():
+            asyncio.current_task().cancel()
+            await store.close()
+
+        with self._loop_in_another_thread() as (loop, thread):
+            store._clients[thread.ident] = (MagicMock(close=close), loop)
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.create_task(caller())
+            await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(asyncio.sleep(0.01), loop))  # let it end there
+
+    @pytest.mark.asyncio
     async def test_a_cancelled_caller_stays_cancelled(self):
         store = _make_store()
         started, ended = threading.Event(), threading.Event()
