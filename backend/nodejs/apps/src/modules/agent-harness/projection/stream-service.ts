@@ -234,7 +234,7 @@ export class RunStreamService {
 /** The sources live deltas name; the worker sends the list when it changes. */
 const citedIn = (deltas: readonly LiveDelta[]): unknown[] =>
   deltas.flatMap(({ data }) =>
-    Array.isArray(data['citations']) ? (data['citations'] as unknown[]) : [],
+    Array.isArray(data['citations']) ? data['citations'] : [],
   );
 
 class RunStream implements StreamHandle {

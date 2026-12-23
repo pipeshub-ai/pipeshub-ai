@@ -55,7 +55,7 @@ describe('agent-harness projection: what the asker of a running answer can open 
   });
 
   it('a slow check is waited for no longer than its limit; its answer counts when it comes', async () => {
-    let answer = (_ids: ReadonlySet<string>): void => undefined;
+    let answer: (ids: ReadonlySet<string>) => void = () => undefined;
     check.returns(new Promise((resolve) => (answer = resolve)));
     const waited = sources.refresh([REC_1], { waitMs: 500 });
     clock.tick(500);
@@ -105,7 +105,7 @@ describe('agent-harness projection: what the asker of a running answer can open 
   });
 
   it('an answer that comes after a newer check was heard says nothing', async () => {
-    let late = (_ids: ReadonlySet<string>): void => undefined;
+    let late: (ids: ReadonlySet<string>) => void = () => undefined;
     check.onFirstCall().returns(new Promise((resolve) => (late = resolve)));
     const first = sources.refresh([REC_1]);
     open = [];
