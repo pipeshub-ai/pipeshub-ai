@@ -58,7 +58,7 @@ describe('a spreadsheet citation opens on its own sheet', () => {
 });
 
 describe('dates and times', () => {
-  async function show(bytes: ArrayBuffer | Uint8Array, fileName: string) {
+  async function show(bytes: ArrayBuffer, fileName: string) {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => bytes })));
     const { container } = render(<Theme><SpreadsheetRenderer fileUrl="blob:x" fileName={fileName} /></Theme>);
     await waitFor(() => expect(screen.getByText('Order')).toBeTruthy());
@@ -80,7 +80,7 @@ describe('dates and times', () => {
 
   it('shows a CSV as it is written', async () => {
     const csv = 'Order,Day,At,Code\n2026-03-04,12/11/2026,09:15,007\n';
-    const cells = await show(new TextEncoder().encode(csv), 'orders.csv');
+    const cells = await show(Uint8Array.from(new TextEncoder().encode(csv)).buffer, 'orders.csv');
     expect(cells).toEqual(expect.arrayContaining(['2026-03-04', '12/11/2026', '09:15', '007']));
   });
 });
