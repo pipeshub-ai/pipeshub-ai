@@ -359,7 +359,7 @@ def shares_credential(context: "AgentContext") -> bool:
 class PeopleListGate:
     """Which `people=enumerate` tools a run on a shared credential may be offered: only those the agent's tool
     list names and an org admin confirmed (`agent_tool_confirmation`: a confirmation covers the tools selected
-    when it was given). The confirmation is read once per load, and only when such a tool is named; a read that
+    when it was given, on the toolset instances bound then). The confirmation is read once per load, and only when such a tool is named; a read that
     fails raises, so the toolset fails to load rather than offer them."""
 
     def __init__(self, context: "AgentContext") -> None:
@@ -376,7 +376,7 @@ class PeopleListGate:
             context = self._context
             self._confirmed = confirmed_tools(await read_confirmation(
                 context.config_service, context.org_id, str(context.credential_owner or ""),
-            ))
+            ), context.agent_toolsets)
         return self._confirmed
 
     async def hold(self, ts_name: str, tools: list["Tool"], selected: set[str] | None) -> list["Tool"]:

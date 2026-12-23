@@ -942,6 +942,9 @@ export const AgentsApi = {
       ? await apiClient.put<UpdateAgentApiResponse>(url, body, { suppressErrorToast: true })
       : await apiClient.put<UpdateAgentApiResponse>(url, body);
 
+    // A tool change confirms the agent, or (`toolsConfirmed: false`) leaves it waiting: the banner reads which.
+    // Before the publish check: a draft whose publish failed is still saved, and its save may have confirmed it.
+    revalidateSwrKey(agentToolConfirmationKey(agentKey));
     if (data?.status === 'partial_success') {
       const { agent } = await this.getAgent(agentKey);
       throw new AgentPublishIncompleteError(typeof data.message === 'string' ? data.message : '', agent);
@@ -952,8 +955,6 @@ export const AgentsApi = {
     // Not the PUT answer: only GET stamps tools removed from the server as deprecated.
     // The next reader waits for the saved agent rather than flashing the old one.
     refreshSwrKey(agentDetailKey(agentKey));
-    // A tool change confirms the agent, or (`toolsConfirmed: false`) leaves it waiting: the banner reads which.
-    revalidateSwrKey(agentToolConfirmationKey(agentKey));
     if (data?.agent && typeof data.agent === 'object') {
       return data.agent;
     }

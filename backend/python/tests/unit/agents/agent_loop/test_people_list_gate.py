@@ -109,9 +109,11 @@ def factory(monkeypatch: pytest.MonkeyPatch) -> Iterator[_RecordingFactory]:
         yield recording
 
 
-def _config(*, confirmed: bool = False, confirmed_tools: list[str] = PICKED) -> FakeConfigurationService:
+def _config(
+    *, confirmed: bool = False, confirmed_tools: list[str] = PICKED, confirmed_instance: str = w.JIRA,
+) -> FakeConfigurationService:
     """The durable world's config, with each owner's stored Jira credential: the agent's, and the asker's own.
-    ``confirmed_tools``: the Jira tools the agent selected when an admin confirmed it."""
+    ``confirmed_tools``: the Jira tools the agent selected when an admin confirmed it, on ``confirmed_instance``."""
     config = w.Services().config
     config.answer("/services/toolsets/", lambda key: {
         "isAuthenticated": True,
@@ -120,6 +122,7 @@ def _config(*, confirmed: bool = False, confirmed_tools: list[str] = PICKED) -> 
     if confirmed:
         config.put(f"/services/agent-tool-confirmations/{w.ORG}/{w.AGENT}", {
             "confirmedBy": "admin-1", "confirmedAt": 1, "tools": {"jira": sorted(confirmed_tools)},
+            "instances": {"jira": [confirmed_instance]},
         })
     return config
 
@@ -212,6 +215,17 @@ class TestAServiceAccountAgent:
         assert {SEARCH_ISSUES, SEARCH_USERS} <= offered
         line = logged_line(caplog.records, logging.INFO, "toolset.people_lists_held")
         assert getattr(line, "reason", None) == "not_confirmed"
+
+    async def test_a_confirmation_given_on_another_instance_covers_none_of_its_tools(
+        self, factory: _RecordingFactory, assembly: str,
+    ) -> None:
+        """The agent's Jira entry now binds an instance the admin did not confirm (an editor swapped it where
+        editors may change tools): that instance runs with another account, so its listing tool stays held."""
+        config = _config(confirmed=True, confirmed_instance="jira-instance-confirmed-earlier")
+        offered = await _offered(assembly, _agent(service=True), config)
+
+        assert LIST_USERS not in offered
+        assert {SEARCH_ISSUES, SEARCH_USERS} <= offered
 
 
 async def test_an_enumerate_tool_is_never_offered_by_default(factory: _RecordingFactory) -> None:

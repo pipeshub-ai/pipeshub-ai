@@ -167,6 +167,44 @@ class TestACredentialChangeRetiresTheConfirmation:
 
         assert not await _confirmations().is_confirmed(config, ORG, AGENT)
 
+    async def test_a_confirmation_given_while_an_editor_sets_one_is_retired(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An admin confirms between the retirement and the write: that confirmation was of the old account."""
+        monkeypatch.setattr(edition_config, "agent_credentials_admin_only", False)
+        config = _config()
+        save = toolsets._save_auth_record  # pyright: ignore[reportPrivateUsage]
+
+        async def confirm_then_save(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            await _confirmations().confirm(config, ORG, AGENT, "admin-1", toolsets=[], reason="confirm")
+            return await save(*args, **kwargs)
+
+        with patch.object(toolsets, "_save_auth_record", new=confirm_then_save):
+            await _save_credential("editor", config)
+
+        assert not await _confirmations().is_confirmed(config, ORG, AGENT)
+
+    async def test_a_confirmation_given_while_an_editor_updates_one_is_retired(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(edition_config, "agent_credentials_admin_only", False)
+        config = _config()
+        records = MagicMock()
+
+        async def confirm_then_update(*_: Any, **__: Any) -> None:  # noqa: ANN401
+            await _confirmations().confirm(config, ORG, AGENT, "admin-1", toolsets=[], reason="confirm")
+
+        records.update = confirm_then_update
+        request = _request(config, {"auth": {"apiToken": "tok2"}})
+        with patch.object(toolsets, "_resolve_agent_with_permission", new=AsyncMock(return_value=dict(SERVICE_AGENT))), \
+             patch.object(toolsets, "_refuse_undeclared_auth_fields"), \
+             patch.object(toolsets, "_refuse_unusable_settings"), \
+             patch.object(toolsets, "legacy_records", return_value=records), \
+             patch("app.api.routes.toolset_resolvers.fetch_caller_role", new=ROLES["editor"]):
+            await toolsets.update_agent_toolset_credentials(AGENT, INSTANCE, request, config_service=config)
+
+        assert not await _confirmations().is_confirmed(config, ORG, AGENT)
+
     async def test_an_admin_setting_one_keeps_it(self) -> None:
         config = await self._confirmed()
         await _save_credential("admin", config)
@@ -293,9 +331,20 @@ class TestConfirmingAnAgent:
         await self._confirm("admin", agent, config)
         confirmation = await _confirmations().read_confirmation(config, ORG, AGENT)
         assert confirmation["tools"] == {"jira": ["search_issues"]}
+        assert confirmation["instances"] == {"jira": [INSTANCE]}
 
         added = {**agent, "toolsets": [{"name": "jira", "tools": [{"name": "search_issues"}, {"name": "list_users"}]}]}
         with patch.object(toolsets, "_resolve_agent_with_permission", new=AsyncMock(return_value=added)):
+            answer = await toolsets.get_agent_tool_confirmation(AGENT, _request(config))
+        assert answer["confirmed"] is False
+
+    async def test_a_confirmation_covers_only_the_instance_bound_when_it_was_given(self) -> None:
+        config = _config()
+        agent = {**SERVICE_AGENT, "toolsets": STORED_TOOLS}
+        await self._confirm("admin", agent, config)
+
+        swapped = {**agent, "toolsets": [{**STORED_TOOLS[0], "instanceId": "inst-2"}]}
+        with patch.object(toolsets, "_resolve_agent_with_permission", new=AsyncMock(return_value=swapped)):
             answer = await toolsets.get_agent_tool_confirmation(AGENT, _request(config))
         assert answer["confirmed"] is False
 
@@ -330,12 +379,37 @@ class TestConfirmingAnAgent:
             {"_key": "agent-waiting", "name": "Waiting", "isServiceAccount": True},
             {"_key": "agent-plain", "name": "Plain", "isServiceAccount": False},
         ])
+        graph.get_agent = AsyncMock(return_value={"_key": "agent-done", "isServiceAccount": True, "toolsets": []})
         with patch.object(toolsets, "_get_graph_provider", return_value=graph), \
              patch.object(toolsets, "get_user_or_503", new=AsyncMock(return_value={"_key": "k-1"})), \
              patch("app.api.routes.toolset_resolvers.fetch_caller_role", new=ROLES["admin"]):
             answer = await toolsets.list_agents_awaiting_confirmation(_request(config))
 
         assert answer == {"agents": [{"agentKey": "agent-waiting", "name": "Waiting"}]}
+
+    async def test_an_agent_whose_confirmation_predates_a_listing_tool_still_waits(self) -> None:
+        """An admin confirmed only search_issues; list_users was added since without a confirmation (an editor's
+        change, or an admin's whose confirmation was not saved). Its runs hold list_users, so the admin must see it."""
+        config = _config()
+        await _confirmations().confirm(config, ORG, "agent-done", "admin-1", toolsets=STORED_TOOLS, reason="confirm")
+        await _confirmations().confirm(config, ORG, "agent-added", "admin-1", toolsets=STORED_TOOLS, reason="confirm")
+        added = [{**STORED_TOOLS[0], "tools": [{"name": "search_issues"}, {"name": "list_users"}]}]
+        documents = {
+            "agent-done": {"_key": "agent-done", "isServiceAccount": True, "toolsets": STORED_TOOLS},
+            "agent-added": {"_key": "agent-added", "isServiceAccount": True, "toolsets": added},
+        }
+        graph = AsyncMock()
+        graph.get_all_agents = AsyncMock(return_value=[
+            {"_key": "agent-done", "name": "Done", "isServiceAccount": True},
+            {"_key": "agent-added", "name": "Added", "isServiceAccount": True},
+        ])
+        graph.get_agent = AsyncMock(side_effect=lambda key, *_, **__: documents[key])
+        with patch.object(toolsets, "_get_graph_provider", return_value=graph), \
+             patch.object(toolsets, "get_user_or_503", new=AsyncMock(return_value={"_key": "k-1"})), \
+             patch("app.api.routes.toolset_resolvers.fetch_caller_role", new=ROLES["admin"]):
+            answer = await toolsets.list_agents_awaiting_confirmation(_request(config))
+
+        assert answer == {"agents": [{"agentKey": "agent-added", "name": "Added"}]}
 
     async def test_a_member_cannot_list_them(self) -> None:
         with patch("app.api.routes.toolset_resolvers.fetch_caller_role", new=ROLES["editor"]):

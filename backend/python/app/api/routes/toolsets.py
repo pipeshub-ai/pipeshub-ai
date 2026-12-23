@@ -3139,6 +3139,8 @@ async def handle_toolset_oauth_callback(
             "toolset", org_id, instance_id, agent_key_from_state if is_agent_flow else user_id, apply_callback,
             user_id=user_id,
         )
+        if is_agent_flow:
+            await retire_tool_confirmation(config_service, agent_key_from_state, by_admin=setter_is_admin)
 
         # Schedule token refresh
         try:
@@ -3864,7 +3866,9 @@ async def retire_tool_confirmation(config_service: ConfigurationService, agent_k
     """A service account agent's toolset credential is about to change: unless an org admin sets the new one,
     its tool confirmation goes, since the admin confirmed what the old account could list. Removing a credential
     always retires it. Run before the change, so a mark that cannot be dropped (503) leaves the credential as it
-    was rather than keeping a confirmation over a different account."""
+    was rather than keeping a confirmation over a different account; a route that sets a credential runs it again
+    once the credential is written, since an admin's confirmation can land between the two and would otherwise
+    cover an account no admin reviewed."""
     if by_admin:
         return
     try:
@@ -3950,6 +3954,10 @@ def _tool_row(toolset_type: str, tool: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# Bounds the per-agent reads of the admin's waiting list, so a large org does not flood the stores.
+_CONFIRMATION_CHECKS_AT_ONCE = 8
+
+
 def _agent_tool_confirmation_answer(agent: dict[str, Any], confirmation: dict[str, Any] | None) -> dict[str, Any]:
     service_agent = bool(agent.get("isServiceAccount", False))
     return {
@@ -4026,19 +4034,37 @@ async def list_agents_awaiting_confirmation(request: Request) -> dict[str, Any]:
         if not user_key:
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="User not found.")
         agents = await graph_provider.get_all_agents(user_key, org_id, raise_on_error=True)
-        confirmed = await agent_tool_confirmation.confirmed_agent_keys(request.app.state.config_service, org_id)
+        rows = agents.get("agents", []) if isinstance(agents, dict) else agents or []
+        service_agents = {
+            key: agent for agent in rows
+            if isinstance(agent, dict) and agent.get("isServiceAccount")
+            and (key := str(agent.get("_key") or agent.get("id") or ""))
+        }
+        config_service = request.app.state.config_service
+        with_confirmation = await agent_tool_confirmation.confirmed_agent_keys(config_service, org_id)
+        limit = asyncio.Semaphore(_CONFIRMATION_CHECKS_AT_ONCE)
+
+        async def covered(key: str) -> bool:
+            # A confirmation covers the tools selected when it was given: one that predates a tool added since
+            # (an editor's change, or an admin's change whose confirmation was not saved) leaves the agent waiting.
+            async with limit:
+                confirmation = await agent_tool_confirmation.read_confirmation(config_service, org_id, key)
+                if confirmation is None:
+                    return False
+                agent = await get_agent_or_503(graph_provider, key, org_id)
+                return agent is None or agent_tool_confirmation.covers(confirmation, agent.get("toolsets"))
+
+        checked = [key for key in service_agents if key in with_confirmation]
+        done = {key for key, ok in zip(checked, await asyncio.gather(*(covered(k) for k in checked))) if ok}
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(
             status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=action_failed("list the agents waiting"),
         ) from e
-    rows = agents.get("agents", []) if isinstance(agents, dict) else agents or []
     waiting = [
         {"agentKey": key, "name": agent.get("name") or ""}
-        for agent in rows
-        if isinstance(agent, dict) and agent.get("isServiceAccount")
-        and (key := str(agent.get("_key") or agent.get("id") or "")) and key not in confirmed
+        for key, agent in service_agents.items() if key not in done
     ]
     return {"agents": waiting}
 
@@ -4112,6 +4138,7 @@ async def authenticate_agent_toolset(
         raise
     except Exception as e:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to save agent credentials.") from e
+    await retire_tool_confirmation(config_service, agent_key, by_admin=setter_is_admin)
 
     return {"status": "success", "message": "Agent toolset authenticated successfully.", "isAuthenticated": True}
 
@@ -4170,6 +4197,7 @@ async def update_agent_toolset_credentials(
         raise
     except Exception as e:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to update agent credentials.") from e
+    await retire_tool_confirmation(config_service, agent_key, by_admin=setter_is_admin)
 
     return {"status": "success", "message": "Agent credentials updated successfully."}
 

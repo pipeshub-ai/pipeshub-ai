@@ -7,9 +7,11 @@ confirmed the agent, by its confirm action or by saving a change to its tools. A
 have no confirmation, whoever set them up.
 
 A confirmation covers the tools the agent selected when the admin confirmed it (``tools``: builder tool names
-by normalized toolset name), not the agent as a whole. A run's definition can differ from the one confirmed (a
-published version older than the saved draft, or a list an editor changed where editors may change it): a
-tool it selects that the admin did not see stays held. Removing the agent's credentials drops the mark.
+by normalized toolset name) on the toolset instances it used then (``instances``), not the agent as a whole. A
+run's definition can differ from the one confirmed (a published version older than the saved draft, or a list
+an editor changed where editors may change it): a tool it selects that the admin did not see stays held, and so
+does every tool of a toolset now bound to another instance, since that instance runs with another account.
+Removing the agent's credentials drops the mark.
 
 The mark is one config key per agent, ``/services/agent-tool-confirmations/{orgId}/{agentKey}``, so the admin
 list of agents waiting reads the org's confirmations in one listing. A read that fails raises: an outage is
@@ -75,22 +77,47 @@ def selected_tools(toolsets: object) -> dict[str, list[str]]:
     return {name: sorted(names) for name, names in sorted(picked.items())}
 
 
-def confirmed_tools(confirmation: dict[str, Any] | None) -> dict[str, frozenset[str]]:
-    """The tools a confirmation covers, by normalized toolset name; none for a missing or malformed one."""
-    tools = (confirmation or {}).get("tools")
-    if not isinstance(tools, dict):
+def selected_instances(toolsets: object) -> dict[str, list[str]]:
+    """The toolset instances an agent's toolset entries bind, by normalized toolset name (``""`` for an entry
+    bound to none), in the form a confirmation keeps."""
+    from app.agents.constants.toolset_constants import normalize_app_name
+
+    bound: dict[str, set[str]] = {}
+    for entry in toolsets if isinstance(toolsets, list | tuple) else []:
+        if not isinstance(entry, dict):
+            continue
+        name = normalize_app_name(str(entry.get("name") or "").strip())
+        if name:
+            bound.setdefault(name, set()).add(str(entry.get("instanceId") or ""))
+    return {name: sorted(ids) for name, ids in sorted(bound.items())}
+
+
+def _confirmed(confirmation: dict[str, Any] | None, field: str) -> dict[str, frozenset[str]]:
+    values = (confirmation or {}).get(field)
+    if not isinstance(values, dict):
         return {}
     return {
-        str(name): frozenset(t for t in names if isinstance(t, str))
-        for name, names in tools.items() if isinstance(names, list)
+        str(name): frozenset(v for v in names if isinstance(v, str))
+        for name, names in values.items() if isinstance(names, list)
+    }
+
+
+def confirmed_tools(confirmation: dict[str, Any] | None, toolsets: object) -> dict[str, frozenset[str]]:
+    """The tools a confirmation covers for an agent whose toolset entries are now ``toolsets``, by normalized
+    toolset name: none for a missing or malformed one, and none of a toolset whose entries now bind an instance
+    the confirmation did not."""
+    instances = _confirmed(confirmation, "instances")
+    return {
+        name: tools for name, tools in _confirmed(confirmation, "tools").items()
+        if set(selected_instances(toolsets).get(name, ())) <= instances.get(name, frozenset())
     }
 
 
 def covers(confirmation: dict[str, Any] | None, toolsets: object) -> bool:
-    """Whether ``confirmation`` covers every tool the agent's toolset entries select."""
+    """Whether ``confirmation`` covers every tool the agent's toolset entries select, on the instances they bind."""
     if confirmation is None:
         return False
-    covered = confirmed_tools(confirmation)
+    covered = confirmed_tools(confirmation, toolsets)
     return all(
         set(names) <= covered.get(name, frozenset()) for name, names in selected_tools(toolsets).items()
     )
@@ -100,12 +127,16 @@ async def confirm(
     config_service: ConfigurationService, org_id: str, agent_key: str, user_id: str, *,
     toolsets: object, reason: str,
 ) -> dict[str, Any]:
-    """Record that an admin (``user_id``) confirmed the tools ``toolsets`` select; raises when the store does not
-    keep it. ``reason`` (``confirm``, ``tool_edit``) goes on the log line only."""
+    """Record that an admin (``user_id``) confirmed the tools ``toolsets`` select, replacing any earlier
+    confirmation; raises when the store does not keep it. ``reason`` (``confirm``, ``tool_edit``) goes on the log
+    line only."""
     record = {
         "confirmedBy": user_id, "confirmedAt": get_epoch_timestamp_in_ms(), "tools": selected_tools(toolsets),
+        "instances": selected_instances(toolsets),
     }
-    if not await config_service.set_config(confirmation_path(org_id, agent_key), record, raise_on_error=True):
+    # The key is secret-bearing, so set_config may create it but never replace it: a second confirmation would
+    # fail and leave the first one's tools in force.
+    if not await config_service.update_config(confirmation_path(org_id, agent_key), lambda _stored: record):
         raise ConfirmationNotSavedError("agent tool confirmation not saved")
     log_event(logger, "agent.tools_confirmed", agent_key=agent_key, reason=reason)
     return record

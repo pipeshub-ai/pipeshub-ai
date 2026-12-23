@@ -21278,8 +21278,9 @@ components:
           type: boolean
           description: >-
             Present when an org admin changed a service account agent's tools: whether that save also confirmed
-            them. `false`: the tools were saved but not confirmed, so the ones that list people stay held until
-            an admin confirms the agent (`POST /toolsets/agents/{agentKey}/tool-confirmation`).
+            them. `false`: the tools were saved but not confirmed. Any earlier confirmation stays, so the tools
+            that list people and that it covers still run; those it does not cover stay held until an admin
+            confirms the agent (`POST /toolsets/agents/{agentKey}/tool-confirmation`).
 
     AgentDeleteResponse:
       type: object

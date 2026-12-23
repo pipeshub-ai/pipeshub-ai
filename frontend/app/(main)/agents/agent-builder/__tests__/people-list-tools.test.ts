@@ -2,7 +2,8 @@ import type { Edge, Node } from '@xyflow/react';
 import type { TFunction } from 'i18next';
 import { describe, it, expect, vi } from 'vitest';
 import type { BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
-import { mapToSidebar, toolPeopleClass } from '@/app/(main)/toolsets/api';
+import { mapToSidebar, toolPeopleClass, ToolsetsApi } from '@/app/(main)/toolsets/api';
+import { apiClient } from '@/lib/api';
 import { handleFlowCanvasDrop } from '../components/canvas-drop-handler';
 import { buildToolsetDragPayload, toolsetDropSelection } from '../sidebar-toolset-utils';
 import type { FlowNodeData } from '../types';
@@ -77,6 +78,30 @@ describe('tools that list people', () => {
       tools: [{ name: 'get_users_list', fullName: 'slack.get_users_list', description: '', tags: [{ key: 'people', value: 'enumerate' }] }],
     });
     expect(row.tools[0].people).toBe('enumerate');
+  });
+
+  it("keeps the tags of an agent's toolset list response through to the sidebar", async () => {
+    // As GET /api/v1/toolsets/agents/{agentKey} answers: each tool row from `_tool_row`, tags as key/value objects.
+    vi.mocked(apiClient.get).mockResolvedValueOnce({
+      data: {
+        toolsets: [
+          {
+            toolsetType: 'slack',
+            instanceId: 'inst-1',
+            isConfigured: true,
+            isAuthenticated: true,
+            tools: [
+              { name: 'send_message', fullName: 'slack.send_message', description: '', tags: [{ key: 'effect', value: 'write' }] },
+              { name: 'get_users_list', fullName: 'slack.get_users_list', description: '', tags: [{ key: 'people', value: 'enumerate' }] },
+            ],
+          },
+        ],
+        pagination: { page: 1, limit: 20, total: 1, totalPages: 1, hasNext: false, hasPrev: false },
+      },
+    });
+    const { toolsets } = await ToolsetsApi.getAgentToolsets('agent-1', {});
+    expect(toolsets[0].tools.map((t) => t.people)).toEqual([undefined, 'enumerate']);
+    expect(toolsetDropSelection(toolsets[0], true)).toEqual(['send_message']);
   });
 
   it('leaves them out when the drop merges into a node already on the canvas', () => {
