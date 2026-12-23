@@ -80,7 +80,8 @@ what the chart and the services did before the security programme, so an
 upgraded release changes no behaviour (ADR-OPS-07). Adopt the hardened profile
 with --set hardened=true; on a new install, do that now. It flips, unless you
 set the item yourself: network policies with a namespace default-deny,
-a read-only root filesystem for the app and the sandbox broker, the sandbox
+a read-only root filesystem for the app, the sandbox broker and the stores the
+chart runs (Neo4j, Qdrant, ArangoDB, etcd, builtin MongoDB and Redis), the sandbox
 broker as the coding sandbox (config.sandboxMode), Kafka's SCRAM login, MongoDB
 and Qdrant running non-root, and in the services (PIPESHUB_HARDENED): refusing a
 weak secretKey and anonymous stores, HKDF keys for new writes, security headers

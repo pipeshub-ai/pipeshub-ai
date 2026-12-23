@@ -1051,10 +1051,11 @@ tell), so:
 |---|---|---|
 | `networkPolicy.enabled`, `networkPolicy.namespaceDefaultDeny` | no NetworkPolicy, as before ADR-OPS-04 | default-deny plus one allow per component pair |
 | `securityContext.readOnlyRootFilesystem` (app, sandbox broker) | `false` | `true` |
+| `storeSecurity.readOnlyRootFilesystem` (Neo4j, Qdrant, ArangoDB, etcd, builtin MongoDB and Redis) | writable root, as before | read-only root; an emptyDir at each path the store writes outside its data volume (values.yaml `storeSecurity`). The `securityContext.readOnlyRootFilesystem` of Neo4j, Qdrant, ArangoDB or etcd wins for that store; builtin MongoDB and Redis follow `storeSecurity` alone. Kafka and ZooKeeper keep their own `securityContext`. The Bitnami subcharts are read-only on both profiles |
 | `config.sandboxMode` | `docker` (app-pod DinD behind the policy proxy) | `broker` (a separate sandbox-broker pod) |
 | `kafka.auth.enabled` | PLAINTEXT listeners, no login in the app | SCRAM-SHA-512 on both listeners (SEC-D-06) |
 | `mongodb.builtin.nonRoot` | the entrypoint starts as root and drops to `mongodb` | `mongodb` (999) from the start, restricted container |
-| `qdrant.podSecurityContext` / `securityContext` (empty) | the `-unprivileged` image run as root, so files an earlier root-running image wrote stay writable | uid 1000, non-root, restricted container |
+| `qdrant.podSecurityContext` / `securityContext` (empty) | the `-unprivileged` image run as root, so files an earlier root-running image wrote stay writable | uid 1000, non-root, restricted container; a key you set in `qdrant.securityContext` replaces only that key of the restricted container |
 | `PIPESHUB_HARDENED` in the app | `false`: the services' compatibility profile | `true`: the hardened profile |
 
 An explicit value for any row wins over `hardened`. Before you turn on `hardened` for an existing release: Qdrant's

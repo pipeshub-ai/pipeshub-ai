@@ -2023,9 +2023,59 @@ readOnlyRootFilesystem follows `hardened` while it is unset (upstream's chart ha
 {{- end -}}
 
 {{/*
-Qdrant's pod and container securityContext. A non-empty value is the operator's and wins. Unset, hardened runs the
--unprivileged image as uid 1000 (SEC-D-10); compatibility runs it as root, as upstream's root-running image did, so a
-volume that image wrote stays writable.
+Whether a store the chart runs has a read-only root filesystem (SEC-D-10): the readOnlyRootFilesystem of the store's
+own securityContext when it is set, else storeSecurity.readOnlyRootFilesystem, which follows `hardened` while it is
+unset. "true" or "" (for `if`).
+Usage: include "pipeshub-ai.storeReadOnlyRoot" (dict "root" $ "securityContext" .Values.neo4j.securityContext)
+*/}}
+{{- define "pipeshub-ai.storeReadOnlyRoot" -}}
+{{- $own := (.securityContext | default dict).readOnlyRootFilesystem -}}
+{{- if or (kindIs "invalid" $own) (eq (toString $own) "") -}}
+{{- include "pipeshub-ai.followsHardened" (dict "value" ((.root.Values.storeSecurity).readOnlyRootFilesystem) "root" .root) -}}
+{{- else -}}
+{{- include "pipeshub-ai.followsHardened" (dict "value" $own "root" .root) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+A store container's securityContext: the given map (with "restricted", the baseline of pipeshub-ai.restrictedContainer
+under it), plus readOnlyRootFilesystem: true when pipeshub-ai.storeReadOnlyRoot says so. Off, the map is rendered as
+given, so a release upgraded on the compatibility profile keeps its store pods unchanged.
+Usage: include "pipeshub-ai.storeSecurityContext" (dict "root" $ "securityContext" <map> ["restricted" true])
+*/}}
+{{- define "pipeshub-ai.storeSecurityContext" -}}
+{{- $ctx := dict -}}
+{{- if .restricted -}}
+{{- $ctx = (include "pipeshub-ai.restrictedContainer" .root | fromYaml).securityContext -}}
+{{- end -}}
+{{- $ctx = mergeOverwrite $ctx (deepCopy (.securityContext | default dict)) -}}
+{{- if include "pipeshub-ai.storeReadOnlyRoot" (dict "root" .root "securityContext" $ctx) -}}
+{{- $_ := set $ctx "readOnlyRootFilesystem" true -}}
+{{- end -}}
+{{- /* A null securityContext rendered as null before this helper; {} would change the pod template and roll the store. */ -}}
+{{- if and (kindIs "invalid" .securityContext) (not $ctx) -}}
+null
+{{- else -}}
+{{- toYaml $ctx -}}
+{{- end -}}
+{{- end -}}
+
+{{/* As pipeshub-ai.storeSecurityContext, as a `securityContext:` key, or nothing when the map is empty. */}}
+{{- define "pipeshub-ai.storeContainerSecurity" -}}
+{{- $ctx := include "pipeshub-ai.storeSecurityContext" . | fromYaml -}}
+{{- if $ctx }}
+securityContext:
+  {{- toYaml $ctx | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Qdrant's pod and container securityContext. Unset, hardened runs the -unprivileged image as uid 1000 (SEC-D-10);
+compatibility runs it as root, as upstream's root-running image did, so a volume that image wrote stays writable.
+A non-empty pod value is the operator's and wins whole: it names the uid and gid. On hardened, each key the operator
+sets in the container value replaces only that key of the restricted defaults, so turning off one setting (such as
+readOnlyRootFilesystem) keeps the others; runAsNonRoot is false in those defaults when the container or pod value
+names uid 0. On compatibility the container value is used as given.
 */}}
 {{- define "pipeshub-ai.qdrantPodSecurityContext" -}}
 {{- if .Values.qdrant.podSecurityContext -}}
@@ -2047,17 +2097,23 @@ fsGroupChangePolicy: OnRootMismatch
 {{- end -}}
 
 {{- define "pipeshub-ai.qdrantSecurityContext" -}}
-{{- if .Values.qdrant.securityContext -}}
-{{- toYaml .Values.qdrant.securityContext -}}
-{{- else if eq (include "pipeshub-ai.hardened" .) "true" -}}
-allowPrivilegeEscalation: false
-runAsNonRoot: true
-capabilities:
-  drop:
-    - ALL
-{{- else -}}
-{}
+{{- $own := .Values.qdrant.securityContext | default dict -}}
+{{- $ctx := dict -}}
+{{- if eq (include "pipeshub-ai.hardened" .) "true" -}}
+{{- $ctx = dict "allowPrivilegeEscalation" false "capabilities" (dict "drop" (list "ALL")) -}}
+{{- $uid := get $own "runAsUser" -}}
+{{- if or (kindIs "invalid" $uid) (eq (toString $uid) "") -}}
+{{- $uid = get (include "pipeshub-ai.qdrantPodSecurityContext" . | fromYaml) "runAsUser" -}}
 {{- end -}}
+{{- $root := and (not (kindIs "invalid" $uid)) (ne (toString $uid) "") (eq (int64 $uid) 0) -}}
+{{- /* An operator who runs Qdrant as root keeps doing so: runAsNonRoot with uid 0 would never start. false, not left out:
+the hardened pod defaults still say true, and a container uid does not lift the pod's runAsNonRoot. */ -}}
+{{- $_ := set $ctx "runAsNonRoot" (not $root) -}}
+{{- end -}}
+{{- range $key, $value := $own -}}
+{{- $_ := set $ctx $key $value -}}
+{{- end -}}
+{{- toYaml $ctx -}}
 {{- end -}}
 
 {{/*

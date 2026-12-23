@@ -27080,6 +27080,11 @@
      "markers": []
     },
     {
+     "path": "deployment/helm/tests/test_store_readonly_root.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "integration-tests/harness/e2e/test_assist1_assistant_agent.py",
      "level": "fault",
      "markers": []
