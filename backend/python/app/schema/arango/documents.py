@@ -668,6 +668,9 @@ stage_state_schema = {
             "priority": {"type": "string"},
             "trigger": {"type": "string"},
             "force": {"type": "boolean"},
+            # The forced request of the last claim, and the last one a run has answered.
+            "forceId": {"type": ["string", "null"]},
+            "forceAnswered": {"type": ["string", "null"]},
             "mimeType": {"type": ["string", "null"]},
             "textDigest": {"type": "string"},
             "blocksDigest": {"type": "string"},

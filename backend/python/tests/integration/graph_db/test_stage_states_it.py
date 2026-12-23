@@ -21,13 +21,25 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.config.constants.neo4j import collection_to_label
+from app.modules.pipeline.coordinator import Coordinator
 from app.modules.pipeline.models import Priority, StageJob, StageState, StageStatePatch
+from app.modules.pipeline.policy import DEFAULT_POLICY
+from app.modules.pipeline.registry import StageRegistry
+from app.modules.pipeline.state import GraphStageStateStore
+from app.modules.pipeline.worker import StageJobHandler
 from app.schema.arango.documents import stage_state_schema
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.services.messaging.config import StreamMessage
 from app.services.resource_governor.models import ParseTier
 from tests.support import it_backends
+from tests.unit.modules.pipeline.fakes import (
+    ClassifyStage,
+    RecordingHeadlines,
+    RecordingProducer,
+    StubIO,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -373,3 +385,37 @@ async def test_a_paused_output_is_kept_apart_from_the_finished_one_and_cleared(p
     assert await provider.stage_state_compare_and_set(key, paused, running, dict.fromkeys(kept))
     cleared = await provider.stage_state_get(key)
     assert cleared is not None and all(cleared.get(k) is None for k in kept)
+
+
+@pytest.mark.asyncio
+async def test_a_forced_request_is_answered_once_and_an_ordinary_claim_does_not_forget_the_answer(provider: IGraphDBProvider) -> None:
+    """Every backend keeps the id of a forced request and of the last one answered, so the copies of its job left over run nothing."""
+    stage, producer, registry = ClassifyStage(), RecordingProducer(), StageRegistry()
+    registry.register_external("embed")
+    registry.register(stage)
+    states, headlines = GraphStageStateStore(provider), RecordingHeadlines()
+    coordinator = Coordinator(registry, states, headlines, producer, policy_for=lambda _org: DEFAULT_POLICY, logger=_logger)
+    handler = StageJobHandler(registry, states, headlines, coordinator, StubIO, logger=_logger, worker_id="w1")
+    document = _document(str(uuid.uuid4()), org=_org_of(provider))
+    document["key"] = document.pop("id")
+    job = StageState.model_validate(document).to_job()
+
+    async def deliver(payload: dict[str, object]) -> StageState:
+        async for _ in handler(StreamMessage(eventType="stageJob", payload=payload)):
+            pass
+        state = await states.get(job.state_key)
+        assert state is not None
+        return state
+
+    assert await coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True) is not None
+    forced = producer.jobs()[-1]
+    assert forced["force"] is True and forced["forceId"]
+    for _ in range(2):
+        state = await deliver(forced)
+        assert (stage.runs, state.status, state.force_answered) == (1, ProgressStatus.COMPLETED, forced["forceId"])
+
+    assert await coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=False) is not None
+    claimed = await states.get(job.state_key)
+    assert claimed is not None and (claimed.force, claimed.force_id, claimed.force_answered) == (False, None, forced["forceId"])
+    state = await deliver(forced)
+    assert (stage.runs, state.status) == (1, ProgressStatus.COMPLETED)

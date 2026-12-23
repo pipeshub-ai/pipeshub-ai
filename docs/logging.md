@@ -669,6 +669,7 @@ Other lines on the path, each once:
 | `index.task_failed` | per class | a processing task ended with an exception nobody handled; DEBUG for one already written (by `index.end`, `index.requeue_failed` or `index.commit_failed`) |
 | `stage.abandon_failed` | WARNING | a dead-lettered stage job could not be marked FAILED (no text when it quotes content) |
 | `stage.follow_up_failed` | WARNING | a failed stage's follow-up hook (releasing queued copies) could not run |
+| `stage.force_answer_failed` | WARNING | a forced stage run ended, but the note that its request is answered could not be written: another copy of its job may run the stage again |
 | `stage.run_failed` | WARNING | a stage failed after another worker took its job over (`reason=superseded`): the failure's only trace |
 
 On Redis and Kafka, deliveries that end before the timeline opens write no `index.end`: an unparseable message (a WARNING, the

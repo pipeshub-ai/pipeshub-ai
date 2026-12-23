@@ -332,10 +332,9 @@ class StageJobHandler:
             note(foreign_status=state.status.value)
             return
         status = state.status
-        if job.force and not state.force and status in _TERMINAL:
-            # A forced claim asks for one fresh run, and every copy of its job says ``force``: the sweep publishes a job that
-            # waits again, and a broker may deliver one twice. A forced run that ended cleared the state's ``force``
-            # (``_settle``), so this copy is a leftover and an ordinary delivery, or each of them would call the model again.
+        if job.force and job.force_id is not None and job.force_id == state.force_answered:
+            # A copy left over from a forced request a run has answered: the sweep publishes a job that waits again, and a
+            # broker may deliver one twice. It is an ordinary delivery now, or each copy would call the model again.
             job = job.model_copy(update={"force": False})
         fingerprint = (await stage.fingerprint(job, io)).digest()
 
@@ -585,11 +584,13 @@ class StageJobHandler:
             await self._finish(
                 job, stage, result.model_copy(update={"fingerprint": fingerprint, "record_view": result.record_view or job.view})
             )
+            await self._answer_forced_request(job, ProgressStatus.COMPLETED, attempt)
         elif outcome is StageOutcome.SKIPPED:
             if not await self._settle(job, ProgressStatus.SKIPPED, attempt=attempt, reason=result.reason):
                 return
             await self._clear_pause(job, attempt)
             await self._finish(job, stage, result.model_copy(update={"record_view": result.record_view or job.view}))
+            await self._answer_forced_request(job, ProgressStatus.SKIPPED, attempt)
         elif outcome is StageOutcome.STALE:
             # Terminal for this revision so the sweeper never revives it; nothing else is written.
             _ = await self._settle(
@@ -672,7 +673,23 @@ class StageJobHandler:
                     self._logger, "stage.follow_up_failed", e, level=logging.WARNING,
                     include_error_text=not quotes_content(e),
                 )
+        await self._answer_forced_request(job, ProgressStatus.FAILED, attempt)
         raise StageFailed(reason, record_id=job.job_id)
+
+    async def _answer_forced_request(self, job: StageJob, status: ProgressStatus, attempt: int) -> None:
+        """Note on the state that a run has answered the forced request ``job`` belongs to (``_handle_job`` reads it).
+
+        The run's last write: one that stops before its record status and successors are written is done again by the next
+        copy, as ever. Best effort, for the same reason: where it is not written, the copies left run as they always did."""
+        if not job.force or job.force_id is None:
+            return
+        try:
+            _ = await self._states.cas(
+                job.state_key, expected=status, new=status, patch=StageStatePatch(force_answered=job.force_id),
+                expected_attempt=attempt,
+            )
+        except Exception as e:
+            log_failure(self._logger, "stage.force_answer_failed", e, level=logging.WARNING, include_error_text=not quotes_content(e))
 
     async def _reserve_sends(self, job: StageJob, stage: Stage[Any], attempt: int) -> int | None:
         """Reserve the failed sends this run may make (what the send cap leaves after the committed sends and any
@@ -835,10 +852,6 @@ class StageJobHandler:
         since, settle from wherever it is unless that is terminal. Once another run has claimed it,
         the state is that run's: this one writes nothing.
 
-        A forced run that ends answers the forced claim, so it clears ``force`` (``_handle_job`` reads it). Nothing else
-        does: not an ordinary run, whose job may be older than the claim; not a superseded one, which did nothing for it;
-        and not a run the sweeper took for dead, since a new request may have claimed the state meanwhile.
-
         ``paused`` is what a PAUSED outcome writes to ``paused_output`` and its fingerprint. COMPLETED and SKIPPED drop
         them; QUEUED and FAILED leave them, as the budget does, for a later run with the same fingerprint."""
         terminal = status in _TERMINAL
@@ -851,9 +864,8 @@ class StageJobHandler:
             if terminal
             else StageStatePatch(reason=reason, worker_id=None, **(paused or {}))
         )
-        answered = patch.model_copy(update={"force": False}) if terminal and job.force and not superseded else patch
         if await self._states.cas(
-            job.state_key, expected=ProgressStatus.IN_PROGRESS, new=status, patch=answered, expected_attempt=attempt
+            job.state_key, expected=ProgressStatus.IN_PROGRESS, new=status, patch=patch, expected_attempt=attempt
         ):
             if terminal:
                 await self._publish_followers(job, attempt)

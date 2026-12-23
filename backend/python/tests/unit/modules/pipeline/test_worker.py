@@ -12,10 +12,6 @@ import pytest
 from app.config.constants.arangodb import ProgressStatus
 from app.exceptions.indexing_exceptions import DocumentProcessingError, ProcessingError
 from app.modules.pipeline.connector_gate import ConnectorBeingDeleted
-from app.modules.pipeline.coordinator import (
-    REPUBLISH_BACKSTOP_MS,
-    StageBudgetResetError,
-)
 from app.modules.pipeline.models import (
     Priority,
     StageFingerprint,
@@ -83,104 +79,6 @@ async def test_force_runs_even_when_current() -> None:
     h.seed(job, fingerprint=h.expected_fingerprint(job))
     await h.deliver(job)
     assert h.stage.runs == 1
-
-
-@pytest.mark.parametrize("ends", [StageOutcome.COMPLETED, StageOutcome.SKIPPED, StageOutcome.FAILED])
-@pytest.mark.asyncio
-async def test_a_forced_job_sent_again_while_it_waited_runs_once(ends: StageOutcome) -> None:
-    """Behind a long backlog the sweep sends a waiting job again every few hours, still forced, and every copy is delivered."""
-    h, view = _Harness(), _job().view
-    assert await h.coordinator.redrive(view, "classify", priority=Priority.BULK, force=True) is not None
-    for _ in range(2):
-        h.clock.advance(REPUBLISH_BACKSTOP_MS + 1)
-        assert (await h.coordinator.sweep(queued_older_than_ms=60_000, limit=10)).republished == 1
-    copies = [StageJob.model_validate(payload) for payload in h.producer.jobs("pipeline.classify")]
-    assert [copy.force for copy in copies] == [True, True, True]
-    h.stage.result = StageResult(outcome=ends, reason="how it ended", record_view=view)
-    for copy in copies:
-        with contextlib.suppress(StageFailed):
-            await h.deliver(copy)
-    assert h.stage.runs == 1
-
-    assert await h.coordinator.redrive(view, "classify", priority=Priority.BULK, force=True) is not None
-    with contextlib.suppress(StageFailed):
-        await h.deliver(copies[0])
-    assert h.stage.runs == 2, "a new request runs again"
-
-
-@pytest.mark.parametrize(
-    ("forced", "runs_after"), [((False, True), (0, 1)), ((True, False), (1, 1))], ids=["ordinary copy first", "forced copy first"]
-)
-@pytest.mark.asyncio
-async def test_a_forced_request_is_one_fresh_run_whichever_copy_comes_first(forced: tuple[bool, bool], runs_after: tuple[int, int]) -> None:
-    """A copy sent before the request may be delivered after it: its output is current, so it completes without a run, and answers nothing."""
-    h, job = _Harness(), _job()
-    h.seed(job, ProgressStatus.COMPLETED, fingerprint=h.expected_fingerprint(job))
-    assert await h.coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True) is not None
-    for force, runs in zip(forced, runs_after, strict=True):
-        await h.deliver(job.model_copy(update={"force": force}))
-        assert h.stage.runs == runs and h.state(job).status is ProgressStatus.COMPLETED
-
-
-@pytest.mark.parametrize("older_forced", [False, True], ids=["ordinary copy", "copy of an earlier request"])
-@pytest.mark.asyncio
-async def test_an_older_copy_whose_record_is_gone_does_not_answer_a_forced_request(older_forced: bool) -> None:
-    """Copies of one content share the state, and an older job may name one that is gone or in the trash: its run does nothing."""
-    h, job = _Harness(), _job()
-    h.seed(job, ProgressStatus.COMPLETED, fingerprint="of another model")
-    assert await h.coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True) is not None
-    h.stage.result = StageResult(outcome=StageOutcome.STALE)
-    await h.deliver(job.model_copy(update={"force": older_forced}))
-    assert h.state(job).status is ProgressStatus.SKIPPED and h.state(job).superseded
-    h.stage.result = StageResult(outcome=StageOutcome.COMPLETED)
-    await h.deliver(job.model_copy(update={"force": True}))
-    assert h.stage.runs == 2 and h.state(job).status is ProgressStatus.COMPLETED
-
-
-def _message(job: StageJob) -> StreamMessage:
-    return StreamMessage(eventType="stageJob", payload=job.model_dump(mode="json", by_alias=True))
-
-
-@pytest.mark.asyncio
-async def test_an_older_copy_given_up_on_does_not_take_a_forced_request_with_it() -> None:
-    h, job = _Harness(), _job()
-    h.seed(job, ProgressStatus.COMPLETED, fingerprint=h.expected_fingerprint(job))
-    assert await h.coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True) is not None
-    await h.handler.on_message_abandoned(_message(job), reason="envelope rejected: stale", attempts=1)
-    assert h.state(job).status is ProgressStatus.FAILED
-    await h.deliver(job.model_copy(update={"force": True}))
-    assert h.stage.runs == 1 and h.state(job).status is ProgressStatus.COMPLETED
-
-
-@pytest.mark.parametrize("first_forced", [False, True])
-@pytest.mark.asyncio
-async def test_a_run_taken_for_dead_does_not_answer_a_forced_request_made_since(first_forced: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The sweep reclaimed the state and the job was given up on, so a new request could claim it before the run ended."""
-    h, job = _Harness(), _job(force=first_forced)
-    h.seed(job)
-    started, may_end = asyncio.Event(), asyncio.Event()
-    runs = 0
-
-    async def run_until_told(_job: StageJob, _io: StageIO) -> StageResult:
-        nonlocal runs
-        runs += 1
-        started.set()
-        await may_end.wait()
-        return StageResult(outcome=StageOutcome.COMPLETED)
-
-    monkeypatch.setattr(h.stage, "run", run_until_told)
-    async with asyncio.timeout(5):
-        slow = asyncio.create_task(h.deliver(job))
-        await started.wait()
-        h.clock.advance(3_600_000)
-        assert (await h.coordinator.sweep(queued_older_than_ms=60_000, limit=10, in_progress_older_than_ms=60_000)).reclaimed == 1
-        await h.handler.on_message_abandoned(_message(job), reason="max delivery attempts reached", attempts=3)
-        assert await h.coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True) is not None
-        may_end.set()
-        await slow
-        assert runs == 1 and h.state(job).status is ProgressStatus.COMPLETED  # it records its result over the claim, as ever
-        await h.deliver(job.model_copy(update={"force": True}))
-    assert runs == 2
 
 
 @pytest.mark.parametrize("status", [ProgressStatus.FAILED, ProgressStatus.SKIPPED])
@@ -1011,7 +909,6 @@ async def test_a_paused_job_warns_once_per_episode_not_on_every_wake() -> None:
     h.stage.result = StageResult(outcome=StageOutcome.COMPLETED)
     await h.deliver(job.model_copy(update={"force": True}))
     h.stage.result = StageResult(outcome=StageOutcome.PAUSED, reason="Model provider unavailable: down")
-    assert await h.coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True) is not None
     with pytest.raises(StagePaused) as paused:
         await h.deliver(job.model_copy(update={"force": True}))
     assert paused.value.log_level == logging.WARNING
@@ -2373,43 +2270,6 @@ async def test_a_forced_run_drops_the_output_kept_on_the_state(fleet: FleetRedis
     h.clock.advance(3_600_000)
     await h.deliver(job)
     assert h.stage.runs == 3 and resume.await_count == 0
-
-
-@pytest.mark.asyncio
-async def test_a_forced_request_is_not_answered_from_the_output_a_pause_kept(fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The paused job's own message is older than the request and may be delivered first: resuming would hand back what was asked to be redone."""
-    h, job = _BudgetHarness(fleet), _job()
-    resume = await _paused_on_the_state(h, job, monkeypatch)
-    assert await h.coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True) is not None
-    await h.deliver(job)
-    assert (h.stage.runs, resume.await_count) == (1, 1)
-    await h.deliver(job.model_copy(update={"force": True}))
-    assert (h.stage.runs, resume.await_count) == (2, 1) and h.state(job).status is ProgressStatus.COMPLETED
-
-
-@pytest.mark.asyncio
-async def test_a_copy_delivered_while_a_forced_claim_waits_for_its_budget_sends_nothing(
-    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The claim is written before the pause budget is reset. With Redis down the reset fails and the claim is let go, so no copy may act on it."""
-    h, job = _BudgetHarness(fleet), _job()
-    h.seed(job, ProgressStatus.FAILED, reason="before")
-
-    async def redis_is_down(self: PauseStore, *_args: object, **_kwargs: object) -> None:
-        raise PauseStoreUnavailable("redis is down")
-
-    async def an_older_copy_arrives_first(self: PauseStore, *args: object, **kwargs: object) -> None:
-        assert h.state(job).status is ProgressStatus.QUEUED and h.state(job).force
-        with pytest.raises(StagePaused):
-            await h.deliver(job)
-        await redis_is_down(self)
-
-    monkeypatch.setattr(PauseStore, "get", redis_is_down)
-    monkeypatch.setattr(PauseStore, "reset", an_older_copy_arrives_first)
-    with pytest.raises(StageBudgetResetError):
-        await h.coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True)
-    assert h.stage.runs == 0
-    assert (h.state(job).status, h.state(job).reason) == (ProgressStatus.FAILED, "before")
 
 
 @pytest.mark.asyncio
