@@ -37,6 +37,7 @@ function fakeRepo(stored: Array<{ dto: Record<string, unknown> }> = rows) {
     appended,
     repo: {
       createSession: async (fields: Record<string, unknown>) => ({ ...fields, _id: '6b0c9de2521a64a72eef9999' }),
+      countMessages: async () => stored.length,
       listMessages: async (_id: string, q: { skip: number; limit: number }) => stored.slice(q.skip, q.skip + q.limit),
       appendMessages: async (_id: string, _org: string, batch: Array<Record<string, unknown>>) => void appended.push(...batch),
       discardSession: async () => undefined,
