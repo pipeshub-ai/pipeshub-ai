@@ -1251,6 +1251,8 @@ async def start_messaging_producer(app_container: ConnectorAppContainer) -> None
 _REQUIRED_CONSUMERS = frozenset({"entity", "sync"})
 _RETRY_FIRST_DELAY_SECONDS = 5.0
 _RETRY_MAX_DELAY_SECONDS = 300.0
+# Down this many attempts in a row (about five minutes) is an outage, not a blip: one ERROR, the rest WARNING.
+_RETRY_ALERT_AT_ATTEMPT = 6
 
 # What /health reports. Started consumers are read live through is_running();
 # components still retrying or that failed outright are recorded here.
@@ -1275,8 +1277,11 @@ async def _keep_trying(name: str, attempt, logger: logging.Logger, first_error: 
             raise
         except Exception as e:
             _component_status[name] = {"state": "retrying", "attempts": attempts, "error": str(e)}
-            logger.error(f"{name} failed to start (attempt {attempts}); retrying in "
-                         f"{min(delay * 2, _RETRY_MAX_DELAY_SECONDS):.0f}s: {error_text(e)}")
+            logger.log(
+                logging.ERROR if attempts == _RETRY_ALERT_AT_ATTEMPT else logging.WARNING,
+                f"{name} failed to start (attempt {attempts}); retrying in "
+                f"{min(delay * 2, _RETRY_MAX_DELAY_SECONDS):.0f}s: {error_text(e)}",
+            )
             delay = min(delay * 2, _RETRY_MAX_DELAY_SECONDS)
             continue
         _component_status.pop(name, None)
@@ -1399,7 +1404,8 @@ async def start_kafka_consumers(app_container: ConnectorAppContainer, graph_prov
         try:
             await start_code_graph_consumer()
         except Exception as e:
-            logger.error(f"Code graph consumer failed to start: {error_text(e)}", exc_info=True)
+            # Attempt 1 of the retry below, which writes the one ERROR if the outage lasts.
+            logger.warning(f"Code graph consumer failed to start: {error_text(e)}", exc_info=True)
             _start_retrying("code_graph", start_code_graph_consumer, logger, e)
 
         logger.info(f"All {len(consumers)} consumers started successfully")
@@ -1895,7 +1901,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         try:
             await start_reconciler()
         except Exception as e:
-            logger.error(f"Failed to start code edge build reconciler: {error_text(e)}", exc_info=True)
+            # Attempt 1 of the retry below, which writes the one ERROR if the outage lasts.
+            logger.warning(f"Failed to start code edge build reconciler: {error_text(e)}", exc_info=True)
             _start_retrying("code_edge_reconciler", start_reconciler, logger, e)
 
         # Last: a large install takes a while, and lookups fall back meanwhile.
