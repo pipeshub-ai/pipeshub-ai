@@ -31,6 +31,7 @@ from tests.integration.graph_db.fresh_org_support import (
     a_removed_default_is_not_made_again_under_its_key,
     a_removed_owners_team_gets_the_heir_until_a_restore,
     an_address_changed_after_the_read_is_not_overwritten,
+    an_heir_who_cannot_act_gets_nothing,
     first_calls_after_signup,
     logger,
 )
@@ -113,6 +114,11 @@ async def test_an_address_changed_after_the_read_is_not_overwritten(graph: tuple
 
 async def test_a_removed_owners_team_gets_the_heir_until_a_restore(graph: tuple[Any, str]) -> None:
     await a_removed_owners_team_gets_the_heir_until_a_restore(*graph)
+
+
+@pytest.mark.parametrize("state", [{"isActive": False}, {"isDisabled": True}], ids=["removed", "switched-off"])
+async def test_an_heir_who_cannot_act_gets_nothing(graph: tuple[Any, str], state: dict[str, bool]) -> None:
+    await an_heir_who_cannot_act_gets_nothing(*graph, state)
 
 
 @pytest.mark.parametrize("role_before", [None, "READER", "WRITER"])

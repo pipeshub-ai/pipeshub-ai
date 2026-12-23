@@ -36,6 +36,10 @@ class HeirNotFoundError(RuntimeError):
     """The heir has no graph user yet; the event is redelivered until it has one."""
 
 
+class HeirNotActiveError(RuntimeError):
+    """The heir was removed or switched off since they were chosen. This call moved nothing; an heir has to be chosen again."""
+
+
 @dataclass
 class TransferResult:
     heir_key: str = ""
@@ -49,6 +53,11 @@ class TransferResult:
 def _key(doc: dict[str, Any]) -> str | None:
     key = doc.get("id") or doc.get("_key")
     return str(key) if key else None
+
+
+def _can_act(user: dict[str, Any]) -> bool:
+    """Removal clears isActive; deactivation only sets isDisabled. A user without isActive counts as active."""
+    return user.get("isActive") is not False and user.get("isDisabled") is not True
 
 
 async def shared_keys(graph: Any, collection: str, docs: list[dict[str, Any]], user_key: str | None) -> set[str]:  # noqa: ANN401
@@ -130,8 +139,7 @@ async def active_team_owner(
         if edge.get("role") != "OWNER" or collection != _USERS or key == but:
             continue
         owner = await graph.get_document(key, _USERS, transaction, raise_on_error=True)
-        # Removal clears isActive; deactivation only sets isDisabled.
-        if owner and owner.get("isActive") is not False and owner.get("isDisabled") is not True:
+        if owner and _can_act(owner):
             return True, edges
     return False, edges
 
@@ -200,11 +208,16 @@ async def transfer_user_ownership(
     Agents that would run as their creator are switched off on the way, so none starts running with the heir's
     rights until the heir turns it back on. With ``dry_run`` it only counts. ``record`` gets what is about to move
     before anything does, so a restore can give it back.
+
+    An heir who can't use the account raises ``HeirNotActiveError`` before anything is recorded or moved: what they got
+    would be out of everyone's reach, and go with their own purge.
     """
     heir = await graph.get_user_by_user_id(heir_user_id, raise_on_error=True, org_id=org_id)
     heir_key = _key(heir or {})
     if not heir_key:
         raise HeirNotFoundError(f"heir {heir_user_id} has no graph user")
+    if not _can_act(heir):
+        raise HeirNotActiveError(f"heir {heir_user_id} is removed or switched off")
     result = TransferResult(heir_key=heir_key)
 
     kbs = await graph.get_nodes_by_filters(

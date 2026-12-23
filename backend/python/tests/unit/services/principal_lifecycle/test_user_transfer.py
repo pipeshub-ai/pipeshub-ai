@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from unittest.mock import ANY
+import copy
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 
 from app.agents.agent_loop.skills.graph_store import move_skills, transfer_skill_author
 from app.services.principal_lifecycle.user_transfer import (
+    HeirNotActiveError,
     HeirNotFoundError,
     transfer_user_ownership,
 )
@@ -111,6 +113,20 @@ async def test_heir_without_graph_node_raises() -> None:
     del g.docs["users"]["hk"]
     with pytest.raises(HeirNotFoundError):
         await _transfer(g)
+
+
+@pytest.mark.parametrize("only_shared", [False, True])
+@pytest.mark.parametrize("state", [{"isActive": False}, {"isDisabled": True}])
+async def test_an_heir_removed_or_switched_off_gets_nothing(state: dict, only_shared: bool) -> None:
+    g = _with_teams()
+    g.docs["users"]["hk"].update(state)
+    docs, edges = copy.deepcopy(g.docs), copy.deepcopy(g.edges)
+    record = AsyncMock()
+    for dry_run in (True, False):
+        with pytest.raises(HeirNotActiveError):
+            await _transfer(g, record=record, only_shared=only_shared, dry_run=dry_run)
+    record.assert_not_called()
+    assert (g.docs, g.edges, g.calls) == (docs, edges, [])
 
 
 async def test_every_skill_of_theirs_moves_to_the_heir_shared_ones_with_their_shares() -> None:
@@ -290,7 +306,7 @@ async def test_the_heir_owns_the_teams_left_without_an_active_owner(only_shared:
     assert (await _transfer(g, only_shared=only_shared)).teams == 0
 
 
-async def test_a_second_run_leaves_a_team_the_heir_owns_alone_even_when_the_heir_was_switched_off_since() -> None:
+async def test_a_second_run_keeps_the_recorded_role_and_the_team_also_when_the_heir_was_switched_off_since() -> None:
     g = _with_teams()
     recorded: list[dict] = []
 
@@ -299,9 +315,12 @@ async def test_a_second_run_leaves_a_team_the_heir_owns_alone_even_when_the_heir
 
     await _transfer(g, record=record)
     first = list(recorded)
-    g.docs["users"]["hk"]["isDisabled"] = True
     assert (await _transfer(g, record=record)).teams == 0
+    g.docs["users"]["hk"]["isDisabled"] = True
+    with pytest.raises(HeirNotActiveError):
+        await _transfer(g, record=record)
     assert recorded == first  # "alone": no member before, not "OWNER"
+    assert g.edge("permission", "users", "hk", "teams", "alone")["role"] == "OWNER"
 
 
 async def test_an_owner_named_meanwhile_keeps_the_team_from_the_heir() -> None:

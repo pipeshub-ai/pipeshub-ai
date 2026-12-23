@@ -96,7 +96,10 @@ from app.services.principal_lifecycle.user_handover import (
     record_handover,
 )
 from app.services.principal_lifecycle.user_purge import PurgeDeps, purge_user
-from app.services.principal_lifecycle.user_transfer import transfer_user_ownership
+from app.services.principal_lifecycle.user_transfer import (
+    HeirNotActiveError,
+    transfer_user_ownership,
+)
 from app.utils import error_class
 from app.utils.error_class import error_text
 from app.utils.logging_fields import log_fields
@@ -1146,19 +1149,25 @@ class EntityEventService(BaseEventService):
             # The admin chose to delete their data: only what someone else reaches moves now; the purge deletes the
             # rest (skills included), so a restore inside the grace window still finds it all.
             delete_data = payload.get("deleteData") is True
-            moved = await transfer_user_ownership(
-                self.graph_provider, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir,
-                record=record if heir_key else None, only_shared=delete_data,
-            )
-            skills, reassigned = (0, 0) if delete_data else await transfer_skill_author(
-                self.graph_provider, org_id, [user_key, user_id], moved.heir_key, record=record,
-            )
-            self.logger.info(
-                "Deleted user %s: passed to %s: %d knowledge base(s), %d agent(s) (%d switched off), %d template(s), "
-                "%d skill(s), %d team(s); %d shared skill(s) passed to the org",
-                user_key, moved.heir_key, moved.kbs, moved.agents, moved.deactivated_agents, moved.templates,
-                skills, moved.teams, reassigned,
-            )
+            try:
+                moved = await transfer_user_ownership(
+                    self.graph_provider, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir,
+                    record=record if heir_key else None, only_shared=delete_data,
+                )
+            except HeirNotActiveError:
+                # Another delivery would find the same. What the user owned stays theirs: a restore finds it, and the
+                # purge, which chooses an heir again, moves it.
+                self.logger.warning("Deleted user %s: nothing passed on, the heir is removed or switched off", user_key)
+            else:
+                skills, reassigned = (0, 0) if delete_data else await transfer_skill_author(
+                    self.graph_provider, org_id, [user_key, user_id], moved.heir_key, record=record,
+                )
+                self.logger.info(
+                    "Deleted user %s: passed to %s: %d knowledge base(s), %d agent(s) (%d switched off), %d template(s), "
+                    "%d skill(s), %d team(s); %d shared skill(s) passed to the org",
+                    user_key, moved.heir_key, moved.kbs, moved.agents, moved.deactivated_agents, moved.templates,
+                    skills, moved.teams, reassigned,
+                )
             # A person comes back with what was shared with them. A service account made again under the same name is a
             # new one on the same graph user, so nothing shared with the old one may be left on it.
             user = await self.graph_provider.get_document(user_key, CollectionNames.USERS.value, raise_on_error=True)
