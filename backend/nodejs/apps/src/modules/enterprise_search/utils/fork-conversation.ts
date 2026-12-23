@@ -1398,18 +1398,9 @@ export async function copyBranchTurnArtifacts(
  * that thread. Truncating before appending makes a repeat after a failure
  * land in the same state.
  */
-/** Whether a row is the chat owner's: its question's or note's author, or whoever asked for it; a row with neither is the owner's. */
-const isOwnersRow = (row: MessageDto, ownerId: string): boolean => {
-  const { authorUserId, requestedBy } = row as MessageDto & {
-    authorUserId?: { toString(): string } | null;
-    requestedBy?: { toString(): string } | null;
-  };
-  const by =
-    row.messageType === 'user_query' || row.messageType === 'note'
-      ? authorUserId
-      : requestedBy;
-  return (by?.toString() ?? ownerId) === ownerId;
-};
+/** Whether a row is the chat owner's (`rowAuthorOf`). */
+const isOwnersRow = (row: MessageDto, ownerId: string): boolean =>
+  rowAuthorOf(row, ownerId) === ownerId;
 
 const SOMEONE_ELSES_TURN =
   'Someone else has written in this chat since the compared question, so the other answer cannot replace it';
