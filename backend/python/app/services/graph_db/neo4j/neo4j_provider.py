@@ -24669,7 +24669,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     ) -> tuple[list[list[str | None]], list[str]]:
         """The viewer's holders, ``[holder, the one connector its grants count in, or None for any]``, and (``with_ids``) the first
         ``_KH_CROSS_MAX`` + 1 ids, in id order, of the live records and groups of ``others`` they hold a grant on."""
-        rows = await self.client.execute_query(
+        # A long statement to plan, over one user: through `_kh_query` a request keeps the cached plan, and the plan keeper renews it.
+        rows = await self._kh_query(
             f"""
             MATCH (u:User {{id: $user_key}})
             OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(kh_b:Group|Role|Teams)
@@ -24687,7 +24688,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             }}
             RETURN u.id AS user, kh_badges AS badges, kh_orgs AS orgs, kh_linked AS linked
             """,
-            parameters={"user_key": user_key}, txn_id=transaction, plain=True,
+            parameters={"user_key": user_key}, txn_id=transaction,
         )
         row = (rows or [{}])[0]
         if not row.get("user"):

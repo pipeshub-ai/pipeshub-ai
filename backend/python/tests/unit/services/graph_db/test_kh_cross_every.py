@@ -40,7 +40,9 @@ async def test_every_page_gets_the_other_connectors_grants_from_one_read() -> No
     gated = ["a1", "a2", "a3"]
     got = await asyncio.gather(*(p._kh_v3_cross("u1", "o1", gated, a, None, every_app=True) for a in gated))
     assert got == [["y1", "y2"], ["x1"], ["x1", "y1", "y2"]]
-    assert len(p.client.queries) == 2
+    # The holders read is planned once, then run once; the grants are read once.
+    assert ["EXPLAIN " in q for q in p.client.queries] == [True, False, False]
+    assert ["AUTHENTICATED_AS" in q for q in p.client.queries] == [True, True, False]
 
 
 @pytest.mark.asyncio

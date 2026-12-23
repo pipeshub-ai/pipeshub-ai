@@ -84,6 +84,41 @@ async def test_the_grantee_lookup_inside_a_transaction_runs_in_it_as_written() -
 
 
 @pytest.mark.asyncio
+async def test_the_holders_lookup_across_connectors_keeps_its_plan_and_is_planned_again_by_the_keeper(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(Neo4jProvider, "_KH_KEEP_PLANS", True)  # whatever NEO4J_KH_KEEP_PLANS was at import
+    p, client = provider()
+
+    async def answer(query, parameters=None, txn_id=None, **kw) -> list[dict]:
+        client.calls.append({"query": query, "parameters": parameters, "txn_id": txn_id, **kw})
+        return [{"user": "u1", "orgs": ["o1"], "badges": ["g1"], "linked": [["c2", "s1"]]}]
+
+    client.execute_query = answer
+    holders = ([["u1", None], ["o1", None], ["g1", None], ["s1", "c2"]], [])
+    assert await p._kh_v3_cross_read("u1", ["c2"], None, with_ids=False) == holders
+    planning, sent = client.calls  # a cold statement is planned, then read
+    assert planning["query"].startswith("CYPHER replan=skip EXPLAIN MATCH (u:User {id: $user_key})")
+    assert sent["query"] == planning["query"].replace("EXPLAIN ", "", 1) and sent["plain"] is True
+    assert sent["parameters"] == planning["parameters"] == {"user_key": "u1"}
+
+    age(p, 7200)
+    client.calls.clear()
+    await p._kh_v3_cross_read("u2", ["c3"], None, with_ids=False)
+    assert [c["query"] for c in client.calls] == [sent["query"]]  # the plan is kept: only the read
+    client.calls.clear()
+    assert await p.kh_refresh_plans(max_age=3600) == 1
+    [call] = client.calls
+    assert call["query"].startswith("CYPHER replan=force EXPLAIN MATCH (u:User {id: $user_key})") and "AS linked" in call["query"]
+
+    # Inside a transaction the statement runs on that transaction, as it is.
+    client.calls.clear()
+    assert await p._kh_v3_cross_read("u1", ["c2"], "txn-1", with_ids=False) == holders
+    [call] = client.calls
+    assert call["txn_id"] == "txn-1" and call["plain"] is True and "CYPHER" not in call["query"]
+
+
+@pytest.mark.asyncio
 async def test_the_grants_read_of_an_opened_connector_keeps_its_plan_and_is_planned_again_by_the_keeper(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
