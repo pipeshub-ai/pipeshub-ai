@@ -142,6 +142,7 @@ from app.agents.agent_loop.hooks.progressive_tools import (
     RECORD_QUERY_TOOL_NAME,
     progressive_tool_name,
 )
+from app.agents.agent_loop.hooks.provider_failures import provider_failures
 from app.agents.agent_loop.hooks.unnamed_sources import keep_unnamed_sources_out
 from app.agents.agent_loop.image_guard import with_image_cap
 from app.agents.agent_loop.knowledge_graph_policy import (
@@ -279,6 +280,7 @@ def _register_final_answer_if_enabled(tool_registry: "ToolRegistry") -> None:
 from app.modules.agents.qna.tool_system import code_execution_enabled  # noqa: E402
 from app.modules.agents.qna.turn_outcome import (  # noqa: E402
     FAILED,
+    SOURCE_REMOVED,
     STOPPED,
     UNANSWERED_ANSWER,
     replayed_answer,
@@ -412,6 +414,7 @@ def _transport_provider() -> str:
     if raw and raw != LANGCHAIN_TRANSPORT and log_once("agent_wiring.unknown_transport"):
         log_event(logger, "agent_transport.unknown", level=logging.WARNING, using=LANGCHAIN_TRANSPORT)
     return LANGCHAIN_TRANSPORT
+
 
 # Phase-1 auto-compact (gentle): protects up to 70% of budget in the tail,
 # summarizes only the oldest portion. Phase-2 (aggressive): if still over
@@ -1326,6 +1329,11 @@ class PipesHubAgentFactory:
         for layer in build_context_pipeline(profile):
             hooks.on(HookEvent.PRE_MODEL).use(layer)
 
+        # Registered first, so outside the retry: it counts a call only once every retry failed.
+        hooks.wrapper(HookEvent.PRE_MODEL_CALL).use(provider_failures(
+            getattr(context, "org_id", ""), getattr(context, "llm_provider", ""), getattr(context, "config_service", None),
+        ))
+
         # LLM transport retry (429/5xx/network) with SSE "retrying..." status
         # feedback — see retry_with_status.py's docstring for why this lives
         # here instead of agent_loop_lib's own RetryHook (which ControlPlane
@@ -1375,7 +1383,7 @@ class PipesHubAgentFactory:
         # After visibility mutations — prompt builder reads bound_tool_names.
         hooks.on(HookEvent.PRE_TURN).use(sync_visible_tools_for_prompt(context))
 
-        # Recovers from empty model responses (no text, no tool calls).
+        # Recovers from replies that end the run with no answer: empty, or only "I am searching ...".
         hooks.on(HookEvent.POST_MODEL).use(completion_gate(context))
         from app import edition_services
 
@@ -1677,11 +1685,11 @@ async def history_messages(
     statuses = [turn.get("status") for turn in previous_conversations if turn.get("role") == "bot_response"]
     logger.info(
         "history_seeded run_id=%s conversation_id=%s turns=%d exchanges=%d whole=%d reduced=%d omitted=%d "
-        "messages=%d tokens=%d share=%d failed=%d stopped=%d unanswered=%d "
+        "messages=%d tokens=%d share=%d failed=%d stopped=%d source_removed=%d unanswered=%d "
         "attachment_chars=%d attachments_truncated=%d attachments_named=%d",
         context.run_id, context.conversation_id, len(previous_conversations), len(exchanges),
         len(plan.whole), plan.reduced, plan.omitted, len(history), count_tokens(history), history_tokens,
-        statuses.count(FAILED), statuses.count(STOPPED), unanswered,
+        statuses.count(FAILED), statuses.count(STOPPED), statuses.count(SOURCE_REMOVED), unanswered,
         attachments.chars_rendered(plan.whole), attachments.truncated(plan.whole),
         attachments.named,
     )

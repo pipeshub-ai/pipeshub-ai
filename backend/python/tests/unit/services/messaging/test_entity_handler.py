@@ -836,10 +836,11 @@ class TestUserDeleted:
         graph_provider.batch_upsert_nodes.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_a_failed_skill_erasure_still_removes_the_credentials_and_then_raises(self) -> None:
+    async def test_a_failed_skill_erasure_still_removes_the_credentials_and_then_raises(self, caplog) -> None:
         graph_provider = AsyncMock()
         graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "key-1", "orgId": "org-1", "email": "a@b.com"})
-        svc = _make_entity_service(graph_provider=graph_provider)
+        caplog.set_level(logging.DEBUG, logger="test.entity.skills")
+        svc = _make_entity_service(graph_provider=graph_provider, logger=logging.getLogger("test.entity.skills"))
         steps = ("_remove_mcp_data", "_remove_personal_toolsets", "_remove_api_toolset_data", "_remove_personal_oauth_apps")
         cleanup = {name: AsyncMock() for name in steps}
         for name, step in cleanup.items():
@@ -847,11 +848,15 @@ class TestUserDeleted:
         down = RuntimeError("skill file storage unreachable")
         with (
             patch("app.services.messaging.kafka.handlers.entity.erase_skill_author", AsyncMock(side_effect=down)),
+            patch("app.services.messaging.kafka.handlers.entity.stop_user_runs", AsyncMock()),
             pytest.raises(RuntimeError, match="unreachable"),
         ):
             await svc.process_event("userDeleted", {"orgId": "org-1", "userId": "u-1", "email": "a@b.com"})
         for step in cleanup.values():
             step.assert_awaited_once()
+        # A redelivery finds the skill records gone and cannot purge the files: this line keeps its class's level.
+        (line,) = [r for r in caplog.records if r.getMessage() == "entity_event.step_failed"]
+        assert (line.step, line.levelno) == ("erase_skill_author", logging.ERROR)
 
     @pytest.mark.asyncio
     async def test_user_not_found_returns_false(self):
@@ -2123,6 +2128,26 @@ class TestUserAddedConnectorLink:
         c.link_new_users.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_pass_stamps_its_start_on_the_claim_stores_clock(self, no_debounce: None) -> None:
+        """The boot resume reads a connector's start time against the claim store's clock: a pod whose clock is 300 s off must not
+        write the pass's start from its own."""
+        from types import SimpleNamespace
+
+        from app.connectors.core.sync import resume_claim as rc
+
+        c = _connector()
+        svc = _link_service({"c1": c})
+        written: list[dict] = []
+        svc.graph_provider.batch_upsert_nodes = AsyncMock(side_effect=lambda nodes, collection: written.append(dict(nodes[0])))
+        rc.set_active_store(SimpleNamespace(clock_offset_ms=300_000))
+        try:
+            assert await svc._link_connector("c1") is True
+        finally:
+            rc.set_active_store(None)
+        start = written[0]
+        assert start["lastSyncStartedAtTimestamp"] - start["userLinkStartedAtTimestamp"] > 290_000
+
+    @pytest.mark.asyncio
     async def test_a_pass_moves_the_sync_start_time_and_rewrites_its_mark_until_it_ends(self, no_debounce: None) -> None:
         """A reindex sees a sync by its start time, and a pass writes access too: it moves a pseudo-group's grants onto its user.
         A reindex in another process sees the pass by its mark, which it rewrites while it runs and never clears: an
@@ -2142,7 +2167,7 @@ class TestUserAddedConnectorLink:
         with patch("app.services.messaging.kafka.handlers.entity.USER_LINK_MARK_TTL_MS", 40):
             assert await svc._link_connector("c1") is True
         start, *refreshes = written
-        assert start["userLinkStartedAtTimestamp"] == start["lastSyncStartedAtTimestamp"]
+        assert abs(start["userLinkStartedAtTimestamp"] - start["lastSyncStartedAtTimestamp"]) < 5_000
         assert refreshes and all(set(r) == {"id", "userLinkStartedAtTimestamp"} for r in refreshes)
         assert all(r["userLinkStartedAtTimestamp"] >= start["userLinkStartedAtTimestamp"] for r in refreshes)
         assert set(events) == {CollectionNames.APPS.value}

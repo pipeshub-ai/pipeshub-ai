@@ -59,10 +59,13 @@ PINNED = {
     # fc10b3075e801b428070680689a08960ef3f11802e5f6ba9b144c4328aabf778), which collides with main's 16 above and is recorded
     # here only; 17 is above both.
     17: "7e0187fba3fd8daa876887c06c08152851fe2dedec33d8f9d7d8c4f6880d3b87",  # 16 + ocrLayerDocumentId, ocrLayerRev (the OCR text layer's layered copy)
+    18: "39144a9eaf9e40a7a75552f04e2e87b6e6c14b43d883a41f04d96c51c2103892",  # + indexedRevisionId
+    19: "a6c87411d3dff446d9242e08ded83bd9a901b2630f886a0f1ff5f3cc470c92f7",  # + BOX PERSONAL connectorName
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
     1: "dc77da539f5b1945ade1c17b978919b1eea54a4ad46b0a210670978ef85114d6",  # + repoKey
+    2: "dca9132d25e5109d8e5297f64fc30ce5080db23ce356888bd04205be58e6b77d",  # + BOX PERSONAL connectorName
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {
@@ -76,6 +79,10 @@ APPS_PINNED = {
     6: "135532f980ebbb86e7298eca7d23c0104be023edc7702c251084bc155bce6575",  # + entityFacetsState, Phase, AfterKey, Errors, Exhausted
     # Builds with the property sweep stamped 6 for their own rule (5 + propSweepEpoch, propSweep); 7 is above both.
     7: "f126a589f37741f194a8c265c4a163d255d2eb2107cda444064cda2276e94c7e",  # 6 + propSweepEpoch, propSweep
+    8: "416aa83ffdeec758e5f44f469d735453043fc77e2632bfa8a2412c3c91042ae6",  # + bootResumeToken
+    9: "cb379a6acc9b408f8b25943d3617d7f19f9a81133f1ce4d18da2bb12c246741e",  # + syncStartClock, syncStartedAtStore (round 14's rule: a database a round-14 build raised to 9 must be widened by 10)
+    10: "70bf61d6e62d196528d7a8dc2c66d00d72f96faea9b53b269e3d336617581b00",  # + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt
+    11: "eb8613495d79a9dae4c0cced61e444bb2eb12527d65373bccfb7686b75d4c771",  # + failedSyncsInARow
 }
 
 
@@ -137,10 +144,14 @@ def test_the_record_groups_rule_hash_is_pinned_to_its_generation() -> None:
 AGENT_SKILLS_PINNED = {
     1: "dd0419d71f58f6a8d045d5f4573c4f9c975b18d399d296452bea2ce1ef6aca6c",
     2: "945c86593ec79c4cb170a7d4689636d8365e5664ecaf2bceaa15954f8622fe7d",  # skill files in blob storage
+    3: "471c6137d2e3c0964d0a0d3311a55d761f0e3764c52d64c4b9c88f0e8f2e1980",  # the approval stamp of a learned skill
+    4: "90aad74e53817536134ce8976d85ef72eb1fcc1a3810e6157f859be4f58f04ed",  # skill shares with roles; a warning stored with each skill file
 }
 AGENT_SKILL_VERSIONS_PINNED = {
     1: "ecbf10133e2fe13a820ba339a4af05566488938044dbe0a91b531d56539988b9",
     2: "0982a115dc37bae9989e187461cceb2dd7b50cbec2f58b6a562209c02de07008",  # skill files in blob storage
+    3: "0982a115dc37bae9989e187461cceb2dd7b50cbec2f58b6a562209c02de07008",  # unchanged rule; the generation moves with the skills rule
+    4: "bf16ebf115d2193cfe053edf17b6cf8480469dfcec2def6cfaeb5fd1029e43f4",  # the shares a deleted skill had; a warning stored with each skill file
 }
 
 
@@ -419,3 +430,11 @@ def test_a_gap_in_the_pinned_generations_is_seen() -> None:
     """The negative control: pins that skip a number (a change that took 17 when 16 was next) do not satisfy the rule above."""
     gapped = {g: h for g, h in PINNED.items() if g != 14}
     assert sorted(gapped) != list(range(min(gapped), RECORD_SCHEMA_GENERATION + 1))
+
+
+def test_the_agent_skills_rule_accepts_the_approval_stamp_the_store_writes() -> None:
+    """`GraphSkillStore.create_skill(approved_by=...)` stamps `approvedBy` and `approvedAtTimestamp`; the strict rule must
+    allow them or approving a learned skill fails on ArangoDB and on the validated Neo4j path."""
+    props = agent_skills_schema["rule"]["properties"]
+    assert props["approvedBy"] == {"type": "string"}
+    assert props["approvedAtTimestamp"] == {"type": "number"}

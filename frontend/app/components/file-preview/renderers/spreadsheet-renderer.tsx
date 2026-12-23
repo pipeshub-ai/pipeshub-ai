@@ -3,11 +3,19 @@
 import React, { useEffect, useMemo, useRef, useCallback, useReducer, memo } from 'react';
 import { Box, Flex, Text } from '@radix-ui/themes';
 import * as XLSX from 'xlsx';
+import { useTranslation } from 'react-i18next';
 import { useThemeAppearance } from '@/app/components/theme-provider';
+import { PreviewLoader } from '../preview-loader';
+import { pressable } from '@/app/components/ui/pressable';
 import type { PreviewCitation } from '../types';
+import { declaredUnpackedBytes } from './zip-size';
 
 // ─── Constants ──────────────────────────────────────────────────────
 const MAX_ROWS = 5_000;
+/** A workbook is unpacked and read whole before MAX_ROWS applies. Past this many bytes that takes down the tab. */
+const MAX_UNPACKED_BYTES = 256 * 1024 * 1024;
+/** Kept in place of an error text, so the text follows the language on screen. */
+const TOO_LARGE = 'too-large';
 const COL_DEFAULT_WIDTH = 150;
 const COL_MIN_WIDTH = 30;
 const RESIZE_EDGE_PX = 5;
@@ -18,8 +26,10 @@ const XLSX_READ_OPTIONS = {
   cellFormula: false,
   cellHTML: false,
   cellStyles: false,
-  cellText: false,
+  cellText: true,
   cellDates: true,
+  // The short date follows the reader's region in Excel; without one, write it so day and month cannot be mixed up.
+  dateNF: 'yyyy-mm-dd',
   cellNF: false,
   sheetStubs: false,
   WTF: false,
@@ -50,6 +60,22 @@ interface WorkbookData {
   [sheetName: string]: SheetData;
 }
 
+/**
+ * The sheet a citation names, exactly: by name, else by its 1-based position in the workbook.
+ * Null when it names none the workbook has; the caller then looks for the row on any sheet.
+ */
+export function citedSheet(
+  citation: Pick<PreviewCitation, 'sheetName' | 'sheetNum'>,
+  sheets: string[],
+): string | null {
+  if (citation.sheetName && sheets.includes(citation.sheetName)) return citation.sheetName;
+  const n = citation.sheetNum;
+  if (typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= sheets.length) return sheets[n - 1];
+  return null;
+}
+
+const rowKey = (sheet: string | null, row: number) => `${sheet ?? ''}\u0000${row}`;
+
 // ─── State Management ───────────────────────────────────────────────
 type ViewerState = {
   loading: boolean;
@@ -68,6 +94,7 @@ type ViewerAction =
   | { type: 'SET_WORKBOOK_DATA'; data: WorkbookData; sheets: string[] }
   | { type: 'SET_SELECTED_SHEET'; sheet: string }
   | { type: 'SET_HIGHLIGHT'; row: number | null; citationId: string | null; pulse: boolean }
+  | { type: 'END_PULSE'; row: number; citationId: string }
   | { type: 'RESET' };
 
 const INITIAL_STATE: ViewerState = {
@@ -104,6 +131,11 @@ function viewerReducer(state: ViewerState, action: ViewerAction): ViewerState {
         selectedCitation: action.citationId,
         highlightPulse: action.pulse,
       };
+    case 'END_PULSE':
+      // Only the highlight that pulsed: a sheet change in between cleared it, and it stays cleared.
+      return state.highlightedRow === action.row && state.selectedCitation === action.citationId
+        ? { ...state, highlightPulse: false }
+        : state;
     case 'RESET':
       return { ...INITIAL_STATE };
     default:
@@ -133,11 +165,39 @@ function ensureSpreadsheetStyles(): void {
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────
+/** The reader returns a stored date as that wall-clock time in UTC; reading it in local time can move it to another day. */
+function formatDate(date: Date): string {
+  const hasTime = date.getUTCHours() !== 0 || date.getUTCMinutes() !== 0 || date.getUTCSeconds() !== 0;
+  return hasTime
+    ? date.toLocaleString(undefined, { timeZone: 'UTC' })
+    : date.toLocaleDateString(undefined, { timeZone: 'UTC' });
+}
+
 function formatCellValue(value: unknown): string {
   if (value == null) return '';
-  if (value instanceof Date) return value.toLocaleDateString();
+  if (value instanceof Date) return formatDate(value);
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value).trim();
+}
+
+/** The text a cell shows: its formatted text when the reader kept one, else its value. */
+export function cellText(cell: XLSX.CellObject | undefined): string {
+  if (!cell) return '';
+  return cell.w || formatCellValue(cell.v);
+}
+
+export function isCsvSpreadsheet(fileName?: string, fileType?: string): boolean {
+  const ext = fileName?.split('.').pop()?.toLowerCase();
+  const mime = fileType?.toLowerCase();
+  return ext === 'csv' || mime === 'text/csv' || mime === 'application/csv';
+}
+
+/**
+ * A CSV is read as text: guessing types would turn a cell such as 2026-11-03 into a date shown in
+ * the viewer's time zone, sometimes on the wrong day. A workbook keeps the types it stores.
+ */
+export function readSpreadsheet(data: ArrayBuffer, csv: boolean): XLSX.WorkBook {
+  return XLSX.read(data, csv ? { ...XLSX_READ_OPTIONS, raw: true } : XLSX_READ_OPTIONS);
 }
 
 function colLetter(index: number): string {
@@ -151,7 +211,7 @@ function colLetter(index: number): string {
 }
 
 // ─── Process workbook into structured data ──────────────────────────
-function processWorkbook(workbook: XLSX.WorkBook): { data: WorkbookData; sheets: string[] } {
+export function processWorkbook(workbook: XLSX.WorkBook): { data: WorkbookData; sheets: string[] } {
   const result: WorkbookData = {};
   const sheets = workbook.SheetNames;
 
@@ -191,7 +251,7 @@ function processWorkbook(workbook: XLSX.WorkBook): { data: WorkbookData; sheets:
     for (const colIndex of visibleColumns) {
       const addr = XLSX.utils.encode_cell({ r: headerRowIndex, c: colIndex });
       const cell = worksheet[addr];
-      headers.push(cell?.w || cell?.v?.toString() || `Column ${colIndex + 1}`);
+      headers.push(cellText(cell) || `Column ${colIndex + 1}`);
     }
 
     // Count total visible data rows (excl. header and hidden rows) before capping.
@@ -221,7 +281,7 @@ function processWorkbook(workbook: XLSX.WorkBook): { data: WorkbookData; sheets:
         const colIndex = visibleColumns[i];
         const addr = XLSX.utils.encode_cell({ r: rowIndex, c: colIndex });
         const cell = worksheet[addr];
-        rowData[`__col_${i}`] = cell?.w || cell?.v?.toString().trim() || '';
+        rowData[`__col_${i}`] = cellText(cell);
       }
 
       data.push(rowData);
@@ -307,6 +367,7 @@ interface SpreadsheetRendererProps {
 export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, activeCitationId, citationClickVersion, onHighlightClick }: SpreadsheetRendererProps) {
   const { appearance } = useThemeAppearance();
   const isDark = appearance === 'dark';
+  const { t } = useTranslation();
   const [state, dispatch] = useReducer(viewerReducer, INITIAL_STATE);
   const tableRef = useRef<HTMLDivElement>(null);
   const tableElRef = useRef<HTMLTableElement>(null);
@@ -315,18 +376,16 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
   // Abort any outstanding scroll-retry loop so a newer citation click doesn't
   // race with an older pending scroll.
   const scrollTokenRef = useRef(0);
+  // The citation click whose sheet was already opened; later sheet changes are the reader's own.
+  const sheetOpenedForRef = useRef<string | null>(null);
 
   // Backend block numbers for CSV files are 0-based while our __rowNum is
   // 1-based (Excel convention). Mirrors the old UI (excel-highlighter.tsx).
   // We detect CSV via both the filename extension AND the MIME type, because
   // some records (e.g. files named "colors (2)") arrive without a recognisable
   // file extension but carry `text/csv` as their MIME type.
-  const rowOffset = useMemo(() => {
-    const ext = fileName?.split('.').pop()?.toLowerCase();
-    const mime = fileType?.toLowerCase();
-    const isCsv = ext === 'csv' || mime === 'text/csv' || mime === 'application/csv';
-    return isCsv ? 1 : 0;
-  }, [fileName, fileType]);
+  const isCsv = isCsvSpreadsheet(fileName, fileType);
+  const rowOffset = isCsv ? 1 : 0;
 
   // ── Inject animation styles ─────────────────────────────────────
   useEffect(() => { ensureSpreadsheetStyles(); }, []);
@@ -348,7 +407,12 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
         const arrayBuffer = await response.arrayBuffer();
         if (cancelled) return;
 
-        const wb = XLSX.read(arrayBuffer, XLSX_READ_OPTIONS);
+        if (declaredUnpackedBytes(arrayBuffer) > MAX_UNPACKED_BYTES) {
+          dispatch({ type: 'SET_ERROR', error: TOO_LARGE });
+          return;
+        }
+
+        const wb = readSpreadsheet(arrayBuffer, isCsv);
         if (cancelled) return;
 
         const { data, sheets } = processWorkbook(wb);
@@ -365,7 +429,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
     dispatch({ type: 'RESET' });
     load();
     return () => { cancelled = true; };
-  }, [fileUrl]);
+  }, [fileUrl, isCsv]);
 
   // ── Current sheet data ──────────────────────────────────────────
   const currentSheetData = useMemo(() => {
@@ -459,19 +523,25 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
   }, []);
 
   // ── Row → citation mapping ──────────────────────────────────────
+  // Keyed by sheet and row: row 5 of one sheet is not row 5 of another. A citation that names no sheet has key sheet ''.
   const rowCitationMap = useMemo(() => {
-    const map = new Map<number, string>();
+    const map = new Map<string, string>();
     if (!citations?.length) return map;
     for (const c of citations) {
       if (c.paragraphNumbers?.length) {
+        const sheet = citedSheet(c, state.availableSheets);
         for (const row of c.paragraphNumbers) {
           // For CSV files, block numbers are 0-based — shift by +1 to match __rowNum.
-          map.set(row + rowOffset, c.id);
+          map.set(rowKey(sheet, row + rowOffset), c.id);
         }
       }
     }
     return map;
-  }, [citations, rowOffset]);
+  }, [citations, rowOffset, state.availableSheets]);
+  const citationForRow = useCallback(
+    (rowNum: number) => rowCitationMap.get(rowKey(state.selectedSheet, rowNum)) ?? rowCitationMap.get(rowKey(null, rowNum)),
+    [rowCitationMap, state.selectedSheet],
+  );
 
   // ── Find which sheet contains a given (1-based) row number ───────
   // We prefer the currently-selected sheet; otherwise scan other sheets
@@ -499,7 +569,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
 
       // Auto-dismiss pulse after animation
       setTimeout(() => {
-        dispatch({ type: 'SET_HIGHLIGHT', row: rowNum, citationId, pulse: false });
+        dispatch({ type: 'END_PULSE', row: rowNum, citationId });
       }, 700);
     },
     [],
@@ -544,12 +614,17 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
 
     const rowNum = citation.paragraphNumbers[0] + rowOffset;
 
-    const targetSheet = findSheetForRow(rowNum);
+    const targetSheet = citedSheet(citation, state.availableSheets) ?? findSheetForRow(rowNum);
+    const click = `${activeCitationId}\u0000${citationClickVersion ?? ''}`;
     if (targetSheet && targetSheet !== state.selectedSheet) {
-      // Switch sheet first — effect will re-run once selectedSheet updates
-      dispatch({ type: 'SET_SELECTED_SHEET', sheet: targetSheet });
+      // Open the cited sheet once per click; after that the reader may browse other sheets.
+      if (sheetOpenedForRef.current !== click) {
+        sheetOpenedForRef.current = click;
+        dispatch({ type: 'SET_SELECTED_SHEET', sheet: targetSheet });
+      }
       return;
     }
+    sheetOpenedForRef.current = click;
 
     applyHighlight(rowNum, activeCitationId);
     scrollToRow(rowNum);
@@ -563,18 +638,19 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
     findSheetForRow,
     state.workbookData,
     state.selectedSheet,
+    state.availableSheets,
   ]);
 
   // ── Handle row click for citation ───────────────────────────────
   const handleRowClick = useCallback(
     (rowNum: number) => {
       if (resizingRef.current) return;
-      const citationId = rowCitationMap.get(rowNum);
+      const citationId = citationForRow(rowNum);
       if (citationId) {
         onHighlightClick?.(citationId);
       }
     },
-    [rowCitationMap, onHighlightClick],
+    [citationForRow, onHighlightClick],
   );
 
   // ── Sheet change ────────────────────────────────────────────────
@@ -597,9 +673,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
   // ── Loading state ───────────────────────────────────────────────
   if (state.loading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', padding: 'var(--space-6)' }}>
-        <Text size="2" color="gray">Loading spreadsheet...</Text>
-      </Flex>
+      <PreviewLoader label="Loading spreadsheet…" />
     );
   }
 
@@ -608,7 +682,9 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
     return (
       <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', padding: 'var(--space-6)' }}>
         <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--red-11)' }}>error_outline</span>
-        <Text size="3" weight="medium" color="red">{state.error || 'Failed to load spreadsheet'}</Text>
+        <Text size="3" weight="medium" color="red" align="center">
+          {state.error === TOO_LARGE ? t('filePreview.tooLarge') : state.error || 'Failed to load spreadsheet'}
+        </Text>
       </Flex>
     );
   }
@@ -661,7 +737,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
           flex: 1,
           overflow: 'auto',
         }}
-        className="file-preview-scroll-area"
+        className="file-preview-scroll-area keep-scrollbar"
       >
         <table
           ref={tableElRef}
@@ -725,14 +801,15 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
               const rowNum = row.__rowNum ?? displayIndex + 1;
               const isHeaderRow = !!row.__isHeaderRow;
               const isHighlighted = rowNum === state.highlightedRow;
-              const hasCitation = rowCitationMap.has(rowNum);
+              const rowCitationId = citationForRow(rowNum);
+              const hasCitation = !!rowCitationId;
               const doPulse = isHighlighted && state.highlightPulse;
 
               return (
                 <tr
                   key={`${state.selectedSheet}-${displayIndex}`}
                   data-row={rowNum}
-                  data-citation-id={hasCitation ? rowCitationMap.get(rowNum) : undefined}
+                  data-citation-id={rowCitationId}
                   onClick={hasCitation ? () => handleRowClick(rowNum) : undefined}
                   style={{
                     cursor: hasCitation ? 'pointer' : undefined,
@@ -825,14 +902,14 @@ function SheetTabs({
         backgroundColor: isDark ? '#1e2125' : 'white',
         flexShrink: 0,
       }}
-      className="file-preview-scroll-area"
+      className="file-preview-scroll-area keep-scrollbar"
     >
       {sheets.map((name) => {
         const isActive = name === selected;
         return (
           <Box
             key={name}
-            onClick={() => onSelect(name)}
+            {...pressable(() => onSelect(name))} aria-pressed={isActive}
             style={{
               padding: '6px 16px',
               fontSize: '12px',

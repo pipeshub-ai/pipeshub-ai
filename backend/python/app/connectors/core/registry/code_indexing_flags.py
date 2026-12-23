@@ -63,9 +63,16 @@ def code_indexing_filters_changed(old: dict | None, new: dict | None) -> bool:
     return _stored_code_flags(old_values) != _stored_code_flags(new_values)
 
 
+def _loaded_values(stored: dict | None) -> dict:
+    """The indexing rows the loaders apply: only those under ``values`` (``load_connector_filters`` ignores flat rows)."""
+    values = (stored or {}).get("values")
+    return values if isinstance(values, dict) else {}
+
+
 def indexing_filters_changed(old: dict | None, new: dict | None) -> bool:
-    """Whether a save changed any indexing filter row, as stored config dicts (wrapped in ``values`` or flat)."""
-    return _stored_values(old) != _stored_values(new)
+    """Whether a save changed the indexing filter rows the loaders apply, as stored config dicts. A flat row the
+    loaders ignored that a save moves under ``values`` takes effect, so it is a change."""
+    return _loaded_values(old) != _loaded_values(new)
 
 
 _REF_KEYS = (SyncFilterKey.BRANCH.value, SyncFilterKey.PINNED_REVISIONS.value)
@@ -184,18 +191,19 @@ def exclude_paths_filter_field() -> FilterField:
     )
 
 
-def pinned_revisions_filter_field() -> FilterField:
-    """The "Pinned revisions" sync filter of the GitHub connectors: one entry per repository."""
+def pinned_revisions_filter_field(*, nested: bool = False) -> FilterField:
+    """The "Pinned revisions" sync filter of the code connectors: one entry per repository (``nested``: a GitLab project path)."""
+    repo, unit, units = ("group/project", "project", "Projects") if nested else ("owner/repo", "repository", "Repositories")
     return FilterField(
         name=SyncFilterKey.PINNED_REVISIONS.value,
         display_name="Pinned Revisions",
         filter_type=FilterType.LIST,
         category=FilterCategory.SYNC,
         description=(
-            "Sync a repository at a fixed tag or commit instead of its branch. One entry per repository: "
-            "`owner/repo@v1.2.0` for a tag, or `owner/repo@<40-character commit id>` for a commit; a commit must be on "
-            "the repository's default branch, or on the branch or tag you add as `~<branch>` "
-            "(`owner/repo@<commit>~release/1.2`). Repositories without an entry follow their branch."
+            f"Sync a {unit} at a fixed tag or commit instead of its branch. One entry per {unit}: "
+            f"`{repo}@v1.2.0` for a tag, or `{repo}@<40-character commit id>` for a commit; a commit must be on "
+            f"the {unit}'s default branch, or on the branch or tag you add as `~<branch>` "
+            f"(`{repo}@<commit>~release/1.2`). {units} without an entry follow their branch."
         ),
         option_source_type=OptionSourceType.MANUAL,
         default_operator=ListOperator.IN.value,
@@ -203,18 +211,19 @@ def pinned_revisions_filter_field() -> FilterField:
     )
 
 
-def include_paths_filter_field() -> FilterField:
-    """The "Include paths" sync filter of the GitHub connectors: one entry per repository and path."""
+def include_paths_filter_field(*, nested: bool = False) -> FilterField:
+    """The "Include paths" sync filter of the code connectors: one entry per repository and path (``nested``: a GitLab project path)."""
+    repo, unit, units = ("group/project", "project", "Projects") if nested else ("owner/repo", "repository", "Repositories")
     return FilterField(
         name=SyncFilterKey.INCLUDE_PATHS.value,
         display_name="Include Paths",
         filter_type=FilterType.LIST,
         category=FilterCategory.SYNC,
         description=(
-            "Sync only these paths of a repository: `owner/repo:chrome/`, `owner/repo:base/allocator`, "
-            "`owner/repo:components/*/content`. A path is matched from the repository root, whole; a directory that "
+            f"Sync only these paths of a {unit}: `{repo}:chrome/`, `{repo}:base/allocator`, "
+            f"`{repo}:components/*/content`. A path is matched from the {unit} root, whole; a directory that "
             "matches includes everything below it, and a trailing `/` does not restrict a pattern to directories. "
-            "Several entries for one repository add up. Repositories without an entry are synced in full. "
+            f"Several entries for one {unit} add up. {units} without an entry are synced in full. "
             "Exclude Paths, credential files and the built-in rules still apply."
         ),
         option_source_type=OptionSourceType.MANUAL,

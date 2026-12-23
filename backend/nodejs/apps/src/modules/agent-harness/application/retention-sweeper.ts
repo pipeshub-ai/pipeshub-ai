@@ -11,6 +11,7 @@ import {
 import {
   UNSENT_ATTACHMENT_GRACE_MS,
   UNSENT_ATTACHMENT_PAGES,
+  UNSENT_ATTACHMENT_RETRY_MS,
   UNSENT_ATTACHMENT_SWEEP_MS,
   ABANDONED_FORK_AFTER_MS,
   DISCARDED_DRAFT_GRACE_MS,
@@ -411,57 +412,75 @@ export class RetentionSweeper<Tx> {
    * Uploads the query service still marks as waiting for a message a day
    * after they were made (CLEANUP-G5): one a message carries is marked sent,
    * one none carries is erased. Only a message decides, so an upload whose
-   * message was written without marking it is never lost.
+   * message was written without marking it is never lost. One org's failure
+   * does not hold back the others, and a pass in which anything failed is
+   * due again after the retry window, not the hour a finished pass waits.
    */
   private async collectUnsentAttachments(now: number): Promise<number> {
     const unsent = this.deps.unsentAttachments;
     if (!unsent || now < this.unsentAttachmentsDueAt) return 0;
-    this.unsentAttachmentsDueAt = now + UNSENT_ATTACHMENT_SWEEP_MS;
+    // Until the pass finishes it counts as failed: a throw from here on
+    // (the org list) leaves the short window, never the hour.
+    this.unsentAttachmentsDueAt = now + UNSENT_ATTACHMENT_RETRY_MS;
     const before = now - UNSENT_ATTACHMENT_GRACE_MS;
     let erased = 0;
+    let failed = false;
     for (const orgId of await unsent.carriers.orgs()) {
-      await forEnumeratedOrg(orgId, RETENTION_JOB, async () => {
-        let after: string | null = null;
-        for (let page = 0; page < UNSENT_ATTACHMENT_PAGES; page += 1) {
-          const { uploads, remaining, next } = await unsent.uploads.unsent(
+      try {
+        await forEnumeratedOrg(orgId, RETENTION_JOB, async () => {
+          let after: string | null = null;
+          for (let page = 0; page < UNSENT_ATTACHMENT_PAGES; page += 1) {
+            const { uploads, remaining, next } = await unsent.uploads.unsent(
+              orgId,
+              before,
+              ATTACHMENT_ERASE_PAGE,
+              after,
+            );
+            const carried = await unsent.carriers.carriedBy(
+              orgId,
+              uploads.map((upload) => upload.recordId),
+            );
+            const byConversation = new Map<string, string[]>();
+            for (const [recordId, conversationId] of carried) {
+              byConversation.set(conversationId, [
+                ...(byConversation.get(conversationId) ?? []),
+                recordId,
+              ]);
+            }
+            for (const [conversationId, recordIds] of byConversation) {
+              await unsent.uploads.markSent(orgId, conversationId, recordIds);
+            }
+            const abandoned = uploads.filter(
+              (upload) => !carried.has(upload.recordId),
+            );
+            if (abandoned.length > 0) {
+              erased += (
+                await unsent.eraser.eraseAttachments(
+                  orgId,
+                  abandoned.map(({ recordId, ownerId }) => ({
+                    recordId,
+                    ownerId,
+                  })),
+                )
+              ).attachments;
+            }
+            if (!remaining || next === null) break;
+            after = next;
+          }
+        });
+      } catch (error) {
+        failed = true;
+        this.logger.warn(
+          'retention.unsent_attachments_failed',
+          harnessLogMeta('retention.unsent_attachments_failed', {
             orgId,
-            before,
-            ATTACHMENT_ERASE_PAGE,
-            after,
-          );
-          const carried = await unsent.carriers.carriedBy(
-            orgId,
-            uploads.map((upload) => upload.recordId),
-          );
-          const byConversation = new Map<string, string[]>();
-          for (const [recordId, conversationId] of carried) {
-            byConversation.set(conversationId, [
-              ...(byConversation.get(conversationId) ?? []),
-              recordId,
-            ]);
-          }
-          for (const [conversationId, recordIds] of byConversation) {
-            await unsent.uploads.markSent(orgId, conversationId, recordIds);
-          }
-          const abandoned = uploads.filter(
-            (upload) => !carried.has(upload.recordId),
-          );
-          if (abandoned.length > 0) {
-            erased += (
-              await unsent.eraser.eraseAttachments(
-                orgId,
-                abandoned.map(({ recordId, ownerId }) => ({
-                  recordId,
-                  ownerId,
-                })),
-              )
-            ).attachments;
-          }
-          if (!remaining || next === null) break;
-          after = next;
-        }
-      });
+            errorType: errorType(error),
+            retryInMs: UNSENT_ATTACHMENT_RETRY_MS,
+          }),
+        );
+      }
     }
+    if (!failed) this.unsentAttachmentsDueAt = now + UNSENT_ATTACHMENT_SWEEP_MS;
     return erased;
   }
 

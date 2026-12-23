@@ -2,7 +2,7 @@ import { resolveDeliverable } from './deliverable';
 import type { RunSurface } from './admission';
 import type { RunAudience } from './session-audience';
 import type { RunTrigger } from './schedules';
-import type { MemoryPin } from './memory';
+import { MEMORY_UNAVAILABLE_FEATURE, type MemoryPin } from './memory';
 import type { ResolvedRunConfig } from '../../control-plane';
 import {
   canonicalDigest,
@@ -58,7 +58,7 @@ export const LOOP_EXECUTOR: Readonly<RunExecutor> = Object.freeze({
   kind: 'loop',
 });
 // Must equal harness_core FOLD_VERSION (checked through contracts/harness/vectors/pinned-run-spec.json).
-export const RUN_SPEC_FOLD_VERSION = 8;
+export const RUN_SPEC_FOLD_VERSION = 9;
 /** Until the prompt registry (P4) versions prompts, every run pins this one. */
 export const RUN_SPEC_PROMPT_VERSION = 'pipeshub-agent-2026-09';
 /**
@@ -527,6 +527,8 @@ const webSearchRequested = (tools: readonly string[] | undefined): boolean =>
  * Tool grants: the definition's tools, narrowed by the client's `tools`
  * (by fullName, as chat_stream filters) and `agentCapabilities`. A tool whose
  * identity cannot be expressed as a ToolId is left out, never widened.
+ * `agentCapabilities.actions` false leaves out every toolset and MCP server
+ * tool, whatever `tools` names (`agent.py` `_turn_tool_attachments`).
  */
 function grantedTools(
   definition: AgentRunDefinition,
@@ -551,7 +553,8 @@ function grantedTools(
     return true;
   };
 
-  for (const toolset of definition.toolsets) {
+  const actionsOn = input.agentCapabilities?.actions !== false;
+  for (const toolset of actionsOn ? definition.toolsets : []) {
     for (const tool of toolset.tools) {
       if (!allowed(tool.fullName)) continue;
       add(
@@ -562,7 +565,7 @@ function grantedTools(
     }
   }
   const mcp: PipeshubRunSpecExtension['mcp'] = [];
-  for (const server of definition.mcpServers) {
+  for (const server of actionsOn ? definition.mcpServers : []) {
     if (server.atFirstUse === true) {
       // Granted whole (D-LAZY-2): the tools its first listing in the run offers, pinned by the worker then; the run's
       // tool grants name none of them, and the client's tool list cannot name what nobody has listed yet.
@@ -591,10 +594,13 @@ function grantedTools(
     if (kept.length === 0 || !ID.test(server.instanceId)) continue;
     mcp.push(mcpPin(server, kept, bind));
   }
+  // The assistant's tool pickers never list web search: its Web search switch decides, as on today's loop
+  // (`agent.py` `_is_web_search_enabled(..., is_universal_agent=True)`).
   if (
     definition.webSearch !== null &&
     input.agentCapabilities?.webSearch !== false &&
-    webSearchRequested(input.tools)
+    (definition.agentKey === ASSISTANT_AGENT_DEFINITION_KEY ||
+      webSearchRequested(input.tools))
   ) {
     add(
       toolId(
@@ -988,7 +994,12 @@ export function resolveRunSpec(
       : (run.requires?.features ?? []).includes(ANSWERS_ONLY_HISTORY_FEATURE)
         ? { history: { earlierTurns: 'answers' as const } }
         : {}),
-    ...(subject.memory !== undefined && subject.memory !== null
+    // A run the sweeper relaxed off `memory_unavailable` (no live worker said it could tell the model, DUR2) is
+    // claimed by a worker that cannot: it gets no pin and runs with memory fully off, as its notice already says.
+    ...(subject.memory !== undefined &&
+    subject.memory !== null &&
+    (subject.memory.unavailable !== true ||
+      (run.requires?.features ?? []).includes(MEMORY_UNAVAILABLE_FEATURE))
       ? { memory: structuredClone(subject.memory) }
       : {}),
     // Only a run that hands work to an engine works on the repository; a code_task child inherits it.

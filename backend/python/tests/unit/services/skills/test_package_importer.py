@@ -12,13 +12,16 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app import edition_services
 from app.services.skills import package_importer
 from app.services.skills.npm_command_parser import PackageSpec
 from app.services.skills.package_importer import (
+    INTERNET_IMPORT_ENV,
     ImportPreview,
     PackageImportError,
     SkillPackageImporter,
     _canonical_archive_path,
+    internet_import_enabled,
 )
 from app.utils.public_http import (
     PublicFetchError,
@@ -29,6 +32,13 @@ from app.utils.public_http import (
     TooManyRedirectsError,
     UnsafeUrlError,
 )
+
+
+@pytest.fixture(autouse=True)
+def _internet_import_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fetch tests below need imports from the internet on, whatever the build's default."""
+    monkeypatch.setenv(INTERNET_IMPORT_ENV, "true")
+
 
 _VALID_SKILL_MD = """---
 name: pdf-extractor
@@ -92,7 +102,7 @@ class TestPreviewUpload:
         assert preview.name == "pdf-extractor"
         assert preview.resources == {"scripts/run.py": "print('hi')"}
 
-    def test_binary_resource_skipped_with_warning(self) -> None:
+    def test_binary_resource_refused_naming_it_and_saying_why(self) -> None:
         data = _make_zip({
             "SKILL.md": _VALID_SKILL_MD.encode(),
             "assets/logo.png": b"\x89PNG\r\n\x1a\n\x00\x01\x02\xff\xfe",
@@ -103,7 +113,7 @@ class TestPreviewUpload:
             preview = importer.preview_upload("archive.zip", data)
         assert preview.resources == {}
         assert preview.skipped_binary_resources == ["assets/logo.png"]
-        assert any("binary" in w for w in preview.warnings)
+        assert preview.refused == {"assets/logo.png": "assets/logo.png: Only text files can be added to a skill."}
 
     def test_root_level_file_outside_scripts_references_assets_is_kept(self) -> None:
         """agentskills.io allows "any additional files or directories" — a
@@ -146,6 +156,8 @@ class TestPreviewUpload:
         importer = SkillPackageImporter()
         preview = importer.preview_upload("archive.zip", data)
         assert preview.resources == {"assets/ok.txt": "kept"}
+        assert list(preview.refused) == [too_long]
+        assert preview.refused[too_long].startswith(f"{too_long}: a skill can't hold a file at this path")
 
     def test_resources_exceeding_the_total_byte_budget_raise(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # Each file stays under the per-file cap; the SUM crosses the
@@ -184,16 +196,17 @@ class TestPreviewUpload:
         with pytest.raises(PackageImportError, match="SKILL.md total"):
             importer.preview_upload("archive.zip", _make_zip({"SKILL.md": skill_md, "assets/a.txt": fits + b"x"}))
 
-    def test_a_skipped_unsafe_path_is_named_in_the_warnings_escaped(self) -> None:
+    def test_a_refused_unsafe_path_is_named_escaped(self) -> None:
         """AP-63: a path the skill can't hold is skipped, and the person is told which, with its control or bidi
         characters escaped rather than rendered."""
         bidi = "assets/‮txt.exe"
         data = _make_zip({"SKILL.md": _VALID_SKILL_MD.encode(), bidi: b"x", "assets/ok.txt": b"kept"})
         preview = SkillPackageImporter().preview_upload("archive.zip", data)
         assert preview.resources == {"assets/ok.txt": "kept"}
-        (warning,) = [w for w in preview.warnings if "can't hold" in w]
-        assert "\\u202e" in warning
-        assert "‮" not in warning
+        (reason,) = preview.refused.values()
+        assert "can't hold" in reason
+        assert "\\u202e" in reason
+        assert "‮" not in reason
 
     def test_missing_skill_md_raises(self) -> None:
         data = _make_zip({"README.md": b"no skill here"})
@@ -373,6 +386,36 @@ class TestExtractionBudget:
         })
         with pytest.raises(PackageImportError, match="too large once extracted"):
             SkillPackageImporter().preview_upload("pack.tar.gz", data)
+
+
+class TestInternetImportSwitch:
+    @pytest.mark.parametrize(("value", "expected"), [("true", True), ("ON", True), ("1", True), ("false", False),
+                                                      (" off ", False), ("0", False), ("no", False)])
+    def test_the_setting_decides(self, value: str, expected: bool) -> None:
+        assert internet_import_enabled({INTERNET_IMPORT_ENV: value}) is expected
+
+    @pytest.mark.parametrize("value", ["", "maybe"])
+    def test_unset_or_unreadable_takes_the_build_default(self, value: str) -> None:
+        env = {INTERNET_IMPORT_ENV: value} if value else {}
+        assert internet_import_enabled(env) is edition_services.skill_internet_import_default()
+
+    async def test_off_refuses_npm_url_and_catalog_before_any_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(INTERNET_IMPORT_ENV, "false")
+        fetcher = _FakeFetcher({})
+        importer = SkillPackageImporter(fetcher)
+        for preview in (
+            importer.preview_npm(PackageSpec(name="pdf-extractor")),
+            importer.preview_url("https://github.com/acme/skills"),
+            importer.preview_catalog_slug("pdf-extractor"),
+        ):
+            with pytest.raises(PackageImportError, match="turned off on this server"):
+                await preview
+        assert fetcher.calls == []
+
+    def test_off_still_accepts_an_upload(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(INTERNET_IMPORT_ENV, "false")
+        data = _make_zip({"SKILL.md": _VALID_SKILL_MD.encode()})
+        assert SkillPackageImporter().preview_upload("pdf-extractor.zip", data).name == "pdf-extractor"
 
 
 class TestPreviewNpm:

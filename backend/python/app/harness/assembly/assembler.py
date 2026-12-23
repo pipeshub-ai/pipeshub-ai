@@ -145,7 +145,9 @@ from app.harness.labels import (
     spec_pins_history,
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
+from app.harness.memories import MEMORY_UNAVAILABLE_NOTICE
 from app.harness.memory_asks import memory_asks
+from app.harness.plugin_metrics import read_cache_metrics
 from app.harness.presentation import PipesHubPresenter
 from app.harness.quarantine import bind_summarizer
 from app.harness.reconcile import build_reconcile_hooks
@@ -173,7 +175,6 @@ from app.services.featureflag.platform_settings import (
     is_scheduled_runs_on,
 )
 from app.services.rate_budget import priority_for_run_kind, rate_priority_for_class
-from app.telemetry.modules.harness_gateway_metrics import READ_CACHE_METRICS
 from app.utils.run_model_scope import hold_run_model_scope
 from harness_core import bindings
 from harness_core.activity import BoundedCommandActivity
@@ -191,6 +192,7 @@ from harness_core.engines.outcome.loop import loop_settled
 from harness_core.gates.spec import dry_run, verify_gate
 from harness_core.ids import RandomIds
 from harness_core.journal.types import (
+    AGENT_READS,
     ATTACHMENT_COUNT,
     OUTCOME_LEDGER,
     OUTCOME_WORDS,
@@ -218,6 +220,7 @@ from harness_core.memories import (
     MemoryRecallStep,
     RecallMemoriesTool,
     RememberTool,
+    UnavailableMemorySource,
 )
 from harness_core.provenance.ledger import (
     ProvenanceFeed,
@@ -716,7 +719,8 @@ class PipesHubRuntimeAssembler:
                 await write_identity_port().prepare(run, env, policy, log)
                 tools = await load_run_tools(
                     self._services, container, env, run, claim, memory=memory, workspace=workspace, log=log,
-                    lazy_mcp=mcp_at_first_use(policy.tool_disclosure(), deep=run.deep),
+                    # A sub-agent has the fixed tools its parent named and no search to list a server's with.
+                    lazy_mcp=mcp_at_first_use(policy.tool_disclosure(), deep=run.deep or run.sub_agent is not None),
                 )
                 built = await self._parts(
                     claim, run, env, model, tools, memory, child_budget, governance, log,
@@ -1213,6 +1217,46 @@ class RunTools:
     workspace: RunCodeWorkspace | None = None
 
 
+async def without_room_withheld_skills(env: ToolEnvironment, run: RunContext, log: HarnessLog | None = None) -> RunContext:
+    """``run`` without the asker's own skills when others read its answer (the edition's ``reads_own_skills``, as the
+    loop's skill manager reads it): admission pins the person's offer without knowing who reads the answer, so such a
+    pin is withheld here, not lost. A skill that no longer holds for the person stays, and the run still reports it."""
+    if not run.skills:
+        return run
+    from app.modules.agents.chat_extension import get_chat_extension
+
+    if get_chat_extension().reads_own_skills(env.context):
+        return run
+    from app.agents.agent_loop.skills.bundle_source import SKILL_READER_IDENTITY
+    from app.agents.agent_loop.skills.graph_store import GraphSkillStore
+    from app.agents.agent_loop.skills.offer import skill_viewers
+
+    store = GraphSkillStore(env.context.graph_provider, run.org_id, SKILL_READER_IDENTITY)
+    agent_key = run.agent.agent_key if run.agent is not None else None
+    viewers = skill_viewers(env.context)
+
+    async def own(name: str) -> bool:
+        """The person's own: in force for them, and not for nobody; without an agent a skill shared with them is in
+        force too, so it is theirs when they wrote it."""
+        if not await store.in_force(name, agent_key, viewers):
+            return False
+        if agent_key is None:
+            return await store.created_by(name) in {v for v in viewers if v}
+        return not await store.in_force(name, agent_key)
+
+    withheld = {name for name in run.skills if await own(name)}
+    if not withheld:
+        return run
+    if log is not None:
+        log.info("run.skills_withheld", skills=sorted(withheld), reason="read_by_others")
+    return run.model_copy(
+        update={
+            "skills": tuple(name for name in run.skills if name not in withheld),
+            "skill_digests": {name: d for name, d in run.skill_digests.items() if name not in withheld},
+        }
+    )
+
+
 async def load_run_tools(
     services: RunServices,
     container: RunContainer,
@@ -1235,6 +1279,7 @@ async def load_run_tools(
     it mounts its pinned skills rather than reading them through the loop's skill tools, so the skills source's
     catalog is not what it uses. The item load holds its pinned skills to their pins as it does the loop's.
     """
+    run = await without_room_withheld_skills(env, run, log)
     registry = ToolRegistry()
     # Before the sources load: a connector toolset's calls spend the vendor budget at the run's priority (G-31): its
     # class as the claim named it (G-45), else as its run kind gives it.
@@ -1496,7 +1541,9 @@ def _shape(
         withheld=sum(1 for t in tools.sourced if not t.hidden) - len(composed.flat_names),
         **{f"from_{name}": count for name, count in sorted(tools.by_source.items())},
     )
-    citations = CitationJournal(env.context, registry=registry, log=log)
+    citations = CitationJournal(
+        env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS)
+    )
     presenter = PipesHubPresenter(
         env.context,
         registry,
@@ -1506,6 +1553,7 @@ def _shape(
         max_turns=claim.spec.budgets.max_turns,
         model=run.model.model_name,
         history_pinned=run.history_pinned,
+        memory_notice=claim.journal_accepts(MEMORY_UNAVAILABLE_NOTICE),
     )
     lazy = lazy_servers(tools.sources)
     disclosure = Disclosure(
@@ -1583,7 +1631,7 @@ def _shape(
             ReadScope(run.org_id, run.actor_id or "", run.run_id),
             cacheable_reads(effects, catalog.provenance()),
             log=log,
-            metrics=READ_CACHE_METRICS,
+            metrics=read_cache_metrics(),
             executor="loop",
         ),
     )
@@ -1736,15 +1784,22 @@ class _RunMemory:
     source: MemorySource
     recalled: bool
     write_scopes: tuple[MemoryScope, ...]
+    # Admitted while memory could not be checked: the source answers unavailable to every call, nothing is written
+    # (no write scope, so no after-turn extraction), and `remember` is offered with `remember_scopes` only to say so.
+    unavailable: bool = False
+    remember_scopes: tuple[MemoryScope, ...] = ()
 
 
 def remember_tool(memory: _RunMemory | None, registry: ToolRegistry) -> SourcedTool | None:
     """Registers ``remember`` for a run whose pin grants a write scope (P7.3) and names it for the run's catalog; the
     loop and an engine run are offered it the same way, through the run's tool gateway (QA6-F7). ``None``: no pin,
     no scope or no memory route, and nothing is registered."""
-    if memory is None or not memory.write_scopes:
+    if memory is None:
         return None
-    registry.register_tool(RememberTool(memory.source, memory.write_scopes))
+    scopes = memory.remember_scopes if memory.unavailable else memory.write_scopes
+    if not scopes:
+        return None
+    registry.register_tool(RememberTool(memory.source, scopes))
     return SourcedTool(REMEMBER_TOOL, f"{PLATFORM}@memory/{REMEMBER_TOOL}", None, provenance=NO_CONTENT_RULE)
 
 
@@ -1778,6 +1833,7 @@ def forget_memory_tool(
     child = claim.spec.run_kind == "child" or run.sub_agent is not None
     if (
         memory is None
+        or memory.unavailable
         or child
         or getattr(claim, "trigger_context", None) is not None
         or not set(memory.write_scopes) & {"user", "session"}
@@ -1810,8 +1866,21 @@ async def schedule_tools(
 
 
 def run_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> _RunMemory | None:
-    """What the run's admission pinned (P7.3): nothing without a pin, so a flag-off run is unchanged."""
+    """What the run's admission pinned (P7.3): nothing without a pin, so a flag-off run is unchanged. A pin marked
+    unavailable (memory could not be checked at admission) gives the run the recall step, which tells the model so,
+    and the memory tools, which answer incomplete (check_unavailable); nothing reaches Node."""
     pin = run.memory
+    if pin is not None and pin.unavailable:
+        # The scopes this chat would allow: a chat others read (shared, open to its project, host-pinned) keeps no
+        # personal memory, as Node decides it for a run whose memory could be checked.
+        shared = run.audience is not None or run.history_answers_only or run.history_pinned
+        return _RunMemory(
+            UnavailableMemorySource(),
+            recalled=True,
+            write_scopes=(),
+            unavailable=True,
+            remember_scopes=("session",) if shared else ("user", "session"),
+        )
     if pin is None or (not pin.recalled and not pin.write_scopes):
         return None
     if claim.memories is None:

@@ -44,6 +44,21 @@ async def test_a_full_walk_follows_every_tree_page_and_skips_ignored_files(harne
     assert helpers.external_revision_id == blob_sha(b"def helper():\n    return 1\n")
 
 
+async def test_a_failing_cache_access_start_does_not_fail_the_sync(harness, gitlab, db, monkeypatch) -> None:
+    """The cache gate announces the run before anything is read; when that fails the sync carries on through the API."""
+    from app.connectors.core.base.content_cache.access import CacheAccess
+
+    def broken() -> None:
+        raise OSError("the cache directory cannot be written")
+
+    monkeypatch.setattr(CacheAccess, "start_run", staticmethod(broken))
+    build_acme(gitlab)
+
+    await harness.sync()
+
+    assert web_code(db) == WEB_CODE
+
+
 def tree_walks(gitlab) -> list:
     """The repository tree reads (by ``fullPath``); the work-item reads of the deletion check go by project ``ids``."""
     return [r for r in gitlab.calls("POST", r"^/api/graphql$") if b'"fullPath"' in r.body]
@@ -135,7 +150,7 @@ async def test_a_tree_walk_whose_cursor_stops_moving_is_abandoned_without_a_chec
         "pageInfo": {"endCursor": "2", "hasNextPage": True},
     }}}}}
     gitlab.fail("POST", r"^/api/graphql$", 200, body=stuck,
-                body_contains='"fullPath":"acme/web","branch":"HEAD","afterCursor":"2"')
+                body_contains=f'"fullPath":"acme/web","branch":"{gitlab.projects[WEB].head.sha}","afterCursor":"2"')
 
     await harness.sync_incomplete()
 
@@ -224,13 +239,13 @@ async def test_renaming_a_project_does_not_duplicate_its_files(harness, gitlab, 
     assert len(code) == 2
 
 
-async def test_a_rate_limited_tree_page_waits_as_long_as_gitlab_asks(harness, gitlab, db, repo_backoff) -> None:
+async def test_a_rate_limited_tree_page_waits_as_long_as_gitlab_asks(harness, gitlab, db, rate_waits) -> None:
     build_acme(gitlab)
     gitlab.fail("POST", r"^/api/graphql$", 429, times=1, headers={"Retry-After": "30"})
 
     await harness.sync()
 
-    assert repo_backoff and max(repo_backoff) >= 30
+    assert len(rate_waits) == 1 and 31 <= rate_waits[0] <= 32
 
 
 @pytest.mark.xfail(strict=True, reason=(

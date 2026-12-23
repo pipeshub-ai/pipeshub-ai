@@ -7,6 +7,7 @@ from typing import Any
 
 from app.services.janitor.settings import RetentionSettings, load_retention_settings
 from app.services.janitor.task import BatchResult, JanitorContext
+from app.utils.error_class import error_text
 from app.utils.temp_sweep import SweepResult, sweep_temp_root
 
 SETTING_KEY = "tempDirMaxAgeHours"
@@ -36,7 +37,7 @@ async def startup_temp_sweep(app_container: Any, logger: Any) -> SweepResult | N
 
         settings = await load_retention_settings(await janitor_settings_config(app_container))
     except Exception as e:
-        logger.warning("Temp sweep at startup uses the default window: the retention settings could not be read (%s)", e)
+        logger.warning("Temp sweep at startup uses the default window: the retention settings could not be read (%s)", error_text(e))
         settings = RetentionSettings.from_config(None)
     task = TempDirsTask()
     switches = settings.task(task.name, default_enabled=task.default_enabled, default_dry_run=task.default_dry_run)

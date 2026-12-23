@@ -44,6 +44,7 @@ from app.models.entities import (
     RecordGroupType,
     RecordType,
 )
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import (
     create_stream_record_response,
     stream_with_eager_first_chunk,
@@ -299,11 +300,11 @@ async def walk_shares(
                 )
         except NetworkShareAuthError:
             raise
-        except Exception:
+        except Exception as e:
             # Nothing tells which of its records the walk got to, so all of them stay.
             unread.add(share_name)
             unreadable.append(share_name)
-            logger.exception("Error syncing share %s", share_name)
+            log_skipped_part(logger, e, "Error syncing share %s", share_name)
     if unread:
         logger.warning(
             "Could not read %d paths; keeping the records stored under them: %s",
@@ -454,7 +455,7 @@ async def reindex_records(
             built.rewrite_permissions = True
             updated.append((built, []))
         except Exception:
-            logger.exception("Error checking record %s at source", record.id)
+            logger.warning("Error checking record %s at source", record.id)
     if updated:
         await processor.on_new_records(updated)
     if unchanged:

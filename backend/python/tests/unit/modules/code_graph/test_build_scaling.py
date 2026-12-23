@@ -10,13 +10,12 @@ from app.modules.code_graph import edge_build_runner, edge_builder
 from app.modules.code_graph.edge_builder import EdgeBuildResult, build_code_graph_edges
 
 from .conftest import GROUP_ID, ORG_ID
+from .sync_point_fakes import FakeSyncPoints
 
 
 def _runner() -> edge_build_runner.CodeEdgeBuildRunner:
-    graph = MagicMock()
+    graph = FakeSyncPoints()          # a build state that keeps what the build writes: a claim is read back and must be the claimant's own
     graph.has_nodes_by_filters = AsyncMock(return_value=False)
-    graph.get_nodes_by_filters = AsyncMock(return_value=[])
-    graph.upsert_sync_point = AsyncMock()
     redis = MagicMock()
     redis.eval = AsyncMock(return_value=1)
     return edge_build_runner.CodeEdgeBuildRunner(graph, redis, MagicMock())
@@ -42,7 +41,7 @@ async def _peak_concurrency(orgs: list[str]) -> int:
         running -= 1
         return EdgeBuildResult()
 
-    with patch.object(edge_build_runner, "build_code_graph_edges", fake_build):
+    with patch.object(edge_build_runner, "build_repo_edges", fake_build):
         await asyncio.gather(*(
             _runner().run(org_id=org, connector_id="c", record_group_id=f"g{i}", lease=("l", "t"))
             for i, org in enumerate(orgs)

@@ -12,7 +12,8 @@ import { Users } from '../../../../src/modules/user_management/schema/users.sche
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema';
 import { UserCredentials } from '../../../../src/modules/auth/schema/userCredentials.schema';
 import { OrgAuthConfig } from '../../../../src/modules/auth/schema/orgAuthConfiguration.schema';
-import { eventBuffer } from '../../../../src/libs/services/telemetry/event-buffer';
+import { useTelemetryPlugin } from '../../../helpers/telemetry-plugin';
+import { eventBuffer } from '../../../../src/plugins/telemetry/event-buffer';
 import * as outboxDispatcher from '../../../../src/libs/services/outbox/outbox.dispatcher';
 import { MongoUnitOfWork } from '../../../../src/libs/repositories/mongo';
 import {
@@ -22,8 +23,15 @@ import {
 } from '../../../../src/libs/errors/http.errors'
 import { ORG_DELETE_QUERY_SERVICE_PAGES } from '../../../../src/modules/user_management/controller/org.controller';
 import { installOrgLifecycle, resetOrgLifecycle } from '../../../../src/libs/org-lifecycle';
+import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 
 describe('OrgController', () => {
+  useTelemetryPlugin();
+
+  // The delete reads the admins to mail; there is no database here.
+  beforeEach(() => {
+    sinon.stub(userAdminService, 'findOrgAdminUserIds').resolves([]);
+  });
   // Org deletion removes the org's Slack links (ADR-SLACKID-01); in memory here.
   let slackLinks: InMemorySlackUserLinks
   beforeEach(() => {
@@ -1595,6 +1603,10 @@ describe('OrgController', () => {
 });
 
 describe('OrgController - additional coverage', () => {
+  // The delete reads the admins to mail; there is no database here.
+  beforeEach(() => {
+    sinon.stub(userAdminService, 'findOrgAdminUserIds').resolves([]);
+  });
   // Org deletion removes the org's Slack links (ADR-SLACKID-01); in memory here.
   let slackLinks: InMemorySlackUserLinks
   beforeEach(() => {
@@ -1741,10 +1753,61 @@ describe('OrgController - additional coverage', () => {
       }
     })
 
+    const stored = () => {
+      const { logo, mimeType } = (OrgLogos.findOneAndUpdate as sinon.SinonStub).firstCall.args[1]
+      return { image: require('sharp')(Buffer.from(logo, 'base64')), mimeType }
+    }
+
+    it('keeps a see-through logo see-through', async () => {
+      const sharp = require('sharp')
+      const png = await sharp({
+        create: { width: 10, height: 10, channels: 4, background: { r: 0, g: 255, b: 0, alpha: 0 } },
+      }).png().toBuffer()
+      req.body = { fileBuffer: { buffer: png, mimetype: 'image/png' } }
+      sinon.stub(OrgLogos, 'findOneAndUpdate').resolves({} as any)
+
+      await controller.updateOrgLogo(req, res, next)
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false
+      const { image, mimeType } = stored()
+      expect(mimeType).to.equal('image/webp')
+      expect((await image.ensureAlpha().raw().toBuffer())[3]).to.equal(0)
+    })
+
+    it('turns a logo as the camera says', async () => {
+      const sharp = require('sharp')
+      const sideways = await sharp({
+        create: { width: 20, height: 10, channels: 3, background: { r: 255, g: 0, b: 0 } },
+      }).withMetadata({ orientation: 6 }).jpeg().toBuffer()
+      req.body = { fileBuffer: { buffer: sideways, mimetype: 'image/jpeg' } }
+      sinon.stub(OrgLogos, 'findOneAndUpdate').resolves({} as any)
+
+      await controller.updateOrgLogo(req, res, next)
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false
+      const { width, height } = await stored().image.metadata()
+      expect([width, height]).to.deep.equal([10, 20])
+    })
+
+    it('refuses a damaged image with a 400 and stores nothing', async () => {
+      const sharp = require('sharp')
+      const png = await sharp({
+        create: { width: 10, height: 10, channels: 3, background: { r: 255, g: 0, b: 0 } },
+      }).png().toBuffer()
+      req.body = { fileBuffer: { buffer: png.subarray(0, 30), mimetype: 'image/png' } }
+      const update = sinon.stub(OrgLogos, 'findOneAndUpdate')
+
+      await controller.updateOrgLogo(req, res, next)
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
+      expect(next.firstCall.args[0].message).to.include("This image can't be read")
+      expect(update.called).to.be.false
+    })
+
     it('should handle PNG to JPEG conversion', async () => {
       const sharp = require('sharp')
       const pngBuffer = await sharp({
-        create: { width: 10, height: 10, channels: 4, background: { r: 0, g: 255, b: 0, alpha: 1 } },
+        create: { width: 10, height: 10, channels: 3, background: { r: 0, g: 255, b: 0 } },
       }).png().toBuffer()
 
       req.body = {
@@ -2420,6 +2483,10 @@ describe('OrgController - additional coverage', () => {
 })
 
 describe('OrgController - additional coverage 2', () => {
+  // The delete reads the admins to mail; there is no database here.
+  beforeEach(() => {
+    sinon.stub(userAdminService, 'findOrgAdminUserIds').resolves([]);
+  });
   // Org deletion removes the org's Slack links (ADR-SLACKID-01); in memory here.
   let slackLinks: InMemorySlackUserLinks
   beforeEach(() => {

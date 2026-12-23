@@ -43,7 +43,24 @@ describe('KbPaginationFooter', () => {
 
   it('All Records: a capped total reads as a lower bound, and so does the page count', () => {
     setup({ ...base, startIndex: 151, endIndex: 200, totalItems: 120, totalCapped: true });
-    expect(screen.getByText('Showing 151-200 of at least 120')).toBeTruthy();
+    // The floor (100) is never below what the page already shows (to 200).
+    expect(screen.getByText('Showing 151-200 of at least 200')).toBeTruthy();
     expect(screen.getByText('4 / 4+')).toBeTruthy();
+  });
+
+  it('All Records: a capped total is a stable floor, the same whatever the partial count says', () => {
+    for (const partial of [155, 160, 122, 119]) {
+      cleanup();
+      setup({ ...base, startIndex: 1, endIndex: 50, totalItems: partial, totalCapped: true });
+      expect(screen.getByText('Showing 1-50 of at least 100'), String(partial)).toBeTruthy();
+    }
+    cleanup();
+    setup({ ...base, startIndex: 1, endIndex: 50, totalItems: 2400, totalCapped: true });
+    expect(screen.getByText('Showing 1-50 of at least 1,000')).toBeTruthy();
+  });
+
+  it('All Records: an exact total is unchanged', () => {
+    setup({ ...base, startIndex: 1, endIndex: 50, totalItems: 122, totalCapped: false });
+    expect(screen.getByText('Showing 1-50 of 122')).toBeTruthy();
   });
 });

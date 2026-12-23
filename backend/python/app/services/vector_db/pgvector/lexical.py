@@ -14,8 +14,9 @@ import math
 import time
 from typing import TYPE_CHECKING
 
+from app import platform_events
 from app.core.db import ConnectionLost, DbError, DbTimeout
-from app.telemetry.modules import pgvector_search_metrics as telemetry
+from app.services.vector_db.pgvector.tuning import POOL_WAIT_MS
 
 if TYPE_CHECKING:
     from app.core.db import KernelDB, Tx
@@ -29,13 +30,16 @@ MAX_LEG = 1_000             # the most rows it returns
 
 def lexical_sql(extra: str) -> str:
     """The function's rows in score order with ``ok``: whether the scope's extra conditions (``scope.extra_sql(first_param=11)``: fixed
-    text, every value a ``$n``) hold. Without extra conditions every row is ``ok``."""
+    text, every value a ``$n``) hold. Without extra conditions every row is ``ok``.
+
+    Equal scores are in point id order, here and at the function's own cut at ``$10`` rows (retrieval_0012), so which of a tie larger
+    than the cut is returned does not depend on the order the points were written in."""
     return f"""/* pipeshub:pgvector.lexical */
     SELECT p.point_sk, p.point_id, (true{extra}) AS ok
       FROM retrieval.search_sparse($2::smallint, $3::bigint[], $4::real[], $5::text[], $6::text[], $7::text[],
                                    $8::text[], $9::text[], $10::int) s
       JOIN retrieval.points p ON p.org_id = $1 AND p.point_sk = s.point_sk
-     ORDER BY s.score DESC, s.point_sk"""
+     ORDER BY s.score DESC, p.point_id"""
 
 
 _FLOAT32_MAX = 3.4028234663852886e38
@@ -90,25 +94,26 @@ async def search(
     terms_of(sparse)             # validated before any statement
     started = time.monotonic()
     if scope.matches_nothing:    # every row fails the filter: an empty, complete answer, not a search that is repeated up to MAX_LEG and reported partial
-        telemetry.observe_leg("lexical", leg, started)
+        platform_events.emit("vector_search.leg.completed", tier="lexical", leg_size=leg, duration_seconds=time.monotonic() - started)
         return [], None
     try:
         rows, partial = await db.run(
-            lambda tx: _run(tx, org, collection_id, sparse, scope, leg, t), timeout_ms=t.h_timeout_ms(leg), custom_plan=True)
+            lambda tx: _run(tx, org, collection_id, sparse, scope, leg, t), timeout_ms=t.h_timeout_ms(leg), pool_wait_ms=POOL_WAIT_MS,
+            custom_plan=True)
         if partial:
-            telemetry.DEGRADED.inc("partial", "lexical", telemetry.leg_band(leg))
-        telemetry.observe_leg("lexical", leg, started)
+            platform_events.emit("vector_search.leg.degraded", reason="partial", tier="lexical", leg_size=leg)
+        platform_events.emit("vector_search.leg.completed", tier="lexical", leg_size=leg, duration_seconds=time.monotonic() - started)
         return rows, "partial" if partial else None
     except DbTimeout:
-        telemetry.TIMEOUT.inc("lexical", "lexical")
+        platform_events.emit("vector_search.leg.timed_out", leg="lexical", tier="lexical")
         logger.warning("lexical leg ran out of time; answering from the dense leg alone")
         reason = "timeout"
     except ConnectionLost:
-        telemetry.observe_leg("lexical", leg, started)
+        platform_events.emit("vector_search.leg.completed", tier="lexical", leg_size=leg, duration_seconds=time.monotonic() - started)
         raise                   # the database is out: the whole search answers unavailable rather than half of it
     except DbError:
         logger.error("lexical leg failed; answering from the dense leg alone", exc_info=True)
         reason = "error"
-    telemetry.DEGRADED.inc(reason, "lexical", telemetry.leg_band(leg))
-    telemetry.observe_leg("lexical", leg, started)
+    platform_events.emit("vector_search.leg.degraded", reason=reason, tier="lexical", leg_size=leg)
+    platform_events.emit("vector_search.leg.completed", tier="lexical", leg_size=leg, duration_seconds=time.monotonic() - started)
     return [], reason

@@ -170,6 +170,7 @@ PARSE_WORKER_KILLED_RETRYING = (
     "which is not a problem with the file. PipesHub will retry it automatically."
 )
 WAITING_FOR_PARSING_CAPACITY = "Waiting for parsing capacity. Indexing continues automatically."
+WAITING_FOR_AI_SETTINGS = "Waiting for the workspace's AI settings to be readable. Indexing continues automatically."
 
 
 def _queued_reason_of(exc: BaseException | None) -> str | None:
@@ -235,10 +236,22 @@ _STORED_AS_WRITTEN = frozenset({
 })
 
 
-def unsupported_file_type(extension: str | None) -> str:
+def unsupported_file_type(extension: str | None, *, envelope: str | None = None) -> str:
     ext = (extension or "").strip().lstrip(".").lower()
+    if envelope and ext == envelope:
+        return (
+            f"PipesHub reads a signed file (.{envelope}) when its name says what it holds, like contract.pdf.{envelope}. "
+            "Rename the file that way to make it searchable."
+        )
     what = f".{ext} files" if ext and ext not in {"unknown", "none"} else "this type of file"
     return f"PipesHub can't read {what} yet. Convert the file to PDF, DOCX or TXT to make it searchable."
+
+
+def signed_file_without_content() -> str:
+    return (
+        "This signed file (.p7m) holds no document PipesHub can read: the signature is kept apart from the file it "
+        "signs, or the file is encrypted. Add the original document to make it searchable."
+    )
 
 
 def _size_label(size: int) -> str:
@@ -873,6 +886,16 @@ def provider_response_status(exc: BaseException) -> int | None:
     return next((status for e in _chain(exc) if not _ours(e) and (status := _status_code(e)) is not None), None)
 
 
+def provider_denied_model(exc: BaseException) -> bool:
+    """A gateway's 403 for a model this key may not call, or has no model by that name.
+
+    LiteLLM marks it ``key_model_access_denied`` (``team_``, ``user_``, ``org_`` for the other scopes).
+    """
+    return any(
+        not _ours(e) and str(getattr(e, "type", "") or "").endswith("model_access_denied") for e in _chain(exc)
+    )
+
+
 def _llm_not_configured(exc: BaseException) -> bool:
     try:
         from app.utils.llm import LLMNotConfiguredError
@@ -987,7 +1010,7 @@ def _reason(exc: BaseException | None) -> str:
             return unsupported_file_type(details.get("extension"))
         # A file found damaged says why in its own words, ahead of the processing error
         # that wraps it in-process (which would read as a generic unreadable file).
-        if getattr(e, "code", None) == ParseErrorCode.PARSE_FAILED:
+        if getattr(e, "code", None) in (ParseErrorCode.PARSE_FAILED, ParseErrorCode.POD_MEMORY_TOO_SMALL):
             user_reason = (getattr(e, "details", None) or {}).get("user_reason")
             if isinstance(user_reason, str) and user_reason:
                 return user_reason

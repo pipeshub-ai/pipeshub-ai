@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Flex, Box, Text } from '@radix-ui/themes';
+import React, { useEffect, useRef } from 'react';
+import { Flex, Box, IconButton, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SECTION_PADDING_BOTTOM, SECTION_HEADER_PADDING } from '@/app/components/sidebar';
 import { FolderTreeItem } from './section-element';
@@ -16,6 +16,13 @@ import { KB_SECTION_HEADER_MARGIN_BOTTOM } from '@/app/components/sidebar/consta
 import { SidebarListShimmerRows } from './sidebar-list-shimmer';
 import { SidebarLoadMoreButton } from './sidebar-load-more-button';
 import { useFittedTreeIndent } from './use-fitted-tree-indent';
+
+/**
+ * The collections list comes in pages ordered by last update, mixing shared and own collections. When a section is
+ * still empty and more pages exist, the sidebar loads them by itself, up to this many pages, instead of saying the
+ * section is empty while its collections sit on a later page.
+ */
+const EMPTY_SECTION_AUTO_LOAD_PAGES = 10;
 
 // ========================================
 // Types
@@ -44,7 +51,7 @@ interface CollectionsModeProps {
 }
 
 // ========================================
-// Add Button Component with Hover State
+// Add button
 // ========================================
 
 interface AddButtonProps {
@@ -52,31 +59,21 @@ interface AddButtonProps {
 }
 
 function AddButton({ onClick }: AddButtonProps) {
-  const [isHovered, setIsHovered] = useState(false);
-
+  const { t } = useTranslation();
   return (
-    <Box
+    <IconButton
+      data-tour="kb-add"
+      variant="ghost"
+      size="1"
+      color="gray"
+      className="touch-hit"
       onClick={onClick}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        cursor: 'pointer',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        width: '20px',
-        height: '20px',
-        borderRadius: 'var(--radius-2)',
-        backgroundColor: isHovered ? 'var(--slate-a3)' : 'transparent',
-        transition: 'background-color 0.15s ease',
-      }}
+      aria-label={t('dialog.newCollection')}
+      title={t('dialog.newCollection')}
+      style={{ margin: 0 }}
     >
-      <MaterialIcon
-        name="add"
-        size={16}
-        color={isHovered ? 'var(--slate-12)' : 'var(--slate-11)'}
-      />
-    </Box>
+      <MaterialIcon name="add" size={16} color="var(--slate-11)" />
+    </IconButton>
   );
 }
 
@@ -87,7 +84,8 @@ function AddButton({ onClick }: AddButtonProps) {
 interface CollectionTreeSectionProps {
   title: string;
   nodes: (FolderTreeNode | EnhancedFolderTreeNode)[];
-  emptyMessage: string;
+  /** Null while more pages may still hold this section's collections: no empty-state text then. */
+  emptyMessage: string | null;
   sectionType: 'shared' | 'private';
   actionButton?: React.ReactNode;
   // tree props
@@ -147,7 +145,7 @@ function CollectionTreeSection({
       {/* Tree items or empty state */}
       {nodes.length > 0 ? (
         <Box ref={treeRef} className="no-scrollbar" style={{ overflow: 'hidden', ...treeIndentStyle }}>
-          <Flex direction="column" gap="0">
+          <Flex data-tour={sectionType === 'private' ? 'kb-private' : undefined} direction="column" gap="0">
             {nodes.map((node) => (
               <FolderTreeItem
                 key={node.id}
@@ -168,7 +166,7 @@ function CollectionTreeSection({
             ))}
           </Flex>
         </Box>
-      ) : (
+      ) : emptyMessage === null ? null : (
         <Text
           size="1"
           weight="medium"
@@ -219,6 +217,21 @@ export function CollectionsMode({
   const filteredSharedTree = sharedTree;
   const filteredPrivateTree = privateTree;
 
+  const autoLoadedPages = useRef(0);
+  const aSectionIsEmpty = filteredSharedTree.length === 0 || filteredPrivateTree.length === 0;
+  useEffect(() => {
+    if (!collectionsRootLoadMoreHasNext) {
+      autoLoadedPages.current = 0;
+      return;
+    }
+    if (isLoading || collectionsRootLoadMoreLoading || !onCollectionsRootLoadMore) return;
+    if (!aSectionIsEmpty || autoLoadedPages.current >= EMPTY_SECTION_AUTO_LOAD_PAGES) return;
+    autoLoadedPages.current += 1;
+    onCollectionsRootLoadMore();
+  }, [isLoading, collectionsRootLoadMoreLoading, collectionsRootLoadMoreHasNext, onCollectionsRootLoadMore, aSectionIsEmpty]);
+  // A later page may still hold an empty section's collections.
+  const emptyMessageFor = (message: string) => (collectionsRootLoadMoreHasNext ? null : message);
+
   // Show a full-sidebar spinner only on the initial fetch (before any tree
   // data exists). Once trees are populated, subsequent loads (e.g. auto-expand)
   // should not blank out the sidebar.
@@ -248,7 +261,7 @@ export function CollectionsMode({
       <CollectionTreeSection
         title={t('nav.shared')}
         nodes={filteredSharedTree}
-        emptyMessage={t('sidebar.sharedWithYou')}
+        emptyMessage={emptyMessageFor(t('sidebar.sharedWithYou'))}
         sectionType="shared"
         {...treeProps}
       />
@@ -257,7 +270,7 @@ export function CollectionsMode({
       <CollectionTreeSection
         title={t('nav.private')}
         nodes={filteredPrivateTree}
-        emptyMessage={t('sidebar.noPrivateYet')}
+        emptyMessage={emptyMessageFor(t('sidebar.noPrivateYet'))}
         sectionType="private"
         actionButton={onAddPrivate ? <AddButton onClick={onAddPrivate} /> : undefined}
         {...treeProps}

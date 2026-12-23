@@ -770,10 +770,9 @@ test.describe('Chat — stop streaming (assistant)', () => {
       });
     });
 
-    const regenBtn = page
-      .locator('button')
-      .filter({ has: page.locator('span.material-icons-outlined').filter({ hasText: 'refresh' }) })
-      .first();
+    // Regenerate is behind the answer's ⋯.
+    await page.getByTestId('answer-more').last().click();
+    const regenBtn = page.getByRole('menuitem', { name: 'Regenerate', exact: true });
     await expect(regenBtn).toBeVisible({ timeout: 8_000 });
     // One click regenerates: a reply without a question card is asked again at once, with no confirm in the composer.
     await regenBtn.click();

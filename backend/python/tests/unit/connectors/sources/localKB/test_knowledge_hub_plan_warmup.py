@@ -68,6 +68,32 @@ async def test_a_failing_request_does_not_stop_the_rest(service) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_grants_read_of_a_flat_listing_is_warmed_in_the_samples_org(service) -> None:
+    """No browse makes this read, so it is run on its own, for the sample's graph user and App."""
+    service.graph_provider.get_knowledge_hub_warm_samples.return_value = [SAMPLE]
+    service._resolve_user = AsyncMock(return_value={"_key": "key-1"})
+    bound: list[str | None] = []
+
+    async def warm(_user_key: str, _app_id: str) -> None:
+        bound.append(org_context.current_org_id())
+
+    service.graph_provider.kh_warm_flat_reads = AsyncMock(side_effect=warm)
+    assert await service.warm_browse_plans() == 7
+    service.graph_provider.kh_warm_flat_reads.assert_awaited_once_with("key-1", "app-1")
+    assert bound == ["org-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_failing_grants_read_does_not_stop_the_browses(service) -> None:
+    service.graph_provider.get_knowledge_hub_warm_samples.return_value = [SAMPLE]
+    service._resolve_user = AsyncMock(return_value={"_key": "key-1"})
+    service.graph_provider.kh_warm_flat_reads = AsyncMock(side_effect=RuntimeError("graph unavailable"))
+    assert await service.warm_browse_plans() == 7
+    service.graph_provider.kh_warm_flat_reads.assert_awaited_once()
+    assert service.get_nodes.await_count == 7
+
+
+@pytest.mark.asyncio
 async def test_a_sample_whose_app_its_user_switched_off_is_passed_over(service) -> None:
     """Demo data a user switched off leaves their gate, so every browse under it would be refused: the next App's sample is used."""
     other = {**SAMPLE, "userId": "u-2", "appId": "app-2", "groupId": "group-2", "recordId": "record-2"}

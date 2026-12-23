@@ -31,6 +31,11 @@ from aiohttp.helpers import strip_auth_from_url
 from aiohttp.resolver import DefaultResolver
 from yarl import URL
 
+from app.sources.client.http.address_guard import (
+    AddressNotAllowedError,
+    check_url_allowed,
+)
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.url_fetcher import (
     FetchError,
     IPAddress,
@@ -42,6 +47,7 @@ from app.utils.url_fetcher import (
 )
 from app.utils.web_fetch_proxy import (
     WebFetchProxy,
+    env_proxy_hosts,
     proxy_ca_file,
     proxy_hosts,
     web_fetch_proxy,
@@ -93,15 +99,16 @@ def _resolve_allowed_host(url: str) -> PublicTarget:
     return PublicTarget(parts.scheme, host, port, addresses)
 
 
-async def resolve_target(url: str) -> PublicTarget | None:
+async def resolve_target(url: str, *, operator_hosts: bool = True) -> PublicTarget | None:
     """The checked address to send a request for ``url`` to; None when its host doesn't resolve.
+    ``operator_hosts=False`` (a personal connector) ignores ``WEB_CONNECTOR_ALLOWED_HOSTS``.
 
     Raises:
         UnsafeAddressError: if the URL can't be fetched or any address it resolves to is blocked.
     """
     try:
         parts = urlsplit(url)
-        allowed = parts.scheme in _DEFAULT_PORTS and _host_allowed(parts.hostname)
+        allowed = operator_hosts and parts.scheme in _DEFAULT_PORTS and _host_allowed(parts.hostname)
     except ValueError as e:
         raise UnsafeAddressError(f"{url!r} is not a valid URL") from e
     if allowed:
@@ -119,7 +126,7 @@ async def resolve_target(url: str) -> PublicTarget | None:
         raise UnsafeAddressError(str(e)) from e
 
 
-def check_proxied_target(url: str) -> None:
+def check_proxied_target(url: str, *, operator_hosts: bool = True) -> None:
     """``resolve_target``'s check for a request sent through the deployment's proxy, for code
     that runs off the event loop. A host that doesn't resolve here passes: the proxy resolves it.
 
@@ -128,7 +135,7 @@ def check_proxied_target(url: str) -> None:
     """
     try:
         parts = urlsplit(url)
-        if parts.scheme in _DEFAULT_PORTS and _host_allowed(parts.hostname):
+        if operator_hosts and parts.scheme in _DEFAULT_PORTS and _host_allowed(parts.hostname):
             _resolve_allowed_host(url)
         else:
             resolve_public_http_target(url)
@@ -142,10 +149,10 @@ def check_proxied_target(url: str) -> None:
         raise UnsafeAddressError(f"{url!r} has an invalid port or address") from e
 
 
-async def is_unsafe_url(url: str) -> bool:
+async def is_unsafe_url(url: str, *, operator_hosts: bool = True) -> bool:
     """Whether ``url`` must not be requested; a host that doesn't resolve is left to the fetch to fail."""
     try:
-        await resolve_target(url)
+        await resolve_target(url, operator_hosts=operator_hosts)
     except UnsafeAddressError:
         return True
     return False
@@ -216,9 +223,14 @@ def _route_through_proxy(request: ClientRequest, proxy: WebFetchProxy) -> None:
 
 
 async def _guard_request(
-    request: ClientRequest, handler: ClientHandlerType, *, allow_private: bool = False, public_https_only: bool = False,
+    request: ClientRequest,
+    handler: ClientHandlerType,
+    *,
+    allow_private: bool = False,
+    public_https_only: bool = False,
     via_proxy: bool = False,
     https_only: bool = False,
+    operator_hosts: bool = True,
 ) -> ClientResponse:
     """Runs for every request the session sends, redirects included. aiohttp connects to an IP
     literal without asking the resolver, so literals are checked here. With ``via_proxy``, each
@@ -236,19 +248,49 @@ async def _guard_request(
         if proxy is not None:
             # The proxy resolves the name, so the session's resolver never sees it: check it here.
             await _check_resolved_here(
-                parts.hostname, parts.port, allow_private=allow_private, allowed_hosts=not public_https_only,
+                parts.hostname, parts.port, allow_private=allow_private,
+                allowed_hosts=operator_hosts and not public_https_only,
             )
             _route_through_proxy(request, proxy)
         return await handler(request)
-    _check(parts.hostname, parts.hostname, allow_private=allow_private, allowed_hosts=not public_https_only)
+    _check(
+        parts.hostname,
+        parts.hostname,
+        allow_private=allow_private,
+        allowed_hosts=operator_hosts and not public_https_only,
+    )
     if proxy is not None:
         _route_through_proxy(request, proxy)
     return await handler(request)
 
 
+async def _check_proxied_hop(
+    request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType, *, public_only: bool,
+    guard: aiohttp.ClientMiddlewareType,
+) -> aiohttp.ClientResponse:
+    """A request sent through HTTP(S)_PROXY names its host to the proxy, so the session's resolver
+    never sees it: check that host here, by the endpoint's own rule, on every hop, redirects included.
+    A hop sent directly to a proxy host (``NO_PROXY``) is checked too: the resolver trusts that host.
+
+    shortcut: the proxy looks the name up again (not pinned), as ``check_url_allowed`` says.
+    """
+    host = (request.url.host or "").lower().removesuffix(".")
+    if request.proxy is not None or host in env_proxy_hosts():
+        try:
+            await asyncio.to_thread(check_url_allowed, str(request.url), allow_private=False if public_only else None)
+        except AddressNotAllowedError as e:
+            raise UnsafeAddressError(str(e)) from e
+    return await guard(request, handler)
+
+
 def guarded_session_kwargs(
-    *, allow_private: bool = False, public_https_only: bool = False, via_proxy: bool = False,
+    *,
+    allow_private: bool = False,
+    public_https_only: bool = False,
+    via_proxy: bool = False,
     https_only: bool = False,
+    operator_hosts: bool = True,
+    trusted_proxy_hosts: frozenset[str] = frozenset(),
 ) -> dict[str, object]:
     """The ``aiohttp.ClientSession`` arguments that keep its requests, and the redirects it
     follows, on public addresses.
@@ -269,8 +311,15 @@ def guarded_session_kwargs(
 
     ``https_only`` holds every request, redirects included, to https and leaves the address rule
     as it is: for a session whose requests carry a secret, such as an OAuth client's.
+
+    ``operator_hosts=False`` ignores ``WEB_CONNECTOR_ALLOWED_HOSTS`` without also requiring https:
+    for a client that serves a personal connector, which reaches public addresses only.
+
+    ``trusted_proxy_hosts`` are proxy hosts the resolver never refuses, for a session whose own
+    proxy settings send it through them; the hosts sent through the proxy are the caller's to check.
     """
     allow_private = allow_private and not public_https_only
+    use_operator_hosts = operator_hosts and not public_https_only
     proxied = via_proxy and web_fetch_via_proxy_enabled()
     connector_kwargs: dict[str, object] = {}
     if proxied:
@@ -281,8 +330,8 @@ def guarded_session_kwargs(
         "connector": aiohttp.TCPConnector(
             resolver=GuardedResolver(
                 allow_private=allow_private,
-                allowed_hosts=not public_https_only,
-                proxy_hosts=proxy_hosts() if proxied else frozenset(),
+                allowed_hosts=use_operator_hosts,
+                proxy_hosts=(proxy_hosts() if proxied else frozenset()) | trusted_proxy_hosts,
             ),
             **connector_kwargs,  # type: ignore[arg-type]
         ),
@@ -293,17 +342,20 @@ def guarded_session_kwargs(
                 public_https_only=public_https_only,
                 via_proxy=proxied,
                 https_only=https_only,
+                operator_hosts=operator_hosts,
             ),
         ),
     }
 
 
 def create_guarded_session(
-    *, allow_private: bool = False, via_proxy: bool = False, **kwargs: object,
+    *, allow_private: bool = False, via_proxy: bool = False, operator_hosts: bool = True, **kwargs: object,
 ) -> aiohttp.ClientSession:
     """An aiohttp session built with ``guarded_session_kwargs``."""
     return aiohttp.ClientSession(
-        **guarded_session_kwargs(allow_private=allow_private, via_proxy=via_proxy), **kwargs,  # type: ignore[arg-type]
+        **aiohttp_tracing("public_web"),
+        **guarded_session_kwargs(allow_private=allow_private, via_proxy=via_proxy, operator_hosts=operator_hosts),
+        **kwargs,  # type: ignore[arg-type]
     )
 
 
@@ -403,7 +455,9 @@ async def _connect_checked(pin: PublicTarget) -> tuple[asyncio.StreamReader, asy
         raise
 
 
-async def _serve_proxy_client(client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter) -> None:
+async def _serve_proxy_client(
+    client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter, *, operator_hosts: bool = True,
+) -> None:
     try:
         head = await asyncio.wait_for(client_reader.readuntil(b"\r\n\r\n"), timeout=30)
         request_line, *header_lines = head[:-4].split(b"\r\n")
@@ -411,13 +465,13 @@ async def _serve_proxy_client(client_reader: asyncio.StreamReader, client_writer
         url = f"https://{target}/" if method == "CONNECT" else target
         upstream = web_fetch_proxy(url)
         if upstream is not None:
-            await asyncio.to_thread(check_proxied_target, url)
+            await asyncio.to_thread(check_proxied_target, url, operator_hosts=operator_hosts)
             if method == "CONNECT":
                 upstream_reader, upstream_writer = await _tunnel_upstream(upstream, target)
             else:
                 upstream_reader, upstream_writer = await _connect_upstream(upstream)
         else:
-            pin = await resolve_target(url)
+            pin = await resolve_target(url, operator_hosts=operator_hosts)
             if pin is None:
                 raise UnsafeAddressError(f"{url!r} did not resolve")
             upstream_reader, upstream_writer = await _connect_checked(pin)
@@ -434,8 +488,11 @@ async def _serve_proxy_client(client_reader: asyncio.StreamReader, client_writer
     await asyncio.gather(_pipe(client_reader, upstream_writer), _pipe(upstream_reader, client_writer))
 
 
-async def start_guard_proxy() -> asyncio.Server:
+async def start_guard_proxy(*, operator_hosts: bool = True) -> asyncio.Server:
     """An HTTP proxy on loopback for the headless browser. Chromium sends every request through it,
     redirect hops, subresources and WebSockets included, and it connects only to an address that
-    passed the check, so the browser can't reach an internal address or be moved by a second DNS answer."""
-    return await asyncio.start_server(_serve_proxy_client, "127.0.0.1", 0, limit=_PROXY_HEAD_LIMIT)
+    passed the check, so the browser can't reach an internal address or be moved by a second DNS answer.
+    ``operator_hosts=False`` (pages a personal connector loads) ignores ``WEB_CONNECTOR_ALLOWED_HOSTS``."""
+    return await asyncio.start_server(
+        functools.partial(_serve_proxy_client, operator_hosts=operator_hosts), "127.0.0.1", 0, limit=_PROXY_HEAD_LIMIT,
+    )

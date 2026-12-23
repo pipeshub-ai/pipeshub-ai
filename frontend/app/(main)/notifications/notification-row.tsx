@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef, useLayoutEffect, useCallback, type CSSProperties } from 'react';
+import { useState, useRef, useLayoutEffect, useCallback, type CSSProperties, type MouseEvent } from 'react';
 import { Link } from '@/lib/navigation';
 import { Flex, Text, Box, IconButton, Tooltip, Link as RadixLink } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -11,6 +11,8 @@ import { localDaysBetween } from '@/lib/utils/local-day';
 import { NOTIFICATIONS_PANEL_TOOLTIP_CLASS } from './notification-filter-menu';
 import type { NotificationRowDecoration, NotificationRowExtraAction } from './notification-extension';
 import { isExternalNotificationHref } from './notification-href';
+import { sharedChatText } from './chat-shared-text';
+import { PROJECT_ADDED_TYPE, projectAddedText } from './project-added-text';
 import { ConnectAccountAction } from '@/app/(main)/workspace/connectors/components/user-access/connect-account';
 
 export type NotificationRowAction =
@@ -93,6 +95,20 @@ function severityColor(severity: NotificationSeverity): string {
   }
 }
 
+/** Pressed inside the row, these do their own job. */
+const ROW_CONTROLS = 'a, button, input, textarea, select, [role="button"]';
+
+/**
+ * A press anywhere on the row is a press on its title's link, the one link it offers assistive tech and the keyboard.
+ * Not a press on another control, in a dialog the row opened, or one that ends a text selection.
+ */
+function openFromRow(e: MouseEvent<HTMLElement>): void {
+  const pressed = e.target as Element;
+  if (!e.currentTarget.contains(pressed) || pressed.closest(ROW_CONTROLS)) return;
+  if (window.getSelection()?.toString()) return;
+  e.currentTarget.querySelector<HTMLAnchorElement>('[data-ph-notification-row-title-link]')?.click();
+}
+
 const titleWrapStyle: CSSProperties = {
   minWidth: 0,
   display: 'block',
@@ -100,28 +116,6 @@ const titleWrapStyle: CSSProperties = {
   whiteSpace: 'normal',
   overflowWrap: 'anywhere',
 };
-
-/**
- * A "chat shared with you" notification is stored with plain English text, so it is built here
- * from its payload in the viewer's language. A row without a sharer name keeps the stored text.
- */
-function sharedChatText(
-  n: NotificationListItem,
-  t: (key: string, options?: Record<string, unknown>) => string,
-): { title: string; message: string } | null {
-  const payload = n.payload ?? {};
-  const name = typeof payload.sharerName === 'string' && payload.sharerName.trim()
-    ? payload.sharerName.trim()
-    : t('notifications.chatShared.someone');
-  if (typeof payload.conversationId !== 'string') return null;
-  const chat = typeof payload.chatTitle === 'string' ? payload.chatTitle.trim() : '';
-  return {
-    title: t(payload.agentKey ? 'notifications.chatShared.titleAgent' : 'notifications.chatShared.title', { name }),
-    message: chat
-      ? t('notifications.chatShared.body', { chat })
-      : t('notifications.chatShared.bodyNoTitle', { place: t('nav.shared') }),
-  };
-}
 
 function NotificationTitle({
   title,
@@ -266,9 +260,10 @@ export function NotificationRow({
 
   const timeLabel = formatRelativeTime(n.createdAt, i18n.language, compactTime);
   const severity = n.severity ?? 'error';
-  const shared = n.type === 'chatShared' ? sharedChatText(n, t) : null;
-  const title = decoration?.title ?? shared?.title ?? n.title ?? '';
-  const message = decoration?.message ?? shared?.message ?? n.message ?? '';
+  const own =
+    n.type === 'chatShared' ? sharedChatText(n, t) : n.type === PROJECT_ADDED_TYPE ? projectAddedText(n, t) : null;
+  const title = decoration?.title ?? own?.title ?? n.title ?? '';
+  const message = decoration?.message ?? own?.message ?? n.message ?? '';
   const href =
     decoration && 'href' in decoration ? decoration.href ?? null : notificationHref(n.redirectLink ?? '');
   // An admin asked this user to connect their own account to a team connector: the row carries the button.
@@ -310,7 +305,9 @@ export function NotificationRow({
       data-ph-notification-row=""
       data-read={isRead ? 'true' : 'false'}
       data-action-pending={isBusy ? 'true' : 'false'}
+      onClick={openFromRow}
       style={{
+        cursor: href && title ? 'pointer' : undefined,
         width: '100%',
         boxSizing: 'border-box',
         borderBottom: '1px solid var(--olive-4)',

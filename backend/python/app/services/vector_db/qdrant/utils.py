@@ -9,10 +9,13 @@ from qdrant_client.http.models import (  # type: ignore
     Batch,
     FieldCondition,
     Filter,
+    IsEmptyCondition,
     MatchAny,
     MatchExcept,
     MatchValue,
     MinShould,
+    NearestQuery,
+    PayloadField,
     QuantizationSearchParams,
     QueryRequest,
     SearchParams,
@@ -23,11 +26,16 @@ from qdrant_client.http.models import (
 )
 
 from app.services.vector_db import scope_expr as sx
+from app.services.vector_db.const.const import (
+    CONNECTOR_IDS_FIELD,
+    RECORD_GROUP_IDS_FIELD,
+    ROOT_RECORD_GROUP_IDS_FIELD,
+)
 from app.services.vector_db.filters import (
     build_generic_conditions,
     canonical_filter_key,
 )
-from app.services.vector_db.fusion import rrf
+from app.services.vector_db.fusion import TIE_MARGIN, rrf, stable_ties, tie_at_cut
 from app.services.vector_db.models import (
     DenseQuantization,
     FilterExpression,
@@ -48,16 +56,10 @@ QDRANT_HNSW_EF_ENV = "QDRANT_HNSW_EF"
 QDRANT_OVERSAMPLING_ENV = "QDRANT_OVERSAMPLING"
 DEFAULT_HNSW_EF = 256
 DEFAULT_OVERSAMPLING = 1.5
+_MEMBERSHIP_ARRAYS = frozenset({CONNECTOR_IDS_FIELD, RECORD_GROUP_IDS_FIELD, ROOT_RECORD_GROUP_IDS_FIELD})
 MAX_HNSW_EF = 4096
 MAX_OVERSAMPLING = 4.0
 MAX_HNSW_EF_CONSTRUCT = 4096
-# Qdrant orders equal scores differently on every call, so each leg asks for a
-# little more than its fusion depth and is re-sorted with a fixed tie-break
-# before the cut: a tie at the cut-off is not dropped at random.
-TIE_MARGIN = 2
-# A leg whose margin is all tied with the point at its cut is read again, twice as
-# deep each time, up to this many points.
-MAX_TIE_READ = 4096
 
 
 def env_number(name: str, default: float, minimum: float, maximum: float, cast: type) -> float:
@@ -229,6 +231,29 @@ class QdrantUtils:
         if not parts:
             return Filter(should=[])
         return Filter(**parts)
+
+    @staticmethod
+    def payload_write_filter(flt: Filter, payload: dict) -> Filter:
+        """*flt*, the filter of a payload write, narrowed so a write of only the membership arrays leaves out the points that hold them.
+
+        Qdrant rewrites every point a payload write matches, and a point in an indexed segment is copied (vectors and all) into the
+        appendable segment and indexed again. A membership resync that changed nothing on a large file held the shard's update
+        queue for minutes, and every other write waited behind it until its ``wait_timeout``. A point "holds" an array when it has every
+        value, none other and no more elements than that (order aside; a stored repeat is rewritten, because ``values_count`` filters
+        count it); an empty array is held by an empty or absent field, which every filter reads alike.
+        """
+        arrays = payload.items()
+        if not payload or not payload.keys() <= _MEMBERSHIP_ARRAYS or not all(
+            isinstance(vs, list) and all(isinstance(v, str) for v in vs) for vs in payload.values()
+        ):
+            return flt
+        holds = Filter(
+            must=[FieldCondition(key=k, match=MatchValue(value=v)) for k, vs in arrays for v in dict.fromkeys(vs)]
+            + [FieldCondition(key=k, values_count=ValuesCount(lte=len(set(vs)))) for k, vs in arrays if vs]
+            + [IsEmptyCondition(is_empty=PayloadField(key=k)) for k, vs in arrays if not vs],
+            must_not=[FieldCondition(key=k, match=MatchExcept(**{"except": vs})) for k, vs in arrays if vs] or None,
+        )
+        return flt.model_copy(update={"must_not": [*(flt.must_not or []), holds]})
 
     @staticmethod
     def _generic_to_qdrant(cond: GenericFieldCondition) -> FieldCondition:
@@ -424,11 +449,12 @@ class QdrantUtils:
         # Each leg is searched with the whole filter, as Qdrant applies a fusion
         # query's filter to its prefetches: a leg's candidates are its best
         # ``limit * 2`` after the filter.
+        # Each leg's query is given resolved (a ``NearestQuery``), so the client sends it without copying the vector.
         legs: list[QueryRequest] = []
         if req.dense_query is not None:
             legs.append(
                 QueryRequest(
-                    query=req.dense_query,
+                    query=NearestQuery(nearest=req.dense_query),
                     using="dense",
                     limit=req.limit * 2 + TIE_MARGIN,
                     params=dense_search_params(quantization),
@@ -439,10 +465,10 @@ class QdrantUtils:
         if req.sparse_query is not None:
             legs.append(
                 QueryRequest(
-                    query=QdrantSparseVector(
+                    query=NearestQuery(nearest=QdrantSparseVector(
                         indices=req.sparse_query.indices,
                         values=req.sparse_query.values,
-                    ),
+                    )),
                     using="sparse",
                     limit=req.limit * 2 + TIE_MARGIN,
                     filter=qdrant_filter,
@@ -468,31 +494,17 @@ class QdrantUtils:
 
     @staticmethod
     def stable_ties(points: list[Any]) -> list[Any]:
-        """Qdrant's order, with each run of equal scores put in id order.
+        """Qdrant's order, with each run of equal scores put in id order (:func:`app.services.vector_db.fusion.stable_ties`).
 
-        Qdrant answers best first in the collection's own sense (higher for cosine
-        and dot, lower for Euclid), so no direction is imposed here: only equal
-        scores, whose order Qdrant does not fix, are reordered.
+        Qdrant answers best first in the collection's own sense (higher for cosine and dot, lower for Euclid), so no direction is
+        imposed: only equal scores, whose order Qdrant does not fix, are reordered.
         """
-        out: list[Any] = []
-        start = 0
-        while start < len(points):
-            end = start
-            while end < len(points) and points[end].score == points[start].score:
-                end += 1
-            out.extend(sorted(points[start:end], key=lambda p: str(p.id)))
-            start = end
-        return out
+        return stable_ties(points)
 
     @staticmethod
     def tie_at_cut(points: list[Any], depth: int, asked: int) -> bool:
-        """Whether a leg may hold more points tied with the one at its fusion ``depth``
-        than the ``asked`` it returned: it returned all it was asked for, and its last
-        point scores the same as the point at the cut. Which of the tied points made it
-        into the answer is then Qdrant's choice, so the leg is read deeper."""
-        if depth < 1 or len(points) < asked or len(points) < depth:
-            return False
-        return points[depth - 1].score == points[-1].score
+        """:func:`app.services.vector_db.fusion.tie_at_cut`: Qdrant chose which of the tied points to return, so the leg is read deeper."""
+        return tie_at_cut(points, depth, asked)
 
     @staticmethod
     def qdrant_result_to_search_result(scored_point: Any) -> SearchResult:

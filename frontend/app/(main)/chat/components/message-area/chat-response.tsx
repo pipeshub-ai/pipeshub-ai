@@ -33,6 +33,7 @@ import { VerificationPanel } from './run-gate-cards';
 import { FilesChanged } from './files-changed';
 import { RunSummary } from './run-summary';
 import { NotFoundNotice } from './not-found-notice';
+import { SourceRemovedNotice, sourceRemovedOf } from './source-removed-notice';
 import { CouldNotDoNotice } from './could-not-do-notice';
 import { cardWords, type CardWords } from './grounding-card';
 import { notFoundOf, withoutNotFoundLine } from '../../subject-not-found';
@@ -103,7 +104,7 @@ import { AnswerFailed } from './answer-failed';
 import { RunErrorCard } from './run-error-card';
 import { chatSlots } from '@/config';
 import type { ChatResponseLayout, ChatResponseParts } from '../../chat-extension';
-import { withoutFailedTurn, type MessagePair, type RetryTurn } from './message-pairs';
+import { allProjectSourcesOff, withoutFailedTurn, type MessagePair, type RetryTurn } from './message-pairs';
 import { useCommandStore } from '@/lib/store/command-store';
 import { useChatStore } from '../../store';
 import { resendScope } from '../../utils/restore-applied-filters';
@@ -131,9 +132,7 @@ import {
   sourceConnectors,
 } from '../answer-panel/sources-button';
 import type { SentCommand } from '../../commands';
-import { FileIcon } from '@/app/components/ui/file-icon';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { getMimeTypeExtension } from '@/lib/utils/file-icon-utils';
 import type { CutShortReason } from '@/lib/contracts/harness/generated/core/enums';
 import { budgetScopeOf, cutShortOf } from '../../cut-short';
 import type { BudgetScope } from '../../types';
@@ -159,11 +158,7 @@ import { ContextCompactedRow } from './context-compacted-row';
 import { useMessageRun } from '../activity-panel/use-activity-run';
 import { useRunAgentVersion } from '../../hooks/use-run-agent-version';
 import { RunVersionLabel } from './run-version-label';
-import {
-  isDocxFile,
-  resolvePreviewMimeAfterStream,
-  streamRecordForPreview,
-} from '@/app/components/file-preview/utils';
+import { useAttachmentPreview } from '../../hooks/use-attachment-preview';
 import { KnowledgeBaseApi, KnowledgeHubApi } from '@/knowledge-base/api';
 import type { KnowledgeHubApiResponse, NodeType } from '@/knowledge-base/types';
 import { FolderDetailsSidebar } from '@/knowledge-base/components/dialogs/folder-details-sidebar';
@@ -175,7 +170,7 @@ import { useInlineCitationPopoverStore } from './response-tabs/citations/citatio
 import { useNarrationGlide } from './narration-glide';
 import { useMinutesLeft } from './use-minutes-left';
 import { useChatPageOptions } from '../../chat-page-options';
-import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { appLocale } from '@/lib/utils/app-locale';
 
 /** The question's time: the clock today, the date and the clock before today. */
 function formatQuestionTime(isoString: string): string {
@@ -183,8 +178,8 @@ function formatQuestionTime(isoString: string): string {
   if (isNaN(date.getTime())) return '';
   const time = { hour: 'numeric', minute: '2-digit' } as const;
   return date.toDateString() === new Date().toDateString()
-    ? date.toLocaleTimeString(undefined, time)
-    : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...time });
+    ? date.toLocaleTimeString(appLocale(), time)
+    : date.toLocaleDateString(appLocale(), { month: 'short', day: 'numeric', ...time });
 }
 
 // Stable empty reference — avoids creating new objects in default params
@@ -285,6 +280,8 @@ export interface ChatResponseProps {
   budgetScope?: BudgetScope;
   /** ANSWER-CONTRACT-FU-2: the saved message's not-found fact, read when its final part is a live one. */
   notFound?: unknown;
+  /** The saved answer was removed because a record it used was deleted: `SourceRemovedNotice` stands in its place. */
+  sourceRemoved?: boolean;
   /** R32REPO-FU-1: the saved message's "could not do" fact, read the same way. */
   limits?: unknown;
   /** The server's error code and details when this reply is a failed run. */
@@ -319,9 +316,6 @@ export interface ChatResponseProps {
   /** Row layout from the list body. */
   layout?: ChatResponseLayout;
 }
-
-/** The newest preview request across every reply row: the preview is one shared panel, so a request from another row is stale too. */
-let latestPreviewRequest = 0;
 
 type HiddenReason = NonNullable<ChatResponseProps['answerHidden']>['reason'];
 
@@ -378,6 +372,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   truncatedBy,
   budgetScope,
   notFound: savedNotFound,
+  sourceRemoved,
   limits: savedLimits,
   streamError,
   unavailableTools,
@@ -395,6 +390,8 @@ export const ChatResponse = React.memo(function ChatResponse({
   debugLog.tick('[chat] [ChatResponse]');
   const { t } = useTranslation();
   const blockedTools = isStreaming ? null : toolsBlockedDetails(streamError);
+  // A saved answer removed because a record it used was deleted; a live one never carries it.
+  const answerRemoved = !isStreaming && sourceRemovedOf(sourceRemoved);
   // The reply failed (the provider was rate limiting, overloaded, ...): its text says why, shown as an error so it
   // doesn't read like an answer. A run stopped on tools it could not use shows their card instead.
   const answerFailed = !isStreaming && !blockedTools && (failed || !!streamError);
@@ -464,7 +461,9 @@ export const ChatResponse = React.memo(function ChatResponse({
     if (convId) useChatStore.getState().invalidateConversation(convId);
   }, [answerSlotId]);
   // Nothing is sent while an answer is being written here, so the button says so.
-  const askAgainWaits = useChatStore((s) => Boolean(answerHidden && answerSlotId && s.slots[answerSlotId]?.isStreaming));
+  const askAgainWaits = useChatStore((s) =>
+    Boolean((answerHidden || answerRemoved) && answerSlotId && s.slots[answerSlotId]?.isStreaming),
+  );
   // Asks the same question again as a new turn of this answer's chat, answered with today's access.
   const askAgain = useCallback(() => {
     const slot = answerSlotId ? useChatStore.getState().slots[answerSlotId] : null;
@@ -492,6 +491,9 @@ export const ChatResponse = React.memo(function ChatResponse({
         ? { ...useChatStore.getState().agentKnowledgeDefaults }
         : { apps: [], kb: [] };
     }
+    // Every project source off goes with the turn's own scope, not with what the picker holds now.
+    if (allProjectSourcesOff(slot, appliedFilters)) request.noSources = true;
+    else delete request.noSources;
     if (attachments && attachments.length > 0) request.attachments = attachments;
     void streamMessageForSlot(answerSlotId, question, withTurnComposerFilters(request, appliedFilters));
   }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain]);
@@ -499,79 +501,12 @@ export const ChatResponse = React.memo(function ChatResponse({
     answerSlotId ? s.slots[answerSlotId]?.activeExpandedMessageId ?? null : null
   );
   const updateSlot = useChatStore((s) => s.updateSlot);
-  const setPreviewFile = useChatStore((s) => s.setPreviewFile);
   const clearPreview = useChatStore((s) => s.clearPreview);
-  const setPreviewMode = useChatStore((s) => s.setPreviewMode);
 
   /** Attachment currently shown in the lightweight text preview dialog (pasted-text attachments only). */
   const [textPreviewAttachment, setTextPreviewAttachment] = useState<AttachmentRef | null>(null);
 
-  /**
-   * Opens a file in the preview panel. Uploaded attachments show the preview only;
-   * collection and connector records (`withDetails`) also get the Details tab.
-   */
-  const handleAttachmentPreview = useCallback(
-    async (att: AttachmentRef, options?: { withDetails?: boolean }) => {
-      const requestSeq = ++latestPreviewRequest;
-      // Stale when another file was opened since, or the preview was closed.
-      const isStale = () =>
-        requestSeq !== latestPreviewRequest || useChatStore.getState().previewFile?.id !== att.recordId;
-      const hideFileDetails = !options?.withDetails;
-      const base = { id: att.recordId, name: att.recordName, hideFileDetails, showDownload: true };
-      setPreviewFile({ ...base, url: '', type: att.mimeType, isLoading: true });
-      setPreviewMode('panel');
-
-      try {
-        // Details first, as in All records, so a record that can't be previewed skips the stream.
-        const recordDetails = options?.withDetails
-          ? await KnowledgeBaseApi.getRecordDetails(att.recordId, { suppressErrorToast: true }).catch(() => undefined)
-          : undefined;
-        if (isStale()) return;
-        const record = recordDetails?.record;
-        const mimeType = record?.mimeType || att.mimeType;
-        const name = record?.recordName || att.recordName;
-        const details = {
-          recordDetails,
-          hideFileDetails: hideFileDetails || !recordDetails,
-          webUrl: record?.webUrl || undefined,
-          size: record?.sizeInBytes ?? record?.fileRecord?.sizeInBytes ?? undefined,
-        };
-        if (record?.previewRenderable === false) {
-          setPreviewFile({ ...base, ...details, url: '', type: mimeType, isLoading: false, previewRenderable: false });
-          return;
-        }
-        const { blob, asPdf } = await streamRecordForPreview(
-          (streamOptions) => KnowledgeBaseApi.streamRecord(att.recordId, streamOptions),
-          mimeType,
-          name,
-        );
-        if (isStale()) return;
-        const resolvedType = resolvePreviewMimeAfterStream(mimeType, name, blob, asPdf);
-        const extension = record?.fileRecord?.extension ?? att.extension;
-        const isDocx = isDocxFile(mimeType, att.recordName, name, att.extension, extension);
-        const url = isDocx ? '' : URL.createObjectURL(blob);
-        setPreviewFile({
-          ...base,
-          ...details,
-          url,
-          blob: isDocx ? blob : undefined,
-          type: resolvedType,
-          isLoading: false,
-          previewRenderable: true,
-        });
-      } catch (error) {
-        if (isStale()) return;
-        setPreviewFile({
-          ...base,
-          url: '',
-          type: att.mimeType,
-          error: getUserFacingErrorMessage(error, t('artifacts.previewFailed')),
-          isLoading: false,
-        });
-      }
-    },
-    [setPreviewFile, setPreviewMode],
-  );
+  const handleAttachmentPreview = useAttachmentPreview();
 
   const artifactActions = useArtifactActions(latestArtifactVersions);
 
@@ -1009,10 +944,14 @@ export const ChatResponse = React.memo(function ChatResponse({
     },
     [effectiveArtifacts, artifactActions],
   );
-  const messageRun = useMessageRun(runId, isLastMessage, { answer: true });
+  // A run is its asker's alone: its activity can name records nobody else may open. Someone else's answer, the latest
+  // one included (which would otherwise take the run this tab followed, its own), opens none of it.
+  const anyRun = useMessageRun(runId, isLastMessage, { answer: true, asked: ext.askedByViewer === true });
+  const messageRun = runIsViewers ? anyRun : null;
   // ADR-MEM-03 D2: the latest answer asks what its turn kept; older ones show their own `remember` steps.
   // A collaborator who started this turn in someone else's conversation reads what it kept too (the route checks the actor).
-  const ownTurnRun = useMessageRun(runId, isLastMessage, { ownTurn: true, answer: true });
+  const anyOwnTurnRun = useMessageRun(runId, isLastMessage, { ownTurn: true, answer: true, asked: ext.askedByViewer === true });
+  const ownTurnRun = runIsViewers ? anyOwnTurnRun : null;
   const turnMemories = useTurnMemories(ownTurnRun, isLastMessage && !isStreaming && ownTurnRun !== null);
   // C10.05: the live cost beside the elapsed time in the steps' header, while the run works.
   const liveCost = useLiveRunCost(messageRun, isStreaming);
@@ -1054,12 +993,13 @@ export const ChatResponse = React.memo(function ChatResponse({
   const sourcesCount = effectiveCitationMaps.sourcesOrder.length;
   const citationCount = Object.keys(effectiveCitationMaps.citationsOrder).length;
   const connectors = useMemo(() => sourceConnectors(effectiveCitationMaps), [effectiveCitationMaps]);
-  // The answer's way into the column, on its Sources tab, when the answer drew on something; an extension that sets
-  // its own actions (even none) keeps them.
+  // The answer's way into the column, first on its row: on its Sources tab when the answer drew on something; with no
+  // sources, a finished stored answer still opens the column, for its Context and Outputs (as in a group chat). An
+  // extension that sets its own actions (even none) keeps them.
   const leadingActions =
     ext.leadingActions !== undefined
       ? ext.leadingActions
-      : panelTakesTabs && answerSlotId && rowId && connectors.length > 0
+      : panelTakesTabs && answerSlotId && rowId && (connectors.length > 0 || (!isStreaming && Boolean(messageId)))
         ? <SourcesButton slotId={answerSlotId} connectors={connectors} answerKey={rowId} />
         : undefined;
 
@@ -1181,7 +1121,14 @@ export const ChatResponse = React.memo(function ChatResponse({
     // The failed copy gives way to the question asked again, so it shows once. A busy chat may not take the send, so it stays.
     const rows = slot && rowId && !slot.isStreaming && !slot.remoteRunInProgress ? withoutFailedTurn(slot.messages, rowId) : null;
     if (rows && slotId) updateSlot(slotId, { messages: rows });
-    onRetry?.({ question, attachments, collections, appliedFilters });
+    // A turn with every project source off is sent again with its own empty scope, whatever the picker holds now.
+    onRetry?.({
+      question,
+      attachments,
+      collections,
+      appliedFilters,
+      ...(allProjectSourcesOff(slot, appliedFilters) ? { exactScope: true } : {}),
+    });
   };
 
   const anchoredInteractions = new Map<string, React.ReactNode[]>();
@@ -1709,7 +1656,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       {/* Attachment chips — uploaded files sent with this message */}
       {attachments && attachments.length > 0 && (
         <Flex
-          align="center"
+          align="end"
           gap="2"
           style={{
             marginBottom: 'var(--space-3)',
@@ -1729,58 +1676,12 @@ export const ChatResponse = React.memo(function ChatResponse({
                 />
               );
             }
-            const openAttachment = () => handleAttachmentPreview(att);
             return (
-              <Flex
+              <AttachmentChip
                 key={att.virtualRecordId || att.recordId}
-                align="center"
-                gap="1"
-                role="button"
-                tabIndex={0}
-                title={att.recordName}
-                onClick={openAttachment}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    // Space would otherwise scroll the transcript.
-                    e.preventDefault();
-                    openAttachment();
-                  }
-                }}
-                style={{
-                  flexShrink: 0,
-                  padding: 'var(--space-1) var(--space-2)',
-                  backgroundColor: 'var(--gray-a2)',
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: 'var(--radius-1)',
-                  maxWidth: '200px',
-                  cursor: 'pointer',
-                  transition: 'background-color 0.15s',
-                }}
-                onMouseEnter={(e) => {
-                  (e.currentTarget as HTMLElement).style.backgroundColor = 'var(--gray-a4)';
-                }}
-                onMouseLeave={(e) => {
-                  (e.currentTarget as HTMLElement).style.backgroundColor = 'var(--gray-a2)';
-                }}
-              >
-                <FileIcon
-                  extension={getMimeTypeExtension(att.mimeType) || att.extension || undefined}
-                  filename={att.recordName}
-                  size={14}
-                  fallbackIcon="insert_drive_file"
-                />
-                <Text
-                  size="1"
-                  style={{
-                    color: 'var(--text-secondary)',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {att.recordName}
-                </Text>
-              </Flex>
+                attachment={att}
+                onOpen={(a) => void handleAttachmentPreview(a)}
+              />
             );
           })}
         </Flex>
@@ -1916,7 +1817,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       {/* Tabs — hide Sources/Citations counts when the ask_user_question card
           (streaming or persisted) owns this row; those tabs reflect answer
           chunks that are suppressed. */}
-      {!unanswered && !answerHidden && !ext.hideTabs && !panelTakesTabs && (
+      {!unanswered && !answerHidden && !answerRemoved && !ext.hideTabs && !panelTakesTabs && (
         <ResponseTabs
           // Embedded, the tabs hug their labels: spread across a frame they sit too far apart.
           spread={panelScope?.column === false && !embedded}
@@ -1929,7 +1830,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       )}
 
       {/* Tab Content */}
-      {!unanswered && !answerHidden && (
+      {!unanswered && !answerHidden && !answerRemoved && (
         !ext.hideTabs && !panelTakesTabs ? (
           <div role="tabpanel" id={responseTabIds(tabIdBase, activeTab).panel} aria-labelledby={responseTabIds(tabIdBase, activeTab).tab}>
             {renderTabContent()}
@@ -1942,7 +1843,13 @@ export const ChatResponse = React.memo(function ChatResponse({
 
       {/* The answer is withheld (see `answerHidden`): say why. Lost access offers to ask again with today's access; a
           check that could not run offers to try the check again, since asking again would meet the same failure. */}
-      {!unanswered && answerHidden && (
+      {/* A removed answer has nothing left to withhold: its notice stands in its place, with Ask again for the owner. */}
+      {!unanswered && answerRemoved && (
+        <Flex mt="3">
+          <SourceRemovedNotice onAskAgain={isChatOwner && !columnMode ? askAgain : undefined} askAgainDisabled={askAgainWaits} />
+        </Flex>
+      )}
+      {!unanswered && answerHidden && !answerRemoved && (
         <Flex
           data-testid="answer-hidden"
           // No tabs sit above the notice, so it needs its own gap from the question and its time.
@@ -1963,7 +1870,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           </Text>
           {answerHidden.reason === 'access_check_unavailable'
             ? !columnMode && (
-                <Button size="1" variant="soft" onClick={retryAccess}>
+                <Button size="1" variant="soft" color="gray" onClick={retryAccess}>
                   {t('action.tryAgain')}
                 </Button>
               )
@@ -1979,7 +1886,8 @@ export const ChatResponse = React.memo(function ChatResponse({
 
       {/* Message Actions (feedback, copy, regenerate, model info) */}
       {/* A stopped reply with no text has nothing to rate, copy or read aloud. */}
-      {!unanswered && !answerHidden && !columnMode && !ext.approvalCardAnswered && !ext.hideActions && activeTab === 'answer' && !(status === 'stopped' && !isStreaming && !visibleAnswer.trim()) && renderActions()}
+      {/* A removed answer has nothing to rate, copy or regenerate: the notice's Ask again is its action. */}
+      {!unanswered && !answerHidden && !answerRemoved && !columnMode && !ext.approvalCardAnswered && !ext.hideActions && activeTab === 'answer' && !(status === 'stopped' && !isStreaming && !visibleAnswer.trim()) && renderActions()}
 
       {previewDialog}
       <FolderDetailsSidebar

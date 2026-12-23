@@ -51,9 +51,10 @@
 #
 # Security profile (ADR-OPS-07): PIPESHUB_HARDENED=true adopts the hardened
 # defaults (stores refuse anonymous clients, a weak SECRET_KEY is refused, the
-# CSP is enforced, ...). Unset is the compatibility profile: an .env from a
-# release without them keeps working as before, with a warning in the log for
-# each fallback. install.sh writes true on a fresh install.
+# CSP is enforced, ...). Unset is the compatibility (open) profile: an .env from
+# a release without them keeps working as before, with a warning in the log for
+# each fallback. install.sh writes true on a fresh install, and --upgrade offers
+# to switch. Internal routes refuse public callers on either profile.
 #
 # Requires Docker Compose v2.20+ for `required: false` on depends_on.
 
@@ -223,6 +224,9 @@ services:
       - CONNECTOR_EGRESS_IPS=${CONNECTOR_EGRESS_IPS:-}
       - PIPESHUB_BLOCK_PRIVATE_ADDRESSES=${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}
       - PIPESHUB_WEB_FETCH_VIA_PROXY=${PIPESHUB_WEB_FETCH_VIA_PROXY:-}
+      # "off" stops chat rendering pages in the headless browser (env.template).
+      - WEB_FETCH_RENDER_JS=${WEB_FETCH_RENDER_JS:-}
+      - SKILL_IMPORT_FROM_INTERNET=${SKILL_IMPORT_FROM_INTERNET:-}
       - PIPESHUB_PRIVATE_AI_MODES=${PIPESHUB_PRIVATE_AI_MODES:-false}
       # A Private AI mode the deployment is held to (cpu, gpu_small, gpu_large); unset: the admin's choice. install.sh
       # --ai-mode writes it. The bundled local model server (profile local-ai) and the key the app calls it with.
@@ -239,8 +243,10 @@ services:
       - CSP_FRAME_SRCS=${CSP_FRAME_SRCS:-}
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
+      - UPDATE_CHECK=${UPDATE_CHECK:-}
       - DATA_EXPLORER_ENABLED=${DATA_EXPLORER_ENABLED:-false}
       - DATA_EXPLORER_SESSION_MAX_MINUTES=${DATA_EXPLORER_SESSION_MAX_MINUTES:-}
+      - KB_DIRECT_DOWNLOAD_ENABLED=${KB_DIRECT_DOWNLOAD_ENABLED:-false}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       # The security profile (ADR-OPS-07): true adopts the hardened defaults; unset keeps the behaviour of a release
       # without them. install.sh writes it.
@@ -267,6 +273,7 @@ services:
       - APP_PORT=${APP_PORT:-3000}
       # Overrides the OAuth issuer that MCP clients sign in through; empty keeps the address worked out above.
       - OAUTH_ISSUER=${OAUTH_ISSUER:-}
+      # Blank is deny on either profile: the services in this container call /internal/ routes over loopback.
       - INTERNAL_ROUTES_PUBLIC_ACCESS=${INTERNAL_ROUTES_PUBLIC_ACCESS:-}
       - INTERNAL_ROUTES_TRUSTED_CIDRS=${INTERNAL_ROUTES_TRUSTED_CIDRS:-}
       # Blank follows PIPESHUB_HARDENED; warn starts with an open bundled store, as Redis and MongoDB below do.
@@ -428,6 +435,10 @@ services:
 
       # Security
       - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
+      - HIDE_EMAIL=${HIDE_EMAIL:-}
+
+      # Data of deleted organizations: "false" erases it after the waiting period, blank only logs it
+      - JANITOR_ORG_PURGE_DRY_RUN=${JANITOR_ORG_PURGE_DRY_RUN:-}
 
       # Auth / tokens
       - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
@@ -480,7 +491,9 @@ services:
       # only — the shrink brake always reads true cgroup occupancy.
       - GOVERNOR_BASELINE_MEMORY_MB=${GOVERNOR_BASELINE_MEMORY_MB:-}
       - MAX_PENDING_INDEXING_TASKS=${MAX_PENDING_INDEXING_TASKS:-}
-      # LLM calls in flight per LLM-calling service (default 24). Blank keeps it.
+      # Indexing LLM calls in flight per LLM-calling service (default 4, which leaves the
+      # model's rate limit room for chat). Blank keeps it. MAX_CONCURRENT_INDEXING_LLM_CALLS is its older name.
+      - INDEXING_LLM_MAX_CONCURRENCY=${INDEXING_LLM_MAX_CONCURRENCY:-}
       - MAX_CONCURRENT_INDEXING_LLM_CALLS=${MAX_CONCURRENT_INDEXING_LLM_CALLS:-}
       # CPUs and bytes of memory the capacity plan may use, instead of the container's
       # limits. Blank derives them from the container.
@@ -500,6 +513,7 @@ services:
       - PAID_CACHE_WRITE=${PAID_CACHE_WRITE:-}
       - PAID_RESULT_REPURGE_CHAIN=${PAID_RESULT_REPURGE_CHAIN:-}
       - QUERY_UVICORN_WORKERS=${QUERY_UVICORN_WORKERS:-}
+      - QUERY_MAX_TURNS_PER_WORKER=${QUERY_MAX_TURNS_PER_WORKER:-}
       # Knowledge Hub read workers on the internal port 8089 (not published). Empty picks by the container's size.
       - KH_READ_WORKERS=${KH_READ_WORKERS:-}
       # Query-service runtime tuning. Defaults reproduce current behaviour:
@@ -585,8 +599,8 @@ services:
       # Code graph (O-12). Empty keeps the default in brackets: sweep for owed
       # edge builds every N s [600]; full rebuild of each repo every N s
       # [604800]; builds at once per process [2] and per org [1]; largest repo
-      # one build loads, in blocks [300000]; failed attempts before a build is
-      # marked failed [6]. CODE_GRAPH_ENABLED=false turns the code graph off
+      # one build loads, in blocks [none: a build takes the memory and scratch disk the host has free]; failed
+      # attempts before a build is marked failed [6]. CODE_GRAPH_ENABLED=false turns the code graph off
       # [true]; CODE_GRAPH_BACKFILL=true re-indexes repos indexed before the
       # current code-graph version on the next start [false].
       - CODE_GRAPH_ENABLED=${CODE_GRAPH_ENABLED:-true}
@@ -595,8 +609,11 @@ services:
       - CODE_EDGE_FULL_REBUILD_INTERVAL_SECONDS=${CODE_EDGE_FULL_REBUILD_INTERVAL_SECONDS:-}
       - CODE_EDGE_BUILD_MAX_CONCURRENT=${CODE_EDGE_BUILD_MAX_CONCURRENT:-}
       - CODE_EDGE_BUILD_MAX_PER_ORG=${CODE_EDGE_BUILD_MAX_PER_ORG:-}
-      - CODE_EDGE_BUILD_MAX_BLOCKS=${CODE_EDGE_BUILD_MAX_BLOCKS:-}
       - CODE_EDGE_BUILD_CHUNK_FILES=${CODE_EDGE_BUILD_CHUNK_FILES:-}
+      # Where the services keep what must outlive a container (the pipeshub_data volume); the code graph's scratch
+      # tables go in a folder under it, so a large repo's build does not fill the container's writable layer.
+      - PIPESHUB_DATA_DIR=${PIPESHUB_DATA_DIR:-/data/pipeshub}
+      - CODE_GRAPH_SCRATCH_DIR=${CODE_GRAPH_SCRATCH_DIR:-}
       - CODE_EDGE_BUILD_MAX_FAILURES=${CODE_EDGE_BUILD_MAX_FAILURES:-}
       # Worker processes that parse large text, code and CSV files off the
       # indexing event loop. Empty derives it from the CPU limit (1 on a
@@ -669,6 +686,14 @@ services:
       - VECTOR_INDEXING_CONCURRENCY=${VECTOR_INDEXING_CONCURRENCY:-}
       - VECTOR_SEARCH_CONCURRENCY=${VECTOR_SEARCH_CONCURRENCY:-}
       - VECTOR_SLOW_CALL_SECONDS=${VECTOR_SLOW_CALL_SECONDS:-}
+      # Slow database calls, one db.query.slow record each (docs/logging.md); empty keeps each default. The record names
+      # the statement by its template, never a value, unless DB_SLOW_QUERY_PARAMETERS=true asks for the bound values.
+      - DB_SLOW_QUERY_MS=${DB_SLOW_QUERY_MS:-}
+      - DB_SLOW_QUERY_LEVEL=${DB_SLOW_QUERY_LEVEL:-}
+      - DB_SLOW_QUERY_STATEMENT=${DB_SLOW_QUERY_STATEMENT:-}
+      - DB_SLOW_QUERY_PARAMETERS=${DB_SLOW_QUERY_PARAMETERS:-}
+      - VECTOR_SLOW_SEARCH_MS=${VECTOR_SLOW_SEARCH_MS:-}
+      - VECTOR_SLOW_WRITE_MS=${VECTOR_SLOW_WRITE_MS:-}
       - QDRANT_OVERSAMPLING=${QDRANT_OVERSAMPLING:-}
       - QDRANT_WAL_CAPACITY_MB=${QDRANT_WAL_CAPACITY_MB:-}
       - QDRANT_MAX_SEGMENT_SIZE_KB=${QDRANT_MAX_SEGMENT_SIZE_KB:-}
@@ -689,6 +714,11 @@ services:
       # is erased (only traces written by this version or later); nothing else sent is deleted by PipesHub.
       - OPIK_API_KEY=${OPIK_API_KEY:-}
       - OPIK_WORKSPACE=${OPIK_WORKSPACE:-}
+      # A self-hosted Opik's address, and the Opik project traces go to (unset: Opik's "Default Project").
+      # Bare names: passed only when set in .env, so the container never gets an empty one (the Opik SDK
+      # reads these itself).
+      - OPIK_URL_OVERRIDE
+      - OPIK_PROJECT_NAME
 
       # Custom (non-catalog) STDIO MCP servers run an admin-entered command on this
       # host as the app user, with its network access. Off unless "true"; catalog
@@ -855,6 +885,10 @@ services:
       - pipeshub_hf_cache:/root/.cache/huggingface
       # Empty unless the kv-etcd profile runs etcd-tls.
       - etcd_tls_pipeshub_ai:/run/pipeshub/etcd-tls:ro
+      # One-click upgrades (scripts/pipeshub-updater.sh, on the host): the app can only leave a release number in
+      # the inbox and read the helper's reports, which it cannot change.
+      - ./updates/inbox:/pipeshub-updates/inbox
+      - ./updates/outbox:/pipeshub-updates/outbox:ro
 
     networks:
       pipeshub: {}
@@ -1092,10 +1126,14 @@ services:
   postgres:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-4}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-7}
+    # The postmaster must not be PID 1: it reaps orphaned exec processes (the healthcheck's pg_isready), and any one that
+    # exits non-zero, as pg_isready does when the server is slow to answer, makes it restart every backend.
+    init: true
     # The stock entrypoint starts as root: it owns the data directory and the verifier volume for the postgres user
-    # (CHOWN, DAC_OVERRIDE, FOWNER) and drops to it with gosu (SETUID, SETGID).
-    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    # (CHOWN, DAC_OVERRIDE, FOWNER) and drops to it with gosu (SETUID, SETGID). The init stays root as PID 1 and needs
+    # KILL to pass the stop signal on to the postgres user's server.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL]
     # PostgreSQL holds at most max_files_per_process (1000) per backend, judged against this soft limit.
     ulimits:
       nofile:
@@ -1156,7 +1194,7 @@ services:
   pgbouncer:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-4}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-7}
     user: postgres
     # One descriptor per client (max_client_conn 1000 in postgres/pgbouncer.ini) and per server connection: the runtime's
     # default soft limit of 1024 refuses clients before max_client_conn does.
@@ -1642,6 +1680,9 @@ services:
       SANDBOX_MAX_TOTAL: ${SANDBOX_MAX_TOTAL:-50}
       # A runtime the daemon has that the broker must not offer (runsc); engines then follow the gVisor floor.
       SANDBOX_WITHHOLD_RUNTIMES: ${SANDBOX_WITHHOLD_RUNTIMES:-}
+      # The daemon's runsc release (install.sh reads it; Docker does not report it). Blank is unknown: engines are
+      # refused on gVisor below the release floor (policy/release.json engineIsolation.gvisor, GVISOR.md).
+      SANDBOX_RUNSC_RELEASE: ${SANDBOX_RUNSC_RELEASE:-}
       PIPESHUB_ENGINES_WITHOUT_GVISOR: ${PIPESHUB_ENGINES_WITHOUT_GVISOR:-false}
       # The same dev switch as pipeshub-ai's: with it, the broker also counts an unsigned ACP agent profile
       # (acp_agents.json) as installed, as the worker does, so both agree on which ACP engines can run.
@@ -2176,7 +2217,7 @@ services:
       # startup (record-events with 32 partitions, KAFKA_TOPIC_PARTITIONS to
       # change it). Kept in step with that for anyone reading it here.
       - KAFKA_CREATE_TOPICS=record-events:32:1,entity-events:1:1,sync-events:1:1
-      - KAFKA_LOG_RETENTION_HOURS=24
+      - KAFKA_LOG_RETENTION_HOURS=168
       - KAFKA_NUM_NETWORK_THREADS=3
       - KAFKA_NUM_IO_THREADS=8
     entrypoint:

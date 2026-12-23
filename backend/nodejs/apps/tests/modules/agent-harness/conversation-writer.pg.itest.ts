@@ -648,9 +648,9 @@ for (const bin of pgBins()) {
           audience: 'owner',
           title: 'A question',
         });
+        // The stream gives the chat's title to its owner alone (a reader may not see the question it was made from).
         expect(await sessions.findStreamAccess(scope(reader))).to.deep.equal({
           audience: 'shared',
-          title: 'A question',
         });
         expect(await sessions.findStreamAccess(scope(stranger))).to.equal(null);
         expect(await sessions.placement(scope(writer))).to.deep.equal({
@@ -1281,10 +1281,11 @@ for (const bin of pgBins()) {
           expect(hostFieldsOf(failure)).to.deep.equal({ requestedBy: host, inReplyTo: question, runId: failing.runId });
         });
 
-        it('a run without them writes its rows as before', async () => {
+        it("a run without them writes no host's fields; only its answer gets the maker's", async () => {
           const org = hexOrg();
           const owner = hexOrg();
-          setHostAnswerFields(() => ({ authorUserId: hexOrg() }));
+          const answered = hexOrg();
+          setHostAnswerFields(() => ({ authorUserId: answered }));
           const sessionId = await newSession(org, owner);
           runs = 0;
           await transactAs(
@@ -1308,10 +1309,11 @@ for (const bin of pgBins()) {
           const rows = await rowsOf(org, sessionId);
           expect(rows.map((row) => row['messageType'])).to.deep.equal(['tool_call', 'bot_response', 'error']);
           for (const row of rows) {
-            for (const key of ['requestedBy', 'inReplyTo', 'authorUserId']) {
+            for (const key of ['requestedBy', 'inReplyTo']) {
               expect(row[key] ?? null, key).to.equal(null);
             }
           }
+          expect(rows.map((row) => row['authorUserId'] ?? null)).to.deep.equal([null, answered, null]);
         });
       });
     },

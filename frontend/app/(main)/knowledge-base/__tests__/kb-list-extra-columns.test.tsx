@@ -66,10 +66,11 @@ describe('records list with an extra column', () => {
   });
 });
 
-function renderRows(items: ReturnType<typeof hubNode>[]) {
+function renderRows(items: ReturnType<typeof hubNode>[], showAuthorColumn?: boolean) {
   renderInTheme(
     <KbListView
       items={items}
+      showAuthorColumn={showAuthorColumn}
       selectedItems={new Set()}
       allSelected={false}
       sort={{ field: 'name', order: 'asc' }}
@@ -105,7 +106,7 @@ describe('records list Author column', () => {
     ]);
     for (const name of ['D1.pdf', 'D2.pdf']) {
       const cell = authorCell(name);
-      expect(cell.textContent).toBe('-');
+      expect(cell.textContent).toBe('—');
       expect(cell.querySelector('[aria-hidden="true"]')).toBeNull();
     }
     expect(document.body.textContent).not.toMatch(/Unknown|Not recorded/);
@@ -113,7 +114,7 @@ describe('records list Author column', () => {
 
   it('shows no author on a folder row', () => {
     renderRows([hubNode({ id: 'f1', name: 'Folder', nodeType: 'folder', author: { id: 'u-priya', name: 'Priya Shah' } })]);
-    expect(authorCell('Folder').textContent).toBe('-');
+    expect(authorCell('Folder').textContent).toBe('—');
   });
 
   it('Last updated tooltip names modifier', async () => {
@@ -139,7 +140,7 @@ describe('records list Author column', () => {
       }),
     ]);
     const cell = authorCell('N1.docx');
-    expect(cell.textContent).toBe('-');
+    expect(cell.textContent).toBe('—');
     expect(cell.querySelector('[aria-hidden="true"]')).toBeNull();
     const date = within(screen.getByRole('row', { name: 'N1.docx' })).getByText(/2026/);
     await act(async () => {
@@ -147,6 +148,16 @@ describe('records list Author column', () => {
     });
     expect(screen.queryByText(/Last modified by/)).toBeNull();
     expect(document.body.textContent).not.toContain('p-nameless');
+  });
+
+  it('Collections leave the column out, header and cells, and keep Size and Created', () => {
+    renderRows([hubNode({ id: 'p1', name: 'P1.docx', author: { id: 'u-priya', name: 'Priya Shah' } })], false);
+    expect(screen.queryByRole('columnheader', { name: 'Author' })).toBeNull();
+    expect(screen.queryByText('Priya Shah')).toBeNull();
+    expect(screen.getByRole('columnheader', { name: 'Size' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Created' })).toBeTruthy();
+    const headers = screen.getAllByRole('columnheader').length;
+    expect(within(screen.getByRole('row', { name: 'P1.docx' })).getAllByRole('cell').length).toBeLessThanOrEqual(headers);
   });
 
   it('column hidden below desktop', () => {
@@ -179,11 +190,12 @@ describe('records list on a narrow table', () => {
     );
   afterEach(() => vi.restoreAllMocks());
 
-  // Without Author, Size and Created: selection 36 + name min(160, 15%) + status 56 + updated 114 + Owner 90 + actions 104;
-  // those three need 266px more. At 806px name needs 121 (all fit, 787); at 700px 105 (details drop, 505 + 266 > 700);
-  // at 400px 60 (460 > 400: Owner drops too).
+  // Columns keep their width (the table scrolls rather than squeeze them), so they are judged at their default widths.
+  // Without Author, Size and Created: selection 36 + name min(160, 15%) + status 56 + updated 116 + Owner 90 + actions 104;
+  // those three need 136 + 84 + 112 = 332px more. At 870px name needs 130 (all fit, 864); at 700px 105 (details drop,
+  // 507 + 332 > 700); at 400px 60 (462 > 400: Owner drops too).
   it('keeps every column when they fit', () => {
-    withTableWidth(806);
+    withTableWidth(870);
     renderNarrow();
     expect(['Author', 'Size', 'Created', 'Owner'].filter(shown)).toEqual(['Author', 'Size', 'Created', 'Owner']);
   });
