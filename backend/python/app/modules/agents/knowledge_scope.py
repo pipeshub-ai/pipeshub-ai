@@ -550,13 +550,15 @@ async def sources_not_open_to(
         cid for cid, a in apps.items()
         if (_is_collection(a) or a.get("scope") == ConnectorScope.PERSONAL.value) and a.get("createdBy") not in (user_id, user_key)
     ]
-    limited = {
+    # Every added id gets the same two lookups, whether it exists or not.
+    not_listed = {
         str(k["connectorId"]) for k in await _refused_sources(
-            graph_provider, [[{"connectorId": cid, "accessLimit": a.get("accessLimit")} for cid, a in apps.items()]],
+            graph_provider, [[{"connectorId": cid, "accessLimit": "asked"} for cid in added]],
             user_id, org_id, is_admin=is_admin, strict=True,
         )
     }
-    asked = [*private, *nodes]
+    limited = {cid for cid in not_listed if apps.get(cid, {}).get("accessLimit") is not None}
+    asked = [*added, *nodes]
     opens = (await graph_provider.check_access(user_key, org_id, node_ids=asked)).node_ids if asked else frozenset()
     closed = limited | {cid for cid in private if cid not in opens}
     return [cid for cid in added if cid not in apps or cid in closed], [i for i in nodes if i not in opens]

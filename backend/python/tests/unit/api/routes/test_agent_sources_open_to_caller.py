@@ -167,6 +167,15 @@ def test_a_save_that_adds_nothing_reads_nothing_to_check_it(client, graph) -> No
 CLOSED = ["gone", "kb-bob", "drive-bob", "drive-limited"]
 
 
+def test_every_source_the_caller_cannot_open_is_looked_up_the_same_way(client, graph) -> None:
+    lookups = set()
+    for source in CLOSED:
+        before = len(graph.calls)
+        assert _update(client, "private", [{"connectorId": source}])[0] == 400
+        lookups.add(repr([(method, args) for method, args, _ in graph.calls[before:]]).replace(source, "<id>"))
+    assert len(lookups) == 1
+
+
 @pytest.mark.parametrize("agent", ["private", "sa", "sa-bound"])
 def test_a_save_answers_the_same_for_every_source_on_the_agent_the_caller_cannot_open(client, graph, agent) -> None:
     """Gone, a closed collection, a closed personal connector or a closed limited one: kept, as on any other agent."""
