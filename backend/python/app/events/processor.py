@@ -449,7 +449,8 @@ class Processor:
             if not parser:
                 raise Exception(f"Unsupported extension: {extension}")
 
-            block_containers = parser.parse_image(content, extension)
+            # Decoding a picture or drawing an SVG is CPU work: off the event loop.
+            block_containers = await asyncio.to_thread(parser.parse_image, content, extension)
             record = self._convert_record(record)
             record.block_containers = block_containers
             record.virtual_record_id = virtual_record_id
