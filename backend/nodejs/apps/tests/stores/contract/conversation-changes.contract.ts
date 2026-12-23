@@ -359,6 +359,25 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         ]);
       });
 
+      it('an agent chat moved out of its project: one row when it moves, none when there is nothing to move', async () => {
+        const project = fx.newId();
+        const w = await chat({ sessionType: 'agent', agentKey: 'agent-out', conversationSource: 'agent_chat', projectId: project, projectVisibility: 'project' });
+        const before = await kinds(w.org, w.s._id);
+        const move = (org = w.org) => repo.moveAgentSessionOutOfProject({ orgId: org, id: w.s._id, projectId: project }, {});
+        expect(await move(fx.newId()), 'another org').to.equal(false);
+        expect(await kinds(w.org, w.s._id)).to.deep.equal(before);
+        expect(await move()).to.equal(true);
+        expect((await fx.changeRowsOf(w.org, w.s._id)).at(-1)).to.deep.equal({
+          orgId: w.org,
+          sessionId: w.s._id,
+          kind: 'session.project',
+          messageIds: [],
+        });
+        expect((await versionOf(w.org, w.answer))!.session).to.deep.include({ projectId: null, agentKey: 'agent-out' });
+        expect(await move(), 'already out').to.equal(false);
+        expect(await kinds(w.org, w.s._id)).to.deep.equal([...before, 'session.project']);
+      });
+
       it('every way a conversation is deleted, discarded, expired or erased', async () => {
         const deleted = async (remove: (w: Awaited<ReturnType<typeof chat>>) => Promise<unknown>, over: Partial<NewSession> = {}) => {
           const w = await chat(over);
@@ -380,6 +399,7 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         await deleted((w) => repo.softDeleteAgent(w.s._id, w.org, w.user, 'agent-1'), { sessionType: 'agent', agentKey: 'agent-1' });
         await deleted((w) => repo.softDeleteByAgent(w.org, 'agent-2', w.user), { sessionType: 'agent', agentKey: 'agent-2' });
         await deleted((w) => repo.softDeleteByProject(w.org, w.s.projectId!, w.user), { projectId: fx.newId(), projectVisibility: 'private' });
+        await deleted((w) => repo.softDeleteProjectSessions(w.org, w.s.projectId!, w.user), { projectId: fx.newId(), projectVisibility: 'project' });
         const gone = await deleted((w) => repo.discardSession(w.s._id, w.org));
         expect(await repo.currentPartVersions(gone.org, [gone.question, gone.answer])).to.deep.equal([]);
         const temporary = await deleted((w) => repo.hardDeleteTemporary(w.s._id, { orgId: w.org, userId: w.user }), { isTemporary: true });

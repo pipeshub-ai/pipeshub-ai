@@ -11,9 +11,9 @@ import {
   Flex,
   IconButton,
   Separator,
-  Spinner,
   Text,
 } from '@radix-ui/themes';
+import { ToolsetCredentialsSkeleton } from '@/app/(main)/workspace/connectors/components/setup-form-skeletons';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon } from '@/app/components/ui';
 import { LoadingButton } from '@/app/components/ui/loading-button';
@@ -391,12 +391,7 @@ export function UserToolsetConfigDialog({
       )}
 
             {schemaLoading ? (
-              <Flex align="center" gap="3" py="4" justify="center">
-                <Spinner size="2" />
-                <Text size="2" color="gray">
-                  {t('agentBuilder.loadingSchema')}
-                </Text>
-              </Flex>
+              <ToolsetCredentialsSkeleton label={t('agentBuilder.loadingSchema')} authType={authType} />
             ) : null}
 
             {!schemaLoading && error ? (
@@ -528,14 +523,14 @@ export function UserToolsetConfigDialog({
             </Flex>
           ) : null}
           <Box style={{ flexShrink: 0, marginInlineStart: 'auto' }}>
-            <Button size="2" variant="soft" color="gray" onClick={() => requestDismiss()} disabled={dismissLocked}>
+            <Button size="2" variant="outline" color="gray" onClick={() => requestDismiss()} disabled={dismissLocked}>
               {isAuthenticated ? t('common.close') : t('action.cancel')}
             </Button>
           </Box>
         </Box>
       ) : (
         <Flex justify="end" width="100%">
-          <Button size="2" variant="soft" color="gray" onClick={() => requestDismiss()} disabled={dismissLocked}>
+          <Button size="2" variant="outline" color="gray" onClick={() => requestDismiss()} disabled={dismissLocked}>
             {isAuthenticated ? t('common.close') : t('action.cancel')}
           </Button>
         </Flex>
@@ -576,7 +571,7 @@ export function UserToolsetConfigDialog({
             </Text>
             <Flex gap="2" justify="end" wrap="wrap">
               <Dialog.Close>
-                <Button variant="soft" color="gray" disabled={deleting}>
+                <Button variant="outline" color="gray" disabled={deleting}>
                   {t('action.cancel')}
                 </Button>
               </Dialog.Close>

@@ -412,6 +412,11 @@ describe('Enterprise Search Utils', () => {
       expect(result.modelInfo).to.deep.equal({ chatMode: 'deep' })
     })
 
+    it('should keep the reasoning effort the question was sent with', () => {
+      const result = buildUserQueryMessage('What is AI?', undefined, 'deep', undefined, undefined, undefined, 'high')
+      expect(result.modelInfo).to.deep.equal({ chatMode: 'deep', reasoningEffort: 'high' })
+    })
+
     it('should not include modelInfo when chatMode is absent', () => {
       const result = buildUserQueryMessage('What is AI?')
       expect(result.modelInfo).to.be.undefined
@@ -461,6 +466,13 @@ describe('Enterprise Search Utils', () => {
       expect(result.content).to.equal('AI says hello')
       expect(result.contentFormat).to.equal('MARKDOWN')
       expect(result.confidence).to.equal(0.9)
+    })
+
+    it('keeps the notice of an answer a record redaction removed, and nothing else under that name', () => {
+      const removed = buildAIResponseMessage({ statusCode: 200, data: { answer: '', sourceRemoved: true } } as any)
+      expect((removed as any).sourceRemoved).to.equal(true)
+      const bogus = buildAIResponseMessage({ statusCode: 200, data: { answer: 'a', sourceRemoved: { scope: 'whole' } } } as any)
+      expect(bogus).to.not.have.property('sourceRemoved')
     })
 
     it('keeps the tools the answer ran without, cleaned and bounded', () => {

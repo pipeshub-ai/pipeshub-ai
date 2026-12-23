@@ -5,6 +5,7 @@ import { useChatStore } from '@/chat/store';
 import { useSandboxViews } from '@/chat/sandbox-commands';
 import { chatRepositoryName, repositoryReason, type RepositoryReason } from '@/chat/repository';
 import { heldRepository, useRepositoryStore } from '@/chat/repository-store';
+import { selectActionsEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 
 export interface RepositoryMenuInput {
   /** The chat runs on the agent harness and is the viewer's own: only then is the picker offered. */
@@ -35,6 +36,7 @@ export function useRepositoryMenu({ enabled, session, agentId, agentChat, engine
   const sessionId = session?.sessionId ?? null;
   const sessionAgent = session?.agentId;
   const engines = useRepositoryStore((s) => s.engines);
+  const actionsEnabled = useFeatureFlagsStore(selectActionsEnabled);
   const saved = useRepositoryStore((s) => (sessionId ? s.views[sessionId] : undefined));
   const held = useRepositoryStore((s) => (sessionId ? null : heldRepository(s.pending, agentId)));
   const agentEngines = useChatStore((s) => s.agentEngines);
@@ -74,7 +76,7 @@ export function useRepositoryMenu({ enabled, session, agentId, agentChat, engine
 
   const repository = chatRepositoryName(saved, held);
   const reason = enabled
-    ? repositoryReason({ engines, engineChoice, agentChat, agentEngines, chatEngine, heldEngine, repository })
+    ? repositoryReason({ engines, engineChoice, agentChat, agentEngines, chatEngine, heldEngine, repository, actionsEnabled })
     : null;
   return { reason, repository, refresh };
 }

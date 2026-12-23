@@ -215,7 +215,7 @@ if grep -F "invalid literal for int" <<<"$LOGS" >/dev/null; then
 fi
 
 APP_ID="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT}" \
-  --filter "label=com.docker.compose.service=pipeshub-ai" | head -1 || true)"
+  --filter "label=com.docker.compose.service=pipeshub-ai" | sed -n 1p || true)"
 if [[ -z "$APP_ID" ]]; then
   die "app container is not running (project ${PROJECT})"
 fi

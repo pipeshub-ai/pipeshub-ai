@@ -526,7 +526,8 @@ def model_failure_answer(*, error_code: str | None, cut_off_text: str, cpu: bool
     the chat model's transport), ``cut_off_text`` what the failed call had already shown
     (``TerminalAnswerStreamer.cut_off_answer``), ``cpu`` whether the turn ran in the Private CPU mode.
 
-    - ``model_busy``: every slot of the local model stayed busy past the call's time limit;
+    - ``model_busy``: every slot of the local model stayed busy past the call's time limit, or the model's stream broke
+      for no reason that could be named, or its gateway gave up waiting on it (524; ``LangChainTransport._wrap_error``);
     - ``answer_cut_off``: the model stopped mid-answer; the answer keeps what was shown;
     - ``model_timeout``: it did not start answering in time;
     - ``model_unreachable``: the connection to its server never opened.
