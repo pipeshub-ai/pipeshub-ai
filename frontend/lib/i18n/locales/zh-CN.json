@@ -4327,7 +4327,9 @@
       "methodsSubtitle": "启用一种或多种身份验证方式。用户可使用任意已启用的方式登录。",
       "policyHeading": "身份验证方式策略",
       "policyDescription": "可同时启用多种方式。用户登录时可选择任意已启用的方式。",
-      "smtpWarning": "⚠ 尚未配置 SMTP。一次性密码身份验证需要 SMTP。请前往「工作区 → 邮件」进行配置。",
+      "smtpWarning": "⚠ 邮件尚未设置或已关闭。一次性密码身份验证需要邮件。请前往「工作区 → 邮件」进行设置或将其开启。",
+      "loadError": "无法加载身份验证设置。请重试。",
+      "multiStepNotice": "此处的登录包含多个步骤。此页面只能更改单步登录，因此已关闭编辑。请使用 API 更改这些步骤。",
       "loadingConfig": "正在加载配置…",
       "toasts": {
         "configureSuccess": "{{label}} 身份验证配置成功！",
@@ -4337,7 +4339,7 @@
         "saveError": "保存身份验证设置失败"
       },
       "disabledReasons": {
-        "requiresSmtp": "需要配置 SMTP。请先在邮件设置中配置 SMTP。",
+        "requiresSmtp": "需要邮件。请先在邮件设置中设置或开启邮件。",
         "notConfigured": "请先配置此方式，然后再启用。"
       },
       "badges": {

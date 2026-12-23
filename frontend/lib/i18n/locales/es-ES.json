@@ -4301,7 +4301,9 @@
       "methodsSubtitle": "Habilite uno o más métodos de autenticación. Los usuarios pueden iniciar sesión con cualquier método habilitado.",
       "policyHeading": "Política de Métodos de Autenticación",
       "policyDescription": "Se pueden activar varios métodos simultáneamente. Los usuarios podrán elegir cualquier método habilitado al iniciar sesión.",
-      "smtpWarning": "⚠ SMTP no está configurado. La autenticación con contraseña de un solo uso requiere SMTP. Configúrelo en Workspace → Mail.",
+      "smtpWarning": "⚠ El correo no está configurado o está desactivado. La autenticación con contraseña de un solo uso lo necesita. Configúrelo o actívelo en Workspace → Mail.",
+      "loadError": "No se pudo cargar la configuración de autenticación. Inténtelo de nuevo.",
+      "multiStepNotice": "Aquí el inicio de sesión tiene más de un paso. Esta página solo puede cambiar el inicio de sesión de un paso, por lo que la edición está desactivada. Use la API para cambiar los pasos.",
       "loadingConfig": "Cargando configuración…",
       "toasts": {
         "configureSuccess": "¡{{label}} Auth configurado exitosamente!",
@@ -4311,7 +4313,7 @@
         "saveError": "Error al guardar la configuración de autenticación"
       },
       "disabledReasons": {
-        "requiresSmtp": "Requiere configuración SMTP. Configure SMTP en la configuración de correo primero.",
+        "requiresSmtp": "Necesita el correo. Configure o active primero el correo en la configuración de correo.",
         "notConfigured": "Configure este método antes de habilitarlo."
       },
       "badges": {

@@ -4235,7 +4235,9 @@
       "methodsSubtitle": "Enable one or more authentication methods. Users can sign in using any enabled method.",
       "policyHeading": "Authentication method policy",
       "policyDescription": "Multiple methods can be active simultaneously. Users will be able to choose any enabled method when signing in.",
-      "smtpWarning": "⚠ SMTP is not configured. One-Time Password authentication requires SMTP. Configure it under Workspace → Mail.",
+      "smtpWarning": "⚠ Email is not set up or is turned off. One-Time Password authentication needs it. Set it up or turn it on under Workspace → Mail.",
+      "loadError": "Could not load the authentication settings. Try again.",
+      "multiStepNotice": "Sign-in here takes more than one step. This page can only change one-step sign-in, so editing is off. Use the API to change the steps.",
       "loadingConfig": "Loading configuration…",
       "toasts": {
         "configureSuccess": "{{label}} auth successfully configured!",
@@ -4245,7 +4247,7 @@
         "saveError": "Failed to save authentication settings"
       },
       "disabledReasons": {
-        "requiresSmtp": "Requires SMTP configuration. Configure SMTP in the Mail settings first.",
+        "requiresSmtp": "Needs email. Set up email or turn it on in the Mail settings first.",
         "notConfigured": "Configure this method first before enabling it."
       },
       "badges": {

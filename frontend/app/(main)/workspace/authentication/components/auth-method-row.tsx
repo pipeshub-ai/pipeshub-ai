@@ -47,7 +47,8 @@ export function AuthMethodRow({
   let toggleDisabled = !isEditing;
   let disabledReason = '';
 
-  if (isEditing) {
+  // A method that is on can always be turned off, even when it can't work any more.
+  if (isEditing && !state.enabled) {
     if (meta.requiresSmtp && !smtpConfigured) {
       toggleDisabled = true;
       disabledReason = t('workspace.authentication.disabledReasons.requiresSmtp');

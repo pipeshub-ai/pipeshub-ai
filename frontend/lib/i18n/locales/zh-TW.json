@@ -4327,7 +4327,9 @@
       "methodsSubtitle": "啟用一種或多種驗證方式。使用者可使用任何已啟用的方式登入。",
       "policyHeading": "驗證方式原則",
       "policyDescription": "可同時啟用多種方式。使用者登入時可選擇任何已啟用的方式。",
-      "smtpWarning": "⚠ 尚未設定 SMTP。一次性密碼驗證需要 SMTP。請前往「工作區 → 郵件」進行設定。",
+      "smtpWarning": "⚠ 郵件尚未設定或已關閉。一次性密碼驗證需要郵件。請前往「工作區 → 郵件」進行設定或將其開啟。",
+      "loadError": "無法載入驗證設定。請重試。",
+      "multiStepNotice": "此處的登入包含多個步驟。此頁面只能變更單步登入，因此已關閉編輯。請使用 API 變更這些步驟。",
       "loadingConfig": "正在載入設定…",
       "toasts": {
         "configureSuccess": "{{label}} 驗證設定成功！",
@@ -4337,7 +4339,7 @@
         "saveError": "無法儲存驗證設定"
       },
       "disabledReasons": {
-        "requiresSmtp": "需要 SMTP 設定。請先在「郵件」設定中設定 SMTP。",
+        "requiresSmtp": "需要郵件。請先在「郵件」設定中設定或開啟郵件。",
         "notConfigured": "請先設定此方式後再啟用。"
       },
       "badges": {
