@@ -4,8 +4,10 @@ Online, the application keeps running until the window (``WINDOW``): the documen
 source is fenced, drained and verified, then the document store flips and the graph store is switched. Offline, every writer is
 stopped first, so there is nothing to capture or follow.
 
-The document store's flip is the run's point of no return. Before it, a failure in the window thaws and the run goes back to
-following; after it nothing thaws, and only the graph goes back to its fence until it can be switched too.
+The document store's flip is the run's point of no return. It is recorded the moment it commits, by the step
+``verified_final -> verified_final`` that sets ``docs_flipped``, before the graph switch. Before it, a failure in the window thaws
+and the run goes back to following; after it nothing thaws, and only the graph goes back to its fence until it can be switched too.
+A blocked run (``needs_operator``) resumes only to the state it stopped in.
 """
 from __future__ import annotations
 
@@ -59,46 +61,71 @@ class Position:
     state: State
     docs_flipped: bool = False      # the document store's flip committed
     graph_switched: bool = False    # the graph store's switch committed
+    blocked_at: State | None = None  # in needs_operator: the state the run stopped in, and the only one it resumes to
 
 
 def _flipped_window(p: Position) -> bool:
     return p.docs_flipped and not p.graph_switched
 
 
-def can_move(p: Position, dst: State, *, resume: bool = False) -> bool:
+def _may_cancel(p: Position) -> bool:
+    # Offline, the graph's fence may be set from frozen on, and cancelled releases nothing. Before these states no flip is recorded.
+    return p.state in (ONLINE_PATH[:ONLINE_PATH.index(S.FROZEN)] if p.mode is Mode.ONLINE else (S.PLANNED,))
+
+
+def _step(p: Position, dst: State, *, docs_flipped: bool | None, graph_switched: bool | None, resume: bool) -> Position | str:
+    """The position ``p`` moves to, or why it may not. Flags are judged on the step: the document store's flip is recorded only by
+    ``verified_final -> verified_final`` or on ``-> flipped``, the graph's switch only on ``-> flipped``, and neither goes back."""
     src, mode = p.state, p.mode
+    df = p.docs_flipped if docs_flipped is None else docs_flipped
+    gs = p.graph_switched if graph_switched is None else graph_switched
+    nxt = Position(mode, dst, df, gs)
     if src in _DONE:
-        return False
+        return f"the run is {src}"
+    if (p.docs_flipped and not df) or (p.graph_switched and not gs):
+        return "a store's flip cannot be undone by a step"
+    docs_set, graph_set = df and not p.docs_flipped, gs and not p.graph_switched
+    if dst is S.FLIPPED and not (df and gs):
+        return "flipped needs the document store flipped and the graph store switched"
+    if (graph_set or docs_set) and dst is not S.FLIPPED and (src, dst, graph_set) != (S.VERIFIED_FINAL, S.VERIFIED_FINAL, False):
+        return "a flag is set only when the document store's flip or the graph's switch is recorded"
     if src is S.NEEDS_OPERATOR:
-        return resume and dst in PATHS[mode] and dst not in _DONE
+        if docs_set or graph_set:
+            return "a blocked run records no flip"
+        if dst is S.CANCELLED and not resume and _may_cancel(replace(p, state=p.blocked_at)):
+            return nxt
+        if resume and dst is p.blocked_at:
+            return nxt
+        return f"a blocked run resumes only to {p.blocked_at}"
+    if resume:
+        return "only a blocked run resumes"
     if dst is S.NEEDS_OPERATOR:
-        return True
+        return replace(p, state=dst, blocked_at=src)
     if dst is S.CANCELLED:
-        if p.docs_flipped:
-            return False
-        return src in ONLINE_PATH[:ONLINE_PATH.index(S.FROZEN)] if mode is Mode.ONLINE else src in OFFLINE_PATH[:-2]
+        return nxt if _may_cancel(p) else "a reset is allowed only before the freeze"
+    if (src, dst) == (S.VERIFIED_FINAL, S.VERIFIED_FINAL):
+        return nxt if docs_set else "verified_final -> verified_final only records the document store's flip"
     if _flipped_window(p):
-        return (dst is S.FENCED and src in (S.FENCED, S.DRAINED, S.BULK, S.VERIFIED_FINAL)) or (src, dst) in _REFENCE[mode] \
+        ok = (dst is S.FENCED and src in (S.FENCED, S.DRAINED, S.BULK, S.VERIFIED_FINAL)) or (src, dst) in _REFENCE[mode] \
             or (src, dst) == (S.VERIFIED_FINAL, S.FLIPPED)
-    if mode is Mode.ONLINE and not p.docs_flipped:
-        if dst is S.THAWING:
-            return src in WINDOW
-        if src is S.THAWING:
-            return dst is S.FOLLOWING
-    return (src, dst) in _FORWARD[mode]
+    elif mode is Mode.ONLINE and (dst is S.THAWING or src is S.THAWING):
+        ok = src in WINDOW if dst is S.THAWING else dst is S.FOLLOWING
+    else:
+        ok = (src, dst) in _FORWARD[mode]
+    return nxt if ok else f"{mode} run: {src} -> {dst} is not a step"
+
+
+def can_move(p: Position, dst: State, *, docs_flipped: bool | None = None, graph_switched: bool | None = None,
+             resume: bool = False) -> bool:
+    return isinstance(_step(p, dst, docs_flipped=docs_flipped, graph_switched=graph_switched, resume=resume), Position)
 
 
 def move(p: Position, dst: State, *, docs_flipped: bool | None = None, graph_switched: bool | None = None,
          resume: bool = False) -> Position:
-    """``p`` moved to ``dst``, with the flags the step committed. A flag never goes back to false, and ``flipped`` needs both."""
-    if not can_move(p, dst, resume=resume):
-        raise IllegalTransition(f"{p.mode} run: {p.state} -> {dst} is not a step")
-    nxt = replace(p, state=dst, docs_flipped=p.docs_flipped if docs_flipped is None else docs_flipped,
-                  graph_switched=p.graph_switched if graph_switched is None else graph_switched)
-    if (p.docs_flipped and not nxt.docs_flipped) or (p.graph_switched and not nxt.graph_switched):
-        raise IllegalTransition("a store's flip cannot be undone by a step")
-    if dst is S.FLIPPED and not (nxt.docs_flipped and nxt.graph_switched):
-        raise IllegalTransition("flipped needs the document store flipped and the graph store switched")
+    """``p`` moved to ``dst``, with the flags the step committed (``None``: unchanged). ``resume``: leave ``needs_operator``."""
+    nxt = _step(p, dst, docs_flipped=docs_flipped, graph_switched=graph_switched, resume=resume)
+    if isinstance(nxt, str):
+        raise IllegalTransition(f"{p.state} -> {dst}: {nxt}")
     return nxt
 
 
@@ -126,9 +153,9 @@ class DocsTruth:
 
 class DocsAction(StrEnum):
     SWITCH_FORWARD = "switch_forward"   # the flip committed and MongoDB is retired: go on to the graph switch
-    FINISH_RETIRE = "finish_retire"     # PostgreSQL is the store but MongoDB was not retired: finish that, never thaw
+    FINISH_RETIRE = "finish_retire"     # PostgreSQL is the store but MongoDB was not retired, and no cut-over is still at it: finish
     THAW = "thaw"                       # frozen and no cut-over holds it: unfreeze
-    WAIT = "wait"                       # a cut-over still holds it: it flips or thaws itself
+    WAIT = "wait"                       # a cut-over still holds it: it flips, retires or thaws itself
     NONE = "none"                       # not frozen
     OPERATOR = "operator"               # a state the run cannot repair
 
@@ -137,9 +164,13 @@ def docs_decision(t: DocsTruth, expected_epoch: int | None) -> DocsAction:
     """What a resumed run does about the document store. ``expected_epoch``: the store epoch the run's flip sets (``None`` when the
     flip does not bump it, offline)."""
     if t.backend == "postgres":
+        if expected_epoch not in (None, t.epoch):    # another flip's: never finish or follow it
+            return DocsAction.OPERATOR
         if t.fence == "retired":
-            return DocsAction.SWITCH_FORWARD if expected_epoch in (None, t.epoch) else DocsAction.OPERATOR
-        return DocsAction.FINISH_RETIRE if t.fence == "readonly" else DocsAction.OPERATOR
+            return DocsAction.SWITCH_FORWARD
+        if t.fence == "readonly":
+            return DocsAction.WAIT if t.hold_held else DocsAction.FINISH_RETIRE
+        return DocsAction.OPERATOR
     if t.backend == "mongo":
         if t.fence in ("readonly", "draining"):
             return DocsAction.WAIT if t.hold_held else DocsAction.THAW

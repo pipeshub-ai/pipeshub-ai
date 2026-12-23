@@ -133,10 +133,10 @@ def kv_key_org(key: str) -> str | None:
 def migration_scope(arg: str | None) -> object:
     """The ``MigrationScope`` a store move (``app.migrations.store_migrate``) covers, from its ``--scope`` value (``None``: none
     given). This build moves the whole install, so any value is refused. Typed ``object`` so this module stays import-free."""
-    if arg is not None:
-        raise ValueError("this build moves the whole install: --scope takes no value here")
-    from app.migrations.store_migrate.scope import INSTALL
+    from app.migrations.store_migrate.scope import INSTALL, ScopeNotSupported
 
+    if arg is not None:
+        raise ScopeNotSupported("this build moves the whole install: --scope takes no value here")
     return INSTALL
 
 

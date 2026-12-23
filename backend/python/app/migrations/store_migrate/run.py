@@ -1,10 +1,11 @@
 """The store move's run: one ``platform.jobs`` row of kind ``store_migration`` and the one process that leads it.
 
 The leader holds a session advisory lock on its own connection to the migrate login (``PG_MIGRATE_URL``, a direct address) and writes
-the row only on that connection, through the vetted job functions. Each save is one statement that asserts the lock is held by the
-session running it, so a session without the lock (another process, a pooled server connection, a session that ended) refuses
-every time rather than overwriting the row: ``job_checkpoint`` replaces the whole progress. Every attach raises ``gen``, the token
-the stores the run acts on outside this row check (the document store's flip refuses an older one).
+the row only on that connection, through the vetted job functions. Every attach raises ``gen``. Each save is one statement that
+asserts both that the session running it holds the lock and that the row still carries this leader's ``gen`` (locked, so two
+saves cannot pass on the same one): a session without the lock (another process, a session that ended) refuses, and so does an
+older leader whose server session a pooler handed to a newer one. ``job_checkpoint`` replaces the whole progress, so neither may
+write. ``gen`` is also the token the stores the run acts on outside this row check (the document store's flip refuses an older one).
 
 No transaction is held open between saves: the graph's change feed hands out only changes below the cluster's oldest open
 transaction, so a leader holding one would stall its own copy.
@@ -12,14 +13,13 @@ transaction, so a leader holding one would stall its own copy.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 import socket
 import sys
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import asyncpg
 
@@ -42,8 +42,10 @@ _IS_HELD = f"/* pipeshub:store_migrate.held */ SELECT {_HELD}"
 _RUNNING = ("/* pipeshub:store_migrate.running */ SELECT j.id, j.progress FROM platform.jobs j "
             "WHERE j.kind = $1 AND j.status = 'running' ORDER BY j.id DESC LIMIT 1")
 _START = "/* pipeshub:store_migrate.job_start */ SELECT platform.job_start($1)"
-_SAVE = f"/* pipeshub:store_migrate.save */ SELECT platform.job_checkpoint($2, $3) AS ok WHERE {_HELD}"
-_FINISH = f"/* pipeshub:store_migrate.finish */ SELECT platform.job_finish($2, $3) AS ok WHERE {_HELD}"
+# Under READ COMMITTED the row lock waits for a concurrent save, then re-checks the generation on the row it wrote.
+_GEN = "EXISTS (SELECT 1 FROM platform.jobs j WHERE j.id = $2 AND COALESCE((j.progress->>'gen')::bigint, 0) = $4 FOR UPDATE)"
+_SAVE = f"/* pipeshub:store_migrate.save */ SELECT platform.job_checkpoint($2, $3) AS ok WHERE {_HELD} AND {_GEN}"
+_FINISH = f"/* pipeshub:store_migrate.finish */ SELECT platform.job_finish($2, $3) AS ok WHERE {_HELD} AND {_GEN}"
 
 
 class RunRunning(RuntimeError):
@@ -55,7 +57,7 @@ class PooledConnection(RuntimeError):
 
 
 class LeadershipLost(RuntimeError):
-    """This process no longer leads the run: its session ended or never held the lock. It must stop."""
+    """This process no longer leads the run: its session ended, never held the lock, or a newer leader attached. It must stop."""
 
 
 class NoRun(RuntimeError):
@@ -91,6 +93,18 @@ class Run:
         self.progress[key] = [*self.progress.get(key, []), fields][-cap:]
 
 
+class RunStore(Protocol):
+    """Where the run's row lives and who leads it. ``JobsRunStore`` is this build's."""
+
+    async def attach(self, scope_id: str, *, start: dict[str, Any] | None = None) -> Run: ...
+
+    async def save(self, run: Run) -> None: ...
+
+    async def finish(self, run: Run, status: str) -> None: ...
+
+    async def close(self) -> None: ...
+
+
 def _fail_stop() -> None:
     sys.stderr.write(json.dumps({"event": "store_migrate.leadership_lost"}) + "\n")
     sys.stderr.flush()
@@ -105,6 +119,7 @@ class JobsRunStore:
         self._con: asyncpg.Connection | None = None
         self._io = asyncio.Lock()          # one statement at a time on the leader's connection (the watchdog shares it)
         self.backend_pid: int | None = None
+        self._leads = False
 
     async def _c(self) -> asyncpg.Connection:
         if self._con is None:
@@ -113,25 +128,31 @@ class JobsRunStore:
         return self._con
 
     async def close(self) -> None:
+        self._leads = False
         if self._con is not None:
             con, self._con = self._con, None
             await con.close(timeout=5)
 
     async def attach(self, scope_id: str, *, start: dict[str, Any] | None = None) -> Run:
-        """Lead the run in progress, or start one from ``start``; the generation goes up by one either way."""
+        """Lead the run in progress, or start one from ``start``; the generation goes up by one either way. ``start`` is ignored
+        when a run is in progress. A store attaches once; a failed attach ends its session, which releases the lock."""
         async with self._io:
+            if self._leads:
+                raise RuntimeError("this store already leads the run")
             con = await self._c()
-            got = await con.fetchval(_LOCK, RUN_LOCK)
-            if await con.fetchval(_PID) != self.backend_pid:
-                raise PooledConnection("PG_MIGRATE_URL must be a direct address to PostgreSQL, not a transaction pooler: the run's lock is a session lock")
-            if not got:
-                raise RunRunning("another process leads the store move; wait for it to end, or stop it")
             try:
-                return await self._lead(con, scope_id, start)
+                got = await con.fetchval(_LOCK, RUN_LOCK)
+                if await con.fetchval(_PID) != self.backend_pid:
+                    raise PooledConnection("PG_MIGRATE_URL must be a direct address to PostgreSQL, not a transaction pooler: the run's lock is a session lock")
+                if not got:
+                    raise RunRunning("another process leads the store move; wait for it to end, or stop it")
+                run = await self._lead(con, scope_id, start)
             except BaseException:
-                with contextlib.suppress(asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
-                    await con.execute("/* pipeshub:store_migrate.unlock */ SELECT pg_advisory_unlock($1)", RUN_LOCK)
+                self._con = self.backend_pid = None
+                con.terminate()
                 raise
+            self._leads = True
+            return run
 
     async def _lead(self, con: asyncpg.Connection, scope_id: str, start: dict[str, Any] | None) -> Run:
         row = await con.fetchrow(_RUNNING, KIND)
@@ -145,10 +166,11 @@ class JobsRunStore:
             progress = {**start, "version": 1, "scope": scope_id, "gen": 0}
         else:
             job = row["id"]
-        progress["gen"] = int(progress.get("gen", 0)) + 1
+        was = int(progress.get("gen", 0))
+        progress["gen"] = was + 1
         progress["leader"] = {"host": socket.gethostname(), "pid": os.getpid(), "since": time.time()}
         run = Run(job, progress)
-        await self._write(_SAVE, run.job, json.dumps(progress, sort_keys=True))
+        await self._write(_SAVE, run.job, json.dumps(progress, sort_keys=True), was)
         return run
 
     async def save(self, run: Run) -> None:
@@ -156,21 +178,21 @@ class JobsRunStore:
         if len(text) > MAX_PROGRESS:
             raise ValueError(f"the run's progress is {len(text)} bytes; the job keeps at most {MAX_PROGRESS}")
         async with self._io:
-            await self._write(_SAVE, run.job, text)
+            await self._write(_SAVE, run.job, text, run.gen)
 
     async def finish(self, run: Run, status: str) -> None:
         async with self._io:
-            await self._write(_FINISH, run.job, status)
+            await self._write(_FINISH, run.job, status, run.gen)
 
-    async def _write(self, sql: str, job: int, value: str) -> None:
+    async def _write(self, sql: str, job: int, value: str, gen: int) -> None:
         try:
-            row = await (await self._c()).fetchrow(sql, RUN_LOCK, job, value)
+            row = await (await self._c()).fetchrow(sql, RUN_LOCK, job, value, gen)
         except (asyncpg.ConnectionDoesNotExistError, asyncpg.InterfaceError, ConnectionError, OSError) as e:
             raise LeadershipLost("the leader's connection ended") from e
         except asyncpg.AdminShutdownError as e:
             raise LeadershipLost("the leader's session was ended") from e
         if row is None:
-            raise LeadershipLost("this session does not hold the run's lock")
+            raise LeadershipLost("this session does not lead the run (lock not held or another leader attached)")
         if not row["ok"]:
             raise RunEnded(f"the store move's job {job} is no longer running")
 
