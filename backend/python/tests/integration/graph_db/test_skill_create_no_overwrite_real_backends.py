@@ -165,15 +165,19 @@ async def test_owner_lifecycle_still_works(graph) -> None:
     assert await provider.get_document(f"{org}_life", SKILLS) is None
 
 
-async def test_an_admin_the_route_vetted_moderates_but_does_not_edit(graph) -> None:
+async def test_an_admin_the_route_vetted_neither_edits_nor_moderates_a_members_skill(graph) -> None:
     provider, org = graph
     await _store(provider, org, "user-a").create_skill("moderated", _md("moderated", "owner-a"))
+    before = await provider.get_document(f"{org}_moderated", SKILLS)
     admin = _store(provider, org, "admin-1", scoped=False, admin=True)
 
     with pytest.raises(SkillPermissionError):
         await admin.update_skill("moderated", _md("moderated", "admin-edit"))
-    assert await admin.set_skill_status("moderated", SkillStatus.DISABLED) is True
-    assert await admin.delete_skill("moderated") is True
+    with pytest.raises(SkillPermissionError):
+        await admin.set_skill_status("moderated", SkillStatus.DISABLED)
+    with pytest.raises(SkillPermissionError):
+        await admin.delete_skill("moderated")
+    assert await provider.get_document(f"{org}_moderated", SKILLS) == before
 
 
 async def test_a_new_org_is_seeded_with_every_pack(graph, caplog) -> None:
@@ -208,8 +212,7 @@ async def test_a_name_created_again_starts_a_new_history(graph) -> None:
     await old.create_skill("reused", _md("reused", "old-owner"))
     await old.update_skill("reused", _md("reused", "old-owner-v2"))
     assert await old.delete_skill("reused") is True
-    archived = await provider.get_nodes_by_filters(VERSIONS, {"orgId": org, "name": "reused"})
-    assert len(archived) == 2  # the edit's, and the last content, archived by the delete
+    assert await provider.get_nodes_by_filters(VERSIONS, {"orgId": org, "name": "reused"}) == []  # the delete erases its history
 
     new = _store(provider, org, "user-b")
     await new.create_skill("reused", _md("reused", "new-owner"))
@@ -220,8 +223,8 @@ async def test_a_name_created_again_starts_a_new_history(graph) -> None:
     await new.update_skill("reused", _md("reused", "new-owner-v2"))
 
     versions = await provider.get_nodes_by_filters(VERSIONS, {"orgId": org, "name": "reused"})
-    assert len(versions) == 3
-    assert any("old-owner" in v["content"] for v in versions)
+    assert len(versions) == 1
+    assert not any("old-owner" in v["content"] for v in versions)
 
 
 async def test_a_stale_update_cannot_replace_a_skill_created_in_between(graph) -> None:
