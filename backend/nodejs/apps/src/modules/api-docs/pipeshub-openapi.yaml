@@ -62977,6 +62977,8 @@ paths:
           description: |
             The project is archived; unarchive it first. Or its sources or tools were changed by someone
             else while this save was checked; read the project again and retry. (`HTTP_CONFLICT`)
+            With `visibility: private` the organization's access to the project's files may be taken away
+            already; the message then says so, and how to give it back.
           content:
             application/json:
               schema:
@@ -63003,9 +63005,10 @@ paths:
             listed for a save of `tools`; nothing was saved. Try again.
             Also when `visibility` was saved but the access to the project's files could not be brought up
             to date ("The project was saved, but ..."); send the same `visibility` again.
-            Also when `visibility: private` could not be saved after the organization's access to the
-            project's files was taken away ("The sharing was not saved. ..."). The access stays closed;
-            send `visibility: private` again, and `visibility: org` after it to give the access back.
+            Also when a save of `visibility: private` could not be completed after the organization's access
+            to the project's files was taken away ("The sharing change could not be completed. ..."). The save
+            may be stored or not: read the project before you send it again. The access stays closed; to give
+            it back, send `visibility: private` and then `visibility: org`.
           content:
             application/json:
               schema:

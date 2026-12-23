@@ -307,7 +307,7 @@ function closedToOrg(error: unknown): unknown {
   }
   return withCause(
     markClientSafe(
-      new ServiceUnavailableError(`The sharing was not saved. ${files}`),
+      new ServiceUnavailableError(`The sharing change could not be completed. ${files}`),
     ),
     error,
   );

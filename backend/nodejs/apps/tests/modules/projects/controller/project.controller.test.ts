@@ -329,7 +329,7 @@ describe('project.controller', () => {
 
         expect(teams.has(allOrg)).to.equal(syncFails)
         expect(connector.getCalls().some((call) => call.args[1] === HttpMethod.POST), 'gives nothing').to.be.false
-        expect(next.firstCall.args[0].message).to.match(/^The sharing was not saved\. /)
+        expect(next.firstCall.args[0].message).to.match(/^The sharing change could not be completed\. /)
       })
     }
   })
@@ -536,7 +536,7 @@ describe('project.controller', () => {
 
       for (const [failure, status, message] of [
         [new ConflictError('The project was changed. Reload it.'), 409, 'The project was changed. Reload it.'],
-        [new Error('database gone'), 503, 'The sharing was not saved.'],
+        [new Error('database gone'), 503, 'The sharing change could not be completed.'],
         // Theirs no more: they can't share it again, so they are not told to.
         [new NotFoundError('Project not found'), 404, ''],
       ] as const) {
