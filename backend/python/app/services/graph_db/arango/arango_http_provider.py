@@ -224,7 +224,11 @@ from app.services.graph_db.common.chunk_budget import (
     chunk_keys,
 )
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
-from app.services.graph_db.common.name_match import aql_name_key, name_query_params
+from app.services.graph_db.common.name_match import (
+    aql_file_name,
+    aql_name_key,
+    name_query_params,
+)
 from app.services.graph_db.common.org_scope import (
     aql_app_in_org,
     aql_app_org,
@@ -22468,7 +22472,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
         if search_query:
             params.update(name_query_params(search_query))
-            conditions.append(f"CONTAINS({aql_name_key('node.name')}, @kh_search)")
+            named = f"CONTAINS({aql_name_key('node.name')}, @kh_search)"
+            conditions.append(f"({named} OR {aql_file_name('node.name', 'node.id')})" if "kh_ext" in params else named)
 
         if node_types:
             params["kh_node_types"] = node_types
@@ -23537,7 +23542,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         the listing's name filter reads it, or None past ``_KH_NAME_FIRST_MAX``.
         Any connector may list them: the walks, not the connectorId, place a node."""
         found = await self._kh_v3_run("name_matches", {
-            "org_id": org_id, **name_query_params(search), "kh_cap": self._KH_NAME_FIRST_MAX + 1,
+            "org_id": org_id, "kh_stem": "", "kh_ext": "", **name_query_params(search), "kh_cap": self._KH_NAME_FIRST_MAX + 1,
         }, transaction)
         return None if len(found) > self._KH_NAME_FIRST_MAX else found
 
@@ -24295,6 +24300,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FOR kh_n IN UNION(
                 (FOR x IN {records} FILTER x.orgId == @org_id AND x.isDeleted != true
                     FILTER CONTAINS({aql_name_key("NOT_NULL(x.name, x.recordName, x.groupName)")}, @kh_search)
+                        OR {aql_file_name("NOT_NULL(x.name, x.recordName, x.groupName)", "x._key")}
                     LIMIT @kh_cap
                     RETURN x._id),
                 (FOR x IN {groups} FILTER x.orgId == @org_id AND x.isDeleted != true

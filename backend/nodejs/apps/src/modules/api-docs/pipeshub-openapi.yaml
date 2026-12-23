@@ -55900,6 +55900,8 @@ paths:
             (inclusive) after surrounding whitespace is removed, otherwise `400`.
             When provided, the endpoint searches across the entire
             node tree regardless of the current browse level.
+            A query that ends in a file ending also finds the file of that whole name (`report.pdf`).
+            Length counts UTF-16 units, so one emoji is two characters.
             A repeated `q` is joined with commas into one query, and a `q` sent as an object
             (`q[a]=b`) is refused with `400` ("Search query must be text").
           schema:
@@ -56481,6 +56483,8 @@ paths:
             (inclusive) after surrounding whitespace is removed, otherwise `400`.
             When provided, the endpoint searches across all
             descendants of the parent node.
+            A query that ends in a file ending also finds the file of that whole name (`report.pdf`).
+            Length counts UTF-16 units, so one emoji is two characters.
             A repeated `q` is joined with commas into one query, and a `q` sent as an object
             (`q[a]=b`) is refused with `400` ("Search query must be text").
           schema:
