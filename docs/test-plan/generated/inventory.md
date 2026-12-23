@@ -5346,6 +5346,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/docker-compose/tests/compose_sizing_test.sh` deployment
 - `deployment/docker-compose/tests/docling_container_state.sh` deployment
 - `deployment/docker-compose/tests/docling_offline_first_parse.sh` deployment
+- `deployment/docker-compose/tests/docstore_move_scripts_test.sh` deployment
 - `deployment/docker-compose/tests/engines_installer_test.sh` deployment
 - `deployment/docker-compose/tests/entrypoint_ownership_test.sh` deployment
 - `deployment/docker-compose/tests/footprint.sh` deployment
