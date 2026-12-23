@@ -390,6 +390,29 @@ class TestSecSc10NodeInstalls(SupplyChainCase):
         self.fx.write("web/Dockerfile", "FROM scratch\nRUN npm ci --omit=dev --ignore-scripts && npm uninstall x && npm run build\n")
         self.assertEqual(self.fx.rules(), [])
 
+    def test_sec_sc_10_an_install_that_only_writes_the_lock_passes(self) -> None:
+        self.fx.write("scripts/vendor.sh", (
+            'cd web && npm install --package-lock-only --ignore-scripts "file:x.tgz"\n'
+            "npm install --package-lock-only --ignore-scripts=false --ignore-scripts\n"
+            "npm install --no-ignore-scripts --package-lock-only --ignore-scripts\n"
+        ))
+        self.assertEqual(self.fx.rules(), [])
+
+    def test_sec_sc_10_a_lock_only_install_that_may_run_scripts_or_installs_fails(self) -> None:
+        self.fx.write("scripts/vendor.sh", (
+            "npm install --package-lock-only\n"
+            "npm install --package-lock-only=false --ignore-scripts\n"
+            "npm install --package-lock-only-ish --ignore-scripts\n"
+            "npm install --package-lock-only --ignore-scripts=false\n"
+            "npm install --package-lock-only --ignore-scripts --ignore-scripts=false\n"
+            "npm install --package-lock-only --ignore-scripts --package-lock-only=false\n"
+            "npm install --package-lock-only --ignore-scripts --no-ignore-scripts\n"
+            "npm install --package-lock-only --ignore-scripts --no-package-lock-only\n"
+            "yarn install --package-lock-only --ignore-scripts\n"
+        ))
+        findings = self.assertOnly("NODE-CI")
+        self.assertEqual(sorted(f.path for f in findings), [f"scripts/vendor.sh:{n}" for n in range(1, 10)])
+
     def test_sec_sc_10_a_lock_entry_without_integrity_fails(self) -> None:
         del self.fx.lock_json["packages"]["node_modules/left-pad"]["integrity"]
         self.fx.write_node_lock()
@@ -674,6 +697,22 @@ class TestSecSc08NoInstallScripts(SupplyChainCase):
         self.contract({}, [{"file": "web/Dockerfile", "command": "npm ci", "why": "test"}])
         findings = self.assertOnly("NODE-SCRIPTS")
         self.assertEqual([f.path for f in findings], ["web/Dockerfile:3"])
+
+    def test_sec_sc_08_a_builds_extra_file_classifies_its_own_scripts_and_installs(self) -> None:
+        self.scripted()
+        self.fx.write("web/Dockerfile", f"FROM {BASE}\nRUN npm ci\n")
+        self.assertEqual({f.path.split(":")[0] for f in self.assertOnly("NODE-SCRIPTS")},
+                         {"frontend/package-lock.json", "web/Dockerfile"})
+        self.fx.write("contracts/supply-chain/extra/install-scripts.json", json.dumps({
+            "packages": {"frontend/package-lock.json": {"esbuild": {"run": "skip", "why": "prebuilt"}}},
+            "scriptedInstalls": [{"file": "web/Dockerfile", "command": "npm ci", "why": "test"}]}))
+        self.assertEqual(sc.run_checks(self.fx.root), [])
+        # An extra entry for a script that is gone leaves the list like a shared one.
+        self.fx.write("contracts/supply-chain/extra/install-scripts.json", json.dumps({
+            "packages": {"frontend/package-lock.json": {"gone": {"run": "skip", "why": "x"}}}}))
+        stale = [f for f in sc.run_checks(self.fx.root) if "gone has no install script now" in f.message]
+        # The stale entry is reported against the file that holds it, not the shared contract.
+        self.assertEqual([f.path for f in stale], ["contracts/supply-chain/extra/install-scripts.json"])
 
     def test_sec_sc_08_a_new_package_with_an_install_script_must_be_classified(self) -> None:
         self.scripted()

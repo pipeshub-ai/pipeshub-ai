@@ -40,6 +40,7 @@ from app.services.resource_governor.shared_slots import (
     ensure_private_directory,
     sandbox_state_directory,
 )
+from app.utils.error_class import error_text
 
 __all__ = [
     "FLAG_BACKED_OFF",
@@ -296,7 +297,7 @@ class LoadLedger:
                     ensure_private_directory(self._directory)
                 except OSError as exc:
                     self._disabled = True
-                    logger.warning("sandbox load ledger: disabled (%s)", exc)
+                    logger.warning("sandbox load ledger: disabled (%s)", error_text(exc))
                     return False
                 self._dir_ready = True
             with self._lock:
@@ -323,7 +324,7 @@ class LoadLedger:
                     self._dirty = True
                 if time.monotonic() - self._flush_warned_at >= _FLUSH_WARN_EVERY_S:
                     self._flush_warned_at = time.monotonic()
-                    logger.warning("sandbox load ledger: flush failed: %s", exc)
+                    logger.warning("sandbox load ledger: flush failed: %s", error_text(exc))
                 return False
             return True
 

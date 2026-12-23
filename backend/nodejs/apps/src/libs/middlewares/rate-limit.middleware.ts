@@ -96,6 +96,67 @@ function isVerifiedServiceCall(
   }
 }
 
+let callerKeys: { key: KeyObject; algorithms: jwt.Algorithm[] }[] = [];
+
+/** Set once at boot: the keys session tokens and access tokens are signed with (a shared secret or a public key). */
+export function useCallerKeys(keys: readonly (string | undefined)[]): void {
+  callerKeys = [...new Set(keys)]
+    .filter((raw): raw is string => !!raw)
+    .map((raw) => {
+      const key = toVerificationKey(raw);
+      return { key, algorithms: algorithmsFor(key) };
+    });
+}
+
+/**
+ * The account a genuine bearer token names, for counting before any route has signed the caller in. Only the
+ * signature and the expiry are checked (no store is read), and a token that does not verify names nobody: counted by
+ * what it claims, a caller could take a fresh allowance on every request.
+ */
+function verifiedCaller(req: Request): string | undefined {
+  const header = req.headers.authorization;
+  if (typeof header !== 'string' || !header.startsWith('Bearer ')) {
+    return undefined;
+  }
+  const token = stripTokenDisplayPrefix(header.slice('Bearer '.length).trim());
+  for (const { key, algorithms } of callerKeys) {
+    try {
+      const claims = jwt.verify(token, key, { algorithms });
+      const userId: unknown =
+        typeof claims === 'object'
+          ? (claims as { userId?: unknown }).userId
+          : undefined;
+      return typeof userId === 'string' && userId !== '' ? userId : undefined;
+    } catch {
+      // Not signed with this key, or no longer valid.
+    }
+  }
+  return undefined;
+}
+
+// What Node answers outside /api: the OpenAI-style /v1, MCP and the discovery documents. Every other GET is a page of
+// the web app or one of its files.
+const SERVED_OUTSIDE_PAGES =
+  /^\/(?:api|v1|mcp|\.well-known|auth\.md)(?:\/|$)|^\/mcp-servers\/oauth\/client-metadata\.json$/i;
+
+/** A page of the web app or one of its files: refused by the limiter, a reload would show the refusal's JSON as the page. */
+const isWebAppFile = (req: Request): boolean =>
+  (req.method === 'GET' || req.method === 'HEAD') &&
+  !SERVED_OUTSIDE_PAGES.test(req.path);
+
+function globalRateLimitKey(req: Request): string {
+  const authenticatedUserReq = req as AuthenticatedUserRequest;
+  const authenticatedServiceReq = req as AuthenticatedServiceRequest;
+  if (authenticatedUserReq.user?.userId) {
+    return `user:${authenticatedUserReq.user.userId}`;
+  }
+  if (authenticatedServiceReq.tokenPayload?.orgId) {
+    return `org:${authenticatedServiceReq.tokenPayload.orgId}`;
+  }
+  const caller = verifiedCaller(req);
+  return caller === undefined ? `ip:${getClientIpKey(req)}` : `user:${caller}`;
+}
+
 // Single global rate limiter
 export function createGlobalRateLimiter(
   logger: Logger,
@@ -118,20 +179,12 @@ export function createGlobalRateLimiter(
     standardHeaders: true,
     legacyHeaders: false,
 
-    keyGenerator: (req: Request): string => {
-      const authenticatedUserReq = req as AuthenticatedUserRequest;
-      const authenticatedServiceReq = req as AuthenticatedServiceRequest;
-
-      if (authenticatedUserReq.user?.userId) {
-        return `user:${authenticatedUserReq.user.userId}`;
-      }
-      if (authenticatedServiceReq.tokenPayload?.orgId) {
-        return `org:${authenticatedServiceReq.tokenPayload.orgId}`;
-      }
-      return `ip:${getClientIpKey(req)}`;
-    },
+    keyGenerator: globalRateLimitKey,
 
     skip: (req: Request): boolean => {
+      if (isWebAppFile(req)) {
+        return true;
+      }
       if (isVerifiedCallerRoleLookup(req, serviceKey)) {
         return true;
       }
@@ -164,7 +217,7 @@ export function createGlobalRateLimiter(
 
     handler: (req: Request, res: Response): void => {
       const retryAfter = res.getHeader('Retry-After');
-      const rateLimitKey = getRateLimitKey(req);
+      const rateLimitKey = globalRateLimitKey(req);
 
       logger.warn('Rate limit exceeded', {
         key: rateLimitKey,
@@ -187,18 +240,6 @@ export function createGlobalRateLimiter(
     },
   };
 
-  function getRateLimitKey(req: Request): string {
-    const authenticatedUserReq = req as AuthenticatedUserRequest;
-    const authenticatedServiceReq = req as AuthenticatedServiceRequest;
-    if (authenticatedUserReq.user?.userId) {
-      return `user:${authenticatedUserReq.user.userId}`;
-    }
-    if (authenticatedServiceReq.tokenPayload?.orgId) {
-      return `org:${authenticatedServiceReq.tokenPayload.orgId}`;
-    }
-    return `ip:${getClientIpKey(req)}`;
-  }
-
   return rateLimit(config);
 }
 
@@ -216,6 +257,9 @@ export interface KeyedRateLimiterOptions {
   countOnlyFailures?: boolean;
   // With `countOnlyFailures`: which responses count (default: any status of 400 or more).
   isFailure?: (req: Request, res: Response) => boolean;
+  // For a limiter mounted before authentication: a token that verifies is counted for its owner, so bad tokens from an
+  // address never lock out the people who share it.
+  countVerifiedCaller?: boolean;
   // Narrows an anonymous caller's per-IP bucket, e.g. to the account it names.
   anonymousSubKey?: (req: Request) => string | undefined;
   // Writes the 429 body, for surfaces whose clients expect another shape than the REST error; returning `false` sends the REST body.
@@ -246,6 +290,7 @@ export function createKeyedRateLimiter(
     message,
     countOnlyFailures = false,
     isFailure,
+    countVerifiedCaller = false,
     anonymousSubKey,
     respond,
     code,
@@ -256,6 +301,10 @@ export function createKeyedRateLimiter(
     const authenticatedUserReq = req as AuthenticatedUserRequest;
     if (authenticatedUserReq.user?.userId) {
       return `${prefix}:user:${authenticatedUserReq.user.userId}`;
+    }
+    const caller = countVerifiedCaller ? verifiedCaller(req) : undefined;
+    if (caller !== undefined) {
+      return `${prefix}:user:${caller}`;
     }
     const ipKey = `${prefix}:ip:${getClientIpKey(req)}`;
     const subKey = anonymousSubKey?.(req);

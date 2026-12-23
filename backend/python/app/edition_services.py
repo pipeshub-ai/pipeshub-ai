@@ -224,11 +224,13 @@ def skill_store(graph_provider: "IGraphDBProvider", org_id: str, user_id: str, *
     return GraphSkillStore(graph_provider, org_id, user_id, **options)
 
 
-def skill_visible_to(doc: "Mapping[str, Any]", viewer: str | None, account_id: str | None = None) -> bool:
-    """Who may see a skill, the rule of the store `skill_store` opens."""
+def skill_visible_to(
+    doc: "Mapping[str, Any]", viewer: str | None, account_id: str | None = None, teams: "Iterable[str]" = (),
+) -> bool:
+    """Who may see a skill, the rule of the store `skill_store` opens (`teams`: the viewer's, for team shares)."""
     from app.agents.agent_loop.skills.graph_store import skill_visible_to as rule
 
-    return rule(doc, viewer, account_id)
+    return rule(doc, viewer, account_id, teams)
 
 
 async def skills_shown_with_an_agent(
@@ -247,7 +249,7 @@ def get_data_entities_processor_cls():
 
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
     from fastapi import FastAPI, Request
     from langchain_core.embeddings import Embeddings
@@ -315,18 +317,23 @@ async def shared_connector_instances(graph_provider: "IGraphDBProvider", user_id
 
 async def skill_offer_store(
     graph: "IGraphDBProvider", org_id: str, viewers: tuple[str | None, ...], assigned: frozenset[str],
-    agent_key: str | None,
+    agent_key: str | None, *, teams: "Iterable[str]" = (),
 ) -> "GraphSkillStore":
     """The store a run's skill offer reads (``skills.offer.offered_skills``): what a run of the agent ``agent_key``,
-    which assigns ``assigned``, by the person stamped under ``viewers`` may be offered. OSS: the person's own skills
-    and every skill the agent assigns."""
+    which assigns ``assigned``, by the person stamped under ``viewers``, in ``teams``, may be offered. OSS: the
+    person's own skills, those shared with them and every skill the agent assigns while the agent's owner can
+    still see it."""
     from app.agents.agent_loop.skills.graph_store import (
         GraphSkillStore,
         SkillVisibility,
     )
+    from app.agents.agent_loop.skills.manager_factory import agent_grant
     from app.agents.agent_loop.skills.offer import OFFER_READER_IDENTITY
 
-    return GraphSkillStore(graph, org_id, OFFER_READER_IDENTITY, visibility=SkillVisibility.of(viewers, shared=assigned))
+    return GraphSkillStore(
+        graph, org_id, OFFER_READER_IDENTITY, visibility=SkillVisibility.of(viewers, shared=assigned, teams=teams),
+        **(await agent_grant(graph, org_id, agent_key) if assigned else {}),
+    )
 
 
 def configure_app(app: "FastAPI", service: str) -> None:

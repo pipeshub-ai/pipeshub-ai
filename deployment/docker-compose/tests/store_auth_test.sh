@@ -32,7 +32,7 @@ PASS=0; FAIL=0
 pass() { printf "  ok   - %s\n" "$1"; PASS=$((PASS + 1)); }
 fail() { printf "  FAIL - %s\n" "$1"; FAIL=$((FAIL + 1)); }
 expect() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
-rand() { LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c "$1"; }
+rand() { ( set +o pipefail; LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c "$1" ); }  # tr never ends: head must stop it
 
 cat >"$WORK/.env" <<EOF
 COMPOSE_PROJECT_NAME=$PROJECT

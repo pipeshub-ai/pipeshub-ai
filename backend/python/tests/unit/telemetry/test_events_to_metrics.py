@@ -134,6 +134,8 @@ def catalog_numbers() -> set[str]:
         ("record.property_sweep.row_processed", {"outcome": "t_written"}, 'pipeshub_record_property_sweep_rows_total{outcome="t_written"}', 1),
         ("record.property_sweep.lap_finished", {"kind": "walk", "outcome": "t_done"},
          'pipeshub_record_property_sweep_laps_total{kind="walk",outcome="t_done"}', 1),
+        ("message.envelope.accepted_late", {"topic": "t_topic4", "event_type": "newRecord"},
+         'pipeshub_envelope_late_accepted_total{event_type="newRecord",topic="t_topic4"}', 1),
         ("message.envelope.expired", {"topic": "t_topic3", "event_type": "newRecord"},
          'pipeshub_envelope_stale_by_type_total{event_type="newRecord",topic="t_topic3"}', 1),
         ("document.indexed", {"status": "ok", "connector": "t_conn", "org_id": "t_org", "kb_id": "none", "mime_type": "application/pdf"},

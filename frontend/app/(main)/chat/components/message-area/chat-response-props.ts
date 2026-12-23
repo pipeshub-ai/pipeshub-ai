@@ -146,6 +146,7 @@ export function chatResponseProps(
     truncatedBy: pair.truncatedBy,
     budgetScope: pair.budgetScope,
     notFound: pair.notFound,
+    sourceRemoved: pair.sourceRemoved,
     limits: pair.limits,
     streamError: pair.streamError,
     searchDegraded: pair.searchDegraded,

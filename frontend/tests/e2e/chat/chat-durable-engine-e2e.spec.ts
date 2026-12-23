@@ -223,7 +223,7 @@ test.describe('Chat — a durable engine run end to end (E2E2, needs deployment/
 
     await releaseUntilFinished(page, model, apiContext, { sessionId, runId }, 240_000);
     await expect(page.getByText(summary).first()).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByRole('button', { name: 'Download artifact' })).toHaveCount(1);
+    await expect(page.getByRole('button', { name: 'Download q3-report.csv' })).toHaveCount(1);
     if ((await header.getAttribute('aria-expanded')) === 'false') await header.click();
     await expect(changedFile(page, 'q3-report.csv')).toContainText('added');
     const done = await effects(saas);
@@ -250,7 +250,7 @@ test.describe('Chat — a durable engine run end to end (E2E2, needs deployment/
     const job = page.getByTestId('job-card').first();
     await expect(decidedAsk(job)).toHaveCount(1);
     await expect(job.getByTestId('approval-card').getByRole('button')).toHaveCount(0);
-    const download = page.getByRole('button', { name: 'Download artifact' });
+    const download = page.getByRole('button', { name: 'Download q3-report.csv' });
     await expect(download).toHaveCount(1);
     const [file] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), download.click()]);
     expect(file.suggestedFilename()).toBe('q3-report.csv');
@@ -269,7 +269,8 @@ test.describe('Chat — a durable engine run end to end (E2E2, needs deployment/
     );
     await chatInput(page).press('Enter');
     // The second hand-off's file exists only if its engine found the first one's: its card is the turn's second.
-    await expect(page.getByRole('button', { name: 'Download artifact' })).toHaveCount(2, { timeout: 240_000 });
+    await expect(page.getByRole('button', { name: 'Download seen-q3.txt' })).toHaveCount(1, { timeout: 240_000 });
+    await expect(download).toHaveCount(1);
 
     // DE-3: restoring an older workspace version adds a new one. The second card shows when its job publishes the
     // file, a moment before the turn joins the job and merges its workspace, so the merge is waited for, not assumed.
@@ -339,7 +340,7 @@ test.describe('Chat — a durable engine run end to end (E2E2, needs deployment/
 
     await releaseUntilFinished(page, model, apiContext, { sessionId, runId }, 420_000);
     await expect(page.getByText(summary).first()).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByRole('button', { name: 'Download artifact' })).toHaveCount(1);
+    await expect(page.getByRole('button', { name: 'Download q4-report.csv' })).toHaveCount(1);
     const ran = await effects(saas);
     expect(ran.length, `the write ran once across both attempts: ${JSON.stringify(ran)}`).toBe(1);
 
