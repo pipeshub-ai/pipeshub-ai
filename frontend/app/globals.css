@@ -836,6 +836,7 @@ body {
 }
 .selection-tray .selection-tray-action:disabled {
   cursor: not-allowed;
+  opacity: 0.5;
 }
 @media (prefers-reduced-motion: reduce) {
   .selection-tray,

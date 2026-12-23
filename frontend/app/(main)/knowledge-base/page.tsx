@@ -121,7 +121,6 @@ import { fetchAppDirectChildren } from './utils/fetch-app-direct-children';
 import {
   resolveHubNodeNotFoundNavigation,
   resolvePostDeleteNavigation,
-  shouldSilentlyRecoverHubNotFound,
 } from './utils/post-delete-navigation';
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
@@ -868,10 +867,11 @@ function KnowledgeBasePageContent() {
         }, 1000);
         return;
       }
-      // A view too large to list answers 422 with the sentence to show; asking again cannot change that.
+      // A view too large to list answers 422 with the sentence to show; asking again cannot change that, nor a 404.
       const refused = isProcessedError(error) && error.statusCode === 422;
-      setAllRecordsRefused(refused);
-      setAllRecordsTableError(refused ? error.message : t('kb.allRecordsLoadFailed'));
+      const gone = isProcessedError(error) && error.statusCode === 404;
+      setAllRecordsRefused(refused || gone);
+      setAllRecordsTableError(gone ? t('accessNotice.noAccess.title') : refused ? error.message : t('kb.allRecordsLoadFailed'));
     } finally {
       if (
         allRecordsFetchRef.current === controller &&
@@ -1032,21 +1032,11 @@ function KnowledgeBasePageContent() {
           currentPagination
         );
 
-        const urlNodeIdForFetch =
-          searchParams.get('nodeId') ?? searchParams.get('folderId');
-        const tableSnapshot = useKnowledgeBaseStore.getState().tableData;
-        const suppressNotFoundToast = shouldSilentlyRecoverHubNotFound({
-          failedNodeId: nodeId,
-          urlNodeId: urlNodeIdForFetch,
-          tableData: tableSnapshot,
-          pendingSilentNotFoundNodeIds: pendingSilentNotFoundNodeIdsRef.current,
-        });
-
         const data = await KnowledgeHubApi.loadFolderData(
           nodeType as NodeType,
           nodeId,
           params,
-          { suppressErrorToast: suppressNotFoundToast, background: statusOnly, signal: controller.signal }
+          { background: statusOnly, signal: controller.signal }
         );
         if (controller.signal.aborted || !stillSignedIn() || stale()) return;
 
@@ -1142,7 +1132,10 @@ function KnowledgeBasePageContent() {
           useKnowledgeBaseStore.getState().purgeDeletedIdsFromSidebarChildrenCaches([nodeId]);
           const td = useKnowledgeBaseStore.getState().tableData;
           const urlNodeId = searchParams.get('nodeId') ?? searchParams.get('folderId');
-          pendingSilentNotFoundNodeIdsRef.current.delete(nodeId);
+          // Silent only for what this user just deleted; anyone else learns why the page they had open went away.
+          if (!pendingSilentNotFoundNodeIdsRef.current.delete(nodeId)) {
+            toast.error(t('accessNotice.noAccess.title'), { description: t('accessNotice.noAccess.body') });
+          }
 
           const nav = resolveHubNodeNotFoundNavigation(nodeId, {
             breadcrumbs: td?.breadcrumbs ?? null,
@@ -3437,7 +3430,7 @@ function KnowledgeBasePageContent() {
           : ((nodeId && tableData?.breadcrumbs) ||
             (!nodeId &&
               hasCollections &&
-              ((tableData?.items?.length ?? 0) > 0 || hasActiveFilters || hasSearchQuery)))) && (
+              ((tableData?.items?.length ?? 0) > 0 || hasActiveFilters || hasSearchQuery || isSearchOpen)))) && (
           <>
             <Header
               pageViewMode={pageViewMode}

@@ -2383,7 +2383,8 @@
       "remove": "Ausgewählte Tools von {{name}} entfernen",
       "unknown": "Tools"
     },
-    "copyFailed": "Kopieren nicht möglich. Markieren Sie den Text und kopieren Sie ihn manuell."
+    "copyFailed": "Kopieren nicht möglich. Markieren Sie den Text und kopieren Sie ihn manuell.",
+    "shareChat": "Chat teilen"
   },
   "workspaceMenu": {
     "appearance": "Darstellung",
@@ -7817,7 +7818,8 @@
     "forceReindexDescription": "Das Dokument wird von Grund auf neu indexiert. Dabei können zusätzliche Kosten entstehen. Verwenden Sie diese Option, wenn Suchergebnisse veraltet sind oder das Dokument trotz abgeschlossener Indexierung nicht durchsuchbar ist.",
     "deleteRecord": "Datensatz löschen",
     "previewConversionFailed": "Konvertierung für die Vorschau fehlgeschlagen. Sie können die Datei weiterhin herunterladen.",
-    "missingRecordId": "Datensatz-ID fehlt"
+    "missingRecordId": "Datensatz-ID fehlt",
+    "deleteFailed": "Der Datensatz konnte nicht gelöscht werden"
   },
   "oauthConsent": {
     "workspace": "Arbeitsbereich: {{name}}",

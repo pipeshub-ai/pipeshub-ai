@@ -223,7 +223,7 @@ export const KnowledgeHubApi = {
     nodeId: string,
     params?: Partial<KnowledgeHubQueryParams>,
     /** `background`: a refresh nobody asked for; it shows no error and is not retried here (its caller asks again later). */
-    options?: { suppressErrorToast?: boolean; quietRefusals?: boolean; quietBadRequest?: boolean; background?: boolean; signal?: AbortSignal }
+    options?: { quietRefusals?: boolean; quietBadRequest?: boolean; background?: boolean; signal?: AbortSignal }
   ) {
     const { data } = await getRetryingBusy<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes/${nodeType}/${nodeId}`,
@@ -235,9 +235,9 @@ export const KnowledgeHubApi = {
           ...params,
         },
         signal: options?.signal,
-        suppressErrorToast: options?.background ||
-          (options?.suppressErrorToast ||
-          options?.quietRefusals ? quietListingRefusals(params?.cursor, options.quietBadRequest) : quietRejectedCursor(params?.cursor)),
+        // A 404 (deleted, or access removed) is told by the page in its own words.
+        suppressErrorToast: options?.background || ((e: ProcessedError) => e.statusCode === 404 ||
+          (options?.quietRefusals ? quietListingRefusals(params?.cursor, options.quietBadRequest) : quietRejectedCursor(params?.cursor))(e)),
       },
       // The All Records table counts a 503 down on screen and asks again itself.
       options?.quietRefusals || options?.background ? 0 : BUSY_RETRIES

@@ -2383,7 +2383,8 @@
       "remove": "Remove the tools picked from {{name}}",
       "unknown": "Tools"
     },
-    "copyFailed": "Couldn't copy. Select the text and copy it manually."
+    "copyFailed": "Couldn't copy. Select the text and copy it manually.",
+    "shareChat": "Share chat"
   },
   "workspaceMenu": {
     "appearance": "Appearance",
@@ -7817,7 +7818,8 @@
       }
     },
     "previewConversionFailed": "Preview conversion failed. You can still download the file.",
-    "missingRecordId": "Missing record id"
+    "missingRecordId": "Missing record id",
+    "deleteFailed": "Couldn't delete this record"
   },
   "oauthConsent": {
     "workspace": "Workspace: {{name}}",

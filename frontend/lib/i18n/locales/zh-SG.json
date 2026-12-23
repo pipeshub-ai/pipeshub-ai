@@ -2385,7 +2385,8 @@
       "remove": "移除从 {{name}} 选择的工具",
       "unknown": "工具"
     },
-    "copyFailed": "无法复制。请选中文本后手动复制。"
+    "copyFailed": "无法复制。请选中文本后手动复制。",
+    "shareChat": "分享聊天"
   },
   "workspaceMenu": {
     "appearance": "外观",
@@ -7787,7 +7788,8 @@
       }
     },
     "previewConversionFailed": "预览转换失败。您仍然可以下载该文件。",
-    "missingRecordId": "缺少记录 ID"
+    "missingRecordId": "缺少记录 ID",
+    "deleteFailed": "无法删除此记录"
   },
   "oauthConsent": {
     "workspace": "工作区：{{name}}",
