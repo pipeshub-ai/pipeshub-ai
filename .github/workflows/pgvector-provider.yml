@@ -30,6 +30,8 @@ on:
       - 'backend/python/tests/support/wire_serialisers.py'
       - 'backend/python/app/modules/pipeline/leases.py'
       - 'backend/python/tests/integration/vector_db/test_pgvector_*.py'
+      # Search's scope path (SEARCH_CONTAINER_FILTER) decides what the serving search reads.
+      - 'backend/python/app/modules/retrieval/retrieval_service.py'
       - 'backend/python/tests/integration/vector_db/test_org_delete_contract.py'
       - 'backend/python/tests/integration/vector_db/test_connector_purge_slices.py'
       - 'backend/python/app/modules/indexing/run.py'

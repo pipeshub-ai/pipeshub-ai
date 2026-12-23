@@ -237,7 +237,9 @@ async def _both(corpus: _Corpus, access: _Access, limit: int) -> tuple[dict, dic
     reference = await _search(_service(_FakeStore(list(corpus.points)), _graph(access), containers=False), limit)
     mod.narrow_access_memo.clear()
     store = _FakeStore(list(corpus.points))
-    candidate = await _search(_service(store, _graph(access)), limit)
+    graph = _graph(access)
+    candidate = await _search(_service(store, graph), limit)
+    graph.get_accessible_containers.assert_awaited()  # the candidate took the container path, or the comparison is empty
     return reference, candidate, store
 
 

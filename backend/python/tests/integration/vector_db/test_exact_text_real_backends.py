@@ -148,6 +148,8 @@ async def _exact(retrieval: RetrievalService, command: str) -> tuple[list[str], 
     outcome = await run_index_pattern_match(
         [plan_command(command)], retrieval, user_id="u1", org_id=ORG, filters=None, logger_instance=LOG,
     )
+    # every arm asks the store for containers: it serves them (containers_on) or declines, so each arm takes its route
+    retrieval.graph_provider.get_accessible_containers.assert_awaited()
     return [h["virtual_record_id"] for h in outcome.hits[0]], outcome.capped
 
 

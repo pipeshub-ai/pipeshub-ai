@@ -572,6 +572,9 @@ class TestTheSearchApi:
         finally:
             mod.narrow_access_memo.clear()
 
+        # the container page was read first and judged short, so the fallback this test names really ran
+        service.graph_provider.get_accessible_containers.assert_awaited()
+        service._narrow_shortfall.assert_called()
         assert "unlisted" not in _order(response)
         assert _order(response) == ["gh0", "gh1", "chat-a", "gh2", "gh3"]
 
