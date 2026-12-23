@@ -5,6 +5,7 @@ import {
   ConversationRepository,
   setConversationRepository,
 } from '../../../../src/libs/repositories/conversation';
+import { asOfItsOwner } from '../../../../src/libs/repositories/conversation/chat-files';
 
 const REF = {
   orgId: '507f1f77bcf86cd799439011',
@@ -139,6 +140,27 @@ describe('HarnessHistorySource', () => {
     ]);
     const { messages } = await new HarnessHistorySource().read(REF as never, {} as never);
     expect(messages.map((m) => m.turns[0]!['sender'] ?? null)).to.deep.equal([null, null, `p_${BOB}`, `p_${BOB}`, `p_${BOB}`]);
+  });
+
+  it('keeps the rows a chat was copied with as those of the owner of their time, once that chat was handed over', async () => {
+    const OWNER = '507f1f77bcf86cd799439041';
+    const EARLIER = '507f1f77bcf86cd799439043';
+    const ASKER = '507f1f77bcf86cd799439042';
+    const rows = [
+      { seq: 1, messageType: 'user_query', content: 'a', copied: true },
+      { seq: 2, messageType: 'bot_response', content: 'b', copied: true },
+      { seq: 3, messageType: 'user_query', content: 'c', authorUserId: EARLIER, copied: true },
+      { seq: 4, messageType: 'bot_response', content: 'd', requestedBy: ASKER, copied: true },
+      { seq: 5, messageType: 'user_query', content: 'e' },
+    ];
+    const row = stubLedgerRow({ nextSeq: 5 })!;
+    const repo = repository({ ...row, session: { ...row.session, userId: OWNER } } as never, []);
+    const chat = { ownerId: OWNER, handedOver: [{ from: EARLIER, seq: 4 }] };
+    repo.listMessages.callsFake(async (_id: string, read: { withSenders?: boolean }) =>
+      rows.map((dto) => ({ dto: asOfItsOwner(dto, chat, read.withSenders) })),
+    );
+    const { messages } = await new HarnessHistorySource().read(REF as never, {} as never);
+    expect(messages.map((m) => m.turns[0]!['sender'] ?? null)).to.deep.equal([...Array<string>(4).fill(`p_${EARLIER}`), null]);
   });
 
   it('PERF-E3: with the counter and ledger its transaction holds, reads the messages only', async () => {
