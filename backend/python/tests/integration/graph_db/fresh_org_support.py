@@ -304,7 +304,7 @@ async def a_new_account_takes_nothing_of_a_removed_one(graph: Any, org_id: str) 
     collections, grants or teams. A user of that address in another org is not touched."""
     run = uuid.uuid4().hex[:10]
     first, second, email = f"uid-first-{run}", f"uid-second-{run}", f"again-{run}@example.com"
-    other_org, stranger = f"org-else-{run}", f"else-{run}"
+    other_org, stranger = uuid.uuid4().hex[:24], f"else-{run}"  # 24 hex digits: PostgreSQL refuses any other org id
     events = _worker(graph)
     users, apps, permission = CollectionNames.USERS.value, CollectionNames.APPS.value, CollectionNames.PERMISSION.value
 
