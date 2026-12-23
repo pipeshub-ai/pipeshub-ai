@@ -629,32 +629,23 @@ class TestJiraSiteAndProjectIdentity:
 
     @pytest.mark.parametrize("base_url", ["http://169.254.169.254", "https://jira.internal.example"])
     async def test_tc_jira_reg_011_a_base_url_that_is_not_an_atlassian_site_is_refused(
-        self, pipeshub_client: PipeshubClient, graph_provider: GraphProviderProtocol, base_url: str,
+        self, pipeshub_client: PipeshubClient, base_url: str,
     ) -> None:
         """TC-JIRA-REG-011: the email and API token are sent to the base URL itself, so a
-        connector pointed anywhere but the Atlassian site must not start."""
+        connector pointed anywhere but the Atlassian site must not be saved."""
         auth = {**_jira_auth_config(), "baseUrl": base_url}
-        instance = pipeshub_client.create_connector(
-            connector_type="Jira", instance_name=f"jira-reg-url-{JIRA_IT_RUN_ID}-{uuid.uuid4().hex[:6]}",
-            scope="team", config={"auth": auth, "filters": _sync_filters()}, auth_type="API_TOKEN",
-        )
-        connector_id = instance.connector_id
+        name = f"jira-reg-url-{JIRA_IT_RUN_ID}-{uuid.uuid4().hex[:6]}"
+        accepted = None
         try:
-            refused: Optional[str] = None
-            try:
-                pipeshub_client.toggle_sync(connector_id, enable=True)
-            except PipeshubClientError as e:
-                refused = str(e)
-            assert refused is not None, f"turning sync on was accepted for {base_url}"
-            assert "must be your Atlassian site" in refused, f"refused for another reason: {refused}"
-            pipeshub_client.wait(20)
-            assert await graph_provider.count_records(connector_id) == 0, "the connector synced from that URL"
+            with pytest.raises(PipeshubClientError, match="HTTP 400 .*must be your Atlassian site"):
+                accepted = pipeshub_client.create_connector(
+                    connector_type="Jira", instance_name=name,
+                    scope="team", config={"auth": auth, "filters": _sync_filters()}, auth_type="API_TOKEN",
+                )
+            assert not pipeshub_client.list_connectors(search=name)["connectors"], "the refused connector was stored"
         finally:
-            try:
-                pipeshub_client.toggle_sync(connector_id, enable=False)
-            except PipeshubClientError:
-                pass
-            pipeshub_client.delete_connector(connector_id)
+            if accepted is not None:
+                pipeshub_client.delete_connector(accepted.connector_id)
 
     @pytest.mark.skipif(not TRASH_KEY, reason="JIRA_IT_TRASH_PROJECT_KEY is not set")
     async def test_tc_jira_reg_018_a_trashed_project_is_removed_and_restored(
