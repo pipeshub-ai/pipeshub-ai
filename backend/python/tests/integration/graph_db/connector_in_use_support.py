@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import secrets
 import uuid
 from typing import TYPE_CHECKING
 
@@ -43,7 +44,7 @@ _CONNECTORS = {
 
 async def check(graph: IGraphDBProvider) -> None:
     run = uuid.uuid4().hex[:10]
-    org = f"org-inuse-{run}"
+    org = secrets.token_hex(12)  # the only shape PostgreSQL takes
     now = get_epoch_timestamp_in_ms()
     stamps = {"createdAtTimestamp": now, "updatedAtTimestamp": now}
     seeded: dict[str, list[str]] = {ORGS: [org], USERS: [], APPS: [], AGENTS: [], KNOWLEDGE: []}
