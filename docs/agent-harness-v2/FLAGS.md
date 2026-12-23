@@ -765,6 +765,7 @@ so C-16 can tell "not a flag" from "forgotten".
 | `SANDBOX_BROKER_COMPONENT_KEY` | env | key material: the sandbox broker's own key, held by Node and the broker (ADR-KEY-02); install.sh generates it |
 | `EGRESS_PROXY_COMPONENT_KEY_PREVIOUS` | env | key material: the egress proxy's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02) |
 | `SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS` | env | key material: the sandbox broker's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02) |
+| `PG_CORE_CONNECTORS_URL` | env | deployment: the connector service's PostgreSQL login, which the sync point step of a SECRET_KEY rotation uses (ADR-KEY-01); unset, the process's own login |
 
 ## Deep-run defaults (WP-62, not flags)
 

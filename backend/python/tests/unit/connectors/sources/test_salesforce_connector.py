@@ -128,6 +128,10 @@ def _make_connector() -> SalesforceConnector:
         connector_id="conn-sf-1",
     )
     connector.salesforce_instance_url = "https://myinstance.salesforce.com"
+    # No checkpoints stored: the writers' owed-backfill bookkeeping reads them.
+    connector.records_sync_point = MagicMock(
+        read_sync_point=AsyncMock(return_value={}), update_sync_point=AsyncMock(),
+    )
     return connector
 
 
@@ -1129,8 +1133,11 @@ class TestCaseStateCategory:
         assert record.status == status
 
     def test_the_case_queries_select_is_closed(self) -> None:
-        source = inspect.getsource(SalesforceConnector)
-        assert source.count("SystemModstamp, IsClosed FROM Case") == 2
+        from app.connectors.sources.salesforce.steps import CASE_SOQL
+
+        # The sync's query and the reindex freshness check's.
+        assert CASE_SOQL.endswith("SystemModstamp, IsClosed FROM Case")
+        assert inspect.getsource(SalesforceConnector).count("SystemModstamp, IsClosed FROM Case") == 1
 
 
 # ===========================================================================
@@ -5577,7 +5584,8 @@ class TestRunSyncIncrementalPaths:
 
             # Step 11.5 (getDeleted) is covered by the deletions module's own tests.
             deletions = MagicMock()
-            deletions.run = AsyncMock()
+            deletions.run_one = AsyncMock()
+            deletions.release_held_account_groups = AsyncMock()
             connector._deletions = MagicMock(return_value=deletions)
 
             await connector.run_sync()
@@ -5586,7 +5594,9 @@ class TestRunSyncIncrementalPaths:
             assert any("LastModifiedDate" in q for q in soql_calls), (
                 "Expected at least one incremental SOQL with LastModifiedDate filter"
             )
-            deletions.run.assert_awaited_once()
+            from app.connectors.sources.salesforce.deletions import TRACKED
+            assert [c.args[1] for c in deletions.run_one.await_args_list] == list(TRACKED)
+            deletions.release_held_account_groups.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_run_sync_full_paths_when_no_sync_points(self):
@@ -8903,7 +8913,8 @@ class TestRunSyncDateFilterWrapping:
             connector.records_sync_point.update_sync_point = AsyncMock()
             # Step 11.5 (getDeleted) is covered by the deletions module's own tests.
             deletions = MagicMock()
-            deletions.run = AsyncMock()
+            deletions.run_one = AsyncMock()
+            deletions.release_held_account_groups = AsyncMock()
             connector._deletions = MagicMock(return_value=deletions)
 
             await connector.run_sync()
@@ -9036,6 +9047,34 @@ class TestSyncAccountsNewAccountTracking:
         })
         ids = await connector._sync_accounts(_async_iter_pages([account]))
         assert "001000000000001AAA" in ids
+
+    @pytest.mark.asyncio
+    async def test_a_new_account_s_children_are_owed_before_a_later_page_fails(self) -> None:
+        connector = _make_connector()
+        mock_tx = connector.data_entities_processor.data_store_provider.transaction.return_value
+        mock_tx.get_all_orgs = AsyncMock(return_value=[])
+        connector.records_sync_point.read_sync_point = AsyncMock(
+            side_effect=lambda key: {"lastSyncTimestamp": 1} if key in ("tasks", "files") else {},
+        )
+
+        def account(n: int) -> SalesforceAccount:
+            return SalesforceAccount.model_validate({
+                "Id": f"00100000000000{n}AAA", "Name": f"Co {n}", "Opportunities": {"records": []},
+            })
+
+        async def pages() -> AsyncIterator[list[SalesforceAccount]]:
+            yield [account(1)]
+            yield [account(2)]
+            raise RuntimeError("the third page could not be read")
+
+        with pytest.raises(RuntimeError):
+            await connector._sync_accounts(pages())
+
+        owed = [c.args[1] for c in connector.records_sync_point.update_sync_point.await_args_list
+                if c.args[0] == "owed_parent_backfill"]
+        # One write per page, each naming only that page's account.
+        assert owed[0] == {"Task": ["001000000000001AAA"], "ContentVersion": ["001000000000001AAA"]}
+        assert owed[-1] == {"Task": ["001000000000002AAA"], "ContentVersion": ["001000000000002AAA"]}
 
 
 class TestProcessTaskRecordSerializeError:

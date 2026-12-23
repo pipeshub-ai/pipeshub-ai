@@ -353,7 +353,7 @@ async def refuse_unreadable_scope(
         log_failure(log, "turn_scope.check_failed", exc)
         return
     if unreadable is not None:
-        raise TurnScopeRefused(*unreadable)
+        raise TurnScopeRefused(*unreadable, error_class="bad_request")
 
 
 @dataclass

@@ -352,13 +352,13 @@ class TestFetchRecordToolParsesOnDemand:
             )
 
         sender.send_message.assert_awaited_once()
-        # Still being prepared is the typed not-ready answer (as KN-09's still indexing), not a failed call.
+        # Not a failure: a parse can outlast many reads, and three failures in a row block the tool for the turn.
         assert output.success is True
         body = json.loads(output.data)
         assert body["status"] == "index_not_ready" and body["records"][0]["recordId"] == PR_ID
-        assert "being prepared" in body["message"] and "Content being prepared" in body["message"]
-        assert f"Name: {PR_NAME}" in body["message"]
-        assert "stays unindexed" not in body["message"]
+        assert body["records"][0]["waitedSeconds"] >= 0
+        assert "Content being prepared" in body["message"] and f"Name: {PR_NAME}" in body["message"]
+        assert "stays unindexed" not in body["message"] and "cannot be read" not in body["message"]
 
     async def test_a_record_that_becomes_ready_is_read_with_citations(self) -> None:
         queued = _doc(ProgressStatus.QUEUED.value) | {"contentRev": "rev-1"}

@@ -24,7 +24,12 @@ import { ErrorMetadata, withCause } from '../../../libs/errors/base.error';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { storageCause } from '../providers/vendor-failure';
 import { createReadStream } from 'fs';
-import { STORAGE_WRITE_FAILED_MESSAGE } from '../constants/constants';
+import {
+  STORAGE_WRITE_FAILED_MESSAGE,
+  storageEtcdPaths,
+} from '../constants/constants';
+import type { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
+import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 import fs from 'fs';
 import { StorageServiceAdapter } from '../adapter/base-storage.adapter';
 import {
@@ -77,6 +82,57 @@ export function encodeRFC5987(str: string): string {
     .replace(/\(/g, '%28')
     .replace(/\)/g, '%29')
     .replace(/\*/g, '%2A');
+}
+
+/** The longest name a download is saved under, extension included (UTF-16 units, as the validators count). */
+export const DOWNLOAD_NAME_MAX_LENGTH = 255;
+
+/** `name` without control characters (CR/LF), double quotes as `_` (what browsers saved them as on the stream download), trimmed. */
+function strippedName(name: string): string {
+  return (
+    name
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u001f\u007f]/g, '')
+      .replace(/"/g, '_')
+      .trim()
+  );
+}
+
+/** `text` cut to `max` UTF-16 units, never between the halves of a surrogate pair (an emoji). */
+function truncated(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const end = /[\uD800-\uDBFF]/.test(text.charAt(max - 1)) ? max - 1 : max;
+  return text.slice(0, end).trimEnd();
+}
+
+/**
+ * A record name fit to send as a download's `fileName`: stripped as `downloadBaseName` strips it and at most
+ * `DOWNLOAD_NAME_MAX_LENGTH` long. Undefined when nothing is left, so no empty name is ever sent.
+ */
+export function downloadNameToSend(name: string): string | undefined {
+  const clean = truncated(strippedName(name), DOWNLOAD_NAME_MAX_LENGTH);
+  return clean === '' ? undefined : clean;
+}
+
+/**
+ * The name a browser saves a download under, without the stored extension: every provider appends
+ * `document.extension` itself, so `report.pdf` stays `report.pdf`, not `report.pdf.pdf`. Control characters
+ * (CR/LF) are dropped, double quotes become `_`, and the base is cut so that it and the extension fit `DOWNLOAD_NAME_MAX_LENGTH`.
+ * Undefined when nothing is left.
+ */
+export function downloadBaseName(
+  name: string,
+  extension: string | undefined,
+): string | undefined {
+  const clean = strippedName(name);
+  const suffix = extension ?? '';
+  const base = truncated(
+    suffix !== '' && clean.toLowerCase().endsWith(suffix.toLowerCase())
+      ? clean.slice(0, -suffix.length)
+      : clean,
+    Math.max(1, DOWNLOAD_NAME_MAX_LENGTH - suffix.length),
+  );
+  return base === '' ? undefined : base;
 }
 
 async function getDocumentInfoFromDb(
@@ -455,6 +511,16 @@ export function getBaseUrl(url: string): string | undefined {
   return baseUrl;
 }
 
+/** The storage type saved at `/services/storage`, or undefined when none is (which means local). */
+export async function savedStorageType(
+  keyValueStoreService: Pick<KeyValueStoreService, 'get'>,
+): Promise<string | undefined> {
+  const { storageType } = parseKvObject(
+    (await keyValueStoreService.get<string>(storageEtcdPaths)) || '{}',
+  ) as { storageType?: string };
+  return storageType ?? undefined;
+}
+
 export function getStorageVendor(storageType: string): StorageVendor {
   switch (storageType) {
     case 's3':
@@ -512,6 +578,8 @@ export function serveFileFromLocalStorage(
   version?: number,
   ifMatch?: string,
   rangeHeader?: string,
+  ifRange?: string,
+  fileName?: string,
 ) {
   const localFilePath =
     version !== undefined
@@ -585,7 +653,12 @@ export function serveFileFromLocalStorage(
   res.setHeader('Accept-Ranges', 'bytes');
 
   // One range of the same open file; the ETag above names exactly these bytes.
-  const range = parseByteRange(rangeHeader, size);
+  // With If-Range, only while it names this file by its strong tag; else the whole file (RFC 9110 13.1.5).
+  // A date never matches: no Last-Modified is sent.
+  const range =
+    ifRange === undefined || ifRange.trim() === `"${etag}"`
+      ? parseByteRange(rangeHeader, size)
+      : null;
   if (range === 'unsatisfiable') {
     fs.closeSync(fd);
     res.status(416);
@@ -598,7 +671,9 @@ export function serveFileFromLocalStorage(
   const mimeType = getMimeType(document.extension);
 
   // Encode filename for Content-Disposition header
-  const fullName = `${document.documentName}${document.extension}`;
+  // A stored document may lack an extension, whatever the schema type says.
+  const stored: { extension?: string } = document;
+  const fullName = `${fileName ?? document.documentName}${stored.extension ?? ''}`;
   const filenameStar = encodeRFC5987(fullName);
 
   setUntrustedContentHeaders(

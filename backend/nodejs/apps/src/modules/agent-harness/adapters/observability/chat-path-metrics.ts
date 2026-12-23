@@ -1,11 +1,22 @@
 import { createHash } from 'crypto';
 import { opsMetrics } from '../../../../libs/metrics';
-import { ChatPathMetrics } from '../../ports/chat-path-metrics';
+import {
+  CHAT_PATHS,
+  CHAT_SURFACES,
+  CHAT_TURN_OUTCOMES,
+  ChatPathMetrics,
+} from '../../ports/chat-path-metrics';
 
 const turns = opsMetrics.createCounter({
   name: 'pipeshub_agent_chat_turns_total',
   help: "Chat turns ended, by path (legacy: today's loop; durable: the harness), surface and outcome",
   labelNames: ['path', 'surface', 'outcome'],
+  // At 0 from the start, so increase() sees the first failed, cancelled or disconnected turn.
+  zeroSeries: CHAT_PATHS.flatMap((path) =>
+    CHAT_SURFACES.flatMap((surface) =>
+      CHAT_TURN_OUTCOMES.map((outcome) => ({ path, surface, outcome })),
+    ),
+  ),
 });
 
 const duration = opsMetrics.createHistogram({

@@ -13,7 +13,7 @@ from app.services.llm_gateway.fleet_breaker import (
     FleetBreaker,
     provider_pk,
 )
-from app.services.llm_gateway.fleet_hold import HoldKeeper
+from app.services.llm_gateway.fleet_hold import HoldEntry, HoldKeeper
 from tests.support.gateway_world import GatewayWorld, patch_gateway_ceiling
 
 pytestmark = pytest.mark.timeout(600)
@@ -127,3 +127,23 @@ async def test_a_poison_document_alone_in_its_class_ends_after_three_sends(fleet
     assert outcomes["doc-poison"].status == "FAILED"
     assert world.provider.requests["doc-poison"] == 3, "it ends at its third send"
     assert "3 times" in (outcomes["doc-poison"].reason or "")
+
+
+async def test_a_flapping_provider_mails_one_episode_a_day(fleet, sim_clock) -> None:
+    b = FleetBreaker(fleet)
+    sent: list[dict] = []
+
+    async def send(doc: dict) -> bool:
+        sent.append(doc)
+        return True
+
+    keeper = HoldKeeper(fleet, b, sender=send, clock_ms=sim_clock, logger=logging.getLogger("t"))
+    for episode in ("first", "second"):
+        entry = HoldEntry("pk1", "l", episode, "ChatX", sim_clock(), "org-1", 3)
+        for edge in ("enter", "release"):
+            await keeper._notify(entry, edge)
+
+    assert [(d["payload"]["episodeId"], "emailIntent" in d) for d in sent] == [
+        ("first", True), ("first", True), ("second", False), ("second", False),
+    ]
+

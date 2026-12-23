@@ -3008,6 +3008,11 @@
       "name": "SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS",
       "kind": "env",
       "reason": "key material: the sandbox broker's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02)"
+    },
+    {
+      "name": "PG_CORE_CONNECTORS_URL",
+      "kind": "env",
+      "reason": "deployment: the connector service's PostgreSQL login, which the sync point step of a SECRET_KEY rotation uses (ADR-KEY-01); unset, the process's own login"
     }
   ],
   "envFlagParse": {

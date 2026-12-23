@@ -20,8 +20,8 @@ vi.mock('../../api', () => ({ AuthApi: { validateEmailChange: (...a: unknown[]) 
 import ResetEmailPage from '../page';
 
 /** Where the page sent the reader, as the login page will read it. */
-async function landing(): Promise<URLSearchParams> {
-  window.location.hash = '#token=tok';
+async function landing(hash = '#token=tok'): Promise<URLSearchParams> {
+  window.location.hash = hash;
   render(<ResetEmailPage />);
   await waitFor(() => expect(replace).toHaveBeenCalled());
   return new URLSearchParams(String(replace.mock.calls[0][0]).split('?')[1]);
@@ -31,23 +31,34 @@ describe('email change verification failures', () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => cleanup());
 
-  it("passes the server's reason on to the login page", async () => {
-    validateEmailChange.mockRejectedValue(serverRefusal(400, { error: { message: 'This verification link has expired.' } }));
+  it.each([
+    [401, 'link_expired'],
+    [400, 'email_in_use'],
+    [409, 'email_in_use'],
+  ])('sends the login page a code for a %s, not the words of the answer', async (status, code) => {
+    validateEmailChange.mockRejectedValue(serverRefusal(status, { error: { message: 'Some server text.' } }));
     const params = await landing();
     expect(params.get('email_verify')).toBe('error');
-    expect(params.get('email_verify_msg')).toBe('This verification link has expired.');
+    expect(params.get('email_verify_code')).toBe(code);
+    expect(params.toString()).not.toContain('server');
+  });
+
+  it('says so when the link has no token', async () => {
+    const params = await landing('');
+    expect(params.get('email_verify_code')).toBe('missing_token');
+    expect(validateEmailChange).not.toHaveBeenCalled();
   });
 
   it('leaves the reason to the login page, in the reader\'s language, when no answer came', async () => {
     validateEmailChange.mockRejectedValue(networkFailure());
     const params = await landing();
     expect(params.get('email_verify')).toBe('error');
-    expect(params.has('email_verify_msg')).toBe(false);
+    expect(params.has('email_verify_code')).toBe(false);
   });
 
   it('leaves the reason to the login page when the server answered without one', async () => {
     validateEmailChange.mockRejectedValue(serverRefusal(502, '<html>Bad Gateway</html>'));
     const params = await landing();
-    expect(params.has('email_verify_msg')).toBe(false);
+    expect(params.has('email_verify_code')).toBe(false);
   });
 });

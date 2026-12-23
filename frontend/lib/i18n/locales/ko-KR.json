@@ -17,6 +17,12 @@
     }
   },
   "resetPassword": {
+    "join": {
+      "title": "팀에 참여하기",
+      "subtitle": "계정 설정을 마치려면 비밀번호를 정하세요.",
+      "doneTitle": "참여했습니다",
+      "doneBody": "계정이 준비되었습니다. 로그인해서 무엇이든 물어보세요. 답변은 이미 접근할 수 있는 자료에서 출처와 함께 제공됩니다."
+    },
     "failure": {
       "missingTokenMessage": "이 페이지는 비밀번호 재설정 이메일 링크를 통해서만 접근할 수 있습니다. 로그인 페이지의 비밀번호 찾기 옵션을 사용해 주세요.",
       "inviteExpiredMessage": "이 초대 링크가 만료되었습니다. 조직 관리자에게 새 초대를 요청해 주세요.",
@@ -480,7 +486,11 @@
     "clearFilters": "필터 지우기",
     "gridView": "그리드 보기",
     "listView": "목록 보기",
-    "closeSearch": "검색 닫기"
+    "closeSearch": "검색 닫기",
+    "sourceRemoved": {
+      "label": "출처 삭제됨",
+      "hint": "이 파일을 만든 출처가 삭제되어 내용이 제거되었습니다. 다시 만들려면 채팅을 다시 실행하세요."
+    }
   },
   "notifications": {
     "title": "알림",
@@ -514,7 +524,11 @@
     "loadingList": "알림을 불러오는 중…",
     "emptyBody": "채팅의 공유, 멘션, 변경 사항이 여기에 표시됩니다.",
     "showMore": "더 보기",
-    "showLess": "간략히 보기"
+    "showLess": "간략히 보기",
+    "projectAdded": {
+      "title": "{{name}}님이 회원님을 {{project}} 프로젝트에 추가했습니다",
+      "body": "이제 프로젝트의 채팅과 파일을 열 수 있습니다."
+    }
   },
   "action": {
     "find": "찾기",
@@ -554,7 +568,7 @@
     "authors": "작성자",
     "authorYou": "{{name}} (나)",
     "authorUnlisted": "이 목록에 없는 사람",
-    "authorsMinChars": "사람을 찾으려면 2글자 이상 입력하세요.",
+    "authorsMinChars": "사람을 찾으려면 3글자 이상 입력하세요.",
     "authorsNone": "일치하는 작성자가 없습니다. 이름을 더 입력하세요.",
     "authorsError": "사람을 불러오지 못했습니다. 다시 시도하세요.",
     "authorsLimit": "작성자는 최대 {{max}}명까지 필터링할 수 있습니다. 처음 {{max}}명만 사용됩니다.",
@@ -635,6 +649,8 @@
     "deleteCollectionBody": "'{{name}}' 및 그 안의 모든 항목이 영구적으로 삭제됩니다. 이 컬렉션을 사용하는 모든 에이전트에서도 제거됩니다. 이 작업은 되돌릴 수 없습니다.",
     "deleteFolderBody": "'{{name}}' 및 그 안의 모든 항목이 이 컬렉션에서 삭제됩니다.",
     "deleteFileBody": "'{{name}}'이(가) 이 컬렉션에서 삭제됩니다.",
+    "deleteAnswersNote": "이 항목을 사용한 답변은 제거됩니다. 해당 질문은 다시 할 수 있습니다.",
+    "deleteAnswersNoteBulk": "이 항목들을 사용한 답변은 제거됩니다. 해당 질문은 다시 할 수 있습니다.",
     "typedConfirmMismatch": "일치하지 않습니다. 표시된 그대로 입력하세요.",
     "deleteCollectionTitle": "컬렉션을 삭제할까요?",
     "deleteFolderTitle": "폴더를 삭제할까요?",
@@ -642,10 +658,13 @@
     "bulkDeleteTitle_other": "항목 {{count}}개를 삭제할까요?",
     "bulkDeleteBody": "이 작업은 되돌릴 수 없습니다. 선택한 모든 항목이 영구적으로 삭제됩니다.",
     "bulkDeleteConfirm_other": "항목 {{count}}개 삭제",
-    "replaceFileSupports": "지원 형식: {{fileType}}만",
+    "replaceFileLimits": ".{{extension}} 파일만, 최대 {{maxMb}} MB",
+    "currentFile": "현재 파일",
+    "newFile": "새 파일",
     "folderDetails": "폴더 세부 정보"
   },
   "table": {
+    "clearSelection": "선택 해제",
     "fileName": "파일 이름",
     "resizeColumn": "{{column}} 열 크기 조정",
     "name": "이름",
@@ -734,7 +753,6 @@
     "language": "언어",
     "english": "영어",
     "german": "독일어",
-    "rotateLandscape": "최적의 환경을 위해 기기를 가로로 돌려 주세요",
     "errorOccurred": "오류가 발생했습니다. 다시 시도해 주세요.",
     "beta": {
       "label": "베타",
@@ -783,7 +801,8 @@
     "discard": "버리기",
     "showDetails": "세부 정보 보기",
     "clearAll": "모두 지우기",
-    "discardChanges": "변경 사항 버리기"
+    "discardChanges": "변경 사항 버리기",
+    "loadFailed": "불러오지 못했습니다"
   },
   "units": {
     "bytes": "바이트",
@@ -1047,7 +1066,8 @@
     "askAboutPaste": "붙여넣은 내용에 대해 물어보세요...",
     "hints": {
       "sources": "@를 입력해 컬렉션이나 앱을 검색하세요",
-      "commands": "/를 입력해 명령을 확인하세요"
+      "commands": "/를 입력해 명령을 확인하세요",
+      "sourcesAndCommands": "@를 입력해 컬렉션이나 앱을 검색하거나, /를 입력해 명령을 확인하세요"
     },
     "sendMessage": "메시지 보내기",
     "quick": "빠른 모드",
@@ -1096,7 +1116,8 @@
       "notConnected": "연결 안 됨",
       "connect": "연결",
       "actionConnected": "{{name}} 연결됨",
-      "limitedToCount": "· {{count}}개로 제한됨"
+      "limitedToCount": "· {{count}}개로 제한됨",
+      "allTabsOff": "내부 검색과 액션이 꺼져 있습니다. 이 채팅에서 사용할 항목을 고르려면 + 메뉴에서 하나를 켜세요."
     },
     "projectResources": {
       "noConnectors": "이 프로젝트에 활성화된 커넥터가 없습니다.",
@@ -1217,6 +1238,7 @@
     "agentNameLoading": "불러오는 중…",
     "sharedAgentChat": "공유된 에이전트 채팅",
     "sharedAgentChatNotice": "이 채팅을 공유받은 사람은 채팅을 읽을 수 있지만, 에이전트도 함께 공유하지 않으면 에이전트를 열 수 없습니다.",
+    "sharedChatNotice": "답변에 사용된 모든 출처를 열 수 있는 사람만 그 답변을 볼 수 있습니다.",
     "moreAgents": "더 많은 에이전트",
     "agentHeaderMenuAria": "에이전트 옵션",
     "agentMenuNewChat": "새 채팅",
@@ -1229,7 +1251,7 @@
     "deleteAgent": "에이전트 삭제",
     "deleteAgentConfirm": "이 에이전트를 삭제하시겠습니까?",
     "deleteAgentDescription": "다음 이름의 에이전트",
-    "deleteAgentWarning": "가 Pipeshub에서 영구적으로 제거됩니다. 이 에이전트를 사용하는 채팅이 정상적으로 작동하지 않을 수 있습니다.",
+    "deleteAgentWarning": "가 PipesHub에서 영구적으로 제거됩니다. 다른 사람의 채팅을 포함하여 이 에이전트와의 모든 채팅도 삭제됩니다.",
     "failedToDeleteAgent": "에이전트를 삭제할 수 없습니다",
     "rename": "이름 변경",
     "archive": "보관",
@@ -1491,10 +1513,11 @@
       "deleteProject": "프로젝트 삭제",
       "shareProject": "프로젝트 공유",
       "backToProjects": "모든 프로젝트",
+      "unavailable": "이 프로젝트를 사용할 수 없습니다",
+      "unavailableBody": "삭제되었거나 접근 권한이 없을 수 있습니다.",
       "backToProject": "프로젝트로 돌아가기",
       "newChatInProject": "새 채팅",
       "recentChats": "최근 채팅",
-      "noChats": "이 프로젝트에 아직 채팅이 없습니다",
       "startChatInProject": "이 프로젝트에서 채팅 시작",
       "createDialog": {
         "title": "새 프로젝트",
@@ -1521,6 +1544,7 @@
         "noDescription": "설명 없음",
         "filesTitle": "파일",
         "filesSubtitle": "여기 있는 파일은 이 프로젝트 내에서만 검색됩니다.",
+        "filesTeamEditorOnly": "팀을 통해 편집자 권한을 받았기 때문에 파일을 볼 수만 있습니다. 파일을 추가하거나 제거하려면 프로젝트 소유자에게 편집자로 직접 추가해 달라고 요청하세요.",
         "uploadFiles": "파일 업로드",
         "uploading": "업로드 중…",
         "noFiles": "아직 파일이 없습니다",
@@ -1677,7 +1701,8 @@
       "archiveSuccess": "프로젝트를 보관했습니다",
       "archivedNoNewChats": "이 프로젝트는 보관되어 새 채팅을 시작할 수 없습니다.",
       "archivedBanner": "이 프로젝트는 보관되었습니다. 새 채팅을 시작하려면 보관을 해제하세요.",
-      "archivedBannerMember": "이 프로젝트는 보관되어 새 채팅을 시작할 수 없습니다. 소유자에게 보관 해제를 요청하세요."
+      "archivedBannerMember": "이 프로젝트는 보관되어 새 채팅을 시작할 수 없습니다. 소유자에게 보관 해제를 요청하세요.",
+      "newOnlyYouChat": "나만 볼 수 있는 새 채팅"
     },
     "demoHide": "데모 데이터 숨기기",
     "scrollAttachmentsLeft": "첨부 파일 왼쪽으로 스크롤",
@@ -1757,6 +1782,7 @@
     },
     "voiceSttNotConfigured": "음성 입력을 사용하려면 AI 모델 설정에서 음성 인식(STT) 모델을 구성하세요.",
     "voiceSttLoading": "음성 기능을 확인하는 중…",
+    "voiceSttCheckFailed": "지금은 음성 입력을 확인할 수 없습니다. 잠시 후 다시 시도하세요.",
     "expandComposer": "입력창 펼치기",
     "stopGenerating": "생성 중지",
     "backToChat": "채팅으로 돌아가기",
@@ -1835,7 +1861,9 @@
       "newHarnessAgentNeeds": "이 에이전트에는 새 에이전트 하네스가 필요합니다",
       "newHarnessNewChats": "새 채팅에 적용됩니다",
       "newHarnessPaused": "조직의 새 agent harness 실행이 일시 중지되었습니다. 재개될 때까지 채팅은 클래식 채팅을 사용합니다.",
-      "newHarnessPausedHint": "일시 중지됨: 채팅은 클래식 채팅을 사용합니다"
+      "newHarnessPausedHint": "일시 중지됨: 채팅은 클래식 채팅을 사용합니다",
+      "actions": "액션",
+      "actionsTooltip": "액션: 에이전트가 연결된 앱과 MCP 서버를 사용하도록 허용"
     },
     "resizePanels": "채팅 및 미리보기 패널 크기 조정",
     "steering": {
@@ -2038,7 +2066,11 @@
       "noMatches": "일치하는 항목 없음",
       "keysHint": "↑ ↓ 이동 · Enter 선택 · → 소스 열기 · Esc 닫기",
       "keysHintTick": "↑ ↓ 이동 · Enter 선택 · Alt+Enter 체크 · → 소스 열기 · Esc 닫기",
-      "tooManySources": "메시지 하나에 소스를 최대 {{max}}개까지 지정할 수 있습니다. 일부를 제거하고 다시 보내세요."
+      "tooManySources": "메시지 하나에 소스를 최대 {{max}}개까지 지정할 수 있습니다. 일부를 제거하고 다시 보내세요.",
+      "projectFiles": "프로젝트 파일",
+      "notInProject": "이 프로젝트에 없으므로 보내지 않음: {{names}}",
+      "projectSourcesFailed": "일부 프로젝트 소스를 불러오지 못했습니다.",
+      "someSourcesNotSearched": "일부 소스는 검색되지 않았습니다. 소스 안에서 검색하려면 해당 소스를 여세요."
     },
     "answerFailedTitle": "이 답변을 생성하지 못했습니다",
     "answerFailedRetry": "다시 시도",
@@ -2142,6 +2174,7 @@
     },
     "citationPopover": {
       "page": "{{page}}페이지",
+      "slide": "슬라이드 {{page}}",
       "paragraph": "{{paragraph}}번째 단락"
     },
     "searchDegraded": "결과가 완전하지 않을 수 있습니다.",
@@ -2259,6 +2292,9 @@
       "retry": "다시 시도"
     },
     "responseTabs": "답변 보기",
+    "sourceRemoved": {
+      "notice": "이 답변에 사용된 파일이 삭제되어 답변이 제거되었습니다."
+    },
     "notFound": {
       "title": "지식 베이스에서 “{{subject}}”에 관한 내용을 찾지 못했습니다.",
       "nothing": "이 답변은 이 주제에 관한 문서를 바탕으로 하지 않았습니다.",
@@ -2301,7 +2337,7 @@
       "you": "{{name}} (나)",
       "people_other": "{{count}}명",
       "setCount_other": "{{count}}개 설정됨",
-      "peopleMinChars": "사람을 찾으려면 2글자 이상 입력하세요.",
+      "peopleMinChars": "사람을 찾으려면 3글자 이상 입력하세요.",
       "peopleNone": "일치하는 사람이 없습니다. 이름을 더 입력하세요.",
       "peopleTypeMore": "일치하는 사람이 없습니다. 이름 일부를 검색하려면 3자 이상 입력하세요.",
       "peopleError": "사람을 불러오지 못했습니다.",
@@ -2351,7 +2387,8 @@
       "remove": "{{name}}에서 선택한 도구 제거",
       "unknown": "도구"
     },
-    "copyFailed": "복사하지 못했습니다. 텍스트를 선택해 직접 복사하세요."
+    "copyFailed": "복사하지 못했습니다. 텍스트를 선택해 직접 복사하세요.",
+    "shareChat": "채팅 공유"
   },
   "workspaceMenu": {
     "appearance": "화면 모드",
@@ -2418,14 +2455,14 @@
         "reactivate": "다시 활성화",
         "deactivateTitle": "{{name}}님을 비활성화할까요?",
         "deactivateStopsWork": "로그인할 수 없게 되며, 에이전트가 이 사용자를 위해 하고 있던 작업은 지금 중지됩니다.",
-        "deactivatePausesSchedules": "이 사용자의 일정과 트리거가 일시 중지됩니다.",
+        "deactivatePausesSchedules": "이 사용자의 일정과 트리거가 일시 중지되고 개인 커넥터가 꺼집니다.",
         "deactivateRevokesTokens": "이 사용자의 액세스 토큰이 취소됩니다. 채팅과 파일은 유지됩니다.",
         "deactivateButton": "비활성화",
         "deactivateSuccess": "사용자를 비활성화했습니다",
         "deactivateSuccessDescription": "{{name}}님은 더 이상 로그인할 수 없으며, 진행 중이던 작업이 중지되었습니다",
         "deactivateError": "사용자를 비활성화하지 못했습니다",
         "reactivateTitle": "{{name}}님을 다시 활성화할까요?",
-        "reactivateNothingRestarts": "다시 로그인할 수 있습니다. 중지된 작업은 다시 시작되지 않으며, 일정은 사용자가 재개할 때까지 일시 중지 상태로 남습니다.",
+        "reactivateNothingRestarts": "다시 로그인할 수 있습니다. 중지된 작업은 다시 시작되지 않으며, 일정은 일시 중지 상태로, 개인 커넥터는 꺼진 상태로 사용자가 다시 켤 때까지 남습니다.",
         "reactivateNewTokens": "새 액세스 토큰을 만들어야 합니다.",
         "reactivateButton": "다시 활성화",
         "reactivateSuccess": "사용자를 다시 활성화했습니다",
@@ -2466,13 +2503,12 @@
         "name": "이름",
         "email": "이메일",
         "role": "역할",
-        "companyDesignation": "회사 직책",
         "groupsCount": "소속 그룹 수",
-        "teamsCount": "소속 팀 수",
         "status": "상태",
         "lastActive": "마지막 활동",
         "dateJoined": "가입일",
-        "invitedBy": "초대한 사람"
+        "notFound": "이 사용자를 찾을 수 없습니다",
+        "notFoundDescription": "제거되었을 수 있습니다. 다른 사용자는 목록에서 검색하세요."
       },
       "roles": {
         "admin": "관리자",
@@ -2549,7 +2585,11 @@
         "resendPartialError_other": "사용자 {{count}}명에게 초대를 다시 보내지 못했습니다",
         "cancelSuccess_other": "초대 {{count}}건을 취소했습니다",
         "cancelPartialError_other": "초대 {{count}}건을 취소하지 못했습니다",
-        "andMore_other": "외 {{count}}명"
+        "andMore_other": "외 {{count}}명",
+        "removeConfirmTitle_other": "사용자 {{count}}명을 제거하시겠습니까?",
+        "removeConfirmErases": "선택한 사용자의 비공개 채팅, 업로드한 파일, 워크스페이스, 코드 샌드박스, 엔진 로그인이 삭제됩니다. 되돌릴 수 없습니다.",
+        "cancelConfirmTitle_other": "초대 {{count}}건을 취소하시겠습니까?",
+        "cancelConfirmMessage": "선택한 사용자는 받은 초대로 더 이상 참여할 수 없습니다."
       },
       "inviteDisabledSmtp": "SMTP가 구성되지 않았습니다. 사용자를 초대하기 전에 이메일 설정을 완료하세요.",
       "bulkLabel": "사용자"
@@ -3008,7 +3048,7 @@
         "revokeTypedConfirmBodyLine2": "이 애플리케이션에 발급된 모든 액세스 토큰과 리프레시 토큰이 즉시 무효화됩니다. 사용자는 새 토큰을 받으려면 다시 인증해야 합니다.",
         "suspendTypedConfirmTitle": "애플리케이션 일시 중지",
         "suspendTypedConfirmBodyLine1": "{{name}}을(를) 일시 중지하시겠습니까? 애플리케이션을 다시 활성화할 때까지 새 토큰 발급과 사용이 차단될 수 있습니다.",
-        "suspendTypedConfirmBodyLine2": "기존 토큰은 만료되거나 취소될 때까지 계속 작동할 수 있습니다.",
+        "suspendTypedConfirmBodyLine2": "기존 토큰은 즉시 작동을 멈춥니다. 다시 활성화한 후에는 사용자가 다시 로그인해야 합니다.",
         "suspendTypedConfirmAction": "애플리케이션 일시 중지",
         "suspendTypedConfirmSuspending": "일시 중지 중…",
         "suspendSuccessTitle": "애플리케이션이 일시 중지됨",
@@ -4014,6 +4054,21 @@
         "title": "플랜",
         "description": "오픈 소스이며 직접 호스팅합니다. Business는 권한 동기화와 SAML 로그인을 추가하고, Enterprise Edition은 멀티 테넌시, SCIM 프로비저닝, 감사 로그 등을 추가합니다.",
         "descriptionPro": "Business에는 권한 동기화와 SAML 로그인이 포함됩니다. 이 설치의 키에 포함된 내용은 {{license}} 페이지에서 확인할 수 있습니다. Enterprise Edition은 멀티 테넌시, SCIM 프로비저닝, 감사 로그 등을 추가합니다."
+      },
+      "version": {
+        "title": "버전",
+        "description": "문제를 신고할 때 지원팀에 이 정보를 알려 주세요.",
+        "product": {
+          "community": "PipesHub Community Edition",
+          "enterprise": "PipesHub Enterprise Edition"
+        },
+        "version": "버전",
+        "commit": "커밋",
+        "notSet": "설정되지 않음",
+        "copy": "버전 및 커밋 복사",
+        "copied": "버전과 커밋을 복사했습니다",
+        "copyFailed": "복사하지 못했습니다. 텍스트를 직접 선택하세요.",
+        "readFailed": "서버가 지금 실행 중인 버전을 읽지 못했습니다."
       }
     },
     "mcpAccess": {
@@ -4149,7 +4204,7 @@
         }
       },
       "appliesNote": "변경 사항은 몇 초 안에 새 MCP 요청에 적용됩니다.",
-      "loadError": "MCP 액세스 설정을 불러오지 못했습니다. 페이지를 새로 고쳐 다시 시도하세요.",
+      "loadError": "MCP 액세스 설정을 불러오지 못했습니다",
       "toasts": {
         "saveSuccess": "MCP 액세스 설정을 저장했습니다",
         "saveError": "MCP 액세스 설정을 저장하지 못했습니다"
@@ -4210,13 +4265,10 @@
         "description": "채팅과 글로벌 에이전트가 이 언어로 답변합니다. Agent Builder에서 만든 에이전트는 자체 지침을 그대로 따릅니다.",
         "default": "질문 언어에 맞춤(기본값)"
       },
-      "fileUploadLimitPlaceholder": "최대 1000",
+      "fileUploadLimitPlaceholder": "최대 1024",
       "callout": "변경 사항은 Knowledge Hub 및 기타 백엔드에서 적용되는 업로드를 포함한 모든 파일 업로드에 즉시 적용됩니다",
       "toasts": {
-        "saveSuccess": "파일 업로드 제한이 저장되었습니다",
-        "saveSuccessDescription": "나중에 제한을 변경할 수 있습니다",
-        "languageSaveSuccess": "응답 언어가 저장되었습니다",
-        "languageSaveSuccessDescription": "다음 메시지부터 새 답변에 적용됩니다",
+        "saveSuccess": "Labs 설정이 저장되었습니다",
         "saveWarning": "저장되었지만 경고가 있습니다",
         "saveError": "Labs 설정 업데이트에 실패했습니다",
         "discardSuccess": "편집 내용을 취소했습니다",
@@ -4224,8 +4276,9 @@
       },
       "errors": {
         "fileSizeRequired": "파일 크기 제한을 입력해 주세요",
-        "fileSizeMax": "파일 크기는 1000MB를 초과할 수 없습니다",
-        "fileSizeMin": "파일 크기 제한은 0보다 커야 합니다"
+        "fileSizeMax": "파일 크기는 1024MB를 초과할 수 없습니다",
+        "fileSizeMin": "파일 크기 제한은 0보다 커야 합니다",
+        "fileSizeWhole": "MB 단위의 정수를 입력해 주세요"
       },
       "discardDialog": {
         "title": "변경 사항을 취소하시겠습니까?",
@@ -4278,7 +4331,9 @@
       "methodsSubtitle": "하나 이상의 인증 방식을 활성화하세요. 사용자는 활성화된 모든 방식으로 로그인할 수 있습니다.",
       "policyHeading": "인증 방식 정책",
       "policyDescription": "여러 방식을 동시에 활성화할 수 있습니다. 사용자는 로그인 시 활성화된 방식 중 원하는 것을 선택할 수 있습니다.",
-      "smtpWarning": "⚠ SMTP가 구성되지 않았습니다. 일회용 비밀번호(OTP) 인증에는 SMTP가 필요합니다. 워크스페이스 → 메일에서 구성하세요.",
+      "smtpWarning": "⚠ 이메일이 설정되지 않았거나 꺼져 있습니다. 일회용 비밀번호(OTP) 인증에는 이메일이 필요합니다. 워크스페이스 → 메일에서 설정하거나 켜세요.",
+      "loadError": "인증 설정을 불러올 수 없습니다. 다시 시도하세요.",
+      "multiStepNotice": "이 워크스페이스의 로그인은 두 단계 이상입니다. 이 페이지에서는 한 단계 로그인만 변경할 수 있어 편집이 꺼져 있습니다. 단계를 변경하려면 API를 사용하세요.",
       "loadingConfig": "구성을 불러오는 중…",
       "toasts": {
         "configureSuccess": "{{label}} 인증이 성공적으로 구성되었습니다!",
@@ -4288,7 +4343,7 @@
         "saveError": "인증 설정 저장에 실패했습니다"
       },
       "disabledReasons": {
-        "requiresSmtp": "SMTP 구성이 필요합니다. 먼저 메일 설정에서 SMTP를 구성하세요.",
+        "requiresSmtp": "이메일이 필요합니다. 먼저 메일 설정에서 이메일을 설정하거나 켜세요.",
         "notConfigured": "활성화하기 전에 먼저 이 방식을 구성하세요."
       },
       "badges": {
@@ -4456,13 +4511,13 @@
         "title": "커넥터가 현재 활성화되어 있습니다",
         "message": "{{name}}이(가) 현재 활성화되어 있습니다. {{action}}하려면 먼저 자동으로 비활성화됩니다. 계속하시겠습니까?",
         "messageNoName": "이 커넥터는 현재 활성화되어 있습니다. {{action}}하려면 먼저 자동으로 비활성화됩니다. 계속하시겠습니까?",
+        "removeMessage": "{{name}}을(를) 비활성화하고 모든 레코드와 함께 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
         "proceed": "비활성화 후 계속",
         "proceeding": "비활성화 중...",
         "cancel": "취소",
         "errorTitle": "커넥터를 비활성화하지 못했습니다",
         "errorFallback": "커넥터를 비활성화하지 못했습니다. 다시 시도해 주세요.",
         "actions": {
-          "removeInstance": "이 커넥터 인스턴스를 제거",
           "saveConfig": "설정 변경 사항을 저장",
           "saveAuth": "새 자격 증명을 저장"
         }
@@ -4651,7 +4706,8 @@
             "succeeded": "완료",
             "failed": "실패",
             "stopped": "중지됨",
-            "skipped": "건너뜀"
+            "skipped": "건너뜀",
+            "partial": "일부만 완료"
           },
           "stopReason": {
             "max_pages": "최대 페이지 한도에 도달함",
@@ -4720,6 +4776,8 @@
           "needsAuthTooltip": "구성은 저장되었지만 이 인스턴스는 아직 인증이 필요합니다.",
           "ready": "완료",
           "readyTooltip": "구성과 인증이 완료되었습니다. 활성화하면 동기화를 실행할 수 있습니다.",
+          "notTried": "저장됨, 아직 사용 안 함",
+          "notTriedTooltip": "설정은 저장되었지만 아직 이 설정으로 동기화한 적이 없습니다. 확인하려면 동기화를 켜세요.",
           "desktopOffline": "데스크톱 오프라인",
           "desktopOfflineTooltip": "이 폴더를 관리하는 데스크톱 앱이 연결되어 있지 않습니다. 동기화하려면 해당 컴퓨터에서 앱을 여세요.",
           "actionNeeded": "조치 필요",
@@ -5132,7 +5190,7 @@
         "refresh": {
           "label": "권한",
           "succeeded": "마지막 새로 고침: {{when}}.",
-          "failed": "마지막 권한 새로 고침에 실패했으므로 원본의 최근 변경 사항이 아직 반영되지 않았을 수 있습니다. 다시 시도하려면 '지금 권한 동기화'를 선택하세요.",
+          "failed": "마지막 권한 새로 고침에 실패했으므로 원본의 최근 변경 사항이 아직 반영되지 않았을 수 있습니다. 다시 시도하려면 'Sync now'를 선택하세요.",
           "never": "권한을 아직 새로 고치지 않았습니다. 첫 동기화가 끝날 때까지 이 커넥터의 콘텐츠는 숨겨집니다.",
           "running": "권한을 새로 고치는 중입니다.",
           "incomplete": "마지막 권한 새로 고침이 끝까지 실행되지 않았습니다."
@@ -5148,7 +5206,7 @@
           "label": "확인 필요 ({{count}})",
           "none": "확인할 항목이 없습니다.",
           "warning": "{{container}}의 항목 {{items}}개가 숨겨져 있습니다. 동기화 계정이 이 컨테이너의 권한을 읽을 수 없습니다.",
-          "fix": "해결: {{vendor}}에서 동기화 계정에 {{permission}} 권한을 부여한 다음 '지금 권한 동기화'를 선택하세요.",
+          "fix": "해결: {{vendor}}에서 동기화 계정에 {{permission}} 권한을 부여한 다음 'Sync now'를 선택하세요.",
           "showAll": "{{count}}개 더 보기",
           "warningNoContainer": "동기화 계정이 권한을 읽을 수 없어 일부 항목이 숨겨져 있습니다.",
           "rebuild": "이 커넥터의 권한 인덱스를 완전히 다시 만들어야 합니다. 그때까지 검색은 각 결과를 확인하므로 이 때문에 숨겨지는 것은 없습니다.",
@@ -5560,6 +5618,7 @@
         "other": "{{name}}이(가) 추가되었지만 아직 작동하지 않습니다. 아래에서 이유를 확인하세요.",
         "dismiss": "완료"
       },
+      "unavailable": "설정 저장소에 연결할 수 없어 MCP 서버를 일시적으로 사용할 수 없습니다. 변경된 내용은 없습니다. 잠시 후 다시 시도하세요.",
       "searchYourServers": "내 서버 검색",
       "categories": {
         "communication": "커뮤니케이션",
@@ -5787,6 +5846,7 @@
         "createTitle": "새 스킬",
         "reviewTitle": "후보 검토 및 편집",
         "bodyHint": "에이전트가 이 스킬을 사용할 때 따를 지침을 작성하세요. 마크다운 제목, 목록, 코드 블록을 사용할 수 있습니다.",
+        "metadataHint": "이 탭의 모든 필드는 선택 사항입니다.",
         "bodySourceMode": "마크다운 원본으로 표시됨: 이 텍스트에는 편집기가 바꿀 수 있는 서식(표, 이미지, 작업 목록, HTML 등)이 있습니다. 작성한 그대로 저장됩니다.",
         "uploading": "업로드 중 {{percent}}%",
         "creating": "만드는 중…",
@@ -5869,7 +5929,9 @@
         "previewCut": "처음 200KB만 표시합니다. 전체 내용은 파일을 다운로드해서 확인하세요.",
         "previewError": "파일을 열 수 없습니다",
         "removeTitle": "{{path}}을(를) 삭제할까요?",
-        "removeBody": "스킬에서 {{path}}을(를) 삭제합니다. 스킬 기록의 이전 버전에는 남아 있습니다."
+        "removeBody": "스킬에서 {{path}}을(를) 삭제합니다. 스킬 기록의 이전 버전에는 남아 있습니다.",
+        "downloadWarnTitle": "{{path}}을(를) 다운로드할까요?",
+        "downloadAnyway": "다운로드"
       },
       "versions": {
         "empty": "아직 버전 기록이 없습니다.",
@@ -5897,13 +5959,15 @@
         "preview": "미리보기",
         "previewError": "이 스킬을 미리보지 못했습니다",
         "confirmImport": "스킬 가져오기",
+        "confirmWithoutRefused": "이 파일 없이 가져오기",
         "source": "출처: {{source}}",
         "nameHint": "소문자와 하이픈만 사용하세요. 원래 이름이 내장 스킬(예: pptx)이면 다른 이름을 지정하세요.",
         "nameInvalid": "이름은 소문자, 숫자, 하이픈만 사용할 수 있습니다.",
         "originalName": "원래 이름: {{name}}",
         "resourceCount_other": "리소스 {{count}}개",
-        "skippedBinary_other": "파일 {{count}}개를 가져오지 않았습니다. 경고를 확인하세요.",
-        "filesLabel": "패키지의 파일"
+        "filesLabel": "패키지의 파일",
+        "refusedTitle": "가져올 수 없는 파일",
+        "refusedNote": "이 파일들을 제외하고 스킬을 가져오기 전에는 아무것도 가져오지 않습니다."
       },
       "candidates": {
         "title": "대기 중인 스킬 후보",
@@ -5942,16 +6006,29 @@
         "sampleArguments": "예시 인수",
         "tryIt": "사용해 보기",
         "saveFirst": "사용해 보려면 변경 사항을 저장하세요.",
-        "share": "사용할 수 있는 사람",
-        "shareDescription": "공유된 명령은 공유 대상 모두의 / 메뉴에 작성자 이름과 함께 표시됩니다.",
-        "sharePersonal": "나만",
-        "shareTeam": "팀: {{team}}",
-        "shareOrg": "조직의 모든 사용자",
-        "shareError": "저장했지만 명령을 공유하지 못했습니다. 다시 시도하세요.",
         "problemShadowed": "기본 제공 /{{name}}에 가려져 있습니다. 사용하려면 이름을 변경하세요.",
         "shadowedTitle": "일부 명령이 기본 제공 명령에 가려져 있습니다",
         "shadowedBody": "PipesHub에 이제 같은 이름의 기본 제공 명령이 있어 기본 제공 명령이 실행됩니다. 사용하려면 다음 명령의 이름을 변경하세요:",
         "shadowedDismiss": "확인"
+      },
+      "sharing": {
+        "title": "{{name}} 공유",
+        "share": "공유",
+        "owner": "소유자",
+        "editor": "편집자",
+        "editorDescription": "내용과 파일을 변경할 수 있음",
+        "viewer": "뷰어",
+        "viewerDescription": "읽고 사용할 수 있음",
+        "org": "조직의 모든 사용자",
+        "orgDescription": "조직의 모든 사용자가 이 스킬을 찾고 사용할 수 있습니다.",
+        "orgOff": "액세스 없음",
+        "orgError": "조직의 액세스를 변경하지 못했습니다. 다시 시도하세요.",
+        "sharedBy": "{{author}}님이 공유 · {{role}}",
+        "formerMember": "이전 구성원",
+        "viewerReadOnly": "{{author}}님이 읽고 사용할 수 있도록 공유했습니다. 소유자나 편집자만 변경할 수 있습니다.",
+        "editorNotice": "{{author}}님이 편집자로 공유했습니다. 소유자만 공유하거나 삭제할 수 있습니다.",
+        "filterAll": "전체",
+        "filterShared": "나와 공유됨"
       },
       "scan": {
         "findingsTitle": "스캐너가 찾은 내용",
@@ -6211,7 +6288,6 @@
       "passwordSecurity": {
         "title": "비밀번호 및 보안",
         "accountPassword": "계정 비밀번호",
-        "followEmailDescription": "이메일의 안내에 따라 비밀번호 설정을 완료해 주세요",
         "changePassword": "비밀번호 변경",
         "setPassword": "비밀번호 설정",
         "setPasswordDescription": "아직 비밀번호를 설정하지 않았습니다. 비밀번호를 설정할 수 있는 링크를 이메일로 보내 드리며, 워크스페이스에서 허용하는 경우 이메일과 비밀번호로도 로그인할 수 있습니다.",
@@ -6536,26 +6612,18 @@
         "connectors": "커넥터",
         "toolsets": "액션"
       },
-      "typeSelector": {
-        "connectorLabel": "커넥터 유형",
-        "toolsetLabel": "액션 유형",
-        "loading": "불러오는 중…"
-      },
       "scope": {
         "team": "팀",
         "personal": "개인"
       },
       "loading": "불러오는 중…",
       "search": {
-        "placeholder": "앱 검색…"
+        "placeholder": "앱 또는 서비스 검색…"
       },
       "empty": {
-        "title": "{{typeLabel}}에 대한 OAuth 앱이 없습니다",
-        "connectorDescription": "이 유형의 커넥터가 사용자의 자격 증명으로 인증할 수 있도록 OAuth 앱을 추가하세요.",
-        "connectorDescriptionPersonal": "이 커넥터 유형이 사용자를 대신하여 인증할 수 있도록 OAuth 앱을 추가하세요.",
-        "toolsetDescription": "이 유형의 액션이 사용자의 자격 증명으로 인증할 수 있도록 OAuth 앱을 추가하세요.",
-        "noSearchResults": "검색과 일치하는 OAuth 앱이 없습니다.",
-        "addButton": "OAuth 앱 추가"
+        "title": "아직 OAuth 앱이 없습니다",
+        "description": "앱을 추가하면 커넥터와 액션이 사용자의 자격 증명으로 로그인할 수 있습니다.",
+        "noSearchResults": "검색과 일치하는 OAuth 앱이 없습니다."
       },
       "form": {
         "titleCreate": "{{typeName}}용 OAuth 앱 추가",
@@ -6584,8 +6652,8 @@
       "card": {
         "default": "기본",
         "locked": "잠김",
-        "edit": "편집",
-        "delete": "삭제"
+        "inheritedStatus": "읽기 전용",
+        "managedByParent": "플랫폼 관리자가 설정했으며 관리자만 변경할 수 있습니다."
       },
       "delete": {
         "title": "\"{{name}}\"을(를) 삭제하시겠습니까?",
@@ -6598,10 +6666,21 @@
         "successMessage": "OAuth 앱 \"{{name}}\"이(가) 삭제되었습니다."
       },
       "errors": {
+        "load": "OAuth 앱을 불러오지 못했습니다.",
         "loadTypes": "사용 가능한 OAuth 앱 유형을 불러오지 못했습니다.",
-        "loadConnectors": "커넥터 OAuth 앱을 불러오지 못했습니다.",
-        "loadToolsets": "액션 OAuth 앱을 불러오지 못했습니다.",
         "deleteGeneric": "OAuth 앱을 삭제하지 못했습니다."
+      },
+      "usedFor": "용도",
+      "kind": {
+        "connector": "커넥터",
+        "action": "액션"
+      },
+      "appCount_one": "앱 {{count}}개",
+      "appCount_other": "앱 {{count}}개",
+      "picker": {
+        "description": "이 앱이 로그인할 서비스를 선택하세요.",
+        "search": "서비스 검색…",
+        "none": "검색과 일치하는 서비스가 없습니다."
       }
     },
     "serviceAccounts": {
@@ -6894,7 +6973,7 @@
     "license": {
       "title": "라이선스",
       "subtitle": "이 설치의 Business 라이선스 키를 설치하고 포함된 내용을 확인하세요.",
-      "loadFailed": "라이선스 상태를 불러오지 못했습니다. 페이지를 새로고침해 다시 시도하세요.",
+      "loadFailed": "라이선스 상태를 불러오지 못했습니다.",
       "upgradeGrace": "이 설치는 소스의 접근 권한을 복사하며, 여기에는 라이선스 키가 필요합니다. 권한 동기화는 {{date}}까지 계속 켜져 있습니다. 계속 사용하려면 권한 동기화가 포함되고 그 날짜에도 유효한 키를 설치하세요.",
       "permissionSyncOff": "권한 동기화가 꺼져 있습니다. 소스의 접근 권한을 복사하는 회사 전체 커넥터는 만든 사람만 사용할 수 있도록 제한됩니다. 삭제된 것은 없습니다. 권한 동기화가 포함된 키를 설치하면, 전체 동기화가 각 커넥터의 소스 전체를 읽은 뒤 접근 권한이 돌아옵니다.",
       "statusTitle": "상태",
@@ -7030,6 +7109,7 @@
     "fileInformation": "파일 정보",
     "citationLabel": "인용 {{index}}",
     "page": "{{number}}페이지",
+    "slide": "슬라이드 {{number}}",
     "paragraph": "{{number}}번째 단락",
     "showMore": "더 보기",
     "showLess": "간략히 보기",
@@ -7046,6 +7126,7 @@
     "resizePreview": "파일 미리보기 패널 크기 조정",
     "viewCitations": "인용 보기",
     "preview": "미리보기",
+    "tooLarge": "파일이 너무 커서 미리 볼 수 없습니다. 다운로드해서 여세요.",
     "fileDetails": "파일 세부 정보",
     "recordDetails": "레코드 세부 정보",
     "openNamedInSource": "{{name}}을(를) 원본에서 열기"
@@ -7102,7 +7183,7 @@
     "remove": "제거",
     "palette": "팔레트",
     "addToCanvas": "캔버스에 추가",
-    "paletteDragHint": "블록을 캔버스로 드래그하세요",
+    "paletteDragHint": "블록을 캔버스로 드래그하거나, 블록에 포인터를 올리고 +를 클릭하세요",
     "paletteTapHint": "+를 탭하여 캔버스에 블록을 추가하세요",
     "loadingAgent": "에이전트 불러오는 중…",
     "agentLoadFailedTitle": "이 에이전트를 불러올 수 없습니다",
@@ -7179,6 +7260,7 @@
     "dropOnlyOneToolGroup": "{{type}} 도구 그룹은 하나만 허용됩니다. 기존 노드를 먼저 제거하세요.",
     "dropDuplicateConnector": "{{name}}은(는) 이미 이 에이전트에 추가되어 있습니다",
     "dropDuplicateKB": "{{name}}은(는) 이미 이 에이전트에 추가되어 있습니다",
+    "dropDuplicateModel": "{{name}}은(는) 이미 이 에이전트에 추가되어 있습니다",
     "dropDuplicateSkill": "{{name}}은(는) 이미 이 에이전트에 추가되어 있습니다",
     "coreNodeTitle": "에이전트",
     "coreNodeBadge": "코어",
@@ -7187,7 +7269,7 @@
     "systemPromptLabel": "시스템 프롬프트",
     "startMessageLabel": "시작 메시지",
     "modelSection": "모델",
-    "toolsetsSection": "툴셋",
+    "toolsetsSection": "액션",
     "mcpServersSection": "MCP 서버",
     "skillsSection": "스킬",
     "noSkillsAvailable": "사용 가능한 스킬이 없습니다",
@@ -7367,8 +7449,6 @@
     "toolsetStatusAuthenticated": "인증되어 사용할 준비가 되었습니다",
     "toolsetStatusNeedsAuth": "구성됨 — 인증하려면 로그인하세요",
     "toolsetStatusRegistry": "레지스트리 목록 — 워크스페이스에 구성되지 않았습니다",
-    "sidebarCollapseTools": "도구 접기",
-    "sidebarExpandTools": "도구 펼치기",
     "configureShort": "구성",
     "authenticateShort": "인증",
     "coreNodeTemplateDescription": "도구, 지식, 모델을 오케스트레이션합니다",
@@ -7713,7 +7793,8 @@
       }
     },
     "previewConversionFailed": "미리보기 변환에 실패했습니다. 파일은 계속 다운로드할 수 있습니다.",
-    "missingRecordId": "레코드 ID 없음"
+    "missingRecordId": "레코드 ID 없음",
+    "deleteFailed": "이 레코드를 삭제하지 못했습니다"
   },
   "oauthConsent": {
     "workspace": "워크스페이스: {{name}}",
@@ -7831,6 +7912,9 @@
       "emailVerifiedDescription": "이메일 주소가 업데이트되었습니다. 새 이메일로 로그인하세요.",
       "emailVerifyFailedTitle": "이메일 인증 실패",
       "emailVerifyFailedDescription": "링크가 유효하지 않거나 만료되었을 수 있습니다.",
+      "emailVerifyMissingToken": "링크가 완전하지 않습니다. 이메일에 있는 전체 링크를 여세요.",
+      "emailVerifyLinkExpired": "이미 사용했거나 만료된 링크입니다. 로그인한 후 이메일 주소가 바뀌지 않았다면 프로필에서 변경을 다시 요청하세요.",
+      "emailVerifyEmailInUse": "다른 계정에서 이미 사용 중인 이메일 주소입니다. 현재 주소로 로그인한 후 다른 주소를 선택하세요.",
       "samlErrorTitle": "SAML 로그인 중 오류가 발생했습니다",
       "samlSignInFailedTitle": "로그인 실패",
       "samlSignInFailedDescription": "SAML SSO를 완료할 수 없습니다. 다시 시도해 주세요.",
@@ -7844,7 +7928,9 @@
       "loadFailedDescription": "PipesHub가 로그인 옵션을 불러오기 위해 서버에 연결하지 못했습니다. 연결 또는 서버 주소를 확인한 후 다시 시도하세요.",
       "retry": "다시 시도",
       "tabPassword": "비밀번호",
-      "tabEmailOtp": "이메일 OTP"
+      "tabEmailOtp": "이메일 OTP",
+      "notCompletedTitle": "로그인이 완료되지 않았습니다",
+      "notCompletedDescription": "이 페이지는 로그인 과정에서만 작동합니다. 로그인 페이지로 돌아가 다시 시도하세요."
     },
     "common": {
       "signIn": "로그인",
@@ -8229,6 +8315,7 @@
     "somethingWentWrong": "문제가 발생했습니다",
     "serverBusy": "서버가 사용 중입니다",
     "connectedServiceProblem": "연결된 서비스에 문제가 있습니다",
+    "settingsUnreadable": "저장된 설정을 읽을 수 없습니다",
     "accessDeniedDescription": "이 작업을 할 권한이 없습니다. 워크스페이스 관리자에게 접근 권한을 요청하세요.",
     "invalidRequestDescription": "일부 정보가 올바르지 않습니다. 확인한 후 다시 시도하세요.",
     "notFoundDescription": "이동되었거나 삭제되었을 수 있습니다. 페이지를 새로고침한 후 다시 시도하세요.",
@@ -8252,6 +8339,7 @@
       "uppercase": "비밀번호에는 대문자가 포함되어야 합니다.",
       "number": "비밀번호에는 숫자가 포함되어야 합니다.",
       "symbol": "비밀번호에는 기호가 포함되어야 합니다.",
+      "tooLong": "비밀번호가 너무 깁니다. 72자 이하로 입력하세요. 한글, 악센트 문자, 이모지는 두 자 이상으로 계산됩니다.",
       "mismatch": "비밀번호가 일치하지 않습니다."
     }
   },
@@ -8495,7 +8583,7 @@
       "emptyPrompt": "위에서 함수, 메서드 또는 클래스를 검색하여 무엇이 호출하고 무엇을 호출하는지 확인하세요.",
       "disclosure": "접근할 수 있는 항목만 표시합니다.",
       "legendInferred": "점선: 추론된 연결",
-      "disabled": "코드 그래프가 사용 설정되어 있지 않습니다.",
+      "disabled": "지식 그래프가 꺼져 있습니다. 관리자가 실험실에서 켤 수 있습니다.",
       "search": {
         "repo": "저장소",
         "repoPlaceholder": "저장소를 선택하세요",
@@ -8920,6 +9008,28 @@
     "tooManyFiles": "파일은 최대 5개까지 첨부할 수 있습니다.",
     "filesTotalTooLarge": "파일은 합쳐서 8MB까지 첨부할 수 있습니다."
   },
+  "storedSettings": {
+    "unreadable": "이 설정은 저장되어 있지만 읽을 수 없어 아무것도 변경하지 않았습니다. 서버의 SECRET_KEY가 설정을 저장할 때 사용한 키가 아닐 가능성이 높습니다. 그 키를 복원하면 설정을 되찾을 수 있습니다.",
+    "unreadableMember": "이 설정은 저장되어 있지만 읽을 수 없어 아무것도 변경하지 않았습니다. 관리자에게 서버의 SECRET_KEY를 확인해 달라고 요청하세요.",
+    "conflict": "다른 사용자가 이 항목을 변경했습니다. 새로 고친 후 다시 시도하세요.",
+    "badge": "읽을 수 없음",
+    "replace": "저장된 설정 교체",
+    "replaceHint": "키를 복원할 수 없나요? 대신 설정을 교체하세요. 모든 비밀 값을 다시 입력하게 되며, 이전 값은 영구히 덮어쓰이고 감사 로그에 기록됩니다.",
+    "replacing": "저장된 설정을 교체하는 중입니다. 이전 값을 읽을 수 없으므로 필수 비밀 값을 모두 다시 입력하세요.",
+    "replaceHintNoSecrets": "키를 복원할 수 없나요? 대신 설정을 교체하세요. 모든 설정을 다시 선택하게 되며, 이전 값은 영구히 덮어쓰이고 감사 로그에 기록됩니다.",
+    "replacingNoSecrets": "저장된 설정을 교체하는 중입니다. 이전 값을 읽을 수 없으므로 저장하기 전에 모든 설정을 확인하세요.",
+    "replaceRequired": "저장된 설정을 교체하려면 필요합니다",
+    "replacePickType": "다시 설정할 작업을 선택하세요.",
+    "replacePickTypePlaceholder": "작업 선택",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "키를 복원할 수 없나요? 읽을 수 없는 서버를 삭제한 다음 다시 추가하세요. 해당 자격 증명도 삭제되며, 각 삭제는 감사 로그에 기록됩니다.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable_one": "읽을 수 없는 서버 {{count}}개를 삭제했습니다. 사용하려면 다시 추가하세요.",
+    "deletedUnreadable_other": "읽을 수 없는 서버 {{count}}개를 삭제했습니다. 사용하려면 다시 추가하세요.",
+    "deletedUnreadableAgents_one": "에이전트 {{count}}개에서 삭제된 서버가 빠졌습니다. 서버를 다시 추가한 다음 에이전트에 연결하세요:",
+    "deletedUnreadableAgents_other": "에이전트 {{count}}개에서 삭제된 서버가 빠졌습니다. 서버를 다시 추가한 다음 에이전트에 연결하세요:",
+    "dismiss": "Dismiss"
+  },
   "aiAccounts": {
     "common": {
       "loading": "불러오는 중…",
@@ -9044,7 +9154,6 @@
         "noSyscallFilter": "코딩 엔진이 gVisor 자체의 시스템 호출 필터 없이 실행됩니다 — 방어 계층이 하나 부족합니다.",
         "syscallFilterGuide": "켜는 방법"
       },
-      "orgDescription": "사용자가 다른 엔진을 선택하지 않았을 때 에이전트 모드 채팅이 코드와 파일 작업을 넘기는 엔진입니다.",
       "setup": {
         "title": "엔진 설정",
         "count": "{{total}}개 중 {{ok}}개 준비됨",
@@ -10107,6 +10216,7 @@
         "reason": {
           "noEngine": "코딩 엔진이 필요합니다. 먼저 하나를 선택하세요.",
           "orgOff": "조직에서 코딩 엔진을 켜지 않았습니다.",
+          "actionsOff": "조직에서 액션이 꺼져 있습니다.",
           "hasRepository": "이 채팅은 이미 {{repo}}에서 작업합니다. 다른 저장소는 새 채팅을 시작하세요."
         }
       }
@@ -10585,7 +10695,7 @@
       "title": "조직 삭제",
       "deleteLabel": "{{org}} 삭제",
       "deleteButton": "조직 삭제…",
-      "descriptionNow": "{{org}}와(과) 그 데이터를 모든 사람에게서 즉시 삭제합니다. 되돌릴 수 없습니다.",
+      "descriptionNow": "모든 사람의 {{org}} 접근을 즉시 차단합니다. 되돌릴 수 없습니다. 데이터는 나중에, 이 서버에서 데이터 삭제가 켜져 있는 경우에만 지워집니다.",
       "deleteNow": "모든 사람이 즉시 로그아웃되며 아무도 취소할 수 없습니다."
     },
     "dialog": {
@@ -10597,7 +10707,7 @@
       "failed": "조직을 삭제하지 못했습니다",
       "nameMismatch": "입력한 이름이 일치하지 않습니다. 아무것도 삭제되지 않았습니다.",
       "typedMismatch": "조직 이름과 일치하지 않습니다",
-      "deletedNow": "확인하는 즉시 본인을 포함해 모든 사람이 로그아웃되어 로그인할 수 없으며, {{org}}와(과) 그 데이터가 즉시 삭제됩니다. 되돌릴 수 없습니다."
+      "deletedNow": "확인하는 즉시 본인을 포함해 모든 사람이 로그아웃되어 로그인할 수 없습니다. 되돌릴 수 없습니다. {{org}}의 저장된 데이터는 나중에 지워집니다. 대기 기간(기본 30일)이 지난 후, 이 서버에서 데이터 삭제가 켜져 있는 경우에만 지워집니다."
     }
   },
   "agentTransfer": {
@@ -11743,6 +11853,279 @@
       "showDetails": "세부 정보 표시"
     }
   },
+  "setupRequired": {
+    "emailOff": {
+      "title": "이메일이 설정되지 않았습니다",
+      "body": "이 서버는 아직 이메일을 보낼 수 없어 링크나 코드를 보낼 수 없습니다. PipesHub 관리자에게 이메일을 켜 달라고 요청하세요."
+    },
+    "llm": {
+      "title": "계속하려면 AI 모델을 연결하세요",
+      "body": "PipesHub가 답변하거나 에이전트를 실행하려면 AI 모델이 필요합니다.",
+      "action": "모델 연결"
+    },
+    "embedding": {
+      "title": "계속하려면 임베딩 모델을 확인하세요",
+      "body": "파일을 검색할 수 있게 해 줍니다. 기본 제공 모델은 키가 필요 없으며, 파일이 색인된 후에는 바꾸기 어렵습니다.",
+      "action": "임베딩 검토",
+      "lockedTitle": "임베딩 모델이 설정되지 않았습니다",
+      "lockedBody": "전체 설치에서 한 번만 설정합니다. 설치 관리자에게 모델 추가를 요청하세요."
+    },
+    "storage": {
+      "title": "계속하려면 파일 저장소를 선택하세요",
+      "body": "업로드하고 동기화한 파일을 보관할 곳이 필요합니다.",
+      "action": "저장소 선택"
+    },
+    "smtp": {
+      "title": "계속하려면 이메일을 켜세요",
+      "body": "PipesHub는 사용자의 메일 서버를 통해 이메일을 보냅니다.",
+      "action": "이메일 켜기"
+    },
+    "held": "질문이 저장되었습니다: “{{question}}”",
+    "ready": "이제 질문할 수 있습니다",
+    "managed": {
+      "title": "아직 설정되지 않았습니다",
+      "body": "다른 관리자가 관리합니다. 해당 관리자에게 설정을 요청하세요."
+    },
+    "member": {
+      "title": "워크스페이스 설정이 완료되지 않았습니다",
+      "body": "워크스페이스 관리자에게 설정을 완료해 달라고 요청하세요."
+    },
+    "askAgain": "지금 질문하기",
+    "dismiss": "닫기"
+  },
+  "storageSettings": {
+    "title": "저장소",
+    "keysSaved": "키는 저장되어 있지만 표시되지 않습니다. 변경 사항을 저장하려면 다시 입력하세요."
+  },
+  "setupList": {
+    "title": "PipesHub 설정",
+    "subtitle": "{{total}}개 중 {{done}}개 완료. 대부분 1분이면 됩니다.",
+    "completeTitle": "설정 완료",
+    "completeSubtitle": "여기 있는 모든 항목은 설정에서 바꿀 수 있습니다.",
+    "progress": "설정 진행률",
+    "collapse": "설정 단계 접기",
+    "expand": "설정 단계 보기",
+    "hide": "설정 목록 숨기기",
+    "doneSuffix": "(완료)",
+    "needsEmail": "이메일 필요",
+    "steps": {
+      "model": {
+        "label": "AI 모델 연결",
+        "hint": "모델이 연결되기 전에는 답변할 수 없습니다."
+      },
+      "embeddings": {
+        "label": "임베딩 선택",
+        "hint": "레코드를 검색할 수 있게 해 줍니다."
+      },
+      "storage": {
+        "label": "파일 저장소 선택",
+        "hint": "업로드한 파일이 보관되는 곳입니다."
+      },
+      "app": {
+        "label": "첫 앱 연결",
+        "hint": "회사의 실제 업무에서 답변이 나오도록 합니다."
+      },
+      "mail": {
+        "label": "이메일 켜기",
+        "hint": "초대와 비밀번호 재설정은 이메일로 발송됩니다."
+      },
+      "invite": {
+        "label": "팀 초대",
+        "hint": "팀이 많이 쓸수록 PipesHub가 좋아집니다."
+      }
+    },
+    "spotlight": {
+      "title": "먼저 설정을 마치세요",
+      "body": "몇 단계만 거치면 PipesHub가 팀의 지식으로 답할 수 있습니다. 이 목록이 진행 상황을 기억합니다.",
+      "start": "시작하기",
+      "later": "먼저 둘러보기"
+    }
+  },
+  "setupChat": {
+    "memberWelcome": "팀의 문서, 티켓, 대화에 대해 물어보세요. 답변에는 출처가 함께 제공되며, 이미 접근 권한이 있는 내용만 보입니다.",
+    "title": "PipesHub 설정",
+    "close": "설정 닫기",
+    "closeFailed": "설정 채팅을 닫지 못했습니다",
+    "notNow": "나중에",
+    "modelSaved": "{{name}}이(가) 연결되었습니다",
+    "lines": {
+      "hello": "PipesHub에 오신 것을 환영합니다. 나머지 설정은 여기서 한 단계씩 함께 진행하겠습니다. 5분 정도 걸리며, 중간에 나가도 왼쪽 목록이 진행 상황을 기억합니다.",
+      "model": {
+        "ask": "먼저 답변할 AI 모델입니다. PipesHub는 사용자의 서버에서 실행되므로 직접 가져온 공급자와 키, 또는 직접 호스팅하는 모델을 사용합니다. 모델이 연결되기 전에는 답변할 수 없습니다.",
+        "done": "AI 모델이 연결되었으며 이제부터 답변합니다."
+      },
+      "embeddings": {
+        "ask": "다음은 임베딩 모델입니다. 단어 일치뿐 아니라 의미로 문서를 검색할 수 있게 해 줍니다. 시스템 제공 모델은 이 서버에서 실행되며 키가 필요 없습니다.",
+        "done": "완료했습니다. 검색이 설정되었습니다.",
+        "skip": "좋습니다. 임베딩 모델이 추가될 때까지 목록에 남아 있습니다."
+      },
+      "storage": {
+        "ask": "다음은 저장소입니다. 제가 색인하는 파일을 보관하는 곳입니다. 이 서버의 디스크를 바로 쓸 수 있고, S3 버킷을 지정할 수도 있습니다.",
+        "done": "저장소가 설정되었습니다."
+      },
+      "app": {
+        "ask": "이제 첫 앱입니다. 답변은 여기서 나오므로 팀이 실제로 일하는 곳을 고르세요.",
+        "done": "앱이 연결되었고 지금 읽고 있습니다. 색인된 내용은 들어오는 대로 답변에 나타납니다.",
+        "skip": "알겠습니다. 앱이 연결되기 전까지는 업로드한 파일로만 답변할 수 있습니다. 준비되면 목록에서 이어서 하세요."
+      },
+      "mail": {
+        "ask": "다음은 이메일입니다. 초대와 비밀번호 재설정은 사용자의 메일 서버로 발송되므로, 다른 사람이 참여하기 전에 메일 서버가 필요합니다.",
+        "done": "이메일이 켜졌습니다.",
+        "skip": "이메일은 나중에 해도 되지만, 없으면 초대를 보낼 수 없습니다."
+      },
+      "invite": {
+        "ask": "마지막으로 팀입니다. 초대하면 참여용 이메일을 받습니다.",
+        "askNoMail": "마지막으로 팀입니다. 이메일이 아직 꺼져 있으니 먼저 켜 주세요. 그런 다음 사람들을 초대할 수 있습니다.",
+        "done": "팀을 초대했습니다. 참여할 때까지 설정, 사용자에서 대기 중으로 표시됩니다.",
+        "skip": "괜찮습니다. 언제든 설정, 사용자에서 초대할 수 있습니다."
+      },
+      "end": "설정이 끝났습니다. 미뤄 둔 항목은 왼쪽 목록에 남아 있습니다. 아래에서 무엇이든 물어보세요. 연결한 곳을 바탕으로 모든 출처를 인용해 답하겠습니다."
+    },
+    "card": {
+      "eyebrow": "설정 중",
+      "model": {
+        "question": "어떤 AI 모델이 답변할까요?",
+        "hint": "다음에 키나 직접 호스팅하는 모델의 주소를 입력합니다."
+      },
+      "embeddings": {
+        "question": "검색에 어떤 임베딩 모델을 쓸까요?",
+        "hint": "기본 모델은 키가 필요 없습니다. 공급자 모델은 키가 필요합니다.",
+        "default": "기본값(시스템 제공)"
+      },
+      "storage": {
+        "question": "파일을 어디에 보관할까요?",
+        "hint": "설정한 후에는 변경할 수 없습니다.",
+        "local": "이 서버(로컬)",
+        "s3": "Amazon S3",
+        "localNote": "이 서버에 저장. 설정할 것 없음",
+        "s3Note": "AWS 계정의 버킷",
+        "azureBlob": "Azure Blob Storage",
+        "azureBlobNote": "Azure 계정의 컨테이너"
+      },
+      "app": {
+        "question": "어떤 앱부터 읽을까요?",
+        "hint": "커넥터에서 언제든 더 연결할 수 있습니다.",
+        "action": "앱 선택"
+      },
+      "mail": {
+        "question": "메일 서버를 설정할까요?",
+        "hint": "SMTP 서버, 포트, 보내는 주소가 필요합니다.",
+        "action": "이메일 설정"
+      },
+      "invite": {
+        "question": "팀을 초대할까요?",
+        "hint": "참여 링크가 담긴 이메일을 받습니다.",
+        "hintNoMail": "이메일이 아직 꺼져 있어 켜질 때까지 초대를 보낼 수 없습니다.",
+        "action": "사람 초대"
+      }
+    }
+  },
+  "gettingStarted": {
+    "title": "시작하기",
+    "complete": "모두 완료",
+    "progress": "{{total}}개 중 {{done}}개 완료",
+    "hide": "시작하기 숨기기",
+    "startTour": "둘러보기 시작",
+    "doneSuffix": "완료",
+    "dismiss": "안내 닫기",
+    "steps": {
+      "ask": {
+        "label": "첫 질문하기",
+        "description": "업무에 대해 평소 말로 물어보세요. 모든 답변에 출처가 표시됩니다."
+      },
+      "connector": {
+        "label": "첫 커넥터 추가하기",
+        "description": "팀이 쓰는 앱을 연결하면 우리 업무에서 답을 찾습니다."
+      },
+      "askConnector": {
+        "label": "커넥터에 직접 묻기",
+        "description": "@로 커넥터를 지정하면 그 앱만 읽고 답합니다."
+      },
+      "skill": {
+        "label": "첫 스킬 사용하기",
+        "description": "스킬은 저장해 둔 작업 방식입니다. /로 추가하세요."
+      },
+      "createProject": {
+        "label": "프로젝트 만들기",
+        "description": "하나의 작업에 필요한 채팅, 파일, 지침을 한곳에 모읍니다."
+      },
+      "instructions": {
+        "label": "파일과 지침 추가",
+        "description": "프로젝트의 모든 채팅이 지침으로 시작하므로 같은 맥락을 다시 붙여넣지 않아도 됩니다."
+      },
+      "askProject": {
+        "label": "프로젝트 안에서 질문",
+        "description": "답변은 프로젝트의 파일과 지침을 먼저 사용합니다."
+      },
+      "upload": {
+        "label": "첫 파일 업로드",
+        "description": "앱 밖에 있는 PDF, 발표 자료, 메모를 추가하면 답변에 활용됩니다."
+      },
+      "collection": {
+        "label": "첫 컬렉션 만들기",
+        "description": "한 주제의 파일을 모아 최신 상태로 관리하세요."
+      },
+      "askCollection": {
+        "label": "컬렉션 안에서 질문",
+        "description": "컬렉션을 지정해 질문하면 그 파일만 사용해 답합니다."
+      },
+      "createAgent": {
+        "label": "첫 에이전트 만들기",
+        "description": "반복하는 작업을 설명하고 그 일을 할 에이전트를 설정하세요."
+      },
+      "callAgent": {
+        "label": "에이전트에게 질문",
+        "description": "에이전트와의 채팅에서 작업을 맡기세요."
+      },
+      "approveAction": {
+        "label": "첫 작업 승인",
+        "description": "실행하기 전에 물어보므로 무엇을 하려는지 정확히 알 수 있습니다."
+      },
+      "createSchedule": {
+        "label": "첫 스케줄 만들기",
+        "description": "매일 또는 정한 시간에 저절로 실행될 작업을 고르세요."
+      },
+      "runSchedule": {
+        "label": "한 번 실행해 보기",
+        "description": "정한 시간을 기다리지 말고 지금 스케줄을 실행해 보세요."
+      }
+    },
+    "guides": {
+      "ask": "업무에 관해 무엇이든 물어보세요.\n답변에 출처가 표시됩니다.",
+      "connector": "팀이 쓰는 앱을 골라 연결하세요.",
+      "askConnector": "@를 입력하고 직접 물어볼 커넥터를 고르세요.",
+      "skill": "/를 입력하고 질문에 쓸 스킬을 고르세요.",
+      "createProject": "새 프로젝트를 눌러 시작하세요.",
+      "instructions": "여기에 파일을 추가하고 지침을 작성하세요. 추가한 컬렉션과 커넥터도 사용됩니다.",
+      "askProject": "여기서 질문하세요. 답변은 이 프로젝트의 파일과 지침에서 출발합니다.",
+      "upload": "새로 만들기로 이 컬렉션에 파일을 올리세요.",
+      "collection": "+로 주제별 컬렉션을 만드세요.",
+      "askCollection": "@를 입력하고 컬렉션을 고르세요. 그 파일만 사용해 답합니다.",
+      "createAgent": "새 에이전트를 눌러 설정하세요.",
+      "callAgent": "에이전트를 열고 무엇이든 물어보세요.",
+      "createProjectName": "프로젝트 이름을 정하고 목적을 적으세요.",
+      "openProject": "프로젝트를 열어 파일과 지침을 추가하세요.",
+      "createFirst": "새 프로젝트부터 시작하세요.",
+      "createAgentFirst": "먼저 새 에이전트로 에이전트를 만드세요.",
+      "openProjectAsk": "프로젝트를 열어 그 안에서 질문하세요.",
+      "openCollection": "먼저 컬렉션을 연 다음 새로 만들기로 파일을 올리세요.",
+      "createCollectionFirst": "먼저 +로 컬렉션을 만든 다음 파일을 올리세요.",
+      "createSchedule": "새 스케줄을 눌러 스케줄을 만드세요.",
+      "runSchedule": "지금 실행을 눌러 이 스케줄을 실행해 보세요.",
+      "createScheduleFirst": "먼저 새 스케줄로 스케줄을 만드세요.",
+      "connectorPanel": "요청한 내용을 입력한 뒤 이 버튼을 눌러 계속하세요."
+    },
+    "back": "뒤로",
+    "goals": {
+      "answers": "내 업무에서 답 얻기",
+      "projects": "프로젝트에서 작업하기",
+      "knowledge": "지식 베이스 만들기",
+      "agents": "에이전트 만들기",
+      "automate": "반복 작업 자동화하기"
+    },
+    "completeHint": "이제 사용법을 익혔습니다.",
+    "open": "열기: {{step}}"
+  },
   "updateNotice": {
     "available": "PipesHub {{latest}}을(를) 사용할 수 있습니다. 현재 버전은 {{current}}입니다.",
     "whatsNew": "새로운 기능",
@@ -11753,6 +12136,15 @@
     "copy": "복사",
     "copied": "복사됨",
     "otherInstalls": "Helm 등 다른 방법으로 설치했나요? 릴리스 노트의 업그레이드 단계를 따르세요.",
-    "dismiss": "닫기"
+    "dismiss": "닫기",
+    "upgradeNow": "지금 업그레이드",
+    "confirmUpgrade": "업그레이드하는 동안 PipesHub가 다시 시작되며 몇 분간 사용할 수 없습니다.",
+    "confirm": "{{latest}}(으)로 업그레이드",
+    "cancel": "취소",
+    "requested": "{{latest}}(으)로 업그레이드를 요청했습니다. 서버의 업그레이드 도우미를 기다리는 중…",
+    "upgrading": "{{latest}}(으)로 업그레이드하는 중입니다. 몇 분 후 PipesHub가 다시 시작되며, 이 페이지는 자동으로 다시 연결됩니다.",
+    "upgradeFailed": "{{latest}}(으)로 업그레이드하지 못했으며, 되돌린 것은 없습니다. 이전 버전으로 되돌리기 전에 설치 폴더의 .pipeshub-upgrade.log를 읽어 보세요. 실행 중이던 버전과 문제의 원인이 적혀 있습니다.",
+    "upgradeRefused": "서버의 업그레이드 도우미가 {{latest}}(으)로의 업그레이드를 거부했습니다.",
+    "requestFailed": "업그레이드를 요청하지 못했습니다. 다시 시도하거나 업그레이드 명령을 직접 실행하세요."
   }
 }

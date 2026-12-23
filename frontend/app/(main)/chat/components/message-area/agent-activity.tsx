@@ -17,13 +17,15 @@ import type { TFunction } from 'i18next';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { PluggableList } from 'unified';
-import { Badge, Box, Flex, Text } from '@radix-ui/themes';
+import { Badge, Box, Button, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { FileIcon } from '@/app/components/ui/file-icon';
+import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
 import { jobTitle as sharedJobTitle } from '@/lib/harness-jobs/engine-worker';
 import { getMimeTypeExtension } from '@/lib/utils/file-icon-utils';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
+import { LoaderMark } from '@/app/components/ui/loader-mark';
 import { markdownUrlTransform } from '@/lib/utils/image-url-policy';
 import { TOOL_PROGRESS_STATUS, type MessagePart, type SSEPlanEvent, type SSEPlanStep, type StatusMessage } from '../../types';
 import { stripAnswerMarkers } from '../../utils/parse-download-markers';
@@ -45,6 +47,8 @@ import {
   toolSubject,
 } from '../../utils/tool-display';
 import { recoveredFailures, toolFailureText } from '../../harness-errors';
+import { redactText } from '../../approval-preview';
+import { toolResultView } from '../../tool-result-view';
 import { approvalFromPart, budgetRefusalKey } from '../../durable-run-ui';
 import { useDurableSession, useFollowsDurableRun } from '../../hooks/use-run-timeline';
 import { useRunModelLabel } from '../../hooks/use-run-model-label';
@@ -52,7 +56,7 @@ import { toRunModel } from '../../utils/run-model';
 import { ApprovalCard } from './approval-card';
 import { InteractionReceipt } from './interaction-card';
 import { connectReceipt } from './connect-card';
-import { ToolUnavailableRows, uniqueUnavailable, unavailableFromSearch } from './tool-unavailable-rows';
+import { CONNECTABLE_REASON, ToolUnavailableRows, unavailableFromSearch } from './tool-unavailable-rows';
 import { JobCard, type JobCardVariant } from './job-card/job-card';
 import { isJobPart, useIsJobPart } from './job-card/job-parts';
 import { withEngineSteps, withHeldAsks, withoutHelpers, type ChangedFile, type HeldAsk } from '../../engine-steps';
@@ -61,6 +65,7 @@ import { waitingSinceTime } from '../../interaction-wording';
 import { ToolCallDetails, toolStatus, type ToolStatus } from './tool-result';
 import { i18n } from '@/lib/i18n';
 import { StepTarget } from './tool-step';
+import { StepSites, stepSites, stepSubject } from './step-sites';
 import { CodeTaskDiff } from './code-task-diff';
 import { handoffLabel } from '../../handoff';
 import { engineName } from '@/app/(main)/workspace/ai-accounts/access-copy';
@@ -73,6 +78,7 @@ import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 export { formatToolPayload } from './tool-result';
 import { answeredQuestions } from './ask-user-question-card';
 import { TRAIL_FOLD_EVENT, viewFollowsEnd } from './keep-on-screen';
+import { appLocale } from '@/lib/utils/app-locale';
 
 interface AgentActivityTimelineProps {
   parts: MessagePart[];
@@ -209,39 +215,13 @@ export function getVisibleRootParts(parts: MessagePart[], isStreaming: boolean):
   return filterRootParts(parts, isStreaming);
 }
 
-type RenderItem =
-  | { kind: 'part'; part: MessagePart; key: string }
-  | { kind: 'toolGroup'; parts: MessagePart[]; key: string };
+type RenderItem = { part: MessagePart; key: string };
 
-/** Groups consecutive `tool_call` parts so a burst of activity (e.g. several
- * searches in a row) collapses into one summary row instead of a wall of
- * individual cards. A lone tool call (not adjacent to another) renders
- * directly, without a group wrapper. */
-function groupConsecutiveToolCalls(parts: MessagePart[]): RenderItem[] {
-  const items: RenderItem[] = [];
-  // A question is a row of its own, never one of a group's calls.
-  const groupable = (part: MessagePart) => part.type === 'tool_call' && !isAskUserQuestionTool(part.toolName);
-  let i = 0;
-  while (i < parts.length) {
-    const part = parts[i];
-    if (groupable(part)) {
-      let j = i;
-      while (j < parts.length && groupable(parts[j])) j += 1;
-      const group = parts.slice(i, j);
-      if (group.length === 1) {
-        items.push({ kind: 'part', part: group[0], key: `part-${group[0].toolCallId ?? i}` });
-      } else {
-        items.push({ kind: 'toolGroup', parts: group, key: `group-${group[0].toolCallId ?? i}` });
-      }
-      i = j;
-    } else {
-      // One run emits several narration parts with the same runId, so the
-      // index keeps their keys apart; parts are only ever appended.
-      items.push({ kind: 'part', part, key: part.toolCallId ? `part-${part.toolCallId}` : `part-${part.type}-${part.runId ?? 'root'}-${i}` });
-      i += 1;
-    }
-  }
-  return items;
+/** One row for each part, in order, so every step shows what it did without opening anything. */
+function toItems(parts: MessagePart[]): RenderItem[] {
+  // One run emits several narration parts with the same runId, so the index keeps their keys apart; parts are only
+  // ever appended.
+  return parts.map((part, i) => ({ part, key: part.toolCallId ? `part-${part.toolCallId}` : `part-${part.type}-${part.runId ?? 'root'}-${i}` }));
 }
 
 /** True when `item` will actually paint something — filters out narration/
@@ -266,49 +246,68 @@ function hasRenderableContent(part: MessagePart): boolean {
 }
 
 type TimelineIconSpec =
-  | { kind: 'icon'; node: React.ReactNode; bg: string; border: string }
+  | { kind: 'icon'; node: React.ReactNode; bg: string; border: string; running?: boolean }
   | { kind: 'dot'; color: string }
   | { kind: 'lottie'; node: React.ReactNode };
 
 
-function timelineIconForStatus(status: ToolStatus, iconName: string, recovered = false): TimelineIconSpec {
+/** A step's node on the rail: its own glyph while it runs (a thin ring turning round it) and once done; a failure, a
+ * stop or a wait swaps in its sign, blurring in. */
+function timelineIconForStatus(status: ToolStatus, glyph: string | React.ReactNode, recovered = false): TimelineIconSpec {
+  const sign = recovered ? RECOVERED_ICON : status === 'failed' || status === 'blocked' || status === 'awaiting_approval' ? TOOL_STATUS_ICON[status] : null;
+  const node = sign ? (
+    <MaterialIcon name={sign} size={13} color={recovered ? RECOVERED_COLOR : TOOL_STATUS_COLOR[status]} />
+  ) : typeof glyph === 'string' ? (
+    <MaterialIcon name={glyph} size={13} color="var(--slate-11)" />
+  ) : (
+    glyph
+  );
   return {
     kind: 'icon',
-    node: (
-      <MaterialIcon
-        name={iconName}
-        size={13}
-        color={recovered ? RECOVERED_COLOR : TOOL_STATUS_COLOR[status]}
-        style={status === 'running' ? { animation: 'spin 1s linear infinite' } : undefined}
-      />
-    ),
+    node: <span key={sign ?? 'glyph'} className="trail-icon-swap">{node}</span>,
     bg: 'var(--slate-a3)',
     border: 'var(--slate-6)',
+    running: status === 'running',
   };
+}
+
+const BUILTIN_GLYPH: Readonly<Record<string, string>> = {
+  webSearch: 'language',
+  readPage: 'link',
+  generateImage: 'image',
+  runCode: 'code',
+  installPackages: 'download',
+  readFile: 'description',
+  viewImage: 'image',
+  askUser: 'question_answer',
+  readRecord: 'description',
+  listSkills: 'auto_stories',
+  searchSkills: 'auto_stories',
+  loadSkill: 'auto_stories',
+  loadSkillFile: 'auto_stories',
+  manageSkill: 'auto_stories',
+  forgetMemory: 'delete_sweep',
+  findFiles: 'search',
+  searchFiles: 'search',
+  listFiles: 'folder_open',
+  updatePlan: 'checklist',
+};
+
+/** What a tool call is, at a glance: a built-in's own glyph, else its app's logo, else a search or a tool mark. */
+export function ToolGlyph({ part, size = 13 }: { part: Pick<MessagePart, 'toolName' | 'displayName' | 'skills'>; size?: number }) {
+  const tool = describeTool(part.toolName, part.displayName);
+  const icon = part.skills || isSkillTool(part.toolName) ? 'auto_stories' : tool.key ? BUILTIN_GLYPH[tool.key] : undefined;
+  if (!icon && tool.app) {
+    const type = resolveConnectorType(tool.app);
+    if (type !== 'generic') return <ConnectorIcon type={type} size={size} />;
+  }
+  return <MaterialIcon name={icon ?? (isSearchLike(part.toolName) ? 'manage_search' : 'build')} size={size} color="var(--slate-11)" />;
 }
 
 /** One consistent glyph per activity type for the rail node — Claude-style,
  * so the "thinking -> search -> thinking -> ..." order reads at a glance
- * from the icons alone, without opening any card. Skill tool calls
- * (`load_skill`/`skill_search`/...) get the skill icon FIRST — checked
- * ahead of the search heuristic below so `skill_search` reads as a skill
- * lookup, not a web/knowledge search. Search-flavored tool calls
- * (individual or grouped) get the magnifying-glass icon instead of the
- * generic status icon, mirroring how search steps read visually distinct
- * from other tool use. */
+ * from the icons alone, without opening any card (`ToolGlyph`). */
 function getTimelineIcon(item: RenderItem, recovered: ReadonlySet<string> = NONE_RECOVERED): TimelineIconSpec {
-  if (item.kind === 'toolGroup') {
-    const allSkills = item.parts.every((p) => isSkillTool(p.toolName) || !!p.skills);
-    const allSearches = !allSkills && item.parts.every((p) => isSearchLike(p.toolName));
-    // The most pressing state in the group shows: a call waiting for the person, then one still
-    // running, one that failed, one that was stopped.
-    // A call the agent made again with success is no longer the group's failure.
-    const statuses = item.parts.map((p) => (p.toolCallId && recovered.has(p.toolCallId) ? 'completed' : p.status ?? 'running'));
-    const status: ToolStatus =
-      (['awaiting_approval', 'running', 'failed', 'blocked'] as const).find((s) => statuses.includes(s)) ?? 'completed';
-    const iconName = allSkills ? 'auto_stories' : allSearches ? 'travel_explore' : TOOL_STATUS_ICON[status];
-    return timelineIconForStatus(status, iconName);
-  }
   const { part } = item;
   switch (part.type) {
     case 'reasoning':
@@ -328,16 +327,8 @@ function getTimelineIcon(item: RenderItem, recovered: ReadonlySet<string> = NONE
         };
       }
       const status = toolStatus(part.status, 'running');
-      const isRecovered = !!part.toolCallId && recovered.has(part.toolCallId);
       // A recovered call's glyph comes first: its card shows no icon of its own on the rail.
-      const iconName = isRecovered
-        ? RECOVERED_ICON
-        : isSkillTool(part.toolName) || part.skills
-          ? 'auto_stories'
-          : isSearchLike(part.toolName)
-            ? 'travel_explore'
-            : TOOL_STATUS_ICON[status];
-      return timelineIconForStatus(status, iconName, isRecovered);
+      return timelineIconForStatus(status, <ToolGlyph part={part} />, !!part.toolCallId && recovered.has(part.toolCallId));
     }
     case 'sub_agent':
       return timelineIconForStatus(toolStatus(part.status, 'completed'), 'smart_toy');
@@ -408,6 +399,7 @@ function TimelineRow({ icon, isLast, opens = false, children }: { icon: Timeline
           <Flex
             align="center"
             justify="center"
+            className={icon.running ? 'trail-node trail-node-running' : 'trail-node'}
             style={{
               width: 22,
               height: 22,
@@ -446,8 +438,7 @@ const STATUS_ROW = 'status';
 /** The cards anchored on a row: each of its calls', in the row's order. */
 function anchoredOn(item: RenderItem, anchored: ReadonlyMap<string, React.ReactNode> | undefined): React.ReactNode[] {
   if (!anchored) return [];
-  const parts = item.kind === 'toolGroup' ? item.parts : [item.part];
-  return parts.flatMap(partAnchors).flatMap((id) => (anchored.has(id) ? [<React.Fragment key={id}>{anchored.get(id)}</React.Fragment>] : []));
+  return partAnchors(item.part).flatMap((id) => (anchored.has(id) ? [<React.Fragment key={id}>{anchored.get(id)}</React.Fragment>] : []));
 }
 
 /** The hand-off's own call, when its code-task card is shown: the card is the task, its steps and its answer. */
@@ -464,16 +455,26 @@ function withoutHandedOffCalls(parts: MessagePart[]): MessagePart[] {
 
 const timelineItemKey = (item: RenderItem): string => item.key;
 /** Collapsed, most rows are one line (a tool card's header, a short narration); measured once rendered. */
-const estimateTimelineRow = (item: RenderItem): number => (item.kind === 'part' && item.part.type === 'text' ? 72 : 44);
-const groupPartKey = (part: MessagePart, index: number): string => part.toolCallId ?? `call-${index}`;
-const estimateToolCard = (): number => 40;
+const estimateTimelineRow = (item: RenderItem): number => (item.part.type === 'text' ? 72 : 44);
 
 const NO_ASKS: ReadonlyArray<HeldAsk> = [];
 
+const SETUP_TOOLS: ReadonlySet<string> = new Set(['list_toolsets', 'search_tools', 'fetch_tools', 'skills_list', 'skill_search']);
+
+/** The agent looking through its own tools: not work done for the person, so its row and count are left out, unless
+ * it failed or found a tool the person can connect. */
+function isSetupStep(part: MessagePart): boolean {
+  if (part.type !== 'tool_call' || !SETUP_TOOLS.has(part.toolName?.replace(/^.*(?:__|\/)/, '') ?? '')) return false;
+  const status = part.status ?? 'running';
+  return (status === 'running' || status === 'completed') && !unavailableFromSearch(part).some((tool) => tool.reason === CONNECTABLE_REASON);
+}
+
 export function AgentActivityTimeline({ parts, liftJobs = false, isNested = false, isStreaming = false, currentStatus = null, citationMaps, citationCallbacks, plan = null, anchored, unanchored = null, waiting, heldAsks = NO_ASKS, repliedByOther }: AgentActivityTimelineProps) {
+  const { t } = useTranslation();
   const checklist = !isNested ? shownPlan(plan) : null;
   const isJob = useIsJobPart();
-  const visible = useMemo(() => {
+  const [setupShown, setSetupShown] = useState(false);
+  const steps = useMemo(() => {
     // The hand-off's own call goes with its job, so it is left out before the job is (one card hides one call).
     const handedOff = withoutHandedOffCalls(
       withHeldAsks(
@@ -485,6 +486,8 @@ export function AgentActivityTimeline({ parts, liftJobs = false, isNested = fals
     // UXINT-1: a saved approval is drawn at its tool row by the caller, as the live card is.
     return anchored ? shown.filter((part) => part.type !== 'approval') : shown;
   }, [parts, isNested, isStreaming, anchored, liftJobs, isJob, heldAsks]);
+  const visible = useMemo(() => (setupShown ? steps : steps.filter((part) => !isSetupStep(part))), [steps, setupShown]);
+  const setupHidden = !isStreaming && visible.length < steps.length;
   // Don't show status alongside live text with content (the text itself
   // signals progress), or when the last visible entry already covers the
   // status visually (a reasoning block = "Thinking", a running tool call
@@ -493,15 +496,13 @@ export function AgentActivityTimeline({ parts, liftJobs = false, isNested = fals
   const hasLiveTextWithContent = isStreaming && visible.some(
     (p) => p.type === 'text' && !p.settled && !p.isFinal && !!p.content?.trim(),
   );
-  // Blank text is dropped before grouping: an empty turn between two tool calls must not split their group, or the
-  // saved trail (which keeps such turns) would group differently from the live one and change height at the run's end.
-  const items = groupConsecutiveToolCalls(visible.filter(hasRenderableContent));
+  const items = toItems(visible.filter(hasRenderableContent));
   const recovered = useMemo(() => recoveredFailures(visible), [visible]);
   const lastItem = items.length > 0 ? items[items.length - 1] : null;
   const lastItemCoversStatus = lastItem !== null && currentStatus?.status !== TOOL_PROGRESS_STATUS && (
-    (lastItem.kind === 'part' && lastItem.part.type === 'reasoning') ||
-    (lastItem.kind === 'part' && lastItem.part.type === 'tool_call' && (lastItem.part.status ?? 'running') === 'running') ||
-    (lastItem.kind === 'toolGroup' && lastItem.parts.some((p) => (p.status ?? 'running') === 'running'))
+    lastItem.part.type === 'reasoning' ||
+    // Several calls run at once: any of the trailing ones still running covers it.
+    items.slice(items.findLastIndex((item) => item.part.type !== 'tool_call') + 1).some((item) => (item.part.status ?? 'running') === 'running')
   );
   // While a card waits, nothing moves until the person decides: a "Delegating…" line would say otherwise.
   const showStatus = !isNested && isStreaming && !!currentStatus && !hasLiveTextWithContent && !lastItemCoversStatus && !waiting?.size;
@@ -511,14 +512,12 @@ export function AgentActivityTimeline({ parts, liftJobs = false, isNested = fals
   const [drawnKeys, setDrawnKeys] = useState(rowKeys);
   useLayoutEffect(() => setDrawnKeys(rowKeys), [rowKeys]);
   const drawn = new Set(drawnKeys.split('\n'));
-  if (items.length === 0 && !showStatus && !checklist && !unanchored) return null;
+  if (items.length === 0 && !showStatus && !checklist && !unanchored && !setupHidden) return null;
   const rowCount = items.length + (unanchored ? 1 : 0) + (showStatus ? 1 : 0);
   // Narration that was read as the answer is left out: its words glide in from there (`useNarrationGlide`), unclipped.
   // Narration that waited (`holdsLiveText`) was drawn nowhere, so it opens like any other step.
   const opens = (item: (typeof items)[number]) =>
-    isStreaming && !isNested && !(item.kind === 'part' && item.part.type === 'text' && looksLikeAnswer(item.part.content)) && !drawn.has(item.key)
-    // A tool call that a second one joins becomes their group: the same step, not a new one.
-    && !drawn.has(item.key.replace(/^group-/, 'part-'));
+    isStreaming && !isNested && !(item.part.type === 'text' && looksLikeAnswer(item.part.content)) && !drawn.has(item.key);
   // The status ("Thinking…", after a quiet moment) opens too when it joins steps already drawn.
   const statusOpens = isStreaming && items.length > 0 && !drawn.has(STATUS_ROW);
 
@@ -533,27 +532,24 @@ export function AgentActivityTimeline({ parts, liftJobs = false, isNested = fals
           data-testid="agent-activity-rows"
           renderRow={(item, idx) => (
             <TimelineRow icon={getTimelineIcon(item, recovered)} isLast={idx === rowCount - 1} opens={opens(item)}>
-              {item.kind === 'toolGroup' ? (
-                <ToolCallGroup parts={item.parts} recovered={recovered} />
-              ) : (
-                <AgentActivityPart
-                  part={item.part}
-                  recovered={!!item.part.toolCallId && recovered.has(item.part.toolCallId)}
-                  isStreaming={isStreaming}
-                  citationMaps={citationMaps}
-                  citationCallbacks={citationCallbacks}
-                  waiting={waiting}
-                  repliedByOther={repliedByOther}
-                  {...(item.part.type === 'sub_agent' ? { asks: anchoredOn(item, anchored) } : {})}
-                  hasAnchored={anchoredOn(item, anchored).length > 0}
-                />
-              )}
-              {item.kind === 'part' && item.part.type === 'sub_agent' ? null : anchoredOn(item, anchored)}
+              <AgentActivityPart
+                part={item.part}
+                live={!!isStreaming && item === lastItem}
+                recovered={!!item.part.toolCallId && recovered.has(item.part.toolCallId)}
+                isStreaming={isStreaming}
+                citationMaps={citationMaps}
+                citationCallbacks={citationCallbacks}
+                waiting={waiting}
+                repliedByOther={repliedByOther}
+                {...(item.part.type === 'sub_agent' ? { asks: anchoredOn(item, anchored) } : {})}
+                hasAnchored={anchoredOn(item, anchored).length > 0}
+              />
+              {item.part.type === 'sub_agent' ? null : anchoredOn(item, anchored)}
             </TimelineRow>
           )}
         />
         {unanchored ? (
-          <TimelineRow icon={getTimelineIcon({ kind: 'part', part: { type: 'approval' }, key: 'unanchored' })} isLast={rowCount === items.length + 1}>
+          <TimelineRow icon={getTimelineIcon({ part: { type: 'approval' }, key: 'unanchored' })} isLast={rowCount === items.length + 1}>
             {unanchored}
           </TimelineRow>
         ) : null}
@@ -562,20 +558,28 @@ export function AgentActivityTimeline({ parts, liftJobs = false, isNested = fals
             of a disconnected element below the (possibly-suppressed)
             answer. See ChatResponse for the simple-response fallback. */}
         {showStatus && (
-          <TimelineRow icon={{ kind: 'lottie', node: <LottieLoader variant="thinking" size={18} /> }} isLast opens={statusOpens}>
+          <TimelineRow icon={{ kind: 'lottie', node: <LoaderMark size={18} /> }} isLast opens={statusOpens}>
             <StatusTimelineEntry status={currentStatus} />
           </TimelineRow>
         )}
       </Flex>
+      {setupHidden ? (
+        // Under the rows' text: past the rail (24 px) and its gap.
+        <Box mt="2" style={{ paddingLeft: 'calc(24px + var(--space-3))' }}>
+          <Button size="1" variant="ghost" color="gray" onClick={() => setSetupShown(true)}>
+            {t('chat.trail.showAllSteps')}
+          </Button>
+        </Box>
+      ) : null}
     </Box>
   );
 }
 
-function AgentActivityPart({ part, recovered = false, isStreaming, citationMaps, citationCallbacks, waiting, asks, hasAnchored = false, repliedByOther }: { part: MessagePart; recovered?: boolean; isStreaming?: boolean; citationMaps?: CitationMaps; citationCallbacks?: CitationCallbacks; waiting?: ReadonlySet<string>; asks?: React.ReactNode[]; hasAnchored?: boolean; repliedByOther?: string }) {
+function AgentActivityPart({ part, live = false, recovered = false, isStreaming, citationMaps, citationCallbacks, waiting, asks, hasAnchored = false, repliedByOther }: { part: MessagePart; live?: boolean; recovered?: boolean; isStreaming?: boolean; citationMaps?: CitationMaps; citationCallbacks?: CitationCallbacks; waiting?: ReadonlySet<string>; asks?: React.ReactNode[]; hasAnchored?: boolean; repliedByOther?: string }) {
   const { t } = useTranslation();
   switch (part.type) {
     case 'reasoning':
-      return <ThinkingBlock content={part.content ?? ''} />;
+      return <ThinkingBlock content={part.content ?? ''} live={live && !part.settled} />;
     case 'tool_call': {
       // An answered question drawn as its row, unless its card or receipt is anchored on this row already.
       const question = hasAnchored ? null : shownQuestionOf(part);
@@ -719,7 +723,7 @@ export function EngineCommandRow({ part }: { part: MessagePart }) {
           <code data-testid="engine-command-line" style={{ fontFamily: 'monospace' }}>{part.command}</code>
         </Text>
       ) : null}
-      {open && output ? (
+      <Fold open={open && Boolean(output)}>
         <Box style={{ marginTop: 'var(--space-1)' }}>
           <Box asChild style={OUTPUT_STYLE} onWheel={(e) => e.stopPropagation()}>
             <pre data-testid="engine-command-output">{shown}</pre>
@@ -740,7 +744,7 @@ export function EngineCommandRow({ part }: { part: MessagePart }) {
             </button>
           ) : null}
         </Box>
-      ) : null}
+      </Fold>
     </Box>
   );
 }
@@ -776,11 +780,11 @@ export function EngineFileRow({ file }: { file: NonNullable<MessagePart['file']>
         </Text>
         <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={14} color="var(--slate-11)" />
       </Flex>
-      {open ? (
+      <Fold open={open}>
         <Box style={{ marginTop: 'var(--space-1)' }}>
           <CodeTaskDiff file={file} />
         </Box>
-      ) : null}
+      </Fold>
     </Box>
   );
 }
@@ -839,7 +843,7 @@ const CODE_TOOLS_WITHHELD_KEYS: Record<string, string> = {
 
 /** A time of day in the person's own locale and time zone ("17:20"). */
 function clockTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  return new Date(iso).toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit' });
 }
 
 /** Notices a later one makes stale: once a retired task carries on, "it is paused" is no longer true, and back. */
@@ -1169,57 +1173,64 @@ function QuestionBody({ question, repliedByOther }: { question: NonNullable<Mess
   );
 }
 
-/** Collapsible chain-of-thought block — collapsed by default, same
- * disclosure pattern `AskUserQuestionCard` uses for its answers list. */
-export function ThinkingBlock({ content }: { content: string }) {
+/** The model's reasoning as one quiet line: "Thinking" shimmering while it streams, with its newest lines
+ * under it, then "Thought for Ns". The line opens the whole text. */
+export function ThinkingBlock({ content, live = false }: { content: string; live?: boolean }) {
+  const { t } = useTranslation();
   const [expanded, setExpanded] = useRowState('thinking.expanded', false);
+  // Timed here: the stream carries no times. A trail loaded from history has none, so it reads "Thought about this".
+  const [startedAt, setStartedAt] = useRowState<number | null>('thinking.startedAt', null);
+  const [seconds, setSeconds] = useRowState<number | null>('thinking.seconds', null);
+  useEffect(() => {
+    if (live && startedAt === null) setStartedAt(Date.now());
+    if (!live && startedAt !== null && seconds === null) setSeconds(Math.max(1, Math.round((Date.now() - startedAt) / 1000)));
+  }, [live, startedAt, seconds, setStartedAt, setSeconds]);
   if (!content.trim()) return null;
 
+  const label = live
+    ? t('ui.trail.thinking')
+    : seconds !== null
+      ? t('ui.trail.thoughtFor', { time: `${seconds}s` })
+      : t('agentActivity.summary.thought_one');
+  const toggle = () => setExpanded((prev) => !prev);
+  const text: React.CSSProperties = { color: 'var(--slate-11)', fontSize: 'var(--font-size-1)', lineHeight: 1.5, whiteSpace: 'pre-wrap' };
+
   return (
-    <Box
-      className="agent-activity-enter"
-      style={{
-        border: '1px solid var(--slate-4)',
-        borderRadius: 'var(--radius-3)',
-        backgroundColor: 'var(--slate-a2)',
-        overflow: 'hidden',
-      }}
-    >
+    <Box className="agent-activity-enter" data-testid="thinking-block">
       <Flex
         align="center"
-        gap="2"
+        gap="1"
         role="button"
         tabIndex={0}
         aria-expanded={expanded}
-        onClick={() => setExpanded((prev) => !prev)}
-        onKeyDown={(e) => handleToggleKeyDown(e, () => setExpanded((prev) => !prev))}
-        style={{
-          padding: 'var(--space-2) var(--space-3)',
-          cursor: 'pointer',
-          userSelect: 'none',
-        }}
+        onClick={toggle}
+        onKeyDown={(e) => handleToggleKeyDown(e, toggle)}
+        style={{ minHeight: 22, cursor: 'pointer', userSelect: 'none', width: 'fit-content' }}
       >
-        <Text size="1" weight="medium" style={{ color: 'var(--slate-11)', flex: 1 }}>
-          Thinking
-        </Text>
-        <MaterialIcon
-          name={expanded ? 'expand_less' : 'expand_more'}
-          size={ICON_SIZES.PRIMARY}
-          color="var(--slate-11)"
-        />
+        {live ? (
+          <Text size="1" weight="medium" className="generating-shimmer">
+            <span className="generating-shimmer-base">{label}</span>
+            <span className="generating-shimmer-overlay" aria-hidden="true">{label}</span>
+          </Text>
+        ) : (
+          <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+            {label}
+          </Text>
+        )}
+        <MaterialIcon name="chevron_right" size={16} color="var(--slate-11)" className="disclosure-chevron" />
       </Flex>
-      {expanded && (
-        <Box
-          style={{
-            padding: '0 var(--space-3) var(--space-3)',
-            color: 'var(--slate-11)',
-            fontSize: 'var(--font-size-1)',
-            whiteSpace: 'pre-wrap',
-          }}
-        >
+      {live && !expanded ? (
+        <Box className="thinking-window" aria-hidden="true" style={{ ...text, marginTop: 2 }}>
           {content}
         </Box>
-      )}
+      ) : null}
+      <Box className="thinking-fold" data-open={expanded ? '' : undefined} aria-hidden={!expanded}>
+        <Box>
+          <Box style={{ ...text, margin: '2px 0 var(--space-1)', paddingLeft: 'var(--space-3)', borderLeft: '2px solid var(--slate-5)' }}>
+            {content}
+          </Box>
+        </Box>
+      </Box>
     </Box>
   );
 }
@@ -1252,10 +1263,10 @@ export function toolActivityLabel(
   part: Pick<MessagePart, 'toolName' | 'displayName' | 'step' | 'skills'> & Partial<Pick<MessagePart, 'status'>>,
 ): string {
   if (part.skills) return skillReadLabel(part.skills);
-  // A step with typed facts names its action, whatever the engine called the tool (WP-112); held for approval, it
-  // has not run yet.
+  // A step with typed facts names its action, whatever the engine called the tool (WP-112); held for approval or
+  // still running, it has not done it yet.
   if (part.step) {
-    return i18n.t(`toolNames.${part.step.action}.${part.status === 'awaiting_approval' ? 'present' : 'past'}`);
+    return i18n.t(`toolNames.${part.step.action}.${part.status === 'awaiting_approval' || part.status === 'running' ? 'present' : 'past'}`);
   }
   return toolActivityLabelUtil(part.toolName, part.displayName, part.status);
 }
@@ -1285,12 +1296,10 @@ function askedLabel(t: TFunction, asked: string | null): string {
  * server summary plus the raw args / bounded result preview — never the full
  * external tool payload, see MessagePart. `showIcon` is false when this renders as a top-level
  * timeline row (the rail node already carries the status icon — see
- * `getTimelineIcon`); nested usage inside an expanded `ToolCallGroup` has
- * no rail of its own, so it keeps its own inline icon (the default). */
+ * `getTimelineIcon`); drawn on its own, it keeps its inline icon (the default). */
 export function ToolCallCard({
   part,
   showIcon = true,
-  showUnavailable = true,
   recovered = false,
   citationMaps,
 }: {
@@ -1298,14 +1307,20 @@ export function ToolCallCard({
   showIcon?: boolean;
   /** A call the agent made incorrectly and then again with success (`recoveredFailures`): its words, not in red. */
   recovered?: boolean;
-  /** A group shows its calls' unavailable tools once, above its folded calls. */
-  showUnavailable?: boolean;
   /** The answer's citations, so a step names the [n] its result produced. */
   citationMaps?: CitationMaps;
 }) {
   const [expanded, setExpanded] = useRowState(`tool.expanded:${part.toolCallId ?? ''}`, false);
   const unavailable = useMemo(() => unavailableFromSearch(part), [part]);
   const status = toolStatus(part.status, 'running');
+  const sites = useMemo(() => stepSites(part), [part]);
+  const subject = useMemo(() => (part.step ? null : stepSubject(part)), [part]);
+  const found = sites.length > 1 && !part.step ? toolResultView(part.resultView) : null;
+  // One line of what came of it; a web step's sites say it, and so does a step with typed facts.
+  const outcome =
+    status === 'completed' && !part.step && sites.length === 0 && !isSkillTool(part.toolName)
+      ? redactText(part.resultSummary ?? '').text.trim().split('\n', 1)[0]
+      : '';
   const toolsetLabel = extractToolsetLabel(part.toolName, part.displayName);
   const sourceInfo = extractSourcesFromSummary(part.argsSummary);
   // An ask row reads as the question it asked (its answered row's words), never the call's raw arguments; with no
@@ -1319,19 +1334,11 @@ export function ToolCallCard({
   const toggle = () => setExpanded((prev) => !prev);
 
   return (
-    <Box
-      className="agent-activity-enter"
-      data-testid={ask ? 'ask-row' : undefined}
-      style={{
-        border: '1px solid var(--slate-4)',
-        borderRadius: 'var(--radius-3)',
-        backgroundColor: 'var(--slate-a2)',
-        overflow: 'hidden',
-      }}
-    >
+    <Box className="agent-activity-enter" data-testid={ask ? 'ask-row' : undefined}>
       <Flex
         align="center"
         gap="2"
+        className={expandable ? 'trail-row-head' : undefined}
         {...(expandable
           ? {
               role: 'button',
@@ -1341,50 +1348,42 @@ export function ToolCallCard({
               onKeyDown: (e: React.KeyboardEvent) => handleToggleKeyDown(e, toggle),
             }
           : {})}
-        style={{
-          padding: 'var(--space-2) var(--space-3)',
-          cursor: expandable ? 'pointer' : 'default',
-          userSelect: 'none',
-        }}
+        style={{ cursor: expandable ? 'pointer' : 'default', userSelect: 'none' }}
       >
         {showIcon && (
-          <MaterialIcon
-            name={recovered ? RECOVERED_ICON : TOOL_STATUS_ICON[status]}
-            size={ICON_SIZES.PRIMARY}
-            color={recovered ? RECOVERED_COLOR : TOOL_STATUS_COLOR[status]}
-            style={status === 'running' ? { animation: 'spin 1s linear infinite' } : undefined}
-          />
+          <span key={recovered ? 'recovered' : status} className="trail-icon-swap">
+            {recovered || (status !== 'running' && status !== 'completed') ? (
+              <MaterialIcon
+                name={recovered ? RECOVERED_ICON : TOOL_STATUS_ICON[status]}
+                size={14}
+                color={recovered ? RECOVERED_COLOR : TOOL_STATUS_COLOR[status]}
+              />
+            ) : (
+              <ToolGlyph part={part} size={14} />
+            )}
+          </span>
         )}
-        {toolsetLabel && (
-          <Text
-            size="1"
-            weight="medium"
-            style={{
-              color: 'var(--accent-11)',
-              backgroundColor: 'var(--accent-a3)',
-              padding: '2px 8px',
-              borderRadius: 'var(--radius-2)',
-              fontSize: '11px',
-              lineHeight: '16px',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {toolsetLabel}
-          </Text>
-        )}
+        {toolsetLabel && <span className="trail-app-label">{toolsetLabel}</span>}
         <Text
           size="1"
           weight="medium"
           style={{
             color: 'var(--slate-11)',
-            flex: 1,
+            minWidth: 0,
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
           }}
         >
-          {ask && whom !== null ? askedLabel(t, whom) : toolActivityLabel(part)}
+          {/* A question waits on the person, not on work: it does not shimmer. */}
+          <span className={status === 'running' && !ask ? 'text-shimmer' : undefined}>
+            {ask && whom !== null ? askedLabel(t, whom) : toolActivityLabel(part)}
+          </span>
           {part.step && <StepTarget step={part.step} citationMaps={citationMaps} />}
+          {subject && <span data-testid="step-subject" style={{ fontWeight: 400 }}>{' · '}{subject}</span>}
+          {found?.kind === 'records' && (
+            <span style={{ fontWeight: 400 }}>{' · '}{t('agentActivity.step.results', { count: found.total })}</span>
+          )}
           {!part.step && sourceInfo && (
             <span style={{ color: 'var(--slate-11)', fontWeight: 400 }}>
               {' · '}{sourceInfo}
@@ -1393,29 +1392,33 @@ export function ToolCallCard({
         </Text>
         <StepDuration ms={part.durationMs} />
         <ApprovalChip part={part} />
-        {expandable ? (
-          <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={ICON_SIZES.PRIMARY} color="var(--slate-11)" />
-        ) : null}
+        {expandable ? <MaterialIcon name="chevron_right" size={16} color="var(--slate-11)" className="disclosure-chevron" /> : null}
       </Flex>
       {status === 'failed' && (
         <Text
           as="p"
           size="1"
           data-testid="tool-failure"
-          style={{ color: recovered ? RECOVERED_COLOR : 'var(--red-11)', padding: '0 var(--space-3) var(--space-2)', margin: 0 }}
+          style={{ color: recovered ? RECOVERED_COLOR : 'var(--red-11)', margin: '2px 0 0' }}
         >
           {toolFailureText(part, toolSubject(part.toolName, part.displayName), recovered)}
         </Text>
       )}
-      {showUnavailable && unavailable.length > 0 && (
-        <Box style={{ padding: '0 var(--space-3) var(--space-2)' }}>
+      {sites.length > 0 && <StepSites sites={sites} />}
+      {outcome && !ask && !open && (
+        <Text as="p" size="1" truncate data-testid="step-outcome" style={{ color: 'var(--slate-11)', margin: '2px 0 0' }}>
+          {outcome}
+        </Text>
+      )}
+      {unavailable.length > 0 && (
+        <Box style={{ marginTop: 'var(--space-1)' }}>
           <ToolUnavailableRows tools={unavailable} />
         </Box>
       )}
-      {open && (
+      <Fold open={open}>
         <Box
+          className="trail-row-detail"
           style={{
-            padding: '0 var(--space-3) var(--space-3)',
             display: 'flex',
             flexDirection: 'column',
             gap: 'var(--space-2)',
@@ -1429,7 +1432,7 @@ export function ToolCallCard({
             <ToolCallDetails part={part} status={status} />
           )}
         </Box>
-      )}
+      </Fold>
     </Box>
   );
 }
@@ -1453,101 +1456,6 @@ function ApprovalChip({ part }: { part: MessagePart }) {
     <Badge size="1" variant="soft" color={chip.color} style={{ flexShrink: 0 }}>
       {t(chip.key)}
     </Badge>
-  );
-}
-
-/** Collapsed-by-default summary row for a burst of >= 2 consecutive tool
- * calls — e.g. "Explored 3 searches" or "Used 2 tools". Expanding reveals the
- * individual `ToolCallCard`s (which stay collapsed themselves). */
-function ToolCallGroup({ parts, recovered }: { parts: MessagePart[]; recovered: ReadonlySet<string> }) {
-  const { t } = useTranslation();
-  const [expanded, setExpanded] = useRowState('group.expanded', false);
-  // Skill-tool check takes precedence over the search heuristic — a burst
-  // of `skill_search`/`load_skill` calls reads as "Used N skills", not
-  // "Explored N searches" (see `getTimelineIcon`'s icon precedence above).
-  const allSkills = parts.every((part) => isSkillTool(part.toolName));
-  const allSearches = !allSkills && parts.every((part) => isSearchLike(part.toolName));
-  const count = countToolCalls(parts);
-  const label = allSkills
-    ? `Used ${count} skills`
-    : allSearches
-      ? `Explored ${count} searches`
-      : t('agentActivity.summary.tools', { count });
-
-  const toolsetLabels = [...new Set(parts.map((p) => extractToolsetLabel(p.toolName, p.displayName)).filter(Boolean))] as string[];
-  const groupToolsetLabel = toolsetLabels.length === 1 ? toolsetLabels[0] : undefined;
-  const unavailable = useMemo(() => uniqueUnavailable(parts.flatMap(unavailableFromSearch)), [parts]);
-
-  return (
-    <Box
-      className="agent-activity-enter"
-      style={{
-        border: '1px solid var(--slate-4)',
-        borderRadius: 'var(--radius-3)',
-        backgroundColor: 'var(--slate-a2)',
-        overflow: 'hidden',
-      }}
-    >
-      <Flex
-        align="center"
-        gap="2"
-        role="button"
-        tabIndex={0}
-        aria-expanded={expanded}
-        onClick={() => setExpanded((prev) => !prev)}
-        onKeyDown={(e) => handleToggleKeyDown(e, () => setExpanded((prev) => !prev))}
-        style={{
-          padding: 'var(--space-2) var(--space-3)',
-          cursor: 'pointer',
-          userSelect: 'none',
-        }}
-      >
-        {groupToolsetLabel && (
-          <Text
-            size="1"
-            weight="medium"
-            style={{
-              color: 'var(--accent-11)',
-              backgroundColor: 'var(--accent-a3)',
-              padding: '2px 8px',
-              borderRadius: 'var(--radius-2)',
-              fontSize: '11px',
-              lineHeight: '16px',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {groupToolsetLabel}
-          </Text>
-        )}
-        <Text size="1" weight="medium" style={{ color: 'var(--slate-11)', flex: 1 }}>
-          {label}
-        </Text>
-        <MaterialIcon
-          name={expanded ? 'expand_less' : 'expand_more'}
-          size={ICON_SIZES.PRIMARY}
-          color="var(--slate-11)"
-        />
-      </Flex>
-      {/* UX-06: a tool the person can connect stays in sight while the group is folded. */}
-      {unavailable.length > 0 && (
-        <Box style={{ padding: '0 var(--space-3) var(--space-2)' }}>
-          <ToolUnavailableRows tools={unavailable} />
-        </Box>
-      )}
-      {expanded && (
-        <Box style={{ padding: '0 var(--space-3) var(--space-3)' }}>
-          <VirtualRows
-            items={parts}
-            getKey={groupPartKey}
-            estimateSize={estimateToolCard}
-            gap="var(--space-2)"
-            renderRow={(part) => (
-              <ToolCallCard part={part} showUnavailable={false} recovered={!!part.toolCallId && recovered.has(part.toolCallId)} />
-            )}
-          />
-        </Box>
-      )}
-    </Box>
   );
 }
 
@@ -1666,7 +1574,7 @@ export function SubAgentGroup({ part, citationMaps, citationCallbacks, waiting =
             {t(budgetRefusalKey(part.errorType) as string)}
           </Text>
         ) : null}
-        {expanded ? (
+        <Fold open={expanded}>
           <Box style={{ padding: '0 var(--space-3) var(--space-3)' }}>
             {nested.length > 0 ? (
               <AgentActivityTimeline parts={nested} isNested isStreaming={status === 'running'} citationMaps={citationMaps} citationCallbacks={citationCallbacks} />
@@ -1676,7 +1584,7 @@ export function SubAgentGroup({ part, citationMaps, citationCallbacks, waiting =
               </Text>
             )}
           </Box>
-        ) : null}
+        </Fold>
       </Box>
       {asks}
     </>
@@ -1724,7 +1632,14 @@ export function countToolCalls(parts: readonly MessagePart[]): number {
   return parts.filter((part) => part.type === 'tool_call').length;
 }
 
-/** How many kinds of step the summary names before it says how many more there were. */
+/** The steps that failed and were not made up for, which the folded summary must not hide. */
+export function countFailedSteps(rawParts: MessagePart[]): number {
+  const parts = withoutHelpers(withEngineSteps(rawParts, true));
+  const recovered = recoveredFailures(parts);
+  return parts.filter((part) => part.type === 'tool_call' && part.status === 'failed' && !recovered.has(part.toolCallId ?? '')).length;
+}
+
+/** How many kinds of step the summary names before it says how many more steps there were. */
 const NAMED_STEPS = 3;
 
 /**
@@ -1759,7 +1674,7 @@ export function buildActivitySummary(
   // A question the run's own rule refused was never asked: it is not one of the run's steps.
   const nested = withEngineSteps(rawParts, true).filter((part) => !isRefusedQuestion(part));
   // An engine helper's steps count as the run's; the helper itself counts as work it delegated.
-  const parts = withoutHelpers(nested);
+  const parts = withoutHelpers(nested).filter((part) => !isSetupStep(part));
   const labelled = new Map<string, number>();
   for (const part of parts) {
     if (part.type !== 'tool_call') continue;
@@ -1783,10 +1698,9 @@ export function buildActivitySummary(
   for (const [label, count] of named.slice(0, NAMED_STEPS)) {
     segments.push(count > 1 ? t('agentActivity.summary.repeated', { label, count }) : label);
   }
-  if (named.length > NAMED_STEPS) segments.push(t('agentActivity.summary.more', { count: named.length - NAMED_STEPS }));
-  // The total, in the rows' count (QA-FP4), whenever the names above do not already account for every call.
-  const namedCalls = named.slice(0, NAMED_STEPS).reduce((sum, [, count]) => sum + count, 0);
-  if (calls > namedCalls) segments.push(t('agentActivity.summary.tools', { count: calls }));
+  // The calls the names above leave out, so the numbers add up to the rows.
+  const unnamed = calls - named.slice(0, NAMED_STEPS).reduce((sum, [, count]) => sum + count, 0);
+  if (unnamed > 0) segments.push(t(named.length > 0 ? 'agentActivity.summary.more' : 'agentActivity.summary.tools', { count: unnamed }));
   if (subAgentCount > 0) segments.push(t('agentActivity.summary.delegated', { count: subAgentCount }));
   const approvalCount = parts.filter((p) => p.type === 'approval').length;
   if (approvalCount > 0) segments.push(t('agentActivity.summary.approvals', { count: approvalCount }));
@@ -1991,6 +1905,7 @@ export function CollapsibleActivitySection({
     [parts, t, plan, liveMs, files, isStreaming, cost, whom],
   );
   const summary = waitingSummary ?? counted;
+  const failedSteps = useMemo(() => countFailedSteps(parts), [parts]);
   const waitingWords =
     waitingLine ??
     (since !== undefined
@@ -2039,6 +1954,11 @@ export function CollapsibleActivitySection({
           >
             {paused ? t('interaction.paused') : summary}
           </Text>
+          {failedSteps > 0 ? (
+            <Text size="1" data-testid="activity-failed-count" style={{ color: 'var(--red-11)', flexShrink: 0, whiteSpace: 'nowrap' }}>
+              {'· '}{t('agentActivity.runSummary.failed', { count: failedSteps })}
+            </Text>
+          ) : null}
         </Flex>
         {waiting > 0 ? (
           // A long line ("Waiting for you to reconnect GitHub") gives way with an ellipsis, its words in a tooltip,

@@ -25,6 +25,7 @@ import {
   aiModeValueTerm,
 } from '../../ai-mode-i18n';
 import { AiModeRawId } from './ai-mode-term';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 type Phase = 'previewing' | 'ready' | 'previewFailed' | 'applying' | 'checking' | 'unknown' | 'done' | 'failed';
 
@@ -283,10 +284,7 @@ export function ModeDiffDialog({
           ) : null}
 
           {phase === 'previewing' ? (
-            <Flex align="center" gap="2">
-              <Spinner size={16} />
-              <Text size="2" color="gray">{t('workspace.aiModels.aiMode.dialog.loading')}</Text>
-            </Flex>
+            <ListSkeleton variant="two-line" count={3} statusLabel={t('workspace.aiModels.aiMode.dialog.loading')} />
           ) : null}
 
           {(phase === 'previewFailed' || phase === 'failed') && (refusalTerm || notSavedMode) ? (
@@ -445,7 +443,7 @@ export function ModeDiffDialog({
               </>
             ) : (
               <>
-                <Button type="button" variant="soft" color="gray" disabled={phase === 'applying'} onClick={onClose}>
+                <Button type="button" variant="outline" color="gray" disabled={phase === 'applying'} onClick={onClose}>
                   {t('workspace.aiModels.aiMode.dialog.cancel')}
                 </Button>
                 {phase === 'previewFailed' ? (

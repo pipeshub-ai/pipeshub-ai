@@ -1,5 +1,6 @@
 import { getUserFacingErrorMessage } from './api-error';
 import { apiErrorBody } from './caught-api-error';
+import { appLocale } from '@/lib/utils/app-locale';
 
 /** Error body returned by userAccount APIs (e.g. POST /userAccount/authenticate). */
 export interface UserAccountApiErrorBody {
@@ -31,16 +32,6 @@ export function getUserAccountApiResponseMessage(err: unknown): string | undefin
 }
 
 /**
- * The server's own reason from the response body, when it reads as a sentence;
- * undefined for a network failure, a timeout, a body without one or technical text,
- * so the caller can say it in the reader's language instead.
- */
-export function getUserAccountServerReason(err: unknown): string | undefined {
-  const fromBody = getUserAccountApiResponseMessage(err);
-  return fromBody ? getUserFacingErrorMessage({ message: fromBody }, '') || undefined : undefined;
-}
-
-/**
  * The message to show for a failed userAccount call: the server's words when
  * they read as a sentence, a plain sentence for a network failure or timeout,
  * else `fallback`. Never axios's "Request failed with status code 500".
@@ -65,5 +56,5 @@ export function formatBlockedUntil(blockedUntilIso?: string): string | undefined
   if (!blockedUntilIso) return undefined;
   const date = new Date(blockedUntilIso);
   if (Number.isNaN(date.getTime())) return undefined;
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+  return new Intl.DateTimeFormat(appLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(date);
 }

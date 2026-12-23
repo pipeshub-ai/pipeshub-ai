@@ -258,6 +258,9 @@ class RunContext(_Frozen):
     turn_time_range: dict[str, int] | None = None
     # The turn asked for deep research (``agentCapabilities.deepSearch``); applies only with web search on.
     deep_research: bool = False
+    # The turn switched Actions off (``agentCapabilities.actions``): the assistant is built without its toolsets,
+    # API toolsets and MCP servers, so none of their configuration or credentials is read for the run.
+    actions_off: bool = False
     # Where the run was started (``x.pipeshub.surface``); ``None``: not pinned (an older Node, or a child run).
     surface: str | None = None
     # A schedule's trigger started the run (TR-03, ``claim.trigger_context``): nobody waits in a chat to continue it.
@@ -425,6 +428,7 @@ class RunContext(_Frozen):
                 else None
             ),
             deep_research=bool(snapshot is not None and (snapshot.agent_capabilities or {}).get("deepSearch")),
+            actions_off=snapshot is not None and (snapshot.agent_capabilities or {}).get("actions") is False,
             admitted_at=run.created_at if run is not None else None,
             previous_conversations=(
                 tuple(snapshot.previous_conversations if snapshot is not None else ())

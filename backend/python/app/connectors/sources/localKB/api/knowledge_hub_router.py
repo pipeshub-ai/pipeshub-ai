@@ -188,10 +188,15 @@ def _parse_date_range(value: Optional[str]) -> Optional[Dict[str, Optional[int]]
     """Parse and validate date range from query parameter"""
     if not value:
         return None
-    # Format: "gte:1234567890,lte:1234567890" or just a single timestamp
+    # Format: "gte:1234567890,lte:1234567890"
     parts = value.split(',')
     result = {}
     for part in parts:
+        if part and not part.startswith(("gte:", "lte:")):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid date filter. Use gte:<time>, lte:<time> or both with a comma between them, with the time in milliseconds since 1970, for example gte:1700000000000."
+            )
         if ':' in part:
             key, val = part.split(':', 1)
             if key in ['gte', 'lte']:
@@ -227,6 +232,11 @@ def _parse_size_range(value: Optional[str]) -> Optional[Dict[str, Optional[int]]
     parts = value.split(',')
     result = {}
     for part in parts:
+        if part and not part.startswith(("gte:", "lte:")):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid size filter. Use gte:<bytes>, lte:<bytes> or both with a comma between them, for example gte:1024,lte:1048576."
+            )
         if ':' in part:
             key, val = part.split(':', 1)
             if key in ['gte', 'lte']:
@@ -494,7 +504,7 @@ async def _handle_get_nodes(
         # Validate and sanitize search query
         if q:
             q = q.strip()
-            if len(q) < MIN_SEARCH_QUERY_LENGTH:
+            if len(q.encode("utf-16-le")) // 2 < MIN_SEARCH_QUERY_LENGTH:      # as the web app counts: one emoji is two
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Search query must be at least {MIN_SEARCH_QUERY_LENGTH} characters"
