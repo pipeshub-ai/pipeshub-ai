@@ -160,7 +160,6 @@ import {
   unlabelledAnswers,
   withoutAbsent,
   type Reader,
-  type ReaderRow,
   type ReaderSession,
 } from '../services/conversation/privacy/visibility';
 import { apiRecord, apiStoredRecords } from '../utils/internal-record-fields';
@@ -3289,15 +3288,12 @@ async function regenerateAnswersInternal(
     // The new words are whoever asks now's, with the picks this turn asks with; a question put back is whose it was.
     const asksNow: QuestionWriter = {
       userId: String(userId),
-      appliedFilters: (asked ?? shownQuestion)
-        .appliedFilters as QuestionWriter['appliedFilters'],
+      appliedFilters: (asked ?? shownQuestion).appliedFilters,
     };
     const askedBefore = (row: TurnRow): QuestionWriter => ({
       userId:
-        compareAskerOf(
-          row as unknown as ReaderRow,
-          String(existingConversation?.userId),
-        ) ?? String(userId),
+        compareAskerOf(row, String(existingConversation?.userId)) ??
+        String(userId),
       appliedFilters: row.appliedFilters,
       referenceData: row.referenceData,
     });

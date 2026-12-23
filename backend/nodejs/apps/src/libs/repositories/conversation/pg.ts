@@ -3344,10 +3344,10 @@ export class PgConversationRepository
                   messageType: 'user_query',
                   appliedFilters: writer.appliedFilters,
                   referenceData: writer.referenceData,
-                } as NewMessage,
+                } satisfies Partial<NewMessage>,
                 'conversation',
                 'message',
-              ),
+              ) as NewMessage,
             )
           : null;
       const { rows } = await k.query<

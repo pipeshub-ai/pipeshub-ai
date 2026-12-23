@@ -1071,7 +1071,7 @@ describe('es_controller editing the last question', () => {
       const BOB = 'b0b0b0b0b0b0b0b0b0b0b0b0'
       const lastRow = (run: Awaited<ReturnType<typeof startStream>>, type: string) => {
         const row = run.messages().filter((m) => m.messageType === type).at(-1)
-        const id = (v: unknown): string | null => (v == null ? null : String(v))
+        const id = (v: unknown): string | null => (v == null ? null : (v as { toString(): string }).toString())
         return { content: row?.content, author: id(row?.authorUserId), asker: id(row?.requestedBy) }
       }
 
