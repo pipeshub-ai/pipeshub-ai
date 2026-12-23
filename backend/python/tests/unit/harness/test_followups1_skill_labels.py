@@ -66,6 +66,7 @@ from app.harness.labels import (
     brought_unnamed_reads,
     citation_sources,
     label_from_wire,
+    marks_unnamed,
     own_work_label,
 )
 from app.harness.skills.pinned_labels import mounted_skills
@@ -375,8 +376,11 @@ async def test_a_person_s_catalog_skill_then_a_web_search_never_asks() -> None:
     assert world.events("interaction.explained") == []
 
 
-async def test_the_run_that_learns_stamps_what_its_ledger_had_read() -> None:
-    """The provenance reads the run's own source ledger: a private read before the write is on the skill."""
+@pytest.mark.parametrize("marks", [True, False])
+async def test_the_run_that_learns_stamps_what_its_ledger_had_read(marks: bool) -> None:
+    """The provenance reads the run's own source ledger: a private read before the write is on the skill. A worker says
+    with its first journaled read that it marks what no id names; the skill of one that never does says its sources may
+    leave something out."""
     graph = FakeGraphProvider()
     world = World(extension_writers={CITATIONS_EVENT: frozenset({"worker"})})
     ledger = GrantingLedger(SessionSourceLedger())
@@ -385,7 +389,10 @@ async def test_the_run_that_learns_stamps_what_its_ledger_had_read() -> None:
     manage = SkillManageTool(_manager(graph, provenance))
 
     async def read(args: Mapping[str, JsonValue], ctx: ToolContext) -> ToolExecution:
-        cited = {"records": {"r1": {"recordId": "rec-1", "connector": "CONFLUENCE", "recordName": "Q3 plan"}}}
+        cited: dict[str, JsonValue] = {
+            "records": {"r1": {"recordId": "rec-1", "connector": "CONFLUENCE", "recordName": "Q3 plan"}},
+            **({"skillLabels": [marks_unnamed(ctx.attempt_id)]} if marks else {}),
+        }
         return ToolExecution(status="ok", content="Q3 plan", events=(NewEvent(CITATIONS_EVENT, cited, critical=False),))
 
     async def skill_manage(args: Mapping[str, JsonValue], ctx: ToolContext) -> ToolExecution:
@@ -399,7 +406,7 @@ async def test_the_run_that_learns_stamps_what_its_ledger_had_read() -> None:
     _, port = scripted(reply("", (FETCH_RECORD_TOOL_NAME, {"recordId": "rec-1"})), reply("", ("skill_manage", write)), reply("ok"))  # type: ignore[arg-type]
     done = await world.run(world.kernel(port, approval=lambda call, effect: "allow", ledger=ledger))
     assert done.status == "completed"
-    assert _label_of(graph) == PRIVATE
+    assert _label_of(graph) == {**PRIVATE, "unnamedReads": not marks}
     assert _stored(graph)["sourceSessionIds"] == [SESSION]
 
 
