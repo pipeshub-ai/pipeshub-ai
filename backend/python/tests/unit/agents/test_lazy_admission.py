@@ -123,7 +123,7 @@ async def test_la5_the_default_chat_for_an_older_worker_is_named_by_its_listing(
 async def _picked(
     *, stored: dict[str, list[str]], live: dict[str, dict[str, str]] | None = None,
     failures: tuple[dict[str, Any], ...] = (), servers: list[dict[str, Any]] | None = None, picks: str = "true",
-    offers: list[str] | None = None,
+    offers: list[str] | dict[str, list[str]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """The default chat's definition for a turn that picks MCP tools, and the servers that were listed. With ``offers``
     the real listing runs, and only the server's own answer is a stand-in."""
@@ -144,7 +144,7 @@ async def _picked(
         asked.append(server.instance_id)
         return [
             MCPToolInfo(name=name, namespaced_name=build_namespaced_tool_name(namespace, name), description=name, input_schema={})
-            for name in offers or []
+            for name in (offers.get(server.instance_id, []) if isinstance(offers, dict) else offers or [])
         ], None
 
     configs = {s["instanceId"]: {"instance": {"_id": s["instanceId"]}, "auth": {}} for s in attached}
@@ -259,6 +259,38 @@ async def test_la13_the_real_listing_names_a_picked_server(attached_tools: list[
     assert asked == ["mcp-1"]
     assert [t["fullName"] for t in server["tools"]] == ["mcp_notes_lookup_note"] and server["atFirstUse"] is True
     assert server.get("unavailable") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_approvals_open")
+@pytest.mark.parametrize("first", ["mcp-1", "mcp-2"])
+async def test_la14_two_servers_with_a_tool_of_one_full_name_both_name_it(first: str) -> None:
+    [server] = assist._ASSISTANT["mcpServers"]
+    attached = [
+        {**server, "instanceId": key, "name": name, "namespace": name}
+        for key, name in {"mcp-1": "a", "mcp-2": "a_b"}.items()
+    ]
+    named, _ = await _picked(
+        stored={}, servers=sorted(attached, key=lambda s: s["instanceId"] != first), picks="mcp_a_b_find",
+        offers={"mcp-1": ["b_find", "x"], "mcp-2": ["find", "read"]},
+    )
+    assert {s["instanceId"]: {t["fullName"] for t in s["tools"]} for s in named} == {
+        "mcp-1": {"mcp_a_b_find", "mcp_a_x"}, "mcp-2": {"mcp_a_b_find", "mcp_a_b_read"},
+    }
+
+
+def test_la15_a_server_that_holds_a_tool_back_says_how_its_names_start() -> None:
+    from app.agents.run_definition import build_run_definition
+
+    server = {"instanceId": "mcp-2", "name": "Two", "typeId": "github", "namespace": "github_ab12", "atFirstUse": True,
+              "tools": [{"name": "x", "fullName": "mcp_github_ab12_x"}]}
+    for held in (["find"], []):
+        definition = build_run_definition(
+            {"mcpServers": [{**server, "held": held}]}, agent_key=ASSISTANT_AGENT_KEY, actions_enabled=True,
+            mcp_enabled=True, web_search_provider=None,
+        )
+        [sent] = definition.model_dump(by_alias=True, mode="json")["mcpServers"]
+        assert sent.get("namespace") == ("github_ab12" if held else None)
 
 
 @pytest.mark.parametrize("namespace", ["notes", "Team Docs", "my-host/v2", "x" * 24, "customer relations tracker 2", "k" * 60, "é"])

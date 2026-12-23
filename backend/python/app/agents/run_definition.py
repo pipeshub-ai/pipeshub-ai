@@ -83,7 +83,7 @@ class RunDefinitionMcpServer(_Wire):
     type_id: str | None = Field(default=None, alias="typeId")
     tools: tuple[RunDefinitionTool, ...] = ()
     unavailable: RunDefinitionMcpUnavailable | None = None
-    # With ``unavailable``: how its tools' full names start after ``mcp_``, so Node can tell a pick that may be one of them.
+    # With ``unavailable`` or ``held``: how its tools' full names start after ``mcp_``, so Node can tell a pick that may be one of them.
     namespace: str | None = None
     # D-MCP-5: tools of the server the description scanner held back from the run, by name; Node tells the person.
     held: tuple[str, ...] = ()
@@ -261,7 +261,11 @@ def build_run_definition(
             typeId=_text(server.get("typeId")),
             tools=_tools(server.get("tools")),
             unavailable=(unavailable := _unavailable(server.get("unavailable"))),
-            namespace=name_part(namespace) if unavailable and (namespace := _text(server.get("namespace"))) else None,
+            namespace=(
+                name_part(namespace)
+                if (unavailable or server.get("held")) and (namespace := _text(server.get("namespace")))
+                else None
+            ),
             held=tuple(str(name) for name in server.get("held") or ()),
             atFirstUse=server.get("atFirstUse") is True,
         )
