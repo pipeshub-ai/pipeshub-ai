@@ -4565,6 +4565,8 @@ export class MongoConversationRepository implements ConversationRepository {
               },
             },
           },
+          // The repository the chat works on is each owner's own choice.
+          { $unset: 'repository' },
         ],
         { ...opts(unit), updatePipeline: true },
       );

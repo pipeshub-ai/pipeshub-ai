@@ -90,18 +90,23 @@ function lastOpened(
 /**
  * GIT-FLOW (WP-26): the pull request a chat's engine opened, as its run journaled `open_pull_request`'s result (the
  * engine's progress line for the gateway call). The engine works in the chat's code_task children, each on its own
- * stream: the latest completed ones are read, newest first, and the latest pull request wins.
+ * stream: of the latest completed ones, `actorId`'s are read, newest first, and the latest pull request wins.
  */
 export function sessionPullRequests(
   deps: SessionPullRequestDeps,
-): (orgId: string, sessionId: string) => Promise<SessionPullRequest | null> {
-  return async (orgId, sessionId) => {
+): (
+  orgId: string,
+  sessionId: string,
+  actorId: string,
+) => Promise<SessionPullRequest | null> {
+  return async (orgId, sessionId, actorId) => {
     const children = await deps.runs.completedRootChildren(
       orgId,
       sessionId,
       PULL_REQUEST_CANDIDATES,
     );
     for (const child of children) {
+      if (child.actorId !== actorId) continue;
       const opened = lastOpened(await deps.journal.read(orgId, child.runId));
       if (opened !== null) return opened;
     }
