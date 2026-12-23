@@ -4872,8 +4872,14 @@ class IGraphDBProvider(ABC):
         self,
         kb_id: str,
         transaction: str | None = None,
+        *,
+        changing: Sequence[str] = (),
     ) -> int:
-        """Count the number of owners for a knowledge base."""
+        """The active users who own a knowledge base: a removed or deactivated one manages nothing, and a team owns none.
+
+        ``changing`` are the graph keys of owners about to lose the role. They count whether active or not, so the
+        answer less their number is how many active owners stay. A failed read answers 0.
+        """
         pass
 
     @abstractmethod
@@ -4974,6 +4980,7 @@ class IGraphDBProvider(ABC):
         user_ids: list[str],
         team_ids: list[str],
         new_role: str,
+        transaction: str | None = None,
     ) -> dict | None:
         """Update permissions for users/teams on a KB."""
         pass
@@ -8751,7 +8758,7 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None
     ) -> dict[str, Any]:
         """
-        Get information about owners being removed and total owner count for a team.
+        Get information about owners being removed and active owner count for a team.
 
         Args:
             team_id (str): Team ID
@@ -8761,7 +8768,9 @@ class IGraphDBProvider(ABC):
         Returns:
             Dict with keys:
                 - owners_being_removed (List[str]): User IDs of owners being removed
-                - total_owner_count (int): Total number of owners in the team
+                - total_owner_count (int): Number of active owners in the team
+                - inactive_owners (List[str]): Those of owners_being_removed who are not active (removed or
+                  deactivated), so not in total_owner_count
         """
         pass
 
@@ -8773,7 +8782,7 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None
     ) -> dict[str, Any]:
         """
-        Get team info, current permissions for specific users, and total owner count.
+        Get team info, current permissions for specific users, and active owner count.
 
         Args:
             team_id (str): Team ID
@@ -8784,7 +8793,9 @@ class IGraphDBProvider(ABC):
             Dict with keys:
                 - team (Dict): Team document
                 - permissions (Dict[str, str]): Map of user_id -> role
-                - owner_count (int): Total number of owners in the team
+                - owner_count (int): Number of active owners in the team
+                - inactive_owners (List[str]): Those of user_ids who are owners but not active (removed or
+                  deactivated), so not in owner_count
         """
         pass
 

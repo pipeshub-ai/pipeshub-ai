@@ -201,6 +201,7 @@ from app.schema.node_schema_registry import (
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
 from app.services.featureflag.platform_settings import is_kh_scope_listing_enabled
 from app.services.graph_db import edge_effects
+from app.services.graph_db.common.active_user import cypher_active_user
 from app.services.graph_db.common.app_visibility import cypher_app_not_deleting
 from app.services.graph_db.common.cascade_retry import (
     CASCADE_ATTEMPTS,
@@ -22490,17 +22491,20 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     async def count_kb_owners(
         self,
         kb_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        changing: Sequence[str] = (),
     ) -> int:
-        """Count number of owners for a KB."""
+        """The active users who own the KB, and those of ``changing`` who do whether active or not."""
         try:
-            query = """
-            MATCH (u:User)-[p:PERMISSION {role: "OWNER"}]->(kb:App {id: $kb_id, type: "KB"})
+            query = f"""
+            MATCH (u:User)-[p:PERMISSION {{role: "OWNER"}}]->(kb:App {{id: $kb_id, type: "KB"}})
+            WHERE {cypher_active_user("u")} OR u.id IN $changing
             RETURN count(DISTINCT u) as owner_count
             """
             results = await self.client.execute_query(
                 query,
-                parameters={"kb_id": kb_id},
+                parameters={"kb_id": kb_id, "changing": list(changing)},
                 txn_id=transaction
             )
             return results[0].get("owner_count", 0) if results else 0
@@ -32221,7 +32225,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str | None = None
     ) -> dict[str, Any]:
         """
-        Get information about owners being removed and total owner count for a team.
+        Get information about owners being removed and active owner count for a team.
         """
         try:
             team_label = collection_to_label(CollectionNames.TEAMS.value)
@@ -32232,7 +32236,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             owners_query = f"""
             MATCH (u:{user_label})-[p:{permission_rel}]->(team:{team_label} {{id: $team_id}})
             WHERE u.id IN $user_ids AND p.role = 'OWNER'
-            RETURN u.id as userId
+            RETURN DISTINCT u.id as userId, NOT {cypher_active_user("u")} as inactive
             """
 
             owners_result = await self.client.execute_query(
@@ -32243,11 +32247,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             owners_being_removed = [r.get("userId") for r in owners_result]
 
-            # Get total owner count
+            # Only the owners who are active
             count_query = f"""
-            MATCH (u)-[p:{permission_rel}]->(team:{team_label} {{id: $team_id}})
-            WHERE p.role = 'OWNER'
-            RETURN count(p) as count
+            MATCH (u:{user_label})-[p:{permission_rel}]->(team:{team_label} {{id: $team_id}})
+            WHERE p.role = 'OWNER' AND {cypher_active_user("u")}
+            RETURN count(DISTINCT u) as count
             """
 
             count_result = await self.client.execute_query(
@@ -32260,7 +32264,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             return {
                 "owners_being_removed": owners_being_removed,
-                "total_owner_count": total_owner_count
+                "total_owner_count": total_owner_count,
+                "inactive_owners": [r.get("userId") for r in owners_result if r.get("inactive")],
             }
 
         except Exception:
@@ -32273,7 +32278,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str | None = None
     ) -> dict[str, Any]:
         """
-        Get team info, current permissions for specific users, and total owner count.
+        Get team info, current permissions for specific users, and active owner count.
         """
         try:
             team_label = collection_to_label(CollectionNames.TEAMS.value)
@@ -32298,7 +32303,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             perms_query = f"""
             MATCH (u:{user_label})-[p:{permission_rel}]->(team:{team_label} {{id: $team_id}})
             WHERE u.id IN $user_ids
-            RETURN u.id as userId, p.role as role
+            RETURN u.id as userId, p.role as role, NOT {cypher_active_user("u")} as inactive
             """
 
             perms_result = await self.client.execute_query(
@@ -32309,11 +32314,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             permissions = {r.get("userId"): r.get("role") for r in perms_result}
 
-            # Get total owner count
+            # Only the owners who are active
             count_query = f"""
-            MATCH (u)-[p:{permission_rel}]->(team:{team_label} {{id: $team_id}})
-            WHERE p.role = 'OWNER'
-            RETURN count(p) as count
+            MATCH (u:{user_label})-[p:{permission_rel}]->(team:{team_label} {{id: $team_id}})
+            WHERE p.role = 'OWNER' AND {cypher_active_user("u")}
+            RETURN count(DISTINCT u) as count
             """
 
             count_result = await self.client.execute_query(
@@ -32327,7 +32332,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return {
                 "team": team,
                 "permissions": permissions,
-                "owner_count": owner_count
+                "owner_count": owner_count,
+                "inactive_owners": [
+                    r.get("userId") for r in perms_result if r.get("role") == "OWNER" and r.get("inactive")
+                ],
             }
 
         except Exception:

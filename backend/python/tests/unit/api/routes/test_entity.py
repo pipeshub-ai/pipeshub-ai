@@ -879,6 +879,7 @@ class TestUpdateTeam:
         gp.get_edge.return_value = {"role": "OWNER"}
         gp.update_node.return_value = True
         gp.get_team_with_users.return_value = {"team": "updated"}
+        gp.get_team_owner_removal_info.return_value = {"owners_being_removed": [], "total_owner_count": 1, "inactive_owners": []}
         gp.get_graph_user_keys_by_mongo_user_ids.side_effect = (
             _mock_get_graph_user_keys_by_mongo_user_ids
         )
@@ -1316,6 +1317,7 @@ class _TeamUpdateGraph:
         self.logger = MagicMock()
         self.team = {"_key": "team-1", "name": "Old", "orgId": "org-1"}
         self.perms = dict(perms)
+        self.inactive: set[str] = set()      # removed or deactivated people
         self.fail, self.conflict_on, self.conflicts, self.honours_explicit = fail, conflict_on, conflicts, honours_explicit
         self.begun: list[bool | None] = []
         self.write_txns: list[tuple[str, str | None]] = []
@@ -1380,12 +1382,15 @@ class _TeamUpdateGraph:
     async def get_team_owner_removal_info(self, team_id: str, user_ids: list[str], transaction=None) -> dict:
         self.calls.append(("get_team_owner_removal_info", transaction))
         owners = [u for u, r in self.perms.items() if r == "OWNER"]
-        return {"owners_being_removed": [u for u in user_ids if u in owners], "total_owner_count": len(owners)}
+        named = [u for u in user_ids if u in owners]
+        return {"owners_being_removed": named, "total_owner_count": len(set(owners) - self.inactive),
+                "inactive_owners": [u for u in named if u in self.inactive]}
 
     async def get_team_permissions_and_owner_count(self, team_id: str, user_ids: list[str], transaction=None) -> dict:
         self.calls.append(("get_team_permissions_and_owner_count", transaction))
         return {"team": copy.deepcopy(self.team), "permissions": {u: self.perms[u] for u in user_ids if u in self.perms},
-                "owner_count": sum(r == "OWNER" for r in self.perms.values())}
+                "owner_count": sum(r == "OWNER" and u not in self.inactive for u, r in self.perms.items()),
+                "inactive_owners": [u for u in user_ids if self.perms.get(u) == "OWNER" and u in self.inactive]}
 
     async def get_team_with_users(self, team_id: str, org_id: str, user_key: str, **_: object) -> dict:
         return {"id": team_id, "name": self.team["name"], "members": dict(self.perms)}
@@ -1650,6 +1655,59 @@ class TestUpdateTeamIsAllOrNothing:
 
         assert resp.status_code == 200
         assert (graph.team["name"], graph.perms) == ("New", after)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("perms", "inactive", "body"), [
+        pytest.param({"user-1": "OWNER", "off": "OWNER"}, {"off"}, {"removeUserIds": ["user-1"]}, id="leaves"),
+        pytest.param({"user-1": "OWNER", "off": "OWNER"}, {"off"},
+                     {"updateUserRoles": [{"userId": "user-1", "role": "READER"}]}, id="steps_down"),
+        pytest.param({"user-1": "OWNER", "b": "OWNER", "off": "OWNER"}, {"off"},
+                     {"removeUserIds": ["b", "user-1"]}, id="all_active_owners_at_once"),
+        pytest.param({"user-1": "OWNER", "b": "OWNER", "off": "OWNER"}, {"off"},
+                     {"removeUserIds": ["user-1"], "updateUserRoles": [{"userId": "b", "role": "READER"}]}, id="one_leaves_one_lowered"),
+        pytest.param({"user-1": "OWNER", "b": "OWNER", "off": "OWNER"}, {"off"},
+                     {"removeUserIds": ["user-1"], "addUserRoles": [{"userId": "b", "role": "READER"}]}, id="one_leaves_one_added_lower"),
+        # Nobody active owns the team: an administrator names an active owner first.
+        pytest.param({"off": "OWNER", "c": "READER"}, {"off"}, {"removeUserIds": ["off"]}, id="the_only_owner_is_inactive"),
+    ])
+    async def test_the_last_active_owner_stays(self, perms: dict, inactive: set, body: dict) -> None:
+        graph = _TeamUpdateGraph(perms)
+        graph.inactive = inactive
+        with patch("app.api.routes.entity._caller_is_an_administrator", AsyncMock(return_value=True)):
+            with pytest.raises(HTTPException) as exc:
+                await update_team(self._request(graph, body), "team-1")
+
+        assert (exc.value.status_code, exc.value.detail) == (
+            400, "Cannot remove all owners from the team. At least one owner must remain.")
+        assert graph.perms == perms
+        assert graph.write_txns == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("body", "after"), [
+        ({"removeUserIds": ["off"]}, {"user-1": "OWNER"}),
+        ({"updateUserRoles": [{"userId": "off", "role": "READER"}]}, {"user-1": "OWNER", "off": "READER"}),
+        ({"addUserRoles": [{"userId": "off", "role": "READER"}]}, {"user-1": "OWNER", "off": "READER"}),
+    ], ids=["remove", "lower", "add_lower"])
+    async def test_an_active_owner_may_take_the_role_from_an_inactive_one(self, body: dict, after: dict) -> None:
+        graph = _TeamUpdateGraph({"user-1": "OWNER", "off": "OWNER"})
+        graph.inactive = {"off"}
+
+        resp = await update_team(self._request(graph, body), "team-1")
+
+        assert resp.status_code == 200
+        assert graph.perms == after
+
+    @pytest.mark.asyncio
+    async def test_an_owner_switched_off_between_two_attempts_no_longer_counts(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("app.connectors.core.base.data_store.graph_data_store.asyncio.sleep", AsyncMock())
+        graph = _TeamUpdateGraph({"user-1": "OWNER", "b": "OWNER"}, conflict_on="delete_team_member_edges",
+                                 between_attempts=lambda _perms: graph.inactive.add("b"))
+
+        with pytest.raises(HTTPException) as exc:
+            await update_team(self._request(graph, {"removeUserIds": ["user-1"]}), "team-1")
+
+        assert exc.value.status_code == 400
+        assert graph.perms == {"user-1": "OWNER", "b": "OWNER"}
 
     @pytest.mark.asyncio
     async def test_with_the_kill_switch_a_failed_write_keeps_the_earlier_ones(self) -> None:

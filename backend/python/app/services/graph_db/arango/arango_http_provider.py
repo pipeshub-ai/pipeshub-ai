@@ -212,6 +212,7 @@ from app.services.graph_db.arango.explorer import ArangoExplorerMixin
 from app.services.graph_db.arango.permission_scopes import ArangoHierarchyView
 from app.services.graph_db.arango.permission_stamps import ArangoStampGraph
 from app.services.graph_db.arango.record_schema_guard import RecordSchemaGuard
+from app.services.graph_db.common.active_user import aql_active_user
 from app.services.graph_db.common.app_visibility import aql_app_not_deleting
 from app.services.graph_db.common.cascade_retry import (
     CASCADE_ATTEMPTS,
@@ -21267,10 +21268,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         self,
         kb_id: str,
         transaction: str | None = None,
+        *,
+        changing: Sequence[str] = (),
     ) -> int:
-        """Count the number of owners for a knowledge base."""
+        """The active users who own the knowledge base, and those of ``changing`` who do whether active or not."""
         try:
-            query = """
+            query = f"""
             // Distinct users: a legacy team edge carrying OWNER is no owner, and
             // counting it could let the last real owner be demoted.
             RETURN LENGTH(UNIQUE(
@@ -21278,6 +21281,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER perm._to == CONCAT('apps/', @kb_id)
                     FILTER perm.role == 'OWNER'
                     FILTER STARTS_WITH(perm._from, 'users/')
+                    LET user = DOCUMENT(perm._from)
+                    FILTER {aql_active_user("user")} OR (user != null AND user._key IN @changing)
                     RETURN perm._from
             ))
             """
@@ -21285,6 +21290,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 query,
                 bind_vars={
                     "kb_id": kb_id,
+                    "changing": list(changing),
                     "@permissions_collection": CollectionNames.PERMISSION.value,
                 },
                 transaction=transaction,
@@ -21389,6 +21395,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         user_ids: list[str],
         team_ids: list[str],
         new_role: str,
+        transaction: str | None = None,
     ) -> dict | None:
         """Optimistically update permissions for users and teams on a knowledge base"""
         try:
@@ -21472,7 +21479,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             }}
             """
 
-            results = await self.http_client.execute_aql(atomic_query, bind_vars=bind_vars)
+            results = await self.http_client.execute_aql(atomic_query, bind_vars=bind_vars, txn_id=transaction)
             result = results[0] if results else None
 
             if not result:
@@ -32371,7 +32378,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         transaction: str | None = None
     ) -> dict[str, Any]:
         """
-        Get information about owners being removed and total owner count for a team.
+        Get information about owners being removed and active owner count for a team.
         """
         try:
             query = f"""
@@ -32380,18 +32387,23 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER permission._to == @teamId
                     FILTER SPLIT(permission._from, '/')[1] IN @userIds
                     FILTER permission.role == 'OWNER'
-                    RETURN SPLIT(permission._from, '/')[1]
+                    LET user = DOCUMENT(permission._from)
+                    COLLECT userId = SPLIT(permission._from, '/')[1], inactive = !{aql_active_user("user")}
+                    RETURN {{ userId, inactive }}
             )
             LET total_owner_count = (
                 FOR permission IN {CollectionNames.PERMISSION.value}
                     FILTER permission._to == @teamId
                     FILTER permission.role == 'OWNER'
-                    COLLECT WITH COUNT INTO count
-                    RETURN count
+                    FILTER STARTS_WITH(permission._from, '{CollectionNames.USERS.value}/')
+                    LET user = DOCUMENT(permission._from)
+                    FILTER {aql_active_user("user")}
+                    RETURN DISTINCT permission._from
             )
             RETURN {{
-                ownersBeingRemoved: owners_being_removed,
-                totalOwnerCount: LENGTH(total_owner_count) > 0 ? total_owner_count[0] : 0
+                ownersBeingRemoved: owners_being_removed[*].userId,
+                inactiveOwners: owners_being_removed[* FILTER CURRENT.inactive].userId,
+                totalOwnerCount: LENGTH(total_owner_count)
             }}
             """
 
@@ -32407,10 +32419,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if result:
                 return {
                     "owners_being_removed": result[0].get("ownersBeingRemoved", []),
-                    "total_owner_count": result[0].get("totalOwnerCount", 0)
+                    "total_owner_count": result[0].get("totalOwnerCount", 0),
+                    "inactive_owners": result[0].get("inactiveOwners") or [],
                 }
 
-            return {"owners_being_removed": [], "total_owner_count": 0}
+            return {"owners_being_removed": [], "total_owner_count": 0, "inactive_owners": []}
 
         except Exception:
             raise
@@ -32422,7 +32435,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         transaction: str | None = None
     ) -> dict[str, Any]:
         """
-        Get team info, current permissions for specific users, and total owner count.
+        Get team info, current permissions for specific users, and active owner count.
         """
         try:
             query = f"""
@@ -32431,22 +32444,26 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FOR permission IN {CollectionNames.PERMISSION.value}
                     FILTER permission._to == @teamId
                     FILTER SPLIT(permission._from, '/')[1] IN @userIds
+                    LET user = DOCUMENT(permission._from)
                     RETURN {{
                         userId: SPLIT(permission._from, '/')[1],
-                        role: permission.role
+                        role: permission.role,
+                        inactive: !{aql_active_user("user")}
                     }}
             )
             LET owner_count = (
                 FOR permission IN {CollectionNames.PERMISSION.value}
                     FILTER permission._to == @teamId
                     FILTER permission.role == 'OWNER'
-                    COLLECT WITH COUNT INTO count
-                    RETURN count
+                    FILTER STARTS_WITH(permission._from, '{CollectionNames.USERS.value}/')
+                    LET user = DOCUMENT(permission._from)
+                    FILTER {aql_active_user("user")}
+                    RETURN DISTINCT permission._from
             )
             RETURN {{
                 team: team,
                 permissions: current_perms,
-                ownerCount: LENGTH(owner_count) > 0 ? owner_count[0] : 0
+                ownerCount: LENGTH(owner_count)
             }}
             """
 
@@ -32465,10 +32482,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return {
                     "team": data.get("team"),
                     "permissions": permissions_dict,
-                    "owner_count": data.get("ownerCount", 0)
+                    "owner_count": data.get("ownerCount", 0),
+                    "inactive_owners": [
+                        perm["userId"] for perm in data.get("permissions", [])
+                        if perm["role"] == "OWNER" and perm.get("inactive")
+                    ],
                 }
 
-            return {"team": None, "permissions": {}, "owner_count": 0}
+            return {"team": None, "permissions": {}, "owner_count": 0, "inactive_owners": []}
 
         except Exception:
             raise

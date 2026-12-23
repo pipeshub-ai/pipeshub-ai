@@ -2633,6 +2633,103 @@ class TestRemoveKbPermission:
         assert result["success"] is True
 
 
+class _Owners:
+    """The owners of one collection, with the count and the writes of the graph stores. ``meanwhile`` runs once, just
+    before the collection is locked: what another request committed by then."""
+
+    def __init__(self, service: KnowledgeBaseService, *owners: str, inactive: tuple[str, ...] = (), caller: str = "u1") -> None:
+        self.roles = {f"gk_{o}": "OWNER" for o in owners}
+        self.inactive = {f"gk_{o}" for o in inactive}
+        self.meanwhile = None
+        self.present = True
+        self.written_in: list[str | None] = []
+        graph = service.graph_provider
+        graph.begin_transaction = AsyncMock(return_value="txn-1")
+        graph.opens_explicit_transaction = MagicMock(return_value=True)
+        graph.get_user_by_user_id = AsyncMock(return_value={"id": f"gk_{caller}", "_key": f"gk_{caller}", "orgId": "org-1"})
+        graph.get_user_kb_permission = AsyncMock(return_value="OWNER")
+        graph.get_graph_user_keys_by_mongo_user_ids = AsyncMock(side_effect=_mock_mongo_to_graph)
+        graph.get_document = AsyncMock(return_value={"createdBy": "creator"})
+        graph.get_kb_permissions = AsyncMock(side_effect=lambda **_: {"users": dict(self.roles), "teams": {}})
+        graph.count_kb_owners = AsyncMock(side_effect=self._count)
+        graph.update_node_fields_if_match = AsyncMock(side_effect=self._lock)
+        graph.update_kb_permission = AsyncMock(side_effect=self._update)
+        graph.remove_kb_permission = AsyncMock(side_effect=self._remove)
+
+    async def _count(self, kb_id: str, transaction: str | None = None, *, changing: tuple[str, ...] = ()) -> int:
+        return sum(r == "OWNER" and (u not in self.inactive or u in changing) for u, r in self.roles.items())
+
+    async def _lock(self, key: str, collection: str, updates: dict, expected: dict, transaction: str | None = None) -> bool:
+        assert (key, collection, updates, expected, transaction) == ("kb1", CollectionNames.APPS.value, {}, {"type": "KB"}, "txn-1")
+        if self.meanwhile:
+            self.meanwhile()
+        return self.present
+
+    async def _update(self, *, user_ids: list[str], new_role: str, transaction: str | None = None, **_: object) -> bool:
+        self.written_in.append(transaction)
+        self.roles.update(dict.fromkeys(user_ids, new_role))
+        return True
+
+    async def _remove(self, *, user_ids: list[str], transaction: str | None = None, **_: object) -> bool:
+        self.written_in.append(transaction)
+        for user in user_ids:
+            self.roles.pop(user, None)
+        return True
+
+
+async def _step_down(service: KnowledgeBaseService, how: str, *people: str, caller: str = "u1") -> dict:
+    if how == "update":
+        return await service.update_kb_permission("kb1", caller, list(people), [], "READER")
+    return await service.remove_kb_permission("kb1", caller, list(people), [])
+
+
+@pytest.mark.parametrize("how", ["update", "remove"])
+class TestTheLastActiveOwnerStays:
+    async def test_an_inactive_owner_does_not_let_the_last_active_one_go(self, service: KnowledgeBaseService, how: str) -> None:
+        owners = _Owners(service, "u1", "off", inactive=("off",))
+        before = dict(owners.roles)
+
+        result = await _step_down(service, how, "u1")
+
+        assert (result["success"], result["code"]) == (False, 400)
+        assert result["reason"] == "Cannot remove all owners from the knowledge base. At least one owner must remain."
+        assert owners.roles == before and owners.written_in == []
+
+    async def test_an_owner_may_go_while_another_active_one_stays(self, service: KnowledgeBaseService, how: str) -> None:
+        owners = _Owners(service, "u1", "u2")
+        assert (await _step_down(service, how, "u1"))["success"] is True
+        assert owners.roles.get("gk_u1") != "OWNER"
+        assert owners.written_in == ["txn-1"]
+
+    async def test_the_creator_may_take_the_role_from_an_inactive_owner(self, service: KnowledgeBaseService, how: str) -> None:
+        owners = _Owners(service, "creator", "off", inactive=("off",), caller="creator")
+        assert (await _step_down(service, how, "off", caller="creator"))["success"] is True
+        assert owners.roles["gk_creator"] == "OWNER" and owners.roles.get("gk_off") != "OWNER"
+
+    @pytest.mark.parametrize("other", ["stepped_down", "switched_off"])
+    async def test_the_count_is_taken_again_under_the_lock(self, service: KnowledgeBaseService, how: str, other: str) -> None:
+        owners = _Owners(service, "u1", "u2")
+
+        def meanwhile() -> None:
+            if other == "stepped_down":
+                owners.roles["gk_u2"] = "READER"
+            else:
+                owners.inactive.add("gk_u2")
+
+        owners.meanwhile = meanwhile
+        result = await _step_down(service, how, "u1")
+
+        assert (result["success"], result["code"]) == (False, 400)
+        assert owners.roles["gk_u1"] == "OWNER" and owners.written_in == []
+
+    async def test_a_collection_deleted_meanwhile_is_not_found(self, service: KnowledgeBaseService, how: str) -> None:
+        owners = _Owners(service, "u1", "u2")
+        owners.present = False
+        result = await _step_down(service, how, "u1")
+        assert (result["success"], result["code"]) == (False, 404)
+        assert owners.written_in == []
+
+
 # ===========================================================================
 # list_kb_permissions
 # ===========================================================================

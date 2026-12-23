@@ -102,7 +102,8 @@ async def test_grants_are_created_read_updated_counted_listed_and_removed(w: Wor
     assert r == {"success": True, "grantedCount": 4, "grantedUsers": ["me", "a", "dead"], "grantedTeams": ["tm"], "role": "OWNER", "kbId": "kb1", "details": {}}
     assert await w.p.get_kb_permissions("kb1", ["me", "a", "b"], ["tm", "nope"]) == {"users": {"me": "OWNER", "a": "OWNER"}, "teams": {"tm": None}}
     assert await w.p.get_kb_permissions("kb1") == {"users": {}, "teams": {}}
-    assert await w.p.count_kb_owners("kb1") == 3                       # a deleted user's grant is still an owner grant; teams never count
+    assert await w.p.count_kb_owners("kb1") == 2                       # a removed user manages nothing; teams never count
+    assert await w.p.count_kb_owners("kb1", changing=["dead", "a"]) == 3      # less the two who go: "me" stays
     ls = {p["id"]: p for p in await w.p.list_kb_permissions("kb1")}
     assert set(ls) == {"me", "a", "tm"}                                 # the inactive user is not shown as having access
     assert ls["a"]["role"] == "OWNER" and ls["a"]["userId"] == "uid-a" and ls["a"]["type"] == "USER"
@@ -120,7 +121,22 @@ async def test_grants_are_created_read_updated_counted_listed_and_removed(w: Wor
 
     assert await w.p.remove_kb_permission("kb1", ["a", "b"], ["tm"]) == {"success": True}
     assert await w.p.get_kb_permissions("kb1", ["me", "a"], ["tm"]) == {"users": {"me": "OWNER"}, "teams": {}}
-    assert await w.p.count_kb_owners("kb1") == 2
+    assert await w.p.count_kb_owners("kb1") == 1
+
+
+async def test_only_active_users_count_as_owners(w: World) -> None:
+    await kb(w)
+    await users(w, "on")
+    await users(w, "off", isDisabled=True)
+    await users(w, "back", isDisabled=False)
+    await w.nodes("users", {"_key": "old", "userId": "uid-old"}, {"_key": "gone", "userId": "uid-gone", "isActive": False})
+    for who in ("on", "off", "back", "old", "gone"):
+        await grant(w, who, "OWNER")
+    assert await w.p.count_kb_owners("kb1") == 3                       # a user stored without the fields is active
+    assert await w.p.count_kb_owners("kb1", changing=["off"]) == 4
+    assert await w.p.count_kb_owners("kb1", changing=["nobody"]) == 3
+    with other_org():
+        assert await w.p.count_kb_owners("kb1", changing=["on", "off"]) == 0
 
 
 async def test_grants_never_reach_a_record_that_is_not_a_collection_or_another_org(w: World) -> None:
