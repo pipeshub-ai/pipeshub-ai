@@ -146,6 +146,23 @@ describe('the answers a copy of a chat may take', () => {
     expect(await shownTo(DANA)).to.deep.equal([2]);
   });
 
+  for (const [what, picks] of [
+    ['nothing picked', {}],
+    ['an open collection picked', { appliedFilters: { kb: [{ id: 'kb-open', name: 'Open' }] }, given: { picked: ['kb-open'] } }],
+  ] as const) {
+    it(`an answer from a memory of the closed file, with ${what}, is hidden for that file and nothing else`, async () => {
+      const { given = {}, ...question } = picks as { given?: object; appliedFilters?: object };
+      rows = [
+        row(1, 'user_query', { senderId: DANA, ...question }),
+        row(2, 'bot_response', { runId: 'run-1', senderId: DANA, sourcesRead: read('rec-closed'), sourcesGiven: { ...read(), ...given } }),
+      ];
+      readable[CAROL] = ['kb-open'];
+      expect(await shownTo(CAROL)).to.deep.equal([]);
+      readable[CAROL] = ['kb-open', 'rec-closed'];
+      expect(await shownTo(CAROL)).to.deep.equal([2]);
+    });
+  }
+
   it('the end of a run\'s stream shows a reader the answers the page does', async () => {
     const told = (seq: number, ...recordIds: string[]) => [
       row(seq, 'user_query', { senderId: DANA }),
