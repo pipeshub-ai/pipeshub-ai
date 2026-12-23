@@ -283,7 +283,7 @@ class TestStartKafkaConsumers:
         mock_consumer.stop.assert_awaited_once()
         # The cleanup error should be logged
         logger.error.assert_any_call(
-            "Error stopping aiconfig consumer during cleanup: stop failed"
+            "Error stopping aiconfig consumer during cleanup: Exception: stop failed"
         )
 
     async def test_retry_manager_created_for_redis_broker(self):

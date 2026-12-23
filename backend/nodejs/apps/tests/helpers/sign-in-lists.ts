@@ -5,12 +5,14 @@ import * as edition from '../../src/edition';
 export function useSignInLists(
   removed: readonly string[],
   renamed: Readonly<Record<string, string>>,
+  unsupported: readonly string[] = ['github'],
 ): void {
   let sandbox: sinon.SinonSandbox;
   beforeEach(() => {
     sandbox = sinon.createSandbox();
     sandbox.replace(edition, 'REMOVED_SIGN_IN_METHODS', removed);
     sandbox.replace(edition, 'RENAMED_SIGN_IN_METHODS', renamed);
+    sandbox.replace(edition, 'UNSUPPORTED_SIGN_IN_METHODS', unsupported);
   });
   afterEach(() => sandbox.restore());
 }

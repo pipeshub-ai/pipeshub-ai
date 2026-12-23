@@ -357,9 +357,12 @@ async def _system_assistant(
     try:
         # A toolset whose saved sign-in was withdrawn stays the actor's (WP-64): the pin's grant of it resolves, and
         # its tools wait on the connect card, as an agent's unconnected toolset's do, never a lost capability.
+        # Actions off: nothing of the assistant's toolsets or MCP servers is read. The repository's pull-request tool
+        # comes from the run's grant (`with_repository_toolset`), not from here.
+        off = {"actions_enabled": False, "mcp_enabled": False, "api_toolsets": False} if run.actions_off else {}
         agent, _ = await get_assistant_agent(
             run.actor_id, run.org_id, services.config_service(), graph, catalog, services.logger(),
-            include_withdrawn_toolsets=True,
+            include_withdrawn_toolsets=True, **off,
         )
     except MCPInstancesUnavailable as exc:
         raise RunRefused("mcp_server_config_missing", "the organization's MCP servers could not be read") from exc
@@ -567,7 +570,10 @@ async def _agent_environment(
         exclude_from_state,
         note_org_real_data,
     )
-    from app.services.featureflag.platform_settings import is_user_context_enabled
+    from app.services.featureflag.platform_settings import (
+        is_user_context_enabled,
+        response_language,
+    )
     from app.utils.attachment_utils import keep_accessible_attachments
     from app.utils.connector_instances import fetch_user_connector_instances
     from app.utils.execute_query import connector_instances_have_sql
@@ -701,6 +707,8 @@ async def _agent_environment(
             if system_assistant
             else None
         ),
+        # As legacy's: the Labs answer language is the assistant's; a saved agent follows its own instructions.
+        "response_language": await response_language(config_service) if agent is None or system_assistant else None,
         "timezone": run.timezone,
         "currentTime": run.prompt_time,
         "locale": run.locale,

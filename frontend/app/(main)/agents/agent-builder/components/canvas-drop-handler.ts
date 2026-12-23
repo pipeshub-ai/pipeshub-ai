@@ -742,6 +742,21 @@ export function handleFlowCanvasDrop(
     }
   }
 
+  // A model goes on once: a second node of the same configured model adds nothing but another edge.
+  if (NODE_TYPES_WITHOUT_INPUT_HANDLES.LLM_MODELS(template.type)) {
+    const { modelKey, modelName } = template.defaultConfig ?? {};
+    const duplicate = nodes.some(
+      (n) =>
+        NODE_TYPES_WITHOUT_INPUT_HANDLES.LLM_MODELS(n.data?.type ?? '') &&
+        n.data.config?.modelKey === modelKey &&
+        n.data.config?.modelName === modelName
+    );
+    if (duplicate) {
+      onError?.(t('agentBuilder.dropDuplicateModel', { name: template.label }));
+      return;
+    }
+  }
+
   // Check for duplicate skill nodes (each skill is dragged individually, unlike KB-group's multi-select).
   if (template.type.startsWith('skill-')) {
     const skillName = template.defaultConfig?.skillName as string | undefined;

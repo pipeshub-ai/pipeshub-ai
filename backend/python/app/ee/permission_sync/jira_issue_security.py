@@ -50,6 +50,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import AccessRule, CollectionNames
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -1272,7 +1273,7 @@ async def close_kept_issues(
         except Exception as e:
             logger.error(
                 "Could not close stored record %s, whose build failed; the full sync unlinks it instead: %s",
-                record.external_record_id, e,
+                record.external_record_id, error_text(e),
             )
             unclosed.add(record.external_record_id)
     return unclosed

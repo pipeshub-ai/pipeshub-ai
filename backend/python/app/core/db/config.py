@@ -8,7 +8,7 @@ import re
 import threading
 from dataclasses import dataclass, field
 from typing import Literal
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from app.core.db.errors import DbConfigError
 
@@ -71,6 +71,7 @@ class DbConfig:
     service: str  # logical service; the UoW switches to role ``pipeshub_<service>``
     dsn: str = field(repr=False)
     jobs_dsn: str = field(default="", repr=False)  # only processes that run jobs get one
+    reserved_dsn: str = field(default="", repr=False)  # the reserved lane's (uow.reserved_lane); empty: ``dsn``
     pooler: Pooler = "pgbouncer_txn"
     pool_max: int = 10
     jobs_pool_max: int = 3
@@ -104,7 +105,8 @@ class DbConfig:
         # Only a direct connection may cache prepared statements. Behind any pooler the cache is off: a pooler that
         # does not track them (max_prepared_statements = 0, e.g. managed ones) breaks only under load, not at start-up.
         # Measured cost of turning the cache off: about 45% throughput (a revisit signal for psycopg 3).
-        return 100 if self.pooler == "none" else 0
+        # PG_POOLER_PREPARED=1 turns it on behind a pooler that tracks them (PgBouncer 1.21+ with max_prepared_statements > 0).
+        return 100 if self.pooler == "none" or os.environ.get("PG_POOLER_PREPARED", "").lower() in ("1", "true") else 0
 
     @classmethod
     def from_env(cls, service: str) -> DbConfig:
@@ -115,6 +117,7 @@ class DbConfig:
             service=service,
             dsn=env.get("PG_CORE_URL", ""),
             jobs_dsn=env.get("PG_JOBS_URL", ""),
+            reserved_dsn=_with_database(env.get("PG_CORE_URL", ""), (env.get("PG_RESERVED_DATABASE") or "").strip()),
             pooler=(env.get("PG_POOLER") or "pgbouncer_txn").strip(),  # type: ignore[arg-type]
             strict=env.get("PG_STRICT", "true").strip().lower() not in ("0", "false", "no"),
             pool_max=int(env.get("PG_POOL_MAX") or 10),
@@ -122,3 +125,11 @@ class DbConfig:
             pool_idle_seconds=float(env.get("PG_POOL_IDLE_SECONDS") or 300),
             pool_min=int(env.get("PG_POOL_MIN") or 1),
         )
+
+
+def _with_database(dsn: str, database: str) -> str:
+    """``dsn`` (a URL) naming ``database`` instead: the same login and server through another pooler database (alias). Empty when
+    no database is named or the DSN is not a URL."""
+    if not database or not dsn.startswith(("postgres://", "postgresql://")):
+        return ""
+    return urlunsplit(urlsplit(dsn)._replace(path="/" + database))
