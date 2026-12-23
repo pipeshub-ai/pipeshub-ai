@@ -2907,6 +2907,7 @@
         "backend/nodejs/apps/src/libs/repositories/agent-harness/pending-reaps/mongo.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/pending-reaps/schema/pending-reaps.schema.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/attachment-carriers/mongo.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/erased-run.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/session-retention.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/erasure-backfill.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/session-erasure/mongo.ts",
