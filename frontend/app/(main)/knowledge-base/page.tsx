@@ -1898,13 +1898,18 @@ function KnowledgeBasePageContent() {
   // Handle upload - opens the upload sidebar
   // A second press while the first is asked about must not open the panel again after a Cancel.
   const uploadAsking = useRef(false);
+  // The panel uploads to wherever the page is when it opens: an answer that comes after a move is dropped.
+  const uploadTarget = `${selectedKbId ?? ''}/${storeFolderId ?? ''}`;
+  const uploadTargetRef = useRef(uploadTarget);
+  uploadTargetRef.current = uploadTarget;
   const handleUpload = useCallback(() => {
     if (!canEditCollection || uploadAsking.current) return;
     uploadAsking.current = true;
+    const pressedAt = uploadTargetRef.current;
     // Setup that is missing is asked for here, before any file is picked.
     void checkUploadReady('files')
       .then((ready) => {
-        if (ready) setIsUploadSidebarOpen(true);
+        if (ready && uploadTargetRef.current === pressedAt) setIsUploadSidebarOpen(true);
       })
       .finally(() => {
         uploadAsking.current = false;

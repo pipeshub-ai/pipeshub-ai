@@ -2323,13 +2323,19 @@ export function ChatInput({
     setShowUploadArea(false);
   }, [t, startUpload, uploadedFiles]);
 
+  const uploadAreaOpenRef = useRef(showUploadArea);
+  uploadAreaOpenRef.current = showUploadArea;
   const openFilePicker = () => {
     if (uploadKnownReady('attachment')) {
       fileInputRef.current?.click();
       return;
     }
+    const slot = useChatStore.getState().activeSlotId;
     void checkUploadReady('attachment').then((ready) => {
-      if (ready) fileInputRef.current?.click();
+      // Only for the box that asked: closed, or another chat opened meanwhile, and the press is let go.
+      if (ready && uploadAreaOpenRef.current && useChatStore.getState().activeSlotId === slot) {
+        fileInputRef.current?.click();
+      }
     });
   };
 
