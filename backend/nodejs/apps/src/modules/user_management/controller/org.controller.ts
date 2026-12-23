@@ -27,6 +27,7 @@ import { createUnitOfWork } from '../../../libs/repositories/doc-store';
 import { kickOutbox } from '../../../libs/services/outbox/outbox.dispatcher';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
+  decodeUploadedImage,
   detectRasterImageFormat,
   readImageUpload,
   sharp,
@@ -667,19 +668,33 @@ export class OrgController {
         const MIN_JPEG_QUALITY = 10;
         const JPEG_QUALITY_STEP = 10;
 
+        // A see-through logo stays see-through, like an SVG one: it is shown on light and on dark. WebP keeps that; JPEG
+        // would make it black.
+        const { hasAlpha } = await decodeUploadedImage(() =>
+          sharp(logoBuffer).metadata(),
+        );
+        const encode = (quality: number): Promise<Buffer> =>
+          decodeUploadedImage(() => {
+            // Turned as the camera says.
+            const upright = sharp(logoBuffer).rotate();
+            return (
+              hasAlpha
+                ? upright.webp({ quality })
+                : upright.jpeg({ quality })
+            ).toBuffer();
+          });
+
         let quality = INITIAL_JPEG_QUALITY + JPEG_QUALITY_STEP;
 
         do {
           quality -= JPEG_QUALITY_STEP;
-          processedBuffer = await sharp(logoBuffer)
-            .jpeg({ quality })
-            .toBuffer();
+          processedBuffer = await encode(quality);
         } while (
           processedBuffer.length > MAX_LOGO_SIZE_BYTES &&
           quality > MIN_JPEG_QUALITY
         );
 
-        mimeType = 'image/jpeg';
+        mimeType = hasAlpha ? 'image/webp' : 'image/jpeg';
       } else if (upload.mimetype === 'image/svg+xml') {
         // SVG is stored as text after a string check. It is not decoded.
         this.validateSVG(logoBuffer);

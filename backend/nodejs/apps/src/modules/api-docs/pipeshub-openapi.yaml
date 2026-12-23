@@ -41854,6 +41854,7 @@ paths:
             - A multipart form with no file part (`File upload required but no files were received`)
             - Declared file type not allowed (`Invalid file type. Allowed types: ...`)
             - File bytes are not a PNG, JPEG, WebP or GIF image (`Profile photo must be a PNG, JPEG, WebP or GIF image`)
+            - The image is damaged or incomplete (`This image can't be read. ...`)
             - The file is sent under a field name other than `file`
               (`The files weren't sent the way this page expects...`)
 
@@ -47034,8 +47035,12 @@ paths:
                     example: "Logo updated successfully"
                   mimeType:
                     type: string
+                    description: |
+                      `image/webp` for a PNG, WebP or GIF that can be see-through, which it stays; `image/jpeg` for any other
+                      raster image.
                     enum:
                       - image/jpeg
+                      - image/webp
                       - image/svg+xml
         '400':
           description: |
@@ -47045,6 +47050,7 @@ paths:
             - The file is sent under a field other than `file`
             - File type not allowed (must be PNG, JPEG, WebP, GIF, or SVG)
             - File bytes are not a PNG, JPEG, WebP, GIF, or SVG image (`Organisation logo must be a PNG, JPEG, WebP, GIF or SVG image`)
+            - A PNG, JPEG, WebP or GIF that is damaged or incomplete (`This image can't be read. ...`)
             - SVG contains dangerous content. The file is read as XML: comments and CDATA as a browser reads them, and
               only real tags. It is refused for a script element in any namespace (svg:script, xhtml:script), an event
               handler attribute, an iframe, object, embed or foreignObject element, or a processing instruction other
@@ -47106,7 +47112,7 @@ paths:
         Retrieve the organization's logo as a raw binary image.
 
         Returns the image buffer directly with the appropriate `Content-Type` header
-        (`image/jpeg` or `image/svg+xml`). If no logo has been uploaded, responds with
+        (`image/jpeg`, `image/webp` or `image/svg+xml`). If no logo has been uploaded, responds with
         `204 No Content`.
       operationId: getOrganizationLogo
       security:
@@ -47117,6 +47123,10 @@ paths:
           description: Logo image returned as binary data
           content:
             image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/webp:
               schema:
                 type: string
                 format: binary
