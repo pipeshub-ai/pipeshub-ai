@@ -24,7 +24,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.pool import NullPool
 
-from db import surface
+from db import surface, tls
 from db.lib import ddl, vetted
 from db.locations import DB_DIR, version_locations
 from db.schema_requirements import heads
@@ -50,6 +50,7 @@ def migrate_url() -> str:
     raw = os.environ.get("PG_MIGRATE_URL", "").strip()
     if not raw:
         raise RunnerError(EXIT_CONFIG, "PG_MIGRATE_URL is not set")
+    tls.note_plaintext("PG_MIGRATE_URL", raw)
     url = make_url(raw)
     if url.drivername == "postgresql":
         url = url.set(drivername="postgresql+psycopg")
