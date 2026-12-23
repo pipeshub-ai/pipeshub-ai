@@ -112,6 +112,8 @@ _OWN_STORE_MODULES = (
     # What the graph providers raise in place of their driver's errors, PostgreSQL's wrapped asyncpg ones included
     # (asyncpg itself is not listed: the PostgreSQL connector reads its source through it).
     "app.exceptions.graph_db_exceptions",
+    # What the PostgreSQL graph store lets through (ConnectionLost, DbTimeout): the connector's own reads do not go through it.
+    "app.core.db",
 )
 
 _TOKENISH = re.compile(r"[A-Za-z0-9_\-+/=.]{32,}")

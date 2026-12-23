@@ -639,6 +639,7 @@ def test_a_failure_of_our_own_store_is_not_blamed_on_the_source() -> None:
     import redis.exceptions
     from neo4j.exceptions import ServiceUnavailable
 
+    from app.core.db.errors import ConnectionLost, DbTimeout
     from app.exceptions.graph_db_exceptions import (
         GraphQueryError,
         GraphUnavailableError,
@@ -653,6 +654,8 @@ def test_a_failure_of_our_own_store_is_not_blamed_on_the_source() -> None:
         Neo4jUnavailableError("Neo4j is unavailable"),
         GraphUnavailableError("the graph store is unavailable"),
         wrapped_driver_error,
+        ConnectionLost("the graph store's connection went away", retry_safe=False),
+        DbTimeout("a statement timed out"),
     )
     for exc in ours:
         assert classify_sync_error(exc)["code"] == "unknown"
