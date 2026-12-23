@@ -487,6 +487,16 @@ describe('ADR-SCH-02 schedules without the harness', () => {
       expect(classicTurnBody(input, 'support-agent')).to.include({ chatMode: 'auto' });
     });
 
+    it('a schedule saved with Actions off keeps its toolsets and MCP servers out of the classic turn', () => {
+      const input = aSchedule().input!;
+      const caps = { internalSearch: true, webSearch: true };
+      expect(classicTurnBody({ ...input, agentCapabilities: { ...caps, actions: false } }, 'support-agent'))
+        .to.deep.include({ agentCapabilities: { actions: false } });
+      expect(classicTurnBody({ ...input, agentCapabilities: { ...caps, actions: true } }, 'support-agent'))
+        .not.to.have.property('agentCapabilities');
+      expect(classicTurnBody({ ...input, agentCapabilities: caps }, undefined)).not.to.have.property('agentCapabilities');
+    });
+
     it('a connector firing hands its turn the record that fired it, only when the firing named it (TR-03)', () => {
       const input = aSchedule().input!;
       const event = { connectorId: 'c1', eventType: 'newRecord' as const, at: '2026-11-28T10:00:00.000Z' };

@@ -39,6 +39,7 @@ from app.services.graph_db.common.utils import (
 )
 from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import query_ended, query_logged
+from app.utils.error_class import error_text as _error_text
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
 # ArangoDB Error Code Constants
@@ -426,7 +427,7 @@ class ArangoHTTPClient:
                         future = asyncio.run_coroutine_threadsafe(session.close(), loop)
                         await asyncio.wait_for(asyncio.wrap_future(future), timeout=5)
                 except Exception as error:
-                    self.logger.warning("Error closing an ArangoDB HTTP session: %s", error)
+                    self.logger.warning("Error closing an ArangoDB HTTP session: %s", _error_text(error))
             self.logger.info("Disconnected from ArangoDB")
 
     # ==================== Error Checking Helpers ====================
@@ -619,7 +620,7 @@ class ArangoHTTPClient:
                 else:
                     self.logger.warning("could not abort transaction %s: %s", txn_id, await resp.text())
         except Exception as exc:  # the caller gets RecordSchemaNarrowError; its owner's clean-up sends the abort again
-            self.logger.warning("could not abort transaction %s: %s", txn_id, exc)
+            self.logger.warning("could not abort transaction %s: %s", txn_id, _error_text(exc))
 
     def _widen_records_schema_in_background(self) -> None:
         """Widen the schema in a task of its own, never inside the transaction that was refused."""
