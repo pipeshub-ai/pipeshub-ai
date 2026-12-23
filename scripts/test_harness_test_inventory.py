@@ -77,6 +77,17 @@ class FactsTest(unittest.TestCase):
             inv.CLASS_INDEX.clear()
         self.assertEqual(names, ["TestInMemory.test_one", "TestInMemory.test_two"])
 
+    def test_a_subclass_with_its_own_tests_counts_its_bases_tests_too(self):
+        # Adding a test to a subclass must not lower its file's count (the --base report would call that a loss).
+        inv.CLASS_INDEX.clear()
+        inv.CLASS_INDEX.update({"Helper": (["TestCase"], ["test_a", "test_b"])})
+        try:
+            _, names = inv.python_facts("class Suite(Helper):\n    def test_c(self):\n        pass\n"
+                                        "    def test_a(self):\n        pass\n")
+        finally:
+            inv.CLASS_INDEX.clear()
+        self.assertEqual(names, ["Suite.test_c", "Suite.test_a", "Suite.test_b"])
+
     def test_unittest_cases_count_whatever_their_name(self):
         # unittest and pytest collect every TestCase subclass; the name prefix applies only to plain classes.
         inv.CLASS_INDEX.clear()
@@ -263,6 +274,30 @@ class CheckTest(RepoFixture, unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn("unclaimed harness file: backend/python/tests/unit/harness/test_new.py", done.stderr)
 
+    def test_a_component_the_inventory_cannot_build_fails(self) -> None:
+        # build() reads name and status; --check builds nothing, so it must refuse the map by itself.
+        self.write("docs/test-plan/data/components.json", json.dumps({"owners": {}, "components": [
+            {"id": "RTE", "status": "built", "source": [], "tests": [self.CLAIMED]}]}))
+
+        done = self.inventory("--check")
+
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("component 'RTE' lacks name", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_a_file_name_that_is_not_utf8_is_written_to_both_files(self) -> None:
+        # os.walk returns such a name with lone surrogates (APFS refuses to create one, so the name is put in by hand).
+        built = inv.build(self.root)
+        odd = "backend/python/tests/unit/harness/test_\udcff.py"
+        built["unmappedHarnessTestFiles"].append(odd)
+        out = self.root / "out"
+
+        with unittest.mock.patch.object(inv, "OUT_DIR", out), unittest.mock.patch("sys.stdout"):
+            inv.write_inventory(built)
+
+        self.assertEqual(json.loads((out / "inventory.json").read_text())["unmappedHarnessTestFiles"], [odd])
+        self.assertIn("test_\\udcff.py", (out / "inventory.md").read_text(encoding="utf-8"))
+
     def test_stale_gap_totals_fail(self) -> None:
         doc = self.root / "docs/test-plan/05-traceability-and-gaps.md"
         doc.write_text(doc.read_text().replace(" found; ", " found, ", 1))
@@ -372,6 +407,18 @@ class BaseReportTest(RepoFixture, unittest.TestCase):
                 self.assertEqual(done.returncode, 1, done.stderr)
                 self.assertIn(f"unclaimed harness file: {new}", done.stderr)
                 self.assertIn(shown, done.stdout)
+
+    def test_the_base_comparison_runs_whatever_is_printed(self) -> None:
+        (self.root / self.OTHER).unlink()
+        self.commit()
+
+        for args in (("--counts",), ("--component", "RTE")):
+            with self.subTest(args=args):
+                done = self.inventory("--base", "HEAD^1", *args)
+
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn(f"gone (deleted, moved or no longer claimed): `{self.OTHER}`, 1 tests", done.stdout)
+                self.assertFalse((self.root / "docs/test-plan/generated").exists())
 
     def test_added_tests_are_no_loss(self) -> None:
         self.write(self.OTHER, "def test_c():\n    pass\ndef test_e():\n    pass\n")

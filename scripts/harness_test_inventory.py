@@ -120,6 +120,20 @@ def load_components(root: Path = ROOT) -> dict:
     return data
 
 
+REQUIRED_FIELDS = ("id", "name", "status", "source", "tests")
+
+
+def require_fields(data: dict) -> dict:
+    """The map, once every component has the fields build() reads. --check builds no inventory, so without this a map
+    that cannot be built would pass it."""
+    for comp in data["components"]:
+        missing = [k for k in REQUIRED_FIELDS if k not in comp] if isinstance(comp, dict) else list(REQUIRED_FIELDS)
+        if missing:
+            cid = comp.get("id") if isinstance(comp, dict) else None
+            raise SystemExit(f"{COMPONENTS.relative_to(ROOT)}: component {cid!r} lacks {', '.join(missing)}")
+    return data
+
+
 def glob_to_regex(pattern: str) -> re.Pattern[str]:
     out, i = [], 0
     while i < len(pattern):
@@ -274,9 +288,9 @@ def python_facts(text: str) -> tuple[list[str], list[str]]:
                     own.append(item.name)
                     for d in item.decorator_list:
                         markers += _mark_names(d)
-            if not own:
-                for b in _base_names(node):
-                    own += [t for t in inherited_tests(b, CLASS_INDEX) if t not in own]
+            # A subclass runs its bases' tests too, whether or not it adds its own.
+            for b in _base_names(node):
+                own += [t for t in inherited_tests(b, CLASS_INDEX) if t not in own]
             names += [f"{node.name}.{t}" for t in own]
     ignore = {"parametrize", "asyncio", "usefixtures", "filterwarnings", "timeout", "skipif", "skip", "xfail"}
     return sorted(set(m for m in markers if m not in ignore)), names
@@ -350,7 +364,7 @@ def inspect(rel: str, root: Path = ROOT) -> TestFile:
 
 
 def build(root: Path = ROOT) -> dict:
-    data = load_components(root)
+    data = require_fields(load_components(root))
     rels = walk(root)
     suite_modules = [p for p in (root / "backend/python/harness_core/testing").rglob("*.py")]
     suite_modules += [root / r for r in rels if r.endswith(".py")]
@@ -573,6 +587,7 @@ def check(root: Path = ROOT) -> int:
     """The rules a pull request must keep. The inventory is written on demand, so a local copy is never read here."""
     import affected_tests  # imports this module, so not at the top
 
+    require_fields(load_components(root))
     # A new file counts before it is staged: the inventory this check used to compare listed it from the disk.
     problems = [f"unclaimed harness file: {p} (claim it in {COMPONENTS.relative_to(ROOT)})"
                 for p in affected_tests.unclaimed_harness_files(root, untracked=True)]
@@ -587,8 +602,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check", action="store_true",
                     help="fail if a harness file has no component, the gap totals are stale, or an inventory file is committed")
-    ap.add_argument("--base", metavar="REF", help="also write the inventory and report the tests, claims and globs lost "
-                    "since this commit or branch; it never fails the run")
+    ap.add_argument("--base", metavar="REF", help="also report the tests, claims and globs lost since this commit or "
+                    "branch, and write the inventory unless --counts or --component prints instead; it never fails the run")
     ap.add_argument("--component", help="print the test files of one component id")
     ap.add_argument("--counts", action="store_true", help="print files and tests per component, and the totals")
     args = ap.parse_args(argv)
@@ -599,28 +614,33 @@ def main(argv: list[str] | None = None) -> int:
 
 def output(args: argparse.Namespace) -> int:
     inv = build()
+    code = 0
     if args.component:
-        for c in inv["components"]:
-            if c["id"] == args.component:
-                for tf in c["testFiles"]:
-                    print(f"{tf['level']:<18} {tf['tests'] if tf['tests'] is not None else '-':>4}  {tf['path']}")
-                return 0
-        print(f"unknown component {args.component}", file=sys.stderr)
-        return 2
-    if args.counts:
+        comp = next((c for c in inv["components"] if c["id"] == args.component), None)
+        if comp is None:
+            print(f"unknown component {args.component}", file=sys.stderr)
+            code = 2
+        for tf in comp["testFiles"] if comp else []:
+            print(f"{tf['level']:<18} {tf['tests'] if tf['tests'] is not None else '-':>4}  {tf['path']}")
+    elif args.counts:
         print(render_counts(inv), end="")
-        return 0
-    js = json.dumps(inv, indent=1, sort_keys=False) + "\n"
-    md = render_md(inv)
-    jpath, mpath = (OUT_DIR / name for name in OUTPUTS)
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    jpath.write_text(js)
-    mpath.write_text(md)
-    print(f"{inv['claimedTestFiles']} files, {inv['claimedTests']} tests over {len(inv['components'])} components; "
-          f"{len(inv['unmappedHarnessTestFiles'])} unmapped harness files\n")
+    else:
+        write_inventory(inv)
+    # After whatever was printed: --counts or --component must not drop the comparison asked for.
     if args.base:
         report_losses(args.base, inv)
-    return 0
+    return code
+
+
+def write_inventory(inv: dict) -> None:
+    # os.walk hands a file name that is not UTF-8 over as lone surrogates; json.dumps escapes them, but a strict
+    # Markdown write would raise after the JSON is already on disk.
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    jpath, mpath = (OUT_DIR / name for name in OUTPUTS)
+    jpath.write_text(json.dumps(inv, indent=1, sort_keys=False) + "\n", encoding="utf-8")
+    mpath.write_text(render_md(inv), encoding="utf-8", errors="backslashreplace")
+    print(f"{inv['claimedTestFiles']} files, {inv['claimedTests']} tests over {len(inv['components'])} components; "
+          f"{len(inv['unmappedHarnessTestFiles'])} unmapped harness files\n")
 
 
 if __name__ == "__main__":
