@@ -185,6 +185,7 @@ class PipesHubPresenter:
         self._report_confidence = report_confidence
         self._outcome: Callable[[], list[NewEvent]] | None = None
         self._settle: Callable[[RunEnding], LoopSettled | None] | None = None
+        self._context_known: Callable[[], bool] = lambda: True
         # What ``run_usage`` names (opt-in telemetry): the run's turn cap and model, as legacy's agent had them.
         self._max_turns = max_turns
         self._model = model
@@ -223,6 +224,11 @@ class PipesHubPresenter:
         a cut-short answer's settled outcome (WP-100), whose prose is then the answer saved."""
         self._outcome = outcome
         self._settle = settle
+
+    def use_context(self, known: Callable[[], bool]) -> None:
+        """``known``: whether the label of the run's context (its own work and the session's turns before it) is
+        complete. Node joins those into the label it keeps with the answer, so an unknown one leaves it unknown."""
+        self._context_known = known
 
     # ---- events ----
 
@@ -720,12 +726,14 @@ class PipesHubPresenter:
             labelComplete=label.complete,
             labelSources=len(label.sources),
         )
-        listed = None if label.complete or ending.outcome != "answered" else self._answer_sources()
+        known = label.complete and self._context_known()
+        listed = None if known or ending.outcome != "answered" else self._answer_sources()
         return [e for e in (listed, event) if e is not None]
 
     def _answer_sources(self) -> NewEvent | None:
-        """All that reached the answer, listed right before it, where its label can't say (it ran code): Node then holds
-        the list against what the answer names itself. Nothing when something is not known or the list was cut."""
+        """All that reached the answer, listed right before it, where the label Node keeps with it can't say: the run
+        ran code, or a turn before it did. Node then holds the list against what the answer names itself. Nothing when
+        something is not known or the list was cut."""
         if not self._lists_sources:
             return None
         from app.agents.agent_loop.artifact_provenance import request_sources

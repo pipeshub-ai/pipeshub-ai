@@ -5,6 +5,7 @@
  * judged by the record all the same.
  */
 import { expect } from 'chai';
+import { setConversationRepository } from '../../../src/libs/repositories/conversation';
 import { ExecutionService } from '../../../src/modules/agent-harness/application/execution-service';
 import { JournalService } from '../../../src/modules/agent-harness/application/journal-service';
 import { HarnessRun, RunTransition } from '../../../src/modules/agent-harness/domain/execution';
@@ -18,6 +19,13 @@ import {
 } from '../../../src/modules/agent-harness/domain/sources-read';
 import { ExecutionStore } from '../../../src/modules/agent-harness/ports/execution-store';
 import { RunTranscript } from '../../../src/modules/agent-harness/ports/conversation-writer';
+import {
+  newReadable,
+  redactMessagesFor,
+  sourcesGivenBy,
+  viewerOf,
+  type ViewerMessage,
+} from '../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { readJournal } from '../../contracts/support/durable';
 import { contractClock, createContractHarness, DURABLE_CAPABILITIES } from './support/execution-store-contract';
 import { inMemoryBackend } from './support/in-memory-backend';
@@ -344,6 +352,110 @@ describe('sourcesRead: what a durable run read', () => {
       const transcript = await ending([]);
       if (transcript.kind !== 'answer') throw new Error('expected an answer');
       expect(transcript.completion.sourcesRead).to.equal(undefined);
+    });
+  });
+
+  describe('the answers after one that ran code, from the worker’s events to what another person is shown', () => {
+    const [ASKER, READER, SOURCE] = ['d00000000000000000000001', 'c00000000000000000000002', 'rec-1'];
+    type Turn = 'code' | 'plain' | 'connector';
+
+    afterEach(() => setConversationRepository());
+
+    /** What a worker journals of a turn: it lists what reached the answer unless some turn so far read what no list names. */
+    const journaled = (turn: Turn, whole: boolean, asAgent: boolean): JournalEventInput[] => {
+      const note = (type: string, data: Record<string, unknown>) => workerEvent(type, data, { critical: false });
+      const sources = [{ kind: 'indexed', recordId: SOURCE }];
+      return [
+        ...(turn === 'code'
+          ? [note('x.pipeshub.citations.recorded', { callId: 'c1', records: { v1: { id: SOURCE } }, ...(asAgent && { asAgent }) })]
+          : []),
+        ...(whole
+          ? [note('x.pipeshub.citations.recorded', { skillLabels: [{ skill: 'harness/answer_sources', label: { complete: true, sources, unnamedReads: false } }] })]
+          : []),
+        note('x.pipeshub.answer.finalized', {
+          outcome: 'answered', answer: '42', partTexts: ['42'], citations: [], confidence: null,
+          // Its own work: a plain answer did none, so its label is whole whatever the turns before it read.
+          label: { complete: turn === 'plain', sources: [], integrity: 'first_party' },
+        }),
+      ];
+    };
+
+    /** Which answers `opens` lets the reader see, once every turn of the chat is written. */
+    const shown = async (turns: readonly Turn[], opens: readonly string[], asAgent: boolean): Promise<boolean[]> => {
+      setConversationRepository({ listRedactedRecordIds: () => Promise.resolve([]) } as never);
+      const clock = contractClock();
+      const backend = inMemoryBackend(clock);
+      const h = createContractHarness(backend, clock);
+      h.setRollout({ ...HARNESS_ENABLED, harnessMajor: 2 });
+      const transcripts: RunTranscript[] = [];
+      const store = new Proxy(backend.executionStore, {
+        get: (target, property) => {
+          if (property === 'commit')
+            return (...args: Parameters<ExecutionStore['commit']>) => {
+              if (args[2] !== undefined) transcripts.push(args[2]);
+              return target.commit(...args);
+            };
+          const value: unknown = Reflect.get(target, property, target);
+          return typeof value === 'function' ? (value.bind(target) as unknown) : value;
+        },
+      }) as ExecutionStore;
+      const service = new ExecutionService({
+        store,
+        journal: backend.journal,
+        journals: new JournalService(backend.payloads, testCipher()),
+        capabilities: DURABLE_CAPABILITIES,
+      });
+      const { orgId } = h.tenant;
+      const rows: Array<ViewerMessage & Record<string, unknown>> = [];
+      h.setSenderHistory(async () => ({
+        given: await sourcesGivenBy(viewerOf(ASKER, orgId), rows, rows, { ownerId: ASKER, agentChat: asAgent }),
+      }));
+      let sessionId: string | undefined;
+      for (const [n, turn] of turns.entries()) {
+        clock.set(1_000 + n * 100);
+        const admitted = await h.admit(sessionId === undefined ? {} : { sessionId }, `run-${n}`);
+        sessionId = admitted.run.sessionId;
+        const run = (await service.claim({ orgId, runId: `run-${n}`, workerId: 'worker-a', attemptId: `attempt-${n}`, leaseDurationMs: 60_000 })).run;
+        await service.commit({
+          commandId: `commit-${n}`, orgId, runId: run.runId, workerId: 'worker-a', attemptId: `attempt-${n}`, fence: run.fence,
+          events: journaled(turn, !turns.slice(0, n + 1).includes('connector'), asAgent),
+          legacyEvents: [], outbox: [], transition: { status: 'completed', outcome: 'answer' },
+        });
+        const transcript = transcripts.at(-1);
+        if (transcript?.kind !== 'answer') throw new Error('expected an answer');
+        const { completion, label } = transcript;
+        // The case at hand: Node keeps the label joined with those before it, unknown on a plain answer too.
+        expect(label?.complete, `label ${n}`).to.equal(false);
+        rows.push(
+          { _id: `q${n}`, messageType: 'user_query', content: 'q', authorUserId: ASKER },
+          {
+            _id: `a${n}`, messageType: 'bot_response', content: completion.answer as string, requestedBy: ASKER, citations: [],
+            parts: turn === 'plain' ? [] : [{ type: 'tool_call', toolCallId: 't', toolName: turn === 'code' ? 'run_code' : 'jira__search', status: 'completed' }],
+            sourcesRead: completion.sourcesRead, sourcesGiven: run.sourcesGiven, label,
+          } as unknown as ViewerMessage & Record<string, unknown>,
+        );
+      }
+      const known = newReadable();
+      known.asked.add(`i:${SOURCE}`);
+      for (const id of opens) known.ids.add(id);
+      const seen = await redactMessagesFor(undefined as never, viewerOf(READER, orgId), rows, (m) => (m as { requestedBy?: string }).requestedBy ?? ASKER, {
+        known,
+        whole: true,
+      });
+      return seen.filter((m) => m.messageType === 'bot_response').map((m) => (m as { answerHidden?: unknown }).answerHidden === undefined);
+    };
+
+    it('three plain ones are shown to whoever can open the source, and to nobody else', async () => {
+      const chat: Turn[] = ['code', 'plain', 'plain', 'plain'];
+      for (const asAgent of [false, true]) {
+        expect((await shown(chat, [SOURCE], asAgent)).slice(1), `agent ${asAgent}`).to.deep.equal([true, true, true]);
+        expect((await shown(chat, [], asAgent)).slice(1), `agent ${asAgent}`).to.deep.equal([false, false, false]);
+      }
+    });
+
+    it('those after one that read what no list names stay hidden', async () => {
+      for (const asAgent of [false, true])
+        expect((await shown(['code', 'plain', 'connector', 'plain', 'plain'], [SOURCE], asAgent)).slice(3), `agent ${asAgent}`).to.deep.equal([false, false]);
     });
   });
 });
