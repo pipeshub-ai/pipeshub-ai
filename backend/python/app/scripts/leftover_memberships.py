@@ -2,6 +2,11 @@
 
     python -m app.scripts.leftover_memberships --org ORG [--projects FILE] [--apply] [--limit N] [--after COLLECTION]
 
+Where each service has its own PostgreSQL login (``PG_CORE_CONNECTORS_URL`` is set), run it as the connectors login; a
+command started in the container otherwise gets a login that may not read the graph, and ends with exit code 2:
+
+    PG_RUNTIME_SERVICE=connectors PG_CORE_URL="$PG_CORE_CONNECTORS_URL" python -m app.scripts.leftover_memberships ...
+
 A membership (``userAppRelation``) opens a whole collection, and only its owner is given one: sharing writes a
 permission, which opens it by itself. A collection that was passed to another person can still carry a membership of
 someone who no longer owns it. This removes those of one organization, also beside a permission; it never touches the
