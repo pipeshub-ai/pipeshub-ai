@@ -26,6 +26,7 @@ from harness_core.contracts import dump_contract, validate_contract
 from harness_core.contracts.generated.run_spec import RunSpec
 from harness_core.testing import ModelScript, Reply, ScriptedModel, Turn
 from harness_core.testing.durable import ScriptedModelPort
+from tests.support.config_service import RIG_PLATFORM_FLAGS
 
 from . import world as w
 
@@ -110,7 +111,7 @@ class TestEnvironment:
 
     async def test_the_labs_response_language_applies_as_in_legacy(self) -> None:
         services = w.Services()
-        services.config.answer(PLATFORM_SETTINGS_KEY, lambda _key: {"responseLanguage": "French"})
+        services.config.put(PLATFORM_SETTINGS_KEY, {"featureFlags": RIG_PLATFORM_FLAGS, "responseLanguage": "French"})
         env, _ = await _environment(_run(GRANT), services)
         assert env.context.response_language == "French"
 
