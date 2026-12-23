@@ -106,6 +106,24 @@ class TestDescribeBeforeStoring:
         orchestrator.vector_store.apply.assert_awaited_once()
 
 
+    async def test_a_provider_that_cannot_serve_stops_the_record_before_it_is_stored(self) -> None:
+        """The record waits for the provider: it is neither stored nor marked COMPLETED without its images' words."""
+        from app.services.llm_gateway.gateway import ProviderUnavailableError
+        from app.utils.llm import LLMUnavailableError
+
+        orchestrator = _make_orchestrator()
+        orchestrator.image_describer.annotate = AsyncMock(
+            side_effect=ProviderUnavailableError("circuit open", provider="p", sent=False),
+        )
+
+        with pytest.raises(LLMUnavailableError):
+            await orchestrator.index(_ctx(_image_block()))
+
+        orchestrator.blob_storage.apply.assert_not_awaited()
+        orchestrator.vector_store.apply.assert_not_awaited()
+        orchestrator._update_indexing_status.assert_not_awaited()
+
+
 class TestInheritingPreviousDescriptions:
     async def test_a_small_record_does_not_fetch_its_previous_version(self) -> None:
         """The fetch pulls a whole record's base64 payload; below a handful of

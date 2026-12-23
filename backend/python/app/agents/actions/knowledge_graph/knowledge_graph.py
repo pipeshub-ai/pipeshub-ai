@@ -95,7 +95,7 @@ from .ops.scope import (
 )
 from .ops.search_budget import RESPONSE_FORMATS
 from .ops.time_range import records_only, time_range_to_kh_filters
-from .ops.turn_people import ids_by_turn_people, turn_people_clauses
+from .ops.turn_people import gate_once_per_call, ids_by_turn_people, turn_people_clauses
 from .resolver import RecordResolver
 from .views import (
     render_lookup_result_with_ids,
@@ -484,6 +484,7 @@ class KnowledgeGraph:
         args_summary=_navigate_args_summary,
         result_summary=_navigate_result_summary,
     )
+    @gate_once_per_call
     async def navigate(
         self,
         node_id: str | None = None,
@@ -853,6 +854,7 @@ class KnowledgeGraph:
         args_summary=_lookup_args_summary,
         result_summary=_lookup_result_summary,
     )
+    @gate_once_per_call
     async def lookup_record(
         self,
         identifiers: list[str] | str,
@@ -2022,6 +2024,7 @@ class KnowledgeGraph:
             _list_files_result_summary(args, result)
         ),
     )
+    @gate_once_per_call
     async def list_files(
         self,
         query: str | None = None,
@@ -2254,13 +2257,16 @@ def _find_records_by_entity_result_summary(args: dict[str, Any], result: "ToolRe
 def _failed_if_error(result: Any) -> Any:  # noqa: ANN401 - passes the op's own result through
     """The search ops report a failure as a JSON payload with status "error". Return it as a failed call
     (the agent loop records it as an error; the model still gets the same text). One the model caused
-    carries ``invalid_call``, so the person reads that the agent can try again, not that the tool failed."""
+    carries ``invalid_call``, so the person reads that the agent can try again, not that the tool failed; one the
+    search service answered (it has a ``status_code``) carries that service's message, written for people."""
     if isinstance(result, str):
         from app.agents.actions.util.tool_summaries import parse_json_maybe
         parsed = parse_json_maybe(result)
         if isinstance(parsed, dict) and parsed.get("status") == "error":
             if parsed.get("error_code") == INVALID_CALL:
                 return ToolOutput(success=False, error=result, error_code=INVALID_CALL)
+            if "status_code" in parsed:
+                return ToolOutput(success=False, error=result, public_reason=parsed.get("message"))
             return False, result
     return result
 

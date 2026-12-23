@@ -36,7 +36,8 @@ class TestReindexRecord:
     async def test_an_inaccessible_connector_record_is_refused(self) -> None:
         provider = _provider({"rec-1": RECORD, "app-1": APP}, accessible=set())
         result = await provider.reindex_single_record("rec-1", "user-1", "org-1", MagicMock())
-        assert result["success"] is False and result["code"] == 403
+        # As for an id that does not exist.
+        assert result == {"success": False, "code": 404, "reason": "Record not found: rec-1"}
         provider.check_access.assert_awaited_once_with("user-key", "org-1", node_ids=["rec-1"])
 
     @pytest.mark.asyncio

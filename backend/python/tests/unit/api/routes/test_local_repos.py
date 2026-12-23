@@ -134,6 +134,8 @@ def test_manifest_upload_commit_status_flow(world):
     world.stats["data"]["stats"] = {"total": 2, "indexingStatus": {"COMPLETED": 2}}
     s = world.c.get(f"/api/v1/local-repos/{KEY}").json()
     assert s["state"] == "ready" and s["syncedGeneration"] == 1 and s["codeGraph"] == "ready"
+    inst["lastSyncOutcome"] = "partial"  # it ran to the end: the commit is in, and no other sync is started for it
+    assert world.c.get(f"/api/v1/local-repos/{KEY}").json()["state"] == "ready"
     inst["lastSyncOutcome"] = "failed"
     inst["lastSyncStartedAtTimestamp"] = commit_at + 2
     inst["lastSyncFinishedAtTimestamp"] = commit_at + 3

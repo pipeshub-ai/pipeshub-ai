@@ -6,7 +6,7 @@ import inspect
 import logging
 import random
 import re
-from collections.abc import Awaitable, Callable, Collection, Iterator
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from contextlib import asynccontextmanager, suppress
 from logging import Logger
 from typing import Any, AsyncContextManager, Optional, TypeVar
@@ -839,7 +839,7 @@ class GraphTransactionStore(TransactionStore):
         self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None
     ) -> Optional[User]:
         scope = {} if org_id is None else {"org_id": org_id}
-        return await self.graph_provider.get_user_by_user_id(user_id, raise_on_error=raise_on_error, **scope)
+        return await self.graph_provider.get_user_by_user_id(user_id, raise_on_error=raise_on_error, transaction=self.txn, **scope)
 
     async def delete_record_by_key(self, key: str) -> None:
         self._memo_forget_record(key)
@@ -1044,6 +1044,14 @@ class GraphTransactionStore(TransactionStore):
     ) -> None:
         await self.graph_provider.replace_record_entity_relations(
             record_id, to_collections, origin, edges, transaction=self.txn, keep_edge_types=keep_edge_types,
+        )
+
+    async def replace_records_entity_relations(
+        self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
+        *, keep_edge_types: Collection[str] = (),
+    ) -> None:
+        await self.graph_provider.replace_records_entity_relations(
+            edges_by_record, to_collections, origin, transaction=self.txn, keep_edge_types=keep_edge_types,
         )
 
     async def delete_edges_by_relationship_types(
@@ -1401,7 +1409,7 @@ class GraphTransactionStore(TransactionStore):
         return await self.graph_provider.get_record_by_weburl(weburl, org_id, transaction=self.txn)
 
     async def get_org_apps(self, org_id: str) -> list[dict]:
-        return await self.graph_provider.get_org_apps(org_id, active_only=False)
+        return await self.graph_provider.get_org_apps(org_id, active_only=False, transaction=self.txn)
 
     async def get_records_by_weburls(self, weburls: list[str], org_id: str) -> list[dict]:
         return await self.graph_provider.get_records_by_weburls(weburls, org_id, transaction=self.txn)
@@ -2511,7 +2519,7 @@ _HARMLESS_WRITERS = frozenset({
     # clears a record's entityRelations edges to one entity collection: never a hierarchy, group, inherit or grant edge
     "delete_record_entity_relations",
     # the same, replaced together with the links that follow
-    "replace_record_entity_relations",
+    "replace_record_entity_relations", "replace_records_entity_relations",
     # which knowledge base a user calls their default: a field of the user node, never an edge or an access rule
     "name_default_knowledge_base",
     # an empty write that only locks the app document
