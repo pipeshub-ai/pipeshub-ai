@@ -592,6 +592,58 @@ export function describeSessionForkContract<Tx>(
       for (const word of ['FIRST', 'FIR', '4711', '47']) expect(copied.map((m) => m.content).join('\n'), word).to.not.include(word);
     });
 
+    describe("the forker's own answer to a question of someone else goes only if the chat's page shows it to them", () => {
+      const forked = async (page?: 'shown' | 'hidden' | 'unconfirmed') => {
+        const id = (): string => world.backend.newId();
+        const [orgId, first, alice] = [id(), id(), id()];
+        const sessionId = await world.backend.seed({
+          orgId,
+          ownerId: alice,
+          shares: [],
+          title: 'handed over',
+          handedOver: [{ from: first, seq: 1 }],
+          messages: [
+            { messageType: 'user_query', senderId: null, content: 'FIRST question' },
+            { messageType: 'bot_response', senderId: alice, content: 'answered again' },
+            { messageType: 'user_query', senderId: alice, content: 'User selections:\n1. "Which?" → A' },
+            { messageType: 'bot_response', senderId: alice, content: 'answered on' },
+            { messageType: 'user_query', senderId: alice, content: 'own question' },
+            { messageType: 'bot_response', senderId: alice, content: 'own answer' },
+          ],
+        });
+        const source = (await world.backend.store.source({ orgId, sessionId, actorId: alice }))!;
+        const all = new Set(source.messages.map((m) => m.id!));
+        const own = new Set(source.messages.filter((m) => m.content === 'own answer').map((m) => m.id!));
+        const asked: unknown[] = [];
+        const shown = (scope: unknown) => {
+          asked.push(scope);
+          return Promise.resolve({ shown: page === 'shown' ? all : own, unconfirmed: page === 'unconfirmed' ? all : new Set<string>() });
+        };
+        const scenario = { orgId, sessionId, alice, bob: first, carol: first };
+        const run = forkAs(world, scenario, alice, 'key-1', page === undefined ? {} : { shown });
+        return { run, asked, scope: { orgId, sessionId, actorId: alice } };
+      };
+      const texts = async (run: Promise<ForkOutcome>) => (await world.backend.messages((await run).sessionId)).map((m) => m.content);
+
+      it('shown: copied, and the page was asked as the forker in their organization', async () => {
+        const { run, asked, scope } = await forked('shown');
+        expect(await texts(run)).to.deep.equal([FOREIGN_TURN_STUB, FOREIGN_TURN_STUB, 'answered again', 'User selections:\n1. "Which?" → A', 'answered on', 'own question', 'own answer']);
+        expect(asked).to.deep.equal([scope]);
+      });
+
+      for (const page of ['hidden', undefined] as const)
+        it(`${page ?? 'no page to ask'}: a stub, the answers after its cards too; their own question's answer is copied`, async () => {
+          const kept = await texts((await forked(page)).run);
+          expect(kept.join()).to.not.include('answered');
+          expect(kept.slice(-2)).to.deep.equal(['own question', 'own answer']);
+        });
+
+      it('unconfirmed: the copy is refused, to be tried again, and nothing is written', async () => {
+        const { run } = await forked('unconfirmed');
+        expect(await refusalOf(run)).to.be.instanceOf(HarnessUnavailableError);
+      });
+    });
+
     it('FK-6: a source without a workspace gives the owner\'s fork none', async () => {
       const s = await aliceAndBob(world);
       const outcome = await forkAs(world, s, s.alice);

@@ -240,6 +240,7 @@ import { SessionForkService } from './application/session-fork-service';
 import {
   ArtifactCopier,
   SessionForkStore,
+  ShownAnswers,
   SourcesForCopier,
 } from './ports/session-forks';
 import { WorkspaceObjectBytes } from './ports/workspace-objects';
@@ -645,6 +646,7 @@ export interface AgentHarnessDependencies {
     artifacts: ArtifactCopier;
     objects: WorkspaceObjectBytes;
     sources: SourcesForCopier;
+    shown?: ShownAnswers;
   };
   /** A regenerated answer's question as its actor may ask it again. Absent: an actor regenerates only their own. */
   askedAgain?: AskedAgainFor;

@@ -32,6 +32,7 @@
  * views' `viewOthersRow`, given the row as this view leaves it (by default nothing
  * more); any steps it gives back are cut again.
  */
+import { opensTurnText } from '../../../libs/utils/turn-openers';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { withheldCitation } from '../../agent-harness/projection/citation-access';
 import { sharedNotFound } from '../../agent-harness/projection/audiences';
@@ -1095,13 +1096,8 @@ type HiddenMarker = typeof ANSWER_LOST | typeof ANSWER_UNCONFIRMED;
 const isAnswer = (m: ViewerMessage): boolean =>
   m.messageType === 'bot_response' || m.messageType === 'error';
 /** A question that opens a turn; `User selections:` and `Tool approval:` are replies to a card of the same turn. */
-export const startsTurn = (m: ViewerMessage): boolean => {
-  if (m.messageType !== 'user_query') return false;
-  const text = (m.content ?? '').trimStart();
-  return (
-    !text.startsWith('User selections:') && !text.startsWith('Tool approval:')
-  );
-};
+export const startsTurn = (m: ViewerMessage): boolean =>
+  m.messageType === 'user_query' && opensTurnText(m.content);
 
 /** `value` without `keys`, when it is a plain object; anything else as it is. */
 const withoutKeys = (value: unknown, keys: readonly string[]): unknown => {

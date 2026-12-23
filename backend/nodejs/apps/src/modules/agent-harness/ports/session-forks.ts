@@ -17,6 +17,17 @@ export type SourcesForCopier = (
   messages: readonly ForkedMessage[],
 ) => Promise<ForkedMessage[]>;
 
+/**
+ * The answers of a chat as its page has them for a person now, by row id: `shown`, and `unconfirmed`, those hidden only
+ * because their access could not be checked. Throws when the chat can't be read.
+ */
+export type ShownAnswers = (
+  scope: Pick<SessionExecutionScope, 'orgId' | 'sessionId' | 'actorId'>,
+) => Promise<{
+  shown: ReadonlySet<string>;
+  unconfirmed: ReadonlySet<string>;
+}>;
+
 export class ForkAlreadyCommittedError extends Error {
   constructor() {
     super('This fork was already committed');
