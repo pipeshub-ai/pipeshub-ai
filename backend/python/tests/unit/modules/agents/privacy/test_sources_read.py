@@ -5,10 +5,16 @@ citing it still carries the record."""
 from __future__ import annotations
 
 import copy
+import re
+from pathlib import Path
+
+import pytest
 
 from app.agents.agent_loop.hooks.citations import CitationCollector
 from app.agents.agent_loop.protocol.formatter import AGUIFormatter, LegacyFormatter
 from app.agents.agent_loop.respond import AnswerFinalizer
+from app.harness.labels import known_tools
+from app.modules.agents.privacy.ledger import note_named, note_unnamed
 from app.modules.agents.privacy.sources_read import (
     MAX_SOURCES_READ,
     sources_read,
@@ -62,6 +68,19 @@ class TestSourcesRead:
         assert sources_read_of_state({}) is None
         assert sources_read_of_state(None) is None
 
+    def test_what_a_listing_shows_by_name_alone_is_named_too(self) -> None:
+        state: dict = {"known_record_ids": {"rec-d"}}
+        note_named(state, records=["rec-e"], nodes=["folder-1", "app-1"])
+        assert sources_read_of_state(state) == {
+            "recordIds": ["app-1", "folder-1", "rec-d", "rec-e"], "complete": True,
+        }
+
+    @pytest.mark.parametrize(("known", "named"), [({"rec-d"}, ["rec-d"]), (set(), [])])
+    def test_something_no_id_can_name_leaves_it_incomplete(self, known: set, named: list) -> None:
+        state: dict = {"known_record_ids": known}
+        note_unnamed(state)
+        assert sources_read_of_state(state) == {"recordIds": named, "complete": False}
+
     def test_reading_the_state_leaves_it_as_the_model_had_it(self) -> None:
         # It only describes what was read: the tool state the model's next call is built from stays as it was.
         state = {
@@ -73,6 +92,56 @@ class TestSourcesRead:
         before = copy.deepcopy(state)
         sources_read_of_state(state)
         assert state == before
+
+
+_BACKEND = Path(__file__).resolve().parents[6]
+_NODE_LISTS = _BACKEND / "nodejs/apps/src/modules/enterprise_search/utils/viewer-redaction.ts"
+_KNOWLEDGE_TOOL = re.compile(r'"/tools/(knowledgegraph|knowledgehub|retrieval|codegraph)/(\w+)"')
+# Knowledge tools that show something `sourcesRead` does not name (totals, names taken from records the result does not
+# list) or that nobody has checked: an answer after one of them is not shown to another reader.
+_SHOWS_MORE_THAN_IT_NAMES = {
+    "knowledgegraph__find_records",
+    "knowledgegraph__find_records_by_entity",
+    "knowledgegraph__find_records_by_person",
+    "knowledgegraph__find_records_by_value",
+    "knowledgegraph__find_co_mentioned_entities",
+    "knowledgegraph__search_by_entities",
+}
+
+
+def _node_list(name: str) -> set[str]:
+    source = _NODE_LISTS.read_text(encoding="utf-8")
+    found = re.search(rf"const {name}: ReadonlySet<string> = new Set\(\[(.*?)\]\)", source, re.DOTALL)
+    assert found, f"{name} is no longer in {_NODE_LISTS.name}"
+    return set(re.findall(r"'([^']+)'", found.group(1)))
+
+
+class TestWhichToolsNameAllTheyShow:
+    """Node keeps the names of the tools whose results come only from what `sourcesRead` names (`RECORD_TOOLS`)."""
+
+    def test_every_knowledge_tool_is_on_one_side(self) -> None:
+        app = _BACKEND / "python/app"
+        registered = {
+            f"{toolset}__{tool}"
+            for path in app.rglob("*.py")
+            for toolset, tool in _KNOWLEDGE_TOOL.findall(path.read_text(encoding="utf-8"))
+        }
+        assert "knowledgegraph__search" in registered
+        named = _node_list("RECORD_TOOLS")
+        unchecked = {t for t in registered if t.startswith("codegraph__")}
+        assert not named & (_SHOWS_MORE_THAN_IT_NAMES | unchecked)
+        missing = registered - named - _SHOWS_MORE_THAN_IT_NAMES - unchecked
+        assert not missing, (
+            f"{sorted(missing)}: if `sourcesRead` names all they show, add them to RECORD_TOOLS in {_NODE_LISTS.name}; "
+            "else to _SHOWS_MORE_THAN_IT_NAMES here"
+        )
+
+    def test_node_opens_no_tool_a_run_s_label_leaves_unknown(self) -> None:
+        records, no_content, public = known_tools()
+        assert _node_list("RECORD_TOOLS") <= records
+        # The names steps had before, and the run's own answer.
+        own_words = {"ask_user_question", "final_answer", "web_search", "fetch_url"}
+        assert _node_list("OPEN_TOOLS") - own_words <= no_content | public
 
 
 class TestTheAnswerCarriesIt:

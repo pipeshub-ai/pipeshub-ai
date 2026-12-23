@@ -2688,22 +2688,41 @@ export const sourcesGivenBy = async (
   return joinSourcesGiven(parts);
 };
 
-/** Tools whose results are drawn only from records `sourcesRead` names, by the name a stored step has. */
+/**
+ * Tools whose results are drawn only from what `sourcesRead` names (records, and the folders, groups and apps a listing
+ * shows), by the name a stored step has. Named one by one, so a tool nobody looked at stays unnamed: the Python test
+ * `test_sources_read.py` fails until a new knowledge tool is here or on its list of those that show more than they name.
+ */
 const RECORD_TOOLS: ReadonlySet<string> = new Set([
   'knowledgegraph__search',
   'knowledgegraph__fetch_record',
   'knowledgegraph__summarize',
+  'knowledgegraph__lookup_record',
+  'knowledgegraph__navigate',
+  'knowledgegraph__list_files',
+  'knowledgegraph__search_entities',
+  'knowledgegraph__search_timeline',
+  'knowledgehub__list_files',
   'retrieval__search_internal_knowledge',
   'retrieval_search_internal_knowledge',
 ]);
 
-/** Tools that return public web pages, which name no record, and the one that only asks the person. */
+/**
+ * Tools whose results hold nothing of a record: public web pages, the question to the person, the list of tools the run
+ * may use, and its own plan and answer.
+ */
 const OPEN_TOOLS: ReadonlySet<string> = new Set([
   'web_search',
   'fetch_url',
   'dynamic__web_search',
   'dynamic__fetch_url',
   'ask_user_question',
+  'internaltools__ask_user_question',
+  'list_toolsets',
+  'search_tools',
+  'fetch_tools',
+  'write_todos',
+  'final_answer',
 ]);
 
 /** The parts that hold only the run's own words or the person's. */

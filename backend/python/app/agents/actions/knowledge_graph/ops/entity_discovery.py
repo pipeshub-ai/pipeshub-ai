@@ -31,7 +31,11 @@ from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_
 from app.config.constants.arangodb import CollectionNames, EntityRelations
 from app.models.source_dates import RecordDates
 from app.modules.agents.context.named_sources import nameable_source_ids
-from app.modules.agents.privacy.ledger import note_shown
+from app.modules.agents.privacy.ledger import (
+    note_shown,
+    note_unnamed,
+    remember_named,
+)
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.kinds import (
     VALUE_KINDS,
@@ -353,11 +357,25 @@ def _show(
     )
     remember_record_ids(state, shown_record_ids, names=names)
     note_shown(nodes=apps_named_alone)
+    _name_sources(state, hits)
     shown = set(shown_record_ids)
     note_retrieved_by(state, "entity", graph_record_refs(
         row for hit in hits for row in hit.records if row.get("_key") in shown
     ))
     return results
+
+
+def _name_sources(state: "ChatState", hits: list[EntityHit]) -> None:
+    """Name the records the entities were found in, those the result does not list included: who can open them can read
+    the entities' names. A container found with no record is named itself; anything else has no source to name."""
+    for hit in hits:
+        ids = [str(r["_key"]) for r in hit.records if r.get("_key")]
+        if hit.entity_type in (RECORD_ENTITY_TYPE, RECORD_GROUP_ENTITY_TYPE):
+            ids = ids or [hit.entity_id]
+        if ids:
+            remember_named(state, ids)
+        else:
+            note_unnamed(state)
 
 
 def _error(message: str, *, retryable: bool = False) -> str:
@@ -536,6 +554,8 @@ async def execute_search_entities(
         payload["kindNotes"] = kind_notes
     _mark_incomplete(payload, hits, others_incomplete=others.incomplete)
     _mark_more(payload, [*cut, *others.cut])
+    # Their number is told by type.
+    _name_sources(state, [*cut, *others.cut])
     if note := dates_note(context):
         payload["datesNote"] = note
     return True, json.dumps(payload)
