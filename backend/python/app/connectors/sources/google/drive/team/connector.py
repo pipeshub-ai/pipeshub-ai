@@ -1213,6 +1213,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             # The listing is done: an address it handed to a new account is judged now, not at the first grant write,
             # so that account is among the holders below and its first shares are already written under its id.
             await accounts.settle()
+        if await self._copies_no_source_access():
+            # No grant is read or written in this mode, so no permission id is needed and an unread one must not stop
+            # the run.
+            return
         await accounts.ensure_loaded([u.email for u in users if u.email])
         ids: list[tuple[str, str, str]] = []
         unread: list[str] = []
@@ -1244,8 +1248,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
     def _is_unlisted(self, email: str) -> bool:
         """Outside the Workspace: not listed, and not in a domain of anyone listed. False until a complete listing was
-        read this run, so a cut or missing listing never takes a Workspace user for an outsider."""
-        if not getattr(self, "_listed_ids", None) or self._listing_cut:
+        read this run, so a cut or missing listing never takes a Workspace user for an outsider. A delegated admin's
+        listing that leaves part of the directory out (``partial_directory_reason``) is cut too."""
+        listing = getattr(self, "_user_listing", None)
+        if not getattr(self, "_listed_ids", None) or self._listing_cut or (listing is not None and listing.is_cut):
             return False
         address = email.lower()
         return address not in self._listed_ids and _email_domain(address) not in self._listed_domains

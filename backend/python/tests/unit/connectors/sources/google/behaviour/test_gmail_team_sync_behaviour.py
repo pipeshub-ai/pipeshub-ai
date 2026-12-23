@@ -323,12 +323,14 @@ async def test_a_mailbox_that_could_not_be_removed_is_tried_again_next_run(ws: H
     assert f"mailbox:{ALICE}" not in ws.records.record_groups
 
 
-async def test_a_complete_listing_that_hands_an_address_on_keys_the_new_accounts_mailbox_before_granting_it(
-    ws: Harness,
+@pytest.mark.parametrize("delegated_admin", [False, True])
+async def test_a_listing_that_hands_an_address_on_keys_the_new_accounts_mailbox_before_granting_it(
+    ws: Harness, delegated_admin: bool,
 ) -> None:
     """Inside a full sync run the listing's change of hands is judged once the listing is done. It is judged before the
     mailbox keys are read, so the new account's owner grant never lands on the group that holds the earlier account's
-    mail, even when that group cannot be removed this run."""
+    mail, even when that group cannot be removed this run. Also for a delegated admin's listing, which is cut: the grant
+    write judges it all the same, so the keys must be read after that judgement, not before it."""
     from app.connectors.core.base.data_processor.source_accounts import (
         _bucket,
         source_accounts_key,
@@ -351,6 +353,7 @@ async def test_a_complete_listing_that_hands_an_address_on_keys_the_new_accounts
     ws.records.record_group_permissions[f"mailbox:{first}"] = []          # the earlier account's grant
     ws.gmail.add_mailbox(first)                                             # the new account's own, new mailbox
 
+    ws.directory.delegated_admin = delegated_admin
     ws.records._full_sync_run = lambda _connector_id: FullSyncSeen()
     linked, grouped = ws.records.on_new_app_users, ws.records.on_new_record_groups
 

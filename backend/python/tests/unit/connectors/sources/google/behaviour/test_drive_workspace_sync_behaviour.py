@@ -236,6 +236,21 @@ async def test_a_permission_id_drive_did_not_answer_for_stops_the_run_until_it_i
     assert [p.external_id for p in ws.records.permissions["mine"] if p.email == ALICE] == [alice.permission_id]
 
 
+async def test_an_unlicensed_run_reads_no_permission_id_and_an_unread_one_does_not_stop_it(ws: Workspace) -> None:
+    """Without a licence no share is read or written, so a re-used address's holder needs no permissionId: Drive failing
+    to answer for one must not stop everyone else's items from syncing."""
+    alice = ws.world.users[ALICE]
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, alice.user_id)
+    ws.world.add_item("b1", "bob.txt", parent="root-bob", owner=BOB)
+    ws.records.skips_permission_writes = AsyncMock(return_value=True)
+    ws.http.fail("GET", r".*/drive/v3/about", 500, "backendError",
+                 when=lambda req: ws.world.email_of(req.identity) == ALICE)
+
+    await ws.sync()
+
+    assert "bob.txt" in ws.names()
+
+
 async def test_an_account_suspended_in_the_listing_loses_its_shares_though_a_permission_id_could_not_be_read(
     ws: Workspace,
 ) -> None:

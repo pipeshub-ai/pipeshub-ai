@@ -1693,10 +1693,10 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             # Process all users through the data entities processor
             self.logger.info(f"Processing {len(all_users)} users...")
             await self.data_entities_processor.on_new_app_users(all_users)
-            if not listing.is_cut:
-                # The listing is done: an address it handed to a new account is judged now, not at the first grant
-                # write, so the mailbox keys read next name the new account and its grant never reaches the earlier one's.
-                await self.source_accounts.settle()
+            # The listing is done, cut or not: an address it handed to a new account is judged now, as the first grant
+            # write would judge it, so the mailbox keys read next name the new account and its grant never reaches the
+            # earlier one's. Skipped for a cut listing, the grant write would judge it after the keys were read.
+            await self.source_accounts.settle()
 
             # Store users for use in batch processing
             self.synced_users = all_users

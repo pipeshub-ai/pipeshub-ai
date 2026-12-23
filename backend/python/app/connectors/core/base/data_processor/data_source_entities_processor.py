@@ -8293,16 +8293,20 @@ class DataSourceEntitiesProcessor:
             # a webhook event outside any sync: nothing else moves the viewer-scope version for this grant
             async with self._drop_access_after({connector_id}), self._people_changed_after(people), grant_fence().shared(), \
                     self.data_store_provider.transaction() as tx_store:
-                # 1. Look up the user by email
+                # 1. The member: the SourceAccount the event names when the connector keeps its accounts in the graph,
+                # as the bulk write (_write_user_group) does, else the user with this address.
+                account = await self._account_principal(tx_store, connector_id, source_user_id)
                 user = await tx_store.get_user_by_email(user_email, org_id=self.org_id)
-                if not user:
-                    self.logger.warning(
-                        f"Cannot add member to group {external_group_id}: "
-                        f"User with email {user_email} not found in database"
-                    )
-                    return False
-                if not await self._holds_address(connector_id, user_email, source_user_id, user.id):
-                    return False
+                if account is None:
+                    if not user:
+                        self.logger.warning(
+                            f"Cannot add member to group {external_group_id}: "
+                            f"User with email {user_email} not found in database"
+                        )
+                        return False
+                    if not await self._holds_address(connector_id, user_email, source_user_id, user.id):
+                        return False
+                from_id, from_collection = account or (user.id, CollectionNames.USERS.value)
 
                 # 2. Look up the user group by external ID
                 user_group = await tx_store.get_user_group_by_external_id(
@@ -8318,8 +8322,8 @@ class DataSourceEntitiesProcessor:
 
                 # 3. Check if permission edge already exists
                 existing_edge = await tx_store.get_edge(
-                    from_id=user.id,
-                    from_collection=CollectionNames.USERS.value,
+                    from_id=from_id,
+                    from_collection=from_collection,
                     to_id=user_group.id,
                     to_collection=CollectionNames.GROUPS.value,
                     collection=CollectionNames.PERMISSION.value
@@ -8332,7 +8336,7 @@ class DataSourceEntitiesProcessor:
                 # A membership is the user's grant on the group, typed USER like the ones
                 # on_new_user_groups writes: access queries follow only USER edges into a group.
                 permission = Permission(
-                    external_id=user.id,
+                    external_id=from_id,
                     email=user_email,
                     type=permission_type,
                     entity_type=EntityType.USER
@@ -8340,8 +8344,8 @@ class DataSourceEntitiesProcessor:
 
                 # 5. Create new permission edge since it doesn't exist
                 permission_edge = permission.to_arango_permission(
-                    from_id=user.id,
-                    from_collection=CollectionNames.USERS.value,
+                    from_id=from_id,
+                    from_collection=from_collection,
                     to_id=user_group.id,
                     to_collection=CollectionNames.GROUPS.value
                 )
@@ -8350,7 +8354,7 @@ class DataSourceEntitiesProcessor:
                     [permission_edge],
                     collection=CollectionNames.PERMISSION.value
                 )
-                if getattr(user, "user_id", None):
+                if user is not None and getattr(user, "user_id", None):
                     people.append(user.user_id)
 
                 self.logger.debug(
