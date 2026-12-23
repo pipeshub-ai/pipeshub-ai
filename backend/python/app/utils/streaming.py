@@ -21,6 +21,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_mistralai import ChatMistralAI
 from langchain_openai import AzureChatOpenAI, ChatOpenAI
 from pydantic import BaseModel, ValidationError
+from yarl import URL
 
 from app.agent_loop_lib.transport.provider_conflicts import (
     refused_cache_params,
@@ -179,6 +180,22 @@ ANTHROPIC_LEGACY_MODEL_PATTERNS = [
 ]
 
 
+# Every character a percent-encoded URL may hold, with "%" only as the start of an escape.
+_PERCENT_ENCODED_URL = re.compile(r"(?:[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=]|%[0-9A-Fa-f]{2})*")
+
+
+def _url_to_request(url: str) -> URL | str:
+    """The URL to hand aiohttp, sent exactly as given when it is already percent-encoded.
+
+    Given a str, yarl drops "." and ".." path segments, so an object named "a/./b" would be
+    requested as "a/b" and its presigned signature would no longer match. A URL holding
+    characters that still need quoting is left to yarl as before.
+    """
+    if _PERCENT_ENCODED_URL.fullmatch(url):
+        return URL(url, encoded=True)
+    return url
+
+
 async def stream_content(
     signed_url: str,
     record_id: str | None = None,
@@ -236,7 +253,7 @@ async def stream_content(
             # Make request - presigned URLs include all necessary authentication in the URL itself
             # We don't modify headers to avoid breaking the signature
             async with session.get(
-                signed_url,
+                _url_to_request(signed_url),
                 allow_redirects=True
             ) as response:
                 if response.status != HttpStatusCode.SUCCESS.value:
