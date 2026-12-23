@@ -211,6 +211,7 @@ import {
 } from '../../storage/utils/s3-credentials.util';
 import { modelDisplayName } from '../utils/model-display-name';
 import { unavailableBeforeCheck } from '../utils/health-check-relay';
+import { correctedEndpoint } from '../utils/ai-model-health';
 import { isRateLimitOnlyUpdate } from '../utils/ai-model-rate-limit';
 import {
   currentOrgContext,
@@ -4050,6 +4051,7 @@ export const addAIModelProvider =
         isReasoning,
         contextLength,
         ...localityMark(locality),
+        correctEndpoint: true,
       };
       if (modelType === 'embedding') {
         // Only the model that will embed may reshape the vector store; any
@@ -4102,6 +4104,9 @@ export const addAIModelProvider =
         return;
       }
 
+      // The check passed only with /v1 added to the endpoint: save the one that works.
+      const endpoint = correctedEndpoint(aiResponseData.data, configuration);
+
       const modelFriendlyName = configuration.modelFriendlyName;
       let modelKey = '';
       await aiModelsRepository(keyValueStoreService, save, req, [
@@ -4118,7 +4123,9 @@ export const addAIModelProvider =
 
         const newConfig = {
           provider,
-          configuration,
+          configuration: endpoint
+            ? { ...configuration, endpoint }
+            : configuration,
           modelKey,
           isMultimodal,
           isDefault,
@@ -4372,6 +4379,8 @@ export const updateAIModelProvider =
         ...localityMark(
           locality === undefined ? targetModel.locality : locality,
         ),
+        // Only an endpoint the request sets: correcting a stored one would read below as a moved destination.
+        correctEndpoint: 'endpoint' in incoming,
       };
       const activeEmbeddingBefore =
         targetModelType === 'embedding'
@@ -4409,6 +4418,7 @@ export const updateAIModelProvider =
           contextLength,
         });
 
+      let correctedTo: string | undefined;
       if (!rateLimitOnly) {
         const aiCommandOptions: AICommandOptions = {
           uri: `${appConfig.aiBackend}/api/v1/health-check/${encodeURIComponent(targetModelType)}`,
@@ -4449,6 +4459,10 @@ export const updateAIModelProvider =
           });
           return;
         }
+        // The check passed only with /v1 added: save that endpoint. Kept apart from `incoming`, so the
+        // destination checks in the write below still compare what was sent: the correction is that
+        // endpoint with /v1, not a move, and reading it as one refused a resent endpoint with 409.
+        correctedTo = correctedEndpoint(aiResponseData.data, configuration);
       }
 
       // Taking the default off the model that embeds hands embedding to
@@ -4537,9 +4551,32 @@ export const updateAIModelProvider =
           forwardingCredentialsCleared =
             moved && hasForwardingCredentials(latestSaved);
           current.model.configuration = mergeAiModelCredentials(
-            configuration,
+            correctedTo
+              ? { ...configuration, endpoint: correctedTo }
+              : configuration,
             moved ? withoutForwardingCredentials(latestSaved) : latestSaved,
           );
+          // A connection sends one key to one endpoint: a member saved with /v1 alone would make the next
+          // rotation refuse the whole connection, so that member takes a connection of its own instead.
+          if (correctedTo && current.model.connectionId) {
+            const connectionId: unknown = current.model.connectionId;
+            const correctedConfiguration = current.model.configuration;
+            const siblingElsewhere = AI_MODEL_TYPES.some((type) =>
+              (latest[type] ?? []).some(
+                (entry) =>
+                  entry.connectionId === connectionId &&
+                  entry.modelKey !== modelKey &&
+                  aiModelDestinationsDiffer(
+                    correctedConfiguration,
+                    (entry.configuration as
+                      Record<string, unknown> | undefined) ?? {},
+                  ),
+              ),
+            );
+            if (siblingElsewhere) {
+              current.model.connectionId = randomUUID();
+            }
+          }
           if (sent.isMultimodal !== undefined)
             current.model.isMultimodal = sent.isMultimodal;
           if (sent.isDefault !== undefined)
