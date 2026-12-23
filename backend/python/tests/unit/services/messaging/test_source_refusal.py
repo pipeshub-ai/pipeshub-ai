@@ -160,6 +160,16 @@ class TestSourceOutageReason:
         )
 
     @pytest.mark.asyncio
+    async def test_a_failed_refresh_does_not_say_the_earlier_copy_left_search(self) -> None:
+        _, updates = await TestHandlerLogging()._fail_download(
+            self._outage(), is_final=True, record_fields={"connectorId": "c1", "connectorName": "GITLAB", "hasIndexedCopy": True},
+            connector={"name": "Engineering GitLab", "isActive": True},
+        )
+        assert updates["indexingStatus"] == ProgressStatus.FAILED.value
+        assert "so search still uses the copy indexed earlier. Reindex the whole repository" in updates["reason"]
+        assert "isn't searchable" not in updates["reason"]
+
+    @pytest.mark.asyncio
     async def test_an_unmarked_502_does_not_blame_the_source(self) -> None:
         # PipesHub's storage or a proxy answered it, not the source.
         _, updates = await TestHandlerLogging()._fail_download(

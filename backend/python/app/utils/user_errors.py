@@ -463,6 +463,7 @@ _CODE_REPO_CONNECTORS = frozenset({
 
 def for_synced_item(
     reason: str, record_type: str | None, source: str | None, connector: str | None = None,
+    *, has_indexed_copy: bool = False,
 ) -> str:
     """``reason`` for an item a connector synced from ``source``.
 
@@ -471,15 +472,18 @@ def for_synced_item(
     other reason is returned as it is.
     ``connector`` is the record's connector type, which decides whether the
     item can be reindexed on its own.
+    ``has_indexed_copy``: a version indexed before is still searchable, so an
+    outage at the source does not say the item isn't.
     """
     src = source or "the source"
     code_repo = (connector or "").strip().upper() in _CODE_REPO_CONNECTORS
     retry = "Reindex the whole repository from the knowledge hub" if code_repo else "Try Reindex"
     if reason == SOURCE_UNAVAILABLE:
         what = "file" if record_type in _SYNCED_FILE_TYPES else _SYNCED_ITEM_KINDS.get(record_type or "", "item")
+        effect = "search still uses the copy indexed earlier" if has_indexed_copy else "it isn't searchable"
         return (
             f"PipesHub couldn't get this {what} from {src}, which could not be reached or did not respond "
-            f"properly, so it isn't searchable. {retry} later; if it keeps failing, ask your admin for help."
+            f"properly, so {effect}. {retry} later; if it keeps failing, ask your admin for help."
         )
     if record_type in _SYNCED_FILE_TYPES:
         return {
@@ -973,6 +977,7 @@ def to_user_reason(
             record_type if isinstance(record_type, str) else None,
             source,
             connector if isinstance(connector, str) else None,
+            has_indexed_copy=record.get("hasIndexedCopy") is True,
         )
         return f"{synced} PipesHub stores at most {limit} of indexed content for one item." if limit else synced
     return stored_content_too_large(limit) if refusal is not None else reason

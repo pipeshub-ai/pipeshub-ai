@@ -485,6 +485,19 @@ class TestSyncedItems:
         assert f"{step}; if it keeps failing" in reason
         assert not _JARGON.search(reason), reason
 
+    @pytest.mark.parametrize(
+        ("indexed_before", "effect"),
+        [
+            (True, "so search still uses the copy indexed earlier."),
+            (False, "so it isn't searchable."),
+            (None, "so it isn't searchable."),
+        ],
+    )
+    def test_a_source_that_was_down_leaves_an_earlier_copy_searchable(self, indexed_before: bool | None, effect: str) -> None:
+        record = {**_synced(RecordTypes.FILE.value, "DRIVE"), "hasIndexedCopy": indexed_before}
+        error = ApiCallError("status 502", status_code=502, source_outage=True)
+        assert effect in ue.to_user_reason(error, record=record, source="Acme")
+
     def test_an_unknown_source_still_reads_as_a_sentence(self) -> None:
         assert ue.for_synced_item(ue.UNREADABLE_FILE, RecordTypes.TICKET.value, None).startswith(
             "We couldn't read this ticket from the source:"
