@@ -2054,7 +2054,9 @@ describe('ChatInput — @ in agent and project chats', () => {
       expect(screen.getByTestId('sources-not-searched').textContent).toContain('Internal search is off');
       expect(internalSearch()).toBe(false);
 
-      fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
+      const turnOn = screen.getByRole('button', { name: 'Turn on internal search' });
+      expect(turnOn.className).toContain('touch-size');
+      fireEvent.click(turnOn);
       expect(internalSearch()).toBe(true);
       expect(screen.queryByTestId('sources-not-searched')).toBeNull();
       expect(document.activeElement).toBe(composer());

@@ -3501,6 +3501,7 @@ export function ChatInput({
                   variant="ghost"
                   color="gray"
                   size="1"
+                  className="touch-size"
                   onClick={() => {
                     plusMenuCapabilities.onToggleInternalSearch(true);
                     // The button goes with the line: focus stays in the composer, not on the page.

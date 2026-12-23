@@ -272,8 +272,8 @@ export function MessageList({
    * from a user-send append (first key stays the same).
    */
   const prevFirstPairKeyRef = useRef<string | null>(null);
-  /** The list's height just before a commit that puts older rows above a reader the browser would not keep in place. */
-  const heightBeforeOlderRef = useRef<number | null>(null);
+  /** The first row that stays, and where it was, just before a commit that puts older rows above it unanchored. */
+  const rowBeforeOlderRef = useRef<{ key: string; top: number } | null>(null);
 
   // ── Scroll infrastructure ──────────────────────────────────────────
   // All scroll actions flow through `executeScroll` (the single source of
@@ -453,7 +453,7 @@ export function MessageList({
     liveAnswerTopRef.current = lastAnswerBox()?.getBoundingClientRect().top ?? null;
   }, [lastAnswerBox]);
   const readBeforeOlderRows = useCallback(() => {
-    heightBeforeOlderRef.current = null;
+    rowBeforeOlderRef.current = null;
     const container = scrollContainerRef.current;
     const pairs = messagePairsRef.current;
     const addsAbove =
@@ -462,7 +462,10 @@ export function MessageList({
       && pairs[0].key !== prevFirstPairKeyRef.current;
     if (!container || !addsAbove || !hasPerformedInitialScrollRef.current || isStreamingRef.current) return;
     if (prevActiveSlotIdRef.current !== useChatStore.getState().activeSlotId || browserKeepsPlace(container)) return;
-    heightBeforeOlderRef.current = container.scrollHeight;
+    // The refs still hold the rows as drawn before this commit.
+    const key = pairs.find((pair) => messageRefs.current.has(pair.key))?.key;
+    const row = key ? messageRefs.current.get(key) : undefined;
+    if (key && row) rowBeforeOlderRef.current = { key, top: row.getBoundingClientRect().top };
   }, []);
   const readBeforeCommit = useCallback(() => {
     readBeforeRunEnd();
@@ -471,12 +474,20 @@ export function MessageList({
   // Older rows go in above the reader, who stays on the row they were reading. Left at the very top they could not
   // scroll up any further, and only a scroll asks for the next page.
   useLayoutEffect(() => {
-    const before = heightBeforeOlderRef.current;
+    const before = rowBeforeOlderRef.current;
     const container = scrollContainerRef.current;
-    heightBeforeOlderRef.current = null;
-    if (before === null || !container) return;
-    const added = container.scrollHeight - before;
-    if (added > 0) container.scrollTop = Math.max(0, container.scrollTop) + added;
+    rowBeforeOlderRef.current = null;
+    const row = before ? messageRefs.current.get(before.key) : undefined;
+    if (!before || !row || !container) return;
+    const moved = row.getBoundingClientRect().top - before.top;
+    // A list that still fits the view shows the older rows and the reader's row together.
+    if (moved <= 0 || container.scrollHeight <= container.clientHeight) return;
+    const target = container.scrollTop + moved;
+    // A list that was shorter than the view has too little under the row to scroll that far: the spacer makes it up.
+    const short = target + container.clientHeight - container.scrollHeight;
+    const spacer = spacerRef.current;
+    if (short > 0 && spacer) spacer.style.minHeight = `${(parseFloat(spacer.style.minHeight) || 0) + short}px`;
+    container.scrollTop = target;
   }, [messagePairs]);
 
   // ── Jump to newest ─────────────────────────────────────────────────
@@ -1870,6 +1881,7 @@ export function MessageList({
                   variant="ghost"
                   color="gray"
                   size="2"
+                  className="touch-size"
                   aria-label={t('chat.loadOlderMessages')}
                   aria-busy={isLoadingOlder}
                   aria-disabled={isLoadingOlder || isStreaming || undefined}

@@ -660,14 +660,28 @@ describe('MessageList — scrolling', () => {
     const pagination = (currentPage: number, hasOlderMessages = true) => ({
       messagePagination: { currentPage, hasOlderMessages, isLoadingOlder: false },
     });
-    /** The list is as tall as the rows drawn in it. */
-    const heightFromRows = (rowHeight: number) =>
+    /** Rows of one height, one under the other. The list is as tall as they and the spacer, and never less than the view. */
+    const heightFromRows = (rowHeight: number) => {
+      const rows = () => [...scroller().querySelectorAll('article')];
+      const rect = HTMLElement.prototype.getBoundingClientRect;
+      HTMLElement.prototype.getBoundingClientRect = function rowRect(this: HTMLElement) {
+        const row = this.querySelector(':scope > article');
+        if (!row) return rect.call(this);
+        const top = rows().indexOf(row as HTMLElement) * rowHeight - scroller().scrollTop;
+        return { ...rect.call(this), top, y: top, bottom: top + rowHeight, height: rowHeight };
+      };
       Object.defineProperty(Element.prototype, 'scrollHeight', {
         configurable: true,
         get(this: Element) {
-          return this.classList.contains('chat-message-scroll') ? this.querySelectorAll('article').length * rowHeight : 0;
+          if (!this.classList.contains('chat-message-scroll')) return 0;
+          const spacer = [...this.children].find(
+            (el): el is HTMLElement => el instanceof HTMLElement && el.getAttribute('aria-hidden') === 'true' && el.style.minHeight !== ''
+          );
+          const content = rows().length * rowHeight + (parseFloat(spacer?.style.minHeight ?? '') || 0);
+          return Math.max(geometry.viewportHeight, content);
         },
       });
+    };
     const landed = async () => {
       await act(async () => {
         await Promise.resolve();
@@ -698,6 +712,32 @@ describe('MessageList — scrolling', () => {
       await landed();
       expect(loadOlder).toHaveBeenCalledTimes(2);
       expect(scroller().scrollTop).toBe(600);
+    });
+
+    it.each([
+      ['keeps the row in place when a list shorter than the view starts to overflow', 4, 600],
+      ['stays at the top when the older rows still fit the view', 1, 0],
+    ])('%s', async (_name, rowsAdded, expectedTop) => {
+      heightFromRows(150);
+      thread.messages = TWO_TURNS;
+      // Two rows of 150px in a view of 500px: a browser has nowhere to scroll, so it opens at the top.
+      const slotId = openConversation('conv-1', { ...pagination(1), savedScrollTop: 0 });
+      loadOlder.mockImplementation(async () => {
+        const older = Array.from({ length: rowsAdded }, (_, i) => page(i + 2)).reverse().flat();
+        thread.messages = [...older, ...thread.messages];
+        useChatStore.getState().updateSlot(slotId, pagination(2, false));
+      });
+      render(<MessageList />);
+      settle();
+      expect(scroller().scrollTop).toBe(0);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Load older messages' }));
+      await landed();
+
+      expect(loadOlder).toHaveBeenCalledTimes(1);
+      expect(scroller().scrollTop).toBe(expectedTop);
+      // A browser scrolls no further than this.
+      expect(scroller().scrollHeight - 500).toBeGreaterThanOrEqual(expectedTop);
     });
 
     it.each([1, 60, 119])('holds the row being read, not the button, when a page lands with the list at %ipx', async (top) => {
@@ -794,6 +834,7 @@ describe('MessageList — scrolling', () => {
       render(<MessageList />);
       settle();
       const button = screen.getByRole('button', { name: 'Load older messages' });
+      expect(button.className).toContain('touch-size');
       act(() => button.focus());
 
       act(() => useChatStore.getState().updateSlot(slotId, { messagePagination: { currentPage: 1, hasOlderMessages: true, isLoadingOlder: true } }));
