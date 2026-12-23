@@ -366,13 +366,15 @@ export function useAuthActions({
         if (!response.accessToken || !response.refreshToken) {
           throw new Error('SSO sign-in did not return a session.');
         }
+        // Read first: the page it opens as the store flips forgets it, while this still waits for the account.
+        const destination = afterSignIn();
         setTokens(response.accessToken, response.refreshToken);
         if (!(await fetchAndSetCurrentUser())) {
           logout();
           throw new Error('Could not load your account after SSO sign-in.');
         }
         localStorage.setItem('pipeshub_last_email', email);
-        router.push(afterSignIn());
+        router.push(destination);
       } catch (err: unknown) {
         const message = desktopOAuthErrorMessage(err, 'SSO');
         if (message) {
