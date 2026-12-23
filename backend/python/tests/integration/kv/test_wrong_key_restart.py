@@ -1,7 +1,8 @@
 """A restart with the wrong SECRET_KEY over every route of the configuration routers, on a real Redis: every route
 that reads a stored secret answers 503 (or 409), none writes, and after a restart with the right key every value is
-intact. Without Redis it fails when REDIS_IT_HOST is set (CI) and is skipped otherwise (kv_backends.py; REDIS_IT_HOST /
-REDIS_IT_PORT, default localhost:6389).
+intact. The platform settings are the exception: their feature flags answer their safe values, so a route that read
+only them answers as it would with every flag stored at its safe value. Without Redis it fails when REDIS_IT_HOST is
+set (CI) and is skipped otherwise (kv_backends.py; REDIS_IT_HOST / REDIS_IT_PORT, default localhost:6389).
 
   docker compose -f deployment/docker-compose/docker-compose.integration.kv.yml up -d --wait
   cd backend/python && pytest tests/integration/kv/test_wrong_key_restart.py -m integration
@@ -76,5 +77,7 @@ async def test_a_wrong_key_restart_refuses_every_route_and_loses_nothing(
     cs, kv = _store(monkeypatch, right, f"wrong-key-it:{run}:")
     assert await sweep.changed_keys(kv, digests) == []
     assert await sweep.unreadable_with_right_key(cs, keys) == []
+    differ = await sweep.unlike_safe_flags(cs, modules, outcomes)
     await cs.close()
+    assert differ == [], json.dumps(differ, indent=1)
     logging.getLogger(__name__).info("refused %d of %d calls", sum(o.verdict == "pass" for o in outcomes), len(outcomes))
