@@ -16608,11 +16608,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # its records stay out. A record in several groups (a Drive file and a
             # sharee's Shared-with-Me group) counts once. A folder is told by the
             # record's own mimeType, not a hop to its File node.
+            # Groups are found by connectorId and walked UP to the App: records hang
+            # from a group by the same relationship, so a walk down reads every record
+            # just to find the groups. The App is compared outside the pattern, so the
+            # planner cannot start the walk from it. A group that a sync created from a
+            # record may have no orgId.
             linkage = (
                 "MATCH (:App {id: $connector_id})<-[:BELONGS_TO]-(r:Record)"
                 if is_kb
-                else "MATCH (:App {id: $connector_id})<-[:BELONGS_TO*1..10]-(:RecordGroup)"
-                     "<-[:BELONGS_TO]-(r:Record)"
+                else "MATCH (g:RecordGroup {connectorId: $connector_id}) "
+                     "WHERE coalesce(g.orgId, '') IN ['', $org_id] "
+                     "AND $connector_id IN [(g)-[:BELONGS_TO*1..10]->(a:App) | a.id] "
+                     "WITH g MATCH (g)<-[:BELONGS_TO]-(r:Record)"
             )
             # Named entities have no record field: their stage state on the record's revision, by id.
             entities_match = (
@@ -16639,6 +16646,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 query,
                 parameters={
                     "connector_id": connector_id,
+                    "org_id": org_id,
                     "folder_mime_types": FOLDER_MIME_TYPES,
                 },
                 txn_id=transaction
