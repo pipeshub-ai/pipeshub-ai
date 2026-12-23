@@ -288,6 +288,8 @@ const MACROS = {
   OW: OWNER,
   W: IS_WRITER,
   MEM: IS_MEMBER,
+  WRITER: ROW_WRITER,
+  HANDED: HANDED_OVER,
 };
 const SQL = (text: string, extra: Record<string, string> = {}): string =>
   fill(text, { ...extra, ...MACROS });
@@ -3371,7 +3373,7 @@ export class PgConversationRepository
       }>(
         SQL(`/* pipeshub:conversation.who_put_question_files */ SELECT m.seq, m.attachments, m.harness->'filesPutBy' AS files_put_by,
             m.sender_id, m.author_user_id, m.requested_by, COALESCE(m.harness->>'copied' = 'true', false) AS copied,
-            s.user_id AS owner_id, s.metadata->'${HANDED_OVER}' AS handed_over
+            s.user_id AS owner_id, s.metadata->'@{HANDED}' AS handed_over
           FROM conversation.chat_messages m JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
           WHERE m.org_id = $1 AND m.id = $2::text AND m.session_id = $3::text AND m.message_type = 'user_query' AND @{LIVE}`),
         [k.orgId, mid, sid],
@@ -3809,13 +3811,20 @@ export class PgConversationRepository
     if (!sid) return [];
     return inUnit(undefined, { write: false }, async (k) => {
       const { rows } = await k.query<MessageSqlRow>(
-        SQL(`/* pipeshub:conversation.attachments_and_cited */ SELECT m.id, m.attachments, m.citations FROM conversation.chat_messages m
+        SQL(`/* pipeshub:conversation.attachments_and_cited */ SELECT m.id, m.message_type, m.sender_id, m.author_user_id, m.requested_by,
+            m.attachments, m.citations FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = $2::text ORDER BY m.seq`),
         [k.orgId, sid],
       );
       const docs = await citationDocs(k, citationIdsOf(rows));
       return rows.map((r) => ({
         _id: r.id,
+        messageType: r.message_type,
+        ...(r.sender_id !== null ? { senderId: r.sender_id } : {}),
+        ...(r.author_user_id !== null
+          ? { authorUserId: r.author_user_id }
+          : {}),
+        ...(r.requested_by !== null ? { requestedBy: r.requested_by } : {}),
         attachments: r.attachments,
         citations: r.citations.map((c) => {
           const d = docs.get(String(c.citationId));
@@ -4992,13 +5001,13 @@ export class PgConversationRepository
         seq: number;
         author: string | null;
       }>(
-        `/* pipeshub:conversation.chats_attaching */ SELECT m.session_id, a->>'recordId' AS record_id, m.seq,
+        SQL(`/* pipeshub:conversation.chats_attaching */ SELECT m.session_id, a->>'recordId' AS record_id, m.seq,
              COALESCE((SELECT p->>'userId' FROM jsonb_array_elements(
                CASE WHEN jsonb_typeof(m.harness->'filesPutBy') = 'array' THEN m.harness->'filesPutBy' ELSE '[]'::jsonb END) p
-               WHERE p->>'recordId' = a->>'recordId' LIMIT 1), ${ROW_WRITER}) AS author
+               WHERE p->>'recordId' = a->>'recordId' LIMIT 1), @{WRITER}) AS author
            FROM conversation.chat_messages m CROSS JOIN LATERAL jsonb_array_elements(
              CASE WHEN jsonb_typeof(m.attachments) = 'array' THEN m.attachments ELSE '[]'::jsonb END) a
-          WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb AND a->>'recordId' = ANY($2::text[]) AND ${LIVE_ROW}`,
+          WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb AND a->>'recordId' = ANY($2::text[]) AND @{LIVE}`),
         [k.orgId, wanted],
       );
       // A citation speaks for whoever asked, so the files' owners' chats, those handed over and what the owners asked in
@@ -5009,25 +5018,29 @@ export class PgConversationRepository
         seq: number;
         author: string | null;
       }>(
-        `/* pipeshub:conversation.chats_citing */ WITH cited AS MATERIALIZED (
+        SQL(`/* pipeshub:conversation.chats_citing */ WITH cited AS MATERIALIZED (
              SELECT c.id, c.record_id FROM conversation.citations c
               WHERE c.org_id = $1 AND c.record_id = ANY($2::text[]) AND upper(c.metadata->>'connector') = $3)
-           SELECT m.session_id, cited.record_id, m.seq, ${ROW_WRITER} AS author
+           SELECT m.session_id, cited.record_id, m.seq, @{WRITER} AS author
              FROM conversation.chat_sessions s
              JOIN conversation.chat_messages m ON m.org_id = s.org_id AND m.session_id = s.id
             CROSS JOIN LATERAL jsonb_array_elements(
               CASE WHEN jsonb_typeof(m.citations) = 'array' THEN m.citations ELSE '[]'::jsonb END) x
              JOIN cited ON cited.id = x->>'citationId'
             WHERE s.org_id = $1 AND NOT s.is_deleted AND EXISTS (SELECT 1 FROM cited)
-              AND (s.user_id = ANY($4::text[]) OR s.metadata->'${HANDED_OVER}' IS NOT NULL OR ${ROW_WRITER} = ANY($4::text[]))`,
+              AND (s.user_id = ANY($4::text[]) OR s.metadata->'@{HANDED}' IS NOT NULL OR @{WRITER} = ANY($4::text[]))`),
         [k.orgId, wanted, CHAT_ATTACHMENT_CONNECTOR, owners],
       );
-      const rows = [...attaching, ...citing].map((row): FileRow => ({
+      const fileRow = (row: (typeof attaching)[number]): FileRow => ({
         sessionId: row.session_id,
         recordId: row.record_id,
         seq: row.seq,
         author: row.author,
-      }));
+      });
+      const rows = [
+        ...attaching.map(fileRow),
+        ...citing.map((row): FileRow => ({ ...fileRow(row), cited: true })),
+      ];
       const named = new Set([
         ...rows.map((row) => row.sessionId),
         ...oidsOf(files.flatMap((file) => file.conversationId ?? [])),
@@ -5039,9 +5052,9 @@ export class PgConversationRepository
         user_id: string;
         handed_over: unknown;
       }>(
-        `/* pipeshub:conversation.chats_among */ SELECT s.id, s.agent_key, s.user_id, s.metadata->'${HANDED_OVER}' AS handed_over
+        SQL(`/* pipeshub:conversation.chats_among */ SELECT s.id, s.agent_key, s.user_id, s.metadata->'@{HANDED}' AS handed_over
            FROM conversation.chat_sessions s
-          WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND NOT s.is_deleted ORDER BY s.id DESC`,
+          WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND NOT s.is_deleted ORDER BY s.id DESC`),
         [k.orgId, [...named]],
       );
       return chatsHolding(
@@ -5105,10 +5118,10 @@ export class PgConversationRepository
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, orgId);
       const { rows } = await k.query<{ id: string }>(
-        `/* pipeshub:conversation.taken_from */ SELECT s.id FROM conversation.chat_sessions s
+        SQL(`/* pipeshub:conversation.taken_from */ SELECT s.id FROM conversation.chat_sessions s
           WHERE s.org_id = $1 AND s.user_id <> $2::text AND NOT s.is_deleted
-            AND s.metadata->'${HANDED_OVER}' @> jsonb_build_array(jsonb_build_object('from', $2::text))
-          ORDER BY s.id LIMIT $3`,
+            AND s.metadata->'@{HANDED}' @> jsonb_build_array(jsonb_build_object('from', $2::text))
+          ORDER BY s.id LIMIT $3`),
         [k.orgId, user, limit],
       );
       return rows.map((r) => r.id);
@@ -5131,13 +5144,13 @@ export class PgConversationRepository
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rows } = await k.query<{ id: string }>(
-        `/* pipeshub:conversation.transfer_owners */ UPDATE conversation.chat_sessions s
+        SQL(`/* pipeshub:conversation.transfer_owners */ UPDATE conversation.chat_sessions s
             SET user_id = $3::text, initiator = $3::text, version = s.version + 1, updated_at = $4,
                 archived_by = CASE WHEN s.archived_by = $5::text THEN $3::text ELSE s.archived_by END,
-                metadata = COALESCE(s.metadata, '{}'::jsonb) || jsonb_build_object('${HANDED_OVER}',
-                  COALESCE(s.metadata->'${HANDED_OVER}', '[]'::jsonb)
+                metadata = COALESCE(s.metadata, '{}'::jsonb) || jsonb_build_object('@{HANDED}',
+                  COALESCE(s.metadata->'@{HANDED}', '[]'::jsonb)
                     || jsonb_build_array(jsonb_build_object('from', $5::text, 'seq', s.next_seq)))
-          WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND s.user_id = $5::text RETURNING s.id`,
+          WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND s.user_id = $5::text RETURNING s.id`),
         [k.orgId, want, to, new Date(), from],
       );
       if (rows.length === 0) return 0;

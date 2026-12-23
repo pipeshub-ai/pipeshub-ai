@@ -18,6 +18,8 @@ export interface FileRow {
   recordId: string;
   seq: number;
   author?: string | null;
+  /** An answer there cites it; set, the row attaches nothing. */
+  cited?: true;
 }
 
 export interface FileChat {
@@ -247,7 +249,8 @@ export function filesPutByAfterEdit(
 /**
  * Which of `files` each of `chats` holds for the file's own owner. A file on a row counts for whoever put it there: the
  * person the row names, else the one whose chat it was when the row was written. So a chat handed over keeps the files
- * its earlier owner put in it, and an id someone else names, the new owner included, counts for nothing. The chat a file was made in
+ * its earlier owner put in it, and an id someone else names, the new owner included, counts for nothing. A citation
+ * counts only in a chat where no message attaches the file: a copy may keep just the citation. The chat a file was made in
  * counts while it is, or was, the file owner's.
  */
 export function chatsHolding(
@@ -267,10 +270,15 @@ export function chatsHolding(
       ownerId,
       ...handOversOf(handedOver).map((h) => h.from),
     ]);
+    const rowsHere = rowsOf.get(sessionId) ?? [];
+    const attached = new Set(
+      rowsHere.filter((r) => !r.cited).map((r) => r.recordId),
+    );
     const recordIds = new Set([
-      ...(rowsOf.get(sessionId) ?? [])
+      ...rowsHere
         .filter(
           (r) =>
+            !(r.cited && attached.has(r.recordId)) &&
             ownerOfFile.get(r.recordId) ===
             (r.author ?? ownerAt({ ownerId, handedOver }, r.seq)),
         )

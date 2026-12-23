@@ -1,4 +1,3 @@
-import type { FilePutBy } from '../../enterprise_search/types/conversation.interfaces';
 import type { RunCommand } from '../domain/commands';
 import { HarnessRun } from '../domain/execution';
 import type { TurnLabel } from '../domain/turn-labels';
@@ -7,6 +6,12 @@ import type { AccountedConversation } from '../domain/session-import';
 export interface ConversationRef {
   orgId: string;
   sessionId: string;
+}
+
+/** Who put a file on a question that does not say it itself. */
+export interface FilePutBy {
+  recordId: string;
+  userId: string;
 }
 
 export interface UserTurn {
