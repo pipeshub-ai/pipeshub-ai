@@ -129,7 +129,10 @@ import {
 } from './chat-error-messages';
 import { stripModelAuthoredMarkers } from './answer-markers';
 import { toPlain } from '../../../libs/repositories/plain';
-import { storedCitationMetadata } from '../../../libs/repositories/conversation/stored-shapes';
+import {
+  storedCitationContent,
+  storedCitationMetadata,
+} from '../../../libs/repositories/conversation/stored-shapes';
 import { toDriverId } from '../../../libs/repositories/mongo';
 import { stripSignedUrlLinks } from './signed-url';
 import { sanitizeAnswerMessage } from './answer-sanitizer';
@@ -2587,16 +2590,18 @@ const savedCitationOf = (citation: ICitation, orgId: string): CitationDto => {
     chunkIndex: citation.chunkIndex ?? 0,
     citationType: citation.citationType,
   };
+  const withOrg = {
+    ...fields,
+    metadata: {
+      ...(citation.metadata as unknown as Record<string, unknown>),
+      orgId,
+    },
+  };
   return {
     _id: newObjectId(),
     ...fields,
-    metadata: storedCitationMetadata({
-      ...fields,
-      metadata: {
-        ...(citation.metadata as unknown as Record<string, unknown>),
-        orgId,
-      },
-    }),
+    content: storedCitationContent(withOrg),
+    metadata: storedCitationMetadata(withOrg),
   };
 };
 

@@ -136,6 +136,8 @@ describe('schema-gated claims: the rule (P1b RU-2)', () => {
             'pinned_history',
             // No child admitted before it was given a label that says it.
             'inherited_unnamed_reads',
+            // No run admitted before it pinned memory as unavailable.
+            'memory_unavailable',
             'region_aware',
             'trace_content',
             'resolved_notes',

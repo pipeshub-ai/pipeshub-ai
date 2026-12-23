@@ -54,6 +54,12 @@ class TestSourcesRead:
         assert sources_read(final_results=[{"content": "text"}, _BLOCK]) == {"recordIds": [_PRIVATE], "complete": False}
         assert sources_read(tool_records=["bare"]) == {"recordIds": [], "complete": False}
 
+    def test_a_chat_message_leaves_it_incomplete_and_is_never_listed_as_a_record(self) -> None:
+        for kind in ("chat", " Chat "):
+            chat = {"metadata": {"recordId": "chat-1", "sourceKind": kind}}
+            assert sources_read(final_results=[chat, _BLOCK]) == {"recordIds": [_PRIVATE], "complete": False}
+            assert sources_read(tool_records=[chat]) == {"recordIds": [], "complete": False}
+
     def test_past_the_cap_it_is_incomplete(self) -> None:
         read = sources_read(known_record_ids=[f"r{i:05d}" for i in range(MAX_SOURCES_READ + 1)])
         assert read is not None

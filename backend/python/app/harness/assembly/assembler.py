@@ -152,6 +152,7 @@ from app.harness.labels import (
     spec_pins_history,
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
+from app.harness.memories import MEMORY_UNAVAILABLE_NOTICE
 from app.harness.memory_asks import memory_asks
 from app.harness.plugin_metrics import read_cache_metrics
 from app.harness.presentation import PipesHubPresenter
@@ -228,6 +229,7 @@ from harness_core.memories import (
     MemoryRecallStep,
     RecallMemoriesTool,
     RememberTool,
+    UnavailableMemorySource,
 )
 from harness_core.provenance.ledger import (
     ProvenanceFeed,
@@ -1569,6 +1571,7 @@ def _shape(
         max_turns=claim.spec.budgets.max_turns,
         model=run.model.model_name,
         history_pinned=run.history_pinned,
+        memory_notice=claim.journal_accepts(MEMORY_UNAVAILABLE_NOTICE),
     )
     lazy = lazy_servers(tools.sources)
     disclosure = Disclosure(
@@ -1799,15 +1802,22 @@ class _RunMemory:
     source: MemorySource
     recalled: bool
     write_scopes: tuple[MemoryScope, ...]
+    # Admitted while memory could not be checked: the source answers unavailable to every call, nothing is written
+    # (no write scope, so no after-turn extraction), and `remember` is offered with `remember_scopes` only to say so.
+    unavailable: bool = False
+    remember_scopes: tuple[MemoryScope, ...] = ()
 
 
 def remember_tool(memory: _RunMemory | None, registry: ToolRegistry) -> SourcedTool | None:
     """Registers ``remember`` for a run whose pin grants a write scope (P7.3) and names it for the run's catalog; the
     loop and an engine run are offered it the same way, through the run's tool gateway (QA6-F7). ``None``: no pin,
     no scope or no memory route, and nothing is registered."""
-    if memory is None or not memory.write_scopes:
+    if memory is None:
         return None
-    registry.register_tool(RememberTool(memory.source, memory.write_scopes))
+    scopes = memory.remember_scopes if memory.unavailable else memory.write_scopes
+    if not scopes:
+        return None
+    registry.register_tool(RememberTool(memory.source, scopes))
     return SourcedTool(REMEMBER_TOOL, f"{PLATFORM}@memory/{REMEMBER_TOOL}", None, provenance=NO_CONTENT_RULE)
 
 
@@ -1841,6 +1851,7 @@ def forget_memory_tool(
     child = claim.spec.run_kind == "child" or run.sub_agent is not None
     if (
         memory is None
+        or memory.unavailable
         or child
         or getattr(claim, "trigger_context", None) is not None
         or not set(memory.write_scopes) & {"user", "session"}
@@ -1873,8 +1884,21 @@ async def schedule_tools(
 
 
 def run_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> _RunMemory | None:
-    """What the run's admission pinned (P7.3): nothing without a pin, so a flag-off run is unchanged."""
+    """What the run's admission pinned (P7.3): nothing without a pin, so a flag-off run is unchanged. A pin marked
+    unavailable (memory could not be checked at admission) gives the run the recall step, which tells the model so,
+    and the memory tools, which answer incomplete (check_unavailable); nothing reaches Node."""
     pin = run.memory
+    if pin is not None and pin.unavailable:
+        # The scopes this chat would allow: a chat others read (shared, open to its project, host-pinned) keeps no
+        # personal memory, as Node decides it for a run whose memory could be checked.
+        shared = run.audience is not None or run.history_answers_only or run.history_pinned
+        return _RunMemory(
+            UnavailableMemorySource(),
+            recalled=True,
+            write_scopes=(),
+            unavailable=True,
+            remember_scopes=("session",) if shared else ("user", "session"),
+        )
     if pin is None or (not pin.recalled and not pin.write_scopes):
         return None
     if claim.memories is None:
