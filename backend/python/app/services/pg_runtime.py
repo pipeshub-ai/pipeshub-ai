@@ -21,6 +21,7 @@ import asyncpg
 
 from app.core.db.config import DbConfig
 from app.core.org_context import spawn_detached
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -299,7 +300,7 @@ class ListenHub:
                 await con.add_listener(channel, self._cb(channel))
             except Exception as e:
                 self._listened.discard(channel)
-                logger.warning("LISTEN %s failed: %s", channel, e)
+                logger.warning("LISTEN %s failed: %s", channel, error_text(e))
 
     async def _unlisten(self, channel: str) -> None:
         assert self._ops is not None

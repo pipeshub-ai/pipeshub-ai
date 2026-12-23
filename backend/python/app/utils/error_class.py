@@ -410,8 +410,26 @@ def _hides_text(exc: BaseException) -> bool:
     return any(getattr(link, "log_hide_text", False) is True for link in _links_and_members(exc))
 
 
+def _link_text(link: BaseException) -> str:
+    text = str(link)
+    return f"{type(link).__name__}: {text}" if text else type(link).__name__
+
+
 def _chain_text(exc: BaseException) -> str:
-    return "; caused by ".join(f"{type(link).__name__}: {link}" for link in _chain(exc))
+    return "; caused by ".join(_link_text(link) for link in _chain(exc))
+
+
+def error_text(exc: BaseException) -> str:
+    """``exc`` for a hand-built log message, never blank: ``Type: message``, or ``Type`` alone where the message is empty
+    (a timeout's ``str()`` is ``""``), masked and capped like ``error_message``. Its causes are left out, so it logs no
+    text that ``{exc}`` did not; one :func:`mark_error` stamped with ``hide_text`` gives its type only. A failure line uses
+    :func:`log_failure` instead. Never raises."""
+    try:
+        if getattr(exc, "log_hide_text", False) is True:
+            return type(exc).__name__
+        return redact_error_for_log(_link_text(exc), max_len=_MAX_ERROR_MESSAGE)
+    except Exception:  # an exception's own __str__ can raise
+        return type(exc).__name__
 
 
 def _prior_level(exc: BaseException) -> int | None:
