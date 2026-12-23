@@ -234,9 +234,11 @@ def _clean(item: _Json, opened: set[str]) -> bool:
 def _clean_text(item: _Json, links: list[_Json], kept: list[_Json], names: list[str]) -> None:
     data = item.get("data")
     if item.get("sub_type") == BlockSubType.CHILD_RECORD.value:
+        # Built from the links when the text is only their names: an open one may share a closed one's name.
+        listed, left = (", ".join(link["child_name"] for link in some if link.get("child_name")) for some in (links, kept))
         for key in ("data", "source_name"):
             if isinstance(item.get(key), str):
-                item[key] = _without_names(item[key], names)
+                item[key] = left if item[key] == listed else _without_names(item[key], names)
     elif isinstance(data, str):
         item["data"] = data.replace(_attachments_line(links), _attachments_line(kept))
     elif isinstance(data, dict) and isinstance(data.get("cells"), list):

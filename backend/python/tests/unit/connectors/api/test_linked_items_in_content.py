@@ -209,6 +209,16 @@ async def test_the_page_references_of_a_notion_page() -> None:
     assert [a["name"] for a in comment.data["attachments"]] == list(OPEN.values())
 
 
+@pytest.mark.parametrize("closed_name", ["Open item", "item", "Second open item, Open item"])
+async def test_a_closed_reference_leaves_the_open_ones_beside_it_whole(closed_name: str) -> None:
+    """Two data sources of one database may share a title, or a title may read like a list of others."""
+    links = [child("id-open"), ChildRecord(child_type=ChildType.RECORD, child_id="id-same", child_name=closed_name), child("id-open-2")]
+    block = reference_block(0, ", ".join(names(links)), ["id-open"], parent=None, kind="link_to_database")
+    block.table_row_metadata = TableRowMetadata(children_records=links)
+    out = await read(BlocksContainer(blocks=[block]), connector_name=Connectors.NOTION, record_type=RecordType.WEBPAGE)
+    assert (out.blocks[0].data, out.blocks[0].source_name) == ("Open item, Second open item",) * 2
+
+
 def title(text: str) -> dict[str, Any]:
     return {"type": "title", "title": [{"plain_text": text}]}
 
