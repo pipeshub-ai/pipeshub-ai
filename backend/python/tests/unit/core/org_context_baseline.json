@@ -24,6 +24,7 @@
   "app/agents/chat_modes/bridge.py": 3,
   "app/agents/mcp/client.py": 3,
   "app/agents/mcp/token_refresh.py": 1,
+  "app/api/agent_knowledge_limit.py": 1,
   "app/api/middlewares/caller_role.py": 1,
   "app/api/routes/agent.py": 1,
   "app/api/routes/chatbot.py": 6,
