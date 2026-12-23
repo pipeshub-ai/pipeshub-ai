@@ -24,7 +24,7 @@ REVOKE ALL ON FUNCTION migration.capture_stamp() FROM PUBLIC;
 -- One switch for the install, written only by the migrate role (the orchestrator). epoch 0 means no move was ever planned.
 CREATE TABLE migration.capture_control (
   only_row   boolean PRIMARY KEY DEFAULT true CHECK (only_row),
-  epoch      int NOT NULL DEFAULT 0 CHECK (epoch >= 0),
+  epoch      bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
   state      text NOT NULL DEFAULT 'off' CHECK (state IN ('off', 'planned', 'armed', 'retired')),
   changed_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
@@ -40,8 +40,8 @@ CREATE TABLE migration.capture_heartbeat (
   service    text NOT NULL,
   build      text NOT NULL,
   host       text NOT NULL,
-  pid        int NOT NULL,
-  epoch      int NOT NULL,
+  pid        bigint NOT NULL,
+  epoch      bigint NOT NULL,
   armed_at   timestamptz,
   floor_seq  bigint NOT NULL CHECK (floor_seq >= 0),
   started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -58,7 +58,7 @@ CREATE TABLE migration.graph_capture (
   org_id    text NOT NULL,
   seq       bigint NOT NULL,
   txid      bigint NOT NULL,
-  epoch     int NOT NULL,
+  epoch     bigint NOT NULL,
   pod       text NOT NULL,
   op        "char" NOT NULL CHECK (op IN ('N', 'D', 'E', 'P', 'F', 'C')),
   coll      text NOT NULL CHECK (coll <> ''),
@@ -85,7 +85,7 @@ SELECT kernel.grant_import_access('migration.graph_capture');
 CREATE TABLE migration.capture_marker (
   seq    bigint PRIMARY KEY,
   txid   bigint NOT NULL,
-  epoch  int NOT NULL,
+  epoch  bigint NOT NULL,
   pod    text NOT NULL,
   coll   text NOT NULL CHECK (coll <> ''),
   reason text NOT NULL CHECK (reason IN ('org_unresolved', 'bypass', 'ddl')),
