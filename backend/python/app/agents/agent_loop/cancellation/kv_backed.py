@@ -19,6 +19,10 @@ the watcher, removed by `unregister()`), so a cancel for a run that already
 finished, or never existed, answers "not_found". The cancel is published all
 the same: a worker that writes no marker (an older version during a rolling
 upgrade) or whose marker write failed still acts on it.
+
+A person who is deactivated or removed has all their runs stopped at once:
+`stop_runs_of_user()` writes one key for the person, which every watcher of
+their runs reads next to its own cancel key.
 """
 
 from __future__ import annotations
@@ -45,7 +49,7 @@ if TYPE_CHECKING:
     from app.agents.agent_loop.cancellation.registry import CancelOutcome, RunOwner
     from app.config.key_value_store import KeyValueStore
 
-__all__ = ["KVBackedRunCancellationRegistry"]
+__all__ = ["KVBackedRunCancellationRegistry", "stop_runs_of_user"]
 
 # Under `state:`, the runtime leases every service role may write: on the PostgreSQL store the query role may not write
 # `chat:run:` keys, so the marker and a cross-process cancel were refused there (and the marker was retried every tick).
@@ -61,6 +65,9 @@ _POLL_INTERVAL_SECONDS = 2.0
 _POLL_WARNING_KEY = "cancellation:kv_poll_failed"
 _POLL_WARNING_INTERVAL_SECONDS = 60.0
 _MARK_WARNING_KEY = "cancellation:kv_mark_live_failed"
+_USER_KEY_PREFIX = "state:chat:user:"
+# Several polls, so one failed read does not miss it, and short, so a person switched on again soon is not stopped.
+_USER_STOP_TTL_SECONDS = 20
 
 
 def _key(run_id: str) -> str:
@@ -69,6 +76,15 @@ def _key(run_id: str) -> str:
 
 def _live_key(run_id: str) -> str:
     return f"{_KEY_PREFIX}{run_id}{_LIVE_SUFFIX}"
+
+
+def _user_stop_key(org_id: str, user_id: str) -> str:
+    return f"{_USER_KEY_PREFIX}{org_id}:{user_id}:stop"
+
+
+async def stop_runs_of_user(store: "KeyValueStore[str]", org_id: str, user_id: str) -> None:
+    """Stop every run of this person, on any worker, within a poll."""
+    await store.create_key(_user_stop_key(org_id, user_id), "1", overwrite=True, ttl=_USER_STOP_TTL_SECONDS)
 
 
 class _BatchedReads:
@@ -134,7 +150,7 @@ class KVBackedRunCancellationRegistry:
         # behind without a watcher (the caller's cleanup only runs once register returns).
         marked = await self._mark_live(run_id)
         await self._local.register(run_id, token, owner)
-        self._watchers[run_id] = asyncio.create_task(self._watch(run_id, token, marked=marked))
+        self._watchers[run_id] = asyncio.create_task(self._watch(run_id, token, owner, marked=marked))
 
     async def cancel(self, run_id: str, requester: CancelRequester) -> CancelOutcome:
         outcome = await self._local.cancel(run_id, requester)
@@ -194,7 +210,7 @@ class KVBackedRunCancellationRegistry:
             return False
         return True
 
-    async def _watch(self, run_id: str, token: "CancellationToken", *, marked: bool = True) -> None:
+    async def _watch(self, run_id: str, token: "CancellationToken", owner: RunOwner, *, marked: bool = True) -> None:
         loop = asyncio.get_running_loop()
         marked_at: float | None = loop.time() if marked else None
         try:
@@ -206,7 +222,9 @@ class KVBackedRunCancellationRegistry:
                 if (marked_at is None or loop.time() - marked_at >= _LIVE_RENEW_SECONDS) and await self._mark_live(run_id):
                     marked_at = loop.time()
                 try:
-                    raw = await self._reads.get(_key(run_id))
+                    raw, stopped = await asyncio.gather(
+                        self._reads.get(_key(run_id)), self._reads.get(_user_stop_key(owner.org_id, owner.user_id)),
+                    )
                 except Exception:
                     # The store raises without logging; a WARNING now and then shows a
                     # partition between this worker and the store, without one line per tick.
@@ -216,6 +234,9 @@ class KVBackedRunCancellationRegistry:
                         run_id, exc_info=True,
                     )
                     continue
+                if stopped:
+                    await self._local.cancel(run_id, CancelRequester(user_id=owner.user_id, org_id=owner.org_id))
+                    return
                 if not raw:
                     continue
                 try:

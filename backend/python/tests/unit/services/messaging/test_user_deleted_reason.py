@@ -19,6 +19,7 @@ def steps(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
         "transfer_user_ownership": AsyncMock(return_value=TransferResult(heir_key="hk", kbs=1)),
         "transfer_skill_author": AsyncMock(return_value=(1, 0)),
         "erase_skill_author": AsyncMock(return_value=(0, 0)),
+        "stop_user_runs": AsyncMock(),
     }
     for name, mock in mocks.items():
         monkeypatch.setattr(entity, name, mock)
@@ -57,6 +58,29 @@ async def test_suspend_disables_connectors_without_transfer(steps: dict[str, Asy
     for name in ("delete_user_everywhere", "transfer_user_ownership", "erase_skill_author"):
         steps[name].assert_not_called()
     svc._remove_personal_toolsets.assert_awaited_once()
+
+
+async def test_a_deactivated_account_stops_its_answers_and_personal_connectors(steps: dict[str, AsyncMock]) -> None:
+    svc = _service()
+    # A profile change says nothing about the account, and switching it on again turns nothing on.
+    for quiet in ({}, {"isDisabled": False}):
+        assert await svc._handle_user_updated(_event(**quiet)) is True
+    steps["stop_user_runs"].assert_not_called()
+    steps["disable_personal_connectors"].assert_not_called()
+    # The store for the answers being away does not keep the connectors running.
+    steps["stop_user_runs"].side_effect = ConnectionError("store unreachable")
+    assert await svc._handle_user_updated(_event(isDisabled=True)) is True
+    steps["stop_user_runs"].assert_awaited_once_with("org-1", "u1")
+    assert steps["disable_personal_connectors"].await_args.args[2:] == ("org-1", "u1")
+    # A connector that could not be told is tried again with the event.
+    steps["disable_personal_connectors"].side_effect = RuntimeError("not sent")
+    with pytest.raises(RuntimeError):
+        await svc._handle_user_updated(_event(isDisabled=True))
+
+
+async def test_a_removed_person_has_their_answers_stopped(steps: dict[str, AsyncMock]) -> None:
+    assert await _service()._handle_user_deleted(_event(reason="delete")) is True
+    steps["stop_user_runs"].assert_awaited_once_with("org-1", "u1")
 
 
 async def test_org_deleted_reason_skips_all_new_steps(steps: dict[str, AsyncMock]) -> None:
