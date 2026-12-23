@@ -83,6 +83,7 @@ export interface Connector {
 export interface ConnectorListResponse {
   success: boolean;
   connectors: Connector[];
+  pagination?: { hasNext?: boolean };
 }
 
 // ========================================
