@@ -83,6 +83,7 @@ from helper.record_access import (  # noqa: E402
     wait_for_record_access,
 )
 from helper.second_user import NO_ACCESS_STATUSES, SecondUser  # noqa: E402
+from helper.source_removal import group_removed  # noqa: E402
 from validation.graph_entity_validator import (  # noqa: E402
     assert_graph_entity_matches,
     assert_graph_entity_with_edges,
@@ -1027,7 +1028,7 @@ class TestB1Incremental:
     @pytest.mark.order(46)
     async def test_tc_ol_incr_007_folder_deleted(self, ctx: Ctx, phase_b1: dict[str, Any]) -> None:
         """A deleted folder's RecordGroup and its mail are removed."""
-        assert await ctx.group(ctx.world.folders["delete_folder"]) is None, "deleted folder still synced"
+        assert await group_removed(ctx.graph, ctx.cid, ctx.world.folders["delete_folder"]), "deleted folder still synced"
         assert await ctx.record(ctx.world.messages["in_deleted_folder"]) is None, "mail of a deleted folder still synced"
 
     @pytest.mark.order(47)
