@@ -15,6 +15,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from app.agent_loop_lib.core.messages import AssistantMessage, UserMessage
+from app.agent_loop_lib.core.scope import StateSlot
 from app.agent_loop_lib.hooks.middleware.context import ModelResponseContext
 from app.utils.confidence_trailer import parse_confidence_from_answer
 
@@ -39,6 +40,11 @@ _PROMISE_NUDGE = (
     "Your last reply said what you are about to do, but no tool was called, so "
     "nothing has happened yet. Please call the tool now, or reply with your "
     "full answer as plain text."
+)
+
+# The turn of a run whose promise was last nudged.
+_PROMISE_NUDGED_TURN: StateSlot[int | None] = StateSlot(
+    key="completion_gate.promise_nudged_turn", default_factory=lambda: None,
 )
 
 _MAX_PROMISE_CHARS = 400
@@ -114,6 +120,11 @@ def completion_gate(context: "AgentContext", *, max_nudges: int = _DEFAULT_MAX_N
         if text.strip() and not promised:
             return
 
+        # Asked to act, the model gave the promise again: it is the answer ("I'll check it", a reply it was asked to write).
+        run = ctx.scope.run if ctx.scope is not None else None
+        if promised and run is not None and run.get(_PROMISE_NUDGED_TURN) == ctx.turn_index - 1:
+            return
+
         if context.completion_gate_nudges >= max_nudges:
             return
         context.completion_gate_nudges += 1
@@ -122,5 +133,7 @@ def completion_gate(context: "AgentContext", *, max_nudges: int = _DEFAULT_MAX_N
         )
         if promised:
             ctx.discard_text = True
+            if run is not None:
+                run.set(_PROMISE_NUDGED_TURN, ctx.turn_index)
 
     return _middleware

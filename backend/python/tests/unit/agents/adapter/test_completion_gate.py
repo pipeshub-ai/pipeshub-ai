@@ -119,6 +119,32 @@ class TestCompletionGate:
         again = await run_post_model(gate, message, scope=_turn_scope(["web_search"]))
         assert again.recovery_message is None
 
+    async def test_a_promise_given_again_after_its_nudge_is_the_answer(self) -> None:
+        context = _make_context()
+        gate = completion_gate(context)
+        scope = _turn_scope(["web_search"])
+        message = AssistantMessage(content="I will check the report tomorrow.")
+        first = await run_post_model(gate, message, turn_index=0, scope=scope)
+        assert first.recovery_message is not None
+
+        again = await run_post_model(gate, message, turn_index=1, scope=scope)
+        assert again.recovery_message is None
+        assert again.discard_text is False
+        assert context.completion_gate_nudges == 1
+
+    @pytest.mark.parametrize("own_run", [True, False])
+    async def test_a_later_or_another_runs_promise_is_still_nudged(self, own_run: bool) -> None:
+        context = _make_context()
+        gate = completion_gate(context)
+        message = AssistantMessage(content=_PROMISE)
+        scope = _turn_scope(["web_search"])
+        await run_post_model(gate, message, turn_index=0, scope=scope)
+        # The nudge worked (turn 1 called its tool), or the promise is a sub-agent's: this one is unfinished again.
+        ctx = await run_post_model(
+            gate, message, turn_index=2 if own_run else 1, scope=scope if own_run else _turn_scope(["web_search"]),
+        )
+        assert ctx.recovery_message is not None
+
     async def test_a_promise_next_to_its_tool_call_is_left_alone(self) -> None:
         ctx = await run_post_model(
             completion_gate(_make_context()), AssistantMessage(content=_PROMISE),
