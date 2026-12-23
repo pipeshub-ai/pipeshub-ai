@@ -32,10 +32,6 @@ comment=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
   | tail -n 1)
 if [ -n "$comment" ]; then
   previous_flag_cases=$(jq -r '.body' <<< "$comment" | sed -n 2p)
-  gh api -X PATCH "repos/$REPO/issues/comments/$(jq -r '.id' <<< "$comment")" \
-    -F "body=@$SUMMARY" > /dev/null
-else
-  gh api -X POST "repos/$REPO/issues/$PR/comments" -F "body=@$SUMMARY" > /dev/null
 fi
 
 remove_label() {
@@ -46,6 +42,20 @@ remove_label() {
 }
 
 labels=$(gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name')
+
+# Before the comment changes: the comment is what the next run compares with, so if this run
+# stopped between the two, a stale approval would then match the new failures.
+if [ "$VERDICT" = FLAG ] && [ "$flag_cases" != "$previous_flag_cases" ]; then
+  remove_label "$APPROVAL_LABEL"
+fi
+
+if [ -n "$comment" ]; then
+  gh api -X PATCH "repos/$REPO/issues/comments/$(jq -r '.id' <<< "$comment")" \
+    -F "body=@$SUMMARY" > /dev/null
+else
+  gh api -X POST "repos/$REPO/issues/$PR/comments" -F "body=@$SUMMARY" > /dev/null
+fi
+
 case "$VERDICT" in
   FLAG)
     gh label create "$FLAG_LABEL" --repo "$REPO" --color D93F0B \
@@ -54,9 +64,6 @@ case "$VERDICT" in
       --description "A person read the SDK break and accepts it" 2> /dev/null || true
     gh api -X POST "repos/$REPO/issues/$PR/labels" -f "labels[]=$FLAG_LABEL" > /dev/null
 
-    if [ "$flag_cases" != "$previous_flag_cases" ]; then
-      remove_label "$APPROVAL_LABEL"
-    fi
     if grep -qxF "$APPROVAL_LABEL" <<< "$labels"; then
       approver=$(gh api --paginate "repos/$REPO/issues/$PR/events" \
         | jq -r --arg label "$APPROVAL_LABEL" \

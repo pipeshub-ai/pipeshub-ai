@@ -50,8 +50,10 @@ release is tested from the next run on; there is no tag to update.
   previous run. A change to a hand-written test does not reach the previous run until the
   next SDK release. The report names the commit, and an approval of a FLAG covers that
   commit's failures only. Only `find_released_sdks.sh` gets a GitHub token; the released
-  SDKs and their tests run without one. A language whose released SDK cannot be prepared is
-  reported as such (`previous checkout`), and the other languages still run.
+  SDKs and their tests run without one. No script from the release-day commit runs: its test
+  files are copied by today's `handwritten/install.sh`, in a step without the test login. A
+  language whose released SDK cannot be prepared is reported as such (`previous checkout`),
+  and the other languages still run.
 
 ## Rules for a test
 
@@ -117,7 +119,9 @@ python provision_sdk_test_env.py
 #    gives each run an OAuth app and a session JWT (the PIPESHUB_* variables).
 ./with_oauth_app.py ./run_sdk_tests.sh current /tmp/sdk-work /tmp/sdk-reports
 #    Each command runs only if the one before it worked: a checkout that did not get its
-#    release-day tests would otherwise run the tag's few tests alone and look fine.
+#    release-day tests would otherwise run the tag's few tests alone and look fine. The rm
+#    keeps an earlier attempt's results out of the report when the chain stops early.
+rm -f /tmp/sdk-reports/previous-*
 ./find_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml \
   && ./checkout_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml /tmp/sdk-released \
   && ./with_oauth_app.py ./run_sdk_tests.sh previous /tmp/sdk-released /tmp/sdk-reports

@@ -10,7 +10,10 @@
 # any was left out. With SDK_REPORTS_DIR set, the reason goes to
 # $SDK_REPORTS_DIR/previous-<language>.checkout-error, which report.py shows.
 # Calls no GitHub API: the commits come from the release list, and the clones are public.
+# Runs no code from those commits: only their test files are copied, by today's install.sh.
 set -euo pipefail
+
+INSTALL="$(cd "$(dirname "$0")" && pwd)/handwritten/install.sh"
 
 RELEASES=$(realpath "$1")
 DEST=$(realpath -m "$2")
@@ -56,8 +59,7 @@ prepare() {
   rm -rf "$HISTORY/tree" && mkdir "$HISTORY/tree" || return 1
   git -C "$HISTORY/repo" archive "$commit" integration-tests/sdk_tests/handwritten \
     | tar -x -C "$HISTORY/tree" || return 1
-  # The commit's own install.sh, so the tests land where they did then.
-  "$HISTORY/tree/integration-tests/sdk_tests/handwritten/install.sh" "$lang" "$sdk" || return 1
+  "$INSTALL" "$lang" "$sdk" "$HISTORY/tree/integration-tests/sdk_tests/handwritten/$lang" || return 1
   echo "pipeshub-sdk-$lang $tag: hand-written tests from pipeshub-ai $commit"
 }
 
