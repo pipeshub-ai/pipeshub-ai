@@ -116,7 +116,7 @@ from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.microsoft.send_safe_middleware import credential_graph_adapter
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationOutcome, NotificationSeverity, NotificationType
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import log_skipped_part, retry_later
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.connectors.core.base.error.stream_errors import (
@@ -1041,6 +1041,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 raise DrivePageIncompleteError(f"access limit unreadable for item {item.id}") from e
             raise
         except Exception as ex:
+            if hold_page_on_incomplete_walk and retry_later(ex):
+                # Not skipped with the page saved past it: delta lists the item again only once it changes.
+                raise DrivePageIncompleteError(f"item {item.id} could not be processed just now") from ex
             log_skipped_part(self.logger, ex, f"❌ Error processing delta item {item.id}: {ex}")
             # Whatever access it has stored is read again, so a rewrite of the drive can't skip it.
             self._queue_unknown_inheritance(item.parent_reference.drive_id if item.parent_reference else None, item.id)
@@ -1224,10 +1227,13 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 pending.append(child.external_record_id)
         return found
 
-    async def _handle_record_updates(self, record_update: RecordUpdate) -> None:
+    async def _handle_record_updates(self, record_update: RecordUpdate, *, hold_page_on_failure: bool = False) -> None:
         """
         Handle different types of record updates (new, updated, deleted).
         Publishes appropriate events based on the type of change.
+
+        With ``hold_page_on_failure``, a store that could not answer just now raises DrivePageIncompleteError, so the
+        page is read again; any other failure is logged and the change is left out.
         """
         try:
             if record_update.is_deleted:
@@ -1261,6 +1267,10 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     await self.data_entities_processor.on_record_content_update(record_update.record)
 
         except Exception as e:
+            if hold_page_on_failure and retry_later(e):
+                raise DrivePageIncompleteError(
+                    f"the change of item {record_update.external_record_id} could not be saved just now"
+                ) from e
             log_skipped_part(self.logger, e, f"❌ Error handling record updates: {e}")
             if record_update.record is not None:
                 self._queue_unknown_inheritance(
@@ -1423,18 +1433,18 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             # times, so one unreadable file can't stop this drive from syncing.
             attempts_so_far = cursor.held_attempts(url)
             unresolved_access: list[str] = []
+            may_hold = attempts_so_far + 1 < MAX_PAGE_ATTEMPTS
+
+            held_page = {cursor.held_field: url, cursor.held_attempts_field: attempts_so_far + 1}
             page_items = self._process_delta_items_generator(
                 drive_items,
-                hold_page_on_incomplete_walk=attempts_so_far + 1 < MAX_PAGE_ATTEMPTS,
+                hold_page_on_incomplete_walk=may_hold,
                 unresolved_access=unresolved_access,
             )
             try:
                 processed = [entry async for entry in page_items]
             except DrivePageIncompleteError:
-                await self.drive_delta_sync_point.update_sync_point(
-                    cursor.key,
-                    sync_point_data={cursor.held_field: url, cursor.held_attempts_field: attempts_so_far + 1},
-                )
+                await self.drive_delta_sync_point.update_sync_point(cursor.key, sync_point_data=held_page)
                 raise
 
             # Saved before any record: once one is stored, a replay no longer sees the
@@ -1446,14 +1456,13 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 )
 
             for file_record, permissions, record_update in processed:
-                if record_update.is_deleted:
-                    # Handle deletion immediately
-                    await self._handle_record_updates(record_update)
-                    continue
-
-                # Handle updates
-                if record_update.is_updated:
-                    await self._handle_record_updates(record_update)
+                # A deletion or an update is applied at once
+                if record_update.is_deleted or record_update.is_updated:
+                    try:
+                        await self._handle_record_updates(record_update, hold_page_on_failure=may_hold)
+                    except DrivePageIncompleteError:
+                        await self.drive_delta_sync_point.update_sync_point(cursor.key, sync_point_data=held_page)
+                        raise
                     continue
 
                 if file_record:

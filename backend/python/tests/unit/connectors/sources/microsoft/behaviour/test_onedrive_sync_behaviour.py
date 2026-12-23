@@ -59,7 +59,11 @@ from app.connectors.core.base.connector.connector_service import (
 from app.connectors.core.registry.filters import FilterCollection, IndexingFilterKey
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
-from app.connectors.core.sync.run_context import SyncRunStats, bind_run_stats, unread_parts
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    unread_parts,
+)
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.connectors.sources.microsoft.common.msgraph_client import MSGraphClient
 from app.connectors.sources.microsoft.onedrive import (
@@ -688,6 +692,53 @@ class TestDriveDeltaSync:
         assert "f-ana" in db.records and unread_parts() == 0
         assert "OneDrive sync complete" in [n["title"] for n in await notes(connector)]
         assert "OneDrive connector sync completed successfully" in caplog.messages
+
+    @pytest.mark.parametrize("change", ["deleted", "updated", "new"])
+    async def test_a_change_the_store_cannot_take_just_now_is_read_again(self, cloud, tenant, db, checkpoints, monkeypatch, change) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        item = {
+            "deleted": deleted_business_item("f1"),
+            "updated": drive_item("f1", "one.pdf", etag="v2", quick_xor="hash-2"),
+            "new": drive_item("f2", "two.pdf"),
+        }[change]
+        feed.by_token["D1"] = page([item], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+
+        target = {"deleted": "on_record_deleted", "updated": "on_record_metadata_update", "new": "get_record_by_external_id"}[change]
+        answer = getattr(connector.data_entities_processor, target)
+
+        async def store_busy(*args: object, **kwargs: object) -> object:
+            if change == "new" and "f2" not in (*args, *kwargs.values()):
+                return await answer(*args, **kwargs)
+            raise TimeoutError("the graph store did not answer")
+
+        with monkeypatch.context() as busy:
+            busy.setattr(connector.data_entities_processor, target, store_busy)
+            await connector.run_sync()
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1"), "the change is not passed over"
+
+        await connector.run_sync()
+
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+        assert {"deleted": "f1" not in db.records, "updated": db.records.get("f1") and db.records["f1"].external_revision_id == "v2",
+                "new": "f2" in db.records}[change]
+
+    async def test_a_change_the_store_never_takes_is_passed_over_after_five_attempts(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([deleted_business_item("f1")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        monkeypatch.setattr(connector.data_entities_processor, "on_record_deleted", AsyncMock(side_effect=TimeoutError("busy")))
+
+        for _ in range(4):
+            await connector.run_sync()
+            assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
+        await connector.run_sync()
+
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
 
     async def test_users_without_onedrive_are_skipped_and_named_in_a_warning(self, cloud, tenant, db, checkpoints) -> None:
         tenant.add_user("u-ana", "ana@acme.com", "Ana").by_token[None] = page([], delta_link=delta_link("u-ana", "D1"))
