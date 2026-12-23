@@ -2052,7 +2052,9 @@ export const carriedAttachmentsSchema = z.object({
         .min(1)
         .max(CARRIED_ATTACHMENTS_MAX),
       /** Who uploaded each, where the record says so. */
-      uploaders: z.record(z.string(), z.string().min(1).max(128)).optional(),
+      uploaders: z
+        .record(z.string().min(1).max(128), z.string().min(1).max(128))
+        .optional(),
     })
     .strict(),
 });
