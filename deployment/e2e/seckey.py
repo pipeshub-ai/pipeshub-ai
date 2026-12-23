@@ -47,6 +47,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -200,9 +201,15 @@ def load_canaries(run_dir: Path, stack: Any) -> dict[str, str]:
     missing = {c.name: c.value for c in inv.plan() if c.name not in planted}
     if missing:
         planted.update(missing)
-        fd = os.open(kept, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as handle:
-            json.dump(planted, handle)
+        fd, temporary = tempfile.mkstemp(dir=run_dir, prefix=".seckey-canaries-", suffix=".json")
+        try:
+            with os.fdopen(fd, "w") as handle:
+                json.dump(planted, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, kept)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
     live = {name: stack.env[env] for name, env in inv.STACK_LIVE.items() if stack.env.get(env)}
     named = {**planted, **live, "toolset.OAUTH.github": inv.GITHUB_TOKEN}
     platform = platform_secrets(stack, set(named.values()))
