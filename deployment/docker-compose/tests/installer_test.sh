@@ -333,7 +333,7 @@ check "sandbox image is profile-gated" "$compose" 'profiles: ["sandbox"]'
 check "eval skip slackbot env is wired" "$compose" "PIPESHUB_SKIP_SLACKBOT"
 echo "== Installer: standalone MongoDB converts before the stack starts =="
 # The conversion itself runs against Docker in mongodb_replset_test.sh.
-_migrate_line="$(grep -n '^ *migrate_mongo_to_replset$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+_migrate_line="$(grep -n '^ *migrate_mongo_to_replset$' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
 _start_line="$(grep -n 'compose_up_with_mongo_heal "up"' "$INNER_INSTALLER" | tail -1 | cut -d: -f1)"
 if [[ -n "$_migrate_line" && -n "$_start_line" && "$_migrate_line" -lt "$_start_line" ]]; then
   pass "installer converts MongoDB before compose up"
@@ -534,7 +534,7 @@ eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"
 )
 # The checks above eval the functions on their own; the script runs top to bottom, so the order matters too.
 snap_def="$(grep -n '^snapshot_restarts()' "$INNER_INSTALLER" | cut -d: -f1)"
-first_call="$(grep -n '^  prepare_mongo_for_launch$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+first_call="$(grep -n '^  prepare_mongo_for_launch$' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
 if [[ -n "$snap_def" && -n "$first_call" && "$snap_def" -lt "$first_call" ]]; then pass "snapshot_restarts is defined before the launch uses it"; else fail "snapshot_restarts is defined before the launch uses it ($snap_def vs $first_call)"; fi
 resets="$(grep -c '^_RESTART_BASELINE=""' "$INNER_INSTALLER")"
 check_exact "the baseline is reset once, before the snapshot, not after the stack starts" "$resets" "1"
@@ -599,7 +599,7 @@ out="$(redis_aof_case "$damaged" false "yes")"
 check "an explicit yes repairs the log" "$out" "rc=0"
 out="$(redis_aof_case "$damaged" false "")"
 check "accepting repairs the log" "$out" "rc=0"
-check "the log is copied before it is cut" "$(grep -n 'entrypoint tar\|--fix' <<<"$out" | head -1)" "--entrypoint tar"
+check "the log is copied before it is cut" "$(grep -n 'entrypoint tar\|--fix' <<<"$out" | sed -n 1p)" "--entrypoint tar"
 check "the copy mounts the volume read-only" "$out" "pipeshub-ai_redis_data:/data:ro"
 check "the copy's container keeps no log of the stream" "$(grep 'entrypoint tar' <<<"$out")" "--log-driver none"
 check "--fix is answered yes" "$out" "fix-stdin=y"
@@ -1671,7 +1671,7 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
     "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "PIPESHUB_COMPOSE_OVERRIDES='my extra.yml'" >"$work/.env"
   run_logged --upgrade --print-env-only; rc=$?
   check_exact "--upgrade with an overrides path holding a space exits 0" "$rc" "0"
-  printed="$(grep -E '^ +docker compose .* up -d' "$work/out.txt" | head -1)"
+  printed="$(grep -E '^ +docker compose .* up -d' "$work/out.txt" | sed -n 1p)"
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >"$DOCKER_LOG"\n' >"$work/bin/docker"
   (cd "$TMP_ROOT" && PATH="$work/bin:$PATH" DOCKER_LOG="$work/args.log" bash -c "$printed") \
     && pass "the printed start command runs" || fail "the printed start command runs: $printed"
@@ -2354,7 +2354,7 @@ echo "== In-tree installer: --print-env-only bundle command keeps the existing b
     'exit 0' >"$work/bin/docker"
   chmod +x "$work/bin/docker"
   out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --upgrade --print-env-only 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g')" || true
-  step="$(printf '%s\n' "$out" | grep -m1 '^ *docker run ' | sed 's/^ *//')"
+  step="$(printf '%s\n' "$out" | sed -n 's/^ *\(docker run .*\)/\1/p' | sed -n 1p)"
   check "--print-env-only prints the bundle build command" "$step" "docker run --rm -i --network none"
   cp "$work/certs/ca-bundle.pem" "$work/ca-bundle.before"
   (cd "$work" && PATH="$work/bin:$PATH" bash -c "$step") || true
@@ -2997,8 +2997,8 @@ echo "== A reused .env honours --build and PIPESHUB_IMAGE_SOURCE (--print-env-on
 
 # Order, which the --print-env-only runs above cannot reach.
 upgrade_block="$(awk '/^if \$FLAG_UPGRADE; then$/{p=1} p{print} p&&/^elif /{exit}' "$INNER_INSTALLER")"
-src_at="$(grep -n 'apply_requested_image_source' <<<"$upgrade_block" | head -1 | cut -d: -f1)"
-eng_at="$(grep -n 'engines_check_upgrade' <<<"$upgrade_block" | head -1 | cut -d: -f1)"
+src_at="$(grep -n 'apply_requested_image_source' <<<"$upgrade_block" | sed -n 1p | cut -d: -f1)"
+eng_at="$(grep -n 'engines_check_upgrade' <<<"$upgrade_block" | sed -n 1p | cut -d: -f1)"
 if [[ -n "$src_at" && -n "$eng_at" && "$src_at" -lt "$eng_at" ]]; then pass "--upgrade --build --enable-engines checks the build it asked for"
 else fail "--upgrade --build --enable-engines checks the build it asked for ($src_at $eng_at)"; fi
 # Each launch branch saves the switch only after Qdrant's backup prompt and MongoDB's checks, which can still stop the run.
@@ -3008,8 +3008,8 @@ calls="$(grep -c '^ *persist_requested_image_source$' "$INNER_INSTALLER")"
 check_exact "and only there and in --print-env-only" "$calls" "3"
 check "the switch survives the summary's re-read of .env" \
   "$(grep -A2 '^# Source .env so all variables are available for display' "$INNER_INSTALLER" | tail -1)" "export_requested_image_source"
-pin_at="$(grep -n 'export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
-build_at="$(grep -n 'build pipeshub-ai' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+pin_at="$(grep -n 'export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
+build_at="$(grep -n 'build pipeshub-ai' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
 if [[ -n "$pin_at" && -n "$build_at" && "$pin_at" -lt "$build_at" ]]; then pass "the app pin is cleared before any build"; else fail "the app pin is cleared before any build ($pin_at vs $build_at)"; fi
 
 echo "== App image capabilities: an image without the label is set up as upstream did (published before the broker) =="
@@ -3690,13 +3690,13 @@ echo "== In-tree installer: probe requests are bounded by the step's deadline (s
   out="$( (set -e; HANG=1; run_qdrant_step vol 1.17.1 img) >/dev/null 2>&1; echo "rc=$?")"
   check_exact "a Qdrant that never answers still ends the step at its deadline" "$out" "rc=1"
   (( SECONDS - start <= 4 )) && pass "within the deadline, not the requests' own time" || fail "within the deadline, not the requests' own time"
-  past="$(awk '$1 > $2 || $1 <= 0' "$SLEEPS" | head -1)"
+  past="$(awk '$1 > $2 || $1 <= 0' "$SLEEPS" | sed -n 1p)"
   [[ -z "$past" ]] && pass "no wait between tries runs past the deadline" || fail "no wait between tries runs past the deadline ($past)"
   # Every request, checked against the time left when it was made: each must carry a timeout, of at most that (one
   # second of slack: the two readings of SECONDS can fall either side of a second boundary).
   requests="$(grep -c . "$ARGS")"
   bad="$(awk '{ t = ""; for (i = 1; i < NF; i++) if ($i == "timeout") t = $(i + 1); left = $NF; sub(/^left=/, "", left)
-                if (t == "" || t + 0 <= 0 || t + 0 > left + 1) print }' "$ARGS" | head -1)"
+                if (t == "" || t + 0 <= 0 || t + 0 > left + 1) print }' "$ARGS" | sed -n 1p)"
   (( requests > 1 )) && [[ -z "$bad" ]] && pass "each request is cut off at what is left of the step" \
     || fail "each request is cut off at what is left of the step (${requests} requests; ${bad:-none bad})"
   QDRANT_STEP_DEADLINE=""
@@ -3707,7 +3707,7 @@ echo "== In-tree installer: probe requests are bounded by the step's deadline (s
 echo "== The Qdrant walk runs after image verification and before anything starts =="
 (
   pull_pin="$(grep -n 'pin_release_images "\$_DO_PULL"' "$INNER_INSTALLER" | cut -d: -f1)"
-  pull_up="$(grep -n 'compose_up_with_mongo_heal "up"' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+  pull_up="$(grep -n 'compose_up_with_mongo_heal "up"' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
   build_up="$(grep -n 'compose_up_with_mongo_heal "up --build"' "$INNER_INSTALLER" | cut -d: -f1)"
   walks="$(grep -n '^ *upgrade_qdrant_storage$' "$INNER_INSTALLER" | cut -d: -f1 | tr '\n' ' ')"
   set -- $walks
@@ -3904,7 +3904,7 @@ EOF
   # directory in .env. The model is already there (as on an air-gapped host) and a stand-in sha256sum answers the
   # pinned checksum, so no 5 GB file is needed. A docker stand-in answers the checks and refuses to pull, run or start
   # anything, so the install stops at the next step (the model volume's prefetch) with nothing started.
-  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$dest/scripts/local-ai-model.sh" | head -1)"
+  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$dest/scripts/local-ai-model.sh" | sed -n 1p)"
   models="$work/models"; mkdir -p "$models" "$work/run"; : >"$models/gemma-4-E4B_q4_0-it.gguf"
   real_sha="$(command -v sha256sum 2>/dev/null || true)"
   printf '#!/bin/sh\ncase "$1" in *.gguf) echo "%s  $1" ;; *) [ -n "%s" ] && exec "%s" "$1"; exec shasum -a 256 "$1" ;; esac\n' \
@@ -3940,6 +3940,28 @@ EOF
   check "with an error that names the file" "$out" "scripts/local-ai-model.sh from v9.9.9 is not a copy this script knows"
   [[ ! -x "$work/tampered/scripts/local-ai-model.sh" && ! -f "$work/tampered/.env" ]] \
     && pass "it is not made executable, and the installer never ran" || fail "it is not made executable, and the installer never ran"
+  # A refusal leaves a running install as it was: its host watcher runs the helper from this directory, by bash, so a
+  # rejected copy written there would run at the next request.
+  live="$work/live"; mkdir -p "$live/scripts" "$live/neo4j" "$live/seccomp"
+  for f in docker-compose.yml install.sh scripts/pipeshub-updater.sh scripts/local-ai-model.sh neo4j/memory-entrypoint.sh \
+           seccomp/qdrant-io-uring.json .env; do echo "live $f" >"$live/$f"; done
+  live_state() { (cd "$live" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do echo "$f: $(cat "$f")"; done); }
+  before="$(live_state)"
+  for refusal in TAMPER=pipeshub-updater.sh MISSING=pipeshub-updater.sh MISSING=qdrant-io-uring.json MISSING=install.sh; do
+    ec=0; env "$refusal" PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$live" \
+      bash "$work/install.sh" --yes --print-env-only </dev/null >/dev/null 2>&1 || ec=$?
+    [[ "$ec" -ne 0 ]] && pass "$refusal stops the install" || fail "$refusal stops the install"
+    check_exact "$refusal leaves every file of the running install as it was, and nothing beside them" "$(live_state)" "$before"
+  done
+  # So does a target that no file can replace: Compose creates a missing bind-mount source as a directory.
+  rm "$live/neo4j/memory-entrypoint.sh"; mkdir "$live/neo4j/memory-entrypoint.sh"; before="$(live_state)"
+  ec=0; out="$(PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$live" \
+    bash "$work/install.sh" --yes --print-env-only </dev/null 2>&1)" || ec=$?
+  [[ "$ec" -ne 0 ]] && pass "a directory in a file's place stops the install" || fail "a directory in a file's place stops the install"
+  check "naming it" "$out" "neo4j/memory-entrypoint.sh is a directory"
+  check_exact "with the running install as it was" "$(live_state)" "$before"
+  [[ -z "$(find "$dest" -maxdepth 1 -name '.download.*')" ]] && pass "a finished install leaves no download directory" \
+    || fail "a finished install leaves no download directory"
   # Every helper the installer names has a pinned copy in the wrapper, and this tree's copy is one of them.
   eval "$(extract_fn installer_download_files "$ROOT_INSTALLER")"
   for f in $(installer_download_files "$INNER_INSTALLER"); do
@@ -4122,6 +4144,20 @@ EOF
   out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=16G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)"
   [[ "$out" != *"is below the"* ]] && pass "the 26B model with a 16G limit passes the floor" \
     || fail "the 26B model with a 16G limit passes the floor"
+  # A new install sizes the app for the model's limit before it writes anything: a limit the model cannot run under
+  # is refused there, and no app limit sized for it is saved.
+  rm -f "$work/.env"
+  out="$(cd "$work" && LOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+    && fail "a new install with the 26B model under the default limit is refused" \
+    || check "a new install with the 26B model under the default limit is refused" "$out" "below the 16384 MB gemma-4-26B_q4_0-it.gguf holds"
+  [[ ! -f "$work/.env" ]] || ! grep -q '^APP_MEMORY_LIMIT=' "$work/.env" && pass "and saves no app memory limit" \
+    || fail "and saves no app memory limit: $(grep '^APP_MEMORY_LIMIT=' "$work/.env")"
+  # The accepted run reads this machine's memory (a CI runner may have 16 GB): a limit any test host has.
+  rm -f "$work/.env"
+  out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=8G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+    && pass "a new install with a limit that holds the model installs" \
+    || fail "a new install with a limit that holds the model installs: $(tail -3 <<<"$out")"
+  check "and sizes the app around the model's 8G limit" "$out" "and 8192M for the local model"
   # 0 is no limit to Compose: accepted, with a warning that the model may then be swapped out.
   fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=0 bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
     && pass "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted" || fail "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted"
@@ -4482,6 +4518,11 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
     [[ "$out" != *"$key"* ]] && pass "$label never prints the key" || fail "$label never prints the key"
   done
   check_exact "a re-run writes a lost key file again, with the same key" "$(cat "$work/local-ai/api-key" 2>/dev/null)" "$key"
+  # A setting the admin saved as an export line is kept too, even when the shell holds the same name.
+  printf 'export LOCAL_LLM_THREADS=6\n' >>"$work/.env"
+  (cd "$work" && LOCAL_LLM_THREADS=2 bash ./install.sh --reconfigure --yes --print-env-only </dev/null >/dev/null 2>&1)
+  check_exact "--reconfigure keeps a Private AI mode setting saved as an export line" \
+    "$(grep -E '^(export )?LOCAL_LLM_THREADS=' "$work/.env" | tail -1)" "LOCAL_LLM_THREADS=6"
 )
 (
   work="$TMP_ROOT/model-url-keep"; mkdir -p "$work/scripts"
@@ -4693,7 +4734,7 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   work="$TMP_ROOT/model-helper"; mkdir -p "$work/bin" "$work/scripts"
   cp "$COMPOSE_DIR/scripts/local-ai-model.sh" "$work/scripts/"
   helper="$work/scripts/local-ai-model.sh"
-  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$helper" | head -1)"
+  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$helper" | sed -n 1p)"
   printf '#!/bin/sh\ncase "$1" in *partial*|*.gguf) [ "$(head -c 7 "$1")" = weights ] && echo "%s  $1" || echo "0  $1" ;; esac\n' \
     "$pinned" >"$work/bin/sha256sum"
   cat >"$work/bin/curl" <<'STUB'
@@ -4757,7 +4798,7 @@ PY
     || fail "the local model server's entrypoint is read"
   starts() { # args: file content -> "started" or the refusal
     printf '%b' "$1" >"$work/key"
-    sh -c "${script//\/run\/secrets\/local_llm_api_key/$work/key}" llama-server 2>&1 | head -1
+    sh -c "${script//\/run\/secrets\/local_llm_api_key/$work/key}" llama-server 2>&1 | sed -n 1p
   }
   script="${script//exec \/app\/llama-server/echo started}"
   check_exact "a generated key starts the server" "$(starts '0123456789abcdef0123456789abcdef\n')" "started"
@@ -4889,9 +4930,96 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   out="$(FLOOR=cpu; CHECK_RC=1; : >"$CALLS"; ( prefetch_private_models --build ) 2>&1)"
   check "--build reaches compose run" "$(cat "$CALLS")" "docker-entrypoint.sh --build -e HF_HUB_OFFLINE="
   env_only="$(grep -n '^if \$FLAG_PRINT_ENV_ONLY; then' "$INNER_INSTALLER" | tail -1 | cut -d: -f1)"
-  first="$(grep -n -E '^  prefetch_private_models( --build)?$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+  first="$(grep -n -E '^  prefetch_private_models( --build)?$' "$INNER_INSTALLER" | sed -n 1p | cut -d: -f1)"
   [[ -n "$env_only" && -n "$first" && "$env_only" -lt "$first" ]] && pass "--print-env-only stops before any fetch" \
     || fail "--print-env-only stops before any fetch"
+)
+
+# The app's memory recommendation leaves out the bundled local model server's limit when that server runs on this
+# host: it keeps its weights in memory with no swap. Without it the recommendation is what it always was.
+(
+  for f in _parse_mem_mb local_llm_resident_mb local_llm_memory_mb recommended_app_memory_mb ai_mode_uses_bundled_server \
+           launch_env_val env_assignments; do
+    eval "$(extract_fn "$f" "$INNER_INSTALLER")"
+  done
+  eval "$(grep -E '^(_SIBLING_MEMORY_RESERVE|_APP_MEMORY_FLOOR|_APP_MEMORY_CAP|LOCAL_LLM_RESIDENT)_MB=' "$INNER_INSTALLER")"
+  warn() { printf 'WARN %s\n' "$*"; }
+  _saved_env_val() { :; }
+  _unquote() { printf '%s' "$1"; }
+  ai_mode_floor() { printf '%s' "${FLOOR:-}"; }
+  IS_MACOS=false; IS_WINDOWS=false; CLI_AI_MODE=""; CLI_MODEL_URL=""; unset LOCAL_LLM_MEMORY_LIMIT LOCAL_LLM_MODEL_FILE ENV_FILE PIPESHUB_ENV_EXTRA
+  rec() { recommended_app_memory_mb 2>/dev/null; }
+  for pair in 8192:6144 16384:12288 32768:28672 65536:32768; do
+    out="$(FLOOR=""; TOTAL_RAM_MB="${pair%%:*}"; rec)"
+    check_exact "no local model: ${pair%%:*} MB of RAM still gives the app ${pair#*:} MB" "$out" "${pair#*:}"
+  done
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=16384; CLI_MODEL_URL=http://10.0.0.5:8080/v1; rec)"
+  check_exact "cpu mode with the model on another machine reserves nothing for it" "$out" "12288"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; rec)"
+  check_exact "cpu mode on 32 GB: the local model's default 12G limit is left out" "$out" "16384"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=24576; LOCAL_LLM_MEMORY_LIMIT=8G; rec)"
+  check_exact "cpu mode: the local model's own LOCAL_LLM_MEMORY_LIMIT is left out" "$out" "12288"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=0; rec)"
+  check_exact "cpu mode with no model limit still leaves out what the model holds" "$out" "22528"
+  # A saved .env is sourced over the shell's variables before launch: its model, limit and URL are the ones that run.
+  # The saved .env as a file, read by the installer's own _saved_env_val: a key given as empty is written as KEY=.
+  saved() {
+    ENV_FILE="$TMP_ROOT/saved-$BASHPID.env"; : > "$ENV_FILE"
+    [[ -n "${S_LIMIT+x}" ]] && echo "LOCAL_LLM_MEMORY_LIMIT=$S_LIMIT" >> "$ENV_FILE"
+    [[ -n "${S_MODEL+x}" ]] && echo "LOCAL_LLM_MODEL_FILE=$S_MODEL" >> "$ENV_FILE"
+    [[ -n "${S_URL+x}" ]] && echo "PIPESHUB_LOCAL_LLM_URL=$S_URL" >> "$ENV_FILE"
+    [[ -n "${S_RAW+x}" ]] && printf '%s\n' "$S_RAW" >> "$ENV_FILE"
+    eval "$(grep -E '^_saved_env_(val|has)\(\) \{' "$INNER_INSTALLER")"
+  }
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=8G; S_LIMIT=20G; saved; rec)"
+  check_exact "a saved LOCAL_LLM_MEMORY_LIMIT wins over an exported one" "$out" "8192"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_LIMIT=0; S_MODEL=gemma-4-26B_q4_0-it.gguf; saved; rec)"
+  check_exact "no model limit: the saved model's resident size is left out" "$out" "12288"
+  printf 'LOCAL_LLM_MEMORY_LIMIT=20G\n' > "$TMP_ROOT/env-extra"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; PIPESHUB_ENV_EXTRA="$TMP_ROOT/env-extra"; rec)"
+  check_exact "a LOCAL_LLM_MEMORY_LIMIT from PIPESHUB_ENV_EXTRA is the one sized for" "$out" "8192"
+  printf "NOTE='first\nLOCAL_LLM_MEMORY_LIMIT=8G\nlast'\n" > "$TMP_ROOT/env-extra-multiline"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=20G; PIPESHUB_ENV_EXTRA="$TMP_ROOT/env-extra-multiline"; rec)"
+  check_exact "a line inside a multi-line PIPESHUB_ENV_EXTRA value is not a setting" "$out" "8192"
+  # An escaped quote does not end a double-quoted value; a single-quoted one has no escapes.
+  printf '%s\n' 'NOTE="first' '\"' "FAKE='payload" 'last"' 'LOCAL_LLM_MEMORY_LIMIT=20G' 'A="x \\"' "C='a\\'" 'D=2' \
+    > "$TMP_ROOT/env-extra-escaped"
+  check_exact "env_assignments reads past an escaped quote, not into the payload" \
+    "$(env_assignments "$TMP_ROOT/env-extra-escaped" | cut -d= -f1 | tr '\n' ' ')" "NOTE LOCAL_LLM_MEMORY_LIMIT A C D "
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=8G; PIPESHUB_ENV_EXTRA="$TMP_ROOT/env-extra-escaped"; rec)"
+  check_exact "a limit after a value with an escaped quote in PIPESHUB_ENV_EXTRA is the one sized for" "$out" "8192"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; PIPESHUB_ENV_EXTRA="$TMP_ROOT/env-extra"; S_LIMIT=8G; saved; rec)"
+  check_exact "a saved LOCAL_LLM_MEMORY_LIMIT wins over PIPESHUB_ENV_EXTRA" "$out" "20480"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_RAW='export LOCAL_LLM_MEMORY_LIMIT=20G'; saved; rec)"
+  check_exact "a saved export LOCAL_LLM_MEMORY_LIMIT line is the one sized for" "$out" "8192"
+  # Past the pipe buffer: the key comes first and 48 KB of other assignments follow it.
+  _filler="$(for i in $(seq 1 1600); do printf 'FILLER_%04d=0123456789abcdef0123\n' "$i"; done)"
+  out="$(set -o pipefail; FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=8G
+    S_RAW="export LOCAL_LLM_MEMORY_LIMIT=20G"$'\n'"$_filler"; saved; rec)"
+  check_exact "a saved limit before 48 KB of other settings is still the one sized for" "$out" "8192"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_RAW="NOTE='first"$'\n'"LOCAL_LLM_MEMORY_LIMIT=20G"$'\n'"last'"; saved; rec)"
+  check_exact "a LOCAL_LLM_MEMORY_LIMIT line inside a saved multi-line value is not a setting" "$out" "16384"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=8G; S_LIMIT=; saved; rec)"
+  check_exact "a LOCAL_LLM_MEMORY_LIMIT saved as empty is the default 12G, not an exported one" "$out" "16384"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_URL=http://local-llm:8080/v1/; saved; rec)"
+  check_exact "a saved bundled URL with a trailing slash is the local model" "$out" "16384"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; CLI_MODEL_URL=http://local-llm:8080/v1/; rec)"
+  check_exact "an explicit --model-url is taken as given" "$out" "28672"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=16384; recommended_app_memory_mb 2>&1 >/dev/null)"
+  check "cpu mode on a small host says the limits add up to more than the machine has" "$out" \
+    "This machine has 16384 MB of memory, less than the 22528 MB the app (at least 6144 MB), the local model (12288 MB, LOCAL_LLM_MEMORY_LIMIT)"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=16384; rec)"
+  check_exact "cpu mode on a small host keeps the app's floor" "$out" "6144"
+  out="$(FLOOR=""; TOTAL_RAM_MB=8192; recommended_app_memory_mb 2>&1 >/dev/null)"
+  check_exact "no local model: a small host gets the floor without a new warning" "$out" ""
+  # Called while the wizard runs, before the rest of the script is read: every function it needs is defined above it.
+  call="$(grep -n '_derived_app_mem_mb="$(recommended_app_memory_mb)"' "$INNER_INSTALLER" | cut -d: -f1)"
+  for f in _parse_mem_mb local_llm_memory_mb local_llm_resident_mb ai_mode_floor ai_mode_uses_bundled_server launch_env_val \
+           env_assignments; do
+    def="$(grep -n "^${f}() {" "$INNER_INSTALLER" | cut -d: -f1)"
+    [[ -n "$def" && -n "$call" && "$def" -lt "$call" ]] && pass "$f is defined before the app's memory is sized" \
+      || fail "$f is defined before the app's memory is sized"
+  done
 )
 
 PASS="$(wc -l <"$PASS_FILE" | tr -d ' ')"

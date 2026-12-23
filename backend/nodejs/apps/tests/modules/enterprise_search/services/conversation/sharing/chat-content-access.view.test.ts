@@ -93,6 +93,7 @@ describe('a viewer’s file permission syncs', () => {
       return { statusCode: 200, data: {}, msg: '' } as never
     })
     sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').resolves(view().messages as never)
+    sinon.stub(getConversationRepository(), 'listOwnedChatsHolding').resolves([{ sessionId: view().conversationId, recordIds: ['att-1'] }])
     const access = new RecordPermissionChatContentAccess()
 
     await access.viewed(view({ earlierOwnerIds: [bob], viewerId: ann }))
@@ -117,6 +118,8 @@ describe('a viewer’s file permission syncs', () => {
     })
     const stored = sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords')
     stored.resolves(['att-1', 'att-old'].map((recordId) => ({ messageType: 'user_query', attachments: [{ recordId }] })) as never)
+    const holding = sinon.stub(getConversationRepository(), 'listOwnedChatsHolding')
+    holding.callsFake(async (_org, files) => [{ sessionId: view().conversationId, recordIds: files.map((f) => f.recordId) }])
     const access = new RecordPermissionChatContentAccess()
     const taken = { earlierOwnerIds: [bob], viewerId: ann }
 
@@ -132,5 +135,121 @@ describe('a viewer’s file permission syncs', () => {
     stored.rejects(new Error('store down'))
     await access.viewed(view(taken))
     expect(sent).to.deep.equal([['attachments', ['att-1']], ['artifacts', undefined]])
+  })
+
+  it('each owner of a chat taken over is asked for the files the chat holds for them, not for others it names', async () => {
+    const [ann, bob, carol] = ['aaaaaaaaaaaaaaaaaaaaaaaa', 'eeeeeeeeeeeeeeeeeeeeeeee', 'cccccccccccccccccccccccc']
+    const sent: Array<[string, string[]]> = []
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: Sent) {
+      const { userId } = JSON.parse(Buffer.from(this.headers.authorization!.split('.')[1]!, 'base64url').toString()) as { userId: string }
+      const { recordIds } = bodyOf(this)
+      if (recordIds) sent.push([userId, recordIds])
+      return { statusCode: 200, data: {}, msg: '' } as never
+    })
+    const rows = ['anns', 'bobs', 'named'].map((recordId) => ({ messageType: 'user_query', attachments: [{ recordId }] }))
+    sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').resolves(rows as never)
+    const holding = sinon.stub(getConversationRepository(), 'listOwnedChatsHolding')
+    // A file held for them in another chat counts for nothing in this one.
+    holding.callsFake(async (_org, files) => [
+      { sessionId: 'ffffffffffffffffffffffff', recordIds: ['named'] },
+      { sessionId: view().conversationId, recordIds: [files[0]!.ownerId === bob ? 'bobs' : 'anns'] },
+    ])
+    const access = new RecordPermissionChatContentAccess()
+    const taken = { earlierOwnerIds: [bob], messages: rows }
+
+    await access.viewed(view({ ...taken, viewerId: ann }))
+    expect(sent).to.deep.equal([[bob, ['bobs']]])
+    sent.length = 0
+    await access.viewed(view({ ...taken, viewerId: carol }))
+    expect(sent).to.have.deep.members([[ann, ['anns']], [bob, ['bobs']]])
+
+    // Not known whose they are: none is asked for.
+    sent.length = 0
+    holding.rejects(new Error('store down'))
+    await access.viewed(view({ ...taken, viewerId: carol }))
+    expect(sent).to.deep.equal([])
+  })
+})
+
+describe('the chat attachments asked for in the owner’s name', () => {
+  const OWNER = 'aaaaaaaaaaaaaaaaaaaaaaaa'
+  const WRITER = 'eeeeeeeeeeeeeeeeeeeeeeee'
+  const READER = 'cccccccccccccccccccccccc'
+  const attaching = (recordId: string, who: object = {}) => ({ messageType: 'user_query', attachments: [{ recordId }], ...who })
+  const citing = (recordId: string, who: object = {}) => ({
+    messageType: 'bot_response',
+    citations: [{ citationId: { metadata: { recordId, connector: 'ATTACHMENTS' } } }],
+    ...who,
+  })
+  let asked: Array<string[] | undefined>
+
+  beforeEach(() => {
+    viewSyncBreaker.reset()
+    asked = []
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: { uri: string; body: string }) {
+      if (this.uri.endsWith('/attachments/permissions')) asked.push((JSON.parse(this.body) as { recordIds: string[] }).recordIds)
+      return { statusCode: 200, data: {}, msg: '' } as never
+    })
+  })
+  afterEach(() => {
+    sinon.restore()
+    viewSyncBreaker.reset()
+  })
+
+  const stored = (rows: object[]) =>
+    sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').resolves(rows as never)
+  const opened = (messages: object[], page = 1) => new RecordPermissionChatContentAccess().viewed(view({ messages, page }))
+  const shared = () =>
+    new RecordPermissionChatContentAccess().shared({ appConfig, conversationId: view().conversationId, ownerId: OWNER, orgId: view().orgId, userIds: [READER] })
+
+  for (const [how, who] of [
+    ['its sender', { senderId: WRITER }],
+    ['its author', { authorUserId: WRITER }],
+    ['who asked for it', { requestedBy: WRITER }],
+  ] as const) {
+    it(`a file on a message that names another person as ${how} is not asked for, opened or shared`, async () => {
+      const rows = [attaching('owners'), attaching('named', who)]
+      stored(rows)
+      await opened(rows)
+      await shared()
+      expect(asked).to.deep.equal([['owners'], ['owners']])
+    })
+  }
+
+  it('nothing is asked for in a chat whose files other people attached', async () => {
+    const rows = [attaching('named', { senderId: WRITER }), citing('named')]
+    stored(rows)
+    await opened(rows)
+    await shared()
+    expect(asked).to.deep.equal([])
+  })
+
+  it('a file the owner attached is asked for, whoever else attaches or cites it', async () => {
+    const rows = [attaching('owners', { authorUserId: OWNER }), attaching('owners', { senderId: WRITER }), citing('owners', { requestedBy: WRITER })]
+    stored(rows)
+    await opened(rows)
+    await shared()
+    expect(asked).to.deep.equal([['owners'], ['owners']])
+  })
+
+  it('a copied message that names nobody counts as the owner’s, and so does a file only its answers cite', async () => {
+    const rows = [attaching('kept', { copied: true }), citing('cited', { copied: true })]
+    stored(rows)
+    await opened(rows)
+    await shared()
+    expect(asked).to.deep.equal([['kept', 'cited'], ['kept', 'cited']])
+  })
+
+  it('a file cited on the page is judged by the messages of every page', async () => {
+    const page = [citing('owners'), citing('named')]
+    const read = stored([attaching('older'), attaching('owners'), attaching('named', { senderId: WRITER }), ...page])
+    await opened(page, 2)
+    expect(asked).to.deep.equal([['owners']])
+
+    // Not known who attached it: only what the owner attaches on the page itself.
+    asked.length = 0
+    read.rejects(new Error('store down'))
+    await opened([...page, attaching('here')], 2)
+    expect(asked).to.deep.equal([['here']])
   })
 })
