@@ -1638,6 +1638,21 @@ describe('AgentActivityTimeline — a message the user added while it worked (T2
     expect(getVisibleRootParts(parts, false).map((part) => part.type)).toEqual(['tool_call', 'reasoning']);
   });
 
+  it('keeps an earlier answer in view when a part that is no step stands before the message', () => {
+    const essay: MessagePart = { type: 'text', content: 'The essay.' };
+    const first: MessagePart = { type: 'user_input', content: '2 plus 100?', messageSeq: 1 };
+    const second: MessagePart = { type: 'user_input', content: '3 plus 100?', messageSeq: 2 };
+    const final: MessagePart = { type: 'text', content: '102 and 103', isFinal: true };
+    const between: MessagePart[] = [
+      { type: 'notice', code: 'model_switched', item: 'claude-x' },
+      { type: 'plan' },
+      { type: 'context_compacted' },
+    ];
+    for (const part of between) {
+      expect(earlierReplies([essay, part, first, part, second, final])).toEqual([essay, first, second]);
+    }
+  });
+
   it('leaves what the run said before a step, and a message it took after one, among the steps', () => {
     const parts: MessagePart[] = [
       { type: 'text', content: 'Let me search.', settled: true },

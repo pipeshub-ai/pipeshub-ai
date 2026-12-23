@@ -164,6 +164,10 @@ export function holdsLiveText(parts: MessagePart[] | undefined, isStreaming: boo
   return false;
 }
 
+/** Parts that paint no row among the steps: the answer shows them above its steps. */
+const isRowless = (part: MessagePart) =>
+  part.type === 'plan' || part.type === 'notice' || part.type === 'context_compacted';
+
 /**
  * The answers a run gave before its last one, each followed by the message that asked for more, in order. A run takes
  * a message right after a text only when that text would have ended it; a message taken after a step is left out.
@@ -173,7 +177,7 @@ export function earlierReplies(parts: MessagePart[]): MessagePart[] {
   let answer: MessagePart | null = null;
   let answered = false;
   for (const part of parts) {
-    if (part.type === 'reasoning') continue;
+    if (part.type === 'reasoning' || isRowless(part)) continue;
     if (part.type === 'user_input' && part.consumed !== false && (answer || answered)) {
       if (answer) found.push(answer);
       found.push(part);
@@ -214,7 +218,7 @@ function filterRootParts(parts: MessagePart[], isStreaming: boolean): MessagePar
     if (earlier.has(part)) return false;
     // Parts that paint no row must not count as activity, or the caller draws a header over an empty list.
     // The answer shows its notices above its steps, never folded away with them (`RunNotices`).
-    if (part.type === 'plan' || part.type === 'notice' || part.type === 'context_compacted') return false;
+    if (isRowless(part)) return false;
     if (part.type === 'reasoning') return !!part.content?.trim();
     // The reply's sign-in card, drawn under the answer (`McpSignInCard`).
     if (part.type === 'mcp_sign_in') return false;

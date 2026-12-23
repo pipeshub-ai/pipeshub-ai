@@ -196,6 +196,155 @@ async def test_st3_an_input_taken_before_a_crash_is_answered_before_the_next_is_
     assert _texts(port.calls[2].messages)[1:] == ["2 plus 100?", "3 plus 100?"]
 
 
+def _queue_three_on_turn(port: ScriptedModelPort, world: World, turn: int) -> None:
+    # The stacked hooks queue the last one first.
+    for text in ("q3", "q2", "q1"):
+        _queue_on_turn(port, world, turn, text)
+
+
+def _asked(port: ScriptedModelPort) -> list[list[str]]:
+    """The messages added to the run that each model call saw."""
+    return [[text for text in _texts(call.messages) if text.startswith("q")] for call in port.calls]
+
+
+async def test_st3_waiting_inputs_keep_their_own_turns_when_an_answer_uses_a_tool() -> None:
+    world = _world()
+    _, port = scripted(
+        reply("the essay"), reply("", ("lookup", {"q": "x"})), reply("a1"), reply("a2"), reply("a3")
+    )
+    _queue_three_on_turn(port, world, 1)
+    assert (await world.run(world.kernel(port))).status == "completed"
+    assert _asked(port) == [[], ["q1"], ["q1"], ["q1", "q2"], ["q1", "q2", "q3"]]
+
+
+async def test_st3_an_input_sent_during_a_step_is_taken_there_and_the_waiting_ones_still_wait() -> None:
+    world = _world()
+    world.on_read = lambda w: w.journal.queue_input(RUN, "q1 only for 2025")
+    _, port = scripted(
+        reply("the essay"), reply("", ("lookup", {"q": "x"})), reply("a1"), reply("a2"), reply("a3")
+    )
+    _queue_three_on_turn(port, world, 1)
+    assert (await world.run(world.kernel(port))).status == "completed"
+    steered = ["q1", "q1 only for 2025"]
+    assert _asked(port) == [[], ["q1"], steered, [*steered, "q2"], [*steered, "q2", "q3"]]
+
+
+async def test_st3_waiting_inputs_still_wait_after_a_crash_past_a_tool() -> None:
+    world = _world()
+    _, port = scripted(
+        reply("the essay"), reply("", ("lookup", {"q": "x"})), reply("lost"), reply("a1"), reply("a2"), reply("a3")
+    )
+    _queue_three_on_turn(port, world, 1)
+    registry.arm("worker.model.before_response_commit", Arm(Raise(Crash), Nth(3)))
+    await world.crash(world.kernel(port))
+    registry.reset()
+    assert (await world.run(world.kernel(port))).status == "completed"
+    assert _asked(port) == [[], ["q1"], ["q1"], ["q1"], ["q1", "q2"], ["q1", "q2", "q3"]]
+
+
+async def test_st3_waiting_inputs_still_wait_when_a_drained_run_resumes_from_its_checkpoint() -> None:
+    world = _world()
+    _, port = scripted(
+        reply("the essay"), reply("", ("lookup", {"q": "x"})), reply("a1"), reply("a2"), reply("a3")
+    )
+    _queue_three_on_turn(port, world, 1)
+    kernel = world.kernel(port)
+    world.on_read = lambda _w: kernel.request_drain()
+    assert (await world.run(kernel)).status == "yielded"
+    claim = await world.claim()
+    assert claim.checkpoint_ref is not None
+    assert (await world.kernel(port).run_claimed(claim)).status == "completed"
+    assert _asked(port) == [[], ["q1"], ["q1"], ["q1", "q2"], ["q1", "q2", "q3"]]
+
+
+async def test_st3_waiting_inputs_are_taken_early_when_an_answers_tools_use_up_the_turns() -> None:
+    world = World()
+    world.admit(max_turns=5)
+    tool = ("lookup", {"q": "x"})
+    _, port = scripted(reply("the essay"), reply("", tool), reply("", tool), reply("", tool), reply("all of them"))
+    _queue_three_on_turn(port, world, 1)
+    assert (await world.run(world.kernel(port))).status == "completed"
+    # Turn 3 still leaves a turn for each; after it two are left for q1, q2 and q3.
+    assert _asked(port) == [[], ["q1"], ["q1"], ["q1", "q2", "q3"], ["q1", "q2", "q3"]]
+    assert world.journal.pending_inputs(RUN) == []
+
+
+class _SendsBack:
+    """A review that sends the answers of ``turns`` back for more work."""
+
+    def __init__(self, *turns: int) -> None:
+        self.turns = turns
+
+    async def review(self, message: object, turn: int, state: object) -> str | None:
+        return "go on" if turn in self.turns else None
+
+
+@pytest.mark.parametrize("sent_back", [1, 2])
+async def test_st3_an_answer_sent_back_for_more_work_ends_before_the_next_input_is_taken(sent_back: int) -> None:
+    world = _world()
+    replies = ["the essay", "a1", "a2", "a3"]
+    replies.insert(sent_back, "the rest of it")
+    _, port = scripted(*(reply(text) for text in replies))
+    _queue_three_on_turn(port, world, 1)
+    assert (await world.run(world.kernel(port, review=_SendsBack(sent_back)))).status == "completed"
+    asked: list[list[str]] = [[], ["q1"], ["q1", "q2"], ["q1", "q2", "q3"]]
+    asked.insert(sent_back, asked[sent_back - 1])
+    assert _asked(port) == asked
+
+
+async def test_st3_an_input_that_arrives_before_the_taken_one_is_answered_waits() -> None:
+    world = _world()
+    _, port = scripted(reply("the essay"), reply("a1"), reply("a2"))
+    _queue_on_turn(port, world, 1, "q1")
+    registry.arm("worker.input.after_consume_commit", Arm(Raise(Crash), Nth(1)))
+    await world.crash(world.kernel(port))
+    registry.reset()
+    _ = world.journal.queue_input(RUN, "q2")
+    assert (await world.run(world.kernel(port))).status == "completed"
+    assert _asked(port) == [[], ["q1"], ["q1", "q2"]]
+
+
+async def test_st3_a_cancel_between_two_waiting_inputs_ends_the_run() -> None:
+    world = _world()
+    _, port = scripted(reply("the essay"), reply("a1"), reply("never"))
+    _queue_three_on_turn(port, world, 1)
+    original = port.sample
+
+    async def cancelled_on_the_second(
+        call: ModelCall, on_delta: Callable[[DeltaKind, str], Awaitable[None]]
+    ) -> SampledTurn:
+        sampled = await original(call, on_delta)
+        if len(port.calls) == 2:
+            world.journal.request_cancel(RUN)
+        return sampled
+
+    port.sample = cancelled_on_the_second  # type: ignore[method-assign]
+    assert (await world.run(world.kernel(port))).status == "cancelled"
+    assert len(port.calls) == 2
+    assert world.journal.pending_inputs(RUN) != []
+
+
+async def test_st3_a_drain_between_two_waiting_inputs_resumes_with_the_next_one() -> None:
+    world = _world()
+    _, port = scripted(reply("the essay"), reply("a1"), reply("a2"), reply("a3"))
+    _queue_three_on_turn(port, world, 1)
+    kernel = world.kernel(port)
+    original = port.sample
+
+    async def drained_on_the_second(
+        call: ModelCall, on_delta: Callable[[DeltaKind, str], Awaitable[None]]
+    ) -> SampledTurn:
+        sampled = await original(call, on_delta)
+        if len(port.calls) == 2:
+            kernel.request_drain()
+        return sampled
+
+    port.sample = drained_on_the_second  # type: ignore[method-assign]
+    assert (await world.run(kernel)).status == "yielded"
+    assert (await world.run(world.kernel(port))).status == "completed"
+    assert _asked(port) == [[], ["q1"], ["q1", "q2"], ["q1", "q2", "q3"]]
+
+
 async def test_st3_input_queued_during_the_completion_commit_is_refused_then_followed_up(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -369,6 +518,20 @@ async def test_a_question_with_input_queued_becomes_a_follow_up_turn() -> None:
     assert completed.data == {"outcome": "answered"}
     assert len(port.calls) == 3
     assert _texts(port.calls[1].messages)[-1] == "use the 2025 one"
+
+
+async def test_a_question_asked_while_inputs_wait_takes_the_next_one_only() -> None:
+    world = World()
+
+    async def ask(args: Mapping[str, JsonValue], ctx: ToolContext) -> ToolExecution:
+        return ToolExecution(status="ok", content={"asked": True}, needs_input=True)
+
+    world.tools.add("ask_user", ask, tags=[("category", "read")])
+    world.admit()
+    _, port = scripted(reply("the essay"), reply("", ("ask_user", {"q": "which?"})), reply("a2"), reply("a3"))
+    _queue_three_on_turn(port, world, 1)
+    assert (await world.run(world.kernel(port))).status == "completed"
+    assert _asked(port) == [[], ["q1"], ["q1", "q2"], ["q1", "q2", "q3"]]
 
 
 async def test_a_terminal_tool_with_input_queued_keeps_its_outcome_and_follows_up() -> None:
