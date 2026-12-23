@@ -74,7 +74,9 @@ function isSignatureMismatch(error: unknown): boolean {
 }
 
 /** A token's claims, unchecked; null for anything that is not one (`jwt.decode` throws on a payload that is not JSON). */
-export function unverifiedClaims(token: string): Record<string, unknown> | null {
+export function unverifiedClaims(
+  token: string,
+): Record<string, unknown> | null {
   try {
     const claims = jwt.decode(token);
     return typeof claims === 'object'

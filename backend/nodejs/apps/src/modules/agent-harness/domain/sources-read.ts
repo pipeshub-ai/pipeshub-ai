@@ -125,7 +125,8 @@ export function sourcesReadOfRun(
 
 const sameIds = (a: unknown, b: readonly string[]): boolean =>
   Array.isArray(a) &&
-  JSON.stringify([...(a as unknown[])].sort()) === JSON.stringify([...b].sort());
+  JSON.stringify([...(a as unknown[])].sort()) ===
+    JSON.stringify([...b].sort());
 
 /** Whether the answer that stores `sourcesRead` was asked for with a token limited to exactly `limit`. */
 export function madeWithin(value: unknown, limit: KnowledgeScope): boolean {
