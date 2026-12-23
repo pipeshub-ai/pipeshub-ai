@@ -28,25 +28,28 @@ async def test_a_collections_owners_are_the_active_ones_less_those_about_to_chan
 
 
 async def test_a_removal_names_the_owners_who_are_not_active(provider: Neo4jProvider) -> None:
-    provider.client.execute_query.side_effect = [
-        [{"userId": "u1", "inactive": False}, {"userId": "off", "inactive": True}], [{"count": 1}],
+    provider.client.execute_query.return_value = [
+        {"userId": "u1", "inactive": False}, {"userId": "off", "inactive": True}, {"userId": "other", "inactive": False},
+        {"userId": "gone", "inactive": True},
     ]
 
     info = await provider.get_team_owner_removal_info("t1", ["u1", "off", "reader"])
 
-    assert info == {"owners_being_removed": ["u1", "off"], "total_owner_count": 1, "inactive_owners": ["off"]}
-    assert f"AND {ACTIVE}" in provider.client.execute_query.await_args.args[0]
+    assert info == {"owners_being_removed": ["u1", "off"], "total_owner_count": 2, "inactive_owners": ["off"]}
+    provider.client.execute_query.assert_awaited_once()      # one statement: the count and the names agree
+    assert f"NOT {ACTIVE} as inactive" in provider.client.execute_query.await_args.args[0]
 
 
 async def test_a_role_change_names_the_owners_who_are_not_active(provider: Neo4jProvider) -> None:
     provider.client.execute_query.side_effect = [
         [{"team": {"id": "t1", "orgId": "org-1"}}],
-        [{"userId": "off", "role": "OWNER", "inactive": True}, {"userId": "gone", "role": "READER", "inactive": True}],
-        [{"count": 1}],
+        [{"userId": "off", "role": "OWNER", "inactive": True}, {"userId": "gone", "role": "READER", "inactive": True},
+         {"userId": "other", "role": "OWNER", "inactive": False}],
     ]
 
     found = await provider.get_team_permissions_and_owner_count("t1", ["off", "gone"])
 
     assert (found["owner_count"], found["inactive_owners"]) == (1, ["off"])
     assert found["permissions"] == {"off": "OWNER", "gone": "READER"}
-    assert f"AND {ACTIVE}" in provider.client.execute_query.await_args.args[0]
+    assert provider.client.execute_query.await_count == 2      # the team, then its people in one statement
+    assert f"NOT {ACTIVE} as inactive" in provider.client.execute_query.await_args.args[0]

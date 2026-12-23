@@ -199,6 +199,7 @@ async def _validate_and_filter_owner_updates(
     logger,
     *,
     removing: Collection[str] = (),
+    lowered: Collection[str] = (),
     owners_removed: int = 0,
     transaction: str | None = None,
 ) -> tuple[list, int]:
@@ -262,7 +263,9 @@ async def _validate_and_filter_owner_updates(
         owner_update = filtered_updates[0]  # Only one item, so direct access
         if owner_update.get("role") != "OWNER":
             # Owner is being downgraded - check minimum requirement using already fetched count
-            remaining_owners = total_owner_count - (0 if owner_user_id in result_data.get("inactive_owners", []) else 1)
+            # An owner in ``lowered`` is in ``owners_removed`` already.
+            counted = owner_user_id not in lowered and owner_user_id not in result_data.get("inactive_owners", [])
+            remaining_owners = total_owner_count - (1 if counted else 0)
             if remaining_owners < 1:
                 raise HTTPException(
                     status_code=400,
@@ -291,7 +294,7 @@ async def _owner_rules_allow(
         return []
     role_changes, _ = await _validate_and_filter_owner_updates(
         graph_provider, team_id, valid_user_roles, logger,
-        removing=set(remove_keys), owners_removed=owners_removed, transaction=transaction,
+        removing=set(remove_keys), lowered=lowered, owners_removed=owners_removed, transaction=transaction,
     )
     return role_changes
 

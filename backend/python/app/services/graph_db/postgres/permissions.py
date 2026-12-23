@@ -563,13 +563,13 @@ class PermissionsMixin(PgBase):
 
         async def go(tx: Tx) -> dict[str, Any]:
             team = await tx.fetchrow("/* pipeshub:graph.team_for_permissions */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'teams' AND id = $2", org, team_id)
-            perms = await tx.fetch("""/* pipeshub:graph.team_member_roles */ SELECT p.from_id, p.doc->>'role' AS role, (u.doc->>'isActive' IS DISTINCT FROM 'false' AND u.doc->>'isDisabled' IS DISTINCT FROM 'true') AS active FROM graph.edges p JOIN graph.nodes u
+            # One statement: at READ COMMITTED a second one could see an account's change that the first did not.
+            rows = await tx.fetch("""/* pipeshub:graph.team_member_roles */ SELECT p.from_id, p.doc->>'role' AS role, (u.doc->>'isActive' IS DISTINCT FROM 'false' AND u.doc->>'isDisabled' IS DISTINCT FROM 'true') AS active FROM graph.edges p JOIN graph.nodes u
                 ON u.org_id = p.org_id AND u.coll = 'users' AND u.id = p.from_id WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users'
-                AND p.to_coll = 'teams' AND p.to_id = $2 AND p.from_id = ANY($3::text[])""", org, team_id, list(user_ids))
-            owners = await tx.fetchval("""/* pipeshub:graph.team_owner_count */ SELECT count(DISTINCT p.from_id) FROM graph.edges p JOIN graph.nodes u
-                ON u.org_id = p.org_id AND u.coll = 'users' AND u.id = p.from_id WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users'
-                AND p.to_coll = 'teams' AND p.to_id = $2 AND p.doc->>'role' = 'OWNER' AND (u.doc->>'isActive' IS DISTINCT FROM 'false' AND u.doc->>'isDisabled' IS DISTINCT FROM 'true')""", org, team_id)
-            return {"team": _arango(_doc(team["doc"]), "teams") if team else None, "permissions": {r["from_id"]: r["role"] for r in perms}, "owner_count": owners or 0,
+                AND p.to_coll = 'teams' AND p.to_id = $2 AND (p.from_id = ANY($3::text[]) OR p.doc->>'role' = 'OWNER')""", org, team_id, list(user_ids))
+            perms = [r for r in rows if r["from_id"] in user_ids]
+            owners = {r["from_id"] for r in rows if r["role"] == "OWNER" and r["active"]}
+            return {"team": _arango(_doc(team["doc"]), "teams") if team else None, "permissions": {r["from_id"]: r["role"] for r in perms}, "owner_count": len(owners),
                     "inactive_owners": [r["from_id"] for r in perms if r["role"] == "OWNER" and not r["active"]]}
         return await self._q(go, transaction)
 

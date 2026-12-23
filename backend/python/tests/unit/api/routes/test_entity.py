@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from app.api.routes.entity import (
     TEAM_NAME_TAKEN,
     UserEmailUpdateRequest,
+    _owner_rules_allow,
     _validate_and_filter_owner_updates,
     _validate_owner_removal,
     create_team,
@@ -1440,6 +1441,20 @@ _REFUSALS = [
     pytest.param({"user-1": "OWNER", "d": "READER"}, {"name": "New", "removeUserIds": ["user-1"]},
                  "Cannot remove all owners from the team. At least one owner must remain.", id="remove_the_last_owner"),
 ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("inactive", "refused"), [(set(), False), ({"user-1"}, True)])
+async def test_an_owner_lowered_in_both_lists_is_one_owner_less(inactive: set[str], refused: bool) -> None:
+    graph = _TeamUpdateGraph({"user-1": "OWNER", "b": "OWNER"})
+    graph.inactive = inactive
+    change = [{"userId": "b", "role": "READER"}]
+    if refused:      # the owner who would stay is not active
+        with pytest.raises(HTTPException) as exc:
+            await _owner_rules_allow(graph, "team-1", [], change, MagicMock(), lowered=["b"])
+        assert exc.value.status_code == 400
+    else:
+        assert await _owner_rules_allow(graph, "team-1", [], change, MagicMock(), lowered=["b"]) == change
 
 
 class _PostgresShapedGraph(_TeamUpdateGraph):
