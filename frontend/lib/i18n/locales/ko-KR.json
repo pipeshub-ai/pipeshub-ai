@@ -7123,6 +7123,7 @@
     "resizePreview": "파일 미리보기 패널 크기 조정",
     "viewCitations": "인용 보기",
     "preview": "미리보기",
+    "tooLarge": "파일이 너무 커서 미리 볼 수 없습니다. 다운로드해서 여세요.",
     "fileDetails": "파일 세부 정보",
     "recordDetails": "레코드 세부 정보",
     "openNamedInSource": "{{name}}을(를) 원본에서 열기"

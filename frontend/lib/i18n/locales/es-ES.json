@@ -7243,6 +7243,7 @@
     "resizePreview": "Redimensionar el panel de vista previa",
     "viewCitations": "Ver las citas",
     "preview": "Vista previa",
+    "tooLarge": "Este archivo es demasiado grande para la vista previa. Descárgalo para abrirlo.",
     "fileDetails": "Detalles del archivo",
     "recordDetails": "Detalles del registro",
     "openNamedInSource": "Abrir {{name}} en el origen"
