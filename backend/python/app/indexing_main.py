@@ -9,7 +9,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequen
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast
 from uuid import uuid4
 
 import uvicorn
@@ -282,9 +282,12 @@ async def recover_in_progress_records(
     graph_provider: IGraphDBProvider,
     concurrency_manager: DistributedConcurrencyManager | None = None,
     coordination_runner: CoordinationRunner | None = None,
-) -> None:
+) -> Literal[False] | None:
     """
     Recover records left in IN_PROGRESS after a crash/restart.
+
+    Returns False when nothing ran because the recovery lease is held elsewhere,
+    so the caller can ask again soon; None after any other pass.
 
     Recovery is intentionally lightweight: it republishes each abandoned
     record and resets it to QUEUED under a per-record lease, then lets the
@@ -359,7 +362,7 @@ async def recover_in_progress_records(
             logger.warning(
                 "No producer available; stale-record recovery is deferred"
             )
-            return
+            return None
 
         if concurrency_manager is not None:
             recovery_lock_held = await concurrency_manager.try_acquire(
@@ -370,9 +373,9 @@ async def recover_in_progress_records(
             )
             if not recovery_lock_held:
                 logger.debug(
-                    "Another indexing replica is running stale-record recovery"
+                    "Another holder of the recovery lease is running; stale-record recovery did not run"
                 )
-                return
+                return False
 
             async def renew_recovery_lock() -> None:
                 while True:
@@ -1003,7 +1006,7 @@ async def recover_in_progress_records(
 
         if total_records == 0:
             logger.debug("No stale in-progress records to recover")
-            return
+            return None
 
         logger.info(
             f"Recovery complete. Processed {total_records} stale record(s): "
@@ -3193,6 +3196,12 @@ async def run_pdf_page_limit_audit_once(app_container: IndexingAppContainer, gra
             await lock.close()
 
 
+# How soon a pass that found the recovery lease held is tried again.
+RECOVERY_LEASE_RETRY_SECONDS = 5.0
+# How long the lease may be waited for before it is said once.
+RECOVERY_LEASE_WAIT_NOTICE_SECONDS = 900.0
+
+
 async def run_stale_recovery_loop(
     app_container: IndexingAppContainer,
     graph_provider: IGraphDBProvider,
@@ -3212,12 +3221,23 @@ async def run_stale_recovery_loop(
 
     # On its own timer, so a slow lap or a paused sweep never makes the published result stale.
     membership_task = spawn_detached(run_membership_publisher(app_container))
+    waited_for_lease = 0.0
     try:
         while True:
-            await recover_in_progress_records(app_container, graph_provider)
-            await asyncio.sleep(
-                max(1.0, messaging_env.stale_recovery_interval_seconds)
-            )
+            interval = max(1.0, messaging_env.stale_recovery_interval_seconds)
+            if await recover_in_progress_records(app_container, graph_provider) is False:
+                # Asked again soon, not an interval later: another holder of the lease on the same interval would be
+                # met again at the same point of every one of its passes, and this pass would not run for hours.
+                pause = min(interval, RECOVERY_LEASE_RETRY_SECONDS)
+                before, waited_for_lease = waited_for_lease, waited_for_lease + pause
+                if before < RECOVERY_LEASE_WAIT_NOTICE_SECONDS <= waited_for_lease:
+                    logger.warning(
+                        "Stale-record recovery has waited %.0fs for the recovery lease; stuck records are not being repaired by this replica",
+                        waited_for_lease,
+                    )
+            else:
+                pause, waited_for_lease = interval, 0.0
+            await asyncio.sleep(pause)
     finally:
         membership_task.cancel()
         await asyncio.gather(membership_task, return_exceptions=True)
