@@ -157,13 +157,21 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
 
       it('the same text written again is the same version: a regenerate or an edit with unchanged text keeps the revision', async () => {
         const w = await chat();
-        await repo.replaceMessage(w.answer, w.org, botMsg('the launch is on the 3rd'));
+        const said = (await repo.listMessages(w.s._id, { orgId: w.org })).find((r) => r.dto._id === w.answer)!.dto.createdAt;
+        await repo.replaceMessage(w.answer, w.org, botMsg('the launch is on the 3rd', { createdAt: new Date(said as Date) }));
         await repo.updateUserQueryContent(w.question, w.org, w.s._id, 'hi');
         const [q, a] = await repo.currentPartVersions(w.org, [w.question, w.answer]);
         expect([q?.contentRev, a?.contentRev]).to.deep.equal([0, 0]);
         expect(await kinds(w.org, w.s._id), 'no reader is told of unchanged text').to.deep.equal(['messages.added', 'messages.added']);
         await repo.updateUserQueryContent(w.question, w.org, w.s._id, 'hi again');
         expect((await versionOf(w.org, w.question))?.contentRev).to.equal(1);
+        expect((await kinds(w.org, w.s._id)).slice(2)).to.deep.equal(['messages.rewritten']);
+      });
+
+      it('the same text said at a new time (a regenerated answer) keeps its revision but tells readers keyed by that time (review of #8109)', async () => {
+        const w = await chat();
+        await repo.replaceMessage(w.answer, w.org, botMsg('the launch is on the 3rd', { createdAt: new Date(Date.now() + 60_000) }));
+        expect((await versionOf(w.org, w.answer))?.contentRev).to.equal(0);
         expect((await kinds(w.org, w.s._id)).slice(2)).to.deep.equal(['messages.rewritten']);
       });
 

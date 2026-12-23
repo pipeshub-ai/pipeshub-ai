@@ -87444,66 +87444,95 @@ paths:
         - Storage Configuration
       summary: Get current storage configuration
       description: |
-        Where the organization keeps uploaded files, for the admin's Storage settings page:
-        the storage type and the settings that name the place (an S3 bucket and region, an
-        Azure account and container, the local mount). Keys and secrets are never returned;
-        to change them, save the storage settings again.
+        Returns the active storage backend (Local, S3 or Azure Blob) and its settings, under
+        the field names the save takes, so an admin can see and change them. A stored
+        credential is never returned: the S3 access key ID and secret access key, the Azure
+        account key and an Azure connection string are each replaced by the placeholder
+        `****************` when one is stored, whatever the server's secret-hiding setting.
+        Send that placeholder back on a save to keep the stored credential.
+
+        Signed-in sessions only, like the save: a personal access token, an OAuth access token
+        or a service token is refused with `403`, whatever its scopes, because the answer names
+        the bucket, account and container.
 
         The request carries no parameters: the query string is not read.
       operationId: getStorageConfig
       security:
         - bearerAuth: []
-        - oauth2: [config:read]
       responses:
         '200':
-          description: The stored storage settings, without keys or secrets.
+          description: The stored storage settings, with every secret replaced by the placeholder.
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: false
-                properties:
-                  configured:
-                    type: boolean
-                    description: True when storage is set up but its settings are not this caller's to see; no other field is sent then.
-                  storageType:
-                    type: string
-                    enum: [local, s3, azureBlob]
-                  useIamRole:
-                    type: boolean
-                    description: S3 only. True when no access key is stored and the server's IAM role is used.
-                  region:
-                    type: string
-                    description: S3 only.
-                  bucketName:
-                    type: string
-                    description: S3 only.
-                  endpointProtocol:
-                    type: string
-                    description: Azure Blob only.
-                  accountName:
-                    type: string
-                    description: Azure Blob only.
-                  endpointSuffix:
-                    type: string
-                    description: Azure Blob only.
-                  containerName:
-                    type: string
-                    description: Azure Blob only.
-                  mountName:
-                    type: string
-                    description: Local only.
-                  baseUrl:
-                    type: string
-                    description: Local only.
-                  confirmPending:
-                    type: boolean
-                    description: Local only. True while no admin has saved the storage settings or finished the setup wizard.
+                oneOf:
+                  - type: object
+                    required: [storageType, useIamRole]
+                    properties:
+                      storageType:
+                        type: string
+                        enum: [s3]
+                      s3Region:
+                        type: string
+                      s3BucketName:
+                        type: string
+                      useIamRole:
+                        type: boolean
+                        description: True when no access key pair is stored, so storage authenticates with the IAM role of the pod or instance.
+                      s3AccessKeyId:
+                        type: string
+                        enum: ['****************']
+                        description: The placeholder, present when an access key pair is stored. Absent when `useIamRole` is true.
+                      s3SecretAccessKey:
+                        type: string
+                        enum: ['****************']
+                        description: The placeholder, present when a secret access key is stored.
+                  - type: object
+                    required: [storageType]
+                    properties:
+                      storageType:
+                        type: string
+                        enum: [azureBlob]
+                      endpointProtocol:
+                        type: string
+                        enum: [http, https]
+                      accountName:
+                        type: string
+                      endpointSuffix:
+                        type: string
+                      containerName:
+                        type: string
+                      accountKey:
+                        type: string
+                        enum: ['****************']
+                        description: The placeholder, present when an account key is stored.
+                      azureBlobConnectionString:
+                        type: string
+                        enum: ['****************']
+                        description: The placeholder, present when the settings were saved as a connection string (with `containerName`).
+                  - type: object
+                    required: [storageType]
+                    properties:
+                      storageType:
+                        type: string
+                        enum: [local]
+                      mountName:
+                        type: string
+                      baseUrl:
+                        type: string
+                      confirmPending:
+                        type: boolean
+                        description: True while no admin has saved the storage settings or finished the setup wizard, so the stored `local` is only the default the server started with.
+                  - type: object
+                    additionalProperties: false
+                    description: No settings are shown to this caller.
               example:
                 storageType: s3
+                s3Region: us-east-1
+                s3BucketName: acme-files
                 useIamRole: false
-                region: us-east-1
-                bucketName: pipeshub-files
+                s3AccessKeyId: '****************'
+                s3SecretAccessKey: '****************'
         '400':
           description: |
             The stored configuration has no storage type or lacks the settings for its type
@@ -87532,7 +87561,7 @@ paths:
           description: |
             The caller is not an admin of this organization
 
-            Also returned when the bearer token is an OAuth access token without the `config:read` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:read"), checked right after authentication; session tokens are never scope-checked.
+            Also returned to every caller that is not an interactive session (a personal access token, an OAuth access token or a service token), whatever its scopes: the session check runs before the `config:read` scope check (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted").
           content:
             application/json:
               schema:
@@ -87562,6 +87591,33 @@ paths:
         validates bucket access, upload, read, presigned URL generation (GET and PUT).
         If any capability check fails, the request is rejected with a 400 error containing
         detailed diagnostics per capability.
+
+        A credential sent as the placeholder `****************` (what the GET returns for a stored
+        credential) keeps the stored one, and only for the destination it was stored with:
+        - both `s3AccessKeyId` and `s3SecretAccessKey` as the placeholder keep the stored key pair,
+          and `s3SecretAccessKey` alone keeps the stored secret when `s3AccessKeyId` is the stored
+          access key ID; either only when `s3BucketName` and `s3Region` are the stored ones;
+        - `accountKey` keeps the stored key when `accountName`, `endpointSuffix`,
+          `endpointProtocol` and `containerName` are the stored ones;
+        - `azureBlobConnectionString` keeps a stored connection string when `containerName`
+          is the stored one.
+        Otherwise the save is refused with `400` and the message says what to enter again. The
+        placeholder in any other field is refused too. A save that keeps a stored credential is
+        written only if the stored settings did not change while it was checked; otherwise it is
+        refused with `409` ("The storage settings changed while this save was being checked.
+        Reload the page and save again."). When a kept S3 key pair fails the health check, the
+        message names the failed capabilities only, without the provider's text.
+
+        An Azure Blob save is checked too, by reading the container's properties:
+        - a container Azure says is not there yet (`404` with error code `ContainerNotFound`) is
+          saved: the storage service creates it on first use;
+        - any other answer that is not a success (a wrong key, any other `404`, any other status), or
+          a connection string no client can be built from, is refused with `400`;
+        - a check that gets no answer at all (the host cannot be reached, or it times out) is `503`.
+        A refused or unanswered check saves nothing.
+
+        Files already stored are not moved: after a change of storage type or location, files
+        saved before it are not served from the new location.
       operationId: createStorageConfig
       security:
         - bearerAuth: []
@@ -87799,6 +87855,8 @@ paths:
                     example: Storage configuration saved successfully
         '400':
           description: |
+            An Azure Blob save whose check Azure refuses (`HTTP_BAD_REQUEST`, "Azure Blob Storage did not accept these settings. Check the account name, account key, endpoint and container, then save again."); a container Azure reports as `ContainerNotFound` is not refused.
+
             Validation error or S3 health-check failure. When storageType is s3, a live
             capability check runs before saving. If any check fails, `message` names each
             failed capability and its reason.
@@ -87895,7 +87953,21 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/ConfigUnavailable'
+          description: |
+            Nothing was saved. Either the Azure Blob check got no answer (the host cannot be reached, or it
+            timed out), so the settings could not be checked: code `HTTP_SERVICE_UNAVAILABLE`, message
+            "Azure Blob Storage could not be reached to check these settings. Nothing was saved; try again.";
+            or the stored settings could not be read or written just now: code `CONFIG_STORE_UNAVAILABLE`,
+            `CONFIG_UNREADABLE` or `SECRET_KEY_MISMATCH`, as described for the shared `ConfigUnavailable` answer.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when the configuration store could not be reached.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   # -------------------- SMTP Configuration --------------------
   /configurationManager/smtpConfig:

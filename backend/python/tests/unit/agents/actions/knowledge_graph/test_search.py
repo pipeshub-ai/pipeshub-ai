@@ -416,13 +416,14 @@ class TestExecuteSearchFullPath:
     @patch("app.modules.agents.record_escalation.build_candidates")
     @patch("app.modules.agents.record_escalation.analyze_coverage", return_value={})
     @patch("app.modules.retrieval.context.renderer.build_message_content_array")
+    @patch("app.modules.retrieval.context.builder.enrich_records_with_address_links", new_callable=AsyncMock)
     @patch("app.modules.retrieval.context.builder.enrich_records_with_graph_context", new_callable=AsyncMock)
     @patch("app.modules.retrieval.context.builder.get_flattened_results", new_callable=AsyncMock)
     @patch("app.agents.actions.knowledge_graph.ops.search.BlobStorage")
     @patch("app.agents.actions.knowledge_graph.ops.search.get_record_id_shortener_if_enabled", return_value=None)
     @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
     async def test_with_results(self, mock_parse, mock_shortener, mock_blob,
-                                 mock_flatten, mock_enrich, mock_build_content,
+                                 mock_flatten, mock_enrich, mock_address_links, mock_build_content,
                                  mock_analyze, mock_build_cands, mock_render_cand,
                                  mock_render_note, mock_dedupe, mock_compose) -> None:
         search_result = {
