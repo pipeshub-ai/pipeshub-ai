@@ -33,6 +33,7 @@
  * more); any steps it gives back are cut again.
  */
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
+import type { ConnectionLimit } from '../../../libs/utils/connection-limit';
 import { withheldCitation } from '../../agent-harness/projection/citation-access';
 import { sharedNotFound } from '../../agent-harness/projection/audiences';
 import { LIVE_RECORD_ID_PREFIX } from '../../agent-harness/projection/citation-source';
@@ -216,12 +217,7 @@ export const beforeDeadline = async <T>(
   }
 };
 
-/** What a connected app (an OAuth app or a personal access token) may see. */
-export interface ConnectionLimit {
-  apps: string[];
-  recordGroups: string[];
-  records: string[];
-}
+export { connectionLimitOf } from '../../../libs/utils/connection-limit';
 
 /**
  * `connectionLimit`: the limit of the connected app the viewer reads through, `null` for none (a session, or an
@@ -243,28 +239,6 @@ export const viewerOf = (
   orgId: String(orgId),
   ...(connectionLimit !== undefined && { connectionLimit }),
 });
-
-const idList = (v: unknown): string[] =>
-  Array.isArray(v)
-    ? v.filter((i): i is string => typeof i === 'string' && i !== '')
-    : [];
-
-/**
- * The connected-app limit of an authenticated request's user: a personal access token's or an OAuth app's, `null`
- * when there is none. A limit of the wrong shape limits to nothing, never to everything.
- */
-export const connectionLimitOf = (user: unknown): ConnectionLimit | null => {
-  const u = user as
-    { knowledgeLimit?: unknown; oauthAppKnowledgeLimit?: unknown } | undefined;
-  const limit = u?.knowledgeLimit ?? u?.oauthAppKnowledgeLimit;
-  if (limit === undefined || limit === null) return null;
-  const l = (typeof limit === 'object' ? limit : {}) as Record<string, unknown>;
-  return {
-    apps: idList(l.apps),
-    recordGroups: idList(l.recordGroups),
-    records: idList(l.records),
-  };
-};
 
 /**
  * What the query service said about records and addresses. Kept across the

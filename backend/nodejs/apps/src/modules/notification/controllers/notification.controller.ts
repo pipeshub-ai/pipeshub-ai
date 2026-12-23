@@ -5,7 +5,7 @@ import {
   type NotificationRow,
   type NotificationScope,
 } from '../../../libs/repositories/notification';
-import { connectionLimitOf } from '../../enterprise_search/utils/viewer-redaction';
+import { connectionLimitOf } from '../../../libs/utils/connection-limit';
 import {
   buildTokenScopeFilter,
   clampPageSize,

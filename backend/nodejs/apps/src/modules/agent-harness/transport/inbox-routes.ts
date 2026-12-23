@@ -19,7 +19,7 @@ import {
   InboxFeedService,
   InboxScheduleNotFoundError,
 } from '../application/inbox-feed';
-import { connectionLimitOf } from '../../enterprise_search/utils/viewer-redaction';
+import { connectionLimitOf } from '../../../libs/utils/connection-limit';
 import type { OrgAdminCheck } from '../binders/inbox';
 import {
   AGENT_HARNESS_INBOX,
