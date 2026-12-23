@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Box, Button, Callout, Card, Flex, Heading, RadioCards, Select, Text } from '@radix-ui/themes';
+import { Box, Button, Callout, Card, Flex, Heading, IconButton, RadioCards, Select, Text } from '@radix-ui/themes';
+import Link from 'next/link';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { ExplorerStatus, SessionReason } from '../types';
@@ -34,7 +35,7 @@ export function SessionGate({ status, starting, ended, failed, onStart }: Sessio
     <Flex align="center" justify="center" style={{ height: '100%', padding: 'var(--space-4)', overflowY: 'auto' }}>
       <Card size="3" style={{ width: '100%', maxWidth: 560 }}>
         <Flex direction="column" gap="4">
-          <Flex align="center" gap="3">
+          <Flex align="start" gap="3">
             <Flex
               align="center"
               justify="center"
@@ -42,10 +43,16 @@ export function SessionGate({ status, starting, ended, failed, onStart }: Sessio
             >
               <MaterialIcon name="account_tree" size={22} color="var(--accent-11)" />
             </Flex>
-            <Box>
-              <Heading as="h1" size="5">{t('dataExplorer.title')}</Heading>
-              <Text size="2" color="gray">{t('dataExplorer.session.subtitle')}</Text>
+            <Box style={{ flex: 1, minWidth: 0 }}>
+              <Heading as="h1" size="5" weight="medium">{t('dataExplorer.title')}</Heading>
+              <Text as="p" size="2" color="gray">{t('dataExplorer.session.subtitle')}</Text>
             </Box>
+            {/* The page has no sidebar, so this is the way out. */}
+            <IconButton asChild variant="ghost" color="gray" size="2" style={{ margin: 0 }}>
+              <Link href="/chat/" aria-label={t('common.close')}>
+                <MaterialIcon name="close" size={18} color="var(--gray-11)" />
+              </Link>
+            </IconButton>
           </Flex>
 
           {ended ? (
@@ -65,7 +72,7 @@ export function SessionGate({ status, starting, ended, failed, onStart }: Sessio
               size="1"
             >
               {status.reasons.map((r) => (
-                <RadioCards.Item key={r} value={r} style={{ minHeight: 44 }}>
+                <RadioCards.Item key={r} value={r} style={{ minHeight: 44, alignItems: 'flex-start' }}>
                   <Flex direction="column" gap="1" width="100%">
                     <Text size="2" weight="medium">{t(`dataExplorer.reasons.${r}`)}</Text>
                     <Text size="1" color="gray">{t(`dataExplorer.reasons.${r}Hint`)}</Text>
@@ -87,8 +94,8 @@ export function SessionGate({ status, starting, ended, failed, onStart }: Sessio
                 </Select.Content>
               </Select.Root>
             </Flex>
-            <Button size="3" loading={starting} onClick={() => onStart(reason, Number(minutes))} style={{ minHeight: 44 }}>
-              <MaterialIcon name="play_arrow" size={18} />
+            <Button size="2" loading={starting} onClick={() => onStart(reason, Number(minutes))}>
+              <MaterialIcon name="play_arrow" size={16} />
               {t('dataExplorer.session.start')}
             </Button>
           </Flex>

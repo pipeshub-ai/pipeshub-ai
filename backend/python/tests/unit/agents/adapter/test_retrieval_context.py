@@ -217,6 +217,18 @@ class TestLedger:
 
         assert record.webUrl == "/record/r1"
 
+    @pytest.mark.parametrize("where", ["record_map", "metadata"])
+    def test_a_record_that_hides_its_source_link_is_reported_without_it(self, where: str) -> None:
+        block = _block("vr-1", 0)
+        record = {"id": "rec-1", "record_name": "item.pdf", "weburl": "https://console.example.com/bucket/item.pdf"}
+        if where == "record_map":
+            record["hide_weburl"] = True
+        else:
+            block["metadata"].update(webUrl="https://console.example.com/bucket/item.pdf", hideWeburl=True)
+        state = _state(final_results=[block], virtual_record_id_to_result={"vr-1": record})
+
+        assert RetrievalContextLedger().take_delta(state).records[0].webUrl is None
+
     def test_replaced_record_map_reports_records_without_blocks(self) -> None:
         ledger = RetrievalContextLedger()
         state = _state(final_results=[_block("vr-1", 0)])

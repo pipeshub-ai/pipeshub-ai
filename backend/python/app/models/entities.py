@@ -3,7 +3,7 @@ import builtins
 import json
 import logging
 import os
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, TypeVar
@@ -69,6 +69,11 @@ def read_access_rule(doc: dict) -> AccessRule:
             doc.get("_key") or doc.get("id"),
         )
         return AccessRule.RESTRICTED
+
+
+def shown_weburl(doc: Mapping[str, Any]) -> str | None:
+    """A stored record or group document's ``webUrl``; None unless ``hideWeburl`` is absent or false (any other value hides it)."""
+    return None if bool(doc.get("hideWeburl")) else doc.get("webUrl")
 
 
 def resolve_weburl(weburl: str | None, frontend_url: str | None) -> str | None:

@@ -98,6 +98,27 @@ describe('NotificationRow link', () => {
   );
 });
 
+describe('a press on the row, off its title', () => {
+  const row = () => document.querySelector('[data-ph-notification-row]') as HTMLElement;
+
+  it('opens the notice as its one link does, and reads it', () => {
+    const { onOpenLink, onMarkRead } = renderRow('/chat/?conversationId=abc');
+    fireEvent.click(row());
+    expect(onOpenLink).toHaveBeenCalledTimes(2);
+    expect(onMarkRead).toHaveBeenCalledTimes(2);
+    expect(screen.getAllByRole('link')).toHaveLength(1);
+  });
+
+  it('leaves the row its own buttons, and a selection of its text', () => {
+    const { onOpenLink } = renderRow('/chat/?conversationId=abc');
+    fireEvent.click(screen.getByRole('button', { name: 'archive', hidden: true }));
+    vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => 'Alice' } as Selection);
+    fireEvent.click(row());
+    expect(onOpenLink).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
+  });
+});
+
 describe('isExternalNotificationHref', () => {
   it.each([
     ['https://example.com/x', true],

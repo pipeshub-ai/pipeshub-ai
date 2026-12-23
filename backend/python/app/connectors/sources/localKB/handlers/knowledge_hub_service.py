@@ -284,8 +284,9 @@ class KnowledgeHubService:
         if self._cursor_secret is None:
             if self.config_service is None:
                 return None
+            # Cached, as the auth middleware reads it: this service is built per request, so its own copy never outlives one.
             secret_keys = await self.config_service.get_config(
-                config_node_constants.SECRET_KEYS.value
+                config_node_constants.SECRET_KEYS.value, use_cache=True
             )
             self._cursor_secret = derive_cursor_secret(
                 (secret_keys or {}).get("scopedJwtSecret")

@@ -549,7 +549,7 @@ class HierarchyMixin(PgBase):
                       AND NOT s.id = ANY($4::text[])""", org, connector_id, peids, keys, transaction=txn)
                 reparented = [{"record_id": r["record_id"], "record_group_id": r["gid"], "inherits": bool(r["inherits"]), "parent_external_id": r["peid"]}
                               for r in rows if r["gid"]]
-            refs = await deleted_record_taxonomy_refs(self, [r for r, _ in recs], self.logger)
+            refs = await deleted_record_taxonomy_refs(self, [r for r, _ in recs], self.logger, transaction=txn)
 
             async def go(tx: Tx) -> None:
                 if reparented:
@@ -582,7 +582,7 @@ class HierarchyMixin(PgBase):
         try:
             roots, recs = await self._inventory([record_id], None, [], None, include_trashed=False, live_only=True, transaction=txn)
             keys = [r["id"] for r, _ in recs]
-            refs = await deleted_record_taxonomy_refs(self, [r for r, _ in recs], self.logger)
+            refs = await deleted_record_taxonomy_refs(self, [r for r, _ in recs], self.logger, transaction=txn)
             await self._q(lambda tx: _remove_records(tx, org, keys), txn, write=True)
             if transaction is None:
                 await self.commit_transaction(txn)

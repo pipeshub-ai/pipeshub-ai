@@ -19,6 +19,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.sources.client.posthog.posthog import PostHogClient
 from app.sources.external.posthog.posthog import PostHogDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +134,7 @@ class PostHog:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"PostHog shutdown encountered an issue: {exc}")
+            logger.warning(f"PostHog shutdown encountered an issue: {error_text(exc)}")
 
     def _handle_response(
         self,
@@ -151,7 +152,7 @@ class PostHog:
                 error_msg = getattr(response, 'error', 'Unknown error')
                 return False, json.dumps({"error": error_msg})
         except Exception as e:
-            logger.error(f"Error handling response: {e}")
+            logger.error(f"Error handling response: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -213,7 +214,7 @@ class PostHog:
             )
             return self._handle_response(response, "Event captured successfully")
         except Exception as e:
-            logger.error(f"Error capturing event: {e}")
+            logger.error(f"Error capturing event: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -237,7 +238,7 @@ class PostHog:
             )
             return self._handle_response(response, "Event retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting event: {e}")
+            logger.error(f"Error getting event: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -261,7 +262,7 @@ class PostHog:
             )
             return self._handle_response(response, "Person retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting person: {e}")
+            logger.error(f"Error getting person: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -305,7 +306,7 @@ class PostHog:
             )
             return self._handle_response(response, "Person updated successfully")
         except Exception as e:
-            logger.error(f"Error updating person: {e}")
+            logger.error(f"Error updating person: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -329,7 +330,7 @@ class PostHog:
             )
             return self._handle_response(response, "Person deleted successfully")
         except Exception as e:
-            logger.error(f"Error deleting person: {e}")
+            logger.error(f"Error deleting person: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -409,5 +410,5 @@ class PostHog:
             )
             return self._handle_response(response, "Events search completed successfully")
         except Exception as e:
-            logger.error(f"Error searching events: {e}")
+            logger.error(f"Error searching events: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

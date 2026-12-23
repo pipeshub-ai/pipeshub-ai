@@ -49,7 +49,7 @@ from app.utils.chat_helpers import (
     live_record_ids,
 )
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.logger import create_logger
 from app.utils.not_indexed import record_metadata_lines
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -133,7 +133,7 @@ async def _apply_live_ticket_context_metadata(
                 logger.warning(
                     "Could not fetch ticket graph doc for live context on %s: %s",
                     record_key,
-                    str(e),
+                    error_text(e),
                 )
 
     record_instance = create_record_instance_from_dict(record, graph_doc)
@@ -214,14 +214,14 @@ async def _enrich_sql_table_with_fk_relations(
             record_id, RecordRelations.FOREIGN_KEY.value
         ))
     except Exception as e:
-        logger.warning("Could not fetch child record IDs for %s: %s", record_id, str(e))
+        logger.warning("Could not fetch child record IDs for %s: %s", record_id, error_text(e))
 
     try:
         fk_parent_ids = list(await graph_provider.get_parent_record_ids_by_relation_type(
             record_id, RecordRelations.FOREIGN_KEY.value
         ))
     except Exception as e:
-        logger.warning("Could not fetch parent record IDs for %s: %s", record_id, str(e))
+        logger.warning("Could not fetch parent record IDs for %s: %s", record_id, error_text(e))
 
     # A related table's id is shown only to a user who may open it, and only while
     # it is live: the trash keeps a dropped table's node and FK edges until the

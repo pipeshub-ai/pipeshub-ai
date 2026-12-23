@@ -170,7 +170,8 @@ class RetrievalContextLedger:
         record_id = _str_or_none(record.get("id") or meta.get("recordId"))
         # The frame reaches the reader: their link, never the stored one (a graph read's map holds it raw).
         web_url = answered_link(
-            record.get("weburl"), record.get("hide_weburl"), record.get("connector_name"), record_id,
+            # Hide flags combine: the hit's own flag hides the link too.
+            record.get("weburl"), record.get("hide_weburl") or meta.get("hideWeburl"), record.get("connector_name"), record_id,
             connector_id=record.get("connector_id"),
         ) if record else answered_link(meta.get("webUrl"), meta.get("hideWeburl"), meta.get("connector"), record_id,
                                        connector_id=meta.get("connectorId"))

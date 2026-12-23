@@ -20,6 +20,7 @@ from app.modules.retrieval.retrieval_service import (
     PERMISSION_CHECK_UNAVAILABLE_MESSAGE,
     RetrievalService,
 )
+from app.modules.transformers.blob_storage import StorageDocumentNotFoundError
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.services.vector_db.search_retry import VectorSearchUnavailableError
 from app.utils.chat_helpers import attach_connector_instance_names
@@ -2294,6 +2295,34 @@ class TestSearchWithFilters:
         assert "table row content" in contents
         assert "text result" in contents
 
+    @pytest.mark.asyncio
+    async def test_a_record_whose_stored_file_is_gone_is_left_out(
+        self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock
+    ) -> None:
+        """One lost file must not fail a search for everybody whose hits include that record."""
+        mock_graph_provider.get_accessible_virtual_record_ids.return_value = {"vr1": "rec1", "vr2": "rec2"}
+        mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "u@t.com"}
+        mock_graph_provider.get_records_by_record_ids.return_value = [
+            {"_key": f"rec{n}", "virtualRecordId": f"vr{n}", "origin": "UPLOAD", "recordName": f"Doc {n}",
+             "webUrl": "https://example.com/doc", "mimeType": "application/pdf"}
+            for n in (1, 2)
+        ]
+        retrieval_service._execute_parallel_searches = AsyncMock(return_value=[
+            {"score": 0.9, "content": "gone", "citationType": "vectordb|document",
+             "metadata": {"virtualRecordId": "vr1", "orgId": "o1", "isBlockGroup": True}},
+            {"score": 0.8, "content": "still here", "citationType": "vectordb|document",
+             "metadata": {"virtualRecordId": "vr2", "orgId": "o1", "origin": "UPLOAD", "recordName": "Doc 2",
+                          "recordId": "rec2", "mimeType": "application/pdf"}},
+        ])
+        gone = AsyncMock(side_effect=StorageDocumentNotFoundError("404"))
+        with patch("app.modules.retrieval.retrieval_service.get_record", new=gone):
+            result = await retrieval_service.search_with_filters(
+                queries=["test"], user_id="u1", org_id="o1", knowledge_search=True,
+            )
+        gone.assert_awaited()
+        assert result["status"] == "success"
+        assert [sr["content"] for sr in result["searchResults"]] == ["still here"]
+
     async def _knowledge_search_over_a_thread(
         self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,
         *, passages: int, hit: int | list[int] | dict[int, float] | None, group_index: int | None = None,
@@ -2405,6 +2434,7 @@ class TestSearchWithFilters:
             {"id": "other", "isFile": True, "mimeType": "text/plain"},
             {"id": "folder-1", "isFile": False, "mimeType": "application/vnd.folder"},
         ])
+        mock_graph_provider.org_node_kinds = AsyncMock(side_effect=lambda org, ids: dict.fromkeys(ids, "records"))
         resolve = TestPeopleAndTypeFilters._people_scope({"vr1"})
         described = AsyncMock()
         with _engine_with(resolve, readable={"vr1": "rec1"}), \
@@ -2460,6 +2490,73 @@ class TestSearchWithFilters:
             assert await admit({"rec2"}) == {"rec2"}
 
         assert built.call_args.args[0] == expected
+
+    @staticmethod
+    def _graph_with_an_unindexed_link() -> MagicMock:
+        """org o1's record "queued" (not indexed when the scope was read, by the person) and "other" (not by them)."""
+        graph = MagicMock()
+        graph.org_node_kinds = AsyncMock(side_effect=lambda org, ids: {i: "records" for i in ids if org == "o1"})
+        graph.get_nodes_by_field_in = AsyncMock(side_effect=lambda _c, _f, ids, **_k: [
+            {"id": i, "isFile": True, "mimeType": "text/html"} for i in ids
+        ])
+        graph.get_record_ids_matching = AsyncMock(side_effect=lambda ids, org, *, people: frozenset(
+            i for i in ids if i == "queued" and org == "o1" and people == [{"userIds": ["u-dom"]}]
+        ))
+        return graph
+
+    @pytest.mark.asyncio
+    async def test_a_linked_record_not_indexed_yet_by_the_people_is_named(self) -> None:
+        """A hit's link to a record of the person that was not indexed when the scope was read: named, as the
+        knowledge tools admit it (asked about with the engine's own person refs); another author's stays out."""
+        from app.modules.retrieval.allowed_scope import Scope
+        from app.modules.retrieval.retrieval_service import _links_admission
+
+        graph = self._graph_with_an_unindexed_link()
+        scope = Scope(accessible={"vr1": "rec1"}, people_filtered=True, people_refs=({"userIds": ["u-dom"]},))
+        admit = _links_admission({"people": _PEOPLE}, scope, graph, "o1")
+        assert await admit({"rec1", "queued", "other"}) == {"rec1", "queued"}
+        asked = graph.get_record_ids_matching.await_args
+        assert sorted(asked.args[0]) == ["other", "queued"] and asked.args[1] == "o1"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scope_fields", [
+        {"caller_checked": True, "people_refs": ({"userIds": ["u-dom"]},)},  # on a caller's behalf: the scope decides
+        {"people_refs": None},  # no refs carried (a scope built before them): the scope decides
+    ])
+    async def test_a_linked_record_the_scope_misses_is_not_asked_about_without_refs_for_the_reader(
+        self, scope_fields: dict,
+    ) -> None:
+        from app.modules.retrieval.allowed_scope import Scope
+        from app.modules.retrieval.retrieval_service import _links_admission
+
+        graph = self._graph_with_an_unindexed_link()
+        scope = Scope(accessible={"vr1": "rec1"}, people_filtered=True, **scope_fields)
+        admit = _links_admission({"people": _PEOPLE}, scope, graph, "o1")
+        assert await admit({"rec1", "queued"}) == {"rec1"}
+        graph.get_record_ids_matching.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_search_scope_carries_the_person_refs_it_matched(
+        self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,
+    ) -> None:
+        retrieval_service.publications = MagicMock(enabled=AsyncMock(return_value=False))
+        mock_graph_provider.record_filter_indexes_ready = AsyncMock(return_value=True)
+        mock_graph_provider.org_node_kinds = AsyncMock(side_effect=lambda org, ids: dict.fromkeys(ids, "records"))
+        mock_graph_provider.get_nodes_by_field_in = AsyncMock(return_value=[])
+        mock_graph_provider.get_record_ids_matching = AsyncMock(return_value=frozenset({"queued"}))
+        resolve = TestPeopleAndTypeFilters._people_scope({"vr1"})
+        described = AsyncMock()
+        with _engine_with(resolve, readable={"vr1": "rec1"}), \
+             patch("app.modules.retrieval.retrieval_service.describe_search_records", new=described):
+            await self._knowledge_search_over_a_thread(
+                retrieval_service, mock_graph_provider, passages=4, hit=2, filter_groups={"people": _PEOPLE},
+            )
+        mock_graph_provider.get_nodes_by_field_in = AsyncMock(return_value=[
+            {"id": "queued", "isFile": True, "mimeType": "text/html"},
+        ])
+        admit = described.await_args.kwargs["admit_ids"]
+        assert await admit({"rec1", "queued"}) == {"rec1", "queued"}
+        assert mock_graph_provider.get_record_ids_matching.await_args.kwargs["people"]
 
     @pytest.mark.asyncio
     async def test_search_api_records_carry_status_and_links(

@@ -168,7 +168,8 @@ _FRONTIER_CHAR_CEILINGS: dict[str, int] = {
     "composed_agents":      12_050,
     "service_only":          6_150,
     "lazy_with_pinned":     13_100,
-    "kb_with_full_record":  12_250,
+    # 12,276 with the search-again rule and the citation link rule.
+    "kb_with_full_record":  12_400,
     # Both measured 11,894 on main (no worked traces, same gated section) → ~4%;
     # 12,467 with the find_records_by_person routing line → ~3%.
     "lazy_with_bound_codegraph":      12_850,

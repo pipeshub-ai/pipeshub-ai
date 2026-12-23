@@ -124,6 +124,7 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.services.model_identity.boundary import principal_from_request_user
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
+from app.utils.error_class import error_text
 from app.utils.user_messages import action_failed
 
 router = APIRouter(tags=["Search"])
@@ -579,7 +580,7 @@ async def records_by_entities(
             await hide_record_parents_outside_connection(request, graph_provider, org_id, user_id, results)
             hide_record_source_paths(request, results)
         except Exception as exc:
-            logger.error("records by entities: search failed: %s", exc, exc_info=True)
+            logger.error("records by entities: search failed: %s", error_text(exc), exc_info=True)
             raise HTTPException(status_code=500, detail=action_failed("search these records")) from exc
 
     status_code = results.get("status_code", 500)
