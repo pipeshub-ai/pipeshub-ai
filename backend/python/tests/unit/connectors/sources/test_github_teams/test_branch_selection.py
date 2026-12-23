@@ -192,7 +192,7 @@ class TestSyncRouting:
         sync._full_sync.assert_not_awaited()
         sync._incremental_sync.assert_not_awaited()
         c.record_sync_point.update_sync_point.assert_not_awaited()
-        assert "does not exist" in c.logger.error.call_args.args[0]
+        assert "does not exist" in c.logger.warning.call_args.args[0]
 
 
 class TestLinksAndStreaming:

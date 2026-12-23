@@ -57,9 +57,9 @@ def _real_logger(c: MagicMock) -> MagicMock:
     return c
 
 
-def _refusals(c: MagicMock) -> str:
-    """The text of the ERROR records the run logged."""
-    return "\n".join(r.getMessage() for r in c._log_records.records if r.levelno == logging.ERROR)
+def _refusals(c: MagicMock, level: int = logging.ERROR) -> str:
+    """The text of the records the run logged at ``level``."""
+    return "\n".join(r.getMessage() for r in c._log_records.records if r.levelno == level)
 
 
 def _filters(*, pins: list[str] | None = None, includes: list[str] | None = None, excludes: list[str] | None = None) -> FilterCollection:
@@ -343,7 +343,7 @@ class TestIncludeRuns:
 
         sync._full_sync.assert_not_awaited()
         sync._incremental_sync.assert_not_awaited()
-        assert "Include paths" in _refusals(c)
+        assert "Include paths" in _refusals(c, logging.WARNING)
 
 
 def _tree(*paths: str) -> SimpleNamespace:
@@ -779,7 +779,7 @@ class TestAnUnreadableStoredEntry:
 
         c.data_source.get_branch.assert_not_awaited()
         sync._full_sync.assert_not_awaited()
-        assert "`:`" in _refusals(c)
+        assert "`:`" in _refusals(c, logging.WARNING)
         assert await sync.run(make_repo(repo_id=2002, name="other")) is True  # another repository is untouched
 
 

@@ -289,7 +289,7 @@ async def test_a_dead_token_sends_exactly_one_notice_end_to_end() -> None:
 
 
 @pytest.mark.parametrize("status", [401, 500])
-async def test_a_failed_member_listing_is_an_error(status: int) -> None:
+async def test_a_failed_member_listing_is_no_success_and_a_warning(status: int) -> None:
     c = make_mock_connector()
     c.runtime.ds_call = AsyncMock(return_value=GitHubResponse(success=False, error="no", status_code=status))
     users = UsersSync(c)
@@ -297,7 +297,8 @@ async def test_a_failed_member_listing_is_an_error(status: int) -> None:
     _found, any_success = await users._discover_principals(["acme"])
 
     assert any_success is False
-    c.logger.error.assert_called_once()
+    assert len([w for w in c.logger.warning.call_args_list if "Failed to list members" in w.args[0]]) == 1
+    c.logger.error.assert_not_called()
 
 
 async def test_a_token_replaced_while_the_refusal_was_checked_does_not_stop_the_run() -> None:

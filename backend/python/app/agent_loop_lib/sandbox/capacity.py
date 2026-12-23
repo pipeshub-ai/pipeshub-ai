@@ -43,6 +43,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from app.core.org_context import spawn_detached
+from app.sandbox.docker_proxy import ENV_CALLER_TOKEN
 from app.services.resource_governor.shared_slots import sandbox_state_directory
 
 if TYPE_CHECKING:
@@ -840,8 +841,6 @@ def _holds_proxy_credential() -> bool:
     """Whether this process has its own credential for the Docker proxy. An
     install moved to the broker by hand may still have one, and the proxy then
     still answers the live limit's same-machine check."""
-    from app.sandbox.docker_proxy import ENV_CALLER_TOKEN
-
     return bool((os.environ.get(ENV_CALLER_TOKEN) or "").strip())
 
 
