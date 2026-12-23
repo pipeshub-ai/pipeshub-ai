@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 
@@ -95,6 +95,30 @@ describe('RecordViewShell reindex', () => {
     renderShell();
     expect(await screen.findByRole('button', { name: /Delete record/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Retry indexing|Force reindex|Reindex|Start indexing/ })).toBeNull();
+  });
+
+  it('keeps reading the record while it is queued, until it is done', async () => {
+    env.status = 'FAILED';
+    const getRecordDetails = KnowledgeBaseApi.getRecordDetails as unknown as ReturnType<typeof vi.fn>;
+    renderShell();
+    const retry = await screen.findByRole('button', { name: 'Retry indexing' });
+    vi.useFakeTimers();
+    try {
+      env.status = 'QUEUED';
+      fireEvent.click(retry);
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(screen.queryByRole('button', { name: 'Force reindex' })).toBeNull();
+
+      env.status = 'COMPLETED'; // done long after the click: no reload is needed to see it
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(screen.getByRole('button', { name: 'Force reindex' })).toBeTruthy();
+
+      const reads = getRecordDetails.mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(120_000));
+      expect(getRecordDetails).toHaveBeenCalledTimes(reads);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a refused reindex says why under its title: the call is quiet, so this toast is the only one", async () => {
