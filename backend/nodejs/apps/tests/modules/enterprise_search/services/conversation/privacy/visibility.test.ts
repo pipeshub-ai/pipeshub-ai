@@ -2265,6 +2265,26 @@ describe('the reader check: who may see an answer', () => {
       expect(shown.content).to.not.include('R')
       expect(shown).to.not.have.property('errorCode')
     })
+
+    it('an answer removed with a deleted source says so before any lack of access, and gives nothing else', async () => {
+      const removed = answer('', {
+        sourceRemoved: true,
+        citations: [{ citationId: 'c1' }],
+        parts: [{ type: 'tool_call', resultSummary: 'R-step' }],
+      }, { direct: { records: [R] } })
+      const told = { content: "You can't see this answer. A source it used was deleted.", sourceRemoved: true, answerHidden: { redacted: true, reason: 'deleted' } }
+      // The removal takes the label's sources away, so the label alone reads as no access.
+      const row = { ...removed, provenance: null }
+      const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
+      const bob = await readerView(reader(BOB), session, [row], { deps: world([row]).deps, member: true, perRecordView })
+      expect(bob.rows[0]).to.deep.equal({ ...hiddenView(row), ...told })
+      expect(hiddenRowFor(row, { verdict: 'unchecked' }, { userId: BOB })).to.deep.equal({ ...hiddenView(row), ...told })
+      // Only the mark itself counts, never an older object value.
+      const old = { ...row, sourceRemoved: { scope: 'whole' } }
+      const shown = hiddenRowFor(old, { verdict: 'hidden', reason: 'label_missing' }, { userId: BOB })
+      expect(shown.answerHidden).to.deep.equal({ redacted: true, reason: 'no_access' })
+      expect(shown).to.not.have.property('sourceRemoved')
+    })
   })
 
   describe("someone else's failed run in a chat", () => {
