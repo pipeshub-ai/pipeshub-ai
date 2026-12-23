@@ -7107,8 +7107,8 @@ else
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
   prefetch_private_models
-  no_build_when_images_cached "$_DO_PULL"
   info "Starting containers..."
+  no_build_when_images_cached "$_DO_PULL"
   prepare_local_model_server
   if ! compose_up_with_mongo_heal "up"; then
     update_helper --remove-if-off
