@@ -113,17 +113,9 @@ describe("a turn whose sender can't open a source of an earlier answer now", () 
     const { submit } = world(sinon.stub().resolves(null));
     const pinned = await submit('first', { pinnedHistory: TURNS });
     expect(pinned.run.sourcesGiven).to.equal(undefined);
-    const command = await submit('second', {
-      input: {
-        query: '/run ls',
-        recordIds: [],
-        filters: {},
-        attachments: [],
-        model: { chatMode: 'auto' },
-        sandboxCommand: { argv: ['ls'] },
-      } as never,
-    }).catch(() => undefined);
-    expect(command?.run.sourcesGiven).to.equal(undefined);
+    const command = await submit('second', { input: RUN_LS });
+    expect(command.run.requires?.features).to.include('sandbox_command');
+    expect(command.run.sourcesGiven).to.equal(undefined);
   });
 
   const RUN_LS = {
