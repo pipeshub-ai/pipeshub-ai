@@ -10820,7 +10820,7 @@
       "title": "Delete organization",
       "deleteLabel": "Delete {{org}}",
       "deleteButton": "Delete organization…",
-      "descriptionNow": "Deletes {{org}} and its data for everyone, at once. This can't be undone.",
+      "descriptionNow": "Ends everyone's access to {{org}} at once. This can't be undone. Its data is erased later, and only if erasing is turned on for this server.",
       "deleteNow": "Everyone is signed out at once, and nobody can cancel it."
     },
     "dialog": {
@@ -10832,7 +10832,7 @@
       "failed": "Couldn't delete the organization",
       "nameMismatch": "The name you typed doesn't match. Nothing was deleted.",
       "typedMismatch": "Doesn't match the organization name",
-      "deletedNow": "As soon as you confirm, everyone is signed out and can't sign in, including you, and {{org}} and its data are deleted at once. This can't be undone."
+      "deletedNow": "As soon as you confirm, everyone is signed out and can't sign in, including you. This can't be undone. The stored data of {{org}} is erased later: after a waiting period (30 days by default), and only if erasing is turned on for this server."
     }
   },
   "agentTransfer": {

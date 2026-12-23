@@ -11082,7 +11082,7 @@
       "title": "Smazat organizaci",
       "deleteLabel": "Smazat {{org}}",
       "deleteButton": "Smazat organizaci…",
-      "descriptionNow": "Smaže {{org}} a její data pro všechny, okamžitě. Nelze to vrátit zpět.",
+      "descriptionNow": "Okamžitě ukončí všem přístup k {{org}}. Nelze to vrátit zpět. Data se vymažou později, a jen pokud je mazání na tomto serveru zapnuté.",
       "deleteNow": "Všichni budou okamžitě odhlášeni a nikdo to nemůže zrušit."
     },
     "dialog": {
@@ -11094,7 +11094,7 @@
       "failed": "Organizaci se nepodařilo smazat",
       "nameMismatch": "Zadaný název nesouhlasí. Nic nebylo smazáno.",
       "typedMismatch": "Neshoduje se s názvem organizace",
-      "deletedNow": "Jakmile potvrdíte, všichni budou odhlášeni a nebudou se moci přihlásit, ani vy, a {{org}} se svými daty se okamžitě smaže. Nelze to vrátit zpět."
+      "deletedNow": "Jakmile potvrdíte, všichni budou odhlášeni a nebudou se moci přihlásit, ani vy. Nelze to vrátit zpět. Uložená data {{org}} se vymažou později: po čekací době (ve výchozím nastavení 30 dní), a jen pokud je mazání na tomto serveru zapnuté."
     }
   },
   "agentTransfer": {

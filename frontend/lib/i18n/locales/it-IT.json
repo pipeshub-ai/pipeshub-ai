@@ -10985,7 +10985,7 @@
       "title": "Elimina organizzazione",
       "deleteLabel": "Elimina {{org}}",
       "deleteButton": "Elimina organizzazione…",
-      "descriptionNow": "Elimina {{org}} e i suoi dati per tutti, immediatamente. L'operazione non può essere annullata.",
+      "descriptionNow": "Interrompe immediatamente l'accesso di tutti a {{org}}. L'operazione non può essere annullata. I dati vengono cancellati più tardi, e solo se la cancellazione è attiva su questo server.",
       "deleteNow": "Tutti vengono disconnessi immediatamente e nessuno può annullare l'operazione."
     },
     "dialog": {
@@ -10997,7 +10997,7 @@
       "failed": "Impossibile eliminare l'organizzazione",
       "nameMismatch": "Il nome digitato non corrisponde. Non è stato eliminato nulla.",
       "typedMismatch": "Non corrisponde al nome dell'organizzazione",
-      "deletedNow": "Appena confermi, tutti vengono disconnessi e non possono accedere, te compreso, e {{org}} e i suoi dati vengono eliminati immediatamente. L'operazione non può essere annullata."
+      "deletedNow": "Appena confermi, tutti vengono disconnessi e non possono accedere, te compreso. L'operazione non può essere annullata. I dati salvati di {{org}} vengono cancellati più tardi: dopo un periodo di attesa (30 giorni per impostazione predefinita) e solo se la cancellazione è attiva su questo server."
     }
   },
   "agentTransfer": {

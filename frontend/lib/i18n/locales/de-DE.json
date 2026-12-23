@@ -10756,7 +10756,7 @@
       "title": "Organisation löschen",
       "deleteLabel": "{{org}} löschen",
       "deleteButton": "Organisation löschen…",
-      "descriptionNow": "Löscht {{org}} und ihre Daten sofort für alle. Das lässt sich nicht rückgängig machen.",
+      "descriptionNow": "Beendet sofort den Zugriff aller auf {{org}}. Das lässt sich nicht rückgängig machen. Die Daten werden später gelöscht, und nur, wenn das Löschen auf diesem Server eingeschaltet ist.",
       "deleteNow": "Alle werden sofort abgemeldet, und niemand kann es abbrechen."
     },
     "dialog": {
@@ -10768,7 +10768,7 @@
       "failed": "Die Organisation konnte nicht gelöscht werden",
       "nameMismatch": "Der eingegebene Name stimmt nicht. Es wurde nichts gelöscht.",
       "typedMismatch": "Stimmt nicht mit dem Namen der Organisation überein",
-      "deletedNow": "Sobald du bestätigst, werden alle abgemeldet und können sich nicht mehr anmelden, auch du, und {{org}} wird mit ihren Daten sofort gelöscht. Das lässt sich nicht rückgängig machen."
+      "deletedNow": "Sobald du bestätigst, werden alle abgemeldet und können sich nicht mehr anmelden, auch du. Das lässt sich nicht rückgängig machen. Die gespeicherten Daten von {{org}} werden später gelöscht: nach einer Wartezeit (standardmäßig 30 Tage) und nur, wenn das Löschen auf diesem Server eingeschaltet ist."
     }
   },
   "agentTransfer": {
