@@ -677,6 +677,16 @@ class TestRecordDownloadLinksAreRemembered:
         out = await self._connector_refusal(_upload_record(origin=OriginTypes.CONNECTOR), down)
         assert (out.error_code, out.end_fields["reason"]) == ("unavailable", "connector_check_failed")
 
+    async def test_a_connector_read_that_fails_quietly_is_not_read_as_removed(self) -> None:
+        """The providers answer None for a failed read unless asked to raise: the check asks, so an outage is not a deletion."""
+
+        async def provider_like(_key: str, _collection: str, _transaction: object = None, *, raise_on_error: bool = False) -> None:
+            if raise_on_error:
+                raise TimeoutError("graph down")
+
+        out = await self._connector_refusal(_upload_record(origin=OriginTypes.CONNECTOR), AsyncMock(side_effect=provider_like))
+        assert (out.error_code, out.end_fields["reason"]) == ("unavailable", "connector_check_failed")
+
     async def test_a_failed_stream_link_is_refused_as_unavailable(self) -> None:
         blob = _connector_blob()
         blob.get_record_stream_url = AsyncMock(side_effect=TimeoutError("config down"))

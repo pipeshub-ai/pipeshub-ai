@@ -88,7 +88,7 @@ async def _not_downloadable(record: Any, graph_provider: Any, blob_store: Any) -
             **({"source_url": source_url} if source_url else {}),
         )
     try:
-        app = await graph_provider.get_document(record.connector_id, CollectionNames.APPS.value)
+        app = await graph_provider.get_document(record.connector_id, CollectionNames.APPS.value, raise_on_error=True)
     except Exception as exc:
         log_failure(logger, "artifact.download_url.failed", exc, record_id=getattr(record, "id", None), step="connector", include_error_text=False)
         return _refused("Failed to check this record's connector", "unavailable", "connector_check_failed", classify_error(exc))
