@@ -34990,7 +34990,8 @@ paths:
       - AI Models Providers
       summary: Remove a file from a vector store (OpenAI-compatible)
       description: 'OpenAI `DELETE /v1/vector_stores/{vector_store_id}/files/{file_id}`: deletes the record
-        that holds it in the collection (the copy, for a copied file). Needs `kb:delete`. By the id it was
+        that holds it in the collection (the copy, for a copied file). OpenAI only removes the file from the
+        store; here a file that lives in the collection itself is deleted, however it was added. Needs `kb:delete`. By the id it was
         added with, a copy is deleted only when its content is the same as the original file''s. When it is
         not certain that a file is the copy made for this id, nothing is deleted and the answer is 409:
         delete it by its id from `GET .../files`. This is so for a copy made by an earlier version, a
