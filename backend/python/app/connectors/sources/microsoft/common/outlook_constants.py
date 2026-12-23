@@ -134,6 +134,12 @@ class OutlookSyncConfig:
     USER_GROUPS_SYNC_BATCH_SIZE = 10
     # Requests per second across one connector's Graph calls (same budget as the Azure connectors).
     GRAPH_RATE_LIMIT = 50
+    # Outlook serves this many requests at once per app and mailbox, and answers the next one 429
+    # (learn.microsoft.com/graph/throttling-limits, MailboxConcurrency).
+    MAX_CALLS_PER_MAILBOX = 4
+    # A call that waited this long for its mailbox is sent anyway, so slow readers cannot stall a mailbox.
+    # Below the 120 s the indexing service waits for a stream's first byte.
+    MAILBOX_SLOT_WAIT_SECONDS = 60
     # An attachment above this is saved as a record but not indexed automatically.
     MAX_INDEXED_ATTACHMENT_BYTES = 25 * 1024 * 1024
     ATTACHMENT_CHUNK_SIZE = 1024 * 1024
