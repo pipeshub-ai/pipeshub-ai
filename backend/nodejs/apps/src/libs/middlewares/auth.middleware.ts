@@ -9,7 +9,10 @@ import {
 import { orgLifecycle } from '../org-lifecycle';
 import { Logger } from '../services/logger.service';
 import { AuthenticatedServiceRequest, AuthenticatedUserRequest } from './types';
-import { AuthTokenService } from '../services/authtoken.service';
+import {
+  AuthTokenService,
+  unverifiedClaims,
+} from '../services/authtoken.service';
 import { inject, injectable } from 'inversify';
 import {
   getActivityRepository,
@@ -130,7 +133,7 @@ export class AuthMiddleware {
       }
 
       // peek at the token payload to determine token type
-      const rawDecoded = jwt.decode(token) as Record<string, any> | null;
+      const rawDecoded = unverifiedClaims(token);
 
       if (!this.isOAuthToken(rawDecoded)) {
         // authenticate regular token

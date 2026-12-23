@@ -858,6 +858,21 @@ describe('AuthMiddleware', () => {
       })
     }
 
+    it('answers 401, not a server error, for a token whose payload is not JSON', async () => {
+      tokenService.verifyToken.rejects(new UnauthorizedError('Invalid token'))
+      const [header, , signature] = jwt.sign({ userId: 'user1' }, 'test-secret').split('.')
+      const damaged = `${header}.${Buffer.from('{"userId":"us\u0001').toString('base64url')}.${signature}`
+      const next = createMockNext()
+
+      await authMiddleware.authenticate(
+        createMockRequest({ headers: { authorization: `Bearer ${damaged}` } }),
+        createMockResponse(),
+        next,
+      )
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+    })
+
     it('should route a phpat_-prefixed personal access token to OAuth auth, not regular auth', async () => {
       // Deliberately does not stub jwt.decode — this exercises the real
       // type-detection peek in authenticate(), which is what missed the
