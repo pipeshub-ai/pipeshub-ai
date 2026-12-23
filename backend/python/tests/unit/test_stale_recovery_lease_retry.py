@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -50,6 +52,7 @@ async def _run(monkeypatch: pytest.MonkeyPatch, held, *, until: float = HOUR) ->
     monkeypatch.setenv("STALE_INDEXING_RECOVERY_STARTUP_GRACE_SECONDS", "0")
     monkeypatch.setattr(indexing_main, "run_membership_publisher", AsyncMock())
     clock = Clock()
+    monkeypatch.setattr(indexing_main, "time", SimpleNamespace(monotonic=lambda: clock.now, time=time.time))
     leases = Leases(clock, held)
     consumer = MagicMock(spec=["concurrency_manager"])
     consumer.concurrency_manager = leases
@@ -98,4 +101,5 @@ async def test_a_free_lease_keeps_the_interval_between_passes(monkeypatch: pytes
 async def test_a_lease_never_given_up_is_said_once(monkeypatch: pytest.MonkeyPatch) -> None:
     leases, _, logger = await _run(monkeypatch, lambda now: True)
 
-    assert leases.granted == [] and len(_waits_said(logger)) == 1
+    [said] = _waits_said(logger)
+    assert leases.granted == [] and said.args[1] == indexing_main.RECOVERY_LEASE_WAIT_NOTICE_SECONDS

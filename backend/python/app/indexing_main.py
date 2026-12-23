@@ -3221,7 +3221,8 @@ async def run_stale_recovery_loop(
 
     # On its own timer, so a slow lap or a paused sweep never makes the published result stale.
     membership_task = spawn_detached(run_membership_publisher(app_container))
-    waited_for_lease = 0.0
+    refused_since: float | None = None
+    wait_said = False
     try:
         while True:
             interval = max(1.0, messaging_env.stale_recovery_interval_seconds)
@@ -3229,14 +3230,16 @@ async def run_stale_recovery_loop(
                 # Asked again soon, not an interval later: another holder of the lease on the same interval would be
                 # met again at the same point of every one of its passes, and this pass would not run for hours.
                 pause = min(interval, RECOVERY_LEASE_RETRY_SECONDS)
-                before, waited_for_lease = waited_for_lease, waited_for_lease + pause
-                if before < RECOVERY_LEASE_WAIT_NOTICE_SECONDS <= waited_for_lease:
+                now = time.monotonic()
+                refused_since = now if refused_since is None else refused_since
+                if not wait_said and now - refused_since >= RECOVERY_LEASE_WAIT_NOTICE_SECONDS:
+                    wait_said = True
                     logger.warning(
                         "Stale-record recovery has waited %.0fs for the recovery lease; stuck records are not being repaired by this replica",
-                        waited_for_lease,
+                        now - refused_since,
                     )
             else:
-                pause, waited_for_lease = interval, 0.0
+                pause, refused_since, wait_said = interval, None, False
             await asyncio.sleep(pause)
     finally:
         membership_task.cancel()
