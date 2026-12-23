@@ -1270,6 +1270,14 @@ export const readingAgentsOf = (
 };
 
 /**
+ * A copy of another person's answer whose label names what a service agent read as itself. One made before copies said so
+ * (`sourcesOfCopy`) keeps that word alone: what it read was the agent's.
+ */
+export const isCopyOfAgents = (m: object): boolean =>
+  (m as { copied?: unknown }).copied === true &&
+  (readAsServiceAgent(m)?.size ?? 0) > 0;
+
+/**
  * What an answer's own run read as a service agent, less what an earlier turn told it (`recordsTold`), which the agent may
  * never have been able to open, and less what the chat's askers brought themselves (theirs, not the agent's). A copy of another person's answer says it apart (`sourcesOfCopy`). A row of
  * an agent's chat from before runs said whom they read as, or of a run that was stopped before it said what it read,
@@ -1306,7 +1314,7 @@ const ownAgentReads = (
         (m.citations ?? []).some((c) => typeof citedDoc(c) === 'string')
           ? new Set(ids)
           : recordsShown(m),
-      unsaid: !said,
+      unsaid: !said && !isCopyOfAgents(m),
     },
   ];
 };

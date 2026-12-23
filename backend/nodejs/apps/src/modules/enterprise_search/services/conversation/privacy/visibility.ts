@@ -72,6 +72,7 @@ import {
   agentReadsCheck,
   hasUnnamedResults,
   historyForModel,
+  isCopyOfAgents,
   newReadable,
   readableRecordIds,
   redactMessagesFor,
@@ -6998,13 +6999,24 @@ export async function readerView<M extends object>(
   const viewed: Array<M | undefined> = new Array<M | undefined>(rows.length);
   // An answer its label alone decides says nothing of whether the service agent can still open what it read.
   const viewedByRecord = new Set(through.map(({ i }) => i));
-  const agentLost = await agentReadsCheck(
+  // Nor does a read of a chat return the label, which alone says it of a copy from before copies did (`isCopyOfAgents`).
+  const copies = new Map<M, M>();
+  for (const m of rows) {
+    const id = idOf((m as unknown as ReaderRow)._id) ?? '';
+    const labelled = { ...m, provenance: judged.stored?.get(id)?.provenance };
+    if (isCopyOfAgents(labelled)) copies.set(m, labelled);
+  }
+  const byLabel = rows.filter(
+    (m, i) =>
+      !viewedByRecord.has(i) ||
+      copies.has(m) ||
+      asRows[i]?.messageType === 'user_query',
+  );
+  const asked = byLabel.map((m) => copies.get(m) ?? m);
+  const lost = await agentReadsCheck(
     appConfig as AppConfig,
     viewer,
-    rows.filter(
-      (_m, i) =>
-        !viewedByRecord.has(i) || asRows[i]?.messageType === 'user_query',
-    ),
+    asked,
     (m) => rowAuthorOf(m, turnOwnerOf(m, ownerId)),
     {
       ...chat,
@@ -7013,6 +7025,12 @@ export async function readerView<M extends object>(
       sessionId: idOf(session?._id),
     },
   );
+  const agentLost = new Map<object, object>();
+  asked.forEach((given, i) => {
+    const row = byLabel[i];
+    const marker = lost.get(given);
+    if (row !== undefined && marker !== undefined) agentLost.set(row, marker);
+  });
   hideAgentLost(asRows, agentLost, verdicts, opts.freshIds);
   if (through.length > 0) {
     const out = await perRecord(

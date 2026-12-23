@@ -404,6 +404,25 @@ describe('an answer that rests on what a service agent read, wherever it is judg
     }
   })
 
+  it("another person's answer copied before copies said an agent read it: closed in the copy once the agent can't open it", async () => {
+    const w = await world('its own run read it')
+    const { conversation } = await fork(w, carol)
+    const copy = store.messages.find((m) => String(m.sessionId) === String(conversation._id) && m.messageType === 'bot_response') as unknown as Record<string, unknown>
+    // As such a copy was stored: what the run read, not who read it, and its label.
+    copy.sourcesRead = { recordIds: [D], complete: true }
+    copy.sourcesGiven = { recordIds: [], complete: true }
+    expect(copy.copied).to.equal(true)
+    // Its owner may open the record too: that alone does not keep it.
+    mine = [D]
+    expect(answerIn(await pageFor(carol, conversation))?.content).to.equal(FACT)
+    asked = []
+    agent = 'lost'
+    expect(JSON.stringify(answerIn(await pageFor(carol, conversation)))).to.not.include(FACT)
+    expect(asked.filter((a) => a.agentKey === SVC), 'one request for the page').to.have.length(1)
+    agent = 'opens'
+    expect(answerIn(await pageFor(carol, conversation))?.content).to.equal(FACT)
+  })
+
   it('asks the access service about the agent once for one check, whatever else that check asks', async () => {
     const w = await world('its own run read it')
     await inOrg(() => visibleRows({ userId: carol, orgId, member: true }, w.chat, [w.answer], { member: true }))
