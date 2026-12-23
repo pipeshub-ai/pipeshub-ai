@@ -58,6 +58,29 @@ def test_window_refuses_an_org_that_already_has_rows(conns):
         restore_window.open_window(admin, migrate, backup, "org_x", PASSWORD)
 
 
+def test_open_and_export_refuse_when_the_backup_login_may_not_read_the_org(conns, tmp_path):
+    """The emptiness check and the export read as the backup login: where kernel.backup_allows does not admit the org (a body an
+    extra migration location may plant), they would see nothing and pass or export nothing, so both refuse instead."""
+    org_db, admin, migrate, backup = conns
+
+    def backup_body(body: str) -> None:
+        admin.execute("SET ROLE pipeshub_owner")
+        admin.execute(f"CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE AS $fn$ {body} $fn$")
+        admin.execute("RESET ROLE")
+
+    backup_body("SELECT false")
+    try:
+        with pytest.raises(restore_window.Refused, match="backup login may not read"):
+            restore_window.open_window(admin, migrate, backup, ORG_A, PASSWORD)
+        assert migrate.execute("SELECT count(*) FROM kernel.restore_window").fetchone()[0] == 0
+        assert admin.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'pipeshub_node_login'").fetchone()[0] is True
+        with pytest.raises(restore_window.Refused, match="backup login may not read"):
+            restore_window.export_org(migrate, backup, ORG_B, tmp_path)
+        assert not list(tmp_path.iterdir())
+    finally:
+        backup_body("SELECT true")
+
+
 def test_window_is_maintenance_mode_and_scoped_to_one_org(conns):
     org_db, admin, migrate, backup = conns
     app = org_db.pooled(autocommit=True)                                              # an application session is connected

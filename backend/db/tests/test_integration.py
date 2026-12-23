@@ -617,6 +617,81 @@ def test_the_owner_removes_rows_only_of_an_org_that_org_erase_allows_names_with_
         assert {("04 unexpected policy org_erase", "graph.edges"), ("142 org_erase policy is missing or differs", "graph.edges")} <= set(found)
 
 
+def test_the_backup_login_reads_only_what_backup_allows_admits(db):
+    """Every org table's backup_read policy asks kernel.backup_allows(org_id), and a global table's SELECT for the backup login
+    follows kernel.backup_allows(NULL). Here both answer true, so the backup login reads every row, as before. A body that admits
+    one org (as an extra migration location would plant) shows only that org's rows; one that admits nothing shows none, and a
+    re-applied global table loses the backup login's SELECT."""
+    cluster, name = db
+    assert run_migrate(cluster.url(name, MIGRATE)).returncode == 0
+    mine, other = "a" * 24, "b" * 24
+    with connect(cluster, name) as c:
+        for org in (mine, other):
+            c.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT %s, 'records', 'r' || i, '{}' FROM generate_series(1, 5) i", (org,))
+        wrong = c.execute("SELECT p.polrelid::regclass::text, pg_get_expr(p.polqual, p.polrelid) FROM pg_policy p WHERE p.polname = 'backup_read' "
+                          "AND pg_get_expr(p.polqual, p.polrelid) <> 'kernel.backup_allows(org_id)'").fetchall()
+        assert wrong == []
+        org_rels = [r for (r,) in c.execute("SELECT g.rel::text FROM kernel.rls_registry g WHERE g.class IN ('org', 'lineage') ORDER BY 1")]
+        glob = c.execute("SELECT g.rel::text, g.jobs_access, g.vetted_read, g.vetted_write FROM kernel.rls_registry g "
+                         "WHERE g.class = 'global' ORDER BY 1 LIMIT 1").fetchone()
+        assert org_rels and glob
+
+    def backup_sees() -> tuple[set, bool]:
+        with connect(cluster, name, "pipeshub_backup") as b:
+            orgs = {o for (o,) in b.execute("SELECT DISTINCT org_id FROM graph.nodes")}
+            for rel in org_rels:            # every org relation is readable (no permission error) under any body
+                b.execute(f"SELECT count(*) FROM {rel}")
+            return orgs, b.execute("SELECT has_table_privilege(%s, 'SELECT')", (glob[0],)).fetchone()[0]
+
+    def backup_body(body: str) -> None:     # what an extra migration location's run does: the owner replaces the body
+        with connect(cluster, name) as c:
+            c.execute("SET ROLE pipeshub_owner")
+            c.execute(f"CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE AS $fn$ {body} $fn$")
+            c.execute("SELECT kernel.apply_rls(%s::regclass, 'global', %s, %s, '5s', %s)", glob)
+
+    assert backup_sees() == ({mine, other}, True)
+    with connect(cluster, name, "pipeshub_backup") as b:    # the default body is inlined: no call per row
+        plan = "\n".join(r for (r,) in b.execute("EXPLAIN (COSTS OFF) SELECT * FROM graph.nodes"))
+        assert "backup_allows" not in plan, plan
+    backup_body(f"SELECT p_org = '{mine}'")
+    try:
+        assert backup_sees() == ({mine}, False)
+        backup_body("SELECT false")
+        assert backup_sees() == (set(), False)
+    finally:
+        backup_body("SELECT true")
+    assert backup_sees() == ({mine, other}, True)
+    with connect(cluster, name) as c:
+        assert c.execute("SELECT count(*) FROM kernel.rls_violations").fetchone()[0] == 0
+        with c.transaction(force_rollback=True):        # the check still pins the policy's text
+            c.execute("ALTER POLICY backup_read ON graph.edges USING (true)")
+            found = c.execute("SELECT rule, object FROM kernel.rls_violations").fetchall()
+            assert ("05 policy differs from template backup_read", "graph.edges") in found
+    with connect(cluster, name) as c:                   # nobody but the backup login (and the owner) can call the hook
+        for role in ("pipeshub_node", "pipeshub_jobs", "pipeshub_restore"):
+            assert c.execute("SELECT has_function_privilege(%s, 'kernel.backup_allows(text)', 'EXECUTE')", (role,)).fetchone()[0] is False
+
+
+def test_the_backup_read_rule_downgrades_to_the_open_policy_and_back(db):
+    cluster, name = db
+    url = cluster.url(name, MIGRATE)
+    assert run_migrate(url).returncode == 0
+
+    def quals() -> set:
+        with connect(cluster, name) as c:
+            return {q for (q,) in c.execute("SELECT DISTINCT pg_get_expr(polqual, polrelid) FROM pg_policy WHERE polname = 'backup_read'")}
+
+    r = run_migrate(url, "downgrade", "kernel_0025", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert quals() == {"true"}
+    with connect(cluster, name) as c:
+        assert c.execute("SELECT to_regprocedure('kernel.backup_allows(text)')").fetchone()[0] is None
+        assert c.execute("SELECT count(*) FROM kernel.rls_violations").fetchone()[0] == 0
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert quals() == {"kernel.backup_allows(org_id)"}
+
+
 def test_a_hold_is_recorded_behind_the_fences_barriers_so_no_writer_in_flight_outlives_it(db):
     """The fences ask for the hold after they hold their install-wide barrier (7341 for the profile fence, 7340 for the document
     store's), shared to commit: whoever records a hold takes both exclusively first, so it cannot start while any writer is past its

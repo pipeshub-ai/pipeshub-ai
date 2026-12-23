@@ -8,7 +8,8 @@ restorable by this role; they load through the vetted import functions. Sequence
 migrator from the restored data (the restore role cannot call setval), and ``close`` refuses until that happened.
 
 Credentials (environment): ``PG_ADMIN_URL`` (CREATEROLE: switches logins), ``PG_MIGRATE_URL`` (owns the window row),
-``PG_BACKUP_URL`` (reads all rows, to prove emptiness and to find sequence maxima), ``PG_RESTORE_PASSWORD``
+``PG_BACKUP_URL`` (reads the rows ``kernel.backup_allows`` admits, all of them here, to prove emptiness and to find sequence maxima;
+an org it may not read is refused, not taken as empty), ``PG_RESTORE_PASSWORD``
 (the restore login's password for this window). ``export [--org <id>] --dir <d>`` (migrate and backup credentials) writes one CSV per table with
 ONLY that org's rows; ``load [--org <id>] --dir <d>`` (``PG_RESTORE_URL``) inserts them in key order and refuses, loudly and before
 inserting, a file holding another org's rows: a multi-row INSERT with one foreign row is rejected whole by the database.
@@ -63,6 +64,12 @@ def _disconnect(admin: psycopg.Connection, roles: list[str]) -> int:
                          "WHERE usename = ANY(%s) AND pid <> pg_backend_pid()) t", (roles,)).fetchone()[0]
 
 
+def _backup_may_read(backup: psycopg.Connection, org: str) -> None:
+    """The emptiness check and the export read as the backup login: an org it may not read would look empty, so refuse instead."""
+    if not backup.execute("SELECT kernel.backup_allows(%s)", (org,)).fetchone()[0]:
+        raise Refused(f"the backup login may not read {org} (kernel.backup_allows): its rows cannot be checked or exported")
+
+
 def open_window(admin: psycopg.Connection, migrate: psycopg.Connection, backup: psycopg.Connection,
                 org: str, password: str, hours: float = 4) -> None:
     s = _settings(migrate)
@@ -86,6 +93,7 @@ def open_window(admin: psycopg.Connection, migrate: psycopg.Connection, backup: 
             time.sleep(0.1)
         else:
             raise Refused(f"{left} application session(s) could not be disconnected")
+        _backup_may_read(backup, org)
         for (rel,) in migrate.execute("SELECT rel::text FROM kernel.rls_registry WHERE class NOT IN ('global', 'internal') ORDER BY 1").fetchall():
             if backup.execute(sql.SQL("SELECT 1 FROM {} WHERE org_id = %s LIMIT 1").format(sql.SQL(rel)), (org,)).fetchone():
                 raise Refused(f"{rel} already has rows for {org}: a restore needs an empty org")
@@ -152,6 +160,7 @@ def export_org(migrate: psycopg.Connection, backup: psycopg.Connection, org: str
         ordered += ready
         for t in ready:
             del deps[t]
+    _backup_may_read(backup, org)
     # one snapshot for every table: derived rows (counters, term frequencies) must agree with the rows they are derived from
     with backup.transaction():
         backup.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
