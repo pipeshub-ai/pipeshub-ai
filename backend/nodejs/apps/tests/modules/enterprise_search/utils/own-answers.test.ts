@@ -23,6 +23,7 @@ import { RunFollowupsService } from '../../../../src/modules/agent-harness/appli
 import { RunTimelineService } from '../../../../src/modules/agent-harness/application/run-timeline-service'
 import { SharedArtifactService } from '../../../../src/modules/agent-harness/application/shared-artifacts'
 import { SharedCitationService } from '../../../../src/modules/agent-harness/application/shared-citations'
+import type { RunConversationView } from '../../../../src/modules/agent-harness/ports/conversation-reader'
 import { type FrameSink, RunStreamService } from '../../../../src/modules/agent-harness/projection/stream-service'
 import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils'
@@ -731,6 +732,8 @@ describe("the harness's checks of a person's own answers", () => {
       await open({ write: (chunk) => ((body += chunk), true), end: () => undefined, onDrain: () => undefined, pending: 0 }).done
       return body
     }
+    const conversationView: RunConversationView = (viewer, conversation, opts) =>
+      redactRunConversationFor(appConfig, viewer, conversation, opts)
     const stream = (lastEventId?: string) => {
       const { citations, ...rest } = deps()
       const service = new RunStreamService({
@@ -742,7 +745,7 @@ describe("the harness's checks of a person's own answers", () => {
             messages: rows.map((row) => structuredClone(Object.fromEntries(Object.entries(row).filter(([key]) => key !== '_id')))),
           }),
         },
-        conversationView: (viewer, conversation, opts) => redactRunConversationFor(appConfig, viewer, conversation, opts),
+        conversationView,
         liveBus: null,
         sharedCitations: citations,
         sharedArtifacts: new SharedArtifactService(new InMemoryArtifactReadAccess()),
