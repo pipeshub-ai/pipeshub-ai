@@ -1145,12 +1145,14 @@ def _add_index_context(documents: list, record_name: str | None, container: Bloc
     """Give each block's documents its context line (``block_context``), where it fits.
 
     The limit keeps a quarter of the model's window free: it is counted in cl100k, and a local model's own
-    tokenizer can count the same text longer. A long text that leaves no room goes without; it is the
-    terse ones that need it.
+    tokenizer can count the same text longer. When the window has the model's own count (its tokenizer, prompt
+    and special tokens), the text with its context must also fit that, counted for all of them in one batch. A
+    long text that leaves no room goes without; it is the terse ones that need it.
     """
     by_block, by_group = block_contexts(record_name, container.blocks, container.block_groups)
     limit = min(_embed_token_ceiling(), window.limit if window else _embed_token_ceiling()) * 3 // 4
     bounded: dict[str, str] = {}
+    fitting: list[tuple[dict, str, str]] = []
     for document in documents:
         if not isinstance(document, Document) or document.metadata.get("blockType") not in _CONTEXT_TYPES:
             continue
@@ -1164,8 +1166,14 @@ def _add_index_context(documents: list, record_name: str | None, container: Bloc
                 if _exceeds_token_ceiling(context, _CONTEXT_MAX_TOKENS) else context
             )
         context = bounded[context]
-        if not _exceeds_token_ceiling(f"{context}\n{document.page_content}", limit):
-            meta[_INDEX_CONTEXT] = context
+        indexed = f"{context}\n{document.page_content}"
+        if not _exceeds_token_ceiling(indexed, limit):
+            fitting.append((meta, context, indexed))
+    if fitting and window is not None and window.count is not None:
+        counts = window.count([indexed for _, _, indexed in fitting])
+        fitting = [entry for entry, tokens in zip(fitting, counts, strict=True) if tokens <= window.limit]
+    for meta, context, _ in fitting:
+        meta[_INDEX_CONTEXT] = context
 
 
 def _prefetched(window: _Window | None, texts: list[str]) -> _Window | None:

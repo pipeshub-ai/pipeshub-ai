@@ -1569,12 +1569,17 @@ class _DomWalker:
         document ``<title>`` was provided, it is emitted first as a HEADING.
         """
         if self.document_title:
+            start = len(self.blocks)
             self._emit_text_chunks(
                 text=self.document_title,
                 block_type=BlockType.TEXT,
                 sub_type=BlockSubType.HEADING,
                 format=DataFormat.MARKDOWN,
             )
+            # Level 0: the title is above every h1, so a section under an h1 keeps it.
+            for block in self.blocks[start:]:
+                if block.type == BlockType.TEXT:
+                    block.heading_level = 0
         self._walk_children(root, depth=0)
         return BlocksContainer(blocks=self.blocks, block_groups=self.block_groups)
 

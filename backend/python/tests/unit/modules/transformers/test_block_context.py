@@ -430,3 +430,54 @@ async def test_a_code_snippet_in_a_shared_document_is_not_headed_by_the_record()
     assert first == alone
     words = {w.casefold() for w in re.findall(r"\w+", secret)}
     assert not words & {w.casefold() for text in first for w in re.findall(r"\w+", text)}, first
+
+
+def test_a_heading_merged_with_its_paragraph_is_not_filed_under_the_peer_section_before_it() -> None:
+    from app.modules.parsers.markdown.markdown_to_blocks import (
+        convert_markdown_to_blocks,
+    )
+
+    container = convert_markdown_to_blocks("# Dosing\nWeekly.\n\n# Safety\nNo events.\n")
+    by_block, _ = block_contexts("Brochure", container.blocks, container.block_groups)
+    safety = next(b.index for b in container.blocks if "No events." in b.data)
+    assert by_block[safety] == "Brochure", by_block
+
+
+def test_a_heading_block_carries_its_ancestors_not_the_sibling_it_replaces() -> None:
+    blocks = [_md(0, "# Guide"), _md(1, "## Setup"), _md(2, "Install."), _md(3, "## Usage\nRun it.")]
+    by_block, _ = block_contexts("Manual", blocks, [])
+    assert by_block[3] == "Manual > Guide"
+
+
+def test_the_html_document_title_stays_above_every_h1() -> None:
+    from app.modules.parsers.html_parser.html_to_blocks import HtmlToBlocksConverter
+
+    container = HtmlToBlocksConverter().convert(
+        "<html><head><title>SAL157 study</title></head><body><h1>Dosing</h1><ul><li>16 weeks</li></ul></body></html>"
+    )
+    title = next(b for b in container.blocks if b.data == "SAL157 study")
+    assert title.heading_level == 0
+    by_block, _ = block_contexts(None, container.blocks, container.block_groups)
+    item = next(b.index for b in container.blocks if "16 weeks" in (b.data or ""))
+    assert by_block[item] == "SAL157 study > Dosing", by_block
+
+
+def test_the_context_line_is_left_off_when_the_models_own_count_says_it_does_not_fit() -> None:
+    def count(texts: list[str]) -> list[int]:
+        return [40 + len(text) for text in texts]  # 40 prompt tokens, one token a character
+
+    text = "x" * 50  # 90 tokens on its own: fits a 100-token window
+    blocks = [_md(0, "# Heading twelve"), _md(1, text)]
+    docs = [Document(page_content=text, metadata={"blockType": "text", "blockIndex": 1, "isBlockGroup": False})]
+    calls: list[int] = []
+
+    def counted(texts: list[str]) -> list[int]:
+        calls.append(len(texts))
+        return count(texts)
+
+    vsmod._add_index_context(docs, None, BlocksContainer(blocks=blocks, block_groups=[]), vsmod._Window(100, counted))
+    assert vsmod._INDEX_CONTEXT not in docs[0].metadata  # with "Heading twelve\n": 65 characters (cl100k fits), 105 tokens
+    assert calls == [1]
+    roomy = [Document(page_content=text, metadata={"blockType": "text", "blockIndex": 1, "isBlockGroup": False})]
+    vsmod._add_index_context(roomy, None, BlocksContainer(blocks=blocks, block_groups=[]), vsmod._Window(200, count))
+    assert roomy[0].metadata[vsmod._INDEX_CONTEXT] == "Heading twelve"
