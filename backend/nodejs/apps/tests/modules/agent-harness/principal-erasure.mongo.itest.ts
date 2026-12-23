@@ -18,7 +18,7 @@ import { FolderSandboxBroker } from './support/folder-sandbox-broker';
 import { composedWorker, drain, expectErasedByCensus, Rig, seeded } from './support/erasure-census-rig';
 import { MemoryKv, platformCipher, KEYS } from './support/model-accounts';
 import { aSchedule } from './support/schedules';
-import { expectProjectChatsPassOn, expectUnknownProjectChatsStay, purgeAccount, type HandOverWorld } from './support/project-chats-hand-over';
+import { expectProjectChatsPassOn, expectSharedChatOutlivesItsProject, expectUnknownProjectChatsStay, purgeAccount, type HandOverWorld } from './support/project-chats-hand-over';
 import { describePrincipalErasureJobsContract } from './support/principal-erasure-jobs-contract';
 import { MongoPrincipalErasureJobs } from '../../../src/libs/repositories/agent-harness/principal-erasure/mongo';
 import { AgentPrincipalErasureModel } from '../../../src/libs/repositories/agent-harness/principal-erasure/schema/principal-erasure.schema';
@@ -198,6 +198,10 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
   it('where the removal handed nothing over, the purge of the account does it before it erases anything', async () => {
     const w = projectWorld();
     await expectProjectChatsPassOn({ ...w, remove: (org, userId, by) => purgeAccount(w, org, userId, by) });
+  });
+
+  it("a conversation shared by name outlives the project that is deleted with its owner's data", async () => {
+    await expectSharedChatOutlivesItsProject(projectWorld());
   });
 
   it('at the purge, a conversation in a project only its new owner can open is neither handed over nor erased', async () => {

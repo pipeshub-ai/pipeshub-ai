@@ -111,6 +111,7 @@ export interface UserPurgeDeps {
     UserRepository,
     | 'stampDeletedAt'
     | 'listPurgeDue'
+    | 'getAny'
     | 'setPurgeState'
     | 'hardDeleteIfStillDeleted'
   >;
@@ -163,6 +164,9 @@ export async function eraseUserDocs(
   const stillOurs = (): void => signal?.throwIfAborted();
   // The admin chose to delete their data: shared projects go to the heir, private ones are deleted.
   if (user.purge?.deleteData && user.purge.heirUserId) {
+    stillOurs();
+    // Before the private projects go with every chat still in them.
+    await passOnConversations(orgId, userId);
     stillOurs();
     await settleProjectsForDataDelete(
       orgId,
@@ -259,6 +263,20 @@ export function createUserPurgeTask(
 ): JanitorTask {
   const deps = { ...defaultDeps(kv), ...overrides };
 
+  /** The page was read once, for many people: someone restored since keeps their chats. */
+  const stillRemoved = async (
+    user: UserDto,
+    deletedAt: Date,
+  ): Promise<boolean> => {
+    const now = await deps.users().getAny(user.orgId, user._id);
+    return (
+      now?.isDeleted === true &&
+      now.deletedAt !== undefined &&
+      new Date(now.deletedAt).getTime() === deletedAt.getTime()
+    );
+  };
+
+  /** Null, with nothing changed, once the account is no longer removed at `deletedAt`. */
   const purgeEvent = async (
     user: UserDto,
     deletedAt: Date,
@@ -266,7 +284,8 @@ export function createUserPurgeTask(
     dryRun: boolean,
     requestedAt: number,
     connectorDeletes?: string[],
-  ): Promise<Event> => {
+  ): Promise<Event | null> => {
+    if (!dryRun && !(await stillRemoved(user, deletedAt))) return null;
     const passedOnChats = dryRun
       ? undefined
       : await deps.settleChats(user.orgId, user._id, PASSED_ON_CHATS_MAX + 1);
@@ -429,6 +448,7 @@ export function createUserPurgeTask(
         ctx.task.dryRun,
         now,
       );
+      if (!event) return 'skipped';
       if (ctx.task.dryRun) {
         await deps.appendEvent(event);
         return 'waiting';
@@ -519,6 +539,17 @@ export function createUserPurgeTask(
       answer && answer.requestedAt === undefined
         ? { retriedAnswerAt: answer.at ?? 0 }
         : {};
+    const event = await purgeEvent(
+      user,
+      deletedAt,
+      heir,
+      false,
+      now,
+      // From the stored answer even when it answers an earlier request: the connectors it sent to deletion were sent
+      // all the same, and without them a delete that failed reads as one still running.
+      Array.isArray(result?.deleting) ? result.deleting.map(String) : undefined,
+    );
+    if (!event) return 'skipped';
     await request(
       ctx,
       user,
@@ -531,18 +562,7 @@ export function createUserPurgeTask(
         ...(answer?.error ? { lastError: answer.error } : {}),
         ...retried,
       },
-      await purgeEvent(
-        user,
-        deletedAt,
-        heir,
-        false,
-        now,
-        // From the stored answer even when it answers an earlier request: the connectors it sent to deletion were sent
-        // all the same, and without them a delete that failed reads as one still running.
-        Array.isArray(result?.deleting)
-          ? result.deleting.map(String)
-          : undefined,
-      ),
+      event,
     );
     return 'waiting';
   };

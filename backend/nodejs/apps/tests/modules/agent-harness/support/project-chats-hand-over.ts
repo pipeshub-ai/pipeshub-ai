@@ -32,17 +32,18 @@ export interface HandOverWorld {
 
 /**
  * The purge of an account whose removal handed nothing over (a delete that does not erase): the store's own chats, the
- * rest stubbed. The first run cannot read the projects, so it must change nothing, and the next one finishes.
+ * account row stubbed, its documents erased for real. The first run cannot read the projects, so it must change nothing, and the next one finishes.
  */
 export async function purgeAccount(
   { inOrg }: Pick<HandOverWorld, 'inOrg'>,
   org: string,
   userId: string,
   heir: string,
+  { deleteData = false, left = 1 } = {},
 ): Promise<{ erased: number; transferred: number }> {
   const answers = new Map<string, string>();
   const deletedAt = new Date(Date.now() - 40 * 24 * 3_600_000);
-  let user = { _id: userId, orgId: org, email: 'leaving@example.com', isDeleted: true, deletedAt, purge: { heirUserId: heir } } as UserDto;
+  let user = { _id: userId, orgId: org, email: 'leaving@example.com', isDeleted: true, deletedAt, purge: { heirUserId: heir, ...(deleteData ? { deleteData } : {}) } } as UserDto;
   const events: Event[] = [];
   const task = createUserPurgeTask(
     { get: async <T>(key: string) => (answers.get(key) ?? null) as T | null, delete: async (key: string) => void answers.delete(key) },
@@ -55,13 +56,13 @@ export async function purgeAccount(
         ({
           stampDeletedAt: async () => 0,
           listPurgeDue: async () => [user],
+          getAny: async () => user,
           setPurgeState: async (_org: string, _user: string, _at: Date, purge: UserDto['purge'] | null) => {
             user = { ...user, purge: purge ?? undefined };
             return true;
           },
           hardDeleteIfStillDeleted: async () => true,
         }) as never,
-      eraseDocs: () => eraseOwnChats(org, userId, deletedAt),
       hooks: { eligible: () => true, deleteCredential: async () => undefined, afterPurge: async () => undefined },
     },
   );
@@ -87,7 +88,7 @@ export async function purgeAccount(
   const taken = await inOrg(org, () => getConversationRepository().listTakenFrom(org, userId, 100));
   const { passedOnChats } = events[0]!.payload as { passedOnChats: string[] };
   expect(passedOnChats, 'the files made in these stay').to.include.members(taken);
-  expect(passedOnChats, 'and in the one without a receiver').to.have.length(taken.length + 1);
+  expect(passedOnChats, 'and in the ones without a receiver').to.have.length(taken.length + left);
   const kept = await live();
   answers.set(purgeResultKey(org, userId), JSON.stringify({ state: 'done', counts: {} }));
   expect(await run()).to.equal(0);
@@ -197,4 +198,46 @@ export async function expectUnknownProjectChatsStay(w: Omit<HandOverWorld, 'remo
   await w.inOrg(org, () => eraseOwnChats(org, leaving, new Date()));
   const kept = await w.inOrg(org, () => chats.findLive({ kind: 'chat' }, id, org));
   expect(kept?.userId, 'not handed over').to.equal(leaving);
+}
+
+/**
+ * An account removed with its data, at its purge: the projects nobody else can open are deleted with the chats in them,
+ * but for a chat that was shared with named people, which its new owner and they keep, outside any project.
+ */
+export async function expectSharedChatOutlivesItsProject(w: Omit<HandOverWorld, 'remove'>): Promise<void> {
+  const { org } = w;
+  const [admin, leaving, reader, stranger] = [await w.user(org, 'admin'), await w.user(org), await w.user(org), await w.user(org)];
+  const chats = getConversationRepository();
+  const [attached, made] = [randomUUID(), randomUUID()];
+  const { project, shared, alone } = await w.inOrg(org, async () => {
+    const { _id: projectId } = await getProjectRepository().create(org, leaving, { name: 'p', tools: [] });
+    const chat = async (): Promise<string> =>
+      (
+        await chats.openSession(
+          { orgId: org, userId: leaving, initiator: leaving, title: 'c', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat', projectId, projectVisibility: 'project' },
+          { messageType: 'user_query', content: 'hi', attachments: [{ recordId: attached, recordName: 'f' }], createdAt: new Date(), updatedAt: new Date() },
+        )
+      )._id;
+    const ids = { project: projectId, shared: await chat(), alone: await chat() };
+    await chats.setSharing({ kind: 'chat' }, ids.shared, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }] });
+    return ids;
+  });
+
+  await purgeAccount(w, org, leaving, admin, { deleteData: true, left: 0 });
+
+  const live = (id: string) => w.inOrg(org, () => chats.findLive({ kind: 'chat' }, id, org));
+  expect(await w.inOrg(org, () => getProjectRepository().getLive(project)), 'the project is gone').to.equal(null);
+  expect(await live(alone), 'and what nobody else could open').to.equal(null);
+  const kept = await live(shared);
+  expect(kept?.userId).to.equal(admin);
+  expect(kept?.projectId ?? null).to.equal(null);
+  expect((kept?.sharedWith ?? []).map((m) => m.userId), 'no more readers than before').to.deep.equal([reader]);
+  const opens = (readerId: string, orgId = org) =>
+    w.inOrg(orgId, async () => {
+      const files = [{ recordId: attached, ownerId: leaving }, { recordId: made, ownerId: leaving, conversationId: shared }];
+      return (await filesReadableThroughChats(new DefaultConversationGuards({ projects: {} } as never), orgId, { readerId, teamIds: [], files })).readable;
+    });
+  for (const id of [admin, reader]) expect(await opens(id)).to.have.members([attached, made]);
+  expect(await opens(stranger)).to.deep.equal([]);
+  expect(await opens(reader, w.otherOrg), 'another org').to.deep.equal([]);
 }

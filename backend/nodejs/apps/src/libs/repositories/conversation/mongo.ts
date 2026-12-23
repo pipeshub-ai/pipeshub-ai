@@ -4448,7 +4448,7 @@ export class MongoConversationRepository implements ConversationRepository {
           _id: unknown;
           isShared?: boolean;
           sharedWith?: unknown[];
-          projectId?: unknown;
+          projectId?: mongoose.Types.ObjectId;
           projectVisibility?: string;
         }>
       >();
@@ -4486,11 +4486,50 @@ export class MongoConversationRepository implements ConversationRepository {
       if (ids.length === 0) return 0;
       await ChatSession.updateMany(
         { ...open, _id: { $in: oids(ids) } },
-        { $set: { projectVisibility: 'private' } },
+        {
+          $set: { projectVisibility: 'private' },
+          $unset: { projectVisibleAt: '' },
+        },
         opts(unit),
       );
       await this.sessionsChanged(orgId, 'session.visibility', ids, unit);
       return ids.length;
+    });
+  }
+
+  async unlinkTakenFrom(
+    orgId: string,
+    userId: string,
+    projectId: string,
+  ): Promise<string[]> {
+    if (!validIds(orgId, userId, projectId)) return [];
+    return inChangeUnit(undefined, async (unit) => {
+      const taken = {
+        orgId: oid(orgId),
+        userId: { $ne: oid(userId) },
+        projectId: oid(projectId),
+        isDeleted: { $ne: true },
+        [`metadata.${HANDED_OVER}.from`]: userId,
+      };
+      const ids = (
+        await ChatSession.find(taken, { _id: 1 }, opts(unit))
+          .batchSize(HANDOVER_BATCH)
+          .lean()
+      ).map((r) => String(r._id));
+      if (ids.length === 0) return [];
+      await ChatSession.updateMany(
+        { ...taken, _id: { $in: oids(ids) } },
+        {
+          $unset: {
+            projectId: '',
+            projectVisibility: '',
+            projectVisibleAt: '',
+          },
+        },
+        opts(unit),
+      );
+      await this.sessionsChanged(orgId, 'session.project', ids, unit);
+      return ids;
     });
   }
 

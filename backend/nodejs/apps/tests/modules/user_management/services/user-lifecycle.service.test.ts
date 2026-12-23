@@ -59,6 +59,10 @@ function install(admins: Array<Partial<UserDto> & { _id: string }>) {
     },
   } as never);
   setConversationRepository({
+    unlinkTakenFrom: async (_o: string, user: string, projectId: string) => {
+      calls.push(`chats taken from ${user} out of ${projectId}`);
+      return [];
+    },
     closeToProjects: async (_o: string, user: string, ids: string[]) => {
       calls.push(`chats of ${user} closed:${ids.join(',')}`);
       return 1;
@@ -153,11 +157,14 @@ describe('user lifecycle service', () => {
 
   it('settleProjectsForDataDelete hands the shared projects to the heir and deletes the private ones', async () => {
     const calls = install([{ _id: A1, createdAt: new Date(1) }]);
-    const marked = sinon.stub(ProjectService, 'markDeletedFor').resolves(true);
+    const marked = sinon.stub(ProjectService, 'markDeletedFor').callsFake(async (_o, projectId) => {
+      calls.push(`deleted ${projectId}`);
+      return true;
+    });
     try {
       expect(await settleProjectsForDataDelete(ORG, U, A1)).to.deep.equal({ transferred: 2, deleted: 1 });
       expect(marked.calledOnceWithExactly(ORG, 'p-private', U)).to.equal(true);
-      expect(calls).to.deep.equal([`projects ${U}->${A1}:p-team,p-org`]);
+      expect(calls).to.deep.equal([`projects ${U}->${A1}:p-team,p-org`, `chats taken from ${U} out of p-private`, 'deleted p-private']);
     } finally {
       marked.restore();
     }

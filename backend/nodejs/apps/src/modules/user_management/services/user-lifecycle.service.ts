@@ -175,7 +175,8 @@ export const isSharedProject = (
 
 /**
  * A delete with `deleteData`, at the purge: the shared projects the person still owns go to the heir, the private
- * ones are deleted (their chats with them; the project purge takes them after its grace window). Returns the counts.
+ * ones are deleted (their chats with them; the project purge takes them after its grace window). A chat of the person
+ * that passed to someone else is taken out of such a project first, for the people it is shared with. Returns the counts.
  * Once `signal` aborts no further project write starts.
  */
 export async function settleProjectsForDataDelete(
@@ -196,6 +197,8 @@ export async function settleProjectsForDataDelete(
   );
   let deleted = 0;
   for (const p of owned.filter((x) => !isSharedProject(x))) {
+    signal?.throwIfAborted();
+    await getConversationRepository().unlinkTakenFrom(orgId, userId, p._id);
     signal?.throwIfAborted();
     if (await ProjectService.markDeletedFor(orgId, p._id, userId)) deleted += 1;
   }

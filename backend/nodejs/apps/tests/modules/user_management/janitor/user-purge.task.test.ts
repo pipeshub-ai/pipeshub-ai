@@ -53,7 +53,7 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
   const calls: string[] = [];
   const published: Event[] = [];
   /** Steps a test hooks into, run as the step starts; the transaction each write was given. */
-  const on: Partial<Record<'heirOf' | 'unit' | 'request' | 'publish' | 'hardDelete' | 'erase' | 'settle', () => void>> = {};
+  const on: Partial<Record<'heirOf' | 'unit' | 'request' | 'publish' | 'hardDelete' | 'erase' | 'settle' | 'reread', () => void>> = {};
   const txOf: Record<string, Tx | undefined> = {};
   let row: UserDto | null = {
     _id: U1,
@@ -68,6 +68,10 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
     async stampDeletedAt() {
       calls.push('stamp');
       return 0;
+    },
+    async getAny(org: string, id: string) {
+      on.reread?.();
+      return row && row.orgId === org && row._id === id ? row : null;
     },
     async listPurgeDue(_org: string, cutoff: Date) {
       return row && row.deletedAt && row.deletedAt <= cutoff ? [row] : [];
@@ -254,6 +258,21 @@ describe('userPurge janitor task', () => {
     expect(await asked(['c-1'], true), 'a dry run changes nothing').to.not.have.property('passedOnChats');
   });
 
+  it('someone restored after the page was read keeps their chats, at the first request and at a retry', async () => {
+    const again = { heirUserId: HEIR, requestedAt: NOW.getTime() - 3 * 3600_000, attempts: 1 };
+    for (const purge of [{ heirUserId: HEIR }, again]) {
+      for (const found of [{ isDeleted: false, deletedAt: undefined }, { deletedAt: new Date(DELETED.getTime() + 1) }]) {
+        const w = world({ purge });
+        let settled = 0;
+        w.on.settle = () => void (settled += 1);
+        w.on.reread = () => Object.assign(w.row!, found);
+        const r = await w.task.runBatch(ctx());
+        expect([settled, w.published.length, r.skipped, r.failed]).to.deep.equal([0, 0, 1, 0]);
+        expect(w.calls).to.not.include('request');
+      }
+    }
+  });
+
   it('chats that cannot be handed over stop the request: nothing is asked for or erased, and the next run tries again', async () => {
     const w = world();
     w.on.settle = () => { throw new Error('no answer'); };
@@ -336,6 +355,7 @@ describe('userPurge janitor task', () => {
           listPurgeDue: async () => [
             { _id: U1, orgId: ORG, email: 'u1@test.local', isDeleted: true, deletedAt: DELETED } as UserDto,
           ],
+          getAny: async () => ({ _id: U1, orgId: ORG, email: 'u1@test.local', isDeleted: true, deletedAt: DELETED }),
           setPurgeState: async () => true,
           hardDeleteIfStillDeleted: async () => true,
         }),
@@ -474,6 +494,7 @@ describe('userPurge: a stuck page does not starve the rest of the organisation',
         heirOf: async () => HEIR,
         users: () => ({
           stampDeletedAt: async () => 0,
+          getAny: async (_o: string, id: string) => people.find((p) => p._id === id) ?? null,
           async listPurgeDue(_o: string, _c: Date, limit: number, after?: { deletedAt: Date; id: string }) {
             pages.push(after?.id);
             return people
@@ -528,6 +549,7 @@ describe('userPurge: an eligibility hook that fails', () => {
         users: () => ({
           stampDeletedAt: async () => 0,
           listPurgeDue: async () => [person(U1, 0), person(U2, 1)],
+          getAny: async (_o: string, id: string) => person(id, id === U1 ? 0 : 1),
           setPurgeState: async (_o: string, id: string) => {
             writes.push(id);
             return true;
@@ -608,6 +630,7 @@ describe('userPurge: an eligibility hook that fails', () => {
         users: () => ({
           stampDeletedAt: async () => 0,
           listPurgeDue: async () => [{ ...person(U1, 0), purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 60_000 } }],
+          getAny: async () => person(U1, 0),
           setPurgeState: async () => true,
           hardDeleteIfStillDeleted: async () => {
             steps.push('hardDelete');
@@ -734,6 +757,7 @@ describe('userPurge: a batch the runner gives up on', () => {
             return 0;
           },
           listPurgeDue: async () => [],
+          getAny: async () => null,
           setPurgeState: async () => true,
           hardDeleteIfStillDeleted: async () => true,
         }),
@@ -759,6 +783,7 @@ describe('userPurge: an eligibility check that outruns the batch', () => {
           listPurgeDue: async () => [
             { _id: U1, orgId: ORG, email: 'u1@test.local', isDeleted: true, deletedAt: DELETED } as UserDto,
           ],
+          getAny: async () => ({ _id: U1, orgId: ORG, email: 'u1@test.local', isDeleted: true, deletedAt: DELETED }),
           setPurgeState: async () => true,
           hardDeleteIfStillDeleted: async () => true,
         }),
@@ -1088,6 +1113,7 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
         users: () => ({
           stampDeletedAt: async () => 0,
           listPurgeDue: async () => [w.row!],
+          getAny: async () => w.row,
           setPurgeState: async () => true,
           hardDeleteIfStillDeleted: async () => true,
         }),

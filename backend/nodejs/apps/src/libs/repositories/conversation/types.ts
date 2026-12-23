@@ -1980,6 +1980,15 @@ export interface ConversationRepository {
     userId: string,
     projectIds: readonly string[],
   ): Promise<number>;
+  /**
+   * Takes the sessions, not deleted, that were `userId`'s and are someone else's now (`transferOwners`) out of the
+   * project; returns their ids. Who a session is shared with stays.
+   */
+  unlinkTakenFrom(
+    orgId: string,
+    userId: string,
+    projectId: string,
+  ): Promise<string[]>;
   /** Up to `limit` sessions, not deleted, that were `userId`'s and are someone else's now (`transferOwners`), by id. */
   listTakenFrom(
     orgId: string,
