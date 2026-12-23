@@ -19,6 +19,7 @@ tools resolve as in an uninterrupted run.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import traceback
 from copy import copy
@@ -27,7 +28,6 @@ from typing import TYPE_CHECKING, Any, cast
 from app.models.citation_source import is_live_record_id
 from app.utils.record_access import read_as_agent
 from app.web.addresses import WEB_ADDRESSES_KEY, WebAddresses, web_addresses
-from harness_core.contracts import canonical_digest
 from harness_core.journal.bounds import CONTAINER_MAX_ITEMS, json_items
 from harness_core.kernel.core.usage_source import MAIN_SOURCE
 from harness_core.kernel.durable.driver import (
@@ -319,6 +319,12 @@ def _first_outsiders(data: dict[str, Any]) -> set[int]:
     return first
 
 
+def _size(value: object) -> int:
+    """The bytes ``value`` takes in the journal, near enough for a bound: a float may be written a few characters longer
+    or shorter. ``canonical_json`` is ten times slower, and a delta can hold a large file."""
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+
+
 def _bound(data: dict[str, Any]) -> tuple[int, int, int]:
     """Trims ``data`` toward ``DELTA_MAX_BYTES`` in place; ``(entries trimmed, bytes before, bytes after)``.
 
@@ -328,8 +334,9 @@ def _bound(data: dict[str, Any]) -> tuple[int, int, int]:
     """
     from harness_core.contracts import canonical_json
 
-    before = size = len(canonical_json(data))
+    before = size = _size(data)
     if size <= DELTA_MAX_BYTES:
+        _ = canonical_json(data)  # what the journal cannot hold fails here, not in the commit
         return 0, before, size
     trimmed = 0
     left = _LeftOut(data)
@@ -345,13 +352,13 @@ def _bound(data: dict[str, Any]) -> tuple[int, int, int]:
         nonlocal size, trimmed
         items = data[field]
         del items[key]
-        size -= len(canonical_json(entry)) + (len(canonical_json(key)) + 1 if isinstance(items, dict) else 0)
+        size -= _size(entry) + (_size(key) + 1 if isinstance(items, dict) else 0)
         size -= 1 if items else 0  # the comma that went with it
         trimmed += 1
         first = "knownRecordIds" not in data
         if field in _SOURCE_FIELDS and (record_id := left.note(entry)) is not None:
             named = data["knownRecordIds"]
-            size += len(canonical_json(record_id)) + (1 if len(named) > 1 else 0) + (len(',"knownRecordIds":[]') if first else 0)
+            size += _size(record_id) + (1 if len(named) > 1 else 0) + (len(',"knownRecordIds":[]') if first else 0)
 
     for field in _BOUNDED_FIELDS:
         for key, entry in _entries(data, field):
@@ -360,17 +367,18 @@ def _bound(data: dict[str, Any]) -> tuple[int, int, int]:
             if field == "webRecords" or field in _SOURCE_FIELDS:
                 if isinstance(entry, dict) and not entry.get(TRIMMED_KEY):
                     stub = _cut_down(field, entry)
-                    saved = len(canonical_json(entry)) - len(canonical_json(stub))
+                    saved = _size(entry) - _size(stub)
                     if saved > 0:
                         swap(field, key, stub, saved)
             else:
                 drop(field, key, entry)
     _drop_while(lambda: size > most, data, ("webRecords", "toolRecords", "finalResults", "records"), drop)
     if size > most:
-        trimmed += _halve_ids(lambda: len(canonical_json(data)) > most, data, left)
-        size = len(canonical_json(data))
+        trimmed += _halve_ids(lambda: _size(data) > most, data, left)
+        size = _size(data)
     if left.mark():
-        size = len(canonical_json(data))
+        size = _size(data)
+    _ = canonical_json(data)
     return trimmed, before, size
 
 
@@ -480,6 +488,28 @@ def _plain_record(value: object) -> Any:  # noqa: ANN401 - JSON-safe copy of a r
     return record
 
 
+def _digest(plain: object) -> str:
+    """Tells two copies of a record apart within this process; not the contract's digest, which is ten times slower."""
+    return hashlib.sha256(json.dumps(plain, sort_keys=True).encode()).hexdigest()
+
+
+def _mark(record: object) -> tuple[Any, ...] | None:
+    """What changes when ``record`` does, without reading its text again: its fields, and which blocks it holds. Every
+    call looks at every record the run has read. The tools change a record's fields and swap its blocks, never what is
+    inside one. ``None`` for what has no such mark: it is copied every time."""
+    if not isinstance(record, dict):
+        return None
+    fields = dict(record)
+    blocks: list[tuple[Any, ...]] = []
+    if isinstance(containers := fields.get("block_containers"), dict):
+        fields["block_containers"] = rest = dict(containers)
+        blocks.extend((key, *rest.pop(key)) for key in ("blocks", "block_groups") if isinstance(rest.get(key), list))
+    try:
+        return (json.dumps(fields, default=str), *blocks)
+    except Exception:  # an object's own text may raise anything; its copy says what is wrong with it
+        return None
+
+
 class CitationJournal:
     """The run's citation state: what to journal after a call, and its restore."""
 
@@ -499,6 +529,7 @@ class CitationJournal:
         self._refs = 0
         self._shorts = 0
         self._records: dict[str, str] = {}
+        self._marks: dict[str, tuple[Any, ...] | None] = {}
         self._blocks = 0
         self._tool_records = 0
         self._known: set[str] = set()
@@ -584,9 +615,13 @@ class CitationJournal:
             records = {**stubs["records"], **(records if isinstance(records, dict) else {})}
         if isinstance(records, dict) and records:
             changed: dict[str, Any] = {}
+            marks, self._marks = self._marks, {}
             for vrid, record in records.items():
+                mark = self._marks[str(vrid)] = _mark(record)
+                if mark is not None and mark == marks.get(str(vrid)):
+                    continue
                 plain = _plain_record(record)
-                digest = canonical_digest(plain)
+                digest = _digest(plain)
                 if self._records.get(str(vrid)) != digest:
                     self._records[str(vrid)] = digest
                     changed[str(vrid)] = plain
