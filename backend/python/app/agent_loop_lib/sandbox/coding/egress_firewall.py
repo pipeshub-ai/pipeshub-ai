@@ -40,7 +40,6 @@ from app.sandbox.sandbox_floor import (
     ROUTE_HELPER_LINES,
     ROUTE_REJECT_LINES,
 )
-from app.utils.error_class import error_text
 
 __all__ = [
     "BLOCKED_CIDRS",
@@ -149,7 +148,7 @@ def create_sandbox_container(client: Any, *, purpose: str = "run", **kwargs: Any
                 _oom_score_adj_usable = False
                 logger.warning(
                     "sandbox containers are not marked first-to-kill: the Docker proxy "
-                    "predates OomScoreAdj; upgrade it (%s)", error_text(exc),
+                    "predates OomScoreAdj; upgrade it (%s)", exc,
                 )
     return _create_with_quota(client, **kwargs)
 
@@ -621,7 +620,7 @@ def ensure_egress_network_sync(
             )
         except Exception as exc:
             # Another process may have created it between our look and our create.
-            logger.debug("egress network creation raised %s; re-checking", error_text(exc))
+            logger.debug("egress network creation raised %s; re-checking", exc)
             try:
                 raced = _get_network(client, network_name)
             except Exception:

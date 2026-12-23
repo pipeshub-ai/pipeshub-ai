@@ -96,7 +96,6 @@ from app.sandbox.sandbox_floor import (
     floor_violations,
     root_user,
 )
-from app.utils.error_class import error_text
 from app.utils.security_profile import hardened_profile
 
 if TYPE_CHECKING:
@@ -1652,7 +1651,7 @@ class DockerSocketProxy:
         try:
             await self._handle(client_r, client_w)
         except PolicyDenied as exc:
-            logger.warning("denied: %s", error_text(exc))
+            logger.warning("denied: %s", exc)
             await _safe_write(client_w, _error_response(403, "Forbidden", f"docker-proxy: {exc}"))
         except Absent as exc:
             await _safe_write(client_w, _error_response(404, "Not Found", str(exc)))
@@ -2165,7 +2164,7 @@ class Reaper:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                logger.warning("reaper: pass skipped: %s", error_text(exc))
+                logger.warning("reaper: pass skipped: %s", exc)
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stop.wait(), self._settings.interval_s)
 
@@ -2263,7 +2262,7 @@ class Reaper:
                 "GET", _containers_query(f"{MANAGED_LABEL}=true"),
             )
         except Exception as exc:
-            logger.debug("reaper: legacy count failed: %s", error_text(exc))
+            logger.debug("reaper: legacy count failed: %s", exc)
             return
         if status != 200 or not isinstance(listed, list):
             return

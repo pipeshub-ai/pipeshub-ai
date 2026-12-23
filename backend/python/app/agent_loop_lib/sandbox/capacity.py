@@ -44,7 +44,6 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from app.core.org_context import spawn_detached
 from app.services.resource_governor.shared_slots import sandbox_state_directory
-from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -703,7 +702,7 @@ class SandboxCapacity:
                     warned = True
                     logger.warning(
                         "sandbox capacity: Docker unreachable (%s); using the minimum of %d "
-                        "until it answers", error_text(exc), self.plan.ceiling,
+                        "until it answers", exc, self.plan.ceiling,
                     )
                 if self._first_attempt is not None:
                     self._first_attempt.set()

@@ -81,6 +81,21 @@ class TestRewrite(unittest.TestCase):
         source = "def error_text(x):\n    return x\ntry:\n    pass\nexcept Exception as e:\n    log.error(f'x {e}')\n"
         self.assertEqual(log_readable.rewrite(source)[0], source)
 
+    def test_a_module_that_assigns_error_text_imports_the_helper_under_another_name(self) -> None:
+        source = 'import logging\nerror_text = "body"\ntry:\n    pass\nexcept Exception as e:\n    logger.warning("Failed: %s", e)\n'
+        new, _, errors = log_readable.rewrite(source)
+        self.assertEqual(errors, 1)
+        self.assertIn("from app.utils.error_class import error_text as _error_text\n", new)
+        self.assertIn('logger.warning("Failed: %s", _error_text(e))', new)
+        self.assertEqual(log_readable.rewrite(new), (new, 0, 0))
+
+    def test_a_parameter_named_error_text_never_turns_into_a_call_on_it(self) -> None:
+        source = "import logging\n\n\ndef f(error_text):\n    try:\n        pass\n    except Exception as e:\n        logger.error(f'x {e}')\n"
+        new, _, errors = log_readable.rewrite(source)
+        self.assertEqual(errors, 1)
+        self.assertIn("logger.error(f'x {_error_text(e)}')", new)
+        self.assertNotIn("{error_text(e)}", new)
+
     def test_an_import_below_code_is_marked_for_e402(self) -> None:
         source = "import os\nx = 1\nimport sys\ntry:\n    pass\nexcept Exception as e:\n    log.error(f'x {e}')\n"
         new, _, _ = log_readable.rewrite(source)

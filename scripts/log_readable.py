@@ -9,8 +9,9 @@
 
 Only the direct arguments of a log call change, never a ``raise``'s message or a keyword such as ``exc_info=e``.
 ``from app.utils.error_class import error_text`` is added after the file's imports; run
-``ruff check --select I --fix`` on the changed files afterwards to sort it in. A file the error_class module imports
-(it would import itself), or that has its own ``error_text``, keeps its exception text. Every rewrite is checked: a
+``ruff check --select I --fix`` on the changed files afterwards to sort it in. A file that binds ``error_text`` itself
+(a local, a parameter) imports it as ``_error_text`` instead. A file the error_class module imports (it would import
+itself), or that defines or imports its own ``error_text`` at module level, keeps its exception text. Every rewrite is checked: a
 file whose syntax tree changed beyond string text and those calls is left alone and reported. A second run changes
 nothing.
 
@@ -23,12 +24,20 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from log_emoji import EMOJI, LOG_METHODS  # noqa: E402
+from log_emoji import EMOJI, LOG_METHODS
 
 HELPER = "error_text"
-IMPORT = f"from app.utils.error_class import {HELPER}\n"
+ALIASES = ("_error_text", "error_text_of")  # for a file that binds error_text itself (a local, a parameter)
 HELPER_MODULE = "app.utils.error_class"
 PYTHON_ROOT = os.path.join("backend", "python")
+# Files whose own tests keep them light or unchanged: error_class loads the web and model stacks. Their emoji still go.
+KEEPS_ERROR_TEXT = frozenset(os.path.abspath(os.path.join(PYTHON_ROOT, "app", *p.split("/"))) for p in (
+    "sandbox/docker_proxy.py",  # test_sec_a_sandbox_egress.py: starts without the app's dependencies
+    "agent_loop_lib/sandbox/coding/egress_firewall.py",  # test_r25ops_fu1_import_graph.py: loaded by the sandbox broker
+    "agent_loop_lib/sandbox/capacity.py",  # test_state_dir_fallback.py: a small process imports the governor alone
+    "modules/parsers/parse_pool.py",  # test_parse_pool_off_pin.py: pinned to its reviewed text
+    "modules/parsers/pdf/table_detector.py",  # the same
+))
 _NAMES_A_TYPE = re.compile(r"\b[A-Z][a-z]\w*(?:Error|Exception)\b")  # "failed with a ValueError: %s" already says what
 _RUN = re.compile(f"( ?)((?:{EMOJI.pattern}[\\u200d\\ufe0f]*)+)( *)")
 
@@ -127,7 +136,7 @@ def _names_type(call: ast.Call, names: frozenset[str]) -> bool:
     return False
 
 
-def _error_edits(call: ast.Call, names: frozenset[str], src: _Source) -> list[tuple[int, int, str]]:
+def _error_edits(call: ast.Call, names: frozenset[str], src: _Source, helper: str) -> list[tuple[int, int, str]]:
     if _names_type(call, names):
         return []
     edits = []
@@ -135,7 +144,7 @@ def _error_edits(call: ast.Call, names: frozenset[str], src: _Source) -> list[tu
     def take(node: ast.expr) -> None:
         if name := _caught(node, names):
             start, end = src.span(node)
-            edits.append((start, end, f"{HELPER}({name})"))
+            edits.append((start, end, f"{helper}({name})"))
 
     args = call.args[1 if call.func.attr == "log" else 0:]
     if not args or any(_NAMES_A_TYPE.search(t) for t in _literals(args[0])):
@@ -162,31 +171,53 @@ def _handlers(tree: ast.AST, names: frozenset[str] = frozenset()):
         yield from _handlers(child, inner)
 
 
-def _defines_helper(tree: ast.AST) -> bool:
+def _is_helper_import(node: ast.stmt) -> bool:
+    return isinstance(node, ast.ImportFrom) and node.module == HELPER_MODULE and node.level == 0
+
+
+def _bound(tree: ast.AST, *, reads: bool = True) -> set[str]:
+    """Every name the file binds (and reads, unless ``reads`` is false), in any scope, except through the helper's import."""
+    names: set[str] = set()
     for n in ast.walk(tree):
-        if isinstance(n, ast.Name) and n.id == HELPER:
-            return True
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == HELPER:
-            return True
-        if isinstance(n, ast.arg) and n.arg == HELPER:
-            return True
-        if isinstance(n, ast.alias) and (n.asname or n.name) == HELPER and not _is_helper_import(n, tree):
-            return True
-    return False
+        if isinstance(n, ast.Name) and (reads or not isinstance(n.ctx, ast.Load)):
+            names.add(n.id)
+        elif isinstance(n, ast.arg):
+            names.add(n.arg)
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and n.name:
+            names.add(n.name)
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            names.update(n.names)
+        elif isinstance(n, ast.MatchMapping) and n.rest:
+            names.add(n.rest)
+        elif isinstance(n, (ast.Import, ast.ImportFrom)) and not _is_helper_import(n):
+            names.update((a.asname or a.name).split(".")[0] for a in n.names)
+    return names
 
 
-def _is_helper_import(alias: ast.alias, tree: ast.AST) -> bool:
-    return any(isinstance(n, ast.ImportFrom) and n.module == HELPER_MODULE and alias in n.names for n in ast.walk(tree))
+def _helper_name(tree: ast.Module) -> tuple[str | None, bool]:
+    """The name the file calls the helper by, and whether it already imports it under that name. ``None`` for a file
+    that defines or imports an ``error_text`` of its own at module level: its log calls may mean that one."""
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.name == HELPER:
+            return None, False
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)) and not _is_helper_import(stmt) and any(
+                (a.asname or a.name) == HELPER for a in stmt.names):
+            return None, False
+    for stmt in tree.body:
+        if _is_helper_import(stmt):
+            for a in stmt.names:
+                if a.name == HELPER:
+                    local = a.asname or HELPER
+                    return (local, True) if local not in _bound(tree, reads=False) else (None, False)
+    used = _bound(tree)
+    # A name bound nowhere else in the file, so no scope can turn a rewritten call into a call on a string.
+    return next((name for name in (HELPER, *ALIASES) if name not in used), None), False
 
 
-def _imports_helper(tree: ast.Module) -> bool:
-    return any(isinstance(n, ast.ImportFrom) and n.module == HELPER_MODULE and n.level == 0
-               and any(a.name == HELPER and a.asname is None for a in n.names) for n in tree.body)
-
-
-def _import_line(tree: ast.Module, src: _Source) -> tuple[int, str]:
+def _import_line(tree: ast.Module, src: _Source, helper: str) -> tuple[int, str]:
     """The import and where it goes: after the last top-level import before the first definition, marked for
     ruff's E402 when code runs above it."""
+    line = f"from {HELPER_MODULE} import {HELPER}" + (f" as {helper}" if helper != HELPER else "") + "\n"
     has_doc = ast.get_docstring(tree, clean=False) is not None
     last = None
     code_above = seen_code = False
@@ -198,21 +229,22 @@ def _import_line(tree: ast.Module, src: _Source) -> tuple[int, str]:
         elif not (i == 0 and has_doc) and not isinstance(stmt, (ast.If, ast.Try)):
             seen_code = True
     if last is None:
-        return (src.offset(tree.body[0].end_lineno + 1, 0) if has_doc else 0), IMPORT
-    return src.offset(last.end_lineno + 1, 0), IMPORT.replace("\n", "  # noqa: E402\n") if code_above else IMPORT
+        return (src.offset(tree.body[0].end_lineno + 1, 0) if has_doc else 0), line
+    return src.offset(last.end_lineno + 1, 0), line.replace("\n", "  # noqa: E402\n") if code_above else line
 
 
 def fix_error_text(text: str) -> tuple[str, int]:
     tree = ast.parse(text)
-    if _defines_helper(tree) and not _imports_helper(tree):
+    helper, imported = _helper_name(tree)
+    if helper is None:
         return text, 0
     src = _Source(text + ("" if text.endswith("\n") else "\n"))
-    edits = [e for call, names in _handlers(tree) for e in _error_edits(call, names, src)]
+    edits = [e for call, names in _handlers(tree) for e in _error_edits(call, names, src, helper)]
     if not edits:
         return text, 0
     count = len(set(edits))
-    if not _imports_helper(tree):
-        at, line = _import_line(tree, src)
+    if not imported:
+        at, line = _import_line(tree, src, helper)
         edits.append((at, at, line))
     return _apply(src.text, edits), count
 
@@ -232,7 +264,7 @@ class _Normal(ast.NodeTransformer):
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
         self.generic_visit(node)
-        if isinstance(node.func, ast.Name) and node.func.id in (HELPER, "str") and len(node.args) == 1 and not node.keywords:
+        if isinstance(node.func, ast.Name) and node.func.id in (HELPER, *ALIASES, "str") and len(node.args) == 1 and not node.keywords:
             return node.args[0]
         return node
 
@@ -297,7 +329,7 @@ def _files(paths: list[str]):
 
 
 def main(paths: list[str]) -> int:
-    closure = _helper_closure()
+    closure = _helper_closure() | KEEPS_ERROR_TEXT
     total = [0, 0, 0]
     failed = 0
     for path in _files(paths):
