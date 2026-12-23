@@ -45,10 +45,9 @@ MAX_CHART_ROWS = 2_000
 CHART_BLOCK_CHARS = 600
 # A title, axis title or series name past this is cut, so the header every block repeats stays well inside a block.
 MAX_CHART_LABEL_CHARS = 80
-# Series past this are dropped (one counts-only line says so), and header cells are cut to share what the chart's lines
-# leave of a block, so the header every block repeats always fits one block. shortcut: a wider chart loses series;
-# split it into column groups, each with its own header, if wide charts turn out to matter.
-MAX_CHART_SERIES = 8
+# A wide chart's series are split into column groups, each in its own blocks with the category column, so a header
+# cell keeps at least this much of its series name and every block fits.
+MIN_HEADER_CELL_CHARS = 24
 MAX_DIAGRAM_NODES = 2_000
 MAX_DIAGRAM_CHARS = 20_000
 MAX_DIAGRAM_NODE_CHARS = 1_000
@@ -149,7 +148,8 @@ class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
 def chart_text(chart: Any, slide_number: int) -> list[str]:  # noqa: ANN401 - a python-pptx chart
     """The chart as text blocks. Each starts with the chart's title and type, its axis titles and the table's header
     row, then holds as many rows as fit ``CHART_BLOCK_CHARS``, so every block reads alone (as a table row carries its
-    column names) and none is cut into embedding windows that lose the header.
+    column names) and none is cut into embedding windows that lose the header. A chart with more series than one
+    block's header holds is split into column groups: each group's blocks carry the category column and its series.
 
     Read from the chart XML, not python-pptx's plot classes: python-pptx has no class for 3-D, bar-of-pie, stock or
     surface plots, and its readers walk every declared point. At most ``MAX_CHART_ROWS`` rows are built."""
@@ -162,12 +162,6 @@ def chart_text(chart: Any, slide_number: int) -> list[str]:  # noqa: ANN401 - a 
     first = _cut(f"Chart: {title} ({kinds})" if title else f"Chart ({kinds})", 2 * MAX_CHART_LABEL_CHARS)
     category_plots = [x for x, _ in plots if etree.QName(x).localname not in _XY_PLOTS]
     xy_plots = [x for x, _ in plots if etree.QName(x).localname in _XY_PLOTS]
-    series = sum(len(_xp(x, "./c:ser")) for x in category_plots)
-    if series > MAX_CHART_SERIES:
-        logger.info(
-            "pptx.chart_series_capped",
-            extra={"slide_number": slide_number, "series_count": series, "kept_count": MAX_CHART_SERIES},
-        )
     blocks: list[str] = []
     remaining, declared = MAX_CHART_ROWS, 0
     for kind_plots, table in ((category_plots, _category_table), (xy_plots, _xy_table)):
@@ -176,7 +170,7 @@ def chart_text(chart: Any, slide_number: int) -> list[str]:  # noqa: ANN401 - a 
         axis_line, header, rows, total = table(chart, kind_plots, date1904=date1904, limit=remaining)
         declared += total
         remaining -= len(rows)
-        blocks.extend(_blocks([first, axis_line], header, rows))
+        blocks.extend(_blocks([first, axis_line], header, rows, grouped=table is _category_table))
     if declared > MAX_CHART_ROWS:
         logger.warning(
             "pptx.chart_text_capped",
@@ -239,7 +233,7 @@ def _category_table(
     names, columns = [], []
     for x in plots:
         axis_format = next((f for f in map(_axis_format, _axes(chart, x, "c:valAx")) if f), None)
-        for ser in _xp(x, "./c:ser")[:MAX_CHART_SERIES - len(names)]:
+        for ser in _xp(x, "./c:ser"):
             names.append(_series_name(ser, len(names)))
             values, declared = _values(ser, "c:val", x, axis_format, date1904=date1904, limit=limit)
             columns.append(values)
@@ -373,12 +367,35 @@ def _markdown_line(cells: list[str], cell_chars: int | None = None) -> str:
     return "| " + " | ".join(_cut(c, cell_chars) if cell_chars else c for c in escaped) + " |"
 
 
-def _blocks(lead: list[str], header: list[str], rows: list[list[str]]) -> list[str]:
-    """The table cut into blocks of at most ``CHART_BLOCK_CHARS`` (one row at least), each led by the chart's lines
-    and the header row."""
+def _blocks(lead: list[str], header: list[str], rows: list[list[str]], *, grouped: bool) -> list[str]:
+    """The table cut into blocks of at most ``CHART_BLOCK_CHARS``, each led by the chart's lines and a header row.
+    The header takes at most half of what the chart's lines leave, so rows fit beside it. With *grouped*, the columns
+    after the first are split, in order, into groups that fit; a group's blocks hold the first column and its own."""
     lead_text = "\n".join(line for line in lead if line)
-    # The header row and separator take 9 characters a column and 4 more with their line breaks; cells share the rest.
-    cell_chars = max((CHART_BLOCK_CHARS - len(lead_text) - 9 * len(header) - 4) // len(header), 1)
+    share = (CHART_BLOCK_CHARS - len(lead_text)) // 2
+    groups: list[list[int]] = [[]]
+    width = 4 + _header_width(header[0])
+    for column in range(1, len(header)):
+        if grouped and groups[-1] and width + _header_width(header[column]) > share:
+            groups.append([])
+            width = 4 + _header_width(header[0])
+        groups[-1].append(column)
+        width += _header_width(header[column])
+    blocks: list[str] = []
+    for group in groups:
+        columns = [0, *group]
+        blocks.extend(_packed(lead_text, share, [header[c] for c in columns], [[row[c] for c in columns] for row in rows]))
+    return blocks
+
+
+def _header_width(cell: str) -> int:
+    # A header cell and its separator take 9 characters besides the name; a long name is cut, keeping at least this.
+    return min(len(cell), MIN_HEADER_CELL_CHARS) + 9
+
+
+def _packed(lead_text: str, share: int, header: list[str], rows: list[list[str]]) -> list[str]:
+    """*rows* packed into blocks under the chart's lines and *header*, its cells cut to fit *share* (one row at least)."""
+    cell_chars = max((share - 9 * len(header) - 4) // len(header), 1)
     head = "\n".join([lead_text, _markdown_line(header, cell_chars), _markdown_line(["---"] * len(header))])
     blocks, current, size = [], [], len(head)
     for row in rows:

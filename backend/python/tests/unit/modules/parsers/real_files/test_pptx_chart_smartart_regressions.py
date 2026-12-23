@@ -177,7 +177,9 @@ def test_a_huge_title_axis_title_or_series_name_is_cut_so_every_block_still_fits
     assert all(len(block) <= CHART_BLOCK_CHARS + row for block in blocks), max(map(len, blocks))
     head = blocks[0].split("\n")
     assert head[0] == f"Chart: TITLE{'t' * (MAX_CHART_LABEL_CHARS - 6)}… (column clustered)"
-    assert f"| CAT{'a' * (MAX_CHART_LABEL_CHARS - 4)}… | SER{'s' * (MAX_CHART_LABEL_CHARS - 4)}… | Second |" in head
+    cat, ser, second = head[2].strip("| ").split(" | ")
+    assert cat.startswith("CAT") and cat.endswith("\u2026") and ser.startswith("SER") and ser.endswith("\u2026")
+    assert second == "Second"
     assert len(blocks) < 300  # several rows to a block, not one block a row
 
 
@@ -230,46 +232,56 @@ def test_running_out_of_memory_in_a_reader_fails_the_deck_instead_of_skipping_th
         _texts(prs)
 
 
-def test_a_chart_with_many_long_series_keeps_its_header_inside_one_block(caplog: pytest.LogCaptureFixture) -> None:
-    """Worst case for the header every block repeats: the longest title, axis titles and series names, and more series
-    than the cap. The series past the cap are dropped, with one counts-only line."""
-    import logging
-
+def test_a_chart_with_many_long_series_is_split_into_column_groups_that_index_every_value() -> None:
+    """Worst case for the header every block repeats: the longest title, axis titles and series names, 20 series. Each
+    block holds the chart's lines, the category column and its own group of series, fits the block, and no value is
+    lost."""
     from pptx.chart.data import CategoryChartData
     from pptx.enum.chart import XL_CHART_TYPE
 
-    from app.modules.parsers.pptx import chart_smartart
-    from tests.support.log_capture import assert_not_logged, logged_line
+    from app.modules.parsers.pptx.chart_smartart import CHART_BLOCK_CHARS, chart_text
 
     prs, slide = _deck()
     data = CategoryChartData(number_format="0")
-    data.categories = [f"c{i}" for i in range(50)]
+    data.categories = [f"c{i:02d}" for i in range(50)]
     for s in range(20):
-        data.add_series(f"SER{s:02d}" + "s" * 200, range(50))
+        data.add_series(f"SER{s:02d}" + "s" * 200, [s * 100 + i for i in range(50)])
     chart = slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, 0, 0, 3000000, 2000000, data).chart
     chart.has_title = True
     chart.chart_title.text_frame.text = "TITLE" + "t" * 200
     chart.category_axis.axis_title.text_frame.text = "CAT" + "a" * 200
     chart.value_axis.axis_title.text_frame.text = "VAL" + "v" * 200
-    with caplog.at_level(logging.INFO, logger=chart_smartart.__name__):
-        blocks = chart_smartart.chart_text(chart, 7)
-    heads = {"\n".join(block.split("\n")[:4]) for block in blocks}
-    assert len(heads) == 1
-    [head] = heads
-    assert len(head) <= chart_smartart.CHART_BLOCK_CHARS, len(head)
-    header = head.split("\n")[2]
-    assert header.count(" | ") == chart_smartart.MAX_CHART_SERIES  # the category column and MAX_CHART_SERIES series
-    assert "| SER00" in header and f"| SER{chart_smartart.MAX_CHART_SERIES - 1:02d}" in header
-    assert f"SER{chart_smartart.MAX_CHART_SERIES:02d}" not in "\n".join(blocks)
-    line = logged_line(caplog.records, logging.INFO, "pptx.chart_series_capped")
-    assert (line.slide_number, line.series_count, line.kept_count) == (7, 20, chart_smartart.MAX_CHART_SERIES)
-    assert_not_logged(caplog.records, "SER0", "TITLE")
+    blocks = chart_text(chart, 7)
+    assert blocks == chart_text(chart, 7)
+
+    found, order = {}, []
+    for block in blocks:
+        assert len(block) <= CHART_BLOCK_CHARS, len(block)
+        first, axis, header, separator, *rows = block.split("\n")
+        assert first.startswith("Chart: TITLE") and axis.startswith("Category axis: CAT")
+        cells = header.strip("| ").split(" | ")
+        assert cells[0].startswith("CAT") and separator == "| " + " | ".join(["---"] * len(cells)) + " |"
+        series = [int(cell[3:5]) for cell in cells[1:]]
+        assert series and all(cell.startswith(f"SER{s:02d}") for s, cell in zip(series, cells[1:], strict=True))
+        assert rows
+        for row in rows:
+            label, *values = row.strip("| ").split(" | ")
+            order.append((series[0], label))
+            for s, value in zip(series, values, strict=True):
+                found[(s, label)] = value
+    assert found == {(s, f"c{i:02d}"): str(s * 100 + i) for s in range(20) for i in range(50)}
+    assert order == sorted(order)  # each group's rows in order, then the next group's
+    assert len({first for first, _ in order}) > 1
 
 
 def test_a_combo_of_many_plot_types_keeps_its_chart_line_short() -> None:
     import copy
 
-    from app.modules.parsers.pptx.chart_smartart import CHART_BLOCK_CHARS, MAX_CHART_LABEL_CHARS, chart_text
+    from app.modules.parsers.pptx.chart_smartart import (
+        CHART_BLOCK_CHARS,
+        MAX_CHART_LABEL_CHARS,
+        chart_text,
+    )
 
     prs, slide = _deck()
     chart = _chart(slide)
