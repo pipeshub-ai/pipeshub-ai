@@ -703,12 +703,11 @@ For an external Kafka without SASL, also set `KAFKA_USERNAME=` (empty).
 
 ### Sign-in challenge and hidden email addresses
 
-Both are off when blank. Set them in `.env`, then run `docker compose up -d`.
+Off when blank. Set it in `.env`, then run `docker compose up -d`.
 
 | Variable | Effect |
 |---|---|
 | `HIDE_EMAIL` | `true` leaves the email address of other people out of every user list and profile the API returns. |
-| `TURNSTILE_SECRET_KEY` | The secret key of a Cloudflare Turnstile widget. Password sign-in, password change, password reset and sign-in-code requests then need a token of that widget in `cf-turnstile-response`. The PipesHub web app does not send one, so its password sign-in stops working. Set it only when people sign in through a page of your own. |
 
 ### Data of a deleted organization
 
