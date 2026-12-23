@@ -90,6 +90,21 @@ async def test_vision_llm_outage_is_not_read_as_no_model() -> None:
         await get_vision_llm(service)
 
 
+async def test_an_unreadable_placement_rule_is_not_read_as_no_model() -> None:
+    """With no model in the llm bucket that reads images, swallowing the indexing role's outage would answer None and
+    the record would be stored without its image text instead of retried."""
+    from app.utils.llm import LLMUnavailableError, get_vision_llm
+
+    build = AsyncMock(side_effect=AssertionError("scanned past an outage"))
+    with (
+        patch("app.utils.llm.get_llm_for_role", new=AsyncMock(side_effect=LLMUnavailableError("policy unreadable"))),
+        patch("app.utils.llm.build_chat_model", new=build),
+        pytest.raises(LLMUnavailableError),
+    ):
+        await get_vision_llm(_config_service([TEXT]))
+    build.assert_not_awaited()
+
+
 def _picture_record() -> Any:  # noqa: ANN401
     from app.models.blocks import (
         Block,

@@ -499,7 +499,8 @@ async def get_vision_llm(
     """The model that reads images: the indexing role's when it reads images, else ``pick_vision_model_config``'s.
 
     None when no configured model reads images. Raises ``AISettingsUnavailableError`` when the AI settings cannot be
-    read: an outage is never "no model reads images".
+    read and ``LLMUnavailableError`` when a model cannot be served (its placement rule unread): an outage is never
+    "no model reads images".
     """
     try:
         llm, config = await get_llm_for_role(
@@ -507,7 +508,7 @@ async def get_vision_llm(
         )
         if is_multimodal_llm(config):
             return llm, config
-    except AISettingsUnavailableError:
+    except (AISettingsUnavailableError, LLMUnavailableError):
         raise
     except Exception as e:
         # The scan below may still find a model that reads images.
