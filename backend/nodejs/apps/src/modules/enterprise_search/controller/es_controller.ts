@@ -4859,13 +4859,14 @@ export const listAllArchivesConversation =
           userId,
           { asStored: true },
         );
-        const conversationWithComputedFields = addComputedFields(
-          listViews().redactRecipients(
-            ctx,
-            conversationWithMessages,
-          ) as IConversation,
-          userId,
-          views.get(String(conversation._id)),
+        // Redacted last: the computed fields read the caller's own access level from `sharedWith`.
+        const conversationWithComputedFields = listViews().redactRecipients(
+          ctx,
+          addComputedFields(
+            conversationWithMessages as IConversation,
+            userId,
+            views.get(String(conversation._id)),
+          ),
         );
 
         return {
@@ -5010,10 +5011,13 @@ export const searchArchivedConversations =
       // ── Tag and apply computed fields (bounded to `limit` docs) ──────
       const views = await listViews().accessViews(ctx, aggregateResult);
       const paginatedResults = aggregateResult.map((c: any) => ({
-        ...addComputedFields(
-          listViews().redactRecipients(ctx, c) as IConversation,
-          userId,
-          views.get(String(c._id)),
+        ...listViews().redactRecipients(
+          ctx,
+          addComputedFields(
+            c as IConversation,
+            userId,
+            views.get(String(c._id)),
+          ),
         ),
         archivedAt: c.updatedAt,
         archivedBy: c.archivedBy,
@@ -7571,10 +7575,13 @@ export const listAllArchivesAgentConversation =
       const views = await listViews().accessViews(ctx, conversations);
       // A shared agent chat lists here for its members too: who else is in it is its owner's to see, as on every list.
       const processedConversations = conversations.map((conversation: any) => ({
-        ...addComputedFields(
-          listViews().redactRecipients(ctx, conversation) as IAgentConversation,
-          userId,
-          views.get(String(conversation._id)),
+        ...listViews().redactRecipients(
+          ctx,
+          addComputedFields(
+            conversation as IAgentConversation,
+            userId,
+            views.get(String(conversation._id)),
+          ),
         ),
         archivedAt: conversation.updatedAt,
         archivedBy: conversation.archivedBy,

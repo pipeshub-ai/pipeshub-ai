@@ -104,6 +104,30 @@ describe('project conversation list uses the shared list policy for both kinds',
     })
   })
 
+  describe('who a chat is shared with is its owner\'s business', () => {
+    beforeEach(() => {
+      const other = oid()
+      store.addSession({
+        orgId: ORG, userId: OWNER, initiator: OWNER, projectId: PROJECT, sessionType: 'chat', title: 'two recipients', isShared: true,
+        sharedWith: [{ userId: READER, accessLevel: 'read' }, { userId: other, accessLevel: 'write' }],
+      })
+    })
+
+    const recipientsOf = async (user: Types.ObjectId): Promise<unknown> => {
+      const row = (await rows(user, env())).find((c) => c.title === 'two recipients')
+      expect(row, 'the chat is listed for this caller').to.not.equal(undefined)
+      return (row as Row & { sharedWith?: unknown[] }).sharedWith
+    }
+
+    it('a member\'s row of a chat they do not own carries no sharedWith', async () => {
+      expect(await recipientsOf(READER)).to.equal(undefined)
+    })
+
+    it('the owner\'s own row still has it', async () => {
+      expect(await recipientsOf(OWNER)).to.have.length(2)
+    })
+  })
+
   describe('the project card counts the same rows the list shows', () => {
     for (const [name, user] of [['owner', OWNER], ['project member', MEMBER], ['direct recipient', READER]] as const) {
       it(`for the ${name}`, async () => {

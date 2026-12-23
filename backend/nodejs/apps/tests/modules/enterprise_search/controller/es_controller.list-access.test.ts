@@ -248,6 +248,50 @@ describe('es_controller list surfaces', () => {
     })
   })
 
+  describe("an archive row of a chat the caller does not own carries no sharedWith", () => {
+    const archivedSharedRow = async (route: 'archives' | 'search', user: Types.ObjectId): Promise<Row> => {
+      seedWorld()
+      sinon.stub(ChatSessionMessage, 'aggregate').resolves([])
+      sinon.stub(ChatSession, 'aggregate').callsFake((async ([stage]: [{ $match: Filter }]) =>
+        ChatSession.find(stage.$match as never).lean().exec()) as never)
+      const handler = withListScope(
+        (route === 'archives'
+          ? controller.listAllArchivesConversation(appConfig)
+          : controller.searchArchivedConversations(appConfig)) as JsonHandler,
+        'chat',
+        chatArchivesScope,
+        DEFAULT_SCOPE,
+      )
+      const out = await call<{ conversations: Row[] }>(handler, user, route === 'search' ? { query: { search: 'archived' } } : {})
+      const row = out.body.conversations.find((r) => r.title === 'archived shared')
+      expect(row, 'the archived shared chat is listed for this caller').to.not.equal(undefined)
+      return row as Row
+    }
+
+    it('a recipient who may write still reads their own access level', async () => {
+      const store = seedWorld()
+      store.addSession({
+        orgId: ORG, userId: OWNER, initiator: OWNER, title: 'archived writable', isArchived: true, archivedBy: OWNER,
+        isShared: true, sharedWith: [{ userId: READER, accessLevel: 'write' }],
+      })
+      const handler = withListScope(controller.listAllArchivesConversation(appConfig) as JsonHandler, 'chat', chatArchivesScope, DEFAULT_SCOPE)
+      const out = await call<{ conversations: Row[] }>(handler, READER)
+      const row = out.body.conversations.find((r) => r.title === 'archived writable')
+      expect(row?.accessLevel).to.equal('write')
+      expect(row?.sharedWith).to.equal(undefined)
+    })
+
+    for (const route of ['archives', 'search'] as const) {
+      it(`${route}: a recipient is not told who else reads it`, async () => {
+        expect((await archivedSharedRow(route, READER)).sharedWith).to.equal(undefined)
+      })
+
+      it(`${route}: the owner's row still has it`, async () => {
+        expect((await archivedSharedRow(route, OWNER)).sharedWith).to.have.length(1)
+      })
+    }
+  })
+
   describe('team access to a project does not reach its chats, on detail or in lists', () => {
     {
       it(`a project team member does not list the project-visible chat`, async () => {

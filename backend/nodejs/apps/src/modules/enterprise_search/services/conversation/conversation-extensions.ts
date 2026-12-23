@@ -454,6 +454,20 @@ export const ownersRunFailures = <T extends object>(
   return shown as T;
 };
 
+/** Who a chat is shared with, and at what level, is its owner's to see: anyone else's row carries no `sharedWith`. */
+export const ownersRecipients = <T extends object>(row: T, viewerId: string): T => {
+  const fields = row as T & {
+    initiator?: unknown;
+    userId?: unknown;
+    sharedWith?: unknown;
+  };
+  const owner = idText(fields.userId) ?? idText(fields.initiator);
+  if (owner === viewerId || !('sharedWith' in fields)) return row;
+  const shown: Record<string, unknown> = { ...fields };
+  delete shown['sharedWith'];
+  return shown as T;
+};
+
 const defaults = (): ConversationExtensions => ({
   turns: defaultTurnExtension,
   views: {
@@ -470,7 +484,7 @@ const defaults = (): ConversationExtensions => ({
     select: () => defaultListSelect(schemaExtensions),
     accessViews: () => Promise.resolve(new Map()),
     rowDecorator: () => Promise.resolve((row) => row),
-    redactRecipients: (_ctx, row) => row,
+    redactRecipients: (ctx, row) => ownersRecipients(row, ctx.caller.userId),
     archivedStateFilter: () => undefined,
     ownArchivedClause: () => undefined,
   },

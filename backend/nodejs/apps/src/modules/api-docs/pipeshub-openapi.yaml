@@ -17392,10 +17392,12 @@ components:
               minimum: 0
               readOnly: true
               description: |
-                Count of non-deleted conversations (chat + agent) in this
-                project that the caller can open: their own, plus those
-                shared to the project. Other members' private chats are not
-                counted.
+                Count of the chats the caller's list of this project
+                (`GET /projects/{projectId}/conversations`) shows: their own,
+                those shared with them by name, and those shared to the
+                project. Agent conversations are never in a project and are
+                not counted; neither are archived or deleted chats, or other
+                members' private chats.
 
     CreateProjectRequest:
       type: object
@@ -57570,6 +57572,12 @@ paths:
         (`isShared` and your user appears in `sharedWith`), without the owner-only branch.
         Defaults to `owned` when omitted. Each call returns one list; call twice if you need both.
 
+        With `source=shared` and neither `search` nor `projectId`, no chat that is in a project is
+        returned, including one shared with you by name (`conversationId` alone does not bring it back).
+        Those are listed by `GET /projects/{projectId}/conversations`, which needs access to the
+        project; without that access, find such a chat with `search` or `projectId`, or open it by id.
+        With `search` or `projectId`, the list also includes chats shared to a project you can open.
+
         **Filtering:**
 
         - Only non-archived conversations are returned by default
@@ -57595,7 +57603,8 @@ paths:
           description: |
             `owned` — owner list (`userId` filter only).
             `shared` — explicit share grant list (`isShared` + `sharedWith`). Includes agent
-            conversations shared with the caller; those rows carry `agentKey`.
+            conversations shared with the caller; those rows carry `agentKey`. Chats in a project
+            are left out unless `search` or `projectId` is given (see the description above).
             Defaults to `owned` when omitted.
           schema:
             type: string
@@ -63008,15 +63017,15 @@ paths:
         - Conversations
       summary: List a project's conversations
       description: |
-        Requires viewer access to the project. Returns both chat and agent
-        sessions (`chatSessions`, discriminated by `sessionType`/`agentKey`)
-        that the caller may see: rows they own, rows shared with them by
-        name, and rows with `projectVisibility: project`. Access to the
-        project is asserted first, and a private conversation of another
+        Requires viewer access to the project. Returns the project's chats that
+        the caller may see: rows they own, rows shared with them by name, and
+        rows with `projectVisibility: project`. Agent conversations are never
+        in a project, so none are returned. A private conversation of another
         project member is listed only for the people it is shared with.
+        Archived conversations are left out.
 
-        On rows the caller does not own, `conversationErrors`, `failReason` and
-        `compactedSummary` are left out.
+        On rows the caller does not own, `sharedWith`, `conversationErrors`,
+        `failReason` and `compactedSummary` are left out.
       operationId: getProjectConversations
       x-pipeshub-sdk: false
       security:
