@@ -108,6 +108,7 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.registry.types import FieldType
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import log_sync_finished, note_unread_parts
 from app.connectors.core.sync_routing import (
     carry_stored_version,
     save_synced_records,
@@ -1553,7 +1554,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
         self.logger.info("Step 5/5: Syncing Articles & Attachments...")
         await self._sync_articles(access)
 
-        self.logger.info("🎉 ServiceNow KB sync completed successfully")
+        log_sync_finished(self.logger, "🎉 ServiceNow KB", items_to_retry=sum(self._skipped.values()))
 
     async def run_incremental_sync(self) -> None:
         """Runs the same sync as run_sync: each step reads from its checkpoint (sys_updated_on)."""
@@ -2442,6 +2443,7 @@ class ServiceNowConnector(ServiceNowPermissionsMixin, BaseConnector):
                         self._kbs_unread.append(str(kb_data.title or kb_sys_id))
                         await self.data_entities_processor.note_kept_record_group(self.connector_id, kb_sys_id)
                         self._sync_read_incomplete = True
+                        note_unread_parts()
                         continue
 
                     kb_list_with_permissions.append((kb_record_group, permission_objects))

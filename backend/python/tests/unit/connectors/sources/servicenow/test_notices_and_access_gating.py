@@ -18,6 +18,11 @@ from test_permissions import Instance, _connector, _people, _sync
 from app.connectors.core.base.connector.connector_service import (
     ConnectorInitError,
 )
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    unread_parts,
+)
 from app.connectors.core.sync.sync_runner import join_cleanup_tasks, run_sync_task
 from app.connectors.sources.servicenow.servicenow import connector as connector_module
 from app.connectors.sources.servicenow.servicenow.connector import ServiceNowConnector
@@ -254,10 +259,12 @@ async def test_kb_whose_criteria_fail_is_named_in_the_summary(servicenow_connect
     inst.fake.fail = lambda table, q: status_error(500) if table == "kb_uc_cannot_read_mtom" and (
         q.startswith("ORDERBYsys") or "kb-bad" in q) else None
 
+    bind_run_stats(SyncRunStats())
     await _sync(sc, inst)
 
     assert "1 knowledge base kept its stored access because its user criteria could not be read: Engineering" \
         in sent[0]["message"]
+    assert unread_parts() == 1, "the run ends partial, not as a success"
 
 
 @pytest.mark.asyncio

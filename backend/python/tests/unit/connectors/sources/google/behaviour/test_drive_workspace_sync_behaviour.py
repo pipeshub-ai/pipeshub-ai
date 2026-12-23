@@ -625,6 +625,18 @@ async def test_a_failed_shared_drive_page_does_not_save_the_drive_checkpoint(ws:
     assert {f"f{n}.txt" for n in range(4)} <= ws.names()
 
 
+async def test_a_run_with_a_gap_is_not_logged_as_completed(ws: Workspace, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    done = "Google Drive enterprise connector sync completed successfully"
+    ws.world.add_drive("sd-1", "Engineering", {ALICE: "organizer"})
+    ws.world.incomplete_search_when = lambda r: r.query.get("driveId") == "sd-1"
+    await ws.sync()
+    assert done not in caplog.messages
+    ws.world.incomplete_search_when = None
+    await ws.sync()
+    assert done in caplog.messages
+
+
 async def test_an_incomplete_shared_drive_listing_saves_no_drive_checkpoint(ws: Workspace) -> None:
     ws.world.add_drive("sd-1", "Engineering", {ALICE: "organizer"})
     for n in range(4):

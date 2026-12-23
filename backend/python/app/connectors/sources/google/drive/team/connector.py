@@ -838,6 +838,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         await self._run_report.finish(complete=complete)
         if not complete:
             raise incomplete_run_error(self._sync_ledger)
+        self.logger.info("Google Drive enterprise connector sync completed successfully")
 
     full_sync_deletes_unseen = True
 
@@ -1008,8 +1009,6 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # source, or whose only shared files step 6 removed. Runs after step 7 so an
         # edge created moments ago is judged against the permissions this run wrote.
         await self._reap_external_app_users()
-
-        self.logger.info("Google Drive enterprise connector sync completed successfully")
 
     async def _sync_users(self) -> None:
         """Sync all users from Google Workspace Admin API."""

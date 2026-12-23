@@ -46,6 +46,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider, TransactionStore
 from app.connectors.core.base.token_service.startup_service import startup_service
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import log_sync_finished, note_unread_parts
 from app.connectors.core.sync_routing import (
     carry_stored_version,
     save_synced_records,
@@ -885,7 +886,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         await self._sync_objects_by_type("page")
 
         await self._finish_sync()
-        self.logger.info("✅ Notion sync completed successfully")
+        log_sync_finished(self.logger, "✅ Notion", items_to_retry=len(self._failed_pages))
 
     async def _finish_sync(self) -> None:
         """The passes after the record walks. Deliberately outside the raising path: a failure
@@ -894,6 +895,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             await self._reconcile_with_source()
         except Exception as e:
             self._sync_incomplete = True
+            note_unread_parts()
             log_skipped_part(self.logger, e, f"Reconciliation with Notion failed: {e}")
 
         try:
@@ -1102,6 +1104,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 # Its last complete view is too old to trust: no access until one completes.
                 self.logger.warning("Notion per-user sync: user %s has no recent complete listing", connection.user_id)
                 await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, user.id)
+            if not complete:
+                note_unread_parts()
             all_complete = all_complete and complete
         if all_complete:
             await self._delete_records_nobody_sees([user for _, user in connected])
@@ -1570,6 +1574,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             listed = await self._list_visible_objects(object_type)
             if listed is None:
                 self._sync_incomplete = True
+                note_unread_parts()
                 self.logger.warning("Notion %s listing did not finish; nothing reconciled this run", object_type)
                 continue
             stored = [
@@ -2982,6 +2987,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 "then sync again."
             )
         self._bot_ids_complete = all_pages_read
+        if not all_pages_read:
+            note_unread_parts()
         if self.workspace_id and workspace_emails:
             await self._add_users_to_workspace_permissions(workspace_emails)
         if user_details_complete:
@@ -3271,6 +3278,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
         if walk_incomplete or oldest_failed_time:
             self._sync_incomplete = True
+        if walk_incomplete:
+            note_unread_parts()
 
         # Commit sync point only after a clean loop exit. Updating per-batch with the
         # newest edit time while search is descending would skip unprocessed pages on a

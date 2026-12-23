@@ -33,6 +33,11 @@ from nextcloud_behaviour_fakes import (
 
 from app.config.constants.arangodb import MimeTypes, ProgressStatus
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    unread_parts,
+)
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.connectors.sources.nextcloud import connector as nextcloud_connector
 from app.connectors.sources.nextcloud.connector import (
@@ -2302,6 +2307,19 @@ class TestChecklistAudit:
 
         assert {"Docs", "Reports", "q1.pdf", "notes.txt"} <= db.names(), "what was under it is kept"
         assert db.by_name("readme.txt").external_revision_id == server.nodes["readme.txt"].etag
+
+    async def test_a_full_sync_that_could_not_read_a_folder_is_not_a_success(self, server, db, store, caplog) -> None:
+        caplog.set_level(logging.INFO)
+        connector = await synced(server, db, store)
+        assert "✅ [Full Sync] Nextcloud full sync completed successfully" in caplog.messages
+        server.outage("PROPFIND", lambda p: p.rstrip("/").endswith("/Docs"), lambda: httpx.Response(500))
+        due_for_full_listing(store)
+
+        bind_run_stats(SyncRunStats())
+        assert await sync(connector)
+
+        assert unread_parts() == 1
+        assert "✅ [Full Sync] Nextcloud full sync finished in part: parts not read 1" in caplog.messages
 
     # ---- only the creator is linked to the app ----
 

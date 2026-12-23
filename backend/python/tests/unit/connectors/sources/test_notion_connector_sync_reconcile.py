@@ -1,6 +1,7 @@
 """Notion connector: reconciliation with the source, checkpoint safety, capability checks, token refresh,
 revisions and the workspace (sync side)."""
 
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -13,6 +14,11 @@ from app.connectors.core.base.connector.source_user_listing import (
     SourceUserListing,
 )
 from app.connectors.core.registry.connector_builder import CommonFields
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    unread_parts,
+)
 from app.connectors.sources.notion.connector import (
     NotionConnector,
     _DatabaseUnavailable,
@@ -170,6 +176,32 @@ async def test_users_some_without_email_keep_only_their_own_access() -> None:
     await conn._sync_users()
     conn._remove_departed_workspace_users.assert_awaited_once_with(["a@example.com"], ["u2"])
     assert conn._sync_incomplete is False
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_listing_did_not_finish_is_not_logged_as_a_success(caplog) -> None:
+    caplog.set_level(logging.INFO)
+    conn = _connector_with(MagicMock())
+    conn.logger = logging.getLogger("test.notion")
+    for step in (
+        "drop_authenticator_link_if_listed", "_assert_required_capabilities", "_ensure_workspace_from_bot", "_create_workspace_record_group",
+        "_sync_users", "_register_authenticated_identity", "_sync_objects_by_type", "_refresh_touched_data_sources",
+        "_sweep_placeholder_records", "_retire_leftover_database_records",
+    ):
+        setattr(conn, step, AsyncMock())
+    conn._load_access_mode = AsyncMock(return_value=False)
+    conn._list_visible_objects = AsyncMock(return_value=None)
+
+    with patch("app.connectors.sources.notion.connector.load_connector_filters", AsyncMock(return_value=(MagicMock(), MagicMock()))):
+        bind_run_stats(SyncRunStats())
+        await conn._run_sync_once()
+        assert unread_parts() == 2, "the pages and the data sources"
+        assert "✅ Notion sync finished in part: parts not read 2" in caplog.messages
+
+        conn._reconcile_with_source = AsyncMock()
+        bind_run_stats(SyncRunStats())
+        await conn._run_sync_once()
+        assert unread_parts() == 0 and "✅ Notion sync completed successfully" in caplog.messages
 
 
 # ---- search walk: watermark and checkpoint ------------------------------------------------------------
