@@ -3942,6 +3942,30 @@ echo "== The stores' own logins: a new install has them, an upgrade only with --
     "$(grep -E '^(MONGO_APP_PASSWORD|NEO4J_MIGRATOR_PASSWORD)=' "$work/compose.env" 2>/dev/null | sort | tr '\n' ';')" \
     "MONGO_APP_PASSWORD=two words;NEO4J_MIGRATOR_PASSWORD=m two;"
   check_exact "while .env keeps them quoted" "$(val MONGO_APP_PASSWORD):$(val NEO4J_MIGRATOR_PASSWORD)" "'two words':'m two'"
+  # Compose expands ${VAR} in an unquoted or double-quoted .env value and reads a single-quoted one literally: the
+  # exported value must be the one it would read.
+  printf "${base}MONGO_APP_USERNAME=pipeshub_app\nMONGO_APP_PASSWORD='\${MONGO_PASSWORD}x'\nNEO4J_MIGRATOR_PASSWORD=\"\${NEO4J_PASSWORD}_migration\"\n" >"$work/.env"
+  (cd "$work" && DOCKER_SHIM_VOLUMES="mongodb_data neo4j_data" DOCKER_SHIM_ENV="$work/compose.env" \
+    bash ./install.sh --yes --upgrade --no-pull >"$work/out.txt" 2>&1)
+  check_exact "an upgrade's Compose gets a saved \${VAR} reference expanded, and a single-quoted one as written" \
+    "$(grep -E '^(MONGO_APP_PASSWORD|NEO4J_MIGRATOR_PASSWORD)=' "$work/compose.env" 2>/dev/null | sort | tr '\n' ';')" \
+    'MONGO_APP_PASSWORD=${MONGO_PASSWORD}x;NEO4J_MIGRATOR_PASSWORD=n_migration;'
+  # A save cut short leaves .env as it was before the key that failed (persist_env_var puts the copy back), so each prefix
+  # of STORE_USER_ENV_KEYS is a state a failed --store-users can leave. A plain re-run must not end with a login's name
+  # saved without its password: mongodb-users and arango-users refuse to start on one, and the app with them.
+  eval "$(sed -n '/^STORE_USER_ENV_KEYS=(/,/)/p' "$work/install.sh")"
+  torn=""
+  for ((i = 1; i < ${#STORE_USER_ENV_KEYS[@]}; i++)); do
+    printf "${base/DATA_STORE=neo4j/DATA_STORE=arangodb\nARANGO_PASSWORD=a}" >"$work/.env"
+    for k in "${STORE_USER_ENV_KEYS[@]:0:i}"; do
+      case "$k" in *_USERNAME) echo "$k=pipeshub_app" ;; *) echo "$k=$(printf '%032d' "$i")" ;; esac >>"$work/.env"
+    done
+    run "mongodb_data arango_data"
+    for p in MONGO_APP ARANGO_APP; do
+      [[ -z "$(val "${p}_USERNAME")" || -n "$(val "${p}_PASSWORD")" ]] || torn+=" ${p}@$i"
+    done
+  done
+  check_exact "a save cut short after any key never leaves a name without its password" "$torn" ""
   # An .env from before DATA_STORE on an ArangoDB volume: the repair picks ArangoDB, and --store-users gives it its logins.
   printf "${base/DATA_STORE=neo4j/ARANGO_PASSWORD=a}" >"$work/.env"
   run "mongodb_data arango_data" --store-users
@@ -3961,6 +3985,19 @@ echo "== The stores' own logins: a new install has them, an upgrade only with --
     check "a password alone signs in as pipeshub_app" "$(uri "${req}MONGO_PASSWORD=m\nMONGO_APP_PASSWORD=a\n")" "mongodb://pipeshub_app:a@mongodb"
     check "a name alone keeps the administrator" "$(uri "${req}MONGO_PASSWORD=m\nMONGO_APP_USERNAME=u\n")" "mongodb://admin:m@mongodb"
     check "an external MONGO_URI still wins" "$(uri "${req}MONGO_URI=mongodb://ext\nMONGO_APP_USERNAME=pipeshub_app\nMONGO_APP_PASSWORD=a\n")" "mongodb://ext"
+    # The app's ArangoDB database is the one its config names (ARANGO_DB_NAME in backend/nodejs/apps/src/libs/enums/db.enum.ts,
+    # es), whatever .env says: arango-users grants that one, and the app is handed the same.
+    printf "${req}ARANGO_PASSWORD=a\nARANGO_APP_USERNAME=pipeshub_app\nARANGO_APP_PASSWORD=b\nARANGO_DB_NAME=customdb\n" >"$work/r.env"
+    dbs="$("$REAL_DOCKER" compose --env-file "$work/r.env" -f "$work/docker-compose.yml" --profile graph-arango config pipeshub-ai arango-users 2>/dev/null \
+      | awk '/^  [a-z0-9-]+:$/ { s = $1 } s == "arango-users:" && $1 == "PXH_DB:" { print "users=" $2 } s == "pipeshub-ai:" && $1 == "ARANGO_DB_NAME:" { print "app=" $2 }' \
+      | sort | tr '\n' ';')"
+    check_exact "arango-users grants the database the app uses, whatever ARANGO_DB_NAME says" "$dbs" "app=es;users=es;"
+    check_exact "and that is the app's own (db.enum.ts)" \
+      "$(sed -n "s/^export const ARANGO_DB_NAME = '\(.*\)';/\1/p" "$REPO_ROOT/backend/nodejs/apps/src/libs/enums/db.enum.ts")" "es"
+    # Compose's own reading of a ${VAR} reference in .env, which the installer's export above matches.
+    printf "${req}NEO4J_PASSWORD=n\nNEO4J_MIGRATOR_PASSWORD=\"\${NEO4J_PASSWORD}_migration\"\n" >"$work/r.env"
+    check_exact "Compose expands a \${VAR} reference in .env" \
+      "$("$REAL_DOCKER" compose --env-file "$work/r.env" -f "$work/docker-compose.yml" --profile graph-neo4j config neo4j-users 2>/dev/null | sed -n 's/^ *PXH_MIGRATOR_PW: //p')" "n_migration"
   else
     pass "the rendered MONGO_URI (skipped: no docker compose here)"
   fi

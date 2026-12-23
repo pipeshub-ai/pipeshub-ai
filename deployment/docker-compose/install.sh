@@ -575,7 +575,9 @@ store_user_credentials() { # args: asked(true|false) mongo_password; reads PROJE
   ARANGO_APP_USERNAME="$(existing_or_new ARANGO_APP_USERNAME "")"
   [[ -z "$ARANGO_APP_PASSWORD" || -n "$ARANGO_APP_USERNAME" ]] || ARANGO_APP_USERNAME=pipeshub_app
 }
-STORE_USER_ENV_KEYS=(MONGO_APP_USERNAME MONGO_APP_PASSWORD ARANGO_APP_USERNAME ARANGO_APP_PASSWORD ARANGO_FENCER_PASSWORD
+# Saved in this order, each password before its name: a save cut short leaves at most a password without its name, which the
+# next run names (above), never a name without its password, which mongodb-users and arango-users refuse to start on.
+STORE_USER_ENV_KEYS=(MONGO_APP_PASSWORD MONGO_APP_USERNAME ARANGO_APP_PASSWORD ARANGO_APP_USERNAME ARANGO_FENCER_PASSWORD
                      NEO4J_MIGRATOR_PASSWORD)
 
 # SEC-D-08: the host address the app port is published on. Docker's published ports bypass ufw and firewalld, so
@@ -5314,8 +5316,11 @@ if ${SKIP_WIZARD:-false}; then
     persist_env_var "$_k" "${!_k}"
     [[ "$_k" != *_PASSWORD ]] || _added+=" $_k"
   done
-  # .env keeps the saved form (quotes too); Compose prefers the exported value to --env-file's, so it gets the decoded one.
-  for _k in "${STORE_USER_ENV_KEYS[@]}"; do printf -v "$_k" '%s' "$(_unquote "${!_k}")"; export "${_k?}"; done
+  # .env keeps the saved form; Compose prefers the exported value to --env-file's, so it gets the one Compose would read from
+  # .env, as sourcing .env gives it: quotes removed, a variable reference expanded unquoted and in double quotes, none in single.
+  for _k in "${STORE_USER_ENV_KEYS[@]}"; do
+    printf -v "$_k" '%s' "$(set -a; . "$ENV_FILE" >/dev/null; printf '%s' "${!_k}")"; export "${_k?}"
+  done
   [[ -z "$_added" ]] || info "Generated${_added} in ${ENV_FILE}: the stores' own logins are written at this start."
   [[ -n "$MONGO_APP_PASSWORD" || -n "${MONGO_URI:-}" ]] || \
     info "The app signs in to its stores as their administrator; ./install.sh --upgrade --store-users gives it logins of its own."

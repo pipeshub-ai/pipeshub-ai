@@ -706,8 +706,11 @@ services write them at each start from `.env`, before the app starts; a changed 
 | Store | App login | Other login | What the app's login may do |
 |---|---|---|---|
 | MongoDB | `MONGO_APP_USERNAME` (`pipeshub_app`), `MONGO_APP_PASSWORD` | the administrator (`MONGO_USERNAME`) | `readWrite` and `collMod` on `MONGO_DB_NAME`; nothing on `admin` or any other database |
-| ArangoDB | `ARANGO_APP_USERNAME` (`pipeshub_app`), `ARANGO_APP_PASSWORD` | `pipeshub_fencer` (`ARANGO_FENCER_PASSWORD`), `_system` access to set the server's read-only mode; `root` | read and write `ARANGO_DB_NAME`, which `arango-users` creates; no access to `_system` |
+| ArangoDB | `ARANGO_APP_USERNAME` (`pipeshub_app`), `ARANGO_APP_PASSWORD` | `pipeshub_fencer` (`ARANGO_FENCER_PASSWORD`), `_system` access to set the server's read-only mode; `root` | read and write `es`, the app's database (`ARANGO_DB_NAME` in `.env` does not change it), which `arango-users` creates; no access to `_system` |
 | Neo4j | `neo4j` (unchanged) | `pipeshub_migrator` (`NEO4J_MIGRATOR_PASSWORD`) | Neo4j Community has no roles: both may do everything. The migrator can end the app's connections and still sign in. |
+
+The app's MongoDB name and password go into its connection string as written, so `mongodb-users` takes only letters,
+digits and `. _ ~ -` in them (the installer generates hex) and refuses any other before it writes the user.
 
 An existing MongoDB user keeps its roles when `mongodb-users` runs again, so taking `readWrite` away (as a move to
 PostgreSQL does) lasts across restarts.

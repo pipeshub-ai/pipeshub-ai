@@ -166,9 +166,18 @@ fi
 # ------------------------------------------------------------------------------
 echo "== fresh install: the app's own logins =="
 use fresh "$COMPOSE_DIR/docker-compose.yml"
-printf '%s\n' "$APP_LINES" >>"$WORK/$PROJECT.env"
+# A database name the app does not use (its own is es, backend/nodejs/apps/src/libs/enums/db.enum.ts): arango-users must
+# still grant es, the one the app signs in to.
+printf '%s\nARANGO_DB_NAME=customdb\n' "$APP_LINES" >>"$WORK/$PROJECT.env"
 if start_stores; then
   if want mongo; then
+    # The app's MONGO_URI carries the password as written: one that would need percent-encoding is refused before any user is.
+    cp "$WORK/$PROJECT.env" "$WORK/env.kept"
+    sed -i 's/^MONGO_APP_PASSWORD=.*/MONGO_APP_PASSWORD=a%b@c/' "$WORK/$PROJECT.env"
+    out="$(run_users mongodb-users)"
+    mv "$WORK/env.kept" "$WORK/$PROJECT.env"
+    expect "mongodb-users refuses a password a connection string would have to encode" \
+      '[[ "$out" != 0* && "$out" == *"may contain only letters, digits and . _ ~ -"* ]]'
     out="$(run_users mongodb-users)"
     expect "mongodb-users creates the app's login" '[[ "$out" == 0* && "$out" == *"created pipeshub_app"* ]]'
     out="$(mongo_js pipeshub_app APP_PW '

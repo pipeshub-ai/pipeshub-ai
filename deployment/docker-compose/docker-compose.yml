@@ -291,7 +291,9 @@ services:
 
       # ArangoDB (active when DATA_STORE=arangodb)
       - ARANGO_URL=http://arango:8529
-      - ARANGO_DB_NAME=${ARANGO_DB_NAME:-es}
+      # The app's database is es whatever .env says: the Node API stores that name in the app's config (ARANGO_DB_NAME in
+      # backend/nodejs/apps/src/libs/enums/db.enum.ts) and the services read it from there. arango-users grants the same one.
+      - ARANGO_DB_NAME=es
       # The app's own login (arango-users creates it; no access to _system) once ARANGO_APP_USERNAME and ARANGO_APP_PASSWORD are
       # set, as install.sh sets them on a new install; until then the administrator's, as before.
       - ARANGO_USERNAME=${ARANGO_APP_USERNAME:-${ARANGO_USERNAME:-root}}
@@ -1115,6 +1117,12 @@ services:
         if (!user || !pwd) { print("ERROR: set both MONGO_APP_USERNAME and MONGO_APP_PASSWORD in .env, or neither."); quit(1); }
         if (!e.PXH_ROOT_PW) { print("ERROR: MONGO_APP_PASSWORD needs MONGO_PASSWORD: without it MongoDB checks no login."); quit(1); }
         if (user === e.PXH_ROOT_USER) { print("ERROR: MONGO_APP_USERNAME must not be the administrator (MONGO_USERNAME)."); quit(1); }
+        // The app's MONGO_URI above carries both as written, so only characters a connection string reads as themselves (RFC 3986
+        // unreserved; the installer's are hex) are taken.
+        if (!/^[A-Za-z0-9._~-]+$$/.test(user) || !/^[A-Za-z0-9._~-]+$$/.test(pwd)) {
+          print("ERROR: MONGO_APP_USERNAME and MONGO_APP_PASSWORD may contain only letters, digits and . _ ~ -");
+          quit(1);
+        }
         const admin = db.getSiblingDB("admin");
         admin.auth(e.PXH_ROOT_USER, e.PXH_ROOT_PW);
         const app = db.getSiblingDB(dbName);
@@ -2148,8 +2156,8 @@ services:
           pids: 256
 
   # The app's own ArangoDB login and a fencer, written on every start (rotating a password takes a restart). The app's
-  # (ARANGO_APP_USERNAME / ARANGO_APP_PASSWORD) may use ARANGO_DB_NAME, which this creates when missing, and has no access to
-  # _system. pipeshub_fencer (ARANGO_FENCER_PASSWORD) has _system, so a move to PostgreSQL can put the server in read-only mode
+  # (ARANGO_APP_USERNAME / ARANGO_APP_PASSWORD) may use the app's database, es (see ARANGO_DB_NAME above), which this creates
+  # when missing, and has no access to _system. pipeshub_fencer (ARANGO_FENCER_PASSWORD) has _system, so a move to PostgreSQL can put the server in read-only mode
   # without the app's login or root. Grants refuse no write of a login with _system access, root included, so the fence is that
   # mode, not grants. Unset: the app signs in as root, as before (./install.sh --upgrade --store-users sets them).
   arango-users:
@@ -2169,7 +2177,7 @@ services:
       - PXH_APP_USER=${ARANGO_APP_USERNAME:-}
       - PXH_APP_PW=${ARANGO_APP_PASSWORD:-}
       - PXH_FENCER_PW=${ARANGO_FENCER_PASSWORD:-}
-      - PXH_DB=${ARANGO_DB_NAME:-es}
+      - PXH_DB=es
     # arangosh reads @NAME@ in an option from the environment, so the password is not on the command line. The script below must
     # therefore hold no other pair of @ signs.
     entrypoint: ["arangosh", "--server.endpoint", "tcp://arango:8529", "--server.username", "root",
