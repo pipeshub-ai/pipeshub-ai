@@ -95193,7 +95193,8 @@ paths:
         plug-in paths are listed with `hidden`, since engines never see them. At
         most 5,000 entries; the rest are counted in `omitted`. Only the session's
         owner. A file written by a run whose answer the chat hides from them is
-        left out, as it is by the content, archive and diff routes; org and user come from the credential.
+        left out, as it is by the content, archive and diff routes, unless the
+        revision before already held the same content; org and user come from the credential.
       operationId: getChatHarnessWorkspaceFiles
       security:
         - bearerAuth: []
@@ -96602,7 +96603,8 @@ paths:
         plug-in paths are listed with `hidden`, since engines never see them. At
         most 5,000 entries; the rest are counted in `omitted`. Only the session's
         owner. A file written by a run whose answer the chat hides from them is
-        left out, as it is by the content, archive and diff routes; org and user come from the credential.
+        left out, as it is by the content, archive and diff routes, unless the
+        revision before already held the same content; org and user come from the credential.
       operationId: getAgentHarnessWorkspaceFiles
       security:
         - bearerAuth: []
