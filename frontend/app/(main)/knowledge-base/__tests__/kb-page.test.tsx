@@ -977,6 +977,11 @@ describe('Knowledge base page — inside a collection', () => {
     expect(await screen.findByRole('row', { name: 'spec.pdf' })).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
 
+    // Refused as too large: the rows would pass for a current listing.
+    api.hub.loadFolderData.mockRejectedValueOnce({ type: 'VALIDATION_ERROR', message: 'Too many items.', statusCode: 422 });
+    fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
+    expect(await screen.findByRole('alert')).toBeTruthy();
+
     act(() => useKnowledgeBaseStore.getState().setSearchQuery('other'));
     const retry = await screen.findByRole('button', { name: /Try again/ });
     expect(screen.queryByRole('row', { name: 'spec.pdf' })).toBeNull();

@@ -1228,7 +1228,8 @@ function KnowledgeBasePageContent() {
           if (status !== 422) settlePreparing(key, true, () => { if (stillSignedIn()) void fetchTableDataRef.current?.(nodeType, nodeId, fetchGeneration, true); });
         } else {
           console.error('Failed to fetch table data:', error);
-          if (shownTableRef.current === listing && useKnowledgeBaseStore.getState().tableData) return;
+          // A view refused as too large (422) stays refused: it is said in place of the rows.
+          if (status !== 422 && shownTableRef.current === listing && useKnowledgeBaseStore.getState().tableData) return;
           setTableDataError('Failed to load items. Please try again.');
           setTableData(null);
         }
@@ -1354,7 +1355,8 @@ function KnowledgeBasePageContent() {
         useKnowledgeBaseStore.getState().setCollectionsCursor(null);
         return;
       }
-      if (shownTableRef.current === view && useKnowledgeBaseStore.getState().tableData) return;
+      const refused = isProcessedError(error) && error.statusCode === 422;
+      if (!refused && shownTableRef.current === view && useKnowledgeBaseStore.getState().tableData) return;
       setTableDataError(
         getUserFacingErrorMessage(
           error,
