@@ -5449,7 +5449,7 @@ components:
               type: integer
         counts:
           type: object
-          description: Artifacts in each gallery tab under the same filters, ignoring `ownership`.
+          description: Artifacts the caller can open in each gallery tab under the same filters, ignoring `ownership`.
           properties:
             all:
               type: integer

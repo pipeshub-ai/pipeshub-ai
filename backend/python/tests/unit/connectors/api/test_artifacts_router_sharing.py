@@ -54,12 +54,16 @@ def client(graph: AsyncMock, sharing: AsyncMock) -> TestClient:
 
 
 def test_the_gallery_reports_the_count_of_every_tab(client: TestClient, graph: AsyncMock) -> None:
-    graph.list_accessible_artifacts = AsyncMock(return_value=([], {"mine": 2, "shared": 3}))
+    rows = [
+        {"id": f"a-{i}", "version": 1, "artifactDoc": {"artifactType": "IMAGE"}, "permission": {"role": role}}
+        for i, role in enumerate(["OWNER"] * 2 + ["READER"] * 3)
+    ]
+    graph.list_accessible_artifacts = AsyncMock(return_value=(rows, {"mine": 2, "shared": 3}))
     response = client.get("/api/v1/artifacts", params={"ownership": "shared"})
     assert response.status_code == 200
     assert response.json()["counts"] == {"all": 5, "mine": 2, "shared": 3}
     assert response.json()["pagination"]["totalCount"] == 3
-    assert graph.list_accessible_artifacts.await_args.kwargs["ownership"] == "shared"
+    assert [item["role"] for item in response.json()["items"]] == ["READER"] * 3
 
 
 def test_share_passes_the_caller_and_the_users(client: TestClient, sharing: AsyncMock) -> None:

@@ -71,9 +71,13 @@ class _Graph(FakeGraphProvider):
     async def get_artifact_detail(self, user_key: str, org_id: str, artifact_id: str) -> dict | None:
         return self._row(user_key, org_id, artifact_id)
 
-    async def list_accessible_artifacts(self, user_key: str, org_id: str, **_: object) -> tuple[list[dict], dict[str, int]]:
-        rows = [row for aid in list(self.nodes[ARTIFACTS]) if (row := self._row(user_key, org_id, aid))]
-        return rows, {"mine": len(rows), "shared": 0}
+    async def list_accessible_artifacts(
+        self, user_id: str, org_id: str, *, search: str | None = None, **_: object,
+    ) -> tuple[list[dict], dict[str, int]]:
+        rows = [row for aid in list(self.nodes[ARTIFACTS]) if (row := self._row(user_id, org_id, aid))]
+        rows = [row for row in rows if (search or "").lower() in str(row["artifactDoc"].get("name") or row["recordName"]).lower()]
+        mine = sum(row["permission"]["role"] == "OWNER" for row in rows)
+        return rows, {"mine": mine, "shared": len(rows) - mine}
 
 
 class World:
@@ -295,6 +299,28 @@ async def test_the_gallery_shows_only_what_is_open(world: World) -> None:
     with pytest.raises(ArtifactNotFoundError):
         await world.gallery.get(MAKER, report)
     assert (await world.gallery.get(MAKER, mixed)).version == 2
+
+
+@pytest.mark.parametrize("who", [MAKER, READER], ids=["maker", "reader"])
+async def test_a_closed_file_is_in_no_total_not_even_searched_by_its_name(world: World, who: Actor) -> None:
+    for name, source in (("budget-2027.md", "src"), ("notes.md", "other")):
+        await world.give(await world.make([source], name=name))
+    tab = "mine" if who is MAKER else "shared"
+
+    async def totals(**asked: Any) -> tuple[int, int, int, dict[str, int]]:  # noqa: ANN401
+        page = await world.gallery.list(who, ArtifactListQuery(**asked))
+        return len(page.items), page.total_count, page.total_pages, page.counts
+
+    def counted(n: int) -> dict[str, int]:
+        return {"mine": 0, "shared": 0, "all": n, tab: n}
+
+    for asked in ({"search": "budget-2027.md"}, {"search": "budget-2027.md", "ownership": tab}):
+        assert await totals(**asked) == (1, 1, 1, counted(1))
+        world.lose(user_id=who.user_id)
+        assert await totals(**asked) == (0, 0, 0, counted(0))
+        assert await totals() == (1, 1, 1, counted(1))
+        world.restore(user_id=who.user_id)
+    assert await totals(limit=1, page=2) == (1, 2, 2, counted(2))
 
 
 async def test_a_file_that_is_closed_to_its_owner_can_be_unshared_but_not_shared(world: World) -> None:

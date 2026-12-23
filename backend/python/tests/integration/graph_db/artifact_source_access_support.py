@@ -210,11 +210,17 @@ async def the_files_page_follows_the_same_rule(w: SourceWorld) -> None:
             out[artifact_id] = shown
         return out
 
+    async def found(actor: Actor) -> tuple[int, int, int, int]:
+        """The page and its totals, searched by the file's own name."""
+        page = await gallery.list(actor, ArtifactListQuery(search="report.md"))
+        return len(page.items), page.total_count, page.total_pages, page.counts["all"]
+
     open_, closed = [True] * 5, [False] * 5
     for who, actor, other in (("maker", w.maker, w.reader), ("reader", w.reader, w.maker)):
         assert await given(actor) == {report: open_, apart: open_}
         await w.lose(w.id("src"), who)
         assert await given(actor) == {report: closed, apart: open_}
+        assert (await found(actor), await found(other)) == ((0, 0, 0, 0), (1, 1, 1, 1))
         assert await given(other) == {report: open_, apart: open_}
         await w.give(w.id("src"), who)
         assert await given(actor) == {report: open_, apart: open_}
