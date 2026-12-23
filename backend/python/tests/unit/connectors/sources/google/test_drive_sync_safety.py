@@ -349,6 +349,8 @@ class TestRunReport:
         assert not skipped[0].kwargs.get("exc_info")  # an upstream failure: no stack
         assert not [c for c in conn.logger.log.call_args_list if c.args[0] >= logging.ERROR]
         conn.logger.error.assert_not_called()
+        conn.logger.exception.assert_not_called()
+        conn.logger.critical.assert_not_called()
         assert len(sent) == 1 and "s1" in sent[0]["message"]
 
     async def test_syncing_users_reports_refused_users_once_and_keeps_the_others_errors(self, monkeypatch) -> None:
@@ -384,6 +386,8 @@ class TestRunReport:
         assert len(skipped) == 1
         assert not [c for c in conn.logger.log.call_args_list if c.args[0] >= logging.ERROR]
         conn.logger.error.assert_not_called()
+        conn.logger.exception.assert_not_called()
+        conn.logger.critical.assert_not_called()
         conn._sync_ledger.note_incomplete.assert_called()
         assert [c.args[0] for c in conn.logger.warning.call_args_list if "batch failed" in c.args[0]] == [
             "1 user sync(s) in this batch failed"
