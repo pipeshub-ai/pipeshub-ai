@@ -196,15 +196,18 @@ async def _access_check(p: Neo4jProvider, name: str) -> bool:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ask", [_grantees, _access_check], ids=["grantee-lookup", "access-check"])
-async def test_one_users_slow_first_read_fails_no_other_users_access_check(ask: Callable[[Neo4jProvider, str], Awaitable[bool]]) -> None:
+@pytest.mark.parametrize(("ask", "statements"), [(_grantees, 1), (_access_check, 2)], ids=["grantee-lookup", "access-check"])
+async def test_one_users_slow_first_read_fails_no_other_users_access_check(
+    ask: Callable[[Neo4jProvider, str], Awaitable[bool]], statements: int,
+) -> None:
     client = OneSlowRead()
     p = provider(client, wait_s=3600.0)  # type: ignore[arg-type]
     slow = asyncio.create_task(ask(p, "slow"))
     await settle(client.reading.wait())
     assert await settle(asyncio.gather(*(ask(p, f"n{i}") for i in range(3)))) == [True] * 3
     assert not slow.done()
-    assert len(client.planned) == 1  # and none of them planned it again
+    # Each statement was planned once (an access check runs two: the user's grants, then the check), and none of them planned it again.
+    assert len(client.planned) == len(set(client.planned)) == statements
     client.release.set()
     assert await settle(slow)
 

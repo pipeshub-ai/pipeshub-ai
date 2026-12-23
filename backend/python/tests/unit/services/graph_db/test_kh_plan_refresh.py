@@ -158,6 +158,41 @@ async def test_the_access_gate_keeps_its_plan_and_is_planned_again_by_the_keeper
 
 
 @pytest.mark.asyncio
+async def test_the_read_of_every_grant_keeps_its_plan_and_is_planned_again_by_the_keeper(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Neo4jProvider, "_KH_KEEP_PLANS", True)  # whatever NEO4J_KH_KEEP_PLANS was at import
+    p, client = provider()
+
+    async def answer(query, parameters=None, txn_id=None, **kw) -> list[dict]:
+        client.calls.append({"query": query, "parameters": parameters, "txn_id": txn_id, **kw})
+        return [{"grantees": ["u1", "g1"], "gatedApps": ["a1", "a2"],
+                 "grantSets": [{"connectorId": "a1", "ids": ["r1", "r1"]}, {"connectorId": "not-gated", "ids": ["r2"]}]}]
+
+    client.execute_query = answer
+    assert await p.get_knowledge_hub_access_v3("u1", "org1") == {
+        "grantee_ids": ["u1", "g1"], "gated_app_ids": ["a1", "a2"], "by_connector": {"a1": ["r1"], "a2": []}}
+    planning, sent = client.calls  # a cold statement is planned, then read
+    assert planning["query"].startswith("CYPHER replan=skip EXPLAIN MATCH (u:User {id: $user_key})")
+    assert sent["query"] == planning["query"].replace("EXPLAIN ", "", 1) and sent["plain"] is True
+    assert sent["parameters"] == planning["parameters"] == {"user_key": "u1", "org_id": "org1"}
+
+    age(p, 7200)
+    client.calls.clear()
+    await p.get_knowledge_hub_access_v3("u2", "org1", timeout=2.0)
+    [again] = client.calls  # the plan is kept: only the read, under its caller's limit
+    assert again["query"] == sent["query"] and 0 < again["timeout"] <= 2.0
+    client.calls.clear()
+    assert await p.kh_refresh_plans(max_age=3600) == 1
+    [call] = client.calls
+    assert call["query"].startswith("CYPHER replan=force EXPLAIN MATCH (u:User {id: $user_key})") and "grantSets" in call["query"]
+
+    # Inside a transaction the statement runs on that transaction, as it is.
+    client.calls.clear()
+    await p.get_knowledge_hub_access_v3("u1", "org1", transaction="txn-1", timeout=2.0)
+    [call] = client.calls
+    assert call["txn_id"] == "txn-1" and call["plain"] is True and call["timeout"] == 2.0 and "replan" not in call["query"]
+
+
+@pytest.mark.asyncio
 async def test_an_idle_statement_is_forgotten_and_zero_turns_it_off() -> None:
     p, client = provider()
     await p._kh_query(QUERY, {"app_id": "a1", "gated": []})

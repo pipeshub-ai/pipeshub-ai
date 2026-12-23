@@ -23990,17 +23990,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "kh v3 access query:\n%s\nparams=%s",
             query, {"user_key": user_key, "org_id": org_id},
         )
-        try:
-            rows = await self.client.execute_query(
-                query,
-                parameters={"user_key": user_key, "org_id": org_id},
-                txn_id=transaction, plain=True,
-                **({"timeout": timeout} if timeout is not None else {}),
-            )
-        except Exception:
-            raise
+        # As long to plan as the gate alone (`get_knowledge_hub_access_context_v2`) and more: the plan is kept and renewed the same way.
+        rows = await self._kh_query(
+            query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction, timeout=timeout,
+        )
         payload = rows[0] if rows else {}
-        grantee_ids = [x for x in (payload.get("grantees") or []) if x]
+        grantee_ids =[x for x in (payload.get("grantees") or []) if x]
         gated_app_ids = [x for x in (payload.get("gatedApps") or []) if x]
         by_connector: dict[str, list[str]] = {app_id: [] for app_id in gated_app_ids}
         dropped = 0
