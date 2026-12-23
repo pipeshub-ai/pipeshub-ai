@@ -80,9 +80,12 @@ def statements() -> dict[str, list[str]]:
 
 
 def js_string(body: str) -> str:
-    """The value of a quoted JavaScript string from its source text: ``\\n`` and ``\\t`` are a newline and a tab, any other escaped
-    character stands for itself."""
-    return re.sub(r"\\(.)", lambda m: JS_ESCAPES.get(m[1], m[1]), body)
+    """The value of a quoted JavaScript string from its source text: the named escapes (``\\n``, ``\\t``, ...), ``\\xHH``,
+    ``\\uHHHH`` and ``\\u{H...}`` decode; any other escaped character stands for itself."""
+    def one(m: re.Match) -> str:
+        code = m["x"] or m["u"] or m["braced"]
+        return chr(int(code, 16)) if code else JS_ESCAPES.get(m["char"], m["char"])
+    return re.sub(r"\\(?:x(?P<x>[0-9a-fA-F]{2})|u(?P<u>[0-9a-fA-F]{4})|u\{(?P<braced>[0-9a-fA-F]+)\}|(?P<char>.))", one, body)
 
 
 def norm(expr: str) -> str:
@@ -344,6 +347,7 @@ def test_every_text_of_a_tag_and_quoted_node_statements_are_planned() -> None:
 
 def test_a_quoted_node_string_keeps_its_line_breaks() -> None:
     assert js_string(r"SELECT 1\nFROM graph.nodes n\tWHERE n.id = \'x\'") == "SELECT 1\nFROM graph.nodes n\tWHERE n.id = 'x'"
+    assert js_string(r"SELECT\x20*\u0020FROM\u{20}graph.nodes") == "SELECT * FROM graph.nodes"
 
 
 def test_each_text_of_a_listed_tag_is_held_to_the_list() -> None:
