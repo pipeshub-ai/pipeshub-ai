@@ -8,11 +8,6 @@
   independent benchmarks and the enterprise products. Sources are listed at the end. Vendor-produced numbers are
   marked [V]; work not peer reviewed is marked as a preprint.
 
-## Status
-
-**Proposed** (2026-12-05), revised 2026-12-13 with the owner's decisions and again after an independent design review
-(Amendments). Draft for the owner's review. Nothing here is built.
-
 ## Context
 
 ADR-MEM-01 to ADR-MEM-04 are built. Memory now settles against the turn's integrity, picks up facts said in passing,
@@ -643,7 +638,7 @@ knowledge graph (the ids live in the row; no graph write is needed).
   - D1 adds follow-up cases to the recall suite with the query built from the last two user messages.
   - It ships only if they pass without lowering the 40-of-40 lexical cases.
 
-## Rollout
+### Rollout
 
 All four phases are OSS. Each phase starts only when the one before it has its measurements; complexity is added
 only when a measurement asks for it (owner, 2026-12-13): measure first, lexical search in the store before any
@@ -664,7 +659,7 @@ org memory, and metering. OSS provides only inert seams for it: `AGENT_HARNESS_M
 (`application/memory-service.ts`), the memory service an edition binds. A new seam lands in OSS only if it does
 nothing there.
 
-## Consequences
+### Consequences
 
 - A one-current-copy guarantee for personal memories on both document stores, settled in transactions, with
   migrations and the shared contract suite; existing duplicates are merged before the guarantee is enforced. No
@@ -690,6 +685,47 @@ nothing there.
 - Edition: everything above is personal memory and stays OSS. Admin controls and the features customers pay for
   (Rollout) are EE.
 
+## As built
+
+Checked against `main` on 2026-12-23. No product code implements a decision of this ADR yet. What exists is the
+read half of Phase 0 (D1), as tests only (MEM-05a.1, #8017):
+
+- **Recall suite:** `backend/nodejs/apps/tests/modules/agent-harness/memory-recall-slices.test.ts` over the seeded,
+  byte-for-byte reproducible fixture `fixtures/memory-recall-slices.v1.json`: 70 cases (20 next-turn after a
+  correction, 20 paraphrase, 20 absent, 10 follow-up), with development and held-out splits registered by case id, at
+  200 rows, 1,000 current, and 1,000 current plus 1,000 superseded.
+- **Same-harness baselines:** `support/memory-recall-arms.ts` compares no memory, every servable memory in context,
+  today's path through `MemoryService`, and BM25 over every servable memory, with a hook for candidate rankers. No arm
+  may serve a superseded memory on a next-turn case.
+- **Generated worlds:** `memory-recall-worlds.test.ts` holds the read path to an independent reference over varied
+  owners, scopes, labels and correction depths.
+- **Leakage cases:** `support/memory-admission-contract.ts` (A1-07 to A1-12) runs them on every store the admission
+  contract covers, with negative controls that must fail.
+- **Known defects, asserted as they are today** so that the change that fixes one has to flip its test: padding (A1-05,
+  for D9), access revoked after admission (A1-10, for D10) and the 200-row ceiling (A1-11, for D2).
+- **Golden suite:** `memory-ranking.test.ts` now requires exactly 40 of 40 lexical cases.
+- **Signals:** the existing `memory.recall_decided` and `memory.search_served` events already carry how many memories
+  matched and the time taken, without text.
+
+Still as Context describes, in `backend/nodejs/apps/src/modules/agent-harness`: reads stop at `MAX_MEMORY_LIST` (200),
+`MEMORY_KINDS` has no `profile`, and `rankForRequest` appends unmatched memories (`domain/`); `recallForRun` does not
+re-check source labels, and `editOwn` rewrites the memory in place (`application/memory-service.ts`).
+`transport/memory-routes.ts` has no delete all, export or suppression.
+
+## Deviations
+
+None in product code, since none is built. D1's read half differs from D1 as decided in these ways; D1 stays open until
+they are closed or amended:
+
+- **No write half.** There is no write suite for memory, scripted or live, so none of the write gates in D1's table
+  has been measured.
+- **Smaller than D1 asks, without statistics.** The recall slices have 10 to 20 cases each, and the report gives counts
+  only: no paired bootstrap intervals, minimum detectable difference or pilot.
+- **Retrieval only.** The arms are compared on what they serve. No answer model reads it, so an absent fact is measured
+  as unmatched memories served, not as an answer the assistant invented.
+- **No case for a fact that depends on a changed one,** which D1 lists among the next-turn cases.
+- **Not found on `main`:** the memory-on against memory-off agreement probe and the opt-in labelling of lookups.
+
 ## Owner amendments
 
 - 2026-12-05: the owner asked for the design ("go ahead and draft the next memory design.. do proper research").
@@ -709,7 +745,7 @@ nothing there.
     audit, admin visibility and DSAR, shared org or team memory, metering) are EE only. OSS gets edition-neutral code
     and inert seams.
 
-## Amendments after design review r1 (2026-12-13)
+### Amendments after design review r1 (2026-12-13)
 
 An independent design review read the ADR against the code on main and ran its own probes (ranking parity, the
 stores' text tokenisers, a partial unique index on both stores, score against corpus size, the two normalisers,
@@ -753,7 +789,7 @@ The owner then adopted the recommendations on delete all's choice about relearni
 window and random sampling, and an older version coming back for review when its correction's conversation is
 deleted.
 
-## Amendments after design review r2 (2026-12-13)
+### Amendments after design review r2 (2026-12-13)
 
 A second review ran interleavings on both stores and probes of the new mechanisms. Its findings changed these
 decisions:
@@ -777,7 +813,7 @@ decisions:
 11. **D11: keeping a memory removes only the deleted conversation's claim.**
 12. **D3: the surviving copy keeps the higher kind.**
 
-## Amendments after design review r3 (2026-12-13)
+### Amendments after design review r3 (2026-12-13)
 
 A third review found no design blocker and four conditions for the build:
 
@@ -797,7 +833,12 @@ The owner confirmed the delete-all, D8, restore and live-suite decisions, that a
 delete goes with the deleted fact, and the effective pass bars; the live suite's nightly schedule is set from a
 measured pilot cost.
 
-## Sources
+## Status
+
+**Proposed** (2026-12-05), revised 2026-12-13 with the owner's decisions and again after an independent design review
+(Amendments). Draft for the owner's review. No product change here is built; As built says what exists of D1.
+
+### Sources
 
 Vendors (Anthropic first):
 
