@@ -237,14 +237,18 @@ def skill_labels(data: Mapping[str, JsonValue]) -> list[TurnLabel]:
 
 
 def unnamed_reads(label: object) -> bool:
-    """Whether a label's wire form says that a child run read what its sources may not name."""
-    return isinstance(label, dict) and label.get(UNNAMED_READS_KEY) is True
+    """Whether what a child run read may be missing from a label's wire form: unless it says no. One that says nothing
+    is from a writer that did not know to (an older worker, a skill saved before)."""
+    return not (isinstance(label, dict) and label.get(UNNAMED_READS_KEY) is False)
 
 
 def brought_unnamed_reads(data: Mapping[str, JsonValue]) -> bool:
-    """As ``unnamed_reads``, of the earlier-written content one ``x.pipeshub.citations.recorded`` brought."""
+    """As ``unnamed_reads``, of the skill content one ``x.pipeshub.citations.recorded`` brought. A memory's label is
+    Node's, which counts the child runs' own."""
     entries = data.get("skillLabels")
-    return isinstance(entries, list) and any(isinstance(e, dict) and unnamed_reads(e.get("label")) for e in entries)
+    return isinstance(entries, list) and any(
+        isinstance(e, dict) and "memory" not in e and unnamed_reads(e.get("label")) for e in entries
+    )
 
 
 def _http(value: str | None) -> str | None:
@@ -672,7 +676,8 @@ def inherited_records(spec: RunSpec) -> frozenset[str]:
 def inherited_unnamed_reads(spec: RunSpec) -> bool:
     """Whether the label a child's admission pinned of its parent says that it may not name all it was given."""
     extension = (spec.extensions or {}).get("x.pipeshub")
-    return isinstance(extension, dict) and unnamed_reads(extension.get(INHERITED_LABEL_KEY))
+    label = extension.get(INHERITED_LABEL_KEY) if isinstance(extension, dict) else None
+    return label is not None and unnamed_reads(label)
 
 
 # The turn label's own fields; any other is an edition's (``x-extensible``), carried for its ports.
@@ -753,7 +758,7 @@ class SessionSourceLedger:
         inherited: TurnLabel | None = None,
         inherited_fields: Mapping[str, str] | None = None,
         inherited_records: frozenset[str] = frozenset(),
-        inherited_unnamed: bool = False,
+        inherited_unnamed: bool = True,
         pinned_run: str | None = None,
         reads_as_agent: bool = False,
     ) -> None:
@@ -762,7 +767,7 @@ class SessionSourceLedger:
         self._inherited = inherited
         self._inherited_fields = dict(inherited_fields or {})
         self._inherited_records = inherited_records
-        self._inherited_unnamed = inherited_unnamed
+        self._inherited_unnamed = inherited is not None and inherited_unnamed
         # What an edition adds to the label a child this run asks for inherits (``bind_label_fields``).
         self._label_fields: Callable[[], Mapping[str, str]] | None = None
         self._seq = 0
@@ -840,14 +845,13 @@ class SessionSourceLedger:
         """What a child this run asks for inherits (UX2): this run's label as it stands, in its wire form, with the
         fields an edition adds to it when bound (``bind_label_fields``). An unknown one still names what this run's
         person read (``named_records``): a file the child makes can repeat what it was told, and closes with it. For the
-        same file it says when a child asked for earlier read what the label may not name (``unnamed_reads``)."""
+        same file it says whether a child asked for earlier may have read what it does not name (``unnamed_reads``)."""
         label = self.label_for(run_id)
         wire = label_wire(label)
         if not label.complete:
             named = sorted(self.named_records(run_id))[:MAX_PROVENANCE_SOURCES]
             wire["sources"] = [LabelSource("indexed", record_id=r).to_wire() for r in named]
-        if self.unnamed_reads(run_id):
-            wire[UNNAMED_READS_KEY] = True
+        wire[UNNAMED_READS_KEY] = self.unnamed_reads(run_id)
         if self._label_fields is not None:
             wire.update({key: value for key, value in self._label_fields().items() if key not in _LABEL_FIELDS})
         return wire

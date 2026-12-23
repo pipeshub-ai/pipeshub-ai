@@ -177,6 +177,7 @@ from harness_core.journal.types import (
     CONTEXT_COMPACTED_AUTO,
     EXTERNAL_POLICY_ASKS,
     INTENT_ALLOWED_BY,
+    LABEL_UNNAMED_READS,
     PRIORITY_PREEMPTION,
     RESOLVED_NOTES,
     Cancelled,
@@ -3830,7 +3831,8 @@ class _ClaimedRun:
         ledger = self.k.ledger
         if request.inherited_label is not None or not isinstance(ledger, LabelsContext):
             return request
-        if not self.claim.journal_accepts(CHILD_LABELS):
+        # Every label says whether it may leave reads out: a Node that refuses the field refuses the child.
+        if not (self.claim.journal_accepts(CHILD_LABELS) and self.claim.journal_accepts(LABEL_UNNAMED_READS)):
             self.log.info("child.label_withheld", invocationId=request.invocation_id, reason="journal_lacks_feature")
             return request
         label = ledger.context_label(self.claim.run_id)

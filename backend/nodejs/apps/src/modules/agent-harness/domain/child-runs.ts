@@ -34,6 +34,7 @@ import {
   CHILD_MODELS_FEATURE,
   INHERITED_GRANTS_FEATURE,
   INHERITED_LABELS_FEATURE,
+  INHERITED_UNNAMED_READS_FEATURE,
   VENDOR_SIGNIN_FEATURE,
   type WorkerFeature,
 } from './worker-compat';
@@ -623,6 +624,10 @@ export const childFeatures = (
     // An older worker's strict spec model refuses the field (UX2).
     ...(extension?.inheritedLabel !== undefined
       ? ([INHERITED_LABELS_FEATURE] as const)
+      : []),
+    // An older worker's strict spec model refuses the label's field.
+    ...(extension?.inheritedLabel?.unnamedReads !== undefined
+      ? ([INHERITED_UNNAMED_READS_FEATURE] as const)
       : []),
     // An older worker's strict spec model refuses the field (FLOWASK).
     ...(extension?.inheritedGrants !== undefined

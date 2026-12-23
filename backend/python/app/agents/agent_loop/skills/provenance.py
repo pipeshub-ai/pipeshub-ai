@@ -39,7 +39,7 @@ def content_label(metadata: SkillMetadata) -> dict[str, Any] | None:
         from app.harness.labels import label_from_wire, label_wire
 
         parsed = label_from_wire(metadata.label)
-        return {**label_wire(parsed), **_unnamed([metadata.label])} if parsed is not None else dict(UNKNOWN_LABEL)
+        return {**label_wire(parsed), **_statement([metadata.label])} if parsed is not None else dict(UNKNOWN_LABEL)
     return dict(UNKNOWN_LABEL) if metadata.source == SkillSource.AGENT_CREATED else None
 
 
@@ -52,19 +52,25 @@ def join_wire(labels: Iterable[dict[str, Any] | None]) -> dict[str, Any] | None:
     if not present:
         return None
     joined = join_labels(label_from_wire(label) or unknown_label() for label in present)
-    return {**label_wire(joined), **_unnamed(present)}
+    return {**label_wire(joined), **_statement(present)}
 
 
-def _unnamed(labels: Iterable[dict[str, Any]]) -> dict[str, Any]:
-    """The field one of `labels` has when a child run read what its sources may not name: a join keeps it."""
-    from app.harness.labels import UNNAMED_READS_KEY, unnamed_reads
+def _statement(labels: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """What `labels` together say of reads their sources may leave out: yes when one does, no when all do, else
+    nothing, which reads as not known: a skill saved before labels said it keeps that text, also through later edits."""
+    from app.harness.labels import UNNAMED_READS_KEY
 
-    return {UNNAMED_READS_KEY: True} if any(unnamed_reads(label) for label in labels) else {}
+    said = [label.get(UNNAMED_READS_KEY) for label in labels]
+    if any(answer is True for answer in said):
+        return {UNNAMED_READS_KEY: True}
+    return {UNNAMED_READS_KEY: False} if all(answer is False for answer in said) else {}
 
 
 def is_source_free(label: dict[str, Any] | None) -> bool:
     """Whether a wire label adds nothing to a run that loads its content."""
-    return label is None or (label.get("complete") is True and label.get("sources") == [] and not _unnamed([label]))
+    from app.harness.labels import unnamed_reads
+
+    return label is None or (label.get("complete") is True and label.get("sources") == [] and not unnamed_reads(label))
 
 
 class RunSkillProvenance:

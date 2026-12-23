@@ -201,6 +201,7 @@ from harness_core.ids import RandomIds
 from harness_core.journal.types import (
     AGENT_READS,
     ATTACHMENT_COUNT,
+    LABEL_UNNAMED_READS,
     OUTCOME_LEDGER,
     OUTCOME_WORDS,
     PROVENANCE_RECORDS,
@@ -1310,7 +1311,7 @@ async def load_run_tools(
     # binding is leased first.
     env.context.tool_credentials().route(leases)
     await lease_pinned_bindings(run, leases, credentials, claim.attempt_id)
-    if claim.journal_accepts(SKILL_LABELS):
+    if claim.journal_accepts(SKILL_LABELS) and claim.journal_accepts(LABEL_UNNAMED_READS):
         from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
 
         # Where the skill reads note what agent-written content they hand the model (FOLLOWUPS1-1); without it

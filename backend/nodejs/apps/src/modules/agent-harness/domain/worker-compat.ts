@@ -70,6 +70,7 @@ import {
  * remember tool (P7.3), `agent_code` a loop run that may be pinned
  * `sandboxProfile: agent-code`: `run_code` with its sandbox hooks and receipts
  * (P5.11), `inherited_labels` a child whose spec pins its parent's label (UX2),
+ * `inherited_unnamed_reads` one whose label says whether its sources may leave out what a child run read,
  * `inherited_grants` a child whose spec pins the conversation grants its parent held (FLOWASK),
  * `child_asks` a child whose spec pins whether its parent can ask a person (ANSWER-CONTRACT-FU-3),
  * `descriptor_pins` a spec whose tool and MCP manifest pins carry
@@ -109,6 +110,10 @@ export const ENGINE_FEATURE: WorkerFeature = 'executor_engine';
 
 /** UX2: a child whose spec pins its parent's label (`x.pipeshub.inheritedLabel`). */
 export const INHERITED_LABELS_FEATURE: WorkerFeature = 'inherited_labels';
+
+/** A child whose spec pins a label saying whether its sources may leave out what a child run read (`unnamedReads`). */
+export const INHERITED_UNNAMED_READS_FEATURE: WorkerFeature =
+  'inherited_unnamed_reads';
 
 /** FLOWASK: a child whose spec pins the conversation grants its parent held (`x.pipeshub.inheritedGrants`). */
 export const INHERITED_GRANTS_FEATURE: WorkerFeature = 'inherited_grants';
@@ -195,7 +200,7 @@ export const sightedFeatures = (
  * person's own plan (SIGNIN came long after), and requiring it would strand
  * the run on every server without the sign-in add-on. Not `mcp_first_use`: no such run granted a server whole. Not `mcp_carried_pins`: no such child carried a pin.
  * Not `answers_only_history` or `pinned_history`: no such run pinned how its earlier turns are given. Not
- * `resolved_notes` (a worker fact).
+ * `inherited_unnamed_reads`: no such child's label says it. Not `resolved_notes` (a worker fact).
  */
 export const LEGACY_RUN_FEATURES: readonly WorkerFeature[] =
   KNOWN_WORKER_FEATURES.filter(
@@ -206,6 +211,7 @@ export const LEGACY_RUN_FEATURES: readonly WorkerFeature[] =
       feature !== MCP_CARRIED_PINS_FEATURE &&
       feature !== ANSWERS_ONLY_HISTORY_FEATURE &&
       feature !== PINNED_HISTORY_FEATURE &&
+      feature !== INHERITED_UNNAMED_READS_FEATURE &&
       feature !== REGION_AWARE_FEATURE &&
       feature !== TRACE_CONTENT_FEATURE &&
       feature !== RESOLVED_NOTES_FEATURE,

@@ -270,10 +270,12 @@ def test_code_that_ran_adds_nothing_the_session_does_not_name() -> None:
 
 
 def test_what_code_took_in_is_known_only_where_the_call_says_it() -> None:
-    assert _every(_took_in({"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-file"}]})) == READ | {"rec-file"}
+    assert _every(_took_in(
+        {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-file"}], "unnamedReads": False},
+    )) == READ | {"rec-file"}
     assert _every(_took_in({"complete": False, "sources": []})) is None
     live = {"kind": "live", "connector": "DRIVE", "externalRecordId": "f"}
-    assert _every(_took_in({"complete": True, "sources": [live]})) is None
+    assert _every(_took_in({"complete": True, "sources": [live], "unnamedReads": False})) is None
 
 
 def test_what_a_child_run_read_is_not_in_the_session() -> None:
@@ -349,8 +351,20 @@ def test_the_first_child_s_file_names_every_source() -> None:
     _admit(stream, ENGINE, "p_alice")
     parent.recorded(stream, ENGINE, "inv-1", ["rec-1"])
     parent.ledger.apply(stream.events)
-    assert "unnamedReads" not in parent.ledger.context_label(ENGINE)
-    assert file_records(_child_of(parent.ledger), "run_child") == {"rec-1"}
+    assert parent.ledger.context_label(ENGINE)["unnamedReads"] is False
+    child = _child_of(parent.ledger)
+    assert file_records(child, "run_child") == {"rec-1"}
+    # So does a file of a child that child asks for.
+    assert child.context_label("run_child")["unnamedReads"] is False
+
+
+def test_a_child_whose_label_does_not_say_whether_reads_are_missing_names_not_every_source() -> None:
+    """The label of an older worker, or of a child admitted before the update."""
+    label = {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-1"}]}
+    for said, names in ((label, None), ({**label, "unnamedReads": True}, None), ({**label, "unnamedReads": False}, {"rec-1"})):
+        child = _child_of(SimpleNamespace(context_label=lambda _, said=said: said))  # type: ignore[arg-type]
+        assert file_records(child, "run_child") == names
+        assert child.source_records("run_child") == named_records(child, "run_child") == {"rec-1"}
 
 
 @ASKED
@@ -379,8 +393,9 @@ async def test_the_second_child_s_file_is_its_maker_s_and_closes_with_what_the_f
         _ = await registry.get_content(actor=OWNER, artifact_id=made)
 
 
-def test_a_skill_written_after_a_child_ran_makes_a_file_s_sources_unknown() -> None:
-    label = {"complete": True, "sources": [], "unnamedReads": True}
+@pytest.mark.parametrize("said", [{"unnamedReads": True}, {}], ids=["written-after-a-child-ran", "saved-before-labels-said-it"])
+def test_a_skill_whose_reads_are_not_all_named_makes_a_file_s_sources_unknown(said: dict[str, Any]) -> None:
+    label = {"complete": True, "sources": [], **said}
     assert _every(_took_in(label)) is None
     stream, world = Stream(), PipesHubLedgerWorld()
     _admit(stream, ENGINE, "p_alice")
@@ -390,16 +405,27 @@ def test_a_skill_written_after_a_child_ran_makes_a_file_s_sources_unknown() -> N
     assert world.ledger.context_label(ENGINE)["unnamedReads"] is True
 
 
+def test_a_memory_the_run_looked_up_leaves_a_file_s_sources_known() -> None:
+    label = {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-told"}]}
+
+    def recalled(world: PipesHubLedgerWorld, stream: Stream) -> None:
+        _ran_code(world, stream)
+        _ = stream.add(CITATIONS_EVENT, {"callId": "inv-c", "skillLabels": [{"memory": "mem-1", "label": label}]}, run_id=ENGINE)
+
+    assert _every(recalled) == READ | {"rec-told"}
+
+
 def test_the_earlier_answers_a_run_was_given_are_among_its_sources() -> None:
     assert _every(lambda _, stream: _history_named(stream, EARLIER, "rec-given")) == READ | {"rec-given"}
 
 
 def test_what_a_run_started_with_must_be_known_too() -> None:
     parent = SourceLabel[LabelSource](True, frozenset({LabelSource("indexed", record_id="rec-parent")}))
-    assert _every(inherited=parent) == READ | {"rec-parent"}
-    assert _every(inherited=SourceLabel[LabelSource](False, frozenset())) is None
+    assert _every(inherited=parent, inherited_unnamed=False) == READ | {"rec-parent"}
+    assert _every(inherited=parent) is None
+    assert _every(inherited=SourceLabel[LabelSource](False, frozenset()), inherited_unnamed=False) is None
     live = LabelSource("live", connector="DRIVE", external_record_id="f")
-    assert _every(inherited=SourceLabel[LabelSource](True, frozenset({live}))) is None
+    assert _every(inherited=SourceLabel[LabelSource](True, frozenset({live})), inherited_unnamed=False) is None
     assert _every(pinned_run=ENGINE) is None
 
 

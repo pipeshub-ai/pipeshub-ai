@@ -25,7 +25,8 @@ if TYPE_CHECKING:
 # `governed_memory`: a spec pinning memories (`x.pipeshub.memory`) and the remember tool (P7.3);
 # `agent_code`: a loop run pinned `sandboxProfile: agent-code`, its `run_code` with the legacy
 # sandbox hooks and receipts (P5.11); `inherited_labels`: a child whose spec pins its parent's label,
-# `x.pipeshub.inheritedLabel`, which its source ledger starts from (UX2); `inherited_grants`: a child whose spec pins
+# `x.pipeshub.inheritedLabel`, which its source ledger starts from (UX2); `inherited_unnamed_reads`: that label saying
+# whether its sources may leave out what a child run read; `inherited_grants`: a child whose spec pins
 # the conversation grants its parent held, `x.pipeshub.inheritedGrants`, which its approval policy holds (FLOWASK);
 # `descriptor_pins`: a spec whose tool and MCP manifest pins carry `digestVersion: 2`, verified at claim (CPS);
 # `resolved_config`: a spec carrying the run's pin (`x.pipeshub.resolved`), which the worker reads approvals, the
@@ -120,6 +121,7 @@ PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "governed_memory",
     "inherited_grants",
     "inherited_labels",
+    "inherited_unnamed_reads",
     "keyword_search_budget",
     "knowledge_selection",
     "mcp_carried_pins",

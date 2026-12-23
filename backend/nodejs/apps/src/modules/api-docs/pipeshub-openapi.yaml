@@ -4030,7 +4030,7 @@ components:
         features: { type: array, maxItems: 64, items: { type: string } }
     AgentHarnessNodeCapabilities:
       type: object
-      description: What this Node accepts from a worker beyond every v2 Node (UX2), sent with every claim; a worker writes a newer shape only when its claim names it here (approval_reasons, child_labels, child_grants for a child admission carrying inheritedGrants, child_mcp_pins for one carrying mcpPins, command_activity for x.pipeshub.command.finished, followups for POST /agent-harness/internal/runs/{runId}/followups after the run's terminal commit). Older Nodes send none, and a worker then behaves as before those shapes.
+      description: What this Node accepts from a worker beyond every v2 Node (UX2), sent with every claim; a worker writes a newer shape only when its claim names it here (approval_reasons, child_labels, child_grants for a child admission carrying inheritedGrants, child_mcp_pins for one carrying mcpPins, label_unnamed_reads for a label carrying unnamedReads, command_activity for x.pipeshub.command.finished, followups for POST /agent-harness/internal/runs/{runId}/followups after the run's terminal commit). Older Nodes send none, and a worker then behaves as before those shapes.
       required: [harnessMajor, features]
       properties:
         harnessMajor: { type: integer, enum: [2] }
@@ -97724,11 +97724,11 @@ paths:
                         description: A checked source (`record-access-query.schema.json` CheckedSource)
                     unnamedReads:
                       type: boolean
-                      enum: [true]
                       description: |
-                        Set when the parent, or a run before it in the conversation, asked for a child run, whose
-                        own reads the sources may not name. A file the child makes then says that its sources are
-                        not all known.
+                        Whether the parent, or a run before it in the conversation, asked for a child run, whose own
+                        reads the sources may not name. Unless it is false, a file the child makes says that its
+                        sources are not all known. Sent only to a Node that advertises `label_unnamed_reads`; a child
+                        pinned with it needs a worker advertising `inherited_unnamed_reads`.
                 inheritedGrants:
                   type: array
                   maxItems: 256

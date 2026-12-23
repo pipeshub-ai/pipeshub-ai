@@ -25,11 +25,11 @@
     }
   },
   {
-    "description": "unnamedReads is only ever said, never denied",
+    "description": "unnamedReads is said as yes or no",
     "instance": {
       "complete": true,
       "sources": [],
-      "unnamedReads": false
+      "unnamedReads": "no"
     }
   }
 ]
