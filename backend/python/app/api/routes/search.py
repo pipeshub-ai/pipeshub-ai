@@ -905,18 +905,26 @@ def _markdown_heading_level(text: str) -> int | None:
     return len(stripped) - len(stripped.lstrip("#"))
 
 
+def _heading_level(block: Any, text: str) -> int | None:  # noqa: ANN401 - a stored block dict
+    """A heading block's level: the ``heading_level`` its parser stored, else its Markdown mark."""
+    level = block.get("heading_level") if isinstance(block, dict) else None
+    if isinstance(level, int) and not isinstance(level, bool):
+        return level
+    return _markdown_heading_level(text)
+
+
 def _section_opening(blocks: list[Any], index: int) -> list[str]:
     """The text after the heading at ``index``: the first text block under it or the
     first rows of a table, through any sub-headings. Nothing when no such text follows.
 
-    A heading block records no level, so a following heading is read as a sub-heading
-    only when both are Markdown headings and it is deeper ("## Setup" under "# Guide").
-    Any other heading may be a peer ("# Employees" after "# Contractors") and ends the
-    section: its text belongs to another one.
+    A following heading is read as a sub-heading only when both headings have a level and it is
+    deeper ("## Setup" under "# Guide"). The level is the block's ``heading_level`` when the
+    parser stored one, else its Markdown mark. Any other heading may be a peer ("# Employees"
+    after "# Contractors") and ends the section: its text belongs to another one.
     """
     texts: list[str] = []
     in_rows = False
-    level = _markdown_heading_level(_block_text(blocks[index]) or "") if index < len(blocks) else None
+    level = _heading_level(blocks[index], _block_text(blocks[index]) or "") if index < len(blocks) else None
     for block in blocks[index + 1 : index + 1 + _HEADING_FOLLOW_BLOCKS]:
         text = _block_text(block)
         is_row = isinstance(block, dict) and block.get("type") == BlockType.TABLE_ROW.value
@@ -926,7 +934,7 @@ def _section_opening(blocks: list[Any], index: int) -> list[str]:
             block.get("sub_type") == BlockSubType.HEADING.value or _markdown_heading_level(text) is not None
         )
         if is_heading:
-            deeper = _markdown_heading_level(text)
+            deeper = _heading_level(block, text)
             if level is None or deeper is None or deeper <= level:
                 break
             level = deeper
