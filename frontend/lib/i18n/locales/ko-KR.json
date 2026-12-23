@@ -12110,7 +12110,8 @@
       "createCollectionFirst": "먼저 +로 컬렉션을 만든 다음 파일을 올리세요.",
       "createSchedule": "새 스케줄을 눌러 스케줄을 만드세요.",
       "runSchedule": "지금 실행을 눌러 이 스케줄을 실행해 보세요.",
-      "createScheduleFirst": "먼저 새 스케줄로 스케줄을 만드세요."
+      "createScheduleFirst": "먼저 새 스케줄로 스케줄을 만드세요.",
+      "connectorPanel": "요청한 내용을 입력한 뒤 이 버튼을 눌러 계속하세요."
     },
     "back": "뒤로",
     "goals": {

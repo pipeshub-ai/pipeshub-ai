@@ -12454,6 +12454,17 @@ components:
           minimum: 1
           example: 31457280
           description: Maximum file size in bytes (default 30MB when platform settings unavailable)
+    UploadReadinessResponseSchema:
+      type: object
+      additionalProperties: false
+      description: Response returned by GET /knowledgeBase/upload-readiness when the upload would be accepted.
+      required:
+        - ready
+      properties:
+        ready:
+          type: boolean
+          enum:
+            - true
     FileRejectionReason:
       type: string
       description: |
@@ -54717,6 +54728,75 @@ paths:
             Internal server error.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /knowledgeBase/upload-readiness:
+    get:
+      tags:
+        - Knowledge Base
+      summary: Check that files can be uploaded
+      description: |
+        Ask whether an upload would be accepted, before any file is sent. It runs the same checks the
+        upload routes run after the files arrive, so a client can show the setup card first and the
+        person never waits on an upload that is then refused.
+
+        **Query:** `kind` is `files` (default; a knowledge base upload: embedding model and file storage chosen,
+        and a chat model when a named file is a spreadsheet or an image, or when no `name` is given, since the
+        file may then be either) or `attachment` (a chat attachment: file storage chosen). `name` may repeat,
+        one per file already chosen; it is read only for its extension.
+
+        **Answer:** `200` with `ready: true` when the upload would pass. Otherwise `424` `SETUP_REQUIRED`
+        naming everything that is missing at once. A setting that cannot be read counts as ready, as it
+        does on the upload routes. Nothing is stored. Any signed-in member may ask.
+      operationId: getUploadReadiness
+      x-pipeshub-sdk: true
+      security:
+        - bearerAuth: []
+        - oauth2: [kb:read]
+      parameters:
+        - name: kind
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - files
+              - attachment
+        - name: name
+          in: query
+          required: false
+          description: A file name already chosen. Repeat it for each file; at most 1000 are read.
+          schema:
+            type: array
+            items:
+              type: string
+          style: form
+          explode: true
+      responses:
+        '200':
+          description: The upload would be accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadReadinessResponseSchema'
+        '401':
+          description: Unauthorized - Valid bearer token required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden - the OAuth token lacks the `kb:read` scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
+        '500':
+          description: Internal server error
           content:
             application/json:
               schema:
