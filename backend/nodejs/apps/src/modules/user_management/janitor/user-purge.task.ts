@@ -22,6 +22,7 @@ import {
   type UserPurgeState,
   type UserRepository,
 } from '../../../libs/repositories/user';
+import { parseStored } from '../../../libs/services/janitor/state';
 import type {
   JanitorBatchResult,
   JanitorContext,
@@ -197,7 +198,7 @@ const pageAfter = (raw: unknown): { deletedAt: Date; id: string } | null => {
 const parseResult = (raw: unknown): PurgeResult | null => {
   if (raw === null || raw === undefined || raw === '') return null;
   try {
-    const value: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    const value = parseStored(raw); // the connectors service has stored it encoded twice too
     return value && typeof value === 'object' && 'state' in value
       ? (value as PurgeResult)
       : null;
