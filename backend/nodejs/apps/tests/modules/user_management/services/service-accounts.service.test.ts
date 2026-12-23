@@ -516,12 +516,13 @@ describe('ServiceAccountsService', () => {
       expect(revoker.revokeAllForServiceAccount.calledOnce).to.equal(true);
     });
 
-    it('of two deletes at once, the one that finds the account already removed answers not found and announces nothing', async () => {
+    it('of two deletes at once, the one that finds the account already removed answers not found and announces nothing: it only ends its tokens again', async () => {
       const { service, events, revoker } = makeService();
       const account = { _id: id, orgId, email: `svc-x-${orgId}@service.pipeshub.internal`, isDeleted: false };
       const markDeleted = sinon.stub().resolves(null);
       setUserRepository({ getServiceAccount: async () => account, markDeleted } as never);
-      setGroupRepository({ removeFromAll: async () => undefined } as never);
+      const removeFromAll = sinon.stub().resolves();
+      setGroupRepository({ removeFromAll } as never);
 
       let failed: unknown;
       try {
@@ -533,7 +534,11 @@ describe('ServiceAccountsService', () => {
       expect(String(failed)).to.include('Service account not found');
       expect(markDeleted.firstCall.args[2]).to.deep.equal({ onlyLive: true });
       expect(events.publishEvent.called).to.equal(false);
-      expect(revoker.revokeAllForServiceAccount.called).to.equal(false);
+      expect(removeFromAll.called).to.equal(false);
+      // The tokens end before the account is removed, so the second delete ends them too: of this account alone, which
+      // the first one has removed.
+      expect(revoker.revokeAllForServiceAccount.args).to.deep.equal([[orgId, id]]);
+      expect(revoker.revokeAllForServiceAccount.calledBefore(markDeleted)).to.equal(true);
     });
 
     it('QA15-10: every principal store listed for a service account removal is erased before it is marked deleted', async () => {
