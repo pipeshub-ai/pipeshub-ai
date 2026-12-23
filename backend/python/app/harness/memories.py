@@ -60,6 +60,9 @@ def _recalled(item: Mapping[str, JsonValue]) -> RecalledMemory:
     label = item.get("label")
     if scope not in MEMORY_SCOPES or kind not in MEMORY_KINDS or not isinstance(label, dict):
         raise MemoryUnavailable("invalid memory from Node")
+    if isinstance(item.get("unnamedReads"), bool):
+        # Beside the label, whose strict form an older worker would refuse with it.
+        label = {**label, "unnamedReads": item["unnamedReads"]}
     return RecalledMemory(
         memory_id=str(item["memoryId"]),
         scope=scope,

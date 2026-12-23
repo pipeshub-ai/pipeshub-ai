@@ -27,6 +27,7 @@ const memorySchema = new Schema<MemoryDocument>(
     content: { type: String, required: true },
     status: { type: String, required: true },
     label: { type: Schema.Types.Mixed, default: null },
+    unnamedReads: { type: Boolean },
     createdAt: { type: Number, required: true },
     updatedAt: { type: Number, required: true },
     reviewedBy: { type: String, default: null },

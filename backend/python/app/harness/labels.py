@@ -243,12 +243,10 @@ def unnamed_reads(label: object) -> bool:
 
 
 def brought_unnamed_reads(data: Mapping[str, JsonValue]) -> bool:
-    """As ``unnamed_reads``, of the skill content one ``x.pipeshub.citations.recorded`` brought. A memory's label is
-    Node's, which counts the child runs' own."""
-    entries = data.get("skillLabels")
-    return isinstance(entries, list) and any(
-        isinstance(e, dict) and "memory" not in e and unnamed_reads(e.get("label")) for e in entries
-    )
+    """As ``unnamed_reads``, of the earlier-written content one event brought: the skills and looked-up memories of a
+    ``x.pipeshub.citations.recorded``, the memories of a ``x.pipeshub.memory.recalled``."""
+    entries = data.get("skillLabels", data.get("entries"))
+    return isinstance(entries, list) and any(isinstance(e, dict) and unnamed_reads(e.get("label")) for e in entries)
 
 
 def _http(value: str | None) -> str | None:
@@ -896,7 +894,8 @@ class SessionSourceLedger:
         ``label_for``, which counts a child as Node does."""
         del run_id
         return self._inherited_unnamed or any(
-            event.type == "child.spawned" or (event.type == CITATIONS_EVENT and brought_unnamed_reads(event.data))
+            event.type == "child.spawned"
+            or (event.type in (CITATIONS_EVENT, MEMORY_RECALLED_EVENT) and brought_unnamed_reads(event.data))
             for run in self.provenance.runs for event in self.provenance.events_of(run)
         )
 

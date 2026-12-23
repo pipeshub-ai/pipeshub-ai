@@ -129,6 +129,24 @@ async def test_py3_a_proposal_reaches_node_pending_with_the_run_s_actor_and_sess
     assert stored["runId"] == "run-memory-1" and stored["content"] == "Likes tea."
 
 
+@pytest.mark.parametrize("said", [{"unnamedReads": True}, {"unnamedReads": False}, {}], ids=["yes", "no", "not-said"])
+async def test_what_node_says_of_a_memory_s_unnamed_reads_goes_with_its_label(said: dict[str, bool]) -> None:
+    item = {"memoryId": "m", "scope": "user", "kind": "fact", "content": "x", "label": {"complete": True, "sources": []}, **said}
+    response = SimpleNamespace(status_code=200, json=lambda: {"memories": [item]})
+
+    async def get(*_: object, **__: object) -> SimpleNamespace:
+        return response
+
+    source = NodeMemorySource(cast("Any", SimpleNamespace(get=get, log=lambda _: LOG)))
+    for found in (await source.recall(), await source.search("x")):
+        assert [dict(m.label) for m in found] == [{"complete": True, "sources": [], **said}]
+    slot = await MemoryRecallStep(source, log=LOG).run("hi")
+    data = recalled_data({MEMORY_SLOT: slot})
+    assert data is not None
+    _ = validate_contract(PipeshubMemoryRecalledData, data)
+    assert data["entries"][0]["label"] == {"complete": True, "sources": [], **said}  # type: ignore[index, call-overload]
+
+
 async def test_py5_the_pre_run_journals_what_it_recalled_without_content() -> None:
     slot = await MemoryRecallStep(InMemoryMemorySource([PREF, FROM_RECORD]), log=LOG).run("hi")
     data = recalled_data({MEMORY_SLOT: slot})

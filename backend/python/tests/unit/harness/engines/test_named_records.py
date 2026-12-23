@@ -19,6 +19,7 @@ from app.harness.citations import EVENT as CITATIONS_EVENT
 from app.harness.labels import (
     HISTORY_LABELLED_EVENT,
     INHERITED_LABEL_KEY,
+    MEMORY_RECALLED_EVENT,
     LabelSource,
     SessionSourceLedger,
     inherited_label,
@@ -405,14 +406,57 @@ def test_a_skill_whose_reads_are_not_all_named_makes_a_file_s_sources_unknown(sa
     assert world.ledger.context_label(ENGINE)["unnamedReads"] is True
 
 
-def test_a_memory_the_run_looked_up_leaves_a_file_s_sources_known() -> None:
-    label = {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-told"}]}
+def _given_a_memory(said: dict[str, bool], *, looked_up: bool) -> Callable[[PipesHubLedgerWorld, Stream], None]:
+    """The run is given a memory at its start, or looks it up: with what its label says of missing reads."""
+    label = {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-told"}], **said}
 
-    def recalled(world: PipesHubLedgerWorld, stream: Stream) -> None:
-        _ran_code(world, stream)
-        _ = stream.add(CITATIONS_EVENT, {"callId": "inv-c", "skillLabels": [{"memory": "mem-1", "label": label}]}, run_id=ENGINE)
+    def step(_: PipesHubLedgerWorld, stream: Stream) -> None:
+        if looked_up:
+            _ = stream.add(CITATIONS_EVENT, {"callId": "inv-m", "skillLabels": [{"memory": "mem-1", "label": label}]}, run_id=ENGINE)
+        else:
+            entry = {"memoryId": "mem-1", "scope": "user", "kind": "fact", "label": label}
+            _ = stream.add(MEMORY_RECALLED_EVENT, {"entries": [entry], "chars": 1, "truncated": False}, run_id=ENGINE)
 
-    assert _every(recalled) == READ | {"rec-told"}
+    return step
+
+
+@pytest.mark.parametrize("looked_up", [False, True], ids=["given-at-the-start", "looked-up"])
+def test_a_file_names_every_source_only_when_a_memory_says_nothing_is_missing(looked_up: bool) -> None:
+    assert _every(_given_a_memory({"unnamedReads": False}, looked_up=looked_up)) == READ | {"rec-told"}
+    assert _every(_given_a_memory({"unnamedReads": True}, looked_up=looked_up)) is None
+    # Stored before memories said it.
+    assert _every(_given_a_memory({}, looked_up=looked_up)) is None
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["all-named", "reads-missing"])
+@pytest.mark.parametrize("looked_up", [False, True], ids=["given-at-the-start", "looked-up"])
+async def test_a_file_made_with_a_memory_whose_reads_may_be_missing_is_its_maker_s(
+    world: tuple[FakeGraphProvider, ArtifactRegistryService], looked_up: bool, missing: bool,
+) -> None:
+    graph, registry = world
+    reader = Actor(org_id=ORG, user_id="reader")
+    graph.add_user("reader")
+    graph.access.user("reader", ORG)
+    graph.add_record("rec-told", org_id=ORG, readers=("owner", "reader"))
+    stream, made_by = Stream(), PipesHubLedgerWorld()
+    _admit(stream, ENGINE, "p_alice")
+    _given_a_memory({"unnamedReads": missing}, looked_up=looked_up)(made_by, stream)
+    made_by.ledger.apply(stream.events)
+    made = await _published(
+        RegistryArtifactStore(registry, OWNER), sources=file_records(made_by.ledger, ENGINE),
+        named=named_records(made_by.ledger, ENGINE),
+    )
+    await graph.batch_create_edges([{
+        "from_id": "reader", "from_collection": "users", "to_id": made, "to_collection": CollectionNames.RECORDS.value,
+        "role": "READER", "type": "USER",
+    }], CollectionNames.PERMISSION.value)
+    graph.access.grant(made, user="reader")
+    assert await registry.get_content(actor=OWNER, artifact_id=made) == b"v1"
+    if missing:
+        with pytest.raises(ArtifactNotFoundError):
+            _ = await registry.get_content(actor=reader, artifact_id=made)
+    else:
+        assert await registry.get_content(actor=reader, artifact_id=made) == b"v1"
 
 
 def test_the_earlier_answers_a_run_was_given_are_among_its_sources() -> None:

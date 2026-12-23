@@ -96,6 +96,7 @@ import { RunTranscript } from '../ports/conversation-writer';
 import { runTranscript } from '../projection/transcript';
 import {
   joinLabels,
+  mayLackReads,
   MAX_LABEL_CHILD_DEPTH,
   ownWorkLabel,
   spawnedChildren,
@@ -2275,6 +2276,51 @@ export class ExecutionService {
         ...own.declined,
       ],
     };
+  }
+
+  /**
+   * Whether what `runId` was told may rest on reads its label does not name (`mayLackReads`): the session up to the
+   * run's end, whose turns it can have seen, and the children of its runs. Undefined: the journal does not say.
+   */
+  async unnamedReads(
+    orgId: string,
+    sessionId: string,
+    runId: string,
+  ): Promise<boolean | undefined> {
+    const last = (await this.runEvents(orgId, runId)).pop();
+    if (last?.streamId !== sessionId) return undefined;
+    const seen: JournalEvent[] = [];
+    for (let after = 0; after < last.seq;) {
+      const from = after;
+      const page = await this.journals.readResolved(() =>
+        this.journal.readStream(orgId, sessionId, from, MAX_JOURNAL_PAGE),
+      );
+      const read = page.filter((event) => event.seq <= last.seq);
+      if (read.length === 0) return undefined;
+      if (mayLackReads(read)) return true;
+      seen.push(...read.filter((event) => event.type === 'child.spawned'));
+      after = read[read.length - 1]?.seq ?? last.seq;
+    }
+    return this.childrenLackReads(orgId, seen, 0);
+  }
+
+  private async childrenLackReads(
+    orgId: string,
+    events: readonly JournalEvent[],
+    depth: number,
+  ): Promise<boolean> {
+    for (const parent of new Set(events.flatMap(({ runId }) => runId ?? []))) {
+      for (const child of spawnedChildren(events, parent)) {
+        if (depth >= MAX_LABEL_CHILD_DEPTH) return true;
+        const own = await this.runEvents(orgId, child);
+        if (
+          mayLackReads(own) ||
+          (await this.childrenLackReads(orgId, own, depth + 1))
+        )
+          return true;
+      }
+    }
+    return false;
   }
 
   /** A stream's whole journal, paged. */

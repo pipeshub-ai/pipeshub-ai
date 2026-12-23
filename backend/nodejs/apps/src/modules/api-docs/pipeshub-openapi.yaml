@@ -99387,6 +99387,7 @@ paths:
                         kind: { type: string, enum: [fact, preference] }
                         content: { type: string }
                         label: { type: object, description: The memory's confidentiality label (PipeshubTurnLabel) }
+                        unnamedReads: { type: boolean, description: "Whether its label may leave out something the turn that learned it was told; absent: not known" }
         '400': { description: Invalid query }
         '401': { description: Missing or invalid attempt token }
         '404': { description: Run not found }
@@ -99531,6 +99532,7 @@ paths:
                         kind: { type: string, enum: [fact, preference] }
                         content: { type: string }
                         label: { type: object, description: The memory's confidentiality label (PipeshubTurnLabel) }
+                        unnamedReads: { type: boolean, description: "Whether its label may leave out something the turn that learned it was told; absent: not known" }
                   proposed:
                     type: array
                     maxItems: 10

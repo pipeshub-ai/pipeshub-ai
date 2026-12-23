@@ -7,6 +7,7 @@ import {
 } from '../../../src/modules/agent-harness/application/shared-citations';
 import {
   joinLabels,
+  mayLackReads,
   labelPasses,
   MAX_LABEL_SOURCES,
   MAX_VISIBLE_RUNS,
@@ -155,6 +156,23 @@ describe('agent-harness: turn labels (P2.5a)', () => {
       expect(meta).to.include({ labels: 3, incomplete: 1, sources: 2, passed: 1, stubbed: 2, orgId: 'org-1' });
       expect(JSON.stringify(lines)).to.not.match(/r-open|r-closed|run-open/);
     });
+  });
+
+  it('reads a label may leave out: a skill or a memory that does not say no, and turns of another chat mode', () => {
+    const told = (type: string, field: string, said: object) => [
+      { type, data: { [field]: [{ label: { ...labelOf('r1'), ...said } }] } },
+    ];
+    for (const [type, field] of [
+      ['x.pipeshub.citations.recorded', 'skillLabels'],
+      ['x.pipeshub.memory.recalled', 'entries'],
+    ] as const) {
+      expect(mayLackReads(told(type, field, { unnamedReads: false }))).to.equal(false);
+      expect(mayLackReads(told(type, field, { unnamedReads: true }))).to.equal(true);
+      expect(mayLackReads(told(type, field, {}))).to.equal(true);
+      expect(mayLackReads([{ type, data: { [field]: ['?'] } }])).to.equal(true);
+    }
+    expect(mayLackReads([{ type: 'x.pipeshub.citations.recorded', data: { knownRecordIds: ['r1'] } }])).to.equal(false);
+    expect(mayLackReads([{ type: 'session.imported', data: {} }])).to.equal(true);
   });
 
   describe('where the label comes from and goes (pure)', () => {

@@ -68,6 +68,11 @@ export interface MemoryEntry {
   status: MemoryStatus;
   /** The proposing turn's label (P2.5a); null while the run has not ended. */
   label: TurnLabel | null;
+  /**
+   * Whether what the proposing turn was told may rest on reads `label` does not name, worked out once when it
+   * settles. Absent: not known (stored before memories said it, or accepted by its owner with an unknown origin).
+   */
+  unnamedReads?: boolean;
   createdAt: number;
   updatedAt: number;
   reviewedBy: string | null;

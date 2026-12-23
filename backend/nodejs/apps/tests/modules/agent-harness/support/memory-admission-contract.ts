@@ -235,6 +235,8 @@ export function describeMemoryAdmissionContract(
         settings: { read: async () => current },
         access: new SharedCitationService(records),
         runs: backend.executionStore,
+        journal: h.service,
+        actors: { authorize: async (_org, actorId) => ({ authorization: `Bearer ${actorId}` }) },
       });
       settling = [];
       labelled = [];
@@ -534,6 +536,61 @@ export function describeMemoryAdmissionContract(
       const held = await store.get(orgId, quarantined.memoryId);
       expect(held?.status).to.equal('proposed');
       expect(held?.label?.complete).to.equal(false);
+    });
+
+    describe('a memory says whether its turn was told of reads its label does not name', () => {
+      const skill = (said: object) =>
+        workerEvent(
+          'x.pipeshub.citations.recorded',
+          { callId: 'call-skill', skillLabels: [{ skill: 'q3-summary', label: { ...labelOf('r1'), ...said } }] },
+          { critical: false },
+        );
+      /** A turn that did `before` and kept a memory, and what another chat is then given and finds of it. */
+      const keptAfter = async (before: ReturnType<typeof workerEvent>[], sessionId?: string) => {
+        const admitted = await send(alice, sessionId === undefined ? {} : { sessionId });
+        const run = await h.claim(admitted.run, 'worker-a');
+        const content = `Works in the Berlin office (${admitted.run.runId}).`;
+        const { memoryId } = await memories.propose(orgId, admitted.run.runId, { content, kind: 'fact', scope: 'user' });
+        await answerWith(h, run, cleanOf('r1'), before);
+        await Promise.all(settling);
+        const next = await send(alice);
+        await h.claim(next.run);
+        const found = [
+          ...(await memories.recallForRun(orgId, next.run.runId)),
+          ...(await memories.searchForRun(orgId, next.run.runId, 'Berlin office')),
+        ].filter((memory) => memory.memoryId === memoryId);
+        await cancel(next.run);
+        expect(found).to.have.length(2);
+        // The label itself stays as an older worker reads it.
+        for (const memory of found) expect(memory.label).to.deep.equal(cleanOf('r1'));
+        return { sessionId: admitted.sessionId, said: found.map((memory) => memory.unnamedReads) };
+      };
+
+      beforeEach(async () => {
+        await setPolicy({ mode: 'user', review: 'auto' });
+        records.grant(`Bearer ${alice}`, 'r1');
+      });
+
+      it('no: nothing it was given lacks a read', async () => {
+        expect((await keptAfter([])).said).to.deep.equal([false, false]);
+        expect((await keptAfter([skill({ unnamedReads: false })])).said).to.deep.equal([false, false]);
+      });
+
+      it('yes: it loaded a skill whose label says so, or says nothing, and so for a later turn of that chat', async () => {
+        const { sessionId, said } = await keptAfter([skill({ unnamedReads: true })]);
+        expect(said).to.deep.equal([true, true]);
+        expect((await keptAfter([], sessionId)).said).to.deep.equal([true, true]);
+        expect((await keptAfter([skill({})])).said).to.deep.equal([true, true]);
+      });
+
+      it('one stored before memories said it says nothing', async () => {
+        const older = await seed({ ownerId: alice, label: labelOf('r1') });
+        const admitted = await send(alice);
+        await h.claim(admitted.run);
+        const [served] = await memories.recallForRun(orgId, admitted.run.runId);
+        expect(served?.memoryId).to.equal(older.memoryId);
+        expect(served).to.not.have.property('unnamedReads');
+      });
     });
 
     describe('SEC-B-05: a memory that followed outside content waits for its owner (ADR-MEM-01)', () => {
