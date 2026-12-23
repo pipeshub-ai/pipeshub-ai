@@ -30,7 +30,7 @@ from harness_core.artifacts.errors import (
 from harness_core.artifacts.types import StoredArtifact
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from app.services.artifact_registry.models import (
         Actor,
@@ -86,13 +86,22 @@ def _refused(exc: Exception, message: str) -> ArtifactNotStorable | ArtifactTooL
 
 
 class RegistryArtifactStore:
-    def __init__(self, registry: ArtifactRegistryService, actor: Actor) -> None:
+    def __init__(
+        self, registry: ArtifactRegistryService, actor: Actor, *, read_as_agent: bool = False,
+        read_back: Callable[[], Sequence[ArtifactVersionPin]] = tuple,
+    ) -> None:
+        """`read_as_agent`: the run's knowledge reads are a service agent's own, not `actor`'s. `read_back`: the
+        artifact versions the run's tools gave it so far."""
         self._registry = registry
         self._actor = actor
+        self._read_as_agent = read_as_agent
+        self._read_back = read_back
 
     async def find_by_name(self, binding: RunBinding, name: str) -> StoredArtifact | None:
         self._check(binding)
-        found = await self._registry.resolve_by_logical_name(self._actor, name, conversation_id=binding.scope)
+        found = await self._registry.resolve_by_logical_name(
+            self._actor, name, conversation_id=binding.scope, writing=True,
+        )
         return _stored(found) if found is not None else None
 
     async def current(self, binding: RunBinding, artifact_id: str) -> StoredArtifact:
@@ -158,7 +167,11 @@ class RegistryArtifactStore:
 
     async def content(self, binding: RunBinding, artifact_id: str, version: int) -> bytes:
         await self._writable(binding, artifact_id)
-        return await self._registry.get_content(actor=self._actor, artifact_id=artifact_id, version=version)
+        try:
+            return await self._registry.get_content(actor=self._actor, artifact_id=artifact_id, version=version)
+        except (ArtifactNotFoundError, AccessDeniedError) as exc:
+            # Theirs to write to, but this version was made from a record they can't open now.
+            raise ArtifactNotWritable(f"artifact {artifact_id} version {version} is not readable") from exc
 
     async def set_lifecycle(self, binding: RunBinding, artifact_id: str, lifecycle: ArtifactLifecycle) -> None:
         await self._writable(binding, artifact_id)
@@ -188,10 +201,14 @@ class RegistryArtifactStore:
                 input_artifacts=[
                     ArtifactVersionPin(artifact_id=ref.artifact_id, version=ref.version)
                     for ref in provenance.input_artifacts
-                ],
+                ] + list(self._read_back()),
                 source_record_ids=(
                     sorted(provenance.source_records) if provenance.source_records is not None else None
                 ),
+                named_record_ids=(
+                    sorted(provenance.named_records) if provenance.named_records is not None else None
+                ),
+                read_as_agent=self._read_as_agent,
             ),
         )
 
@@ -209,7 +226,7 @@ class RegistryArtifactStore:
                 "dict[str, object]",
                 await self._registry.access.authorize_write(self._actor, artifact_id),  # pyright: ignore[reportUnknownMemberType]
             )
-            metadata = await self._registry.resolve(actor=self._actor, ref=artifact_id)
+            metadata = await self._registry.resolve(actor=self._actor, ref=artifact_id, writing=True)
         except (ArtifactNotFoundError, AccessDeniedError) as exc:
             raise ArtifactNotWritable(f"artifact {artifact_id} is not writable") from exc
         if (

@@ -45,6 +45,8 @@ def _world(grants: dict[str, set[str]]) -> tuple[ArtifactRegistryService, Artifa
     graph = FakeGraphProvider()
     for user in ("owner", "reader", "outsider"):
         graph.add_user(user)
+    for record in ("rec-A", "rec-R"):
+        graph.add_record(record, org_id=ORG, readers=("owner",))
     registry = ArtifactRegistryService(graph, FakeBlobStore())
     access = ArtifactViewerAccess(graph, RecordedProvenance(graph))
     access._records = _Readers(grants)  # type: ignore[assignment]
@@ -151,3 +153,55 @@ async def test_staged_workspace_files_leave_the_output_hidden() -> None:
     note_unlabelled_workspace(context)
     artifact = await _run_code_output(context, registry)
     assert (await access.decide(READER, [artifact]))[artifact] == "unresolved"
+
+
+# ---- what the owner must still be able to open ----
+
+
+async def _entry(registry: ArtifactRegistryService, artifact_id: str) -> ArtifactProvenance:
+    (entry,) = await registry.lineage.provenance_of(artifact_id)
+    return entry
+
+
+async def test_an_opaque_tool_hides_the_rest_but_the_records_read_stay_named() -> None:
+    registry, _ = _world({})
+    context = _context(
+        virtual_record_id_to_result=_shown("rec-R"), all_tool_results=[SEARCH, {"tool_name": "jira__search_issues"}, RUN_CODE],
+    )
+    entry = await _entry(registry, await _run_code_output(context, registry))
+    assert (entry.source_record_ids, entry.named_record_ids) == (None, ["rec-R"])
+
+
+async def test_a_turn_that_read_nothing_takes_over_the_sources_of_the_answers_before_it() -> None:
+    registry, _ = _world({})
+    context = _context(
+        all_tool_results=[RUN_CODE],
+        history_label={"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-A"}]},
+    )
+    entry = await _entry(registry, await _run_code_output(context, registry))
+    assert (entry.source_record_ids, entry.named_record_ids) == ([], ["rec-A"])
+
+
+async def test_a_report_read_back_as_text_gives_its_sources_to_the_next_one() -> None:
+    registry, _ = _world({})
+    first, _ = await registry.register_output(
+        actor=OWNER, name="first.md", artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown",
+        content=b"a", conversation_id="conv-1",
+    )
+    await registry.record_derivation(
+        output_artifact_id=first.artifact_id, output_version=1,
+        provenance=ArtifactProvenance(version=0, run_id="r", task_id="t", source_record_ids=["rec-A"]),
+    )
+    context = _context(all_tool_results=[{"tool_name": "artifacts__get_artifact_content"}, RUN_CODE])
+    note_staged_inputs(context.tool_state, [{"artifact_id": first.artifact_id, "version": 1}])
+    entry = await _entry(registry, await _run_code_output(context, registry))
+    assert entry.named_record_ids == ["rec-A"]
+
+
+async def test_a_run_that_reads_as_its_agent_names_nothing_for_the_asker() -> None:
+    registry, _ = _world({})
+    context = _context(
+        virtual_record_id_to_result=_shown("rec-R"), all_tool_results=[SEARCH, RUN_CODE], knowledge_user_id="agent-account",
+    )
+    entry = await _entry(registry, await _run_code_output(context, registry))
+    assert (entry.source_record_ids, entry.named_record_ids) == (["rec-R"], [])

@@ -28,7 +28,7 @@ from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, cast, override
 
-from app.agents.agent_loop.artifact_provenance import SANDBOX_TOOL_NAMES
+from app.agents.agent_loop.artifact_provenance import SANDBOX_TOOL_NAMES, noted_inputs
 from app.agents.agent_loop.connected_sources import ConnectedSources
 from app.harness.activity import journals_commands
 from app.harness.approvals import engine_guarded, layer_ask_answers
@@ -149,6 +149,7 @@ from app.harness.write_identity.settings import use_write_identity
 from app.services.artifact_registry.models import Actor
 from app.services.featureflag.platform_settings import bind_pinned_stages
 from app.utils.citations import WEB_CITATION_STYLE, WebCitationStyle
+from app.utils.record_access import knowledge_reader_of
 from app.utils.run_model_scope import hold_run_model_scope
 from harness_core import bindings
 from harness_core.access.types import spec_route_id
@@ -1108,7 +1109,11 @@ class PipesHubEngineAssembler:
         )
         actor = Actor(org_id=claim.org_id, user_id=claim.run.actor_id if claim.run is not None else "")
         publisher = WorkspaceArtifactPublisher(
-            RegistryArtifactStore(env.context.artifact_registry, actor),
+            RegistryArtifactStore(
+                env.context.artifact_registry, actor,
+                read_as_agent=knowledge_reader_of(env.context) != actor.user_id,
+                read_back=lambda: noted_inputs(env.context.tool_state),
+            ),
             TaskCardPublicationLog(attempt, presenter),
             objects,
             object_scope=lambda b: session_scope(b.tenant, claim.session_id),

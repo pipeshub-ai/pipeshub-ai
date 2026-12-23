@@ -11663,6 +11663,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/engines/test_named_records.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/engines/test_p9_audit_lane.py",
      "level": "gate-slow",
      "markers": [

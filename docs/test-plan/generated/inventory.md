@@ -2386,6 +2386,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/engines/test_live_claude_code.py` gate-slow `docker,integration,slow`
 - `backend/python/tests/unit/harness/engines/test_live_skill_packs.py` gate-slow `docker,integration,slow`
 - `backend/python/tests/unit/harness/engines/test_lz1_engine_disclosure.py` unit
+- `backend/python/tests/unit/harness/engines/test_named_records.py` unit
 - `backend/python/tests/unit/harness/engines/test_p9_audit_lane.py` gate-slow `docker,slow`
 - `backend/python/tests/unit/harness/engines/test_p9_backup_drill.py` gate-slow `docker,slow`
 - `backend/python/tests/unit/harness/engines/test_p9_fault_matrix.py` gate-slow `docker,slow`

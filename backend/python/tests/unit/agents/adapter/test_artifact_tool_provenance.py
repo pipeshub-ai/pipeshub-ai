@@ -59,6 +59,8 @@ def _world(grants: dict[str, set[str]]) -> tuple[FakeGraphProvider, _Blobs, Arti
     graph = FakeGraphProvider()
     for user in ("owner", "reader", "outsider"):
         graph.add_user(user)
+    for record in ("rec-A", "rec-R"):
+        graph.add_record(record, org_id=ORG, readers=("owner",))
     access = ArtifactViewerAccess(graph, RecordedProvenance(graph))
     access._records = _Readers(grants)  # type: ignore[assignment]
     return graph, _Blobs(), access

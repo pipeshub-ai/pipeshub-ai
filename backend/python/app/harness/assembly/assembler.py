@@ -23,7 +23,10 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from dependency_injector import containers, providers
 
 from app.agents.actions.util.sign_in_rejected import SIGN_IN_REJECTED_STATE
-from app.agents.agent_loop.artifact_provenance import SANDBOX_TOOL_NAMES
+from app.agents.agent_loop.artifact_provenance import (
+    SANDBOX_TOOL_NAMES,
+    bind_session_records,
+)
 from app.agents.agent_loop.connected_sources import ConnectedSources
 from app.core.org_context import OrgContext, set_request_context
 from app.harness.activity import journals_commands
@@ -774,8 +777,10 @@ class PipesHubRuntimeAssembler:
             fed = (
                 ledger
                 if ledger is not None
-                else ProvenanceFeed(ProvenanceLedger(PipeshubReplay())) if claim.journal_accepts(OUTCOME_LEDGER) else None
+                else ProvenanceFeed(sessions.provenance) if claim.journal_accepts(OUTCOME_LEDGER) else None
             )
+            # What the person's earlier runs of the session read: a file this run makes can repeat it.
+            bind_session_records(env.context.tool_state, lambda: sessions.named_records(run.run_id))
             if fed is not None and claim.journal_accepts(OUTCOME_LEDGER):
                 pinned = run.history_pinned
 

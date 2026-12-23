@@ -22,7 +22,7 @@ from app.models.entities import (
     deserialize_artifact_versions,
 )
 
-from .lineage import _parse_provenance
+from .lineage import parse_provenance
 from .registry import DRAFT_DISCARDED_REASON
 
 logger = logging.getLogger(__name__)
@@ -60,7 +60,7 @@ def _derived_from(document: dict[str, Any], record_ids: frozenset[str], run_ids:
         v.get(ARTIFACT_VERSION_RUN_KEY) in run_ids for v in deserialize_artifact_versions(document.get("versions"))
     )):
         return True
-    for entry in _parse_provenance(str(_key(document) or ""), document.get("provenance")):
+    for entry in parse_provenance(str(_key(document) or ""), document.get("provenance")):
         if entry.run_id in run_ids or record_ids.intersection(entry.source_record_ids or ()):
             return True
     return False

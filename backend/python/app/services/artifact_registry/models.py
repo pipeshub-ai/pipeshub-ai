@@ -173,8 +173,14 @@ class ArtifactProvenance(BaseModel):
     artifact document (`artifacts.provenance`), never model-asserted.
 
     `source_record_ids` are the records the content was derived from;
-    `None` means unknown, which hides the artifact from every reader who
-    does not own it (`viewer_access.RecordedProvenance`)."""
+    `None` means unknown, never "no sources": it hides the artifact from every
+    reader who does not own it (`viewer_access.RecordedProvenance`).
+
+    `named_record_ids` are the records the version's owner must still be able to
+    open to be given it (`source_access`). They are kept when they are not simply
+    `source_record_ids`: the sources that are known although others are not, or
+    fewer where the owner never needed to open one (a service agent read it as
+    itself). `None`: `source_record_ids` says it all."""
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, frozen=True)
 
@@ -187,7 +193,14 @@ class ArtifactProvenance(BaseModel):
     input_paths: list[str] = Field(default_factory=list)
     input_artifacts: list[ArtifactVersionPin] = Field(default_factory=list)
     source_record_ids: list[str] | None = None
+    named_record_ids: list[str] | None = None
     recorded_at: int | None = None
+    # For the write alone, never stored. `given_record_ids`: what the run was handed without reading it itself (the
+    # chat's earlier answers); of these, as of the input artifacts' sources, only what the artifact's owner can open
+    # when it is written is named. `read_as_agent`: the run read as a service agent's own identity, so its owner need
+    # not be able to open what it read, as for the answer it came with.
+    given_record_ids: list[str] = Field(default_factory=list, exclude=True)
+    read_as_agent: bool = Field(default=False, exclude=True)
 
 
 class ArtifactMetadata(BaseModel):

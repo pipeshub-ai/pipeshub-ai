@@ -85,6 +85,9 @@ class Graph:
         """No artifact here has recorded provenance (the legacy paths record none)."""
         return None
 
+    async def get_nodes_by_field_in(self, *_: object, **__: object) -> list[dict]:
+        return []
+
 
 @pytest.mark.asyncio
 async def test_unknown_provenance_is_unresolved_without_any_acl_check() -> None:

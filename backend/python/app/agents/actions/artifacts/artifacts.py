@@ -530,6 +530,10 @@ class ArtifactManager:
                 ),
             })
 
+        from app.agents.agent_loop.artifact_provenance import note_staged_inputs
+
+        # What the model makes of this file next was made from the file's own sources too.
+        note_staged_inputs(self.chat_state, [{"artifact_id": metadata.artifact_id, "version": metadata.version}])
         total = len(text)
         start = max(0, offset)
         limit = max(1, min(max_chars, _MAX_ARTIFACT_CONTENT_CHARS))

@@ -18,23 +18,38 @@ everyone but its owner: a tool whose results carry content from no record
 (`labels.tool_kind` "opaque": connector actions, MCP, web fetches, artifact
 reads), a live (unindexed) file, the run's workspace files, or a staged
 artifact whose own provenance is unknown. History from earlier turns is
-not a source: every participant already sees those answers.
+not a source for them: every participant already sees those answers.
+
+The records that are known are kept even then (`named_record_ids`), for the
+artifact's owner: it stays theirs while they can open those. What earlier
+answers of the chat and the artifacts read back were made from counts for the
+owner too (`given_record_ids`, `input_artifacts`).
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from app.harness.citations import CitationJournal
-from app.harness.labels import citation_sources, tool_kind
+from app.harness.labels import (
+    citation_sources,
+    label_from_wire,
+    own_record_ids,
+    tool_kind,
+)
 from app.models.citation_source import LIVE_SOURCE_KIND
-from app.services.artifact_registry.models import ArtifactProvenance, ArtifactVersionPin
+from app.services.artifact_registry.models import (
+    ArtifactProvenance,
+    ArtifactVersionPin,
+    artifact_owner_id,
+)
+from app.utils.record_access import knowledge_user_id_of
 from harness_core.artifacts.types import union_sources
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
     from app.agents.agent_loop.context import AgentContext
 
@@ -42,8 +57,10 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "SANDBOX_TOOL_NAMES",
+    "bind_session_records",
     "note_staged_inputs",
     "note_unlabelled_workspace",
+    "noted_inputs",
     "record_output_provenance",
     "request_provenance",
     "request_sources",
@@ -75,14 +92,20 @@ _NO_NEW_CONTENT = frozenset(
 )
 _PINS_KEY = "artifact_provenance_staged_inputs"
 _UNLABELLED_KEY = "artifact_provenance_unlabelled"
+_SESSION_KEY = "artifact_provenance_session_records"
 
 
-def note_staged_inputs(context: AgentContext, resolved: Iterable[dict[str, Any]]) -> None:
-    """Remember the registry artifact versions staged into a sandbox on this request.
+def bind_session_records(tool_state: dict[str, Any], records: Callable[[], frozenset[str]]) -> None:
+    """How a durable run says what its person read in the session so far, asked when an artifact is made."""
+    tool_state[_SESSION_KEY] = records
+
+
+def note_staged_inputs(holder: AgentContext | Mapping[str, Any], resolved: Iterable[dict[str, Any]]) -> None:
+    """Remember the registry artifact versions staged into a sandbox, or read back as text, on this request.
 
     In-memory refs (version 0) are this request's own tool results, already
     accounted for by the tool list."""
-    pins: set[tuple[str, int]] = context.tool_state.setdefault(_PINS_KEY, set())
+    pins: set[tuple[str, int]] = cast("dict[str, Any]", _state_of(holder)).setdefault(_PINS_KEY, set())
     for entry in resolved:
         version = entry.get("version")
         artifact_id = entry.get("artifact_id")
@@ -127,20 +150,39 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
     return frozenset(source.record_id for source in label.sources)
 
 
+def _owner_view(state: Mapping[str, Any]) -> dict[str, Any]:
+    """The fields of an entry that say what the artifact's owner must still be able to open."""
+    label = label_from_wire(state.get("history_label"))
+    given = {s.record_id for s in label.sources if s.record_id and not s.publication_id} if label is not None else set()
+    session = state.get(_SESSION_KEY)
+    if callable(session):
+        given |= session()
+    return {
+        "named_record_ids": sorted(own_record_ids(CitationJournal(_StateView(state)).delta() or {})),
+        "given_record_ids": sorted(given),
+        "read_as_agent": knowledge_user_id_of(state) != str(artifact_owner_id(state) or ""),
+    }
+
+
+def noted_inputs(state: Mapping[str, Any]) -> list[ArtifactVersionPin]:
+    """The artifact versions `note_staged_inputs` was told of."""
+    return [ArtifactVersionPin(artifact_id=aid, version=version) for aid, version in sorted(state.get(_PINS_KEY) or set())]
+
+
 async def run_code_provenance(
     context: AgentContext, registry: Any, *, task_id: str, command: str | None = None,  # noqa: ANN401 - ArtifactRegistryService
 ) -> ArtifactProvenance:
     """One entry for every version this call registers (`version` is set by `record_derivation`)."""
-    pins = sorted(context.tool_state.get(_PINS_KEY) or set())
+    pins = noted_inputs(context.tool_state)
     sources = request_sources(context)
     if sources is not None and pins:
         try:
-            found = await registry.lineage.sources_of(context.org_id, [aid for aid, _ in pins])
+            found = await registry.lineage.sources_of(context.org_id, [pin.artifact_id for pin in pins])
         except Exception:
             logger.warning("artifacts.provenance_inputs_unreadable count=%d", len(pins), exc_info=True)
             sources = None
         else:
-            sources = union_sources(sources, *(found.get(aid) for aid, _ in pins))
+            sources = union_sources(sources, *(found.get(pin.artifact_id) for pin in pins))
     logger.info(
         "artifacts.run_code_provenance taskId=%s inputs=%d sources=%s",
         task_id, len(pins), "unknown" if sources is None else len(sources),
@@ -150,15 +192,16 @@ async def run_code_provenance(
         run_id=context.durable_run_id or context.run_id or context.conversation_id or "",
         task_id=task_id,
         command=command,
-        input_artifacts=[ArtifactVersionPin(artifact_id=aid, version=version) for aid, version in pins],
+        input_artifacts=pins,
         source_record_ids=sorted(sources) if sources is not None else None,
+        **_owner_view(context.tool_state),
     )
 
 
 def request_provenance(
     holder: AgentContext | Mapping[str, Any], *, task_id: str, command: str | None = None,
 ) -> ArtifactProvenance:
-    """Provenance of an artifact a tool makes from the request alone (no staged inputs).
+    """Provenance of an artifact a tool makes from what the model holds (no staged inputs).
 
     Taken when the tool is called, not when a background upload lands, so a later
     call of the same request neither widens nor narrows it."""
@@ -173,7 +216,9 @@ def request_provenance(
         run_id=str(state.get("harness_run_id") or state.get("conversation_id") or ""),
         task_id=task_id,
         command=command,
+        input_artifacts=noted_inputs(state),
         source_record_ids=sorted(sources) if sources is not None else None,
+        **_owner_view(state),
     )
 
 
@@ -184,7 +229,7 @@ async def record_output_provenance(
     provenance: ArtifactProvenance | None,
 ) -> None:
     """Store `provenance` for one version. A failure leaves that version without an
-    entry, which reads as unknown (hidden from viewers), never as readable."""
+    entry, which reads as unknown (hidden from everyone but its owner), never as readable."""
     if provenance is None or not artifact_id or not version:
         return
     try:

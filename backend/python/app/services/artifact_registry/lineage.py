@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["LineageTracker"]
+__all__ = ["LineageTracker", "copied", "every_source", "owner_sources", "parse_provenance"]
 
 _RECORDS = CollectionNames.RECORDS.value
 _ARTIFACTS = CollectionNames.ARTIFACTS.value
@@ -118,37 +118,84 @@ class LineageTracker:
 
     async def _record_provenance(self, artifact_id: str, version: int, provenance: ArtifactProvenance) -> None:
         """Store `provenance` for `version`, merged with what is already there:
-        the union of sources, and unknown wins. Read-modify-write: a lost
-        concurrent update leaves that version without an entry, which reads
-        as unknown (hidden), never as readable."""
-        doc: dict[str, object] = await self._graph_provider.get_document(artifact_id, _ARTIFACTS) or {}
-        entries = {entry.version: entry for entry in _parse_provenance(artifact_id, doc.get("provenance"))}
+        the union of sources, and unknown wins; what is named stays named.
+        Read-modify-write: a lost concurrent update leaves that version without
+        an entry, which reads as unknown (hidden from everyone but its owner)."""
+        # A failed read raises: taken for an empty field, it would write over what every other version was made from.
+        doc: dict[str, object] = await self._graph_provider.get_document(
+            artifact_id, _ARTIFACTS, raise_on_error=True,
+        ) or {}
+        entries = {entry.version: entry for entry in parse_provenance(artifact_id, doc.get("provenance"))}
         sources = _bounded(provenance.source_record_ids)
         earlier = entries.get(version)
         if earlier is not None:
             merged = union_sources(_frozen(earlier.source_record_ids), _frozen(sources))
             sources = sorted(merged) if merged is not None else None
-        entries[version] = provenance.model_copy(update={
+        agent_made = doc.get("serviceAgentRun") is True
+        named: set[str] = set(owner_sources(earlier, agent_made=agent_made)) if earlier is not None else set()
+        if not provenance.read_as_agent:
+            named |= owner_sources(provenance, agent_made=False)
+        named |= await self._given_sources(artifact_id, str(doc.get("orgId") or ""), provenance)
+        entry = provenance.model_copy(update={
             "version": version,
             "source_record_ids": sources,
+            "named_record_ids": None,
             "recorded_at": provenance.recorded_at or get_epoch_timestamp_in_ms(),
         })
-        payload = json.dumps(
-            [e.model_dump(mode="json", by_alias=True) for _, e in sorted(entries.items())],
-            separators=(",", ":"),
-        )
+        if named != owner_sources(entry, agent_made=agent_made):
+            # shortcut: past the bound only the first ids are kept, so losing one of the rest is not noticed; keep the
+            # list outside the document if runs that read this much become common.
+            entry = entry.model_copy(update={"named_record_ids": sorted(named)[:MAX_PROVENANCE_SOURCES]})
+        entries[version] = entry
+        payload = json.dumps([_stored(e) for _, e in sorted(entries.items())], separators=(",", ":"))
         await self._graph_provider.update_node(artifact_id, _ARTIFACTS, {"provenance": payload})
         logger.info(
             "artifacts.provenance_recorded artifactId=%s version=%d sources=%s",
             artifact_id, version, "unknown" if sources is None else len(sources),
         )
 
+    async def _given_sources(self, artifact_id: str, org_id: str, provenance: ArtifactProvenance) -> frozenset[str]:
+        """What reached the run without it reading a record: the sources of the artifact versions it took in, over
+        every step they were made in, and those of the chat's earlier answers. Of these only the ones the artifact's
+        owner can open now: they were handed what they could open, so any other is no access they had to lose. Of what a
+        service agent's run took in, only what the owner of each artifact had to be able to open."""
+        as_agent = provenance.read_as_agent
+        given: set[str] = set() if as_agent else set(provenance.given_record_ids)
+        pins = {(pin.artifact_id, pin.version) for pin in provenance.input_artifacts}
+        try:
+            if pins:
+                inputs = await self._graph_provider.get_nodes_by_field_in(
+                    _ARTIFACTS, "id", sorted({aid for aid, _ in pins}), raise_on_error=True,
+                )
+                for doc in inputs:
+                    aid = str(doc.get("_key") or doc.get("id") or "")
+                    if doc.get("orgId") != org_id:
+                        continue
+                    for entry in parse_provenance(aid, doc.get("provenance")):
+                        if (aid, entry.version) in pins:
+                            agent_made = doc.get("serviceAgentRun") is True
+                            given |= owner_sources(entry, agent_made=agent_made) if as_agent else every_source(entry)
+            if not given:
+                return frozenset()
+            edges = await self._graph_provider.get_edges_to_node(
+                f"{_RECORDS}/{artifact_id}", CollectionNames.PERMISSION.value, raise_on_error=True,
+            )
+            owner = next((_endpoint(e, "from") for e in edges if e.get("role") == "OWNER"), None)
+            if owner is None:
+                return frozenset(given)
+            check = await self._graph_provider.check_access(owner, org_id, node_ids=sorted(given))
+        except Exception:
+            # The rest of the entry is still written: without it the version would say nothing of what it read.
+            logger.warning("artifacts.provenance_given_unchecked artifactId=%s", artifact_id, exc_info=True)
+            return frozenset(given)
+        return frozenset(check.node_ids) & given
+
     async def provenance_of(self, artifact_id: str) -> list[ArtifactProvenance]:
         # A failed read raises: an empty provenance would let a copy lose what a record redaction finds it by.
         doc: dict[str, object] = await self._graph_provider.get_document(
             artifact_id, _ARTIFACTS, raise_on_error=True,
         ) or {}
-        return _parse_provenance(artifact_id, doc.get("provenance"))
+        return parse_provenance(artifact_id, doc.get("provenance"))
 
     async def sources_of(
         self, org_id: str, artifact_ids: Sequence[str],
@@ -164,7 +211,7 @@ class LineageTracker:
                 if not record or org_of(record) != org_id or record.get("isDeleted"):
                     return None
                 doc: dict[str, object] = await self._graph_provider.get_document(artifact_id, _ARTIFACTS) or {}
-            entries = {e.version: e for e in _parse_provenance(artifact_id, doc.get("provenance"))}
+            entries = {e.version: e for e in parse_provenance(artifact_id, doc.get("provenance"))}
             current = int(record.get("version") or 1)
             per_version = [entries.get(v) for v in range(1, current + 1)]
             if any(entry is None for entry in per_version):
@@ -207,7 +254,34 @@ class LineageTracker:
         ]
 
 
-def _parse_provenance(artifact_id: str, raw: object) -> list[ArtifactProvenance]:
+def every_source(entry: ArtifactProvenance) -> frozenset[str]:
+    """Every record the version is known to have been made from."""
+    return frozenset(entry.source_record_ids or ()) | frozenset(entry.named_record_ids or ())
+
+
+def owner_sources(entry: ArtifactProvenance, *, agent_made: bool) -> frozenset[str]:
+    """The records the version's owner must be able to open to be given it. `agent_made`: the artifact's own mark that
+    a service agent wrote it, which stands for an entry from before what the owner needs was kept apart."""
+    if entry.named_record_ids is not None:
+        return frozenset(entry.named_record_ids)
+    return frozenset() if agent_made else frozenset(entry.source_record_ids or ())
+
+
+def copied(entry: ArtifactProvenance, *, version: int, owned: bool, agent_made: bool) -> ArtifactProvenance:
+    """The entry for `version` of a copy. A copy made by someone who doesn't own the original (`owned` False) asks of
+    them, now its owner, what the original did: they were given it for being able to open every source."""
+    named = owner_sources(entry, agent_made=agent_made) if owned else every_source(entry)
+    return entry.model_copy(update={"version": version, "named_record_ids": sorted(named)})
+
+
+def _stored(entry: ArtifactProvenance) -> dict[str, Any]:
+    wire = entry.model_dump(mode="json", by_alias=True)
+    if entry.named_record_ids is None:
+        _ = wire.pop("namedRecordIds", None)
+    return wire
+
+
+def parse_provenance(artifact_id: str, raw: object) -> list[ArtifactProvenance]:
     """The stored entries; a malformed field reads as no entries (unknown, so hidden)."""
     if not raw:
         return []

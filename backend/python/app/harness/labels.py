@@ -179,6 +179,20 @@ def classify_record(record: Mapping[str, object]) -> LabelSource | Literal["web"
 def citation_sources(data: Mapping[str, JsonValue]) -> TurnLabel:
     """What one ``x.pipeshub.citations.recorded`` names; incomplete when a record names nothing checkable. A record
     named with attributes and again without them (a bare id) keeps them."""
+    found, complete = _found_sources(data)
+    own = label_of(_published_wins(found), complete=complete)
+    return join_labels([own, *skill_labels(data)])
+
+
+def own_record_ids(data: Mapping[str, JsonValue]) -> frozenset[str]:
+    """The records one ``x.pipeshub.citations.recorded`` names that the reader was given on their own access, whatever
+    else it holds that names nothing: not a live item, nor one a publication disclosed."""
+    found, _ = _found_sources(data)
+    return frozenset(s.record_id for s in _published_wins(found) if s.record_id and not s.publication_id)
+
+
+def _found_sources(data: Mapping[str, JsonValue]) -> tuple[set[LabelSource], bool]:
+    """The sources a citation delta names, and whether every record in it named one."""
     found: dict[LabelSource, LabelSource] = {}
     complete = True
     items: list[object] = []
@@ -203,8 +217,7 @@ def citation_sources(data: Mapping[str, JsonValue]) -> TurnLabel:
             complete = False
         elif source != "web" and (source not in found or not found[source].attributes):
             found[source] = source
-    own = label_of(_published_wins(set(found.values())), complete=complete)
-    return join_labels([own, *skill_labels(data)])
+    return set(found.values()), complete
 
 
 def skill_labels(data: Mapping[str, JsonValue]) -> list[TurnLabel]:
@@ -826,6 +839,32 @@ class SessionSourceLedger:
             return None
         return frozenset(s.record_id for s in label.sources)
 
+    def named_records(self, run_id: str) -> frozenset[str]:
+        """``NamesRecords``: the records this run's person read on their own access, in every run of theirs in the
+        session, and those of the label a child inherited. Known even when the context is not: an unknown context says
+        that something else reached it, not that these did not."""
+        principal = self._principal(run_id)
+        named: set[str] = set()
+        for run in self.provenance.runs:
+            if run != run_id and (principal is None or self._principal(run) != principal):
+                continue
+            named.update(
+                s.record_id for s in self.provenance.sources(run) if isinstance(s, RecordRef) and not s.publication_id
+            )
+            for event in self.provenance.events_of(run):
+                if event.type == CITATIONS_EVENT:
+                    named |= own_record_ids(event.data)
+        if self._inherited is not None:
+            named.update(s.record_id for s in self._inherited.sources if s.record_id and not s.publication_id)
+        return frozenset(named)
+
+    def _principal(self, run_id: str) -> str | None:
+        for event in self.provenance.events_of(run_id):
+            if event.type == "run.admitted":
+                principal = event.data.get("principalRef")
+                return principal if isinstance(principal, str) and principal else None
+        return None
+
     def _parent_unseen(self, run_id: str) -> bool:
         """A child run's own stream holds none of its parent's work (the goal it wrote came from there)."""
         parent = self._parents.get(run_id)
@@ -859,6 +898,7 @@ __all__ = [
     "call_provenance",
     "citation_provenance",
     "label_provenance",
+    "own_record_ids",
     "own_work",
     "own_work_label",
     "spec_pins_history",

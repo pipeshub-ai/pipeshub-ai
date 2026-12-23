@@ -99,6 +99,7 @@ from app.agents.actions.util.attachments import resolve_attachments
 from app.agents.agent_loop.artifact_provenance import (
     note_staged_inputs,
     note_unlabelled_workspace,
+    record_output_provenance,
     run_code_provenance,
 )
 from app.agents.agent_loop.protocol.formatter import ArtifactSSEPayload
@@ -815,6 +816,12 @@ async def _capture_code_artifact(context: "AgentContext", registry: Any, ctx: To
         return
     ctx.metadata["code_artifact_id"] = metadata.artifact_id
     ctx.metadata["code_artifact_version"] = metadata.version
+    # The program can quote what the model read before writing it. Recorded, so that a later turn that reads it back
+    # to change its output knows what the new version was made from.
+    await record_output_provenance(
+        registry, metadata.artifact_id, metadata.version,
+        await run_code_provenance(context, registry, task_id=ctx.tool_path),
+    )
 
 
 async def _resolve_input_artifacts(

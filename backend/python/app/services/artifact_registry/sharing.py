@@ -73,6 +73,10 @@ class ArtifactSharingService:
         """The owner and the users the artifact was shared with directly. Users
         who read it through a shared conversation are managed from that chat."""
         await self._authorize(actor, artifact_id)
+        await self._refuse_withheld(actor, artifact_id)
+        return await self._members(artifact_id)
+
+    async def _members(self, artifact_id: str) -> list[dict[str, str]]:
         edges = await self._graph.get_edges_to_node(
             f"{CollectionNames.RECORDS.value}/{artifact_id}",
             CollectionNames.PERMISSION.value,
@@ -97,6 +101,7 @@ class ArtifactSharingService:
         directly, and notify them. A READER edge from a shared conversation is
         tagged and keeps a note of that grant, so each outlives the other."""
         artifact_name, current = await self._authorize(actor, artifact_id)
+        await self._refuse_withheld(actor, artifact_id)
         targets = await self._resolve_targets(actor, user_ids)
         now = get_epoch_timestamp_in_ms()
         edges: list[dict[str, Any]] = []
@@ -209,7 +214,7 @@ class ArtifactSharingService:
             return "", []
         try:
             name, _ = await self._authorize(actor, artifact_id)
-            members = await self.list_members(actor, artifact_id)
+            members = await self._members(artifact_id)
         except Exception:  # the delete decides for itself what to refuse
             logger.warning("Could not read who artifact %s was shared with", artifact_id, exc_info=True)
             return "", []
@@ -240,6 +245,11 @@ class ArtifactSharingService:
         version = record.get("version")
         current = version if isinstance(version, int) and not isinstance(version, bool) and version >= 1 else 1
         return artifact_doc.get("name") or record.get("recordName") or "", current
+
+    async def _refuse_withheld(self, actor: Actor, artifact_id: str) -> None:
+        """An owner who may open no version of the file, for what it was made from, is told it is not there; taking a
+        share back and deleting it stay theirs."""
+        _ = await self._access.authorize_version(actor, artifact_id)
 
     async def _resolve_targets(self, actor: Actor, user_ids: list[str]) -> dict[str, str]:
         """Auth ``userId`` -> graph user key for each target other than the actor, in the actor's org (a person in

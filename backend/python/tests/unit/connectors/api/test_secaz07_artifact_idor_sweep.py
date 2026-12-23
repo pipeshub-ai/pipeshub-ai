@@ -54,6 +54,9 @@ class FakeGraph:
             return next((u for u in USERS.values() if u["_key"] == key), None)
         return None
 
+    async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], **_: object) -> list[dict]:
+        return [ARTIFACT_DOC] if collection == CollectionNames.ARTIFACTS.value and ARTIFACT in values else []
+
     async def get_edge(self, *, from_id: str, to_id: str, **_: str) -> dict | None:
         role = EDGES.get((from_id, to_id))
         return {"role": role} if role else None

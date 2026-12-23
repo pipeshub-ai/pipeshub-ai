@@ -70,6 +70,8 @@ class FakeGraphProvider:
         self.access.serve(self)
         # Method names that raise, to test failure part-way through a delete.
         self.failing: set[str] = set()
+        # Every batch lookup by field, in order: (collection, values).
+        self.batch_reads: list[tuple[str, list[str]]] = []
 
     def add_user(self, user_id: str, *, key: str | None = None) -> None:
         self.users[user_id] = {"_key": key or user_id, "userId": user_id}
@@ -161,7 +163,21 @@ class FakeGraphProvider:
         node_id = node_ref.split("/", 1)[1]
         return [e for e in self.edges[collection] if e["from_id"] == node_id]
 
-    async def get_edges_to_node(self, node_ref: str, collection: str) -> list[dict]:
+    async def get_nodes_by_field_in(
+        self, collection: str, field_name: str, field_values: list[str], return_fields: list[str] | None = None,
+        transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> list[dict]:
+        self._raise_if_failing("get_nodes_by_field_in")
+        self.batch_reads.append((collection, list(field_values)))
+        wanted = set(field_values)
+        return [
+            {**doc, "_key": key, "id": key} for key, doc in self.nodes[collection].items()
+            if (key if field_name in ("id", "_key") else doc.get(field_name)) in wanted
+        ]
+
+    async def get_edges_to_node(
+        self, node_ref: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> list[dict]:
         node_id = node_ref.split("/", 1)[1]
         return [e for e in self.edges[collection] if e["to_id"] == node_id]
 

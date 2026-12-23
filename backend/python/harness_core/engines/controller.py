@@ -212,6 +212,7 @@ from harness_core.sandbox.types import (
     engines_unavailable,
 )
 from harness_core.sandbox.workspace_fs import WorkspacePathRefused
+from harness_core.security.labels import named_records
 from harness_core.skills.materializer import skills_mount
 from harness_core.skills.types import SkillBundleError
 from harness_core.telemetry.carrier import trace_env
@@ -504,7 +505,9 @@ class EngineRunContext:
 
     def derivation(self) -> Derivation:
         sources = self.ledger.source_records(self.run_id) if self.ledger is not None else None
-        return Derivation(task_id=self.run_id, source_records=sources)
+        return Derivation(
+            task_id=self.run_id, source_records=sources, named_records=named_records(self.ledger, self.run_id),
+        )
 
     @property
     def binding(self) -> RunBinding:
