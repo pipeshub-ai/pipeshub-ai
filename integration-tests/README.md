@@ -310,7 +310,7 @@ marker, when a shard list and the job matrix disagree, when the `demo` job and
 `core` would both run the demo (or neither would), or when one shard drifts
 well past the others. The measurements
 live in `scripts/shard_durations.json`; refresh them from a recent nightly's
-`reports-both-<shard>` artifacts (`*-results.xml`) when they look stale. The same
+`reports-neo4j-<shard>` and `reports-arango-<shard>` artifacts (`*-results.xml`) when they look stale. The same
 check runs in CI through `python3 -m unittest discover -s scripts`.
 
 Some suites are in no shard and run only when you pick their marker in *Run workflow*
