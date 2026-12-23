@@ -156,7 +156,7 @@ class _Counting(dict):
 
     reads = 0
 
-    def get(self, key, default=None):  # noqa: ANN001, ANN201
+    def get(self, key, default=None) -> object:
         type(self).reads += 1
         return super().get(key, default)
 

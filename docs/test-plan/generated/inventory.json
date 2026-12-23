@@ -16025,6 +16025,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/code_graph/test_code_links_follow_the_link_rule.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/code_graph/test_connection_limit.py",
      "level": "unit",
      "markers": []
@@ -16370,6 +16375,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_folder_spelling_links.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_identifiers.py",
      "level": "unit",
      "markers": []
@@ -16455,12 +16465,22 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_location_depth.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_lookup_exact_issue_key.py",
      "level": "unit",
      "markers": []
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_lookup_kb_only.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_lookup_link_rule.py",
      "level": "unit",
      "markers": []
     },
@@ -19785,6 +19805,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/test_record_internal_fields_in_responses.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/test_record_parents.py",
      "level": "unit",
      "markers": []
     },

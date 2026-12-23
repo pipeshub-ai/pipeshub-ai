@@ -5568,9 +5568,7 @@ describe('Enterprise Search Controller', () => {
         },
       } as any)
       const insertMany = sinon.stub(Citation, 'insertMany').resolves([{ _id: new mongoose.Types.ObjectId() }] as any)
-      let savedSearch: any
-      sinon.stub(EnterpriseSemanticSearch.prototype, 'save').callsFake(async function (this: any) {
-        savedSearch = this
+      const save = sinon.stub(EnterpriseSemanticSearch.prototype, 'save').callsFake(async function (this: any) {
         return this
       })
       const req = createMockRequest({ body: { query: 'test search', limit: 10 }, user: { userId: VALID_OID, orgId: VALID_OID2 } })
@@ -5579,6 +5577,7 @@ describe('Enterprise Search Controller', () => {
       await handler(req, createMockResponse(), next)
 
       expect(next.called, String(next.firstCall?.args[0])).to.be.false
+      const savedSearch: any = save.firstCall.thisValue
       expect(JSON.parse(savedSearch.records.get('rec1'))).to.deep.equal({ _key: 'rec1', recordName: 'Thread' })
       for (const call of insertMany.getCalls()) expect(JSON.stringify(call.args[0])).to.not.contain('Board Restructuring')
       expect(JSON.stringify(savedSearch)).to.not.contain('Board Restructuring')
