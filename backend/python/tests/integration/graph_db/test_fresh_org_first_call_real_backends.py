@@ -27,6 +27,7 @@ from tests.integration.graph_db.fresh_org_support import (
     a_readded_user_keeps_one_node,
     a_removed_default_is_not_made_again_under_its_key,
     a_removed_owners_team_gets_the_heir_until_a_restore,
+    an_address_changed_after_the_read_is_not_overwritten,
     first_calls_after_signup,
     logger,
 )
@@ -101,6 +102,10 @@ async def test_a_failed_default_write_is_made_by_the_redelivery(graph: tuple[Any
 
 async def test_a_new_account_takes_nothing_of_a_removed_one_with_its_address(graph: tuple[Any, str]) -> None:
     await a_new_account_takes_nothing_of_a_removed_one(*graph)
+
+
+async def test_an_address_changed_after_the_read_is_not_overwritten(graph: tuple[Any, str]) -> None:
+    await an_address_changed_after_the_read_is_not_overwritten(*graph)
 
 
 async def test_a_removed_owners_team_gets_the_heir_until_a_restore(graph: tuple[Any, str]) -> None:

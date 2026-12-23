@@ -83,33 +83,42 @@ export async function releaseRemovedSampleAddress(
   const users = getUserRepository();
   for (const id of await users.listRemovedIdsByEmail(orgId, email)) {
     // One commit: an address given up here is given up in the graph too.
-    const released = await createUnitOfWork(isReplicaSet()).run(async (tx) => {
-      const user = await users.releaseRemovedAddress(
-        orgId,
-        id,
-        email,
-        releasedAddress(id),
-        tx,
-      );
-      if (user === null) return false;
-      await appendEntityEvent(
-        {
-          eventType: EventType.UpdateUserEvent,
-          timestamp: Date.now(),
-          payload: {
-            orgId,
-            userId: id,
-            email: user.email,
-            ...(user.fullName && { fullName: user.fullName }),
-            ...(user.firstName && { firstName: user.firstName }),
-            ...(user.lastName && { lastName: user.lastName }),
-            ...(user.designation && { designation: user.designation }),
+    const released = await createUnitOfWork(isReplicaSet())
+      .run(async (tx) => {
+        const user = await users.releaseRemovedAddress(
+          orgId,
+          id,
+          email,
+          releasedAddress(id),
+          tx,
+        );
+        if (user === null) return false;
+        await appendEntityEvent(
+          {
+            eventType: EventType.UpdateUserEvent,
+            timestamp: Date.now(),
+            payload: {
+              orgId,
+              userId: id,
+              email: user.email,
+              ...(user.fullName && { fullName: user.fullName }),
+              ...(user.firstName && { firstName: user.firstName }),
+              ...(user.lastName && { lastName: user.lastName }),
+              ...(user.designation && { designation: user.designation }),
+            },
           },
-        },
-        tx,
-      );
-      return true;
-    });
+          tx,
+        );
+        return true;
+      })
+      .catch(async (error: unknown) => {
+        // Without transactions the address is changed already: put it back, so
+        // that a retry finds the account. After a rollback this matches nothing.
+        await users
+          .releaseRemovedAddress(orgId, id, releasedAddress(id), email)
+          .catch(() => null);
+        throw error;
+      });
     // An invite may restore the account meanwhile: its credentials go only
     // with an account that was still removed when it gave the address up.
     if (released) await getCredentialRepository().deleteForUser(id, email);

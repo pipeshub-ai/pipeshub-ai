@@ -359,6 +359,66 @@ async def a_new_account_takes_nothing_of_a_removed_one(graph: Any, org_id: str) 
             await graph.delete_nodes_and_edges([stranger], users)
 
 
+async def an_address_changed_after_the_read_is_not_overwritten(graph: Any, org_id: str) -> None:  # noqa: ANN401
+    """Both handlers that write a removed account's address, each overtaken between its read and its write: a new account
+    with the address while the removed one is restored, and a late update while the address is given up."""
+    run = uuid.uuid4().hex[:10]
+    events, users = _worker(graph), CollectionNames.USERS.value
+    ids = {name: f"uid-{name}-{run}" for name in ("restored", "same", "other")}
+
+    async def user(user_id: str) -> dict:
+        (found,) = await graph.get_nodes_by_filters(users, {"userId": user_id}, raise_on_error=True)
+        return found
+
+    def once_after(read: Any, wanted: str, then: Any) -> AsyncMock:  # noqa: ANN401
+        pending = [then]
+
+        async def overtaken(asked: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            found = await read(asked, *args, **kwargs)
+            if asked == wanted and pending:
+                await pending.pop()()
+            return found
+
+        return AsyncMock(side_effect=overtaken)
+
+    with (
+        patch("app.services.messaging.kafka.handlers.entity.notify_principals_changed", AsyncMock()),
+        bind(OrgContext(org_id, None, "job", "job:test", "t")),
+    ):
+        assert await events.process_event("orgCreated", {"orgId": org_id, "accountType": "business", "registeredName": "Turns"})
+        keys = {}
+        for name, user_id in ids.items():
+            event = {"orgId": org_id, "userId": user_id, "email": f"{name}-{run}@example.com", "fullName": name, "syncAction": "none"}
+            assert await events.process_event("userAdded", event)
+            found = await user(user_id)
+            keys[name] = found.get("id") or found.get("_key")
+            assert await graph.batch_upsert_nodes([{"id": keys[name], "isActive": False, "updatedAtTimestamp": 2}], users)
+
+        def added(name: str) -> dict:
+            return {"orgId": org_id, "userId": f"uid-new-{name}-{run}", "email": f"{name}-{run}@example.com", "fullName": "New",
+                    "syncAction": "none"}
+
+        async def restore() -> None:
+            assert await graph.batch_upsert_nodes([{"id": keys["restored"], "isActive": True, "updatedAtTimestamp": 3}], users)
+
+        with patch.object(graph, "get_document", once_after(graph.get_document, keys["restored"], restore)):
+            assert await events.process_event("userAdded", added("restored"))
+        kept = await user(ids["restored"])
+        assert (kept["email"], kept["isActive"]) == (f"restored-{run}@example.com", True)
+        new = await user(f"uid-new-restored-{run}")
+        assert (new.get("id") or new.get("_key")) != keys["restored"]
+
+        for name, late in (("same", f"same-{run}@example.com"), ("other", f"older-{run}@example.com")):
+            async def release(name: str = name) -> None:
+                assert await events.process_event("userAdded", added(name))
+
+            with patch.object(graph, "get_user_by_user_id", once_after(graph.get_user_by_user_id, ids[name], release)):
+                assert await events.process_event("userUpdated", {"orgId": org_id, "userId": ids[name], "email": late, "fullName": "Late"})
+            old = await user(ids[name])
+            assert (old["email"], old["isActive"], old["fullName"]) == (f"removed+{ids[name]}@removed.invalid", False, "Late")
+            assert (await user(f"uid-new-{name}-{run}"))["email"] == f"{name}-{run}@example.com"
+
+
 async def a_removed_owners_team_gets_the_heir_until_a_restore(graph: Any, org_id: str) -> None:  # noqa: ANN401
     """A team only the removed user owned gets the heir as owner; a restore puts it back as it was. The other team,
     which someone else owns too, does not change."""

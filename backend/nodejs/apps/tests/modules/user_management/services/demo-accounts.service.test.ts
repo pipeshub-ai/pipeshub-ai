@@ -107,6 +107,25 @@ describe('sample accounts', () => {
       expect(creds.called).to.equal(false);
     });
 
+    it('puts the address back when the graph could not be told, so that a retry finds the account', async () => {
+      const { users, append, creds } = world(removed);
+      append.rejects(new Error('outbox down'));
+      let failure: unknown;
+      await releaseRemovedSampleAddress(EMAIL, 'org-1').catch((e: unknown) => { failure = e; });
+      expect((failure as Error).message).to.equal('outbox down');
+      expect(users.releaseRemovedAddress.secondCall.args).to.deep.equal(['org-1', 'old-1', removed.email, EMAIL]);
+      expect(creds.called).to.equal(false);
+    });
+
+    it('reports the first failure when the address cannot be put back either', async () => {
+      const { users, append } = world(removed);
+      append.rejects(new Error('outbox down'));
+      users.releaseRemovedAddress.onSecondCall().rejects(new Error('store down'));
+      let failure: unknown;
+      await releaseRemovedSampleAddress(EMAIL, 'org-1').catch((e: unknown) => { failure = e; });
+      expect((failure as Error).message).to.equal('outbox down');
+    });
+
     it('does nothing when there is no removed account', async () => {
       const { users, append } = world(removed);
       users.listRemovedIdsByEmail.resolves([]);
