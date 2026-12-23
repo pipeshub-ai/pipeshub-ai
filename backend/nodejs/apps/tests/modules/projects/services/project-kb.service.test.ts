@@ -733,12 +733,6 @@ describe('ProjectKnowledgeBaseService', () => {
       });
     }
 
-    it('grants the owner of the project as its owner', async () => {
-      exec.resolves(respond(200));
-      await ProjectKnowledgeBaseService.regrantMember(appConfig, HEADERS, { ...project('editor'), userId: member }, member);
-      expect(exec.firstCall.args[3]).to.deep.equal({ userIds: [member], teamIds: [], role: 'OWNER' });
-    });
-
     it('grants nothing to someone who is not a member', async () => {
       await ProjectKnowledgeBaseService.regrantMember(appConfig, HEADERS, project(), member);
       expect(exec.called).to.equal(false);

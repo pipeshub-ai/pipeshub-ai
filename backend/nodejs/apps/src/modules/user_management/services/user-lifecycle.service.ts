@@ -271,17 +271,49 @@ export async function planHandOver(
   return {
     heirUserId,
     handedOverProjects: owned.map((p) => p._id),
-    heirProjectRoles: owned.flatMap((p) => {
-      const role = p.members.find(
-        (m) => m.principalType === 'user' && m.principalId === heirUserId,
-      )?.role;
-      return role ? [{ projectId: p._id, role }] : [];
-    }),
+    heirProjectRoles: rolesOf(owned, heirUserId),
   };
+}
+
+const rolesOf = (
+  projects: ProjectDto[],
+  userId: string | null,
+): HeirProjectRole[] =>
+  projects.flatMap((p) => {
+    const role = p.members.find(
+      (m) => m.principalType === 'user' && m.principalId === userId,
+    )?.role;
+    return role ? [{ projectId: p._id, role }] : [];
+  });
+
+/**
+ * A removed account for a repeated delete: with its heir while they are still an active admin, else with the one the
+ * purge would take. That one is stored only when projects are left for them: a restore looks for those with the heir.
+ */
+export async function withActiveHeir(user: UserDto): Promise<UserDto> {
+  const { orgId, _id: userId, purge } = user;
+  const heirUserId = await pickHeir(orgId, userId, purge?.heirUserId ?? null);
+  if (heirUserId === (purge?.heirUserId ?? null)) return user;
+  const next = { ...purge, heirUserId: heirUserId ?? undefined };
+  const left = (await ownedProjects(orgId, userId)).filter((p) =>
+    purge?.handedOverProjects?.includes(p._id),
+  );
+  if (heirUserId && left.length > 0 && user.deletedAt) {
+    next.heirProjectRoles = rolesOf(left, heirUserId);
+    await getUserRepository().setPurgeState(
+      orgId,
+      userId,
+      new Date(user.deletedAt),
+      next,
+    );
+  }
+  return { ...user, purge: next };
 }
 
 export const REMOVAL_NOT_FINISHED =
   'The account is deleted, but part of the clean-up did not finish. Delete it again to finish.';
+export const REMOVAL_RESTORED =
+  'The account was restored while it was being deleted, and part of the clean-up had failed. Check what the account can still use.';
 
 /**
  * A person a delete removed, so a repeated delete may finish the clean-up. Not one only switched off or removed another
@@ -308,10 +340,14 @@ export async function runRemovalSteps(
   const { orgId, _id: userId } = removed;
   const at = (u: UserDto): number => new Date(u.deletedAt ?? 0).getTime();
   let failed: unknown;
+  let message = REMOVAL_NOT_FINISHED;
   for (const [step, run] of steps) {
     try {
       const now = await getUserRepository().getAny(orgId, userId);
-      if (!now?.isDeleted || at(now) !== at(removed)) return;
+      if (!now?.isDeleted || at(now) !== at(removed)) {
+        message = REMOVAL_RESTORED;
+        break;
+      }
       await run();
     } catch (error) {
       failed ??= error;
@@ -325,7 +361,7 @@ export async function runRemovalSteps(
   }
   if (failed !== undefined)
     throw markClientSafe(
-      withCause(new ServiceUnavailableError(REMOVAL_NOT_FINISHED), failed),
+      withCause(new ServiceUnavailableError(message), failed),
     );
 }
 

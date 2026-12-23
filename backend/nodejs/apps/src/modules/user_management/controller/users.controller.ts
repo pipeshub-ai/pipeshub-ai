@@ -179,6 +179,7 @@ import {
   revokeUserSessions,
   runRemovalSteps,
   transferProjects,
+  withActiveHeir,
   userDeletedEvent,
 } from '../services/user-lifecycle.service';
 import { ProjectKnowledgeBaseService } from '../../projects/services/project-kb.service';
@@ -2024,8 +2025,8 @@ export class UserController {
 
   /**
    * The deleted user's KB permission on each project they are a member of. The delete runs it before it
-   * removes the account; the memberships are pulled later (`ProjectService.removeUserFromAllProjects`), so a failed
-   * revocation leaves them for the retry to find.
+   * removes the account and once more before it pulls the memberships (`ProjectService.removeUserFromAllProjects`),
+   * so a failed revocation leaves them for the retry to find.
    */
   protected async revokeDeletedUserProjectAccess(
     req: AuthenticatedUserRequest,
@@ -2044,7 +2045,12 @@ export class UserController {
         project,
         userId,
         'user',
-      );
+      ).catch((error: unknown) => {
+        // A refusal took nothing.
+        const status = (error as { statusCode?: number }).statusCode ?? 500;
+        if (status < 500 && status !== 408) taken.pop();
+        throw error;
+      });
       if (took === false) taken.pop();
     }
   }
@@ -2170,14 +2176,12 @@ export class UserController {
       // Again: another delete that stopped may have given it back just before the removal. Not when a person deleted
       // their own account: they are signed out by now, and the call goes out as them.
       [
-        'projectAccess',
-        () =>
-          String(req.user?.userId ?? req.user?._id) !== userId &&
-          this.revokeDeletedUserProjectAccess(req, orgId, userId),
-      ],
-      [
         'members',
-        () => ProjectService.removeUserFromAllProjects(orgId, userId),
+        async () => {
+          if (String(req.user?.userId ?? req.user?._id) !== userId)
+            await this.revokeDeletedUserProjectAccess(req, orgId, userId);
+          await ProjectService.removeUserFromAllProjects(orgId, userId);
+        },
       ],
       [
         'password',
@@ -2230,7 +2234,10 @@ export class UserController {
 
       if (user.isDeleted) {
         if (!removedByDelete(user)) throw new NotFoundError('User not found');
-        const fields = await this.finishRemoval(req, user);
+        const fields = await this.finishRemoval(
+          req,
+          await withActiveHeir(user),
+        );
         res.json({ message: 'User deleted successfully', ...fields });
         return;
       }

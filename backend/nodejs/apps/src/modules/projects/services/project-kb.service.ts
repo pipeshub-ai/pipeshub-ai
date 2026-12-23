@@ -478,9 +478,13 @@ export class ProjectKnowledgeBaseService {
       (m) => m.principalType === 'user' && m.principalId === userId,
     )?.role;
     if (!kbId || !role) return;
-    const kbRole =
-      project.userId === userId ? 'OWNER' : KB_ROLE_BY_PROJECT_ROLE[role];
-    await this.grantUsers(appConfig, headers, kbId, [userId], kbRole);
+    await this.grantUsers(
+      appConfig,
+      headers,
+      kbId,
+      [userId],
+      KB_ROLE_BY_PROJECT_ROLE[role],
+    );
   }
 
   /** Revokes the `all_{orgId}` team's READER edge — call when a project's `visibility` changes away from `'org'`. No-op without a linked KB, or if the edge was never granted (upstream 404). */

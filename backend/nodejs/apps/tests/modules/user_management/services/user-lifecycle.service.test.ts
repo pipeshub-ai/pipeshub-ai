@@ -16,6 +16,7 @@ import {
   pickHeir,
   settleProjectsForDataDelete,
   userDeletedEvent,
+  withActiveHeir,
 } from '../../../../src/modules/user_management/services/user-lifecycle.service';
 
 const ORG = '65a000000000000000000001';
@@ -107,6 +108,50 @@ describe('user lifecycle service', () => {
   it('pickHeir returns null when there is no other admin, and never the user', async () => {
     install([{ _id: U, createdAt: new Date(1) }]);
     expect(await pickHeir(ORG, U, U)).to.equal(null);
+  });
+
+  describe('withActiveHeir: who takes over at a repeated delete', () => {
+    const stored = { heirUserId: A1, handedOverProjects: ['p-team', 'gone'], heirProjectRoles: [] };
+    const removed = { _id: U, orgId: ORG, email: 'u@x', isDeleted: true, deletedAt: new Date(5), purge: stored } as UserDto;
+    // `adminIds` have the role; of them only `live` are still there.
+    const admins = (adminIds: string[], live: Array<Partial<UserDto>>) => {
+      install([]);
+      const setPurgeState = sinon.stub().resolves(true);
+      setUserRepository({ listAdminIds: async () => adminIds, listLiveByIds: async () => live, setPurgeState } as never);
+      return setPurgeState;
+    };
+
+    it('stays the stored admin while they are an active one', async () => {
+      const store = admins([A1, A2], [{ _id: A2, createdAt: new Date(1) }, { _id: A1, createdAt: new Date(2) }]);
+      expect(await withActiveHeir(removed)).to.equal(removed);
+      expect(store.called).to.equal(false);
+    });
+
+    for (const [what, ids, live] of [
+      ['removed', [A1, A2], [{ _id: A2 }]],
+      ['demoted', [A2], [{ _id: A2 }]],
+      ['disabled', [A1, A2], [{ _id: A1, isDisabled: true }, { _id: A2 }]],
+    ] as Array<[string, string[], Array<Partial<UserDto>>]>) {
+      it(`is another active admin once the stored one was ${what}, kept for a restore of the projects still left`, async () => {
+        const store = admins(ids, live);
+        const purge = { ...stored, heirUserId: A2 };
+        expect((await withActiveHeir(removed)).purge).to.deep.equal(purge);
+        expect(store.args).to.deep.equal([[ORG, U, removed.deletedAt, purge]]);
+      });
+    }
+
+    it('keeps the stored one for a restore when no project is left to hand over', async () => {
+      const store = admins([A2], [{ _id: A2 }]);
+      const moved = { ...removed, purge: { ...stored, handedOverProjects: ['gone'] } };
+      expect((await withActiveHeir(moved)).purge?.heirUserId).to.equal(A2);
+      expect(store.called).to.equal(false);
+    });
+
+    it('is nobody without an active admin', async () => {
+      const store = admins([], []);
+      expect((await withActiveHeir(removed)).purge?.heirUserId).to.equal(undefined);
+      expect(store.called).to.equal(false);
+    });
   });
 
   it('deactivateUser delete revokes, then hands apps and projects to the heir', async () => {
