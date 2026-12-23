@@ -10,7 +10,6 @@ branch_labels = None
 depends_on = None
 older_code_compatible = "adds an index and two functions only; older code never writes the field the index covers and does not call the functions"
 
-FUNCTIONS = {"records_version_time_pending": "text, int, bigint, text", "records_version_time_pending_count": "text"}
 # Only a record that owes a read carries the marker (a read that lands removes it), so the index holds those records alone. Keyed by the jsonb value, not a cast:
 # numbers order numerically in jsonb, and a vetted function's body may not cast row data. The connector key is in ucs_basic, as the reads compare it:
 # no other index of the table has that key, so no other index can serve a read by connector and the planner cannot trade this one for a scan of the
@@ -29,11 +28,10 @@ def upgrade():
     # db.migrate builds ONLINE_INDEXES before this transaction without blocking writers; here they are found valid (a new install builds them, empty)
     for ix in ONLINE_INDEXES:
         ensure_partitioned_index(op.get_bind(), **ix, blocking=True)
-    run_vetted(__file__, *FUNCTIONS)
+    run_vetted(__file__, "records_version_time_pending", "records_version_time_pending_count")
 
 
 def downgrade():
-    for name, args in FUNCTIONS.items():
-        op.execute(f"DROP FUNCTION IF EXISTS graph.{name}({args})")
+    op.execute("DROP FUNCTION IF EXISTS graph.records_version_time_pending(text, int, bigint, text), graph.records_version_time_pending_count(text)")
     op.execute("DELETE FROM kernel.function_registry WHERE proc::oid NOT IN (SELECT oid FROM pg_proc)")
     op.execute("DROP INDEX IF EXISTS graph.nodes_record_version_time_pending")
