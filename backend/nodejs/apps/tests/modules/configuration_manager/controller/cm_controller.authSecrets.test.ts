@@ -10,6 +10,7 @@ import { CONFIG_SECRET_PLACEHOLDER } from '../../../../src/modules/configuration
 import {
   getGoogleAuthConfig,
   getMicrosoftAuthConfig,
+  getSmtpConfig,
   setGoogleAuthConfig,
   setMicrosoftAuthConfig,
 } from '../../../../src/modules/configuration_manager/controller/cm_controller'
@@ -101,6 +102,18 @@ describe('sign-in provider secrets', () => {
       const res = response()
       await getGoogleAuthConfig(store({ clientId: 'g-id' }))(request(), res, sinon.stub<unknown[]>())
       expect(res.json.firstCall.args[0].clientId).to.equal('g-id')
+    })
+
+    it('keeps the mail password from an access token even with the flag off, and shows it to the admin', async () => {
+      process.env.HIDE_SECRET_CONFIG = 'false'
+      const mail = { host: 'smtp.example.com', port: 587, username: 'u', password: 'p-1' }
+      const read = async (user: Record<string, unknown>) => {
+        const res = response()
+        await getSmtpConfig(store(mail))({ ...request(), user: { userId: 'u1', orgId: 'o1', ...user } } as never, res, sinon.stub<unknown[]>())
+        return res.json.firstCall.args[0].password
+      }
+      expect(await read({ isOAuth: true })).to.equal(CONFIG_SECRET_PLACEHOLDER)
+      expect(await read({})).to.equal('p-1')
     })
 
     it('masks them when the server never set the flag', async () => {
