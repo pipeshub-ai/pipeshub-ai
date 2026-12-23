@@ -206,7 +206,7 @@ export function AgentsIndex() {
         rowHeight={63}
         hasCheckbox={false}
         actionsWidth={40}
-        columns={[{ minWidth: '160px', barWidth: 0.5, glyph: { size: 20 } }, { width: '110px' }, ...(isMobile ? [] : [{ width: '96px' }])]}
+        columns={[{ minWidth: '160px', barWidth: 0.5, glyph: { size: 20 } }, { width: '110px' }, ...(isMobile ? [] : [{ width: '120px' }])]}
         statusLabel={t('agents.index.loading')}
         exiting={skeleton.exiting}
       />

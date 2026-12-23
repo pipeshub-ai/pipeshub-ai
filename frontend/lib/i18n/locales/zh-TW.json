@@ -7444,8 +7444,6 @@
     "toolsetStatusAuthenticated": "已驗證並可使用",
     "toolsetStatusNeedsAuth": "已設定 — 請登入以完成驗證",
     "toolsetStatusRegistry": "登錄清單項目 — 尚未為您的工作區設定",
-    "sidebarCollapseTools": "收合工具",
-    "sidebarExpandTools": "展開工具",
     "configureShort": "設定",
     "authenticateShort": "驗證",
     "coreNodeTemplateDescription": "協調工具、知識與模型",

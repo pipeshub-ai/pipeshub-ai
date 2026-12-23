@@ -342,6 +342,32 @@ describe('building a new agent', () => {
     await waitFor(() => expect(canvasNode('Sales playbook')).toBeNull());
   });
 
+  it.each(['Backspace', 'Delete'])('asks before %s removes a selected node, and never removes the agent', async (key) => {
+    await renderNewAgent();
+    dragPaletteItemToCanvas('Sales playbook');
+    await waitFor(() => expect(canvasNode('Sales playbook')).toBeTruthy());
+    const press = () => {
+      fireEvent.keyDown(document.body, { key, code: key });
+      fireEvent.keyUp(document.body, { key, code: key });
+    };
+
+    fireEvent.click(document.querySelector('[data-id="agent-core-1"]') as HTMLElement);
+    await waitFor(() => expect(document.querySelector('[data-id="agent-core-1"].selected')).toBeTruthy());
+    press();
+    await act(() => new Promise<void>((r) => setTimeout(r, 20)));
+    expect(document.querySelector('[data-id="agent-core-1"]')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    fireEvent.click(canvasNode('Sales playbook') as HTMLElement);
+    await waitFor(() => expect(canvasNode('Sales playbook')?.classList.contains('selected')).toBe(true));
+    press();
+    const dialog = await screen.findByRole('dialog', { name: 'Remove node?' });
+    expect(within(dialog).getByText('Remove Sales playbook and its connections?')).toBeTruthy();
+    expect(canvasNode('Sales playbook')).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(canvasNode('Sales playbook')).toBeNull());
+  });
+
   it('shows plain empty states when nothing is connected yet', async () => {
     agentsApi.knowledgeBasePage.mockResolvedValue({ items: [], next: null });
     toolsetsApi.getMyToolsets.mockResolvedValue({ toolsets: [] });
@@ -635,6 +661,7 @@ describe('editing an agent', () => {
 
   it('asks on the browser back button too, and steps past its own guard entry only on Discard', async () => {
     const go = vi.spyOn(window.history, 'go').mockImplementation(() => {});
+    const entries = vi.spyOn(window.history, 'length', 'get').mockReturnValue(3);
     await renderExistingAgent();
     fireEvent.change(nameField(), { target: { value: 'Half-finished rename' } });
 
@@ -647,6 +674,21 @@ describe('editing an agent', () => {
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Discard' }));
     expect(go).toHaveBeenCalledWith(-2);
     go.mockRestore();
+    entries.mockRestore();
+  });
+
+  it('goes to the Agents page on Discard when the builder is the first page of the tab', async () => {
+    const go = vi.spyOn(window.history, 'go').mockImplementation(() => {});
+    const entries = vi.spyOn(window.history, 'length', 'get').mockReturnValue(2);
+    await renderExistingAgent();
+    fireEvent.change(nameField(), { target: { value: 'Half-finished rename' } });
+
+    fireEvent.popState(window);
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Discard' }));
+    expect(router.push).toHaveBeenCalledWith('/agents/');
+    expect(go).not.toHaveBeenCalled();
+    go.mockRestore();
+    entries.mockRestore();
   });
 
   it('blocks saving while deprecated tools remain, and removes them on request', async () => {
@@ -711,7 +753,7 @@ describe("an agent's MCP servers", () => {
     mcpApi.getMyMcpServers.mockResolvedValue({ instances: [live] });
     await renderExistingAgent({ mcpServers: [attached] });
 
-    await waitFor(() => expect(canvasNode('Github')).toBeTruthy());
+    await waitFor(() => expect(canvasNode('GitHub')).toBeTruthy());
     expect(saveButton(/publish$/i)).toHaveProperty('disabled', true);
   });
 
@@ -719,7 +761,7 @@ describe("an agent's MCP servers", () => {
     mcpApi.getMyMcpServers.mockResolvedValue({ instances: [] });
     await renderExistingAgent({ mcpServers: [attached] });
 
-    await waitFor(() => expect(within(canvasNode('Github')!).getByText('Not available')).toBeTruthy());
+    await waitFor(() => expect(within(canvasNode('GitHub')!).getByText('Not available')).toBeTruthy());
   });
 
   it("a failed load doesn't mark the agent's servers as gone", async () => {
@@ -727,8 +769,8 @@ describe("an agent's MCP servers", () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await renderExistingAgent({ mcpServers: [attached] });
 
-    await waitFor(() => expect(canvasNode('Github')).toBeTruthy());
-    expect(within(canvasNode('Github')!).queryByText('Not available')).toBeNull();
+    await waitFor(() => expect(canvasNode('GitHub')).toBeTruthy());
+    expect(within(canvasNode('GitHub')!).queryByText('Not available')).toBeNull();
   });
 });
 
