@@ -288,6 +288,55 @@ describe("the per-record view of a service agent's answer, read by its asker", (
       expect(await seen(next, agentOpening([]), { whole: false, rowsBefore }, [FILE])).to.equal(undefined)
     })
 
+    it('an answer that cites what its asker brought closes once they can’t open it, wherever they brought it', async () => {
+      const ofFile = { citations: citing(FILE), sourcesRead: { recordIds: [FILE], complete: true, asAgent: true }, sourcesGiven: { recordIds: [], complete: true } }
+      const attachments = [{ recordId: FILE, recordName: 'notes.pdf' }]
+      const sent = read({ ...ofFile, parts: [{ type: 'user_input', content: 'Use this too', messageSeq: 1, runId: 'run-1', attachments }] })
+      const next = [question({ _id: 'q3', seq: 3, appliedFilters: undefined }), read({ ...ofFile, _id: 'a4', seq: 4 })]
+      const filed = question({ _id: 'q0', appliedFilters: undefined, attachments })
+      // Sent while the agent answered: for that answer, and the next one on this page or after it.
+      for (const [rows, opts] of [
+        [[plain, sent], {}],
+        [[plain, sent, ...next], {}],
+        [next, { whole: false, rowsBefore: async () => [sent, plain] }],
+        // Brought by a question on an earlier page, which nothing the answer was given names.
+        [next, { whole: false, rowsBefore: async () => [filed] }],
+      ] as Array<[ViewerMessage[], Record<string, unknown>]>) {
+        expect(await seen(rows, agentOpening([]), opts)).to.deep.equal(LOST)
+        expect(await seen(rows, agentOpening([]), opts, [FILE])).to.equal(undefined)
+      }
+    })
+
+    it('one it read of what they brought and does not cite counts too, and a check that could not answer leaves it unconfirmed', async () => {
+      const parts = [{ type: 'user_input', content: 'This too', messageSeq: 1, runId: 'run-1', attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] }]
+      const both = read({ parts, sourcesRead: { recordIds: [AGENT_READ, FILE], complete: true, asAgent: true } })
+      expect(await seen([plain, both], agentOpening([AGENT_READ]))).to.deep.equal(LOST)
+      expect(await seen([plain, both], agentOpening([AGENT_READ]), {}, [FILE])).to.equal(undefined)
+      const known: Readable = { ...newReadable(), unsettled: new Set([`i:${FILE}`, `i:${AGENT_READ}`]), asAgents: new Map([[SVC, agentOpening([AGENT_READ])]]) }
+      expect(await seen([plain, both], undefined, { known })).to.deep.equal(UNCONFIRMED)
+    })
+
+    it('a document only the agent can open, sent as an attachment, does not keep the answer once the agent loses it', async () => {
+      const attachments = [{ recordId: AGENT_READ, recordName: 'plan.pdf' }]
+      const sent = read({ sourcesGiven: { recordIds: [], complete: true }, parts: [{ type: 'user_input', content: 'And this', messageSeq: 1, runId: 'run-1', attachments }] })
+      const next = [question({ _id: 'q3', seq: 3, appliedFilters: undefined }), read({ _id: 'a4', seq: 4, sourcesGiven: { recordIds: [], complete: true } })]
+      expect(await seen([plain, sent], agentOpening([]))).to.deep.equal(LOST)
+      expect(await seen([plain, sent, ...next], agentOpening([]))).to.deep.equal(LOST)
+      expect(await seen(next, agentOpening([]), { whole: false, rowsBefore: async () => [sent, plain] })).to.deep.equal(LOST)
+    })
+
+    it('what a label says the agent read is the asker’s where they brought it, and a later answer is given it as theirs', async () => {
+      const filed = question({ appliedFilters: undefined, attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] })
+      const next = [question({ _id: 'q3', seq: 3, appliedFilters: undefined }), answer({ _id: 'a4', seq: 4, citations: citing(FILE), provenance: label(SERVICE, [FILE]) })]
+      expect(await seen([filed, ...next], agentOpening([FILE]))).to.deep.equal(LOST)
+      expect(await seen([filed, ...next], agentOpening([FILE]), {}, [FILE])).to.equal(undefined)
+      const parts = [{ type: 'user_input', content: 'This too', messageSeq: 1, runId: 'run-1', attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] }]
+      const rows = [plain, read({ parts, sourcesRead: { recordIds: [AGENT_READ, FILE], complete: true, asAgent: true } })]
+      const given = await sourcesGivenBy(viewerOf(ASKER, ORG), rows, rows, { ownerId: ASKER, agentChat: true, agentKey: SVC })
+      expect(given.recordIds).to.deep.equal([FILE])
+      expect(given.asAgents).to.deep.equal([{ agentKey: SVC, recordIds: [AGENT_READ] }])
+    })
+
     it('many closed answers on a page: the chat before it is read once, and each is told lost', async () => {
       const page = Array.from({ length: 20 }, (_v, i) => read({ _id: `a${100 + i}`, seq: 100 + i, sourcesGiven: { recordIds: [], complete: true } }))
       const rowsBefore = sinon.stub().resolves([])

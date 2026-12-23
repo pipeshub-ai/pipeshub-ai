@@ -1358,6 +1358,8 @@ const broughtBefore = async (
  * unconfirmed while that can't be told. Such an answer closes for everyone, its asker too, and shows again once the
  * agent can open what it read. The agent is asked about as it is now: its bound account, else its creator. A deleted
  * record counts as it does for any answer of one's own: only where the answer shows it, or shows no source.
+ * What a chat's asker brought is not the agent's: in their own answer it is asked about for them instead, by the same
+ * rule, so nothing such an answer read goes unasked. Another reader is judged by all it read elsewhere.
  */
 export const agentReadsCheck = async (
   appConfig: AppConfig,
@@ -1371,88 +1373,121 @@ export const agentReadsCheck = async (
 ): Promise<ReadonlyMap<ViewerMessage, HiddenMarker>> => {
   const out = new Map<ViewerMessage, HiddenMarker>();
   const places = broughtPlaces(rows);
+  const placeOf = (m: ViewerMessage): number =>
+    seqOf(m) ?? Number.MAX_SAFE_INTEGER;
+  // What a later question brings says nothing of an answer already given.
+  const isBrought = (m: ViewerMessage, id: string): boolean =>
+    (places.get(id) ?? Number.POSITIVE_INFINITY) <= placeOf(m);
   const reads = new Map(
     rows.flatMap((m) => {
-      // What a later question brings says nothing of an answer already given.
-      const at = seqOf(m) ?? Number.POSITIVE_INFINITY;
-      const brought = new Set(
-        [...places].flatMap(([id, place]) => (place <= at ? [id] : [])),
-      );
-      const of = agentReadsOf(m, brought, opts);
+      const of = agentReadsOf(m, new Set(), opts);
       return of.length === 0 ? [] : [[m, of] as const];
     }),
   );
   if (reads.size === 0) return out;
   const { known } = opts;
-  const all = [...reads.values()].flat();
   const deadline =
     known.deadline ?? Date.now() + (opts.timeoutMs ?? TURN_READ_TIMEOUT_MS);
+  const askViewer = (ids: string[]): Promise<Readable> =>
+    readableRecordIds(appConfig, viewer, ids, [], known, opts.timeoutMs);
+  const all = [...reads].flatMap(([m, of]) => of.map((r) => ({ m, r })));
   const [byAgent] = await Promise.all([
-    readableAsAgents(appConfig, viewer, idsByAgent(all), known, opts.timeoutMs),
-    readableRecordIds(
+    readableAsAgents(
       appConfig,
       viewer,
-      all.flatMap((r) => (r.unsaid ? [...r.ids] : [])),
-      [],
+      idsByAgent(
+        all.map(({ m, r }) => ({
+          ...r,
+          ids: r.ids.filter((id) => !isBrought(m, id)),
+        })),
+      ),
       known,
       opts.timeoutMs,
+    ),
+    askViewer(
+      all.flatMap(({ m, r }) =>
+        r.ids.filter((id) => r.unsaid || isBrought(m, id)),
+      ),
     ),
   ]);
   for (const { validUntil } of byAgent.values())
     if (validUntil !== undefined)
       known.validUntil = Math.min(known.validUntil ?? validUntil, validUntil);
   const unknown = new Set<ViewerMessage>();
-  /** The answers that miss something, by chat: each may rest on what an earlier question, off this page, brought. */
-  const missing = new Map<string, Array<{ m: ViewerMessage; ids: string[] }>>();
-  for (const [m, of] of reads) {
-    const lost: string[] = [];
-    for (const r of of) {
-      const answers = r.agents.map((key) => byAgent.get(key));
-      for (const id of r.ids) {
-        if (
-          answers.some((a) => a?.ids.has(id) === true) ||
-          (r.unsaid && known.ids.has(id))
-        )
-          continue;
-        const isSettled =
-          answers.length > 0 &&
-          answers.every((a) => a?.asked.has(`i:${id}`) === true) &&
-          (!r.unsaid || known.asked.has(`i:${id}`));
-        const isDeleted = answers.some((a) => a?.deleted?.has(id) === true);
-        const isCleared =
-          (m as { sourceRemoved?: unknown }).sourceRemoved === true &&
-          (m.content ?? '') === '';
-        if (!isSettled) unknown.add(m);
-        else if (!isDeleted || (r.named.has(id) && !isCleared)) lost.push(id);
-      }
-    }
+  /** Whether an id no one it was asked for can open counts: a deleted one only where the answer shows it. */
+  const counts = (
+    m: ViewerMessage,
+    r: AgentReads,
+    id: string,
+    isDeleted: boolean,
+  ): boolean => {
+    const isCleared =
+      (m as { sourceRemoved?: unknown }).sourceRemoved === true &&
+      (m.content ?? '') === '';
+    return !isDeleted || (r.named.has(id) && !isCleared);
+  };
+  /** Judges by its asker what they brought: the viewer's own answer alone. */
+  const judgeForAsker = (m: ViewerMessage, r: AgentReads, id: string): void => {
+    if ((actorNamedBy(m) ?? viewer.userId) !== viewer.userId) return;
+    if (known.ids.has(id)) return;
+    if (!known.asked.has(`i:${id}`)) unknown.add(m);
+    else if (counts(m, r, id, known.deleted?.has(id) === true))
+      out.set(m, ANSWER_LOST);
+  };
+  /** What the agent can't open, by chat: each may be what an earlier question, off this page, brought. */
+  const missing = new Map<
+    string,
+    Array<{ m: ViewerMessage; r: AgentReads; id: string }>
+  >();
+  for (const { m, r } of all) {
+    const answers = r.agents.map((key) => byAgent.get(key));
     const sessionId =
       idOfValue((m as { sessionId?: unknown }).sessionId) ?? opts.sessionId;
-    if (lost.length > 0 && opts.whole !== true && sessionId !== undefined) {
-      const ofChat = missing.get(sessionId) ?? [];
-      ofChat.push({ m, ids: lost });
-      missing.set(sessionId, ofChat);
-    } else if (lost.length > 0) out.set(m, ANSWER_LOST);
+    for (const id of r.ids) {
+      if (isBrought(m, id)) {
+        judgeForAsker(m, r, id);
+        continue;
+      }
+      if (
+        answers.some((a) => a?.ids.has(id) === true) ||
+        (r.unsaid && known.ids.has(id))
+      )
+        continue;
+      const isSettled =
+        answers.length > 0 &&
+        answers.every((a) => a?.asked.has(`i:${id}`) === true) &&
+        (!r.unsaid || known.asked.has(`i:${id}`));
+      const isDeleted = answers.some((a) => a?.deleted?.has(id) === true);
+      if (!isSettled) unknown.add(m);
+      else if (!counts(m, r, id, isDeleted)) continue;
+      else if (opts.whole === true || sessionId === undefined)
+        out.set(m, ANSWER_LOST);
+      else {
+        const ofChat = missing.get(sessionId) ?? [];
+        ofChat.push({ m, r, id });
+        missing.set(sessionId, ofChat);
+      }
+    }
   }
-  const placeOf = (m: ViewerMessage): number =>
-    seqOf(m) ?? Number.MAX_SAFE_INTEGER;
   await Promise.all(
-    [...missing].map(async ([sessionId, answers]) => {
+    [...missing].map(async ([sessionId, closed]) => {
       // Read once, from the newest of them back: a file an earlier question brought is its asker's, not the agent's.
       const theirs = await broughtBefore(
         sessionId,
-        answers.reduce((at, { m }) => Math.max(at, placeOf(m)), 0),
+        closed.reduce((at, { m }) => Math.max(at, placeOf(m)), 0),
         opts.rowsBefore ?? storedRowsBefore(viewer.orgId),
         deadline,
       );
-      for (const { m, ids } of answers)
-        if (theirs === undefined) unknown.add(m);
-        else if (
-          ids.some(
-            (id) => (theirs.get(id) ?? Number.POSITIVE_INFINITY) >= placeOf(m),
-          )
-        )
-          out.set(m, ANSWER_LOST);
+      if (theirs === undefined) {
+        for (const { m } of closed) unknown.add(m);
+        return;
+      }
+      const isTheirs = ({ m, id }: (typeof closed)[number]): boolean =>
+        (theirs.get(id) ?? Number.POSITIVE_INFINITY) < placeOf(m);
+      await askViewer(closed.filter(isTheirs).map(({ id }) => id));
+      for (const one of closed)
+        if (isTheirs(one)) judgeForAsker(one.m, one.r, one.id);
+        else out.set(one.m, ANSWER_LOST);
     }),
   );
   for (const m of unknown) if (!out.has(m)) out.set(m, ANSWER_UNCONFIRMED);
@@ -1829,9 +1864,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     if (judgedWhole(m)) return undefined;
     const byLabel = readAsServiceAgent(m);
     // The label's own check decides such an answer for a model's history (`agentReadsCount`).
-    if (byLabel !== undefined)
-      return opts.agentReadsCount === true ? undefined : byLabel;
-    const read = readAsAgent((m as { sourcesRead?: unknown }).sourcesRead);
+    if (byLabel !== undefined && opts.agentReadsCount === true)
+      return undefined;
+    const read =
+      byLabel ?? readAsAgent((m as { sourcesRead?: unknown }).sourcesRead);
     return read && new Set([...read].filter((id) => !brought.has(id)));
   };
   // An answer that says nothing of where it came from. A bare error is the product's own words.
@@ -3118,7 +3154,13 @@ export const sourcesGivenBy = async (
       );
     }
     if (mine)
-      part.recordIds.push(...readUnshown(m, brought, opts.agentChat === true));
+      part.recordIds.push(
+        ...readUnshown(m, brought, opts.agentChat === true),
+        // Not the agent's, so its asker has to be able to open it still, cited or not (`agentReadsCheck`).
+        ...(agentRead === undefined
+          ? []
+          : recordsSaidRead(m).filter((id) => brought.has(id))),
+      );
     // Whoever asked for it, what is made from it stays only while the agent can open what it read.
     const asAgents = ownAgentReads(m, brought, opts).flatMap((r) =>
       r.agents.map((agentKey) => ({
@@ -3337,12 +3379,14 @@ export const readAsAgentBy = (
   m: ViewerMessage,
   brought: ReadonlySet<string>,
 ): ReadonlySet<string> | undefined => {
-  const byLabel = readAsServiceAgent(m);
-  if (byLabel !== undefined) return byLabel;
   const stored = (m as { sourcesRead?: { asAgent?: unknown } | null })
     .sourcesRead;
-  const read = stored?.asAgent === true ? parseSourcesRead(stored) : undefined;
-  return read && new Set(read.recordIds.filter((id) => !brought.has(id)));
+  const read =
+    readAsServiceAgent(m) ??
+    (stored?.asAgent === true
+      ? parseSourcesRead(stored)?.recordIds
+      : undefined);
+  return read && new Set([...read].filter((id) => !brought.has(id)));
 };
 
 /**
