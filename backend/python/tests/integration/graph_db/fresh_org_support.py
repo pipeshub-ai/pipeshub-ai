@@ -17,6 +17,7 @@ from app.core.org_context import OrgContext, bind
 from app.services.messaging.kafka.handlers.entity import EntityEventService
 from app.services.principal_lifecycle.user_handover import (
     give_back_handover,
+    handover_key,
     record_handover,
 )
 from app.services.principal_lifecycle.user_transfer import (
@@ -394,6 +395,13 @@ async def a_removed_owners_team_gets_the_heir_until_a_restore(graph: Any, org_id
             assert (await transfer_user_ownership(graph, org_id, **person, record=record)).teams == 0
             assert (await role("heir", alone), await role("heir", shared), await role("gone", alone)) == ("OWNER", None, "OWNER")
 
+            # Nobody active but the heir owns it yet: the heir keeps it. The entry goes with the record, so it is read back first.
+            kept = await kv.get_config(handover_key(org_id, person["user_id"]))
+            assert await give_back_handover(graph, kv, org_id, person["user_id"], keys["gone"]) == 0
+            assert await role("heir", alone) == "OWNER"
+
+            await kv.set_config(handover_key(org_id, person["user_id"]), kept)
+            await graph.update_node(keys["gone"], users, {"isActive": True})  # as the restore does before it gives back
             assert await give_back_handover(graph, kv, org_id, person["user_id"], keys["gone"]) == 1
             assert (await role("heir", alone), await role("gone", alone), await role("other", shared)) == ("READER", "OWNER", "OWNER")
         finally:

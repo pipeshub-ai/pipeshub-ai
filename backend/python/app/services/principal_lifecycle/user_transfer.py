@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.services.cache.invalidation_hooks import notify_principals_changed
 from app.services.graph_db.conditions import EdgeSpec
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -90,28 +91,77 @@ def team_edge(user_key: str, team_id: str, role: str, at: int, held: dict[str, A
     }
 
 
+async def lock_team(graph: Any, org_id: str, team_id: str, transaction: str) -> bool:  # noqa: ANN401
+    """Writes the org's team first, as every edit of a team does: what this transaction then reads of its members
+    cannot change under it. False: the org has no such team any more."""
+    team = await graph.get_document(team_id, _TEAMS, transaction, raise_on_error=True)
+    if not team or team.get("orgId") != org_id:
+        return False
+    return bool(await graph.update_node(team_id, _TEAMS, {"updatedAtTimestamp": get_epoch_timestamp_in_ms()}, transaction))
+
+
+async def active_team_owner(
+    graph: Any, team_id: str, but: str, transaction: str | None = None,  # noqa: ANN401
+) -> tuple[bool, dict[str, dict[str, Any]]]:
+    """Whether an active user other than ``but`` owns the team, and the team's edges by who they come from."""
+    edges = {
+        _member(e): e
+        for e in await graph.get_edges_to_node(f"{_TEAMS}/{team_id}", _PERMISSION, transaction, raise_on_error=True)
+    }
+    for member, edge in edges.items():
+        collection, _, key = member.partition("/")
+        if edge.get("role") != "OWNER" or collection != _USERS or key == but:
+            continue
+        owner = await graph.get_document(key, _USERS, transaction, raise_on_error=True)
+        # Removal clears isActive; deactivation only sets isDisabled.
+        if owner and owner.get("isActive") is not False and owner.get("isDisabled") is not True:
+            return True, edges
+    return False, edges
+
+
+async def _needs_heir(
+    graph: Any, team_id: str, user_key: str, heir_key: str, transaction: str | None = None,  # noqa: ANN401
+) -> tuple[bool, dict[str, Any] | None]:
+    """Whether the heir is to become the team's owner, and the heir's edge to it (None: no member). An heir who owns
+    it already, active or not, has nothing to get: a second run keeps the role the first one recorded."""
+    owned, edges = await active_team_owner(graph, team_id, user_key, transaction)
+    held = edges.get(f"{_USERS}/{heir_key}")
+    return not owned and (held or {}).get("role") != "OWNER", held
+
+
 async def _teams_left_without_owner(graph: Any, org_id: str, user_key: str, heir_key: str) -> list[tuple[str, dict[str, Any] | None]]:  # noqa: ANN401
-    """The org's teams the user owns and no other active user does, each with the heir's edge to it (None: no member).
+    """The org's teams the user owns and no other active user does, each with the heir's edge to it.
     The "All" team is the org's own and has no owner to replace."""
     out: list[tuple[str, dict[str, Any] | None]] = []
     for row in await graph.get_user_team_roles(user_key, org_id):
         team_id = str(row["teamId"])
         if row.get("role") != "OWNER" or team_id == f"all_{org_id}":
             continue
-        edges = {_member(e): e for e in await graph.get_edges_to_node(f"{_TEAMS}/{team_id}", _PERMISSION, raise_on_error=True)}
-        owned = False
-        for member, edge in edges.items():
-            collection, _, key = member.partition("/")
-            if edge.get("role") != "OWNER" or collection != _USERS or key == user_key:
-                continue
-            owner = await graph.get_document(key, _USERS, raise_on_error=True)
-            # Removal clears isActive; deactivation only sets isDisabled.
-            if owner and owner.get("isActive") is not False and owner.get("isDisabled") is not True:
-                owned = True
-                break
-        if not owned:
-            out.append((team_id, edges.get(f"{_USERS}/{heir_key}")))
+        needed, held = await _needs_heir(graph, team_id, user_key, heir_key)
+        if needed:
+            out.append((team_id, held))
     return out
+
+
+async def _give_team(
+    graph: Any, org_id: str, team_id: str, user_key: str, heir_key: str, role: str | None, at: int,  # noqa: ANN401
+) -> bool:
+    """The heir becomes an owner of the team, if it still needs one. ``role`` is the heir's as recorded: when it
+    changed since, nothing is written and the event is delivered again, which records the new one."""
+
+    async def write(tx_store: Any) -> bool:  # noqa: ANN401
+        txn = tx_store.txn
+        if not await lock_team(graph, org_id, team_id, txn):
+            return False
+        needed, held = await _needs_heir(graph, team_id, user_key, heir_key, txn)
+        if not needed:
+            return False
+        if (held or {}).get("role") != role:
+            raise RuntimeError(f"the heir's role in team {team_id} changed during the hand-over")
+        await tx_store.batch_create_edges([team_edge(heir_key, team_id, "OWNER", at, held)], _PERMISSION)
+        return True
+
+    return await GraphDataStore(graph.logger, graph).execute_idempotent_in_transaction(write, explicit=True)
 
 
 async def transfer_user_ownership(
@@ -206,9 +256,10 @@ async def transfer_user_ownership(
             {"c": _TEAMS, "id": team_id, "at": now, "set": {"role": (held or {}).get("role")}} for team_id, held in teams
         ])
 
-    if teams:
-        await graph.batch_create_edges([team_edge(heir_key, team_id, "OWNER", now, held) for team_id, held in teams], _PERMISSION)
-        result.teams = len(teams)
+    for team_id, held in teams:
+        if not await _give_team(graph, org_id, team_id, user_key, heir_key, (held or {}).get("role"), now):
+            continue
+        result.teams += 1
         await notify_principals_changed(org_id, user_ids=[heir_user_id])  # what is shared with a team is the heir's to read now
 
     for collection, key, _doc, update in planned:

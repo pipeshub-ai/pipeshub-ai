@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
-from typing import Any
+import logging
+from typing import TYPE_CHECKING, Any
 
 from tests.support.config_double import bridge_cas_class
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 
 class FakeGraph:
+    """A transaction writes at once; ``in_transaction`` runs, once, as one opens, for what another writer did just before it."""
+
+    logger = logging.getLogger("fake-graph")
+
     def __init__(self) -> None:
+        self.in_transaction: Callable[[], None] | None = None
         self.docs: dict[str, dict[str, dict[str, Any]]] = {}
         # (edge collection, from coll, from key, to coll, to key) -> properties
         self.edges: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
@@ -22,6 +31,26 @@ class FakeGraph:
 
     def edge(self, coll: str, fc: str, fk: str, tc: str, tk: str) -> dict[str, Any] | None:
         return self.edges.get((coll, fc, fk, tc, tk))
+
+    async def begin_transaction(self, read: list[str], write: list[str], *, explicit: bool | None = None) -> str:
+        assert explicit is True
+        meanwhile, self.in_transaction = self.in_transaction, None
+        if meanwhile:
+            meanwhile()
+        return "txn"
+
+    async def commit_transaction(self, transaction: str) -> None: ...
+
+    async def rollback_transaction(self, transaction: str) -> None: ...
+
+    def opens_explicit_transaction(self, explicit: bool | None) -> bool:
+        return explicit is not False
+
+    def is_write_conflict(self, error: BaseException) -> bool:
+        return False
+
+    async def lock_external_app_memberships(self, grants: list, transaction: str | None = None, *, lock: bool = True) -> list:
+        return []
 
     async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False, **_: Any) -> dict | None:  # noqa: ANN401
         return next((dict(d) for d in self.docs.get("users", {}).values() if d.get("userId") == user_id), None)

@@ -171,7 +171,7 @@ async def test_records_stop_naming_the_purged_uploader(dirs: list) -> None:
 async def test_dry_run_counts_only(dirs: list) -> None:
     g, kv = _world(), FakeKv({})
     result = await _purge(_deps(g, kv), dry_run=True)
-    assert result == {"state": "dryRun", "counts": {"personalConnectors": 0, "kbs": 1, "agents": 0, "templates": 0}}
+    assert result == {"state": "dryRun", "counts": {"personalConnectors": 0, "kbs": 1, "agents": 0, "templates": 0, "teams": 0}}
     assert "uk" in g.docs["users"] and g.docs["apps"]["kb-1"]["createdBy"] == "u1"
     assert dirs == [] and g.calls == []
 
