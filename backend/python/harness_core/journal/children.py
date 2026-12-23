@@ -283,6 +283,12 @@ def child_workspace(spec: RunSpec) -> ChildWorkspace | None:
     return ChildWorkspace(workspace_id, fork_of, revision)
 
 
+def pins_history(spec: RunSpec) -> bool:
+    """Whether a run's model is given only the earlier turns its spec pins (PipesHub: ``x.pipeshub.history``)."""
+    history = _pipeshub(spec).get("history")
+    return isinstance(history, dict) and history.get("earlierTurns") == "pinned"
+
+
 def run_workspace(spec: RunSpec, session_id: str) -> str | None:
     """The workspace a run writes: the one its spec pins, else its principal's own in the session when
     ``/workspace`` is mounted (OWD-16), else none (a run that mounts no workspace forks nothing)."""
@@ -294,10 +300,8 @@ def run_workspace(spec: RunSpec, session_id: str) -> str | None:
         collaborator = isinstance(audience, dict) and audience.get("sessionRole") == "collaborator"
         # A run whose host pinned its history works in its asker's own workspace, the owner's too (Node's
         # ``principalWorkspaceId``; ``RunContext.workspace_id``): its children merge back there.
-        history = _pipeshub(spec).get("history")
-        pinned = isinstance(history, dict) and history.get("earlierTurns") == "pinned"
         actor = spec.principal_ref.removeprefix("p_")
-        return principal_workspace_id(session_id, actor, collaborator=collaborator or pinned)
+        return principal_workspace_id(session_id, actor, collaborator=collaborator or pins_history(spec))
     return None
 
 
@@ -717,5 +721,6 @@ __all__ = [
     "child_spec",
     "child_workspace",
     "forks_for",
+    "pins_history",
     "run_workspace",
 ]

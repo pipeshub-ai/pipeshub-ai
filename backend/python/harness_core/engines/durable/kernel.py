@@ -185,7 +185,11 @@ from harness_core.journal.bounds import (
     bounded_child_document,
     bounded_text,
 )
-from harness_core.journal.children import child_result_document, child_workspace
+from harness_core.journal.children import (
+    child_result_document,
+    child_workspace,
+    pins_history,
+)
 from harness_core.journal.commit_parts import pack
 from harness_core.journal.ports import SealingContentStore
 from harness_core.journal.rejected import COMMIT_REJECTED, sealed_completion
@@ -1334,10 +1338,14 @@ class _EngineAttemptRun:
     def _restore(self, profile: EngineProfile) -> tuple[EngineStateBlob | None, str | None, ObjectRef | None]:
         """The run's last checkpoint; before its first completed turn, the state carried from the session (its own
         stream's runs, else what admission pinned for a ``code_task`` child), the run it came from and its
-        snapshot."""
+        snapshot. Nothing is carried to a run whose spec pins its earlier turns: an engine that ran before holds the
+        ones left out, in its state and in its sandbox."""
         if self.state.checkpoint is not None:
             return self.state.checkpoint, None, None
         if any(turn.completed for turn in self.state.turns):
+            return None, None, None
+        if pins_history(self.claim.spec):
+            self.log.info("engine.kernel.state_not_carried", reasonCode="history_pinned")
             return None, None, None
         kind = profile.engine.kind
         carried = self.session_runs.carried(self.claim.run_id, principal=self.claim.spec.principal_ref, engine_kind=kind)

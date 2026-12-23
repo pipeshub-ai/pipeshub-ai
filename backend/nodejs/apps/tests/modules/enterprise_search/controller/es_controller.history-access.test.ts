@@ -72,6 +72,12 @@ const withHistory = (base: Flow, chat: Record<string, unknown> = {}, body?: Reco
 const ROUTES: Record<string, Flow> = {
   'a follow-up': withHistory(flowNamed('addMessageStream')),
   'a follow-up in a project chat': withHistory(flowNamed('addMessageStream'), { projectId: PROJECT }),
+  // The harness hands every turn of a project chat to this route, the ones that ask for it too.
+  'a follow-up in a project chat that asks for the harness': withHistory(
+    flowNamed('addMessageStream'),
+    { projectId: PROJECT },
+    { query: 'say it once more', harness: 'durable' },
+  ),
   'a follow-up in a Compare branch': withHistory(flowNamed('addMessageStream'), { compareOf: oid(), copyOf: oid() }),
   'a follow-up in an agent chat': withHistory(flowNamed('addMessageStreamToAgentConversation')),
   'a regenerated answer': withHistory(flowNamed('regenerateAnswers')),
@@ -149,7 +155,7 @@ describe('the history a turn sends the AI service follows what its asker can ope
 
   describe('an answer made from a cited one keeps what it was given, and goes with it', () => {
     const named = { kb: [{ id: 'kb-plans', name: 'Plans', nodeType: 'kb', mentioned: false }] }
-    const cited = (chat: Record<string, unknown>, appliedFilters?: Record<string, unknown>): Flow => ({
+    const cited = (chat: Record<string, unknown>, appliedFilters: Record<string, unknown> | undefined, asked: Record<string, unknown>): Flow => ({
       ...flowNamed('addMessageStream'),
       prepare: (store: InMemoryChatStore): Prepared => {
         const session = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'Plans', sessionType: 'chat', ...chat })
@@ -164,15 +170,20 @@ describe('the history a turn sends the AI service follows what its asker can ope
           sourcesGiven: NONE,
         } as never)
         store.writes.length = 0
-        return { params: { conversationId: String(session._id) }, body: { query: 'in other words' }, existing: session }
+        return { params: { conversationId: String(session._id) }, body: { query: 'in other words', ...asked }, existing: session }
       },
     })
 
-    for (const [chat, fields] of Object.entries({ 'a project chat': { projectId: PROJECT }, 'an ordinary chat': {} })) {
+    const chats: Record<string, [Record<string, unknown>, Record<string, unknown>]> = {
+      'a project chat': [{ projectId: PROJECT }, {}],
+      'a project chat that asks for the harness': [{ projectId: PROJECT }, { harness: 'durable' }],
+      'an ordinary chat': [{}, {}],
+    }
+    for (const [chat, [fields, asked]] of Object.entries(chats)) {
       for (const [sent, filters] of Object.entries({ 'sources named': named, 'no source named': undefined })) {
         it(`${chat}, ${sent}: stored with the source of the first, and given to no later turn once that is closed`, async () => {
           let open = [PLAN, 'kb-plans']
-          const flow = cited(fields, filters)
+          const flow = cited(fields, filters, asked)
           const run = await startStream(
             flow,
             undefined,
@@ -194,7 +205,7 @@ describe('the history a turn sends the AI service follows what its asker can ope
           expect((run.answer()?.sourcesGiven as { recordIds: string[] }).recordIds).to.deep.equal([PLAN])
 
           open = ['kb-plans']
-          run.prepared.body = { query: 'where was it?' }
+          run.prepared.body = { query: 'where was it?', ...asked }
           const next = sendAgain(flow, run)
           await settle()
           run.ai.send('RUN_FINISHED', finalAnswer('Noted.'))

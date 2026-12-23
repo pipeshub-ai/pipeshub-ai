@@ -198,19 +198,29 @@ describe("a turn whose sender can't open a source of an earlier answer now", () 
     });
   });
 
-  it("another run's engine state names no stored conversation; the run's own is kept for its next attempt", () => {
+  it("another run's engine state names no stored conversation or sandbox; the run's own is kept for its next attempt", () => {
     const checkpoint = (runId: string): JournalEvent =>
       ({
         runId,
         type: 'engine.checkpointed',
         data: { blob: { objectId: `transcript-of-${runId}`, contentHash: 'h', sizeBytes: 9 } },
       }) as unknown as JournalEvent;
+    const snapshot = (runId: string): JournalEvent =>
+      ({
+        runId,
+        type: 'engine.snapshotted',
+        data: { snapshot: { objectId: `sandbox-of-${runId}`, contentHash: 'h', sizeBytes: 9 }, turnId: 't1', reason: 'turn_end' },
+      }) as unknown as JournalEvent;
     const message = { runId: 'run-0', type: 'turn.started', data: { turn: 1 } } as unknown as JournalEvent;
     const own = checkpoint('run-1');
 
-    const read = withoutOthersEngineState([message, checkpoint('run-0'), own], 'run-1');
+    const ownSnapshot = snapshot('run-1');
 
-    expect(read).to.have.length(3);
+    const read = withoutOthersEngineState([message, checkpoint('run-0'), own, snapshot('run-0'), ownSnapshot], 'run-1');
+
+    expect(read).to.have.length(5);
+    expect(read[4]).to.equal(ownSnapshot);
+    expect(JSON.stringify(read[3])).to.not.include('sandbox-of-run-0');
     expect(read[0]).to.equal(message);
     expect(read[2]).to.equal(own);
     expect(JSON.stringify(read[1])).to.not.include('transcript-of-run-0');

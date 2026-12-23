@@ -63,7 +63,8 @@ const leftOut = (row: Row): Row =>
  * cites it or not. An answer that stays goes as its text only, since what its tools returned may hold a source that is
  * left out. The turn a regeneration leaves counts too: an engine's state would still hold it. An answer that can't say
  * all it read is no loss: its own results stay out of the history (`asHistory`), and the turn is an ordinary one.
- * What a service agent read is the agent's, not the sender's to have lost. Another participant's turns go as stubs. A
+ * What a service agent read is the agent's, not the sender's to have lost. Another participant's turns go as stubs; an
+ * answer of theirs that a chat of the sender's own holds as part of it, as a copy does, counts like the sender's. A
  * record that was deleted and removed everywhere leaves nothing out.
  */
 export const senderHistoryCheck =
@@ -86,6 +87,13 @@ export const senderHistoryCheck =
         ? String(row.senderId)
         : (rowAuthorOf(row, ownerId) ?? ownerId);
     const isOwn = (row: Row): boolean => authorOf(row) === actorId;
+    // Whose rows the turn's model is given as they are: the sender's own, and in a chat of theirs those of another
+    // person that no `senderId` names, which a copy keeps and a chat's history takes for its owner's. A Compare branch
+    // is nobody else's, so its history keeps the ones that name a sender too.
+    const isGiven = (row: Row): boolean =>
+      isOwn(row) ||
+      (actorId === ownerId &&
+        (row.senderId == null || session.session.compareOf != null));
     if (!stored.some(isAnswer))
       return { given: { recordIds: [], complete: true } };
 
@@ -111,7 +119,7 @@ export const senderHistoryCheck =
       viewer,
       stored as unknown as ViewerMessage[],
       {
-        isOwn: (_message, i) => isOwn(stored[i] as Row),
+        isOwn: (_message, i) => isGiven(stored[i] as Row),
         isHidden: (_message, i) => {
           const seen = judged[i];
           return seen === undefined || isHidden(seen);
@@ -125,7 +133,7 @@ export const senderHistoryCheck =
     const shown = new Map<Row, Row>();
     stored.forEach((row, i) => {
       const seen = judged[i];
-      if (!isOwn(row)) {
+      if (!isGiven(row)) {
         if (seen !== undefined && !isHidden(seen) && !cut.answers.has(i))
           shown.set(row, seen);
         return;
@@ -155,11 +163,11 @@ export const senderHistoryCheck =
       };
     }
 
-    // The sender's own rows name no sender, so they are kept; everyone else's name theirs, and become stubs.
+    // The rows given name no sender, so they are kept; every other names its own, and becomes a stub.
     const turns = formatPreviousConversations(
       rows.map((row) => ({
-        ...(isOwn(row) ? (shown.get(row) ?? leftOut(row)) : row),
-        senderId: isOwn(row) ? undefined : authorOf(row),
+        ...(isGiven(row) ? (shown.get(row) ?? leftOut(row)) : row),
+        senderId: isGiven(row) ? undefined : authorOf(row),
       })) as unknown as IMessage[],
     );
     const ownTurns = answersOnlyTurns(
@@ -179,7 +187,7 @@ export const senderHistoryCheck =
           .digest('hex')
           .slice(0, 32),
       },
-      given: await givenBy(rows.filter(isOwn)),
+      given: await givenBy(rows.filter(isGiven)),
     };
   };
 

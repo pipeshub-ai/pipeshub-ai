@@ -771,6 +771,23 @@ export function describeCommitCases(
       expect(written[0]!['sourcesRead']).to.deep.equal({ recordIds: [], complete: true });
     });
 
+    it("a later turn's answer keeps what the earlier answers it was given used", async () => {
+      const given = { recordIds: ['rec-2'], read: ['rec-3'], complete: true };
+      const first = await h.admit(agentRun);
+      await complete(await h.claim(first.run));
+      h.setSenderHistory(async () => ({ given }));
+      try {
+        const next = await h.admit({ ...agentRun, sessionId: first.sessionId });
+        const run = await h.claim(next.run);
+        await complete(run);
+        const answers = (await h.backend.transcripts!.written(run)).filter((m) => m['messageType'] === 'bot_response');
+        expect(answers).to.have.length(2);
+        expect(answers[1]!['sourcesGiven']).to.deep.equal(given);
+      } finally {
+        h.setSenderHistory(undefined);
+      }
+    });
+
     it('a run that failed after it read keeps what it read and was given', async () => {
       const given = { recordIds: ['rec-2'], read: ['rec-3'], complete: true };
       const first = await h.admit(agentRun);

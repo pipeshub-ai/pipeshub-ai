@@ -8,6 +8,10 @@ import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/u
 import { ownAnswerCheck, senderHistoryCheck } from '../../../../src/modules/enterprise_search/utils/own-answers'
 import { OwnRunViews } from '../../../../src/modules/agent-harness/application/own-answers'
 import type { HarnessRun } from '../../../../src/modules/agent-harness/domain/execution'
+import { InMemoryExecutionStore } from '../../../../src/modules/agent-harness/adapters/in-memory-execution-store'
+import { RunAdmissionService } from '../../../../src/modules/agent-harness/application/run-admission-service'
+import { PINNED_HISTORY_FEATURE, principalRefFor } from '../../../../src/modules/agent-harness/domain/run-spec'
+import { fixedRollout, HARNESS_ENABLED } from '../../agent-harness/support/rollout'
 import { FakeAIBackend } from '../controller/chat-test-harness'
 
 /**
@@ -56,8 +60,13 @@ describe("the harness's checks of a person's own answers", () => {
   /** Deleted, whether it is in the trash or gone: the access service says them apart from what is closed. */
   let trashed: string[]
   let accessStatus: number
+  /** The chat's own fields beside its owner. */
+  let chat: Record<string, unknown>
+  let chatId: string
 
   beforeEach(() => {
+    chat = {}
+    chatId = CHAT
     readable = []
     removed = []
     trashed = []
@@ -77,9 +86,9 @@ describe("the harness's checks of a person's own answers", () => {
     }))
     setConversationRepository({
       findHarnessSession: async (id: string, orgId: string) =>
-        id === CHAT && orgId === ORG ? { session: { userId: DANA }, sessionType: 'chat', nextSeq: 99 } : null,
+        id === chatId && orgId === ORG ? { session: { userId: DANA, ...chat }, sessionType: 'chat', nextSeq: 99 } : null,
       listMessages: async (id: string, q: { orgId: string; maxSeq?: number; order?: string; limit?: number }) => {
-        const found = rows.filter((r) => id === CHAT && q.orgId === ORG && r.seq <= (q.maxSeq ?? Infinity))
+        const found = rows.filter((r) => id === chatId && q.orgId === ORG && r.seq <= (q.maxSeq ?? Infinity))
         const ordered = q.order === 'desc' ? [...found].reverse() : found
         return ordered.slice(0, q.limit ?? ordered.length).map((dto) => ({ dto: structuredClone(dto) }))
       },
@@ -186,6 +195,125 @@ describe("the harness's checks of a person's own answers", () => {
       for (const leak of ["Dana's question", "Dana's answer", '4.2M']) expect(text).to.not.include(leak)
       expect(text).to.include('budget?')
       expect(turns.every((t) => t.sender === turns[0]!.sender && t.sender !== undefined)).to.equal(true)
+    })
+
+    describe('a new question the harness runs, after the source of the first answer was closed', () => {
+      const picked = { appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb', mentioned: false }] } }
+      const none = { recordIds: [], complete: true }
+      /** The run admitted for a third question of a chat whose first two are asked with `first` and `second`. */
+      const third = async (first: Record<string, unknown>, second: Record<string, unknown>) => {
+        const executions = new InMemoryExecutionStore()
+        const service = new RunAdmissionService({
+          store: executions,
+          rollout: fixedRollout(() => ({ ...HARNESS_ENABLED, harnessMajor: 2 })),
+          senderHistory: () => senderHistoryCheck(() => appConfig),
+        })
+        const submit = async (query: string, sessionId?: string) => {
+          const outcome = await service.submit({
+            orgId: ORG,
+            actorId: DANA,
+            idempotencyKey: `k-${query}`,
+            deadlineMs: 9_000,
+            input: { query, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } },
+            ...(sessionId !== undefined && { sessionId }),
+          })
+          if (outcome.route !== 'durable') expect.fail('expected durable')
+          return outcome.admission
+        }
+        const { run, sessionId } = await submit('budget?')
+        await executions.control({
+          orgId: ORG,
+          runId: run.runId,
+          expectedRevision: (await executions.get(ORG, run.runId))!.revision,
+          action: 'cancel',
+          by: principalRefFor(DANA),
+          commandId: 'end-1',
+          dispatchCommandId: 'end-1:dispatch',
+        })
+        chatId = sessionId
+        rows = [
+          ask(1, 'budget?', first),
+          answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: { recordIds: ['rec-1'], complete: true }, sourcesGiven: none }),
+          ask(3, 'in other words', second),
+          answer(4, `Put differently: ${FACT}`, { sourcesRead: none, sourcesGiven: { recordIds: ['rec-1'], complete: true } }),
+        ]
+        return (await submit('what was the budget?', sessionId)).run
+      }
+
+      for (const [sent, first, second] of [
+        ['sources picked in both', picked, picked],
+        ['no source picked in the second', picked, {}],
+        ['none picked at all', {}, {}],
+      ] as const) {
+        it(`${sent}: its model is given neither answer, and nothing else of the chat`, async () => {
+          const run = await third(first, second)
+          expect(contents(run.input?.previousConversations ?? null)).to.deep.equal(['budget?', '', 'in other words', ''])
+          expect(run.requires?.features).to.include(PINNED_HISTORY_FEATURE)
+          expect(run.sourcesGiven).to.deep.include(none)
+        })
+      }
+
+      it('while the source is open, the turn is an ordinary one, told what both used', async () => {
+        readable = ['rec-1', 'kb-1']
+        const run = await third(picked, {})
+        expect(run.requires?.features).to.not.include(PINNED_HISTORY_FEATURE)
+        expect(run.sourcesGiven?.recordIds).to.deep.equal(['rec-1'])
+      })
+    })
+
+    describe("another person's answers in a chat that is the sender's alone", () => {
+      const byCarol = { requestedBy: CAROL, copied: true }
+      const copy = (names: Record<string, unknown> = byCarol) => [
+        ask(1, 'budget?', names),
+        answer(2, FACT, { ...names, citations: [cite('rec-1')], label: label(['rec-1']) }),
+        ask(3, 'which room?', names),
+        answer(4, 'Room Birch.', { ...names, citations: [cite('rec-2')], label: label(['rec-2']) }),
+      ]
+
+      it('a copy where every source is open: an ordinary turn, told what each of them used', async () => {
+        readable = ['rec-1', 'rec-2']
+        rows = copy()
+        const checked = await check()
+        expect(checked?.withheld).to.equal(undefined)
+        expect(checked?.given.recordIds).to.have.members(['rec-1', 'rec-2'])
+      })
+
+      it('a copy where a source is closed: that answer goes with nothing, an open one as its text', async () => {
+        readable = ['rec-2']
+        rows = copy()
+        const checked = await check()
+        expect(contents(checked?.withheld?.turns ?? null)).to.deep.equal(['budget?', '', 'which room?', 'Room Birch.'])
+        expect(JSON.stringify(checked)).to.not.include('4.2M')
+        expect(checked?.given.recordIds).to.deep.equal(['rec-2'])
+        readable = []
+        expect((await check())?.withheld?.key).to.not.equal(checked?.withheld?.key)
+      })
+
+      it("the sender's repeat of it goes with it", async () => {
+        readable = ['rec-2']
+        rows = [
+          ...copy(),
+          ask(5, 'the budget again'),
+          answer(6, `Again: ${FACT}`, { label: label([]), sourcesGiven: { recordIds: ['rec-1', 'rec-2'], complete: true } }),
+        ]
+        const checked = await check()
+        expect(contents(checked?.withheld?.turns ?? null)).to.deep.equal(['budget?', '', 'which room?', 'Room Birch.', 'the budget again', ''])
+        expect(checked?.given.recordIds).to.deep.equal(['rec-2'])
+      })
+
+      it('a Compare branch keeps who sent a turn, and is judged the same', async () => {
+        chat = { compareOf: 'eeeeeeeeeeeeeeeeeeeeeeee' }
+        readable = ['rec-2']
+        rows = copy({ senderId: CAROL })
+        expect(contents(await history())).to.deep.equal(['budget?', '', 'which room?', 'Room Birch.'])
+        readable = ['rec-1', 'rec-2']
+        expect(await history()).to.equal(null)
+      })
+
+      it('a chat others take part in: their turns are stubs there, so a source of theirs is no loss', async () => {
+        rows = [...copy({ senderId: CAROL }), ask(5, 'hello'), answer(6, 'Hello Dana.', { label: label([]) })]
+        expect(await history()).to.equal(null)
+      })
     })
 
     it('a record that was deleted and removed everywhere leaves nothing out', async () => {

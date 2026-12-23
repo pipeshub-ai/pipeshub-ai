@@ -2379,9 +2379,9 @@ async function unreadable(
 export interface HistoryCut {
   /** The places of the answers that go with nothing: their run read a lost source, or they may repeat one left out. */
   answers: ReadonlySet<number>;
-  /** Something of the person's own is lost or hidden: every answer that stays goes as its text. */
+  /** One of the answers the model is given (`isOwn`) is lost or hidden: every answer that stays goes as its text. */
   textOnly: boolean;
-  /** The records the person's own answers' runs read that the person can't open now. */
+  /** The records those answers' runs read that the person can't open now. */
   lost: ReadonlySet<string>;
 }
 
@@ -2398,6 +2398,7 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
   viewer: Viewer,
   rows: readonly M[],
   opts: {
+    /** The person's own, or one of another person their chat holds as part of it. */
     isOwn: (row: M, at: number) => boolean;
     isHidden: (row: M, at: number) => boolean;
     known: Readable;
