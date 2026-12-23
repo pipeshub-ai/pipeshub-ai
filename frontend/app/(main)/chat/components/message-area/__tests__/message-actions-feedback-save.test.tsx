@@ -46,17 +46,20 @@ globalThis.ResizeObserver ??= class {
   disconnect() {}
 } as unknown as typeof ResizeObserver;
 
-const renderActions = () =>
+const renderActions = (saved?: 'like' | 'dislike') =>
   render(
     <Theme>
-      <MessageActions content="Q3 sales were 4M." messageId="msg-1" allowFeedback />
+      <MessageActions content="Q3 sales were 4M." messageId="msg-1" allowFeedback feedbackInfo={{ value: saved }} />
     </Theme>,
   );
 
 /** Rates from ⋯, where an unset rating waits; a set one is on the row. */
-const rate = async (button: 'chat.like' | 'chat.dislike', chip: string) => {
+const openForm = (button: 'chat.like' | 'chat.dislike') => {
   fireEvent.keyDown(screen.getByTestId('answer-more'), { key: 'Enter' });
   fireEvent.click(screen.getByRole('menuitem', { name: button }));
+};
+const rate = async (button: 'chat.like' | 'chat.dislike', chip: string) => {
+  openForm(button);
   fireEvent.click(await screen.findByText(chip));
 };
 /** Whether the rating shows as set: its button is on the row and pressed. */
@@ -120,9 +123,9 @@ describe('a rating that was saved', () => {
 });
 
 describe('a Like form closed without a reason', () => {
-  const openLike = async () => {
-    renderActions();
-    fireEvent.click(screen.getByLabelText('chat.like'));
+  const openLike = async (saved?: 'dislike') => {
+    renderActions(saved);
+    openForm('chat.like');
     await screen.findByText('chat.feedbackCategoryExcellentAnswer');
   };
 
@@ -130,14 +133,14 @@ describe('a Like form closed without a reason', () => {
     h.submitFeedback.mockResolvedValue(undefined);
     await openLike();
     fireEvent.click(screen.getByLabelText('common.close'));
-    await waitFor(() => expect(screen.getByLabelText('chat.like').getAttribute('aria-pressed')).toBe('true'));
+    await waitFor(() => expect(pressed('chat.like')).toBe(true));
     fireEvent.click(screen.getByLabelText('chat.like'));
     fireEvent.click(await screen.findByLabelText('common.close'));
     expect(h.submitFeedback.mock.calls).toEqual([['conv-1', 'msg-1', { isHelpful: true }]]);
   });
 
   it('saves nothing when the press that closed it was on Dislike', async () => {
-    await openLike();
+    await openLike('dislike');
     // Radix listens for a press outside only from the next tick on.
     await new Promise((resolve) => setTimeout(resolve, 0));
     fireEvent.pointerDown(screen.getByLabelText('chat.dislike'));
