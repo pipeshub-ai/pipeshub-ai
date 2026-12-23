@@ -6012,13 +6012,17 @@ class IGraphDBProvider(ABC):
         *,
         transaction: str | None = None,
     ) -> int:
-        """How many of this connector's records indexing finished with after ``since_ms``.
+        """How many of this connector's records the indexing pipeline finished with after ``since_ms``.
 
-        The indexing speed behind the progress estimate: how fast the backlog
-        drains, so it counts every status in ``INDEXING_SETTLED_STATUSES`` (an
-        unsupported or empty file leaves the backlog as an indexed one does),
-        by ``lastIndexTimestamp``. FAILED is left out: a failure may be taken
-        up again, and counting it would promise an earlier finish. Raises on
+        The indexing speed behind the progress estimate. It counts a record in
+        any status of ``INDEXING_SETTLED_STATUSES`` whose ``lastIndexTimestamp``
+        is after ``since_ms``: the pipeline stamps that field when it ends a
+        record, indexed or empty alike. A record set aside before the pipeline
+        (an unsupported type, a password-protected file, one over the size
+        limit) is given no stamp and is not counted, so on a source with many
+        of those the backlog drains faster than this count says and the
+        estimate reads long. FAILED is left out: a failure may be taken up
+        again, and counting it would promise an earlier finish. Raises on
         failure.
         """
         raise NotImplementedError

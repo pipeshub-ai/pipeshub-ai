@@ -5117,15 +5117,15 @@
         "indexing": {
           "left": "正在处理以供搜索 · 剩余 {{n, number}} 项",
           "leftWithEta": "正在处理以供搜索 · 剩余 {{n, number}} 项 · {{eta}}",
-          "inLine": "{{n, number}} 项正在等待处理以供搜索。前面还有其他索引任务。",
-          "inLineHelp": "索引任务由多个连接器共享，因此此连接器的项目会在前面的任务完成后开始处理。"
+          "inLine": "{{n, number}} 项正在等待处理以供搜索。目前没有项目正在索引。",
+          "inLineHelp": "索引任务由多个连接器共享，因此这些项目可能正在等待其他任务完成。"
         },
         "eta": {
           "underMinute": "不到一分钟",
           "minutes": "约 {{n, number}} 分钟",
           "hours": "约 {{n, number}} 小时",
           "longer": "数小时",
-          "unknown": "正在估算"
+          "unknown": "暂无估算"
         },
         "duration": {
           "underMinute": "不到一分钟",

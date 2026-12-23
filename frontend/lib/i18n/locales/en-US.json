@@ -5156,15 +5156,15 @@
         "indexing": {
           "left": "Making searchable · {{n, number}} left",
           "leftWithEta": "Making searchable · {{n, number}} left · {{eta}}",
-          "inLine": "{{n, number}} waiting to be made searchable. Other indexing work is ahead of them.",
-          "inLineHelp": "Indexing is shared with other connectors, so this connector's items start once the work ahead of them is done."
+          "inLine": "{{n, number}} waiting to be made searchable. None are being indexed right now.",
+          "inLineHelp": "Indexing is shared with other connectors, so these items may be waiting behind other work."
         },
         "eta": {
           "underMinute": "less than a minute",
           "minutes": "about {{n, number}} min",
           "hours": "about {{n, number}} h",
           "longer": "several hours",
-          "unknown": "Working it out"
+          "unknown": "No estimate yet"
         },
         "duration": {
           "underMinute": "under a minute",

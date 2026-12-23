@@ -5224,15 +5224,15 @@
         "indexing": {
           "left": "Indicizzazione in corso · {{n, number}} rimanenti",
           "leftWithEta": "Indicizzazione in corso · {{n, number}} rimanenti · {{eta}}",
-          "inLine": "{{n, number}} in attesa di essere resi ricercabili. Prima di loro c'è altro lavoro di indicizzazione.",
-          "inLineHelp": "L'indicizzazione è condivisa con altri connettori, quindi gli elementi di questo connettore iniziano quando il lavoro che li precede è terminato."
+          "inLine": "{{n, number}} in attesa di essere resi ricercabili. Al momento nessuno è in fase di indicizzazione.",
+          "inLineHelp": "L'indicizzazione è condivisa con altri connettori, quindi questi elementi potrebbero essere in attesa che termini altro lavoro."
         },
         "eta": {
           "underMinute": "meno di un minuto",
           "minutes": "circa {{n, number}} min",
           "hours": "circa {{n, number}} h",
           "longer": "diverse ore",
-          "unknown": "Calcolo in corso"
+          "unknown": "Nessuna stima per ora"
         },
         "duration": {
           "underMinute": "meno di un minuto",

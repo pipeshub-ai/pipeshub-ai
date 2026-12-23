@@ -12817,15 +12817,18 @@ components:
                 indexedRecently:
                   type: integer
                   description: >-
-                    Records indexing finished with in the last 10 minutes, whatever the result
-                    (searchable, empty, unsupported), except failures, which may be tried again
+                    Records the indexing pipeline finished with in the last 10 minutes, searchable or
+                    empty alike. Not counted: failures, which may be tried again, and records set aside
+                    before the pipeline (unsupported type, password protected, over the size limit),
+                    which carry no finish time
                 perMinute: { type: number, description: indexedRecently per minute }
                 etaSeconds:
                   type: integer
                   nullable: true
                   description: >-
                     An estimate, waiting and in-progress records over perMinute; null when fewer than 20
-                    records finished in the window
+                    records finished in the window. It reads long when much of the backlog is set aside
+                    before the pipeline
                 waitingInLine: { type: boolean, description: Work is queued but none of it is moving yet }
             stats:
               type: object

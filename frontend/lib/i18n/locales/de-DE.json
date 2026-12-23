@@ -5042,15 +5042,15 @@
         "indexing": {
           "left": "Wird durchsuchbar gemacht · verbleibend: {{n, number}}",
           "leftWithEta": "Wird durchsuchbar gemacht · verbleibend: {{n, number}} · {{eta}}",
-          "inLine": "Warten auf Indizierung: {{n, number}}. Andere Indizierungsaufgaben sind zuerst an der Reihe.",
-          "inLineHelp": "Die Indizierung wird mit anderen Konnektoren geteilt. Die Elemente dieses Konnektors kommen an die Reihe, sobald die Aufgaben davor erledigt sind."
+          "inLine": "Warten auf Indizierung: {{n, number}}. Derzeit wird keines davon indiziert.",
+          "inLineHelp": "Die Indizierung wird mit anderen Konnektoren geteilt. Diese Elemente warten möglicherweise, bis andere Aufgaben erledigt sind."
         },
         "eta": {
           "underMinute": "weniger als eine Minute",
           "minutes": "ca. {{n, number}} Min.",
           "hours": "ca. {{n, number}} Std.",
           "longer": "mehrere Stunden",
-          "unknown": "Wird berechnet"
+          "unknown": "Noch keine Schätzung"
         },
         "duration": {
           "underMinute": "unter einer Minute",

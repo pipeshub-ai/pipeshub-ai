@@ -5292,15 +5292,15 @@
         "indexing": {
           "left": "Zpřístupňování pro vyhledávání · zbývá: {{n, number}}",
           "leftWithEta": "Zpřístupňování pro vyhledávání · zbývá: {{n, number}} · {{eta}}",
-          "inLine": "Čeká na zpřístupnění pro vyhledávání: {{n, number}}. Ve frontě je napřed jiná práce na indexování.",
-          "inLineHelp": "Indexování sdílí více konektorů, takže položky tohoto konektoru se začnou zpracovávat, jakmile skončí práce před nimi."
+          "inLine": "Čeká na zpřístupnění pro vyhledávání: {{n, number}}. Žádná z nich se právě neindexuje.",
+          "inLineHelp": "Indexování sdílí více konektorů, takže tyto položky mohou čekat, až skončí jiná práce."
         },
         "eta": {
           "underMinute": "méně než minuta",
           "minutes": "asi {{n, number}} min",
           "hours": "asi {{n, number}} h",
           "longer": "několik hodin",
-          "unknown": "Zjišťuje se"
+          "unknown": "Odhad zatím není"
         },
         "duration": {
           "underMinute": "méně než minuta",

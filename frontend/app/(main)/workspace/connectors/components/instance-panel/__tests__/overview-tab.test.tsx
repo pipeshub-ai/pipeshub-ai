@@ -337,14 +337,14 @@ describe('OverviewTab: one place for each thing', () => {
       <OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 5 })} />
     );
     await screen.findByText('Recent syncs');
-    expect(screen.queryByText('Working it out')).toBeNull();
+    expect(screen.queryByText('No estimate yet')).toBeNull();
     unmount();
 
     getConnectorProgress.mockResolvedValue(
       idleProgress({ indexing: { waiting: 4, inProgress: 1, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: false } })
     );
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 9, QUEUED: 5 })} />);
-    expect(await section('Records').findByText('Working it out')).toBeTruthy();
+    expect(await section('Records').findByText('No estimate yet')).toBeTruthy();
     expect(section('Records').getByText('5')).toBeTruthy();
   });
 

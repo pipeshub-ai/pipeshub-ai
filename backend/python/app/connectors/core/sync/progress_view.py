@@ -31,9 +31,11 @@ if TYPE_CHECKING:
 # No record written, checkpoint saved or phase entered for this long, and not
 # waiting on a rate limit: the run is shown as making no progress.
 STALL_AFTER_MS = 20 * 60 * 1000
-# Indexing speed is how fast the backlog drains: the records indexing finished
-# with in this window, searchable or not (``INDEXING_SETTLED_STATUSES``). An
-# estimate is given only once at least this many finished in it: fewer is noise.
+# Indexing speed is the records the pipeline finished with in this window,
+# searchable or not (``INDEXING_SETTLED_STATUSES``). A record set aside before
+# the pipeline carries no finish time and is not in it, so the estimate reads
+# long on a source with many of those. An estimate is given only once at least
+# this many finished in the window: fewer is noise.
 RATE_WINDOW_MS = 10 * 60 * 1000
 MIN_RATE_SAMPLE = 20
 
@@ -114,8 +116,8 @@ def _indexing_summary(counts: dict[str, int], indexed_recently: int) -> dict[str
         "indexedRecently": indexed_recently,
         "perMinute": round(per_minute, 1),
         "etaSeconds": eta_seconds,
-        # Work is queued but nothing of this connector is moving: other work
-        # (another connector, another organisation) is ahead of it.
+        # Work is queued and none of it was seen moving. Why is not known here: other work may be ahead of it, or
+        # indexing may be stopped, so the wording must not name a cause.
         "waitingInLine": backlog > 0 and in_progress == 0 and indexed_recently == 0,
     }
 

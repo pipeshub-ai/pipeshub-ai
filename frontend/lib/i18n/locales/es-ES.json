@@ -5098,15 +5098,15 @@
         "indexing": {
           "left": "Preparando para búsqueda · pendientes: {{n, number}}",
           "leftWithEta": "Preparando para búsqueda · pendientes: {{n, number}} · {{eta}}",
-          "inLine": "En espera para poder buscarse: {{n, number}}. Hay otro trabajo de indexación por delante.",
-          "inLineHelp": "La indexación se comparte con otros conectores, así que los elementos de este conector empiezan cuando termina el trabajo que tienen por delante."
+          "inLine": "En espera para poder buscarse: {{n, number}}. Ahora mismo no se está indexando ninguno.",
+          "inLineHelp": "La indexación se comparte con otros conectores, así que estos elementos pueden estar esperando a que termine otro trabajo."
         },
         "eta": {
           "underMinute": "menos de un minuto",
           "minutes": "unos {{n, number}} min",
           "hours": "unas {{n, number}} h",
           "longer": "varias horas",
-          "unknown": "Calculando"
+          "unknown": "Aún sin estimación"
         },
         "duration": {
           "underMinute": "menos de un minuto",
