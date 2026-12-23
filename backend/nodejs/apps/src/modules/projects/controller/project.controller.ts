@@ -820,6 +820,30 @@ export const upsertProjectMembers =
   };
 
 /**
+ * Closes the project's files to a member. Also when nothing was removed now: a
+ * repeat by the owner or by the member themselves finishes an earlier removal.
+ */
+async function closeFilesToRemoved(
+  appConfig: AppConfig,
+  headers: Record<string, string>,
+  { project, removed }: { project: ProjectDto; removed: boolean },
+  userId: string,
+  memberId: string,
+  memberType: 'user' | 'team',
+): Promise<void> {
+  const isLeaving = memberType === 'user' && memberId === userId;
+  if (!removed && project.userId !== userId && !isLeaving) return;
+  await ProjectKnowledgeBaseService.closeToRemovedMember(
+    appConfig,
+    headers,
+    project,
+    userId,
+    memberId,
+    memberType,
+  );
+}
+
+/**
  * DELETE /:projectId/members/:memberUserId — the owner removes a member, or a
  * member removes themselves to leave. `removed` is false when nothing matched.
  */
@@ -868,19 +892,15 @@ export const removeProjectMember =
         }
         throw error;
       });
-      const isLeaving =
-        effectivePrincipalType === 'user' && memberUserId === userId;
-      // Also when nothing matched: a repeat finishes what an earlier removal left.
-      if (removed || project.userId === userId || isLeaving) {
-        await ProjectKnowledgeBaseService.closeToRemovedMember(
-          appConfig,
-          headers,
-          project,
-          userId,
-          memberUserId,
-          effectivePrincipalType,
-        );
-      }
+      // Before anyone is told.
+      await closeFilesToRemoved(
+        appConfig,
+        headers,
+        { project, removed },
+        userId,
+        memberUserId,
+        effectivePrincipalType,
+      );
 
       // An org-visible project stays readable by everyone, so nobody lost it.
       if (removed && project.visibility !== 'org') {
