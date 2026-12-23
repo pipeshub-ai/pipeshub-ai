@@ -87,6 +87,20 @@ export interface IConversationGuards {
     chat: StoredChatRef,
     userIds: readonly string[],
   ): Promise<string[]>;
+  /**
+   * Of `userIds`, people a share of `chat` was just saved for, those the share alone admits, with nothing to read:
+   * who is still told of it when `readersAmong` fails. Absent, nobody is.
+   */
+  admittedByShare?(
+    chat: ShareAdmittedChat,
+    userIds: readonly string[],
+  ): readonly string[];
+}
+
+/** What of a shared chat says whether its share rows give access. */
+export interface ShareAdmittedChat {
+  agentKey?: unknown;
+  isArchived?: unknown;
 }
 
 /** A stored chat named for a read check with no request: an agent's chat by its agent. */

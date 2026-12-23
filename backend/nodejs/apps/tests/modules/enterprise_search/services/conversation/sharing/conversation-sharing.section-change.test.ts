@@ -309,7 +309,59 @@ describe('sharing a project chat tells the sidebars it changes', () => {
     expect(loose.checks).to.equal(0)
   })
 
-  it('a failed check tells nobody, and the saved share and unshare still answer', async () => {
+  /** The chat's repository with its read check's own read failing the first `failures` times. */
+  const failingReads = (chat: Chat, failures: number): never => {
+    const repo = chat.repo() as { findLive: () => Promise<unknown> }
+    const read = repo.findLive
+    let left = failures
+    repo.findLive = async () => {
+      if (left-- > 0) {
+        chat.checks += 1
+        throw new Error('store down')
+      }
+      return read()
+    }
+    return repo as never
+  }
+
+  it('the default check failing after the share is saved still notifies the newly shared, who have a share row', async () => {
+    const chat = new Chat(PROJECT)
+    chat.sharedWith = [{ userId: BOB, accessLevel: 'read' }]
+    chat.isShared = true
+    setConversationRepository(failingReads(chat, Infinity))
+
+    await sharing().share(grant(PROJECT), identity, [ANN, BOB])
+
+    expect(chat.checks, 'the check was tried twice').to.equal(2)
+    expect(noticesFor).to.deep.equal([ANN])
+    expect(announced(), 'no sidebar is told of what could not be checked').to.deep.equal([])
+  })
+
+  it('a check that fails once is tried again, and tells everyone as usual', async () => {
+    const chat = new Chat(PROJECT)
+    setConversationRepository(failingReads(chat, 1))
+
+    await sharing().share(grant(PROJECT), identity, [ANN])
+
+    expect(chat.checks).to.equal(2)
+    expect(noticesFor).to.deep.equal([ANN])
+    expect(announced().map((e) => e.room).sort()).to.deep.equal([OWNER, ANN].sort())
+  })
+
+  it('a failed check of an archived agent chat notifies nobody: its share rows give no access', async () => {
+    const chat = new Chat(PROJECT)
+    chat.extra = { agentKey: 'agent-1', isArchived: true }
+    setConversationRepository(failingReads(chat, Infinity))
+    const archived = grant(PROJECT, 'agent-1') as unknown as { session: Record<string, unknown> }
+    archived.session['isArchived'] = true
+
+    await sharing().share(archived as never, identity, [ANN])
+
+    expect(chat.sharedWith.map((r) => String(r.userId))).to.deep.equal([ANN])
+    expect(noticesFor).to.deep.equal([])
+  })
+
+  it('another policy\'s check that fails, with no rule for who a share admits, tells nobody; share and unshare still answer', async () => {
     const chat = new Chat(PROJECT)
     setConversationRepository(chat.repo())
     useChatReaders(async () => {

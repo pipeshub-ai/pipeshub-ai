@@ -32,8 +32,9 @@ import {
 import { notifyChatShared } from '../../../utils/share-notification';
 import {
   announceSectionChange,
+  admittedWithoutCheck,
   announceToReaders,
-  chatReadersAmong,
+  checkChatReaders,
 } from '../../../utils/chat-section-change';
 import { AccessLevel } from '../domain/types';
 import { ShareChange } from './chat-content-access';
@@ -285,12 +286,16 @@ export class ConversationSharing implements IConversationSharing {
     // The owner is asked about in the same check, as the rule decides for them too.
     const readers =
       newlySharedIds.length > 0 || projectId !== undefined
-        ? await chatReadersAmong(storedRefOf(grant, identity), [
-            grant.session.userId,
-            ...newlySharedIds,
-          ])
+        ? await checkChatReaders(
+            storedRefOf(grant, identity),
+            [grant.session.userId, ...newlySharedIds],
+            2,
+          )
         : [];
-    const reached = newlySharedIds.filter((id) => readers.includes(id));
+    // A check that could not run is not "nobody may read": the share is saved, so those it admits by itself are told.
+    const reached = readers
+      ? newlySharedIds.filter((id) => readers.includes(id))
+      : [...admittedWithoutCheck(grant.session, newlySharedIds)];
     await notifyChatShared({
       orgId: identity.orgId,
       ownerId: identity.userId,
@@ -301,7 +306,11 @@ export class ConversationSharing implements IConversationSharing {
       projectId,
     });
     // The owner's project sidebar files the chat as shared now, and the people it reached list it there.
-    announceSectionChange({ conversationId, projectId, readers });
+    announceSectionChange({
+      conversationId,
+      projectId,
+      readers: readers ?? [],
+    });
     return result;
   }
 

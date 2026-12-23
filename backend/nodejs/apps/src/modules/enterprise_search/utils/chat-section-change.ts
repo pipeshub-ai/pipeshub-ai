@@ -1,7 +1,13 @@
 import { Logger } from '../../../libs/services/logger.service';
 import { NotificationContainer } from '../../notification/container/notification.container';
-import type { StoredChatRef } from '../services/conversation/http/conversation-guards';
-import { readersByDefaultRule } from '../services/conversation/http/default-conversation-guards';
+import type {
+  ShareAdmittedChat,
+  StoredChatRef,
+} from '../services/conversation/http/conversation-guards';
+import {
+  admittedByDefaultShare,
+  readersByDefaultRule,
+} from '../services/conversation/http/default-conversation-guards';
 import { userSharedWithRows, sharedWithUserId } from './utils';
 
 const logger = Logger.getInstance({ service: 'Chat Section Change' });
@@ -69,11 +75,34 @@ export type ChatReaders = (
   userIds: readonly string[],
 ) => Promise<readonly string[]>;
 
-let readers: ChatReaders | undefined;
+/** Of `userIds`, people a share was just saved for, those it admits with nothing to read (`admittedByShare`). */
+export type ShareAdmits = (
+  chat: ShareAdmittedChat,
+  userIds: readonly string[],
+) => readonly string[];
 
-/** Set where the routes' guards are bound, so the check is theirs; undefined restores the default policy's rule. */
-export function useChatReaders(next: ChatReaders | undefined): void {
+let readers: ChatReaders | undefined;
+let shareAdmits: ShareAdmits | undefined;
+
+/**
+ * Set where the routes' guards are bound, so the check is theirs; undefined restores the default policy's rule. A check
+ * of its own that comes without `admits` admits nobody when it fails.
+ */
+export function useChatReaders(
+  next: ChatReaders | undefined,
+  admits?: ShareAdmits,
+): void {
   readers = next;
+  shareAdmits = admits;
+}
+
+/** Who of `userIds`, just shared with, is still told when the reader check failed: only those the policy vouches for. */
+export function admittedWithoutCheck(
+  chat: ShareAdmittedChat,
+  userIds: readonly string[],
+): readonly string[] {
+  if (readers === undefined) return admittedByDefaultShare(chat, userIds);
+  return shareAdmits?.(chat, userIds) ?? [];
 }
 
 /**
@@ -86,19 +115,36 @@ export async function chatReadersAmong(
   chat: StoredChatRef,
   userIds: readonly unknown[],
 ): Promise<string[]> {
+  return (await checkChatReaders(chat, userIds)) ?? [];
+}
+
+/**
+ * {@link chatReadersAmong} for a caller that must tell "nobody" from "could not check": undefined once the check has
+ * failed `attempts` times, logged once.
+ */
+export async function checkChatReaders(
+  chat: StoredChatRef,
+  userIds: readonly unknown[],
+  attempts = 1,
+): Promise<string[] | undefined> {
   const ids = [...new Set(userIds.map(idOf).filter((id) => id !== ''))];
   if (ids.length === 0) return [];
-  try {
-    const admitted = new Set(
-      await (readers ?? readersByDefaultRule)(chat, ids),
-    );
-    return ids.filter((id) => admitted.has(id));
-  } catch {
-    logger.warn('chat_section_change.reader_check_failed', {
-      conversation_id: chat.conversationId,
-    });
-    return [];
+  let failure: unknown;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      const admitted = new Set(
+        await (readers ?? readersByDefaultRule)(chat, ids),
+      );
+      return ids.filter((id) => admitted.has(id));
+    } catch (error) {
+      failure = error;
+    }
   }
+  logger.warn('chat_section_change.reader_check_failed', {
+    conversation_id: chat.conversationId,
+    error_type: failure instanceof Error ? failure.name : typeof failure,
+  });
+  return undefined;
 }
 
 /**

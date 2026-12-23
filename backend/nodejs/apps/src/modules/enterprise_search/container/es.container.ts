@@ -232,11 +232,14 @@ export class EnterpriseSearchAgentContainer {
           }),
         );
       // Who is told of a chat's change is checked by the guards bound when it is sent, an override's included.
+      const boundGuards = (): IConversationGuards =>
+        container.get<IConversationGuards>(
+          CONVERSATION_TYPES.ConversationGuards,
+        );
       useChatReaders(
         (chat, userIds) =>
-          container
-            .get<IConversationGuards>(CONVERSATION_TYPES.ConversationGuards)
-            .readersAmong?.(chat, userIds) ?? Promise.resolve([]),
+          boundGuards().readersAmong?.(chat, userIds) ?? Promise.resolve([]),
+        (chat, userIds) => boundGuards().admittedByShare?.(chat, userIds) ?? [],
       );
       container
         .bind<ConversationTurnDeps>(CONVERSATION_TYPES.ConversationTurnDeps)

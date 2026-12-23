@@ -16,6 +16,7 @@ import { TokenScopes } from '../../../../src/libs/enums/token-scopes.enum';
 import jwt from 'jsonwebtoken';
 import { CONVERSATION_TYPES } from '../../../../src/modules/enterprise_search/services/conversation/conversation.types';
 import {
+  admittedWithoutCheck,
   chatReadersAmong,
   useChatReaders,
 } from '../../../../src/modules/enterprise_search/utils/chat-section-change';
@@ -165,8 +166,15 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
       container.rebind(CONVERSATION_TYPES.ConversationGuards).toConstantValue({ readersAmong } as never);
       expect(await chatReadersAmong(chat, [ann, bob])).to.deep.equal([bob]);
       expect(readersAmong.firstCall.args).to.deep.equal([chat, [ann, bob]]);
+      // When that check fails after a share, the same guards say who the share alone admits.
+      const admittedByShare = sinon.stub().returns([ann]);
+      container.rebind(CONVERSATION_TYPES.ConversationGuards).toConstantValue({ readersAmong, admittedByShare } as never);
+      const shared = { isArchived: false };
+      expect(admittedWithoutCheck(shared, [ann, bob])).to.deep.equal([ann]);
+      expect(admittedByShare.firstCall.args).to.deep.equal([shared, [ann, bob]]);
       // Guards that cannot say tell nobody.
       container.rebind(CONVERSATION_TYPES.ConversationGuards).toConstantValue({} as never);
+      expect(admittedWithoutCheck(shared, [ann, bob])).to.deep.equal([]);
       expect(await chatReadersAmong(chat, [ann, bob])).to.deep.equal([]);
     } finally {
       useChatReaders(undefined);

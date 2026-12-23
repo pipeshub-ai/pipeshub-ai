@@ -44,6 +44,7 @@ import {
   markGuard,
   resolveOption,
   RunLeaseOptions,
+  ShareAdmittedChat,
   StoredChatRef,
 } from './conversation-guards';
 
@@ -230,6 +231,13 @@ export class DefaultConversationGuards implements IConversationGuards {
     );
   }
 
+  admittedByShare(
+    chat: ShareAdmittedChat,
+    userIds: readonly string[],
+  ): readonly string[] {
+    return admittedByDefaultShare(chat, userIds);
+  }
+
   private guard(
     run: (req: AuthenticatedUserRequest) => void | Promise<void>,
   ): RequestHandler {
@@ -342,6 +350,15 @@ export class DefaultConversationGuards implements IConversationGuards {
     }
     return { userId, orgId };
   }
+}
+
+/** Under the default rule a share row admits, except on an agent chat its owner archived. */
+export function admittedByDefaultShare(
+  chat: ShareAdmittedChat,
+  userIds: readonly string[],
+): readonly string[] {
+  const agentChat = chat.agentKey !== undefined && chat.agentKey !== null;
+  return agentChat && chat.isArchived === true ? [] : userIds;
 }
 
 /**
