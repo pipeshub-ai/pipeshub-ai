@@ -3502,8 +3502,25 @@ async function regenerateAnswersInternal(
     );
     if (liveAnswer) contentAccumulator.followNumberedCopies();
     const liveConversationId = existingConversation._id;
+    const checked = new CheckedRelay(
+      (text) => {
+        res.write(text);
+        (res as typeof res & { flush?: () => void }).flush?.();
+      },
+      liveSourcesFor(
+        appConfig,
+        viewerOf(userId, orgId, connectionLimitOf(req.user)),
+      ),
+    );
+    relayed = checked;
     if (liveAnswer)
-      gate = gateTellingLive(gate, liveAnswer, liveConversationId);
+      gate = gateTellingLive(
+        gate,
+        liveAnswer,
+        contentAccumulator,
+        checked,
+        liveConversationId,
+      );
     const watchdog = new RunWatchdog(
       streamExtension.runLimits(turnRun, existingConversation),
       (limit) => {
@@ -3528,16 +3545,6 @@ async function regenerateAnswersInternal(
     live.stopWatching = () => watchdog.stop();
     live.ended = untrack;
 
-    relayed = new CheckedRelay(
-      (text) => {
-        res.write(text);
-        (res as typeof res & { flush?: () => void }).flush?.();
-      },
-      liveSourcesFor(
-        appConfig,
-        viewerOf(userId, orgId, connectionLimitOf(req.user)),
-      ),
-    );
     // Process SSE events, capture complete event, and forward non-complete events
     stream.on('data', (chunk: Buffer) => {
       streamRun.observe(chunk);
@@ -3567,12 +3574,14 @@ async function regenerateAnswersInternal(
         turnRun,
         (write) => pendingWrites.push(write),
         streamExtension.answer,
-        relayed,
+        checked,
       );
       if (liveAnswer) {
-        tellLiveAnswer(() => {
-          liveAnswer.text(contentAccumulator.getLiveAnswer());
-        }, liveConversationId);
+        checked.after(() => {
+          tellLiveAnswer(() => {
+            liveAnswer.text(checked.shown(contentAccumulator.getLiveAnswer()));
+          }, liveConversationId);
+        });
       }
     });
 

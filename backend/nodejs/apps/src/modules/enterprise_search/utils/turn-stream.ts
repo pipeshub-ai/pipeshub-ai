@@ -720,6 +720,25 @@ export function tellLiveAnswer(
   }
 }
 
+/** How the run ended, for whoever watched its answer, once its last frame's sources are settled. */
+function endLiveAnswer(
+  live: LiveAnswer,
+  outcome: TurnOutcome,
+  content: StreamedTranscript,
+  checked: CheckedRelay,
+  conversationId: unknown,
+): void {
+  checked.after(() => {
+    tellLiveAnswer(() => {
+      const told = content.getLiveAnswer();
+      const shown = checked.shown(told);
+      // The end repeats the sources last told: one closed since then is taken back first.
+      if (shown !== told) live.text(shown);
+      live.done(LIVE_STATUS[outcome]);
+    }, conversationId);
+  });
+}
+
 /**
  * `gate`, telling `live` how the run ended just before the lease goes. For a turn not relayed by
  * `TurnStreamPump` (a regeneration): every way it ends settles its gate, and only the first settle acts.
@@ -727,6 +746,8 @@ export function tellLiveAnswer(
 export function gateTellingLive(
   gate: TurnGate,
   live: LiveAnswer,
+  content: StreamedTranscript,
+  checked: CheckedRelay,
   conversationId: unknown,
 ): TurnGate {
   let told = false;
@@ -737,7 +758,7 @@ export function gateTellingLive(
     settle: (outcome) => {
       if (!told) {
         told = true;
-        tellLiveAnswer(() => live.done(LIVE_STATUS[outcome]), conversationId);
+        endLiveAnswer(live, outcome, content, checked, conversationId);
       }
       return gate.settle(outcome);
     },
@@ -768,6 +789,8 @@ export class TurnStreamPump {
   /** Decides what of each AI-backend frame the browser gets. */
   private readonly relay = new StreamRelay(extensionRelays);
   private readonly checked: CheckedRelay;
+  /** The frames being read changed the answer `live` was last told. */
+  private liveChanged = false;
 
   constructor(private readonly o: TurnStreamOptions) {
     this.checked = new CheckedRelay((text) => {
@@ -921,12 +944,15 @@ export class TurnStreamPump {
   private settle(outcome: TurnOutcome): Promise<void> {
     const live = this.live;
     this.live = undefined;
-    if (live) this.tellLive(() => live.done(LIVE_STATUS[outcome]));
+    if (live)
+      endLiveAnswer(
+        live,
+        outcome,
+        this.content,
+        this.checked,
+        this.o.conversation._id,
+      );
     return this.o.gate.settle(outcome);
-  }
-
-  private tellLive(tell: () => void): void {
-    tellLiveAnswer(tell, this.o.conversation._id);
   }
 
   /**
@@ -997,6 +1023,14 @@ export class TurnStreamPump {
       if (event.trim() !== '') forward += this.handleEvent(event);
     }
     this.checked.send(forward, this.relay);
+    const { live } = this;
+    if (live === undefined || !this.liveChanged) return;
+    this.liveChanged = false;
+    this.checked.after(() => {
+      tellLiveAnswer(() => {
+        live.text(this.checked.shown(this.content.getLiveAnswer()));
+      }, this.o.conversation._id);
+    });
   }
 
   /** What of the frame goes on to the browser: only events, names and fields the relay knows; '' for nothing. */
@@ -1039,10 +1073,7 @@ export class TurnStreamPump {
       eventType !== undefined &&
       TRANSCRIPT_FRAMES.has(eventType)
     ) {
-      const live = this.live;
-      this.tellLive(() => {
-        live.text(this.content.getLiveAnswer());
-      });
+      this.liveChanged = true;
     }
     if (eventType === AGUIEventType.RUN_ERROR) {
       // A sub-agent's error is handed back to its parent as a tool result: passed on, and it fails nothing.

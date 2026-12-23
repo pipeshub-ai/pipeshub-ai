@@ -7,6 +7,7 @@ import {
   OwnerRecords,
   RunReads,
 } from '../../agent-harness/projection/owner-records';
+import type { LiveAnswerSnapshot } from '../services/conversation/turn/turn-extension';
 import type { StreamRelay } from './relay-events';
 import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
 
@@ -139,6 +140,18 @@ export class CheckedRelay {
       );
     }
     this.pass(plain);
+  }
+
+  /** `copy` with the sources the frames name now: the same rule for the asker's other tabs. */
+  shown<T extends LiveAnswerSnapshot>(copy: T): T {
+    const { citations } = copy;
+    if (this.sources === undefined || citations === undefined) return copy;
+    const items = citations.items.filter(
+      (item) => (this.records.citations([item]) as unknown[])[0] === item,
+    );
+    return items.length === citations.items.length
+      ? copy
+      : { ...copy, citations: { ...citations, items } };
   }
 
   /** Runs `step` once every frame sent before it is written: at once when none waits. */

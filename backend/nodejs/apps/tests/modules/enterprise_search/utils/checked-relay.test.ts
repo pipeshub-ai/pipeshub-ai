@@ -6,6 +6,9 @@ import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/con
 import { resetActiveRunsForTests } from '../../../../src/modules/enterprise_search/utils/active-runs'
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { appConfig, delta, finalAnswer, flows, RUN, startStream } from '../controller/streaming-flows'
+import { conversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
+import type { TurnStreamExtension } from '../../../../src/modules/enterprise_search/services/conversation/turn/turn-extension'
+import { DEFAULT_RUN_LIMITS } from '../../../../src/modules/enterprise_search/utils/turn-stream'
 import { settle, type FakeSSEResponse } from '../controller/chat-test-harness'
 
 const cite = (recordId: string, chunkIndex: number) => ({
@@ -24,7 +27,7 @@ const numbered = (answer: string, citations: unknown[], extra: Record<string, un
   delta: [
     { op: 'replace', path: '/citations', value: citations },
     { op: 'replace', path: '/normalizedAnswer', value: answer },
-  ],
+  ] as Array<{ op: string; path: string; value: unknown }>,
   ...extra,
 })
 const closing = (citations: unknown[], extra: Record<string, unknown> = {}) => ({
@@ -144,6 +147,35 @@ describe('the sources a running answer names to its asker', () => {
       run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
       run.ai.finish()
       await run.res.ended
+    })
+
+    it(`${flow.name}: the asker's other tabs are told the same sources: one closed as the answer is written is taken back at the end`, async () => {
+      const told: string[][] = []
+      let atEnd: string[] | undefined
+      const extension: TurnStreamExtension = {
+        respondingAgentView: () => Promise.resolve(undefined),
+        runLimits: () => DEFAULT_RUN_LIMITS,
+        liveAnswer: () => ({
+          text: ({ citations }) => told.push((citations?.items ?? []).map((c) => c.metadata.recordId)),
+          done: () => {
+            atEnd ??= told.at(-1)
+          },
+        }),
+      }
+      sinon.stub(conversationExtensions().turns, 'streamFor').returns(extension)
+      const run = await start(flow)
+      const copy = numbered('Both.', [KEPT, LOST])
+      copy.delta.push({ op: 'replace', path: '/rawLength', value: 5 })
+      run.ai.send('TEXT_MESSAGE_CONTENT', delta('Both.'))
+      run.ai.send('STATE_DELTA', copy)
+      await settle(20)
+      expect(told.at(-1)).to.deep.equal(['kept', 'lost'])
+      open = ['kept']
+      run.ai.send('STATE_SNAPSHOT', closing([KEPT, LOST]))
+      run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
+      run.ai.finish()
+      await run.res.ended
+      expect(atEnd).to.deep.equal(['kept'])
     })
   }
 })
