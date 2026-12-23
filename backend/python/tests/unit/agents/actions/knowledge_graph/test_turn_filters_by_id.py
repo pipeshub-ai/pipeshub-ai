@@ -33,6 +33,7 @@ from app.agents.actions.knowledge_graph.ops.scope import (
     selection_browse_refusal,
 )
 from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
+from app.core import org_context
 from app.exceptions.fastapi_responses import Status
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.demo_data.chat import EXCLUDED_APP_IDS_STATE_KEY
@@ -105,6 +106,13 @@ def _graph() -> MagicMock:
         return frozenset(i for i in ids for ref in people for p in ref["userIds"] if i in AUTHORED.get(p, set()))
 
     graph.get_record_ids_matching = AsyncMock(side_effect=matching)
+
+    async def org_node_kinds(org: str, ids: list[str]) -> dict[str, str]:
+        # The gates ask only for the turn's org; every record here is of it, and "group-1" is its record group.
+        assert org == "org-1", org
+        return {i: "records" for i in ids if i in RECORDS} | ({"group-1": "recordGroups"} if "group-1" in ids else {})
+
+    graph.org_node_kinds = AsyncMock(side_effect=org_node_kinds)
     return graph
 
 
@@ -161,6 +169,33 @@ class TestDatesGate:
         held = await ids_by_turn_dates(state, state["graph_provider"], "org-1", [IN, OUT, FOLDER, ATTACHED, "group-1"])
         assert held == {IN, FOLDER, ATTACHED, "group-1"}
 
+    @pytest.mark.parametrize("node_id", ["r-other-org", "guessed-id", "group-of-org-2", "r-in\x00"])
+    async def test_an_id_the_org_has_no_live_node_for_is_refused(self, node_id: str) -> None:
+        # The same rule as the people gate (``org_node_kinds``): never kept for not being a record row.
+        state = _state(dates=TURN)
+        assert await ids_by_turn_dates(state, state["graph_provider"], "org-1", [node_id, IN]) == {IN}
+
+    async def test_the_kinds_are_asked_for_the_turns_org_inside_it(self) -> None:
+        state = _state(dates=TURN)
+        bound: list[str | None] = []
+        kinds = state["graph_provider"].org_node_kinds.side_effect
+
+        async def spy(org: str, ids: list[str]) -> dict[str, str]:
+            bound.append(org_context.bound_org_id())
+            return await kinds(org, ids)
+
+        state["graph_provider"].org_node_kinds = AsyncMock(side_effect=spy)
+        await ids_by_turn_dates(state, state["graph_provider"], "org-1", [IN, "guessed-id"])
+        assert bound == ["org-1"]
+
+    async def test_a_trashed_attachment_is_not_exempt(self) -> None:
+        state = _state(dates=TURN, attached=[ATTACHED])
+        RECORDS[ATTACHED] = {**RECORDS[ATTACHED], "isDeleted": True}
+        try:
+            assert await ids_by_turn_dates(state, state["graph_provider"], "org-1", [ATTACHED]) == set()
+        finally:
+            RECORDS[ATTACHED] = {k: v for k, v in RECORDS[ATTACHED].items() if k != "isDeleted"}
+
     async def test_a_turn_without_dates_asks_nothing(self) -> None:
         state = _state()
         assert await ids_by_turn_dates(state, state["graph_provider"], "org-1", [IN, OUT]) is None
@@ -204,6 +239,29 @@ class TestFetchUnderDates:
         output, read = await _fetch(_state(dates=TURN, attached=[ATTACHED]), [ATTACHED])
         assert read.await_args.kwargs["record_ids"] == [ATTACHED]
         assert f"content of {ATTACHED}" in output.data
+
+    @pytest.mark.parametrize("error", [PermissionVerificationUnavailableError(), RuntimeError("graph down")])
+    async def test_a_refusal_that_cannot_be_explained_reads_as_try_again_not_as_missing(self, error: Exception) -> None:
+        # The read that tells "outside the filters" from "not found" failed: the record is still not read, the rest
+        # are, and it is said to be unreadable right now (retry), never "not available" as if it did not exist.
+        with patch(
+            "app.agents.actions.knowledge_graph.ops.fetch.ids_refused_by_turn_filters", AsyncMock(side_effect=error),
+        ):
+            output, read = await _fetch(_state(dates=TURN), [IN, OUT])
+        assert read.await_args.kwargs["record_ids"] == [IN]
+        assert output.success and f"content of {IN}" in output.data and f"content of {OUT}" not in output.data
+        assert OUT in output.data and "could not be read right now" in output.data
+        assert "outside the filters" not in output.data and "not available to you" not in output.data
+
+    async def test_only_refusals_that_cannot_be_explained_fail_without_reading_as_not_found(self) -> None:
+        with patch(
+            "app.agents.actions.knowledge_graph.ops.fetch.ids_refused_by_turn_filters",
+            AsyncMock(side_effect=PermissionVerificationUnavailableError()),
+        ):
+            output, read = await _fetch(_state(dates=TURN), [OUT])
+        read.assert_not_awaited()
+        assert not output.success and output.error_code != "not_found"
+        assert "could not be read right now" in output.error and "outside the filters" not in output.error
 
     async def test_a_turn_without_dates_is_unchanged(self) -> None:
         state = _state()

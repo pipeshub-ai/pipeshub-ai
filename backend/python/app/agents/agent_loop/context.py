@@ -300,6 +300,8 @@ class AgentContext(BaseModel):
     # MCP servers whose sign-in lacked a scope this request, for the reply's sign-in card
     # (`mcp_sign_in.py`).
     mcp_sign_in_needed: list[dict[str, Any]] = Field(default_factory=list)
+    # The agent's MCP servers this reply goes without, as the `notice` parts that say so (`mcp_tool_loader.py`).
+    mcp_unused_notices: list[dict[str, Any]] = Field(default_factory=list)
     # A durable run started in the web app: Node draws the card, so the run has no client name of its own.
     durable_web_app: bool = False
 

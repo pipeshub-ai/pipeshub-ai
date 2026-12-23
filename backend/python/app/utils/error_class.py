@@ -15,6 +15,7 @@ import concurrent.futures
 import contextlib
 import json
 import logging
+import operator
 import re
 import socket
 import sys
@@ -345,9 +346,10 @@ def provider_code(exc: BaseException) -> str | None:
     on the failure path, so an SDK property that raises is skipped like a missing one."""
     try:
         for link in _chain(exc):
-            for attr in ("code", "type"):
+            # "error.code": the Microsoft Graph SDK's ODataError has its code only there.
+            for attr in ("code", "type", "error.code"):
                 try:
-                    value = getattr(link, attr, None)
+                    value = operator.attrgetter(attr)(link)
                 except Exception:
                     continue
                 if isinstance(value, str) and value:
@@ -363,8 +365,9 @@ def failure_reason(exc: BaseException, error_class: str | None = None) -> str:
     ``bad_request: content_filter (BadRequestError, HTTP 400)``. For what leaves a log line's reach (frames, tool
     results, run results, traces): a provider's or a driver's message can quote the prompt, an email or a key."""
     try:
-        status = next((s for link in _chain(exc)
-                       if isinstance(s := extract_status_code(link), int) and not isinstance(s, bool)), None)  # type: ignore[arg-type]
+        # response_status_code: the only place the Microsoft Graph SDK's ODataError has it (as in _classify_link).
+        status = next((s for link in _chain(exc) for s in (extract_status_code(link), getattr(link, "response_status_code", None))  # type: ignore[arg-type]
+                       if isinstance(s, int) and not isinstance(s, bool)), None)
         code = provider_code(exc)
         head = (error_class or classify_error(exc)) + (f": {code}" if code else "")
         return f"{head} ({innermost_type(exc)}" + (f", HTTP {status})" if status is not None else ")")
@@ -410,8 +413,26 @@ def _hides_text(exc: BaseException) -> bool:
     return any(getattr(link, "log_hide_text", False) is True for link in _links_and_members(exc))
 
 
+def _link_text(link: BaseException) -> str:
+    text = str(link)
+    return f"{type(link).__name__}: {text}" if text else type(link).__name__
+
+
 def _chain_text(exc: BaseException) -> str:
-    return "; caused by ".join(f"{type(link).__name__}: {link}" for link in _chain(exc))
+    return "; caused by ".join(_link_text(link) for link in _chain(exc))
+
+
+def error_text(exc: BaseException) -> str:
+    """``exc`` for a hand-built log message, never blank: ``Type: message``, or ``Type`` alone where the message is empty
+    (a timeout's ``str()`` is ``""``), masked and capped like ``error_message``. Its causes are left out, so it logs no
+    text that ``{exc}`` did not; one :func:`mark_error` stamped with ``hide_text`` gives its type only. A failure line uses
+    :func:`log_failure` instead. Never raises."""
+    try:
+        if getattr(exc, "log_hide_text", False) is True:
+            return type(exc).__name__
+        return redact_error_for_log(_link_text(exc), max_len=_MAX_ERROR_MESSAGE)
+    except Exception:  # an exception's own __str__ can raise
+        return type(exc).__name__
 
 
 def _prior_level(exc: BaseException) -> int | None:

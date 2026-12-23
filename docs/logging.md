@@ -1103,8 +1103,8 @@ access line has `client_ip` and the same `request_id`.
 | `auth.sign_in` | `success`, `partial` (a step passed, more required), `failure` | `unknown_user`, `bad_password`, `no_password`, `bad_otp`, `no_otp`, `otp_expired`, `otp_already_used`, `locked`, `account_disabled`, `service_account`, `account_changed`, `method_not_allowed`, `captcha_failed`, `no_session`, `session_expired`, `sso_token_invalid`, `sso_token_expired`, `sso_wrong_tenant`, `sso_no_email`, `sso_email_mismatch`, `no_account`, `account_removed` | yes |
 | `auth.account.lock` | `success`, `reason=too_many_attempts` | | `password`, `otp` |
 | `auth.account.unlock` | `success`, `reason=block_expired` or `admin`; `target` = the account | | |
-| `auth.otp.send` | `success`, `failure` | `unknown_user`, `locked` | `otp` |
-| `auth.password_reset.request` | `success`, `failure` | `unknown_user`, `captcha_failed` | |
+| `auth.otp.send` | `success`, `failure` | `unknown_user`, `locked`, `account_disabled` | `otp` |
+| `auth.password_reset.request` | `success`, `failure` | `unknown_user`, `captcha_failed`, `account_disabled` | |
 | `auth.password_setup.request` | `success` | | |
 | `auth.password_reset.complete` | `success`, `failure` | `no_token`, `token_invalid`, `token_expired`, `link_used`, `locked`, `unknown_user` | |
 | `auth.password.change` | `success`, `failure` | `bad_current_password`, `captcha_failed`, `locked` | |
@@ -1802,4 +1802,11 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   `scripts/log_emoji.py`) fails a pull request that adds an emoji log call to a file under `backend/python/app`; ones already on
   main do not fail, and moving one to another file counts as new. It reads the direct arguments of any method named after a
   level, so `warnings.warn("✅")` counts too.
+- **No blank error text**: `str()` of a timeout and of many other errors is empty, so `f"Fetch failed: {e}"` ends in a colon.
+  A message built by hand writes `error_text(e)` (`app.utils.error_class`): `Type: message`, or the type alone where the
+  message is empty, masked and capped like `error_message`. It leaves the causes out, so it logs no text `{e}` did not. A
+  failure line still uses `log_failure`.
+- `scripts/log_readable.py <file or directory>...`, run from the repository root, removes emoji from log text and rewrites
+  `{e}`, `{str(e)}` and `%s`-argument `e` in log calls to `error_text(e)`; then run `ruff check --select I --fix` on the
+  files it changed.
 - Don't change behaviour to add logging.

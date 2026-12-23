@@ -58,7 +58,7 @@ from app.exceptions.graph_db_exceptions import (
     is_out_of_memory,
     listing_busy,
 )
-from app.models.entities import RecordType, substitute_user_email
+from app.models.entities import RecordType, shown_weburl, substitute_user_email
 from app.modules.demo_data.access import excluded_demo_connector_ids
 from app.modules.retrieval.result_provenance import people_view, read_people
 from app.modules.retrieval.selection_scope import NamedNode
@@ -279,8 +279,9 @@ class KnowledgeHubService:
         if self._cursor_secret is None:
             if self.config_service is None:
                 return None
+            # Cached, as the auth middleware reads it: this service is built per request, so its own copy never outlives one.
             secret_keys = await self.config_service.get_config(
-                config_node_constants.SECRET_KEYS.value
+                config_node_constants.SECRET_KEYS.value, use_cache=True
             )
             self._cursor_secret = derive_cursor_secret(
                 (secret_keys or {}).get("scopedJwtSecret")
@@ -1579,7 +1580,7 @@ class KnowledgeHubService:
                 "sizeInBytes": doc.get("sizeInBytes"),
                 "mimeType": doc.get("mimeType"),
                 "extension": doc.get("extension"),
-                "webUrl": doc.get("webUrl"),
+                "webUrl": shown_weburl(doc),
                 # A container opens whether or not it holds anything; a file is
                 # listed without the extra read that would tell.
                 "hasChildren": node.node_type in ("recordGroup", "folder"),

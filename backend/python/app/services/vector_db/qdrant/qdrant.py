@@ -134,7 +134,7 @@ from app.services.vector_db.qdrant.utils import (
 from app.services.vector_db.qdrant.write_status import checked_write
 from app.services.vector_db.wire_executor import vector_wire_executor
 from app.utils.env_config import env_choice
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.logger import create_logger
 from app.utils.logging_fields import log_event
 from app.utils.threaded import settle_through_cancellation
@@ -174,6 +174,28 @@ _MEMORY_REPORT_CONCURRENCY = 8
 _QUANTIZATION_CACHE_SECONDS = 300.0
 _REPLICATION_CACHE_SECONDS = 60.0
 _REPLICATION_READ_ATTEMPTS = 3
+
+
+def _send_resolved_queries_as_is(client: AsyncQdrantClient) -> AsyncQdrantClient:
+    """``client``, made to send a query request whose query is already resolved (a ``models.Query``) as it is.
+
+    qdrant-client deep-copies every request of a batch query before resolving its query field, even when resolving
+    leaves the field as it was: for a hybrid search that copies both legs' vectors, ~16 ms of event-loop time per
+    search. A request that needs resolving (a raw vector, a point id) still goes through the client's own path.
+    """
+    resolve_request = getattr(client, "_resolve_query_request", None)
+    resolve = getattr(client, "_resolve_query", None)
+    if not callable(resolve_request) or not callable(resolve):
+        return client
+
+    def resolved_as_is(request: object) -> object:
+        query = getattr(request, "query", None)
+        if query is not None and resolve(query) is query:
+            return request
+        return resolve_request(request)
+
+    client._resolve_query_request = resolved_as_is  # type: ignore[method-assign]
+    return client
 
 
 def _stored_dense_vectors(telemetry: Mapping, infos: Mapping[str, Mapping]) -> dict[str, dict[str, int]]:
@@ -828,7 +850,7 @@ class QdrantService(IVectorDBService):
                     # Its own copy: the library writes its user agent into the dict it is given, then warns when the
                     # next client is handed that key, and the settings connect() compares would no longer match.
                     kwargs["grpc_options"] = dict(kwargs["grpc_options"])
-                client = AsyncQdrantClient(**kwargs)
+                client = _send_resolved_queries_as_is(AsyncQdrantClient(**kwargs))
                 self._clients[loop] = client
                 if len(self._clients) > 1:
                     logger.info(
@@ -919,7 +941,7 @@ class QdrantService(IVectorDBService):
             )
         except Exception as e:
             self._client_kwargs = None
-            logger.error(f"Failed to connect to Qdrant: {e}")
+            logger.error(f"Failed to connect to Qdrant: {error_text(e)}")
             raise
 
     async def disconnect(self) -> None:
@@ -940,7 +962,7 @@ class QdrantService(IVectorDBService):
                 # loops cannot be closed from here; log and move on.
                 await client.close()
             except Exception as e:
-                logger.warning(f"Error during Qdrant disconnect: {e}")
+                logger.warning(f"Error during Qdrant disconnect: {error_text(e)}")
         logger.info("Disconnected from Qdrant")
 
     # ------------------------------------------------------------------
@@ -1065,14 +1087,14 @@ class QdrantService(IVectorDBService):
             cores = int(system["cores"]) if system.get("cores") else None
             stored = _stored_dense_vectors(telemetry, infos)
         except Exception as e:
-            logger.debug("Qdrant telemetry unavailable for the memory report: %s", e)
+            logger.debug("Qdrant telemetry unavailable for the memory report: %s", error_text(e))
 
         nodes = 1
         try:
             cluster = await self._rest_get("/cluster")
             nodes = max(len(cluster.get("peers") or {}), 1)
         except Exception as e:
-            logger.debug("Qdrant cluster status unavailable for the memory report: %s", e)
+            logger.debug("Qdrant cluster status unavailable for the memory report: %s", error_text(e))
 
         raw_limit = os.getenv(QDRANT_MEMORY_LIMIT_ENV)
         configured = parse_memory_size(raw_limit)

@@ -39,5 +39,5 @@ class ParsingAppContainer(BaseAppContainer):
 
 async def initialize_container(container: ParsingAppContainer) -> bool:
     logger = container.logger()
-    logger.info("🚀 Initializing Parsing Service resources")
+    logger.info("Initializing Parsing Service resources")
     return True

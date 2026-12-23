@@ -6267,13 +6267,25 @@ const notTheirsReason = (
  * its own asker (`judgeRows`), and anyone else is told one class of reason (`NOT_THEIRS`): what they can't
  * open (`no_access`), its asker's own access (`personal`), an agent they can't use (`agent`), a deleted source
  * (`deleted`), or its asker's stop (`stopped`); a check that could not run says so, as it is worth trying again. A card
- * hides the same way. With no reader named, as lost.
+ * hides the same way. With no reader named, as lost. An answer whose own row says it was removed with a deleted source
+ * (`sourceRemoved`) is told as that first, whatever hid it: no access anyone could give brings it back.
  */
 export function hiddenRowFor(
   row: ReaderRow & Plain,
   verdict: Pick<RowVerdict, 'verdict' | 'reason'>,
   reader?: { userId: string; ownerId?: string },
 ): Record<string, unknown> {
+  if (
+    row.sourceRemoved === true &&
+    row.messageType !== 'tool_call' &&
+    !isCopy(row)
+  )
+    return {
+      ...hiddenView(row),
+      content: NOT_THEIRS.deleted,
+      sourceRemoved: true,
+      answerHidden: { ...REDACTED, reason: 'deleted' },
+    };
   const unchecked =
     verdict.verdict === 'unchecked' || verdict.reason === 'check_failed';
   // An asker's own answer never hides from them (`judgeRows`): "lost" is a copy's whose share ended, or no reader's.
@@ -6605,7 +6617,7 @@ export interface ReaderViewOptions extends VisibleRowsOptions {
     rows: M[],
     known: Readable,
     appConfig: AppConfig | undefined,
-    /** What the read knows of the chat that the per-record view needs: whether it is an agent's (`RedactOptions.agentChat`). */
+    /** What the read knows of the chat that the per-record view needs: whether it is an agent's or a project's (`RedactOptions.agentChat`). */
     chat: { agentChat: boolean },
   ) => Promise<M[]>;
   /**
@@ -6664,7 +6676,12 @@ export async function readerView<M extends object>(
       : verdicts.get(id)?.absent === true;
   };
   const appConfig = opts.appConfig ?? appConfigOf?.();
-  const chat = { agentChat: idOf(session?.agentKey) !== undefined };
+  // A project's sources fill its questions' filters as an agent's knowledge does, and a member may not open all of them.
+  const chat = {
+    agentChat:
+      idOf(session?.agentKey) !== undefined ||
+      idOf(session?.projectId) !== undefined,
+  };
   const perRecord =
     opts.perRecordView ??
     (async <R extends object>(list: R[], settled: Readable): Promise<R[]> =>
@@ -6754,6 +6771,7 @@ export async function readerView<M extends object>(
               rows[i] as M,
               viewer.userId,
               ownerId,
+              known.deleted,
             ),
           ),
           replies,
@@ -6871,25 +6889,58 @@ export async function readerView<M extends object>(
   };
   const out = rows.map((m, i) =>
     withoutSourcesRead(
-      othersWithoutRunIds(viewOf(m, i), m, viewer.userId, ownerId),
+      othersWithoutRunIds(
+        viewOf(m, i),
+        m,
+        viewer.userId,
+        ownerId,
+        known.deleted,
+      ),
     ),
   );
   return { rows: out, verdicts };
 }
 
+const withDeletedMarked = <M extends object>(
+  view: M,
+  deleted: ReadonlySet<string> | undefined,
+): M => {
+  const filters = (view as { appliedFilters?: unknown }).appliedFilters;
+  if (!deleted?.size || !isPlain(filters)) return view;
+  const isGone = (node: unknown): node is Plain =>
+    isPlain(node) && typeof node.id === 'string' && deleted.has(node.id);
+  if (!Object.values(filters).some((l) => Array.isArray(l) && l.some(isGone)))
+    return view;
+  return {
+    ...view,
+    appliedFilters: Object.fromEntries(
+      Object.entries(filters).map(([key, list]) => [
+        key,
+        Array.isArray(list)
+          ? list.map((node: unknown) =>
+              isGone(node) ? { ...node, deleted: true } : node,
+            )
+          : list,
+      ]),
+    ),
+  };
+};
+
 /**
  * Another person's row names none of their runs (a reader follows no run of anyone else's) and holds none of the
- * people they filtered by: those are the asker's alone (`appliedFiltersFor`).
+ * people they filtered by: those are the asker's alone (`appliedFiltersFor`). The viewer's own row stays, with each
+ * source it was asked with that is among `deleted` marked so: the composer does not put it back.
  */
 const othersWithoutRunIds = <M extends object>(
   view: M,
   row: M,
   viewerId: string,
   ownerId: string | undefined,
+  deleted?: ReadonlySet<string>,
 ): M => {
   // A row that names nobody is its sender's turn, as the per-record view reads it.
   const author = rowAuthorOf(row, turnOwnerOf(row, ownerId));
-  if (author === viewerId) return view;
+  if (author === viewerId) return withDeletedMarked(view, deleted);
   const bare = withoutRunIds(view as unknown as Plain) as unknown as M;
   const filters = (bare as { appliedFilters?: unknown }).appliedFilters;
   if (typeof filters !== 'object' || filters === null) return bare;
