@@ -349,10 +349,11 @@ class ExplainService:
                        m.reference, m.org_id, m.viewer_key, m.record_id, m.graph_admitted, m.walk_admitted)
 
     async def _pending(self, org_id: str, f: _Facts, record_id: str) -> bool:
-        """A subtree of this connector awaits a rewrite and the record is under (or is) one of its roots."""
+        """A subtree of this connector awaits a rewrite and the record is under (or is) one of its roots. A store without the
+        hierarchy view (PostgreSQL) serves no scope filter, so nothing waits for a rewrite there."""
         try:
             roots = (await self._provider.permission_hierarchy_view().pending_scopes(org_id)).get(f.app_id, frozenset())
-        except ViewerScopesUnavailable:
+        except (ViewerScopesUnavailable, NotImplementedError):
             return False
         return bool(roots) and bool(roots & {record_id, *self._chain_all(f, record_id)})
 

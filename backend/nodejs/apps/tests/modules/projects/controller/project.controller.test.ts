@@ -2,6 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
+import { editionListContext } from '../../../support/edition-stores'
 import {
   createProject,
   listProjects,
@@ -102,6 +103,12 @@ function stubNoTeamMemberships(): sinon.SinonStub {
 }
 
 describe('project.controller', () => {
+  let reconcileStub: sinon.SinonStub
+
+  beforeEach(() => {
+    reconcileStub = sinon.stub(ProjectKnowledgeBaseService, 'reconcileUserGrants').resolves()
+  })
+
   // Inside the describe: at file level, mocha applies it to every file in a serial (--no-parallel) run.
   afterEach(() => {
     sinon.restore()
@@ -146,6 +153,7 @@ describe('project.controller', () => {
       stubNoTeamMemberships()
       const rows = [makeProjectDoc()]
       sinon.stub(ProjectService, 'list').resolves({ projects: rows as any, totalCount: 25 })
+      const reconcile = sinon.stub(ProjectKnowledgeBaseService, 'reconcileOwnedOnce').resolves()
 
       const req = createMockRequest({
         query: { page: 1, limit: 10, scope: 'mine', includeArchived: false },
@@ -161,6 +169,7 @@ describe('project.controller', () => {
       const body = res.json.firstCall.args[0]
       expect(body.projects).to.equal(rows)
       expect(body.pagination).to.deep.equal({ page: 1, limit: 10, totalCount: 25, totalPages: 3 })
+      expect(reconcile.firstCall.args.slice(2)).to.deep.equal([VALID_OID2, VALID_OID])
     })
 
     it('passes the exact archive filter and the guard list filter through to ProjectService.list', async () => {
@@ -245,6 +254,19 @@ describe('project.controller', () => {
       expect(body.project.name).to.equal('Shared Project')
     })
 
+    for (const [role, calls] of [['owner', 1], ['editor', 0]] as const) {
+      it(`${calls ? 'cleans up' : 'does not touch'} the collection grants when the ${role} opens the project`, async () => {
+        stubNoTeamMemberships()
+        sinon.stub(ProjectService, 'assertAccess').resolves({ role, project: makeProjectDoc({ linkedKnowledgeBaseId: 'kb-1' }) })
+
+        await getProjectById(createMockAppConfig())(
+          createMockRequest({ params: { projectId: PROJECT_ID } }), createMockResponse(), createMockNext(),
+        )
+
+        expect(reconcileStub.callCount).to.equal(calls)
+      })
+    }
+
     it('forwards NotFoundError/ForbiddenError from assertAccess to next', async () => {
       stubNoTeamMemberships()
       const error = new Error('Project not found')
@@ -295,6 +317,7 @@ describe('project.controller', () => {
       await updateProject(createMockAppConfig())(req, res, next)
 
       expect(syncStub.calledWith(sinon.match.any, sinon.match.any, updated)).to.be.true
+      expect(reconcileStub.calledOnceWith(sinon.match.any, sinon.match.any, updated)).to.be.true
       expect(revokeStub.called).to.be.false
     })
 
@@ -728,6 +751,20 @@ describe('project.controller', () => {
       expect(body.pagination).to.deep.equal({ page: 1, limit: 20, totalCount: 0, totalPages: 0 })
     })
 
+    it('leaves archived chats out, so one archived from the project rail does not come back when the rail reloads', async () => {
+      stubNoTeamMemberships()
+      sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProjectDoc() })
+      const findStub = sinon.stub(ChatSession, 'find').returns(makeFindChain([]) as any)
+      sinon.stub(ChatSession, 'countDocuments').resolves(0)
+
+      const req = createMockRequest({ params: { projectId: PROJECT_ID }, query: { page: 1, limit: 20 } })
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter: { $and: [] } })
+      await getProjectConversations(createMockAppConfig())(req, createMockResponse(), createMockNext())
+
+      const members = (findStub.firstCall.args[0] as any).$and as Array<Record<string, unknown>>
+      expect(members.filter((member) => member.isArchived === false)).to.have.length(1)
+    })
+
     it('ANDs the guard\'s list filter with the project id instead of building its own access predicate', async () => {
       stubNoTeamMemberships()
       sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProjectDoc() })
@@ -745,6 +782,35 @@ describe('project.controller', () => {
       const scoped = (filter.$and as Array<Record<string, any>>).find((member) => member.projectId)
       expect(scoped?.projectId.toString()).to.equal(PROJECT_ID)
       expect(countStub.firstCall.args[0]).to.equal(filter)
+    })
+
+    it('lists one section of the sidebar when asked, and both when not', async () => {
+      stubNoTeamMemberships()
+      sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProjectDoc() })
+      const findStub = sinon.stub(ChatSession, 'find').callsFake(() => makeFindChain([]) as any)
+      sinon.stub(ChatSession, 'countDocuments').resolves(0)
+      const run = async (query: Record<string, unknown>) => {
+        const req = createMockRequest({ params: { projectId: PROJECT_ID }, query: { page: 1, limit: 20, ...query } })
+        const caller = { userId: VALID_OID, orgId: VALID_OID2 }
+        setConversationContext(req, { caller: { ...caller, teamIds: [] }, ...editionListContext(caller) })
+        await getProjectConversations(createMockAppConfig())(req, createMockResponse(), createMockNext())
+        return JSON.stringify(findStub.lastCall.args[0])
+      }
+      const own = `{"userId":"${VALID_OID}","isShared":{"$ne":true},"projectVisibility":{"$ne":"project"}}`
+      // The shared section is one branch per way a chat is someone else's to read: shared, readable by the project, or
+      // someone else's chat with share rows.
+      const shared = `{"sharedWith.0":{"$type":"object"},"userId":{"$ne":"${VALID_OID}"}}`
+
+      const ownFilter = await run({ section: 'own' })
+      expect(ownFilter).to.include(own)
+      expect(ownFilter).to.not.include(shared)
+      const sharedFilter = await run({ section: 'shared' })
+      for (const clause of ['{"isShared":true}', '{"projectVisibility":"project"}', shared]) expect(sharedFilter).to.include(clause)
+      expect(sharedFilter).to.not.include(own)
+      const both = await run({})
+      expect(both).to.not.include(own)
+      expect(both).to.not.include(shared)
+      expect(findStub.callCount).to.equal(3)
     })
 
     it('fails closed when the list guard is not mounted', async () => {
@@ -925,6 +991,22 @@ describe('project.controller', () => {
 
       expect(syncStub.calledWith(sinon.match.any, sinon.match.any, updated)).to.be.true
       expect(res.status.calledWith(200)).to.be.true
+    })
+
+    it('cleans up the collection grants when a team\'s role is set', async () => {
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { team: { id: VALID_OID2 } } } as any)
+      stubExistingUsers()
+      const members = [{ principalId: VALID_OID2, principalType: 'team' as const, role: 'viewer' as const }]
+      const updated = makeProjectDoc({ linkedKnowledgeBaseId: 'kb-1', members })
+      sinon.stub(ProjectService, 'upsertMembers').resolves(updated)
+      const syncStub = sinon.stub(ProjectKnowledgeBaseService, 'syncMemberPermissions').resolves()
+
+      await upsertProjectMembers(createMockAppConfig())(
+        createMockRequest({ params: { projectId: PROJECT_ID }, body: { members } }), createMockResponse(), createMockNext(),
+      )
+
+      expect(reconcileStub.calledOnceWith(sinon.match.any, sinon.match.any, updated)).to.be.true
+      expect(reconcileStub.calledAfter(syncStub)).to.be.true
     })
 
     it('skips the KB sync call when the project has no linked KB', async () => {
@@ -1174,6 +1256,7 @@ describe('project.controller', () => {
       await removeProjectMember(createMockAppConfig())(req, res, next)
 
       expect(removeMemberStub.calledWith(VALID_OID2, VALID_OID, PROJECT_ID, VALID_OID2, 'team', [])).to.be.true
+      expect(reconcileStub.calledOnceWith(sinon.match.any, sinon.match.any, updated)).to.be.true
     })
 
     it('revokes the KB permission when the project has a linked KB', async () => {

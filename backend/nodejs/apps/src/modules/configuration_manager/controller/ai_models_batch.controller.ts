@@ -45,7 +45,7 @@ import {
   type AiModelsSaver,
 } from '../utils/ai-models-save';
 import { EXTRA_AI_PUBLIC_CONFIG_KEYS } from '../../../edition';
-import { healthCheckModel } from '../utils/ai-model-health';
+import { correctedEndpoint, healthCheckModel } from '../utils/ai-model-health';
 import {
   assertLocalityDeclarable,
   revalidateLocality,
@@ -210,11 +210,10 @@ export function batchAddAIModels(
       );
       const connectionMembers = (
         stored: AIModelsConfig | null,
+        id: string | undefined = requestedConnectionId,
       ): AIModelConfiguration[] =>
         AI_MODEL_TYPES.flatMap((type) =>
-          (stored?.[type] ?? []).filter(
-            (entry) => entry.connectionId === requestedConnectionId,
-          ),
+          (stored?.[type] ?? []).filter((entry) => entry.connectionId === id),
         );
       // A connection shares one key, so a later rotation would send it to this endpoint too.
       const joinsOtherEndpoint = (members: AIModelConfiguration[]): boolean =>
@@ -234,6 +233,14 @@ export function batchAddAIModels(
           });
           return;
         }
+        // A retry resends the URL that was typed, but the batch it retries may have saved the connection with /v1 added.
+        const ownEndpoint = correctedEndpoint(
+          members.find((entry) => entry.provider === provider)?.configuration,
+          configuration,
+        );
+        if (ownEndpoint) {
+          configuration.endpoint = ownEndpoint;
+        }
         if (joinsOtherEndpoint(members)) {
           // No credential fixes this: the endpoint itself differs.
           res.status(400).json({
@@ -251,7 +258,7 @@ export function batchAddAIModels(
       // as the one that will embed.
       let embeddingActiveId: string | undefined;
       if (modelType === 'embedding') {
-        const storedModels = await repo.read();
+        const storedModels = await repo.readForSave();
         const existing = storedModels?.embedding ?? [];
         if (defaultModel || existing.length === 0) {
           embeddingActiveId = defaultModel ?? models[0]?.model;
@@ -284,7 +291,7 @@ export function batchAddAIModels(
           return;
         }
         writeSse(res, 'progress', { model: model.model, status: 'checking' });
-        const modelConfiguration = {
+        const modelConfiguration: Record<string, unknown> = {
           ...shared,
           ...perModelConfiguration(model),
           model: model.model,
@@ -306,10 +313,15 @@ export function batchAddAIModels(
             ...(modelType === 'embedding'
               ? { becomesActive: model.model === embeddingActiveId }
               : {}),
+            // A new connection only: an existing one keeps the endpoint its models share.
+            correctEndpoint: !requestedConnectionId,
           },
         );
         if (aborted) {
           return;
+        }
+        if (health.endpoint) {
+          modelConfiguration.endpoint = health.endpoint;
         }
         if (!health.ok) {
           writeSse(res, 'progress', {
@@ -320,12 +332,29 @@ export function batchAddAIModels(
           return;
         }
         const modelKey = randomUUID();
+        let savedElsewhere: string | undefined;
         const wrote = await repo
           .mutate((aiModels) => {
             // Another save can move or delete the connection during the check.
             if (requestedConnectionId) {
               const members = connectionMembers(aiModels);
               if (members.length === 0 || joinsOtherEndpoint(members)) {
+                throw new AiModelsWriteAborted();
+              }
+            } else {
+              // Models are checked in parallel, so one can pass at the typed endpoint while another
+              // passes only with /v1. A connection shares one endpoint, or rotating its key is refused.
+              const other = connectionMembers(aiModels, connectionId).find(
+                (entry) =>
+                  aiModelDestinationsDiffer(
+                    modelConfiguration,
+                    entry.configuration,
+                    provider,
+                  ),
+              );
+              if (other) {
+                const { endpoint } = other.configuration;
+                savedElsewhere = typeof endpoint === 'string' ? endpoint : '';
                 throw new AiModelsWriteAborted();
               }
             }
@@ -368,15 +397,25 @@ export function batchAddAIModels(
             },
           );
         if (!wrote) {
+          const answeredAt =
+            typeof modelConfiguration.endpoint === 'string'
+              ? modelConfiguration.endpoint
+              : '';
           writeSse(res, 'progress', {
             model: model.model,
             status: 'failed',
             message:
-              'The connection changed while this model was being checked. Reload it and try again.',
+              savedElsewhere !== undefined
+                ? `This model answers at ${answeredAt}, but the other models of this connection were saved with ${savedElsewhere}, and a connection has one endpoint. Add this model on its own with the endpoint ${answeredAt}.`
+                : 'The connection changed while this model was being checked. Reload it and try again.',
           });
           return;
         }
         saved += 1;
+        if (health.endpoint) {
+          // Only a saved endpoint is the connection's: the models still to be checked use it and skip the failing call.
+          shared.endpoint = health.endpoint;
+        }
         writeSse(res, 'progress', {
           model: model.model,
           status: 'healthy',
@@ -385,14 +424,21 @@ export function batchAddAIModels(
         });
       };
 
-      const workers = Array.from({ length: Math.min(BATCH_CONCURRENCY, models.length) }, async () => {
+      // The active embedding's check can rebuild the vector store, so it runs before any other model can be
+      // saved at an endpoint that would get it refused after that rebuild.
+      const first = models.find((model) => model.model === embeddingActiveId);
+      if (first) {
+        await runOne(first);
+      }
+      const rest = first ? models.filter((model) => model !== first) : models;
+      const workers = Array.from({ length: Math.min(BATCH_CONCURRENCY, rest.length) }, async () => {
         while (!aborted) {
           const index = cursor;
           cursor += 1;
-          if (index >= models.length) {
+          if (index >= rest.length) {
             return;
           }
-          const model = models[index];
+          const model = rest[index];
           if (!model) {
             return;
           }

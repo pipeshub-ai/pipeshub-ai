@@ -42,6 +42,7 @@ from app.services.model_identity.transport.client_paths import (
 )
 from app.utils.embedding_server_client import get_embedding_server_embeddings
 from app.utils.env_utils import env_int
+from app.utils.error_class import error_text
 from app.utils.llm_api_mode_store import (
     REASONING_MANDATORY_FALLBACK_EFFORT,
     LLMApiMode,
@@ -639,7 +640,7 @@ def rate_limit_of(configuration: object) -> RateLimits | None:
         try:
             parsed[name] = _rate_limit_number(value)
         except ValueError as error:
-            logger.warning("Ignoring configuration.rateLimit: %s is %s", key, error)
+            logger.warning("Ignoring configuration.rateLimit: %s is %s", key, error_text(error))
             return None
     if parsed["rpm"] is None and parsed["tpm"] is None:
         return None
@@ -2948,10 +2949,16 @@ def _get_generator_model_impl(
 
     elif provider == LLMProvider.LITELLM_PROXY.value:
         from langchain_openai import ChatOpenAI
-        temperature = _default_temperature(configuration, config, model_name, provider=provider)
+        # LiteLLM refuses a temperature these models don't take (Claude 5 only takes 1, Bedrock's GPT none
+        # while reasoning), so leave it out and let the model use its own. GPT's -chat variants don't reason.
+        omits_temperature = not _anthropic_supports_sampling_params(model_name) or (
+            bedrock_is_openai_gpt(model_name) and not _OPENAI_GPT5_CHAT_PATTERN.search(model_name or "")
+        )
         litellm_proxy_kwargs: Dict[str, Any] = dict(
             model=model_name,
-            temperature=temperature,
+            temperature=None if omits_temperature else _default_temperature(
+                configuration, config, model_name, provider=provider,
+            ),
             timeout=DEFAULT_LLM_TIMEOUT,
             api_key=configuration.get("apiKey"),
             base_url=configuration["endpoint"],

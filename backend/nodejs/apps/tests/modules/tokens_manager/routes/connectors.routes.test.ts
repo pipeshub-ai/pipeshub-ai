@@ -1965,5 +1965,47 @@ describe('Connector Routes - handler coverage', () => {
         })
       }
     })
+
+    describe('GET /record/:recordId/blocks/:blockIndex', () => {
+      async function position(params: any) {
+        const req: any = { user: { userId: 'u1', orgId: 'o1' }, query: {}, params, body: {}, headers: {} }
+        const errors: any[] = []
+        const next = sinon.stub().callsFake((err?: any) => {
+          if (err) errors.push(err)
+        })
+        for (const handler of findAllHandlers('/record/:recordId/blocks/:blockIndex', 'get')) {
+          await Promise.resolve(handler(req, mockRes(), next))
+          if (errors.length > 0) break
+        }
+        return errors.length > 0 ? errors[0] : null
+      }
+
+      it('asks the query service for the block, behind its record gate', async () => {
+        const exec = sinon
+          .stub(connectorUtils, 'executeConnectorCommand')
+          .resolves({ statusCode: 200, data: { recordId: 'rec-1', blockIndex: 4, pageNum: [3] } })
+
+        const error = await position({ recordId: 'rec-1', blockIndex: '4' })
+
+        expect(error).to.be.null
+        expect(exec.firstCall.args[0]).to.equal('http://localhost:8000/api/v1/records/rec-1/blocks/4')
+      })
+
+      it('passes a block index up to 2^31 - 1 through', async () => {
+        const exec = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: 200, data: {} })
+        const error = await position({ recordId: 'rec-1', blockIndex: '2147483647' })
+        expect(error).to.be.null
+        expect(exec.firstCall.args[0]).to.equal('http://localhost:8000/api/v1/records/rec-1/blocks/2147483647')
+      })
+
+      for (const blockIndex of ['-1', '1.5', 'x', '2147483648']) {
+        it(`refuses block index ${blockIndex} before any call`, async () => {
+          const exec = sinon.stub(connectorUtils, 'executeConnectorCommand')
+          const error = await position({ recordId: 'rec-1', blockIndex })
+          expect(error).to.not.be.null
+          expect(exec.called).to.be.false
+        })
+      }
+    })
   })
 })

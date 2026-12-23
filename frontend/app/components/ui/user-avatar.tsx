@@ -135,15 +135,17 @@ export function UserAvatar({
         backgroundColor: 'var(--accent-a3)',
         // accent-a11 on accent-a3 is 4.2:1 at this size, under WCAG AA's 4.5:1.
         color: 'var(--accent-12)',
-        padding: 'var(--space-1)',
-        borderRadius: 'var(--radius-2)',
+        padding: 0,
+        // The size and shape the photo would have, so a face without one lines up with those that have it.
+        borderRadius: radius === 'full' ? '50%' : 'var(--radius-2)',
         flexShrink: 0,
-        width: 'var(--space-6)',
-        height: 'var(--space-6)',
+        width: `${size}px`,
+        height: `${size}px`,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        fontSize: '14px'
+        fontSize: `${Math.max(9, Math.round(size * 0.42))}px`,
+        lineHeight: 1,
       }}
     >
       {getInitials({ fullName, firstName, lastName, email })}
