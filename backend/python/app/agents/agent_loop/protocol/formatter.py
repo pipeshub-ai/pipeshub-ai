@@ -33,6 +33,7 @@ from app.agents.agent_loop.protocol.retrieval_context import (
 from app.agents.agent_loop.protocol.run_usage import RUN_USAGE_EVENT_NAME
 from app.modules.agents.privacy.ledger import with_provenance
 from app.modules.retrieval import degraded_notice
+from app.utils.record_access import read_as_agent
 
 if TYPE_CHECKING:
     from app.agents.agent_loop.context import AgentContext
@@ -247,6 +248,8 @@ class AGUIFormatter(ProtocolFormatter):
             AGUIEventType.STATE_DELTA,
             runId=context.run_id,
             delta=[{"op": "replace", "path": f"/{key}", "value": val} for key, val in value.items()],
+            # For Node, which never forwards it: whose access the citations are judged by as the answer is written.
+            **({"asAgent": True} if read_as_agent(context.tool_state) else {}),
         )]
 
     def answer_final(self, context, *, completion_data):
@@ -259,6 +262,8 @@ class AGUIFormatter(ProtocolFormatter):
                 AGUIEventType.STATE_SNAPSHOT,
                 runId=context.run_id,
                 snapshot={"final": True, **{k: v for k, v in completion_data.items() if k not in _NODE_ONLY_FIELDS}},
+                # Beside the snapshot: for Node, which checks those sources and never forwards their list.
+                **({"sourcesRead": completion_data["sourcesRead"]} if "sourcesRead" in completion_data else {}),
             ),
             frame(
                 AGUIEventType.RUN_FINISHED, runId=context.run_id, threadId=context.conversation_id,

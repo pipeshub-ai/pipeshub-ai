@@ -180,6 +180,10 @@ const CONTENT_OF: Record<string, string> = {
  */
 export class StreamRelay {
   private readonly deltas = new Map<string, AnswerDeltaState>();
+  /** What the last closing state said its run read (`sourcesRead`), which no frame carries on. */
+  read: unknown;
+  /** The run reads as a service agent, which its answer's frames say and none carries on. */
+  asAgent = false;
 
   constructor(
     private readonly forwardsToo: (eventName: string) => boolean = () => false,
@@ -205,8 +209,11 @@ export class StreamRelay {
       case 'CUSTOM':
         return this.custom(frame);
       case 'STATE_SNAPSHOT':
+        if (isPlain(frame.snapshot) && frame.snapshot.final === true)
+          this.read = parsed.sourcesRead;
         return frameOf(eventType, snapshotFrame(frame));
       case 'STATE_DELTA':
+        this.asAgent ||= parsed.asAgent === true;
         return this.stateDelta(frame);
       case 'status':
         return statusFrame(frame);

@@ -11,6 +11,7 @@ import { guardMarkOf } from '../../../../src/modules/enterprise_search/services/
 import { AppConfig } from '../../../../src/modules/tokens_manager/config/config'
 import {
   AGENT_HARNESS_OWN_ANSWER_CHECK,
+  AGENT_HARNESS_OWN_SOURCE_CHECK,
   AGENT_HARNESS_RUN_ADMISSION_SERVICE,
   AGENT_HARNESS_RUN_STREAMS,
   AGENT_HARNESS_SENDER_HISTORY_CHECK,
@@ -65,6 +66,7 @@ describe('Enterprise Search Routes', () => {
     createConversationalRouter(container)
     expect(container.get(AGENT_HARNESS_SENDER_HISTORY_CHECK)).to.be.a('function')
     expect(container.get(AGENT_HARNESS_OWN_ANSWER_CHECK)).to.be.a('function')
+    expect(container.get(AGENT_HARNESS_OWN_SOURCE_CHECK)).to.be.a('function')
 
     const bound = async () => null
     container.rebind(AGENT_HARNESS_SENDER_HISTORY_CHECK).toConstantValue(bound)

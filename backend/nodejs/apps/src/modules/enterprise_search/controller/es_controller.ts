@@ -302,6 +302,8 @@ import {
   tellLiveAnswer,
   TIMEOUT_FRAME,
 } from '../utils/turn-stream';
+import { CheckedRelay } from '../utils/checked-relay';
+import { liveSourcesFor } from '../utils/own-answers';
 import { refuseRunWhileShuttingDown, trackRun } from '../utils/active-runs';
 import { catchAsync } from '../../../libs/middlewares/catch-async.middleware';
 import { regenerateQuery } from '../utils/chat-command';
@@ -2711,6 +2713,8 @@ async function regenerateAnswersInternal(
   };
   let completeData: IAIResponse | null = null;
   const contentAccumulator = new StreamedTranscript();
+  /** Set once streaming: writes the run's frames; the last frame waits for what it still holds. */
+  let relayed: CheckedRelay | undefined;
   // Writes the stream handler starts without awaiting; the terminal write waits for them.
   const pendingWrites: Array<Promise<void>> = [];
   const live: {
@@ -2752,6 +2756,7 @@ async function regenerateAnswersInternal(
     });
     live.abort?.();
     await gate.settle('stopped');
+    await relayed?.written();
     res.write(STOPPED_FRAME);
     endResponse();
   };
@@ -2849,6 +2854,7 @@ async function regenerateAnswersInternal(
     } else {
       await saveStopped(ending);
     }
+    await relayed?.written();
     res.write(frame);
     endResponse();
   };
@@ -3522,6 +3528,16 @@ async function regenerateAnswersInternal(
     live.stopWatching = () => watchdog.stop();
     live.ended = untrack;
 
+    relayed = new CheckedRelay(
+      (text) => {
+        res.write(text);
+        (res as typeof res & { flush?: () => void }).flush?.();
+      },
+      liveSourcesFor(
+        appConfig,
+        viewerOf(userId, orgId, connectionLimitOf(req.user)),
+      ),
+    );
     // Process SSE events, capture complete event, and forward non-complete events
     stream.on('data', (chunk: Buffer) => {
       streamRun.observe(chunk);
@@ -3551,6 +3567,7 @@ async function regenerateAnswersInternal(
         turnRun,
         (write) => pendingWrites.push(write),
         streamExtension.answer,
+        relayed,
       );
       if (liveAnswer) {
         tellLiveAnswer(() => {
@@ -3744,6 +3761,7 @@ async function regenerateAnswersInternal(
 
       // Release before the last frame: a browser that sends again on seeing it must not meet our lease.
       await gate.settle(outcome);
+      await relayed?.written();
       await lastFrame();
       endResponse();
     };
@@ -3767,6 +3785,7 @@ async function regenerateAnswersInternal(
       streamRun.end({ kind: 'failed', error, fromStream: true });
       try {
         await Promise.all(pendingWrites);
+        await relayed?.written();
         await handleRegenerationError(
           res,
           error,
@@ -3831,6 +3850,7 @@ async function regenerateAnswersInternal(
       ? outcomeForError(error)
       : 'unstarted';
     try {
+      await relayed?.written();
       await handleRegenerationError(
         res,
         error,

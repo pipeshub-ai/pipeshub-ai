@@ -33,6 +33,7 @@ import { createSessionRunLookup } from '../../../libs/repositories/agent-harness
 import type { ErasureJobStore } from '../ports/session-erasure';
 import type { ExecutionStore } from '../ports/execution-store';
 import { RunStreamService } from '../projection/stream-service';
+import type { OwnSourceCheck } from '../projection/live-sources';
 import { RunSpendReader } from '../application/run-spend';
 import type { interfaces } from 'inversify';
 import { boundOrNull, HarnessBinder, ownRunViewsOf } from './context';
@@ -57,6 +58,7 @@ import {
   AGENT_HARNESS_SHARED_CITATIONS,
   AGENT_HARNESS_TOOL_RULE_WRITER,
   AGENT_HARNESS_WORKSPACES,
+  AGENT_HARNESS_OWN_SOURCE_CHECK,
 } from './tokens';
 
 export const bindRunContent: HarnessBinder = ({
@@ -367,6 +369,11 @@ export const bindRunViews: HarnessBinder = ({
       ),
       spend: new RunSpendReader(budgets),
       ownRuns: ownRunViewsOf(container),
+      ownSources: (asked) =>
+        boundOrNull<OwnSourceCheck>(
+          container,
+          AGENT_HARNESS_OWN_SOURCE_CHECK,
+        )?.(asked) ?? Promise.resolve(new Set(asked.recordIds)),
     }),
   );
 };

@@ -119,6 +119,23 @@ class TestAGUIFormatter:
         assert ops["/normalizedAnswer"] == "Hel"
         assert ops["/rawLength"] == 0
 
+    def test_answer_delta_says_when_the_run_reads_as_a_service_agent(self) -> None:
+        self.context.tool_state.update(service_agent=True, user_id="asker", knowledge_user_id="agent")
+        [as_agent] = self.formatter.answer_delta(self.context, chunk="Hel", accumulated="Hel", citations=[])
+        assert as_agent["data"]["asAgent"] is True
+
+        self.context.tool_state["knowledge_user_id"] = "asker"
+        [as_asker] = self.formatter.answer_delta(self.context, chunk="Hel", accumulated="Hel", citations=[])
+        assert "asAgent" not in as_asker["data"]
+
+    def test_answer_final_names_what_was_read_beside_the_snapshot(self) -> None:
+        read = {"recordIds": ["r1"], "complete": True}
+        snapshot, _finished = self.formatter.answer_final(
+            self.context, completion_data={"answer": "42", "citations": [], "sourcesRead": read},
+        )
+        assert snapshot["data"]["sourcesRead"] == read
+        assert "sourcesRead" not in snapshot["data"]["snapshot"]
+
     def test_answer_delta_includes_raw_length_when_given(self) -> None:
         frames = self.formatter.answer_delta(
             self.context, chunk="lo", accumulated="Hello", citations=[], raw_length=12,

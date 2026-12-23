@@ -206,3 +206,5 @@ export const AGENT_HARNESS_SENDER_HISTORY_CHECK =
   'AgentHarnessSenderHistoryCheck';
 /** The conversation module's check of which of a person's own answers their chat shows them now (`OwnAnswerCheck`). */
 export const AGENT_HARNESS_OWN_ANSWER_CHECK = 'AgentHarnessOwnAnswerCheck';
+/** The conversation module's check of which records count as open to a person now for their own answer (`OwnSourceCheck`). */
+export const AGENT_HARNESS_OWN_SOURCE_CHECK = 'AgentHarnessOwnSourceCheck';

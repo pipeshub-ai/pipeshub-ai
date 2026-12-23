@@ -240,7 +240,7 @@ export interface ConnectionLimit {
  * app given no limit). Left unset, the limit is unknown and no provenance is asked for: a folder trail could name
  * folders outside it.
  */
-type Viewer = {
+export type Viewer = {
   userId: string;
   orgId: string;
   connectionLimit?: ConnectionLimit | null;

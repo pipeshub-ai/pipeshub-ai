@@ -64,6 +64,7 @@ import {
   keepRunAlive,
   streamFrameOf,
 } from '../utils/utils';
+import { liveSourcesFor } from '../utils/own-answers';
 import { connectionLimitOf, viewerOf } from '../utils/viewer-redaction';
 import { callerIdentityOf } from '../../../libs/types/caller-identity';
 
@@ -212,6 +213,14 @@ export const firstSendStream = (
         extension: turns.streamFor(req, deps),
         question: turn.userRow,
         frame: streamFrameOf(req),
+        liveSources: liveSourcesFor(
+          appConfig,
+          viewerOf(
+            userId,
+            orgId,
+            'user' in req ? connectionLimitOf(req.user) : undefined,
+          ),
+        ),
         // Provenance (Author, Last modified by) is never stored, so the first answer's citations get the caller's as a
         // fetch and a follow-up's final frame give them.
         finalView: (saved, answerId) =>

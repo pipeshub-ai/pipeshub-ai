@@ -2,6 +2,10 @@ import { createHash } from 'node:crypto';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import type { OwnAnswerCheck } from '../../agent-harness/application/own-answers';
+import {
+  LiveSources,
+  type OwnSourceCheck,
+} from '../../agent-harness/projection/live-sources';
 import type { SenderHistoryCheck } from '../../agent-harness/application/sender-history';
 import { historySender } from '../../agent-harness/domain/session-audience';
 import {
@@ -18,10 +22,12 @@ import {
   givenWithPicks,
   leftOutOfHistory,
   newReadable,
+  readableRecordIds,
   redactMessagesFor,
   redactWithTurns,
   sourcesGivenBy,
   viewerOf,
+  type Viewer,
   type ViewerMessage,
 } from './viewer-redaction';
 
@@ -291,3 +297,38 @@ export const ownAnswerCheck =
     }
     return { shown, absent };
   };
+
+/** One check of what a running answer cites gives up after this. */
+const LIVE_CHECK_MS = 5000;
+
+/** Those of `recordIds` a read of the chat would count as open to `viewer`: theirs to open, or published to them. */
+const openTo = async (
+  appConfig: AppConfig,
+  viewer: Viewer,
+  recordIds: readonly string[],
+): Promise<ReadonlySet<string>> => {
+  const { ids, published } = await readableRecordIds(
+    appConfig,
+    viewer,
+    [...recordIds],
+    [],
+    newReadable(),
+    LIVE_CHECK_MS,
+  );
+  return new Set(
+    recordIds.filter((id) => ids.has(id) || published?.has(id) === true),
+  );
+};
+
+/** `OwnSourceCheck` as a read of the chat answers it. What could not be checked is left out. */
+export const ownSourceCheck =
+  (appConfig: () => AppConfig): OwnSourceCheck =>
+  ({ orgId, userId, recordIds }) =>
+    openTo(appConfig(), viewerOf(userId, orgId), recordIds);
+
+/** What `viewer`, the asker of a turn, can open of the sources its answer names, for the turn's own stream. */
+export const liveSourcesFor = (
+  appConfig: AppConfig,
+  viewer: Viewer,
+): LiveSources =>
+  new LiveSources((recordIds) => openTo(appConfig, viewer, recordIds));

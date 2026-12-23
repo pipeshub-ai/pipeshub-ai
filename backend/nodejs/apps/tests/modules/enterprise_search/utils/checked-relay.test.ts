@@ -1,0 +1,149 @@
+import 'reflect-metadata'
+import { expect } from 'chai'
+import sinon from 'sinon'
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
+import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { resetActiveRunsForTests } from '../../../../src/modules/enterprise_search/utils/active-runs'
+import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { appConfig, delta, finalAnswer, flows, RUN, startStream } from '../controller/streaming-flows'
+import { settle, type FakeSSEResponse } from '../controller/chat-test-harness'
+
+const cite = (recordId: string, chunkIndex: number) => ({
+  content: `TEXT-${recordId}`,
+  chunkIndex,
+  citationType: 'vectordb|document',
+  metadata: { recordId, recordName: `NAME-${recordId}` },
+})
+const KEPT = cite('kept', 1)
+const LOST = cite('lost', 2)
+const placeOf = (chunkIndex: number) => ({ chunkIndex, unavailable: true })
+
+/** The AI backend's numbered copy of the answer so far. */
+const numbered = (answer: string, citations: unknown[], extra: Record<string, unknown> = {}) => ({
+  runId: RUN,
+  delta: [
+    { op: 'replace', path: '/citations', value: citations },
+    { op: 'replace', path: '/normalizedAnswer', value: answer },
+  ],
+  ...extra,
+})
+const closing = (citations: unknown[], extra: Record<string, unknown> = {}) => ({
+  runId: RUN,
+  snapshot: { final: true, answer: 'Both.', citations, parts: [{ type: 'tool', toolCallId: 'c1', resultSummary: 'TEXT-step' }] },
+  sourcesRead: { recordIds: ['kept', 'lost'], complete: true },
+  ...extra,
+})
+const citationsOf = (res: FakeSSEResponse) =>
+  res.eventsOf('STATE_DELTA').map((e) => (e.data.delta as Array<Record<string, unknown>>).find((op) => op.path === '/citations')?.value)
+const closingState = (res: FakeSSEResponse) => res.eventsOf('STATE_SNAPSHOT').at(-1)?.data.snapshot as Record<string, unknown>
+
+describe('the sources a running answer names to its asker', () => {
+  /** What the asker can open now, or the status of a check that fails. */
+  let open: string[] | number
+  let asked: string[][]
+
+  beforeEach(() => {
+    registerAppUpstreams(appConfig)
+    resetActiveRunsForTests()
+    accessCheckBreakers.reset()
+    open = ['kept', 'lost']
+    asked = []
+  })
+  afterEach(() => {
+    registerUpstreams({})
+    resetActiveRunsForTests()
+    accessCheckBreakers.reset()
+    sinon.restore()
+  })
+
+  const start = async (flow: (typeof flows)[number]) => {
+    const run = await startStream(flow, undefined, (ai) => {
+      ai.replyWith(/\/chat\/records\/access/, ({ body }) => {
+        const ids = (body.recordIds as string[] | undefined) ?? []
+        asked.push(ids)
+        if (typeof open === 'number') return { status: open, body: {} }
+        const can = open
+        return { status: 200, body: { accessible: ids.filter((id) => can.includes(id)), accessibleUrls: [], unmatchedUrls: [] } }
+      })
+    })
+    // What the turn asked before it streamed is not the frames' doing.
+    asked = []
+    return run
+  }
+
+  for (const flow of flows) {
+    it(`${flow.name}: a source closed to them before the answer cites it is in no frame, the closing state included; the other one is`, async () => {
+      open = ['kept']
+      const run = await start(flow)
+      run.ai.send('TEXT_MESSAGE_CONTENT', delta('Both.'))
+      run.ai.send('STATE_DELTA', numbered('Both.', [KEPT, LOST]))
+      await settle(20)
+      run.ai.send('STATE_SNAPSHOT', closing([KEPT, LOST]))
+      run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
+      run.ai.finish()
+      await run.res.ended
+      expect(citationsOf(run.res)).to.deep.equal([[KEPT, placeOf(2)]])
+      expect(closingState(run.res)).to.deep.equal({ final: true, answer: 'Both.', citations: [KEPT, placeOf(2)] })
+      expect(run.res.body).to.not.match(/TEXT-lost|NAME-lost|TEXT-step|sourcesRead/)
+    })
+
+    it(`${flow.name}: the closing state asks again: what was open as the answer was written may not be any more`, async () => {
+      const run = await start(flow)
+      run.ai.send('STATE_DELTA', numbered('Both.', [KEPT, LOST]))
+      await settle(20)
+      open = ['kept']
+      run.ai.send('STATE_SNAPSHOT', closing([KEPT, LOST]))
+      run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
+      run.ai.finish()
+      await run.res.ended
+      expect(citationsOf(run.res)).to.deep.equal([[KEPT, LOST]])
+      expect(closingState(run.res).citations).to.deep.equal([KEPT, placeOf(2)])
+    })
+
+    it(`${flow.name}: with every source open the frames go on as they came, in order, with one check for a list that repeats`, async () => {
+      const run = await start(flow)
+      run.ai.send('STATE_DELTA', numbered('Bo', [KEPT]))
+      run.ai.send('TEXT_MESSAGE_CONTENT', delta('Bo'))
+      run.ai.send('STATE_DELTA', numbered('Both', [KEPT]))
+      run.ai.send('TEXT_MESSAGE_CONTENT', delta('th.'))
+      run.ai.send('STATE_SNAPSHOT', closing([KEPT]))
+      await settle(20)
+      expect(asked).to.deep.equal([['kept'], ['kept', 'lost']])
+      run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
+      run.ai.finish()
+      await run.res.ended
+      const types = ['STATE_DELTA', 'TEXT_MESSAGE_CONTENT', 'STATE_SNAPSHOT', 'RUN_FINISHED']
+      expect(run.res.events().map((e) => e.event).filter((type) => types.includes(type))).to.deep.equal([
+        'STATE_DELTA', 'TEXT_MESSAGE_CONTENT', 'STATE_DELTA', 'TEXT_MESSAGE_CONTENT', 'STATE_SNAPSHOT', 'RUN_FINISHED',
+      ])
+      expect(citationsOf(run.res)).to.deep.equal([[KEPT], [KEPT]])
+      expect(closingState(run.res).parts).to.have.length(1)
+      expect(run.res.writesAfterEnd).to.equal(0)
+    })
+
+    it(`${flow.name}: a check that fails leaves the places empty and the words go on`, async () => {
+      const run = await start(flow)
+      open = 503
+      run.ai.send('STATE_DELTA', numbered('Both.', [KEPT]))
+      run.ai.send('TEXT_MESSAGE_CONTENT', delta('Both.'))
+      run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
+      run.ai.finish()
+      await run.res.ended
+      expect(citationsOf(run.res)).to.deep.equal([[placeOf(1)]])
+      expect(run.res.eventsOf('TEXT_MESSAGE_CONTENT').map((e) => e.data.delta)).to.deep.equal(['Both.'])
+    })
+
+    it(`${flow.name}: what a service agent read is shown as it was found, and the frames don't say so`, async () => {
+      open = []
+      const run = await start(flow)
+      run.ai.send('STATE_DELTA', numbered('Both.', [KEPT], { asAgent: true }))
+      await settle(20)
+      expect(asked).to.deep.equal([])
+      expect(citationsOf(run.res)).to.deep.equal([[KEPT]])
+      expect(run.res.body).to.not.include('asAgent')
+      run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
+      run.ai.finish()
+      await run.res.ended
+    })
+  }
+})

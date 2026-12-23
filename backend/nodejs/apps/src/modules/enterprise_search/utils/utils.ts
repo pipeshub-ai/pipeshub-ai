@@ -148,6 +148,7 @@ import {
   withoutSourcesRead,
 } from '../services/conversation/privacy/label';
 import { StreamRelay } from './relay-events';
+import type { CheckedRelay } from './checked-relay';
 import { createUnitOfWork } from '../../../libs/repositories/doc-store';
 import type { Tx } from '../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
@@ -3792,6 +3793,7 @@ export const handleRegenerationStreamData = (
   run?: TurnRun,
   trackWrite?: (write: Promise<void>) => void,
   answer?: TurnAnswerHooks,
+  checked?: CheckedRelay,
 ): string => {
   const chunkStr = chunk.toString();
   let newBuffer = buffer + chunkStr;
@@ -4032,7 +4034,9 @@ export const handleRegenerationStreamData = (
     }
   }
 
-  if (filteredChunk) {
+  if (checked) {
+    checked.send(filteredChunk, relay);
+  } else if (filteredChunk) {
     res.write(filteredChunk);
     (res as typeof res & { flush?: () => void }).flush?.();
   }

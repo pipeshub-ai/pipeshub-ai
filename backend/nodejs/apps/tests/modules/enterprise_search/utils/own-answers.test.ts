@@ -5,7 +5,7 @@ import { setConversationRepository } from '../../../../src/libs/repositories/con
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
-import { ownAnswerCheck, senderHistoryCheck } from '../../../../src/modules/enterprise_search/utils/own-answers'
+import { ownAnswerCheck, ownSourceCheck, senderHistoryCheck } from '../../../../src/modules/enterprise_search/utils/own-answers'
 import { OwnRunViews } from '../../../../src/modules/agent-harness/application/own-answers'
 import type { HarnessRun } from '../../../../src/modules/agent-harness/domain/execution'
 import { InMemoryExecutionStore } from '../../../../src/modules/agent-harness/adapters/in-memory-execution-store'
@@ -81,6 +81,7 @@ describe("the harness's checks of a person's own answers", () => {
   /** Deleted, whether it is in the trash or gone: the access service says them apart from what is closed. */
   let trashed: string[]
   let accessStatus: number
+  let backend: FakeAIBackend
   /** The chat's own fields beside its owner. */
   let chat: Record<string, unknown>
   let chatId: string
@@ -95,7 +96,7 @@ describe("the harness's checks of a person's own answers", () => {
     accessStatus = 200
     accessCheckBreakers.reset()
     registerAppUpstreams(appConfig)
-    const backend = new FakeAIBackend()
+    backend = new FakeAIBackend()
     backend.install()
     backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) => ({
       status: accessStatus,
@@ -550,6 +551,28 @@ describe("the harness's checks of a person's own answers", () => {
       rows = [ask(1, 'budget?'), answer(2, FACT, { citations: [cite('rec-1')] })]
       expect(await history({ orgId: OTHER_ORG })).to.equal(null)
       expect(await history({ actorId: CAROL })).to.equal(null)
+    })
+  })
+
+  describe('which sources of an answer still being written are open to them', () => {
+    const openNow = async (over: Record<string, unknown> = {}) => [
+      ...(await ownSourceCheck(() => appConfig)({ orgId: ORG, userId: DANA, recordIds: ['rec-1', 'rec-2', 'rec-3'], ...over })),
+    ]
+
+    it('those they can open and those published to them; none when it cannot be asked', async () => {
+      readable = ['rec-1']
+      published = ['rec-2']
+      expect(await openNow()).to.deep.equal(['rec-1', 'rec-2'])
+      accessStatus = 503
+      expect(await openNow()).to.deep.equal([])
+    })
+
+    it('is asked as that person of that org', async () => {
+      readable = ['rec-1']
+      await openNow({ orgId: OTHER_ORG, userId: CAROL })
+      const { authorization = '' } = backend.calls.at(-1)?.headers ?? {}
+      const claims = JSON.parse(Buffer.from(authorization.split('.')[1] ?? '', 'base64url').toString()) as Record<string, unknown>
+      expect(claims).to.include({ orgId: OTHER_ORG, userId: CAROL })
     })
   })
 

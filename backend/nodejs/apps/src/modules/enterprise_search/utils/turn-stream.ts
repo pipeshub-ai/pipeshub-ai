@@ -65,6 +65,8 @@ import {
 } from './utils';
 import { stripModelAuthoredMarkers } from './answer-markers';
 import { StreamRelay } from './relay-events';
+import { CheckedRelay } from './checked-relay';
+import type { LiveSources } from '../../agent-harness/projection/live-sources';
 import {
   withoutLabelFields,
   withoutSourcesRead,
@@ -677,6 +679,8 @@ export interface TurnStreamOptions {
    * follow-up's does; a new conversation's final frame carries the conversation and `meta` alone.
    */
   countRecordsUsed?: boolean;
+  /** What the asker can open of the sources the frames name; absent, the frames name them unchecked. */
+  liveSources?: LiveSources;
   /** The saved conversation as the final frame shows it to the caller, given the new answer's id; absent, as saved. */
   finalView?: (
     conversation: Record<string, unknown>,
@@ -763,8 +767,13 @@ export class TurnStreamPump {
   private live?: LiveAnswer;
   /** Decides what of each AI-backend frame the browser gets. */
   private readonly relay = new StreamRelay(extensionRelays);
+  private readonly checked: CheckedRelay;
 
   constructor(private readonly o: TurnStreamOptions) {
+    this.checked = new CheckedRelay((text) => {
+      o.res.write(text);
+      flushResponse(o.res);
+    }, o.liveSources);
     this.live = o.extension?.liveAnswer?.(o.run, o.conversation);
     if (this.live) this.content.followNumberedCopies();
   }
@@ -987,10 +996,7 @@ export class TurnStreamPump {
     for (const event of events) {
       if (event.trim() !== '') forward += this.handleEvent(event);
     }
-    if (forward !== '') {
-      this.o.res.write(forward);
-      flushResponse(this.o.res);
-    }
+    this.checked.send(forward, this.relay);
   }
 
   /** What of the frame goes on to the browser: only events, names and fields the relay knows; '' for nothing. */
@@ -1385,7 +1391,9 @@ export class TurnStreamPump {
 
   private end(frame: string): void {
     this.stopWatching();
-    if (frame !== '') this.o.res.write(frame);
-    this.o.res.end();
+    this.checked.after(() => {
+      if (frame !== '') this.o.res.write(frame);
+      this.o.res.end();
+    });
   }
 }
