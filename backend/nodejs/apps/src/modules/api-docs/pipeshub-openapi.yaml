@@ -58087,7 +58087,8 @@ paths:
         This endpoint returns only conversations where `isArchived: true` and `archivedBy`
         is set. Results include conversations the caller owns and those shared with them
         (`isShared` and the caller listed in `sharedWith`). Deleted and agent
-        conversations are never listed. Each item carries its `messages`.
+        conversations are never listed. Each item carries its `messages`. On rows
+        the caller does not own, `sharedWith` is left out.
 
         **Filtering and sorting:**
 
@@ -58559,6 +58560,7 @@ paths:
         output), across both assistant (`Conversation`) and agent (`AgentConversation`) archived
         collections. A conversation shared with the caller matches by title alone.
         Results are merged server-side and sorted by `lastActivityAt` descending.
+        On rows the caller does not own, `sharedWith` is left out.
 
         **Search parameter:**
 
@@ -66140,7 +66142,8 @@ paths:
       description: |
         Paginated list of the caller's archived conversations for the given agent
         key. The `agentKey` is matched against the stored conversations only; the
-        agent itself is not looked up.
+        agent itself is not looked up. On rows the caller does not own, `sharedWith`
+        is left out.
 
         The query is strict: a parameter not listed here is refused with `400`
         (`VALIDATION_ERROR` on `query`, "These fields aren't accepted here").
