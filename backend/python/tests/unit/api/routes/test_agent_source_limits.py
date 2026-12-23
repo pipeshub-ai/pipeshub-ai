@@ -3,12 +3,16 @@ limit, narrows it or removes the source; anything else gets one answer, the same
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.modules.agents.service.agent_service import AgentService, AgentWriteHooks
+from app.modules.agents.service.models import AgentActor, AgentPatch
 from tests.support.agent_routes import (
     AGENTS,
     PERMISSION,
@@ -308,6 +312,59 @@ def test_an_agent_whose_limit_was_removed_meanwhile_is_not_turned_into_a_service
     assert not graph.nodes[AGENTS][agent].get("isServiceAccount")
     assert client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json=body).status_code == 200
     assert graph.nodes[AGENTS][agent]["isServiceAccount"] is True
+
+
+@pytest.mark.parametrize("sent", [{}, {"records": ["f1", "open-item"]}], ids=["whole", "wider"])
+def test_a_save_under_way_does_not_widen_an_agent_that_lost_its_account_meanwhile(
+    client: TestClient, graph: InMemoryGraph, sent: dict[str, Any],
+) -> None:
+    graph.let_open("alice", "open-item")
+    agent = _agent(graph, "sa-bound", "drive-team", {"records": ["f1"]})
+    _meanwhile(graph, lambda: graph.nodes[AGENTS][agent].update(serviceAccountUserId=None))
+
+    assert _save(client, agent, "drive-team", sent) == CHANGED
+    assert _knowledge(graph, agent) == {"drive-team": {"records": ["f1"]}}
+
+
+@pytest.mark.parametrize("account", [None, "u-svc2"], ids=["removed", "another"])
+def test_the_account_is_not_changed_when_the_sources_were_meanwhile(
+    client: TestClient, graph: InMemoryGraph, account: str | None,
+) -> None:
+    graph.add_node(USERS_COLL, {"_key": "k-svc2", "userId": "u-svc2", "orgId": "org-1", "kind": "service", "isActive": True})
+    agent = _agent(graph, "sa-bound", "drive-team", {"records": ["f1"]})
+    _meanwhile(graph, lambda: _store_limit(graph, agent, "drive-team", {}))
+
+    def choose() -> tuple[int, str]:
+        response = client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json={"serviceAccountUserId": account})
+        return response.status_code, str(response.json().get("detail"))
+    with patch("app.api.routes.agent._only_an_administrator_may_bind", new_callable=AsyncMock):
+        assert choose() == CHANGED
+        assert graph.nodes[AGENTS][agent]["serviceAccountUserId"] == "u-svc"
+        assert choose()[0] == 200
+    assert graph.nodes[AGENTS][agent].get("serviceAccountUserId") == account
+
+
+async def test_a_cancelled_save_does_not_leave_the_agent_locked(graph: InMemoryGraph) -> None:
+    agent = _agent(graph, "sa", "kb-bob", STORED)
+    real = graph.get_agent
+
+    async def cancelled(*args: Any, transaction: str | None = None, **kwargs: Any) -> Any:  # noqa: ANN401 - the provider's arguments
+        if transaction:
+            raise asyncio.CancelledError
+        return await real(*args, **kwargs)
+    graph.get_agent = cancelled
+
+    async def closed(source_ids: list[str]) -> list[str]:
+        return source_ids
+    service = AgentService(graph, MagicMock(), logging.getLogger("test"), hooks=AgentWriteHooks(closed_sources=closed))
+    with pytest.raises(asyncio.CancelledError):
+        await service.update(
+            AgentActor(user_key=user_key("alice"), user_id="u-alice", org_id="org-1"), agent,
+            AgentPatch.model_validate({"knowledge": [{"connectorId": "kb-bob", "filters": STORED}]}),
+        )
+
+    assert graph.rolled_back == ["txn-1"]
+    assert _knowledge(graph, agent) == {"kb-bob": STORED}
 
 
 @pytest.mark.parametrize(("conflicts", "status"), [(0, 200), (2, 200), (99, 409)])

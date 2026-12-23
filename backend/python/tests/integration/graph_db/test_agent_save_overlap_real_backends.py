@@ -58,5 +58,17 @@ async def test_a_save_does_not_widen_an_agent_turned_into_a_service_agent_meanwh
     await cases.check_a_save_does_not_widen_an_agent_turned_into_a_service_agent_meanwhile(agent)
 
 
+async def test_a_save_does_not_widen_an_agent_that_lost_its_account_meanwhile(agent: cases.Agent) -> None:
+    await cases.check_a_save_does_not_widen_an_agent_that_lost_its_account_meanwhile(agent)
+
+
+async def test_the_account_is_not_removed_when_a_source_was_added_meanwhile(agent: cases.Agent) -> None:
+    await cases.check_the_account_is_not_removed_when_a_source_was_added_meanwhile(agent)
+
+
+async def test_the_account_is_removed_from_an_unchanged_agent(agent: cases.Agent) -> None:
+    await cases.check_the_account_is_removed_from_an_unchanged_agent(agent)
+
+
 async def test_the_later_save_waits_and_reads_what_the_earlier_one_left(agent: cases.Agent) -> None:
     await cases.check_the_later_save_waits_and_reads_what_the_earlier_one_left(agent)

@@ -39,7 +39,7 @@ class Agent:
         self.owner, self.key, self.source = f"owner-{run}", f"agent-{run}", f"source-{run}"
         self.saved = 0
 
-    async def seed(self, *, service: bool) -> None:
+    async def seed(self, *, service: bool, account: str | None = None, source: bool = True) -> None:
         now = get_epoch_timestamp_in_ms()
         await self.graph.batch_upsert_nodes(
             [{"_key": self.org, "accountType": "individual", "isActive": True, "name": "overlap"}], ORGS)
@@ -48,12 +48,13 @@ class Agent:
               "isActive": True}], USERS)
         await self.graph.batch_upsert_nodes(
             [{"_key": self.key, "name": "agent", "description": "d", "startMessage": "s", "systemPrompt": "p", "models": [],
-              "isServiceAccount": service, "createdBy": self.owner, "createdAtTimestamp": now, "updatedAtTimestamp": now,
+              "isServiceAccount": service, "serviceAccountUserId": account, "createdBy": self.owner, "createdAtTimestamp": now, "updatedAtTimestamp": now,
               "isDeleted": False}], AGENTS)
         await self.graph.batch_create_edges(
             [{"from_id": self.owner, "from_collection": USERS, "to_id": self.key, "to_collection": AGENTS, "type": "USER",
               "role": "OWNER", "createdAtTimestamp": now, "updatedAtTimestamp": now}], PERMISSION)
-        await self.store_source({})
+        if source:
+            await self.store_source({})
 
     async def store_source(self, limit: dict[str, Any], transaction: str | None = None) -> None:
         """The source as a save stores it: under a new key, the old one gone."""
@@ -86,15 +87,22 @@ class Agent:
     def service(self) -> AgentService:
         async def closed(source_ids: list[str]) -> list[str]:
             return source_ids
+
+        async def administers(**_: object) -> None:
+            """The caller may choose the account."""
         # The source is one the editor can't open: the service's own rule leaves it as it is.
         return AgentService(
-            self.graph, MagicMock(), logging.getLogger("agent-save-overlap-it"), hooks=AgentWriteHooks(closed_sources=closed),
+            self.graph, MagicMock(), logging.getLogger("agent-save-overlap-it"), admin_check=administers,
+            hooks=AgentWriteHooks(closed_sources=closed),
         )
 
     async def save(self, limit: dict[str, Any]) -> None:
+        await self.update({"knowledge": [{"connectorId": self.source, "filters": limit}]})
+
+    async def update(self, body: dict[str, Any]) -> None:
         await self.service().update(
             AgentActor(user_key=self.owner, user_id=f"uid-{self.owner}", org_id=self.org), self.key,
-            AgentPatch.model_validate({"knowledge": [{"connectorId": self.source, "filters": limit}]}),
+            AgentPatch.model_validate(body),
         )
 
 
@@ -135,6 +143,34 @@ async def check_a_save_does_not_widen_an_agent_turned_into_a_service_agent_meanw
     stored = await agent.graph.get_document(agent.key, AGENTS)
     assert stored
     assert stored["isServiceAccount"] is True
+
+
+async def check_a_save_does_not_widen_an_agent_that_lost_its_account_meanwhile(agent: Agent) -> None:
+    await agent.seed(service=True, account="svc")
+    await agent.save(LIMITED)
+
+    async def unbind() -> None:
+        assert await agent.graph.update_node(agent.key, AGENTS, {"serviceAccountUserId": None})
+    with _before_the_sources_are_written(agent.graph, unbind), pytest.raises(AgentChangedError):
+        await agent.save({"records": []})
+    assert await agent.limits() == [LIMITED]
+
+
+async def check_the_account_is_not_removed_when_a_source_was_added_meanwhile(agent: Agent) -> None:
+    await agent.seed(service=True, account="svc", source=False)
+    with _before_the_sources_are_written(agent.graph, lambda: agent.store_source({})), pytest.raises(AgentChangedError):
+        await agent.update({"serviceAccountUserId": None})
+    stored = await agent.graph.get_document(agent.key, AGENTS)
+    assert stored
+    assert stored["serviceAccountUserId"] == "svc"
+
+
+async def check_the_account_is_removed_from_an_unchanged_agent(agent: Agent) -> None:
+    await agent.seed(service=True, account="svc", source=False)
+    await agent.update({"serviceAccountUserId": None})
+    stored = await agent.graph.get_document(agent.key, AGENTS)
+    assert stored
+    assert stored.get("serviceAccountUserId") is None
 
 
 async def check_the_later_save_waits_and_reads_what_the_earlier_one_left(agent: Agent) -> None:

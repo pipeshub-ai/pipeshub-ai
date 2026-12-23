@@ -95,6 +95,11 @@ _LOCK_ATTEMPTS = 6
 _LOCK_DELAY_SECONDS = 0.05
 
 
+def _account(agent: dict[str, Any]) -> str:
+    """The account the agent searches as; empty when it has none."""
+    return str(agent.get("serviceAccountUserId") or "").strip()
+
+
 def _knowledge_keys(agent: dict[str, Any]) -> set[str]:
     """What tells one saved list of sources from another: every save of the sources stores them under new keys."""
     return {str(k.get("_key")) for k in agent.get("knowledge") or [] if isinstance(k, dict)}
@@ -904,11 +909,10 @@ class AgentService:
 
         # Update agent document
         # Persist update (use original body to avoid changing storage format)
-        # Turning the agent into a service agent is written below, with its sources. Saying again what the agent
-        # already is, or searches as, writes nothing: a save that read a plain agent must not turn it back.
-        account_fields = {"isServiceAccount"}
-        if converting or (body.get("serviceAccountUserId") or None) == (agent.get("serviceAccountUserId") or None):
-            account_fields.add("serviceAccountUserId")
+        # What the agent is and which account it searches as are written below, with its sources. Saying again what
+        # is stored writes nothing: a save that read a plain agent must not turn it back.
+        account_fields = {"isServiceAccount", "serviceAccountUserId"}
+        rebinding = "serviceAccountUserId" in body and _account(body) != _account(agent)
         result = await graph_provider.update_agent(
             agent_id, {k: v for k, v in body.items() if k not in account_fields}, user_key, org_key,
         )
@@ -1125,7 +1129,7 @@ class AgentService:
         # Update knowledge if provided in request (even if empty array - means delete all).
         # The checks above hold for the agent as it was read, so it is read again here, where
         # no other save can change it before this one commits.
-        if "knowledge" in body or converting:
+        if "knowledge" in body or converting or rebinding:
             transaction_id = None
             new_knowledge_keys: list[str] = []
             deleted_old_ids: list[str] = []
@@ -1140,10 +1144,11 @@ class AgentService:
                 if (
                     not current
                     or bool(current.get("isServiceAccount")) != bool(agent.get("isServiceAccount"))
+                    or _account(current) != _account(agent)
                     or (final_service_account and _knowledge_keys(current) != _knowledge_keys(agent))
                 ):
                     raise AgentChangedError
-                if converting:
+                if converting or rebinding:
                     ensure_written(await graph_provider.update_node(
                         agent_id, CollectionNames.AGENT_INSTANCES.value,
                         {k: v for k, v in body.items() if k in account_fields}, transaction=transaction_id,
@@ -1196,7 +1201,7 @@ class AgentService:
                 await graph_provider.commit_transaction(transaction_id)
                 transaction_id = None
 
-            except Exception:
+            except BaseException:  # a cancelled request too: the agent must not stay locked
                 if transaction_id:
                     try:
                         await graph_provider.rollback_transaction(transaction_id)
