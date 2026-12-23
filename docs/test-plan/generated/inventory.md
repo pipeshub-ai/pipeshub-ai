@@ -4606,6 +4606,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/utils/__tests__/background-finish.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/bgui13-cited-answer.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/build-chat-artifact.test.ts` unit
+- `frontend/app/(main)/chat/utils/__tests__/check-sources.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/code-download.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/composer-draft.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/date-refusal.test.ts` unit
