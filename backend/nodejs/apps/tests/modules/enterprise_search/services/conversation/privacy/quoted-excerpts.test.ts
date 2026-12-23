@@ -171,7 +171,8 @@ describe('quoted words a reader is given', () => {
 
     it('a note is read without its quote, and a row read with no id too', async () => {
       const note = question(quoting, DANA, { messageType: 'note' })
-      const { _id, ...noId } = question(quoting)
+      const noId = question(quoting)
+      delete noId._id
       const rows = await read(BOB, [note, noId], session)
       expect(rows.map((r) => r.content)).to.deep.equal(['Is this right?', 'Is this right?'])
     })
