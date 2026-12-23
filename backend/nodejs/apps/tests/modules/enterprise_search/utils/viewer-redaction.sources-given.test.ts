@@ -76,7 +76,19 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await verdict(DANA, settled('rec-1'), over)).to.equal(undefined)
   })
 
-  it('more than could be kept: unconfirmed for its asker too', async () => {
+  it('more than could be kept: its asker reads it while the earlier answers of the chat show; nobody else does', async () => {
+    const over = { citations: [cite('rec-2')], sourcesRead: { recordIds: ['rec-2'], complete: true }, sourcesGiven: { recordIds: [], readCut: true, tooMany: true, complete: false } }
+    const rows = [ask(1), answer(2, { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE }), ask(3), answer(4, over)]
+    const seen = async (who: string, known: Readable) => (await view(who, known, ...rows)).map((m) => (m as { answerHidden?: unknown }).answerHidden)
+    expect(await seen(DANA, settled('rec-1', 'rec-2'))).to.deep.equal([undefined, undefined, undefined, undefined])
+    expect(await seen(DANA, settled('rec-2'))).to.deep.equal([undefined, LOST, undefined, UNCONFIRMED])
+    expect(await seen(CAROL, settled('rec-1', 'rec-2'))).to.deep.equal([undefined, undefined, undefined, UNCONFIRMED])
+    const told = async (known: Readable) => (await historyForModel(appConfig, viewerOf(DANA, ORG), rows, known)).map((m) => m.content)
+    expect(await told(settled('rec-2'))).to.deep.equal(['q', '', 'q', ''])
+    expect(await told(settled('rec-1', 'rec-2'))).to.deep.equal(['q', 'answer 2', 'q', 'answer 4'])
+  })
+
+  it('something it was given could not be named: unconfirmed for its asker too', async () => {
     const over = { sourcesRead: NONE, sourcesGiven: { recordIds: [], readCut: true, complete: false } }
     for (const who of [DANA, CAROL]) expect(await verdict(who, settled('rec-1'), over)).to.deep.equal(UNCONFIRMED)
   })

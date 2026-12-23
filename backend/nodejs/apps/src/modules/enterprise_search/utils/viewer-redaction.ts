@@ -1412,7 +1412,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       urls.push(
         ...(given.urls ?? []).filter((url) => !readable.unmatched.has(url)),
       );
-      if (!given.complete || (given.readCut === true && ofAnother(m)))
+      // Too many to keep: its asker is judged by their chat's earlier answers (`mayRepeat`).
+      const byChat = given.tooMany === true && !ofAnother(m);
+      if (
+        (!given.complete && !byChat) ||
+        (given.readCut === true && ofAnother(m))
+      )
         unknown = true;
     }
     return { ids, urls, unknown, denied };
@@ -1503,15 +1508,16 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         fresh?.(m) !== true);
     return unconfirmed ? ANSWER_UNCONFIRMED : null;
   });
-  // The viewer's own answer from before `sourcesGiven` was stored, which names no source or can't say what its run read:
-  // it may repeat what an answer of theirs before it said, so it is unconfirmed once one of those is hidden from them.
+  // The viewer's own answer from before `sourcesGiven` was stored, which names no source or can't say what its run read,
+  // and one given more than could be kept: it may repeat what an answer of theirs before it said, so it is unconfirmed once one of those is hidden from them.
   const mayRepeat = (m: M): boolean =>
     isAnswer(m) &&
     !ofAnother(m) &&
     fresh?.(m) !== true &&
-    givenOf(m) === undefined &&
-    ((m.citations ?? []).length === 0 ||
-      ((m as { sourcesRead?: unknown }).sourcesRead ?? null) === null) &&
+    (givenOf(m)?.tooMany === true ||
+      (givenOf(m) === undefined &&
+        ((m.citations ?? []).length === 0 ||
+          ((m as { sourcesRead?: unknown }).sourcesRead ?? null) === null))) &&
     ((m.content ?? '') !== '' || (m.parts ?? []).length > 0) &&
     // A bare error is the product's own words.
     !(m.messageType === 'error' && (m.parts ?? []).length === 0);
@@ -2391,13 +2397,15 @@ const readGiven = (row: HistoryRow): string[] =>
 
 /**
  * Whether an answer after one that was left out may repeat it: its list says it was given what a lost source was read
- * for. One that names no source of its own may also where it can't say what it was given.
+ * for, or was given more than could be kept. One that names no source of its own may also where it can't say what it was
+ * given.
  */
 const mayRepeatLost = (
   row: HistoryRow,
   closed: ReadonlySet<string>,
 ): boolean => {
   const given = parseSourcesGiven(row.sourcesGiven);
+  if (given?.tooMany === true) return true;
   if ((given?.read ?? []).some((id) => closed.has(id))) return true;
   return (row.citations ?? []).length === 0 && given?.complete !== true;
 };

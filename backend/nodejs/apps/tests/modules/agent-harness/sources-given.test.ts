@@ -27,13 +27,24 @@ describe('the sources of the earlier answers an answer was given', () => {
     expect(joinSourcesGiven([{ recordIds: ['a'], complete: true }, { recordIds: [], complete: false }]).complete).to.equal(false);
   });
 
-  it('past the cap none is kept and the answer is unknown to everyone, never open', () => {
+  it('past the cap none is kept, and that is said; unknown to everyone else, and to all where something unnamed is among them', () => {
     expect(joinSourcesGiven([{ recordIds: ids(MAX_SOURCES_GIVEN), complete: true }]).complete).to.equal(true);
     expect(joinSourcesGiven([{ recordIds: ids(MAX_SOURCES_GIVEN + 1), complete: true }])).to.deep.equal({
       recordIds: [],
       readCut: true,
+      tooMany: true,
       complete: false,
     });
+    const over = joinSourcesGiven([{ recordIds: ids(MAX_SOURCES_GIVEN + 1), complete: true }]);
+    // The next answer keeps saying so, beside what it can still name.
+    expect(joinSourcesGiven([over, { recordIds: ['a'], complete: true }])).to.deep.equal({ recordIds: ['a'], readCut: true, tooMany: true, complete: false });
+    expect(parseSourcesGiven(JSON.parse(JSON.stringify(over)))).to.deep.equal(over);
+    expect(sourcesGivenToOthers(over)).to.deep.equal({ recordIds: [], complete: false });
+    for (const parts of [
+      [over, { recordIds: [], complete: false }],
+      [{ recordIds: ids(MAX_SOURCES_GIVEN + 1), complete: false }],
+    ])
+      expect(joinSourcesGiven(parts)).to.not.have.property('tooMany');
   });
 
   it('too many that count for others only: unknown to others, still known to the asker', () => {

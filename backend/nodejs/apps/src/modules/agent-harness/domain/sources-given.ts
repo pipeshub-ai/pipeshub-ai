@@ -21,11 +21,16 @@ export interface SourcesGiven {
    * keep): the answer is unconfirmed for everyone but its asker.
    */
   readCut?: true;
+  /**
+   * Set beside `complete: false` when that is only because there were too many to keep. Its asker is then judged by the
+   * earlier answers of their chat, as an answer from before these were kept is: the answer goes once one of those does.
+   */
+  tooMany?: true;
   /** False when the run was given a source these do not name: the answer is then unconfirmed for every reader. */
   complete: boolean;
 }
 
-/** Ids and addresses an answer keeps at most; past it none is kept and the answer is unconfirmed. */
+/** Ids and addresses an answer keeps at most; past it none is kept (`tooMany`), and it is unconfirmed for others. */
 export const MAX_SOURCES_GIVEN = 2000;
 /** Ids kept at most of what counts for everyone but the asker (`read`). */
 export const MAX_READ_GIVEN = 1000;
@@ -49,8 +54,18 @@ export function joinSourcesGiven(
   const recordIds = sorted(all.flatMap((part) => part.recordIds));
   const urls = sorted(all.flatMap((part) => part.urls ?? []));
   const picked = sorted(all.flatMap((part) => part.picked ?? []));
-  if (recordIds.length + urls.length + picked.length > MAX_SOURCES_GIVEN)
-    return { recordIds: [], readCut: true, complete: false };
+  const isOver =
+    recordIds.length + urls.length + picked.length > MAX_SOURCES_GIVEN;
+  const tooMany =
+    (isOver || all.some((part) => part.tooMany === true)) &&
+    all.every((part) => part.complete || part.tooMany === true);
+  if (isOver)
+    return {
+      recordIds: [],
+      readCut: true,
+      ...(tooMany && { tooMany }),
+      complete: false,
+    };
   const used = new Set(recordIds);
   const read = sorted(
     all.flatMap((part) => part.read ?? []).filter((id) => !used.has(id)),
@@ -62,6 +77,7 @@ export function joinSourcesGiven(
     ...(urls.length > 0 && { urls }),
     ...(picked.length > 0 && { picked }),
     ...(cut ? { readCut: true as const } : read.length > 0 && { read }),
+    ...(tooMany && { tooMany }),
     complete: all.every((part) => part.complete),
   };
 }
@@ -87,6 +103,8 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
     ...(picked.length > 0 && { picked }),
     ...(read.length > 0 && { read }),
     ...(given.readCut === true && { readCut: true as const }),
+    ...(given.tooMany === true &&
+      given.complete !== true && { tooMany: true as const }),
     complete: given.complete === true,
   };
 }
@@ -117,7 +135,8 @@ export function withSourcesLeft(
 export function sourcesGivenToOthers(value: unknown): SourcesGiven | undefined {
   const given = parseSourcesGiven(value);
   if (given === undefined) return undefined;
-  const { read, readCut, ...rest } = given;
+  // Nobody else is judged by the earlier answers of the chat: too many to keep is unknown to them.
+  const { read, readCut, tooMany: _tooMany, ...rest } = given;
   return joinSourcesGiven([
     rest,
     { recordIds: read ?? [], complete: readCut !== true },

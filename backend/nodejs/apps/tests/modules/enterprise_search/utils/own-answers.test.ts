@@ -408,7 +408,22 @@ describe("the harness's checks of a person's own answers", () => {
       expect(checked?.given).to.deep.equal(NONE)
     })
 
-    it('more sources than can be kept is unknown, never none', async () => {
+    it('one given more sources than can be kept goes with an earlier answer that is hidden, and only then', async () => {
+      const over = { recordIds: [], readCut: true, tooMany: true, complete: false }
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE }),
+        ask(3, 'again'),
+        answer(4, `Again: ${FACT}`, { citations: [cite('rec-2')], sourcesRead: { recordIds: ['rec-2'], complete: true }, sourcesGiven: over }),
+      ]
+      readable = ['rec-1', 'rec-2']
+      expect(await history()).to.equal(null)
+      expect((await check())?.given).to.deep.include({ tooMany: true, complete: false })
+      readable = ['rec-2']
+      expect(contents(await history())).to.deep.equal(['budget?', '', 'again', ''])
+    })
+
+    it('one given something that could not be named is unknown, never none', async () => {
       readable = ['rec-1']
       rows = [ask(1, 'again'), answer(2, FACT, { sourcesRead: NONE, sourcesGiven: { recordIds: [], readCut: true, complete: false } })]
       expect(contents(await history())).to.deep.equal(['again', ''])
