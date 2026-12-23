@@ -1858,18 +1858,18 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     if (read.unknown) unknown = true;
     const given = givenOf(m);
     if (given !== undefined) {
+      const isWhole = ofAnother(m) || judgedWhole(m);
       ids.push(
         ...givenIds(m).filter((id) => !(clearedWhole(m) && gone.has(id))),
         ...[
           ...(given.picked ?? []),
-          ...(ofAnother(m) ? (given.unopened ?? []) : []),
+          ...(isWhole ? (given.unopened ?? []) : []),
         ].filter((id) => !pickedAndDeleted(id)),
       );
       urls.push(
         ...(given.urls ?? []).filter((url) => !readable.unmatched.has(url)),
       );
       // Too many to keep: its asker is judged by their chat's earlier answers (`mayRepeat`).
-      const isWhole = ofAnother(m) || judgedWhole(m);
       const byChat = given.tooMany === true && !isWhole;
       if ((!given.complete && !byChat) || (given.readCut === true && isWhole))
         unknown = true;
@@ -1973,7 +1973,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     // A source its question picked that was closed to the asker as they asked gave their answer nothing, but for a
     // service agent's run, which searches as the agent and may have read it.
     const unopened = new Set(
-      ofAnother(m) || readsAsAgent(m) ? [] : (givenOf(m)?.unopened ?? []),
+      ofAnother(m) || judgedWhole(m) || readsAsAgent(m)
+        ? []
+        : (givenOf(m)?.unopened ?? []),
     );
     const ids = [
       ...own.ids,
@@ -3233,7 +3235,18 @@ export const sourcesGivenBy = async (
   }
   const brought = broughtByAsker(rows);
   const isTold = new Set(answers);
-  const parts: SourcesGiven[] = [];
+  // The files of every question the model gets, also one whose answer it doesn't.
+  const parts: SourcesGiven[] = [
+    {
+      recordIds: [],
+      read: rows.flatMap((m) =>
+        m.messageType === 'user_query' && told.has(idOfValue(m._id) ?? '')
+          ? attachedIds(m)
+          : [],
+      ),
+      complete: true,
+    },
+  ];
   let questions: ViewerMessage[] = [];
   for (const m of rows) {
     if (startsTurn(m)) questions = [];
@@ -3283,6 +3296,8 @@ export const sourcesGivenBy = async (
         const id = e === null ? '' : (e.recordId ?? refMeta(e) ?? '');
         if (id !== '') add(id);
         else if ((e?.webUrl ?? '') !== '') part.urls.push(e?.webUrl ?? '');
+        // Named by the vendor's id alone, which no check can decide.
+        else if (e !== null) part.readCut = true;
       }
       const filters =
         agentRead !== undefined || (opts.agentChat === true && mine)
@@ -3315,7 +3330,7 @@ export const sourcesGivenBy = async (
       })),
     );
     if (asAgents.length > 0) part.asAgents = asAgents;
-    if (!namesAllItRead(m)) part.readCut = true;
+    if (!namesAllItRead(m) || hasUnnamedResults(m)) part.readCut = true;
     const read = parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead);
     if (read !== undefined) {
       const ids = read.recordIds.filter(
@@ -3437,6 +3452,28 @@ const WORDS: ReadonlySet<string> = new Set([
   'context_compacted',
 ]);
 
+/**
+ * Whether an answer's run was given what earlier turns' tools returned (`earlierResults`) and no whole list says what
+ * those results came from (`sourcesGiven`): nothing then tells who may read it but its asker. With a whole list it is
+ * judged by that list, as any answer is.
+ */
+export const hasUnnamedResults = (row: object): boolean => {
+  const m = row as { earlierResults?: unknown; sourcesGiven?: unknown };
+  if (m.earlierResults !== true) return false;
+  const given = parseSourcesGiven(m.sourcesGiven);
+  return (
+    given?.complete !== true || given.readCut === true || given.tooMany === true
+  );
+};
+
+/** Whether a stored step asked for records by people: several of one name are then listed, with no record beside them. */
+const asksForPeople = (part: object): boolean => {
+  const { args } = part as { args?: unknown };
+  const text = typeof args === 'string' ? args : JSON.stringify(args ?? '');
+  // A step whose arguments were cut may have asked for them too.
+  return text.includes('"people"') || text.includes('"__truncated__"');
+};
+
 /** Whether an answer cites anything but public pages; a citation that can't be read counts. */
 export const citesRecord = (row: object): boolean =>
   ((row as ViewerMessage).citations ?? []).some((c) => {
@@ -3477,7 +3514,7 @@ export const namesAllItRead = (row: object): boolean => {
   }
   if (m.copied === true || m.messageType === 'error' || m.status === 'stopped')
     return false;
-  const saysListed = saysRead && (m.sourcesGiven ?? null) !== null;
+  const saysGiven = saysRead && (m.sourcesGiven ?? null) !== null;
   return (m.parts ?? []).every((part) => {
     if (part === null) return true;
     if (WORDS.has(String(part.type))) return true;
@@ -3485,8 +3522,10 @@ export const namesAllItRead = (row: object): boolean => {
     const tool = toolNameOf(part);
     return (
       OPEN_TOOLS.has(tool) ||
-      (saysRead && RECORD_TOOLS.has(tool)) ||
-      (saysListed && LISTING_TOOLS.has(tool))
+      (saysRead &&
+        RECORD_TOOLS.has(tool) &&
+        (saysGiven || !asksForPeople(part))) ||
+      (saysGiven && LISTING_TOOLS.has(tool))
     );
   });
 };

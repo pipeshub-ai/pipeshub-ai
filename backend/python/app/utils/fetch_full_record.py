@@ -139,6 +139,8 @@ async def _apply_live_ticket_context_metadata(
     if not isinstance(record_instance, TicketRecord):
         return
 
+    issue_ids_named: set[str] = set()
+
     async def readable_issue_ids(connector_id: str, issue_ids: set[str]) -> set[str]:
         """External ids of the issues this user may read; none if that cannot be checked."""
         if not graph_provider or not issue_ids:
@@ -162,6 +164,7 @@ async def _apply_live_ticket_context_metadata(
             except Exception:
                 logger.warning("Could not check the people for the issues related to %s", record_key, exc_info=True)
                 return set()
+        issue_ids_named.update(ok)
         return {key_to_ext[k] for k in ok}
 
     live = await record_instance.to_llm_context_with_live_fields(
@@ -177,7 +180,10 @@ async def _apply_live_ticket_context_metadata(
         live = "\n".join(
             line for line in live.split("\n") if not line.lstrip().startswith(_LIVE_LINES_NAMING_OTHERS)
         )
+        issue_ids_named.clear()
     record["context_metadata"] = live
+    # The records of the issues that text names, for the list of what the answer read (``note_read_neighbours``).
+    record["live_issue_ids"] = sorted(issue_ids_named)
 
 
 async def _enrich_sql_table_with_fk_relations(
@@ -222,7 +228,7 @@ async def _enrich_sql_table_with_fk_relations(
     except Exception as e:
         logger.warning("Could not fetch parent record IDs for %s: %s", record_id, error_text(e))
 
-    # A related table's id is shown only to a user who may open it, and only while
+    # A related table's id is shown only to a user who may open it (nobody may open a placeholder), and only while
     # it is live: the trash keeps a dropped table's node and FK edges until the
     # purge, so the edge reads still return it.
     def fk_id(entry: dict[str, Any] | str) -> str | None:
@@ -230,7 +236,7 @@ async def _enrich_sql_table_with_fk_relations(
 
     related = {fk_id(e) for e in fk_child_ids + fk_parent_ids} - {None}
     try:
-        allowed = await accessible_node_ids(graph_provider, related, user_id, org_id, with_placeholders=True)
+        allowed = await accessible_node_ids(graph_provider, related, user_id, org_id)
     except PermissionVerificationUnavailableError:
         # The related tables are extra context: the record itself is still shown.
         logger.warning("Could not check access to the tables related to %s", record_id, exc_info=True)

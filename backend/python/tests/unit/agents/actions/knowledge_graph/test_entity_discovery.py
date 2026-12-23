@@ -823,12 +823,14 @@ class TestTheAppsItNames:
             _hit("c1", "category", records=[_row("r5", "drive-9")]),
         ]
         ledger = _Shown()
+        state = _state()
 
         with bind_ledger(ledger):
-            _, text = await execute_search_entities(_state(), "legal")
+            _, text = await execute_search_entities(state, "legal")
 
         listed = json.loads(text)["results"][3]
         assert listed["apps"] == ["Team Drive"] and "records" not in listed
+        assert "drive-9" in sources_read_of_state(state)["recordIds"]
         assert "drive-9" in ledger.nodes
         assert ledger.records == {"r1", "r2", "r3"}
         assert "conf-1" not in ledger.nodes
@@ -845,6 +847,15 @@ class TestTheAppsItNames:
 
         assert "r4" not in text and "name p4" in text
         assert sources_read_of_state(state) == {"recordIds": ["kb-9", "r1", "r2", "r3", "r4"], "complete": True}
+
+    @pytest.mark.asyncio
+    async def test_a_group_found_with_records_is_named_itself(self, patched) -> None:
+        patched[1].return_value = [_hit("kb-9", "record_group", records=[_row("r1")])]
+        state = _state()
+
+        await execute_search_entities(state, "who")
+
+        assert sources_read_of_state(state) == {"recordIds": ["kb-9", "r1"], "complete": True}
 
     @pytest.mark.asyncio
     async def test_a_name_with_no_record_to_name_leaves_what_was_read_incomplete(self, patched) -> None:

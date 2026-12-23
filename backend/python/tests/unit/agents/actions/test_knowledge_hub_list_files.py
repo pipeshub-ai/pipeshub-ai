@@ -17,6 +17,7 @@ from app.agents.actions.knowledge_hub.knowledge_hub import (
     MAX_QUERY_LENGTH,
     KnowledgeHub,
 )
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 
 from .kh_listing_stub import connector_pages, node, root_listings, stub_listing
@@ -333,6 +334,18 @@ class TestBrowsing:
         # The same answer as for a node that is not there.
         assert json.loads(payload) == {"status": "error", "message": "Node not found"}
         assert "app-demo" not in connector_pages(graph)[-1]["gated_app_ids"]
+
+    async def test_a_placeholder_is_listed_without_its_name_and_not_remembered(self, graph: MagicMock) -> None:
+        stub = {**node("stub-1", "Secret folder", "folder"), "isPlaceholder": True, "webUrl": "https://x.test/secret"}
+        stub_listing(graph, USER_KEY, {"app-jira": [stub, node("rec-1", "plan.md")]})
+        state = _state(graph)
+
+        ok, payload = await KnowledgeHub(state).list_files(parent_id="app-jira", parent_type="app")
+
+        assert ok is True
+        assert "ecret" not in payload and "(not synced)" in payload
+        assert state["known_record_ids"] == {"rec-1"}
+        assert "stub-1" not in sources_read_of_state(state)["recordIds"]
 
     async def test_only_fetchable_ids_are_remembered(self, graph: MagicMock) -> None:
         stub_listing(graph, USER_KEY, {"app-jira": [

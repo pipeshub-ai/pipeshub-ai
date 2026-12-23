@@ -68,19 +68,6 @@ def test_ct1_containers_a_listing_named_ride_the_surfaced_ids_once() -> None:
     assert journal.delta("c3") is None
 
 
-def test_a_delta_says_its_records_were_read_as_a_service_agent() -> None:
-    def delta(state: dict[str, Any], *, names_reader: bool = True) -> dict[str, Any] | None:
-        journal = CitationJournal(_context({"known_record_ids": {"rec-1"}, "user_id": "asker", **state}), names_reader=names_reader)
-        return journal.delta("c1")
-
-    service = {"service_agent": True, "knowledge_user_id": "agent-account"}
-    assert delta(service) == {"callId": "c1", "knownRecordIds": ["rec-1"], "asAgent": True}
-    # A server that does not know the field, the person's own reads, and an agent that reads as the person asking.
-    assert "asAgent" not in (delta(service, names_reader=False) or {})
-    assert "asAgent" not in (delta({"knowledge_user_id": "agent-account"}) or {})
-    assert "asAgent" not in (delta({**service, "knowledge_user_id": "asker"}) or {})
-
-
 async def test_ct1_something_no_id_can_name_is_journaled_once_and_outlives_a_restore() -> None:
     """An empty id leaves the run's label incomplete; restored, it is the mark again and never a record to fetch."""
     from app.harness.labels import citation_sources
@@ -101,6 +88,19 @@ async def test_ct1_something_no_id_can_name_is_journaled_once_and_outlives_a_res
     await other.restore([_event(5, dict(first))])
     assert resumed["known_record_ids"] == {"rec-1"} and resumed[UNNAMED_STATE_KEY] is True
     assert other.delta("c3") is None
+
+
+def test_a_delta_says_its_records_were_read_as_a_service_agent() -> None:
+    def delta(state: dict[str, Any], *, names_reader: bool = True) -> dict[str, Any] | None:
+        journal = CitationJournal(_context({"known_record_ids": {"rec-1"}, "user_id": "asker", **state}), names_reader=names_reader)
+        return journal.delta("c1")
+
+    service = {"service_agent": True, "knowledge_user_id": "agent-account"}
+    assert delta(service) == {"callId": "c1", "knownRecordIds": ["rec-1"], "asAgent": True}
+    # A server that does not know the field, the person's own reads, and an agent that reads as the person asking.
+    assert "asAgent" not in (delta(service, names_reader=False) or {})
+    assert "asAgent" not in (delta({"knowledge_user_id": "agent-account"}) or {})
+    assert "asAgent" not in (delta({**service, "knowledge_user_id": "asker"}) or {})
 
 
 async def test_ct2_a_restore_keeps_numbers_short_ids_and_logs_the_rebuild(

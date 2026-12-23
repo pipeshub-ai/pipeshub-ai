@@ -147,22 +147,6 @@ export function sourcesReadOfRun(
   return out.result();
 }
 
-const sameIds = (a: unknown, b: readonly string[]): boolean =>
-  Array.isArray(a) &&
-  JSON.stringify([...(a as unknown[])].sort()) ===
-    JSON.stringify([...b].sort());
-
-/** Whether the answer that stores `sourcesRead` was asked for with a token limited to exactly `limit`. */
-export function madeWithin(value: unknown, limit: KnowledgeScope): boolean {
-  if (!isObject(value) || !isObject(value.within)) return false;
-  const { apps, recordGroups, records } = value.within;
-  return (
-    sameIds(apps, limit.apps) &&
-    sameIds(recordGroups, limit.recordGroups) &&
-    sameIds(records, limit.records)
-  );
-}
-
 /**
  * What a run that named no record keeps (`sourcesReadOfRun` undefined): an empty list, or nothing when its journal
  * can't say so. A worker records a call's citation state only when there is some, so a call that recorded none read
@@ -192,6 +176,22 @@ export function readNothingOf(
           ?.complete === true,
     );
   return known ? { recordIds: [], complete: true } : undefined;
+}
+
+const sameIds = (a: unknown, b: readonly string[]): boolean =>
+  Array.isArray(a) &&
+  JSON.stringify([...(a as unknown[])].sort()) ===
+    JSON.stringify([...b].sort());
+
+/** Whether the answer that stores `sourcesRead` was asked for with a token limited to exactly `limit`. */
+export function madeWithin(value: unknown, limit: KnowledgeScope): boolean {
+  if (!isObject(value) || !isObject(value.within)) return false;
+  const { apps, recordGroups, records } = value.within;
+  return (
+    sameIds(apps, limit.apps) &&
+    sameIds(recordGroups, limit.recordGroups) &&
+    sameIds(records, limit.records)
+  );
 }
 
 /** A stored or sent `sourcesRead`, checked; undefined when absent or malformed (the caller decides what that means). */

@@ -3,6 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import { InMemoryChatStore, oid, settle, streamCalled } from './chat-test-harness'
 import { appConfig, finalAnswer, Flow, flows, ORG, OWNER, Prepared, Run, sendAgain, startStream } from './streaming-flows'
+import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { ProjectsFeature } from '../../../../src/modules/projects/utils/projects-feature'
@@ -166,6 +167,12 @@ describe('a chat others read: a later turn is given the earlier answers, not wha
     /** The chat as `who` reads it once it is shared with Ben. */
     const readAs = async (run: Run, who: unknown): Promise<Array<Record<string, unknown>>> => {
       const chat = run.conversation()
+      // The access check answers, and every record it is asked about opens: what follows is not for want of access.
+      const check = sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: unknown) {
+        const { body } = this as { body?: string }
+        const asked = body === undefined ? {} : (JSON.parse(body) as { recordIds?: string[] })
+        return { statusCode: 200, data: { accessible: asked.recordIds ?? [], accessibleUrls: [], unmatchedUrls: [] }, msg: '' }
+      })
       const out = await redactConversationFor(appConfig, viewerOf(String(who), String(ORG)), {
         _id: chat._id,
         orgId: ORG,
@@ -174,7 +181,7 @@ describe('a chat others read: a later turn is given the earlier answers, not wha
         isShared: true,
         sharedWith: [{ userId: BEN, accessLevel: 'read' }],
         messages: run.messages(),
-      })
+      }).finally(() => check.restore())
       return (out.messages as Array<Record<string, unknown>>).filter((m) => m.messageType === 'bot_response')
     }
 

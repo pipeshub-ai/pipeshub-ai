@@ -161,7 +161,7 @@ describe("what a token limited to some knowledge reads of its owner's past", () 
     const saved = await asCaller(LIMIT, async () =>
       buildAIResponseMessage({ statusCode: 200, data: { answer: 'Hello', citations: [] } } as any),
     )
-    expect(saved.sourcesRead).to.deep.equal({ recordIds: [], complete: true, within: LIMIT })
+    expect(saved.sourcesRead).to.deep.equal({ recordIds: [], complete: false, within: LIMIT })
     expect((await read({ ...saved })).content).to.equal('Hello')
     expect((await read({ ...saved }, { ...LIMIT, records: ['z'] })).answerHidden).to.not.equal(undefined)
     expect(buildAIResponseMessage({ statusCode: 200, data: { answer: 'Hello', citations: [] } } as any)).to.not.have.property('sourcesRead')

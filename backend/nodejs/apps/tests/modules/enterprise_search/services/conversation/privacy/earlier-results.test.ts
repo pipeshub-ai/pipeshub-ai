@@ -1,7 +1,8 @@
 import { expect } from 'chai'
 import { Types } from 'mongoose'
-import { includableRows, resetVisibility } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+import { includableRows, readerView, resetVisibility } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { answersOnlyTurns, givesEarlierResults } from '../../../../../../src/modules/enterprise_search/utils/earlier-turns'
+import { ANSWER_UNCONFIRMED, type Readable } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { stampTurnRow } from '../../../../../../src/modules/enterprise_search/services/conversation/turn/turn-run'
 import type { IMessage } from '../../../../../../src/modules/enterprise_search/types/conversation.interfaces'
 import { CAROL, DANA, ORG, ROOM, T1, answer, nextId, room, world, type Row } from './share-world'
@@ -87,6 +88,14 @@ describe("someone else's later run, in a build whose answers carry no label", ()
     expect(await historyFor(CAROL, chat())).to.deep.equal(['The public Charlie plan lists three themes.', '', ''])
   })
 
+  it('is given one that keeps a whole list of what those tools read, and what follows it; any less than that and it is not', async () => {
+    const whole = { recordIds: ['rec-1'], complete: true }
+    const withList = (sourcesGiven: unknown): Row[] => chat().map((row) => (row.earlierResults === true ? { ...row, sourcesGiven } : row))
+    expect(await historyFor(CAROL, withList(whole))).to.deep.equal(['The public Charlie plan lists three themes.', 'Alpha budget 4.2M.', 'That is all I found.'])
+    for (const less of [null, {}, { ...whole, complete: false }, { ...whole, readCut: true }, { recordIds: [], readCut: true, tooMany: true, complete: false }])
+      expect(await historyFor(CAROL, withList(less)), JSON.stringify(less)).to.deep.equal(['The public Charlie plan lists three themes.', '', ''])
+  })
+
   it('her own next run is given them all', async () => {
     expect(await historyFor(DANA, chat())).to.deep.equal([
       'The public Charlie plan lists three themes.',
@@ -109,6 +118,36 @@ describe("someone else's later run, in a build whose answers carry no label", ()
       'Alpha budget 4.2M.',
       'That is all I found.',
     ])
+  })
+})
+
+describe('an answer whose sources are not all known, in a build whose answers carry no label', () => {
+  beforeEach(() => resetVisibility())
+  afterEach(() => resetVisibility())
+
+  /** What Carol is told of each answer; the view leaves every one unknown, after a check that answered or one that `failed`. */
+  const reasons = async (rows: Row[], failed: boolean): Promise<unknown[]> => {
+    const w = world(rows)
+    const { rows: shown } = await readerView({ userId: CAROL, orgId: ORG, member: true }, room, rows, {
+      deps: { ...w.deps, labelRule: async () => false },
+      member: true,
+      perRecordView: async <M extends object>(asked: M[], known: Readable): Promise<M[]> => {
+        if (failed) known.unsettled = new Set(['i:rec-1'])
+        return asked.map((row) => ({ ...row, content: '', answerHidden: { ...ANSWER_UNCONFIRMED } }))
+      },
+    })
+    return shown.map((row) => ((row as Row).answerHidden as { reason?: string } | undefined)?.reason)
+  }
+  const danas = (content: string, more: Record<string, unknown> = {}): Row => answer(content, DANA, { provenance: undefined, ...more })
+  const chat = (): Row[] => [danas('Themes.'), danas('4.2M.', { earlierResults: true }), danas('Nothing else.')]
+
+  it('says there is no access once it was given earlier tool results, as does what follows it: trying again changes neither', async () => {
+    expect(await reasons(chat(), false)).to.deep.equal([ANSWER_UNCONFIRMED.reason, 'no_access', 'no_access'])
+  })
+
+  it('says to try again while the check gives no answer, whatever it was given', async () => {
+    const again = ANSWER_UNCONFIRMED.reason
+    expect(await reasons(chat(), true)).to.deep.equal([again, again, again])
   })
 })
 

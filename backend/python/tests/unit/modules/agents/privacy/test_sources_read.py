@@ -68,11 +68,6 @@ class TestSourcesRead:
         assert sources_read_of_state({}) is None
         assert sources_read_of_state(None) is None
 
-    def test_says_when_a_service_agent_read_it_as_itself(self) -> None:
-        state = {"known_record_ids": {"rec-d"}, "user_id": "asker", "knowledge_user_id": "agent-account"}
-        assert sources_read_of_state({**state, "service_agent": True}) == {"recordIds": ["rec-d"], "complete": True, "asAgent": True}
-        assert sources_read_of_state(state) == {"recordIds": ["rec-d"], "complete": True}
-
     def test_what_a_listing_shows_by_name_alone_is_named_too(self) -> None:
         state: dict = {"known_record_ids": {"rec-d"}}
         note_named(state, records=["rec-e"], nodes=["folder-1", "app-1"])
@@ -85,6 +80,11 @@ class TestSourcesRead:
         state: dict = {"known_record_ids": known}
         note_unnamed(state)
         assert sources_read_of_state(state) == {"recordIds": named, "complete": False}
+
+    def test_says_when_a_service_agent_read_it_as_itself(self) -> None:
+        state = {"known_record_ids": {"rec-d"}, "user_id": "asker", "knowledge_user_id": "agent-account"}
+        assert sources_read_of_state({**state, "service_agent": True}) == {"recordIds": ["rec-d"], "complete": True, "asAgent": True}
+        assert sources_read_of_state(state) == {"recordIds": ["rec-d"], "complete": True}
 
     def test_reading_the_state_leaves_it_as_the_model_had_it(self) -> None:
         # It only describes what was read: the tool state the model's next call is built from stays as it was.

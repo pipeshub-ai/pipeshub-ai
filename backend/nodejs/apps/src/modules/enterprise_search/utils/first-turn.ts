@@ -108,8 +108,8 @@ export async function createPlainFirstTurn(
       viewerOf(authorUserId, orgId),
       userMessage.appliedFilters,
       { recordIds: [], complete: true },
+      // A project's own sources are no more its asker's pick than an agent's are.
       {
-        // A project's own sources are no more its asker's pick than an agent's are.
         agentChat:
           input.target.kind === 'agent' || session.projectId !== undefined,
       },

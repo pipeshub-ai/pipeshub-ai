@@ -80,6 +80,7 @@ from .ops.record_query import work_guide as _record_work_guide
 from .ops.results import result_text, search_result_summary
 from .ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
+    NOT_SYNCED,
     OUTSIDE_FILTERS_MESSAGE,
     _has_selection,
     browsable_app_ids,
@@ -88,6 +89,7 @@ from .ops.scope import (
     ids_refused_by_turn_filters,
     ids_within_scope,
     navigation_nameable_ids,
+    placeholder_ids_among,
     resolve_scope,
     selection_browse_refusal,
     turn_dates_of,
@@ -218,8 +220,8 @@ def _normalize_identifiers(raw: Any) -> list[str]:
 
 
 def _flatten_row_ids(rows: Any) -> list[str]:
-    """Every record/folder id in `rows`."""
-    return [row.id for row in rows if row.is_record and row.id]
+    """Every record/folder id in `rows`, placeholders aside: they cannot be read."""
+    return [row.id for row in rows if row.is_record and row.id and not getattr(row, "is_placeholder", False)]
 
 
 def _record_ids_in_view(view: NavigationView) -> list[str]:
@@ -231,20 +233,37 @@ def _record_ids_in_view(view: NavigationView) -> list[str]:
     recursion is needed here.
     """
     ids = _flatten_row_ids((*view.rows, *view.related))
-    if view.current and view.current.is_record and view.current.id:
-        ids.append(view.current.id)
+    if view.current:
+        ids.extend(_flatten_row_ids([view.current]))
     return ids
 
 
 def _label_ids_in_view(view: NavigationView) -> dict[str, list[str]]:
     """Everything a navigation names, for the answer's label: records and
     folders by record id, apps and record groups as containers, the path to
-    the current node included."""
-    named = [*view.breadcrumbs, *view.rows, *view.related, *([view.current] if view.current else [])]
+    the current node included. A placeholder is shown without its name (`_hide_placeholders`), so it is not one."""
+    shown = [*view.breadcrumbs, *view.rows, *view.related, *([view.current] if view.current else [])]
+    named = [n for n in shown if not n.is_placeholder]
     return {
         "records": [n.id for n in named if n.id and n.is_record],
         "nodes": [n.id for n in named if n.id and not n.is_record],
     }
+
+
+def _hide_placeholders(view: NavigationView, placeholder_ids: set[str]) -> None:
+    """Take off a view what its placeholders say (name, link, metadata). The rows know theirs from the listing;
+    ``placeholder_ids`` are those of the path, the related records and the opened node."""
+    others = [*view.breadcrumbs, *view.related, *([view.current] if view.current else [])]
+    for node in others:
+        node.is_placeholder = node.is_placeholder or node.id in placeholder_ids
+    for node in (*others, *view.rows):
+        if node.is_placeholder:
+            node.name = NOT_SYNCED
+    for row in (*view.rows, *view.related):
+        if row.is_placeholder:
+            row.web_url = row.context_summary = None
+    if view.current and view.current.is_placeholder:
+        view.web_url = view.context_block = None
 
 
 def _nameable_rows(state: ChatState, rows: list[NodeRow]) -> tuple[list[NodeRow], int]:
@@ -755,6 +774,9 @@ class KnowledgeGraph:
                 [*view.rows, *view.related], graph_provider, knowledge_user_id_of(state), org_id, limit_sources,
                 admit_ids=people,
             )
+            _hide_placeholders(view, await placeholder_ids_among(
+                graph_provider, user_key, org_id, [*(n.id for n in (*view.breadcrumbs, *view.related)), *current],
+            ))
         except ListingFailedError as exc:
             logger.warning("navigate listing failed for node_id=%s: %s", node_id, error_text(exc))
             if exc.status_code == HTTPStatus.UNPROCESSABLE_ENTITY:

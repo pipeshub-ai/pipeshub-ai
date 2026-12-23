@@ -32,7 +32,7 @@ from app.config.constants.arangodb import CollectionNames, EntityRelations
 from app.models.source_dates import RecordDates
 from app.modules.agents.context.named_sources import nameable_source_ids
 from app.modules.agents.privacy.ledger import (
-    note_shown,
+    note_named,
     note_unnamed,
     remember_named,
 )
@@ -356,7 +356,7 @@ def _show(
         (r["_key"], r.get("recordName") or "") for h in hits for r in h.records if r.get("_key")
     )
     remember_record_ids(state, shown_record_ids, names=names)
-    note_shown(nodes=apps_named_alone)
+    note_named(state, nodes=apps_named_alone)
     _name_sources(state, hits)
     shown = set(shown_record_ids)
     note_retrieved_by(state, "entity", graph_record_refs(
@@ -371,7 +371,8 @@ def _name_sources(state: "ChatState", hits: list[EntityHit]) -> None:
     for hit in hits:
         ids = [str(r["_key"]) for r in hit.records if r.get("_key")]
         if hit.entity_type in (RECORD_ENTITY_TYPE, RECORD_GROUP_ENTITY_TYPE):
-            ids = ids or [hit.entity_id]
+            # The hit's own name is shown: a group's readers are not all its records' readers.
+            ids.append(hit.entity_id)
         if ids:
             remember_named(state, ids)
         else:

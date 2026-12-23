@@ -7,7 +7,7 @@ No I/O — pure Pydantic models.
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class NodeRef(BaseModel):
@@ -18,6 +18,8 @@ class NodeRef(BaseModel):
     node_type: str          # app | recordGroup | folder | record
     sub_type: str | None    # e.g. TICKET, CONFLUENCE_PAGE, PROJECT, COLLECTION
     is_record: bool         # True when node_type is record or folder
+    # A stand-in for a parent that was never synced: it can be browsed through, but nobody can open it.
+    is_placeholder: bool = Field(default=False, exclude=True)
 
     @property
     def display_id_label(self) -> str:

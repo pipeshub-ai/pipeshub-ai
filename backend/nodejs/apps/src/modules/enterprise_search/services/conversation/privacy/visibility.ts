@@ -70,6 +70,7 @@ import {
   REDACTED,
   beforeDeadline,
   agentReadsCheck,
+  hasUnnamedResults,
   historyForModel,
   newReadable,
   readableRecordIds,
@@ -6785,6 +6786,7 @@ export async function readerView<M extends object>(
       before,
       agentThread: session?.agentRoomId != null,
       now,
+      checkFailed: checkFailedIn(known),
     });
     for (const [id, verdict] of beforeJoin) verdicts.set(id, verdict);
     // A reply to a row that is not this reader's at all quotes nothing, as under the label rule.
@@ -7123,13 +7125,9 @@ const hiddenByView = (
   return marker.reason === ANSWER_UNCONFIRMED.reason ? 'unchecked' : 'hidden';
 };
 
-/**
- * Whether a stored answer's run was given what earlier turns' tools returned (`earlierResults`, written when a turn is
- * given them): nothing names the records those came from, so only its asker may read it. A row written before the mark
- * was recorded carries none and is judged by its own sources alone.
- */
-const givenEarlierResults = (row: object): boolean =>
-  (row as Plain).earlierResults === true;
+/** Whether something this read asked the access service got no answer, so what it left unknown may be known later. */
+const checkFailedIn = (known: Readable): boolean =>
+  (known.unsettled?.size ?? 0) > 0 || (known.publishedUnread?.size ?? 0) > 0;
 
 /**
  * Whether an answer before the first of `rows` in their chat is hidden from the reader by the per-record view: `hidden`,
@@ -7222,18 +7220,21 @@ async function hiddenBefore(
   } catch {
     return 'unchecked';
   }
+  const failed = checkFailedIn(ctx.known);
   let out: Extract<Verdict, 'hidden' | 'unchecked'> | undefined = cut
     ? 'unchecked'
     : undefined;
   viewed.forEach((view, i) => {
     const row = judged[i];
     if (!row || !isLabelledType(row)) return;
-    // Another person's answer given what earlier turns' tools returned is hidden from the reader as `withoutLabels` hides it.
+    // Another person's answer given results nothing names the sources of is hidden from the reader as `withoutLabels` hides it.
+    const seen = hiddenByView(view as Plain);
     const hidden =
-      hiddenByView(view as Plain) ??
-      (givenEarlierResults(row) && answerOfAnother(row, viewer, ctx.ownerId)
+      hasUnnamedResults(row) &&
+      answerOfAnother(row, viewer, ctx.ownerId) &&
+      !(seen === 'unchecked' && failed)
         ? 'hidden'
-        : undefined);
+        : seen;
     if (hidden === 'hidden' || (hidden === 'unchecked' && out === undefined))
       out = hidden;
   });
@@ -7245,8 +7246,8 @@ async function hiddenBefore(
  * label says what an answer's run was given, and every earlier row of its chat went to it as history, so another
  * person's answer is shown only while no answer before it is hidden from the reader: after one that is, it is hidden as
  * built on it (`parent`), or as unchecked while that one could not be checked. Another person's answer whose run was
- * given what earlier turns' tools returned is hidden as its sources are (`givenEarlierResults`), and hides what follows
- * it the same way. `before` says how the answers before the rows stand. Someone else's answer the per-record view hid says why as the label rule says it (`hiddenRowFor`): sources
+ * given what earlier turns' tools returned, with no whole list of where that came from, is hidden as its sources are
+ * (`hasUnnamedResults`), and hides what follows it the same way. `before` says how the answers before the rows stand. Someone else's answer the per-record view hid says why as the label rule says it (`hiddenRowFor`): sources
  * the reader can't open, which only its asker had and lost. Someone else's failed run says only that it failed, as the
  * label rule says it (`failedRowFor`). The reader's own answers are the per-record view's alone.
  */
@@ -7261,6 +7262,8 @@ function withoutLabels<M extends object>(
     /** The chat read is an agent's thread, where another person's failed run hides as any answer does. */
     agentThread: boolean;
     now: number;
+    /** The access check gave no answer in this read: what it left unknown says to try again. */
+    checkFailed: boolean;
   },
 ): M[] {
   let before = ctx.before;
@@ -7274,42 +7277,31 @@ function withoutLabels<M extends object>(
       ownerId: turnOwnerOf(row, ctx.ownerId),
     };
     const id = idOf(row._id);
-    let hidden = hiddenByView(view as unknown as Plain);
+    const viewed = hiddenByView(view as unknown as Plain);
+    let hidden = viewed;
+    let reason: 'sources' | 'parent' = 'sources';
+    // Unknown although the check answered: what the answer was given is not all named, and trying again changes nothing.
+    if (
+      another &&
+      viewed !== 'hidden' &&
+      !(viewed === 'unchecked' && ctx.checkFailed)
+    ) {
+      if (hasUnnamedResults(row)) {
+        hidden = 'hidden';
+      } else if (before === 'hidden' || viewed === undefined) {
+        hidden = before;
+        reason = 'parent';
+      }
+    }
     let out = view;
-    if (hidden !== undefined) {
-      if (another)
-        out = hiddenRowFor(
-          row,
-          { verdict: hidden, reason: 'sources' },
-          hiddenFor,
-        ) as M;
-    } else if (another && givenEarlierResults(row)) {
-      hidden = 'hidden';
-      out = hiddenRowFor(
-        row,
-        { verdict: 'hidden', reason: 'sources' },
-        hiddenFor,
-      ) as M;
-      if (id !== undefined)
+    if (another && hidden !== undefined) {
+      out = hiddenRowFor(row, { verdict: hidden, reason }, hiddenFor) as M;
+      if (id !== undefined && hidden !== viewed)
         verdicts.set(id, {
-          verdict: 'hidden',
-          reason: 'sources',
+          verdict: hidden,
+          reason,
           validUntil: ctx.now + UNCHECKED_TTL_MS,
           // A row that is not the reader's at all stays so: a reply to it must not learn of it.
-          ...(verdicts.get(id)?.absent === true && { absent: true as const }),
-        });
-    } else if (another && before !== undefined) {
-      hidden = before;
-      out = hiddenRowFor(
-        row,
-        { verdict: before, reason: 'parent' },
-        hiddenFor,
-      ) as M;
-      if (id !== undefined)
-        verdicts.set(id, {
-          verdict: before,
-          reason: 'parent',
-          validUntil: ctx.now + UNCHECKED_TTL_MS,
           ...(verdicts.get(id)?.absent === true && { absent: true as const }),
         });
     }
@@ -8030,7 +8022,7 @@ export async function includableRows<R extends object>(
     return verdicts.get(id)?.absent !== true && !outsideTurn.has(id);
   });
   // No label rule: the history the sender's own filter built, marked, with another person's answers given as the
-  // reader's own view gives them (`withoutLabels`): never one whose run was given what earlier turns' tools returned,
+  // reader's own view gives them (`withoutLabels`): never one whose run was given results nothing names the sources of,
   // and none after an answer the sender may not read, which went to every later run as history.
   if (judged.perRecord) {
     let before = false;
@@ -8054,7 +8046,7 @@ export async function includableRows<R extends object>(
       const cut =
         !withheld &&
         answerOfAnother(row, reader, ownerId) &&
-        (before || givenEarlierResults(row));
+        (before || hasUnnamedResults(row));
       if (withheld || cut) before = true;
       return cut ? blank(m) : sealed(m);
     });

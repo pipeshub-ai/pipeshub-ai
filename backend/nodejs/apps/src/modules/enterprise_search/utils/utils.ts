@@ -1304,11 +1304,12 @@ export const buildAIResponseMessage = (
   if (read !== undefined) message.sourcesRead = read;
   else if (data.sourcesRead !== undefined && data.sourcesRead !== null)
     message.sourcesRead = { recordIds: [], complete: false };
-  // An answer to a limited token says so, or that token could not read back one that names no source.
+  // An answer to a limited token says so, or that token could not read back one that names no source. What its run
+  // read stays not known for everyone else when the service said nothing of it.
   const within = requestKnowledgeLimit();
   if (within !== undefined)
     message.sourcesRead = {
-      ...(message.sourcesRead ?? { recordIds: [], complete: true }),
+      ...(message.sourcesRead ?? { recordIds: [], complete: false }),
       within,
     };
 
