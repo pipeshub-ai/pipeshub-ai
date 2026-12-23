@@ -103452,8 +103452,8 @@ paths:
         account behind an email address before a session exists.
 
         Returns the non-deleted users whose `email` equals the address, as a bare JSON array
-        holding only `_id`, `orgId`, `email`, `fullName`, `role` and `hasLoggedIn` of each. The
-        array is empty when no account matches. When the token names an organization
+        holding only `_id`, `orgId`, `email`, `fullName`, `role`, `hasLoggedIn` and `isDisabled`
+        of each. The array is empty when no account matches. When the token names an organization
         (`orgId`), only that organization's accounts are returned.
 
         **Note:** the address is read from the JSON **request body** of this `GET`
@@ -103530,6 +103530,9 @@ paths:
                       enum: [admin, member]
                     hasLoggedIn:
                       type: boolean
+                    isDisabled:
+                      type: boolean
+                      description: The account was turned off by an admin, so nobody can sign in with it.
         '400':
           description: |
             Validation error - `email` is missing from the body or is not a valid email address

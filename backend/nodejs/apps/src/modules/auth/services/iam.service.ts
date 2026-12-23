@@ -109,13 +109,16 @@ export class IamService {
       };
 
       const response = await axios(config);
-      const users = response.data;
+      const users = response.data as
+        Array<{ isDisabled?: boolean }> | null | undefined;
 
       if (!users || users.length === 0) {
         // throw new NotFoundError('Account not found');
         return { statusCode: 404, data: { message: 'Account not found' } };
       }
-      return { statusCode: 200, data: users[0] };
+      // An account that can still be used goes before a disabled one at the same address.
+      const usable = users.find((user) => user.isDisabled !== true);
+      return { statusCode: 200, data: usable ?? users[0] };
     } catch (error) {
       if (axios.isAxiosError(error)) {
         throw new AxiosError(
