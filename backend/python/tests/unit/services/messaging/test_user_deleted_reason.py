@@ -106,6 +106,18 @@ async def test_a_restored_user_gets_the_hand_over_back_before_a_default_is_looke
     give_back.assert_awaited_once()
 
 
+@pytest.mark.parametrize(("kind", "deletes"), [("service", 1), ("human", 0)])
+async def test_nothing_shared_with_a_deleted_service_account_waits_for_the_next_of_its_name(
+    steps: dict[str, AsyncMock], kind: str, deletes: int,
+) -> None:
+    svc = _service()
+    svc.graph_provider.get_document = AsyncMock(return_value={"_key": "uk", "kind": kind})
+    await svc._handle_user_deleted(_event(reason="delete", heirUserId="admin1"))
+    shares = [c for c in svc.graph_provider.delete_edges_from.await_args_list if c.args[:3] == ("uk", "users", "permission")]
+    assert len(shares) == deletes
+    steps["transfer_user_ownership"].assert_awaited_once()      # what it owned is the heir's before its edges go
+
+
 async def test_delete_without_heir_erases_skills(steps: dict[str, AsyncMock]) -> None:
     assert await _service()._handle_user_deleted(_event(reason="delete", heirUserId=None)) is True
     steps["erase_skill_author"].assert_awaited_once()

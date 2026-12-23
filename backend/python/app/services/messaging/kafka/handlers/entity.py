@@ -1083,6 +1083,13 @@ class EntityEventService(BaseEventService):
                 user_key, moved.heir_key, moved.kbs, moved.agents, moved.deactivated_agents, moved.templates,
                 skills, reassigned,
             )
+            # A person comes back with what was shared with them. A service account made again under the same name is a
+            # new one on the same graph user, so nothing shared with the old one may be left on it.
+            user = await self.graph_provider.get_document(user_key, CollectionNames.USERS.value, raise_on_error=True)
+            if (user or {}).get("kind") == "service":
+                async with self.graph_data_store.transaction() as tx_store:
+                    await tx_store.delete_edges_from(user_key, CollectionNames.USERS.value, CollectionNames.PERMISSION.value)
+                await notify_principals_changed(org_id)
 
     async def _handle_user_purged(self, payload: dict) -> bool:
         """The purge of a deleted user (Node's ``userPurge`` janitor task). The answer goes to the key-value store,
