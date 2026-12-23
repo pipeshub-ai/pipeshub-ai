@@ -435,16 +435,16 @@ export class ProjectKnowledgeBaseService {
     if (!checked) this.reconciledOwners.delete(owner);
   }
 
-  /** Revokes one principal's KB permission — pair with every `ProjectService.removeMember` call so a removed member doesn't keep a stale READER/WRITER edge. No-op if the project has no linked KB yet, or if the principal never had a KB-level permission (upstream 404). */
+  /** Revokes one principal's KB permission — pair with every `ProjectService.removeMember` call so a removed member doesn't keep a stale READER/WRITER edge. No-op if the project has no linked KB yet, or if the principal never had a KB-level permission (upstream 404). Answers whether it took one. */
   static async revokePrincipalPermission(
     appConfig: AppConfig,
     headers: Record<string, string>,
     project: ProjectDto,
     principalId: string,
     principalType: 'user' | 'team',
-  ): Promise<void> {
+  ): Promise<boolean> {
     const kbId = project.linkedKnowledgeBaseId;
-    if (!kbId) return;
+    if (!kbId) return false;
     const body =
       principalType === 'team'
         ? { userIds: [], teamIds: [principalId] }
@@ -463,6 +463,24 @@ export class ProjectKnowledgeBaseService {
         'revoke project knowledge base permission',
       );
     }
+    return response.statusCode === 200;
+  }
+
+  /** Undoes `revokePrincipalPermission` for a member: this person alone, in the role the project gives them. */
+  static async regrantMember(
+    appConfig: AppConfig,
+    headers: Record<string, string>,
+    project: ProjectDto,
+    userId: string,
+  ): Promise<void> {
+    const kbId = project.linkedKnowledgeBaseId;
+    const role = project.members.find(
+      (m) => m.principalType === 'user' && m.principalId === userId,
+    )?.role;
+    if (!kbId || !role) return;
+    const kbRole =
+      project.userId === userId ? 'OWNER' : KB_ROLE_BY_PROJECT_ROLE[role];
+    await this.grantUsers(appConfig, headers, kbId, [userId], kbRole);
   }
 
   /** Revokes the `all_{orgId}` team's READER edge — call when a project's `visibility` changes away from `'org'`. No-op without a linked KB, or if the edge was never granted (upstream 404). */

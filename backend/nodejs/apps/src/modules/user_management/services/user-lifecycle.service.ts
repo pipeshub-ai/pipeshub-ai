@@ -1,4 +1,7 @@
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
+import { withCause } from '../../../libs/errors/base.error';
+import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
+import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import { getDelegationRepository } from '../../../libs/repositories/delegation';
 import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
 import {
@@ -13,6 +16,7 @@ import { getSessionFamilyRepository } from '../../../libs/repositories/session-f
 import {
   getUserRepository,
   type HeirProjectRole,
+  type UserDto,
   type UserPurgeState,
 } from '../../../libs/repositories/user';
 import { Logger } from '../../../libs/services/logger.service';
@@ -233,26 +237,96 @@ async function removeAsOrg(
   await revokeUserAccess(orgId, userId);
   if (opts.reason === 'suspend')
     return { heirUserId: null, handedOverProjects: [], heirProjectRoles: [] };
+  const plan = await planHandOver(orgId, userId, opts);
+  await handOverUserApps(orgId, userId, plan.heirUserId);
+  if (plan.heirUserId === null) return plan;
+  const handedOverProjects = await transferProjects(
+    orgId,
+    userId,
+    plan.heirUserId,
+    opts.deleteData ? plan.handedOverProjects : undefined,
+  );
+  return {
+    ...plan,
+    handedOverProjects,
+    heirProjectRoles: plan.heirProjectRoles.filter((r) =>
+      handedOverProjects.includes(r.projectId),
+    ),
+  };
+}
+
+/** What a delete will hand over and to whom, for `markDeleted` to keep. Only reads. */
+export async function planHandOver(
+  orgId: string,
+  userId: string,
+  opts: { actorUserId: string | null; deleteData?: boolean },
+): Promise<Removal> {
   const heirUserId = await pickHeir(orgId, userId, opts.actorUserId);
-  await handOverUserApps(orgId, userId, heirUserId);
   // Read before the move, which drops the new owner's member row.
-  const owned =
-    heirUserId || opts.deleteData ? await ownedProjects(orgId, userId) : [];
-  const onlyIds = opts.deleteData
-    ? owned.filter(isSharedProject).map((p) => p._id)
-    : undefined;
-  const handedOverProjects = heirUserId
-    ? await transferProjects(orgId, userId, heirUserId, onlyIds)
+  const owned = heirUserId
+    ? (await ownedProjects(orgId, userId)).filter(
+        (p) => !opts.deleteData || isSharedProject(p),
+      )
     : [];
-  const heirProjectRoles = owned.flatMap((p) => {
-    const role = p.members.find(
-      (m) => m.principalType === 'user' && m.principalId === heirUserId,
-    )?.role;
-    return role && handedOverProjects.includes(p._id)
-      ? [{ projectId: p._id, role }]
-      : [];
-  });
-  return { heirUserId, handedOverProjects, heirProjectRoles };
+  return {
+    heirUserId,
+    handedOverProjects: owned.map((p) => p._id),
+    heirProjectRoles: owned.flatMap((p) => {
+      const role = p.members.find(
+        (m) => m.principalType === 'user' && m.principalId === heirUserId,
+      )?.role;
+      return role ? [{ projectId: p._id, role }] : [];
+    }),
+  };
+}
+
+export const REMOVAL_NOT_FINISHED =
+  'The account is deleted, but part of the clean-up did not finish. Delete it again to finish.';
+
+/**
+ * A person a delete removed, so a repeated delete may finish the clean-up. Not one only switched off or removed another
+ * way (no `deletedBy`), who may come back whole, nor one the purge has begun to erase.
+ */
+export const removedByDelete = (user: UserDto): boolean =>
+  user.isDeleted === true &&
+  Boolean(user.deletedBy) &&
+  user.role === 'member' &&
+  user.kind !== 'service' &&
+  user.purge?.requestedAt === undefined;
+
+export type RemovalStep = [name: string, run: () => unknown];
+
+/**
+ * What a delete does once the account is removed. Each step can run again and holds up no other; when one failed the
+ * error asks for another delete, which runs them all again. Read before each: an account restored meanwhile keeps the
+ * rest.
+ */
+export async function runRemovalSteps(
+  removed: UserDto,
+  steps: RemovalStep[],
+): Promise<void> {
+  const { orgId, _id: userId } = removed;
+  const at = (u: UserDto): number => new Date(u.deletedAt ?? 0).getTime();
+  let failed: unknown;
+  for (const [step, run] of steps) {
+    try {
+      const now = await getUserRepository().getAny(orgId, userId);
+      if (!now?.isDeleted || at(now) !== at(removed)) return;
+      await run();
+    } catch (error) {
+      failed ??= error;
+      Logger.getInstance().error('Clean-up of a deleted account failed', {
+        orgId,
+        userId,
+        step,
+        errorType: error instanceof Error ? error.name : typeof error,
+      });
+    }
+  }
+  if (failed !== undefined)
+    throw markClientSafe(
+      withCause(new ServiceUnavailableError(REMOVAL_NOT_FINISHED), failed),
+    );
 }
 
 /**

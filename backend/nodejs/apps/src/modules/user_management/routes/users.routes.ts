@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { Container } from 'inversify';
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
-import { userExists } from '../middlewares/userExists';
+import { userExists, userExistsOrRemoved } from '../middlewares/userExists';
 import { userAdminCheck } from '../middlewares/userAdminCheck';
 import { userAdminOrSelfCheck } from '../middlewares/userAdminOrSelfCheck';
 // import { attachContainerMiddleware } from '../../auth/middlewares/attachContainer.middleware';
@@ -944,7 +944,7 @@ export function createUserRouter(container: Container) {
     requireScopes(OAuthScopeNames.USER_DELETE),
     ValidationMiddleware.validate(DeleteUserValidationSchema),
     userAdminCheck,
-    userExists,
+    userExistsOrRemoved,
     async (
       req: AuthenticatedUserRequest,
       res: Response,

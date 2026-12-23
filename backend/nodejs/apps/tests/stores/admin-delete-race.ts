@@ -2,8 +2,8 @@
  * The real `UserController.deleteUser` against a real user store, parked between its member check and its removal, for
  * the store suites that race it against a promotion or an invite. Activity, groups, project memberships and events are
  * no-ops, since none of them decides a role; the token, app and project hand-over runs against the configured stores.
- * The group removal is the gate: it runs after the member check, so everything raced in while it is parked lands
- * before `markDeleted`.
+ * The read of the person's projects is the gate: it runs after the member check, so everything raced in while it is
+ * parked lands before `markDeleted`.
  */
 import sinon from 'sinon';
 import type { UserController } from '../../src/modules/user_management/controller/users.controller';
@@ -56,25 +56,19 @@ const repickHandOverStores = (): void => {
 export function deleteRace(rsAvailable: boolean): DeleteRace {
   repickHandOverStores();
   let current: { park: () => void; release: Promise<void> } | undefined;
-  setGroupRepository({
-    ...noopInviteGroups,
-    removeFromAll: async () => {
-      const c = current;
-      if (!c) return;
-      c.park();
-      await c.release;
-    },
-  } as never);
+  setGroupRepository({ ...noopInviteGroups, removeFromAll: async () => undefined } as never);
   setActivityRepository({ ...noopInviteActivity, record: async () => undefined } as never);
   const projectStubs = [
-    sinon.stub(ProjectService, 'findProjectsWithLinkedKbForUser').resolves([]),
+    sinon.stub(ProjectService, 'findProjectsWithLinkedKbForUser').callsFake(async () => {
+      current?.park();
+      await current?.release;
+      return [];
+    }),
     sinon.stub(ProjectService, 'removeUserFromAllProjects').resolves(),
   ];
   const controller = raceController(rsAvailable) as unknown as {
     deleteUser: UserController['deleteUser'];
-    handOverOAuthOfDeletedUser: () => Promise<void>;
   };
-  controller.handOverOAuthOfDeletedUser = async () => undefined;
 
   return {
     start(orgId, actorId, targetId) {

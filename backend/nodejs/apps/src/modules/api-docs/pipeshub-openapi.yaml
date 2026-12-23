@@ -41597,7 +41597,8 @@ paths:
           with no role) gets `400` — demote them first
         - The `userAdminCheck` middleware enforces that only org admins can call this endpoint; it
           runs before the lookup, so a member gets `403` for an unknown id too
-        - An already deleted user is `404`
+        - Deleting a user an earlier delete already removed finishes any clean-up that delete left, and answers as a
+          finished delete. A user removed another way, or already being purged, is `404`
 
         The user's own conversations shared with nobody are erased (with their runs,
         workspaces, uploads and sandboxes); the ones shared with others move to the
@@ -41654,7 +41655,7 @@ paths:
             - The user owns conversations shared with others and the organization has no other active admin to take them over;
               `error.reasonCode` is `owner_handover_no_admin` and nothing is deleted. Make another user an admin, then retry.
             - Target user's role is not `member` (`User cannot be deleted. Please demote the user from admin first.`)
-            - Target user is an admin at the moment the account is removed, because they were made an admin while the deletion was running (`This user was made an admin while being deleted, so the account was kept. Cleanup that had already run is not undone.`). The account stays, as an admin. Cleanup the deletion had already done is not undone: the group and project memberships it removed, the OAuth hand-over to the deleting admin, the cleared password and the sessions ended by the deletion record. A user who was promoted and then demoted again before that moment is a member again, so the account is removed.
+            - Target user is an admin at the moment the account is removed, because they were made an admin while the deletion was running (`This user was made an admin while being deleted, so the account was kept.`). The account stays, as an admin, with everything it had. A user who was promoted and then demoted again before that moment is a member again, so the account is removed.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -41697,10 +41698,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
-            The deletion could not be recorded, so the user was not deleted. Safe to retry:
-            "We couldn't delete this user just now. They are still a member; please try
-            again in a moment." If the write timed out it may still have been saved, in
-            which case the user's existing sessions have ended and they sign in again.
+            One of two, told apart by the message:
+
+            - `The account is deleted, but part of the clean-up did not finish. Delete it again to finish.` The user
+              is removed and signed out. The same request finishes the clean-up.
+            - `We couldn't delete this user just now. They are still a member, but their access to project files may
+              have to be shared again.` Nothing else of theirs was changed. Safe to retry.
           content:
             application/json:
               schema:
@@ -44543,6 +44546,14 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: No such service account in this organisation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            `The account is deleted, but part of the clean-up did not finish. Delete it again to finish.` The account is
+            removed; the same request finishes the clean-up and answers `204`.
           content:
             application/json:
               schema:

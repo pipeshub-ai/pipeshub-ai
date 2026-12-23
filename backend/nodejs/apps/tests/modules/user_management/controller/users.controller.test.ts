@@ -6,7 +6,7 @@ import bcrypt from 'bcryptjs';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import mongoose from 'mongoose';
-import { UserController, USER_DELETE_NOT_RECORDED, USER_PROMOTED_DURING_DELETE, isValidEmail } from '../../../../src/modules/user_management/controller/users.controller';
+import { UserController, USER_DELETE_STOPPED, USER_PROMOTED_DURING_DELETE, isValidEmail } from '../../../../src/modules/user_management/controller/users.controller';
 import { BadRequestError, ConflictError, NotFoundError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
@@ -42,6 +42,7 @@ import { Logger } from '../../../../src/libs/services/logger.service';
 import type { OAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
 import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service';
+import { REMOVAL_NOT_FINISHED } from '../../../../src/modules/user_management/services/user-lifecycle.service';
 import { principalErasers } from '../support/principal-erasers';
 import { threadCpuMs, threadCpuMsAsync } from '../../../support/cpu-budget';
 
@@ -59,13 +60,18 @@ function stubOAuthAppsForDeletedUser(appsLeResult: unknown[] = []) {
 }
 
 /**
- * The removal `deleteUser` ends with: one conditional `Users.findOneAndUpdate(...).exec()`. `removed` is what the
- * store answers (the row, or null when it no longer matched).
+ * The removal of `deleteUser`: one conditional `Users.findOneAndUpdate(...).exec()`. `removed` is what the store
+ * answers (the row, or null when it no longer matched); a stubbed `Users.findOne` answers that row from then on.
  */
-function stubRemoval(removed: unknown) {
-  return sinon.stub(Users, 'findOneAndUpdate').returns({
-    exec: sinon.stub().resolves(removed),
-  } as any);
+function stubRemoval(removed: any) {
+  return sinon.stub(Users, 'findOneAndUpdate').callsFake(((_filter: unknown, update: any) => ({
+    exec: async () => {
+      if (!removed?.orgId) return removed;
+      const row = { ...removed, ...update.$set };
+      (Users.findOne as sinon.SinonStub).resolves?.(row);
+      return row;
+    },
+  })) as any);
 }
 
 /**
@@ -82,15 +88,12 @@ function stubUndoRemoval(removed: unknown = { _id: 'saved' }, deleted: unknown =
 }
 
 /**
- * The conditional removal `deleteUser` ends with (main #6297), marking `user` deleted as the store would, so a test
- * that reads `user.isDeleted` sees when the removal ran.
+ * The conditional removal of `deleteUser` (main #6297), writing on `user` what the store would, so a test that reads
+ * `user.isDeleted` sees when the removal ran.
  */
 function stubRemovalOf(user: { isDeleted: boolean }) {
-  return sinon.stub(Users, 'findOneAndUpdate').callsFake((() => ({
-    exec: async () => {
-      user.isDeleted = true;
-      return user;
-    },
+  return sinon.stub(Users, 'findOneAndUpdate').callsFake(((_filter: unknown, update: any) => ({
+    exec: async () => Object.assign(user, update.$set),
   })) as any);
 }
 
@@ -2626,12 +2629,12 @@ describe('UserController', () => {
         }),
         'the deletion is recorded as ending the account\'s sessions',
       ).to.be.true;
-      // Recorded before anything is changed, so a deletion always leaves one.
+      // Nothing of the person's goes before they are removed; what ends their ways in goes first after it.
+      expect(removal.calledBefore(recordActivity)).to.be.true;
       expect(recordActivity.calledBefore(UserGroups.updateMany as sinon.SinonStub)).to.be.true;
-      expect(recordActivity.calledBefore(removal)).to.be.true;
     });
 
-    it('keeps the account, publishes nothing and says what was already removed when the person was made an admin meanwhile', async () => {
+    it('keeps the account with everything it has and publishes nothing when the person was made an admin meanwhile', async () => {
       req.params.id = '507f1f77bcf86cd799439011';
       sinon.stub(Users, 'findOne').resolves({
         _id: new mongoose.Types.ObjectId('507f1f77bcf86cd799439011'),
@@ -2652,6 +2655,9 @@ describe('UserController', () => {
       const error = next.firstCall.args[0];
       expect(error).to.be.instanceOf(BadRequestError);
       expect(error.message).to.equal(USER_PROMOTED_DURING_DELETE);
+      expect((UserGroups.updateMany as sinon.SinonStub).called, 'still in every group').to.be.false;
+      expect((UserActivities.create as sinon.SinonStub).called, 'still signed in').to.be.false;
+      expect(tokenRepo.revokeAllForUser.called, 'keeps the tokens').to.be.false;
       expect(mockEventService.publishEvent.called).to.be.false;
       expect(res.json.called).to.be.false;
     });
@@ -2686,36 +2692,133 @@ describe('UserController', () => {
       expect(res.json.called).to.be.false;
     });
 
-    it('deletes nothing, and says to retry, when the deletion cannot be recorded', async () => {
+    const memberRow = () => ({
+      _id: new mongoose.Types.ObjectId('507f1f77bcf86cd799439011'),
+      orgId: new mongoose.Types.ObjectId(req.user.orgId),
+      email: 'test@test.com',
+      isDeleted: false,
+      role: 'member',
+    }) as Record<string, any> & { isDeleted: boolean };
+    const stubSteps = () => {
       req.params.id = '507f1f77bcf86cd799439011';
-      const mockUser = {
-        _id: new mongoose.Types.ObjectId('507f1f77bcf86cd799439011'),
-        orgId: new mongoose.Types.ObjectId(req.user.orgId),
-        email: 'test@test.com',
-        isDeleted: false,
-        role: 'member',
-      };
-      sinon.stub(Users, 'findOne').resolves(mockUser as any);
       sinon.stub(UserGroups, 'updateMany').resolves({} as any);
       stubOAuthAppsForDeletedUser([]);
       sinon.stub(UserCredentials, 'updateOne').resolves({} as any);
-      sinon.stub(UserActivities, 'create').rejects(new Error('mongo timeout'));
-      const removal = stubRemoval(mockUser);
+      return sinon.stub(UserActivities, 'create').resolves({} as any);
+    };
+    const nothingHappened = () => {
+      expect(tokenRepo.revokeAllForUser.called).to.be.false;
+      expect((UserActivities.create as sinon.SinonStub).called).to.be.false;
+      expect((UserGroups.updateMany as sinon.SinonStub).called).to.be.false;
+      expect((UserCredentials.updateOne as sinon.SinonStub).called).to.be.false;
+      expect((ProjectService.removeUserFromAllProjects as sinon.SinonStub).called).to.be.false;
+      expect(mockEventService.publishEvent.called).to.be.false;
+    };
+
+    it('a step after the removal fails: the person is gone, the other steps run, and a second delete finishes it', async () => {
+      const mockUser = memberRow();
+      sinon.stub(Users, 'findOne').resolves(mockUser as any);
+      const record = stubSteps();
+      record.onFirstCall().rejects(new Error('mongo timeout'));
+      const removal = stubRemovalOf(mockUser);
+      const steps = () => [
+        UserGroups.updateMany,
+        UserCredentials.updateOne,
+        ProjectService.removeUserFromAllProjects,
+        tokenRepo.revokeAllForUser,
+        mockEventService.publishEvent,
+      ].map((step) => (step as unknown as sinon.SinonStub).callCount);
 
       await controller.deleteUser(req, res, next);
 
       const error = next.firstCall.args[0];
       expect(error).to.be.instanceOf(ServiceUnavailableError);
-      expect(error.message).to.equal(USER_DELETE_NOT_RECORDED);
-      expect(removal.called).to.be.false;
-      expect((UserGroups.updateMany as sinon.SinonStub).called).to.be.false;
-      expect((UserCredentials.updateOne as sinon.SinonStub).called).to.be.false;
-      expect(mockEventService.publishEvent.called).to.be.false;
+      expect(error.message).to.equal(REMOVAL_NOT_FINISHED);
+      expect(mockUser.isDeleted).to.be.true;
+      expect(steps()).to.deep.equal([1, 1, 1, 1, 1]);
       expect(res.json.called).to.be.false;
+
+      await controller.deleteUser(req, res, next);
+
+      expect(next.calledOnce, 'the second delete did not fail').to.be.true;
+      expect(res.json.calledOnceWith({ message: 'User deleted successfully' })).to.be.true;
+      expect(record.calledTwice).to.be.true;
+      expect(removal.calledOnce, 'removed once').to.be.true;
+      expect(steps()).to.deep.equal([2, 2, 2, 2, 2]);
+      const [first, second] = mockEventService.publishEvent.args.map(([event]: any[]) => event.payload);
+      expect(second, 'the same removal, the same heir').to.deep.equal(first);
     });
 
+    it('a person restored while the steps run keeps the rest', async () => {
+      const mockUser = memberRow();
+      sinon.stub(Users, 'findOne').resolves(mockUser as any);
+      const record = stubSteps();
+      record.callsFake((async () => {
+        mockUser.isDeleted = false;
+      }) as any);
+      stubRemovalOf(mockUser);
+
+      await controller.deleteUser(req, res, next);
+
+      expect(record.calledOnce).to.be.true;
+      expect((UserGroups.updateMany as sinon.SinonStub).called).to.be.false;
+      expect((UserCredentials.updateOne as sinon.SinonStub).called).to.be.false;
+      expect((ProjectService.removeUserFromAllProjects as sinon.SinonStub).called).to.be.false;
+      expect(mockEventService.publishEvent.called).to.be.false;
+    });
+
+    it('restored and removed again by another delete while the steps run: the older delete stops', async () => {
+      const mockUser = memberRow();
+      sinon.stub(Users, 'findOne').resolves(mockUser as any);
+      const record = stubSteps();
+      record.callsFake((async () => {
+        mockUser.deletedAt = new Date(Date.now() + 60_000);
+      }) as any);
+      stubRemovalOf(mockUser);
+
+      await controller.deleteUser(req, res, next);
+
+      expect((UserGroups.updateMany as sinon.SinonStub).called).to.be.false;
+      expect(mockEventService.publishEvent.called).to.be.false;
+    });
+
+    it('a person restored since the request found them removed is not deleted anew', async () => {
+      const mockUser = memberRow();
+      sinon.stub(Users, 'findOne').resolves(mockUser as any);
+      stubSteps();
+      const removal = stubRemovalOf(mockUser);
+      // What the route's middleware read a moment ago.
+      req.user.isDeleted = true;
+
+      await controller.deleteUser(req, res, next);
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError);
+      expect(removal.called).to.be.false;
+      expect(mockUser.isDeleted).to.be.false;
+      nothingHappened();
+    });
+
+    for (const [who, row] of Object.entries({
+      'only switched off, or removed another way': {},
+      'being purged': { deletedBy: 'admin-1', purge: { requestedAt: 1 } },
+      'of a removed service account': { deletedBy: 'admin-1', kind: 'service' },
+    })) {
+      it(`answers not found and does nothing for an account ${who}`, async () => {
+        sinon.stub(Users, 'findOne').resolves({ ...memberRow(), isDeleted: true, ...row } as any);
+        stubSteps();
+        const removal = stubRemoval(null);
+
+        await controller.deleteUser(req, res, next);
+
+        expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError);
+        expect(next.firstCall.args[0].message).to.equal('User not found');
+        expect(removal.called).to.be.false;
+        nothingHappened();
+      });
+    }
+
     for (const fails of [false, true]) {
-      it(`ER-1: erases the user's model accounts before the user is marked deleted${fails ? ' (a failure leaves the user undeleted)' : ''}`, async () => {
+      it(`ER-1: erases the user's model accounts once the user is removed${fails ? ' (a failure asks for another delete)' : ''}`, async () => {
         req.params.id = '507f1f77bcf86cd799439011';
         const mockUser = {
           _id: new mongoose.Types.ObjectId('507f1f77bcf86cd799439011'),
@@ -2736,7 +2839,7 @@ describe('UserController', () => {
           eraseUser: fails
             ? sinon.stub().rejects(new Error('kv down'))
             : sinon.stub().callsFake(async () => {
-                expect(mockUser.isDeleted).to.be.false;
+                expect(mockUser.isDeleted).to.be.true;
                 return 2;
               }),
         };
@@ -2753,13 +2856,14 @@ describe('UserController', () => {
         await erasing.deleteUser(req, res, next);
 
         expect(eraser.eraseUser.calledOnceWith(req.user.orgId, '507f1f77bcf86cd799439011')).to.be.true;
-        expect(mockUser.isDeleted).to.equal(!fails);
-        expect(removal.called).to.equal(!fails);
+        expect(mockUser.isDeleted).to.be.true;
+        expect(removal.calledOnce).to.be.true;
+        expect(next.firstCall?.args[0]?.message).to.equal(fails ? REMOVAL_NOT_FINISHED : undefined);
       });
     }
 
     for (const failing of [undefined, 'agentMemories', 'personalInstances']) {
-      it(`QA15-10: every principal store listed for deleteUser is erased before the user is marked deleted${failing ? ' (a failing one leaves the user undeleted)' : ''}`, async () => {
+      it(`QA15-10: every principal store listed for deleteUser is erased once the user is removed${failing ? ' (a failing one holds up no other)' : ''}`, async () => {
         req.params.id = '507f1f77bcf86cd799439011';
         const mockUser = {
           _id: new mongoose.Types.ObjectId('507f1f77bcf86cd799439011'),
@@ -2803,17 +2907,15 @@ describe('UserController', () => {
 
         await erasing.deleteUser(req, res, next);
 
-        // A failing store stops the deletion there: the stores after it are reached by the retry. The connectors
-        // service's store goes first.
-        const order = ['personalInstances', ...erasers.stores.filter((store) => store !== 'personalInstances')];
-        const reached = failing ? order.slice(0, order.indexOf(failing) + 1) : order;
-        expect(erasers.calls.map((c) => c.store)).to.deep.equal(reached);
+        expect(erasers.calls.map((c) => c.store)).to.have.members(erasers.stores);
+        expect(erasers.calls[0]?.store, 'a way in ends first').to.equal('engineSignIns');
         for (const call of erasers.calls) {
-          expect(call, call.store).to.deep.include({ hook: 'eraseUser', principalDeleted: false });
+          expect(call, call.store).to.deep.include({ hook: 'eraseUser', principalDeleted: true });
           expect(call.args).to.deep.equal([req.user.orgId, '507f1f77bcf86cd799439011']);
         }
-        expect(mockUser.isDeleted).to.equal(failing === undefined);
-        expect(removal.called).to.equal(failing === undefined);
+        expect(mockUser.isDeleted).to.be.true;
+        expect(removal.calledOnce).to.be.true;
+        expect(next.firstCall?.args[0]?.message).to.equal(failing ? REMOVAL_NOT_FINISHED : undefined);
       });
     }
 
@@ -2835,7 +2937,7 @@ describe('UserController', () => {
         const removal = stubRemovalOf(mockUser);
         const erasers = principalErasers('modules/user_management/controller/users.controller.ts#deleteUser', () => mockUser.isDeleted);
         const { modelAccounts, schedules, memories, engineSignIns, personalInstances } = erasers.byField as Record<string, any>;
-        // Checked first, writing nothing; handed over only once no step before the removal can fail any more.
+        // Checked first, writing nothing.
         const assertHandOverPossible = refused
           ? sinon.stub().rejects(new NoAdminForHandoverError())
           : sinon.stub().callsFake(async () => {
@@ -2843,10 +2945,10 @@ describe('UserController', () => {
             });
         // Removes the account itself, in the transaction it hands the chats over in.
         const handOverUser = sinon.stub().callsFake(async () => {
-          expect(erasers.calls, 'every store before the hand-over').to.have.length(5);
+          expect(erasers.calls, 'every store after the hand-over').to.deep.equal([]);
           expect(mockEventService.publishEvent.called, 'the event after it').to.be.false;
-          mockUser.isDeleted = true;
-          return { ...mockUser, deletedAt: new Date() };
+          Object.assign(mockUser, { isDeleted: true, deletedAt: new Date() });
+          return { ...mockUser, _id: String(mockUser._id), orgId: String(mockUser.orgId) };
         });
         const deleting = new UserController(
           mockConfig, mockMailService, mockAuthService, mockLogger, mockEventService, mockNotificationProducer,
@@ -2870,9 +2972,9 @@ describe('UserController', () => {
       });
     }
 
-    // What the delete does between the check and the removal, each failing in turn; then the removal with its hand-over.
-    for (const stops of ['personalInstances', 'modelAccounts', 'agentSchedules', 'agentMemories', 'engineSignIns', 'inbox', 'hand-over', 'promoted']) {
-      it(`CLEANUP-G2: a delete that stops removes nobody and announces nothing (${stops}); tried again it hands the chats over once`, async () => {
+    // The connectors service is down; or the transaction fails, or finds no member to remove.
+    for (const stops of ['connectors', 'hand-over', 'promoted']) {
+      it(`CLEANUP-G2: a delete that stops takes nothing and announces nothing (${stops}); tried again it hands the chats over once`, async () => {
         const saved = process.env.PIPESHUB_HARDENED;
         process.env.PIPESHUB_HARDENED = 'true';
         try {
@@ -2890,26 +2992,27 @@ describe('UserController', () => {
           stubOAuthAppsForDeletedUser([]);
           sinon.stub(UserCredentials, 'updateOne').resolves({} as any);
           let failing = true;
-          const eraser = (store: string) => ({
+          const eraseUser = sinon.stub().resolves(0);
+          const eraser = () => ({
             eraseOrg: sinon.stub().resolves(0),
-            eraseUser: sinon.stub().callsFake(async () => {
-              if (failing && store === stops) throw new Error(`${store} unavailable`);
-              return 0;
-            }),
+            eraseUser,
+            assertAnswers: async () => {
+              if (failing && stops === 'connectors') throw new Error('connectors unavailable');
+            },
           }) as any;
           const markDeleted = sinon.stub(MongoUserRepository.prototype, 'markDeleted');
           const handOverUser = sinon.stub().callsFake(async () => {
             if (failing && stops === 'hand-over') throw new Error('store down');
             // Made an admin since the check: the conditional write finds no member.
             if (failing && stops === 'promoted') return null;
-            return { ...mockUser, _id: String(mockUser._id), orgId: String(mockUser.orgId), isDeleted: true, deletedAt: new Date() };
+            Object.assign(mockUser, { isDeleted: true, deletedAt: new Date() });
+            return { ...mockUser, _id: String(mockUser._id), orgId: String(mockUser.orgId) };
           });
           const deletion = { assertHandOverPossible: sinon.stub().resolves(), handOverUser };
-          const tries = stops === 'hand-over' || stops === 'promoted' ? 1 : 0;
+          const tries = stops === 'connectors' ? 0 : 1;
           const deleting = new UserController(
             mockConfig, mockMailService, mockAuthService, mockLogger, mockEventService, mockNotificationProducer,
-            eraser('modelAccounts'), eraser('agentSchedules'), eraser('agentMemories'), eraser('engineSignIns'),
-            deletion as any, eraser('personalInstances'), null, null, null, eraser('inbox'),
+            eraser(), eraser(), eraser(), eraser(), deletion as any, eraser(), null, null, null, eraser(),
           );
 
           await deleting.deleteUser(req, res, next);
@@ -2918,6 +3021,10 @@ describe('UserController', () => {
           expect(deletion.assertHandOverPossible.calledOnce).to.be.true;
           expect(handOverUser.callCount).to.equal(tries);
           expect(mockEventService.publishEvent.called).to.be.false;
+          expect(eraseUser.called, 'keeps toolsets, accounts, schedules, memories').to.be.false;
+          expect((UserGroups.updateMany as sinon.SinonStub).called, 'keeps the groups').to.be.false;
+          expect((UserActivities.create as sinon.SinonStub).called, 'keeps the sessions').to.be.false;
+          expect(tokenRepo.revokeAllForUser.called, 'keeps the tokens').to.be.false;
 
           failing = false;
           await deleting.deleteUser(req, res, next);
@@ -2925,6 +3032,7 @@ describe('UserController', () => {
           expect(next.calledOnce, 'the second delete did not fail').to.be.true;
           expect(handOverUser.callCount).to.equal(tries + 1);
           expect(markDeleted.called, 'no removal beside the hand-over').to.be.false;
+          expect(eraseUser.callCount).to.equal(6);
           expect(mockEventService.publishEvent.calledOnce).to.be.true;
         } finally {
           if (saved === undefined) delete process.env.PIPESHUB_HARDENED;
@@ -3354,25 +3462,30 @@ describe('UserController', () => {
         null, null, null, null, null, personalInstances as any,
       );
 
-    for (const down of ['revoke', 'personalInstances'] as const) {
-      it(`leaves the account as it was when the ${down === 'revoke' ? 'project KB revoke' : 'personal instance erase'} times out`, async () => {
+    for (const down of ['answers', 'revoke', 'give back'] as const) {
+      it(`leaves the account as it was when the connectors service is down (${down})`, async () => {
         const revoke = sinon
           .stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission')
           .callsFake(async () => {
-            if (down === 'revoke') throw new Error('upstream timeout');
+            if (down !== 'answers') throw new Error('upstream timeout');
           });
+        const giveBack = sinon.stub(ProjectKnowledgeBaseService, 'regrantMember').callsFake(async () => {
+          if (down === 'give back') throw new Error('still down');
+        });
         const personalInstances = {
-          eraseUser: sinon.stub().callsFake(async () => {
-            if (down === 'personalInstances') throw new Error('upstream timeout');
-            return 0;
-          }),
+          eraseUser: sinon.stub().resolves(0),
           eraseOrg: sinon.stub(),
+          assertAnswers: async () => {
+            if (down === 'answers') throw new Error('upstream timeout');
+          },
         };
 
         await deleting(personalInstances).deleteUser(req, res, next);
 
-        expect((next.firstCall.args[0] as Error).message).to.equal('upstream timeout');
-        expect(revoke.calledOnce).to.be.true;
+        expect((next.firstCall.args[0] as Error).message).to.equal(down === 'give back' ? USER_DELETE_STOPPED : 'upstream timeout');
+        expect(revoke.called).to.equal(down !== 'answers');
+        expect(giveBack.called, 'project access given back').to.equal(down !== 'answers');
+        expect(personalInstances.eraseUser.called).to.be.false;
         expect(groups.called, 'still in every group').to.be.false;
         expect((OAuthApp.find as sinon.SinonStub).called, 'apps and projects not handed over').to.be.false;
         expect((ProjectService.removeUserFromAllProjects as sinon.SinonStub).called, 'still a project member').to.be.false;
@@ -3382,6 +3495,72 @@ describe('UserController', () => {
         expect(mockEventService.publishEvent.called).to.be.false;
       });
     }
+
+    describe('project access when the account stays', () => {
+      const other = { ...project, _id: 'p2', linkedKnowledgeBaseId: 'kb2' };
+      const joined = { ...project, _id: 'p3', linkedKnowledgeBaseId: 'kb3' };
+      let revoke: sinon.SinonStub;
+      let giveBack: sinon.SinonStub;
+      beforeEach(() => {
+        revoke = sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves(true);
+        giveBack = sinon.stub(ProjectKnowledgeBaseService, 'regrantMember').resolves();
+        const find = ProjectService.findProjectsWithLinkedKbForUser as sinon.SinonStub;
+        find.onFirstCall().resolves([project, other]);
+        // Since then they left one project and joined another.
+        find.resolves([project, joined]);
+      });
+
+      it('gives back to this person what this request took, of the projects they are still in', async () => {
+        removal.restore();
+        removal = stubRemoval(null);
+
+        await deleting(null).deleteUser(req, res, next);
+
+        expect((next.firstCall.args[0] as Error).message).to.equal(USER_PROMOTED_DURING_DELETE);
+        expect(giveBack.args.map(([, , p, who]: any[]) => [p._id, who])).to.deep.equal([['p1', userId]]);
+        expect((ProjectService.findProjectsWithLinkedKbForUser as sinon.SinonStub).alwaysCalledWith(req.user.orgId, userId)).to.be.true;
+      });
+
+      it('gives nothing back that this request did not take', async () => {
+        removal.restore();
+        removal = stubRemoval(null);
+        // Another delete took it a moment before.
+        revoke.resolves(false);
+
+        await deleting(null).deleteUser(req, res, next);
+
+        expect((next.firstCall.args[0] as Error).message).to.equal(USER_PROMOTED_DURING_DELETE);
+        expect(giveBack.called).to.be.false;
+      });
+
+      it('gives nothing back when another delete removed the person', async () => {
+        removal.restore();
+        removal = sinon.stub(Users, 'findOneAndUpdate').callsFake((() => ({
+          exec: async () => {
+            mockUser.isDeleted = true;
+            return null;
+          },
+        })) as any);
+
+        await deleting(null).deleteUser(req, res, next);
+
+        expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError);
+        expect(giveBack.called).to.be.false;
+      });
+
+      it('takes it away again when another delete removes the person while it is given back', async () => {
+        removal.restore();
+        removal = stubRemoval(null);
+        giveBack.callsFake(async () => {
+          mockUser.isDeleted = true;
+        });
+
+        await deleting(null).deleteUser(req, res, next);
+
+        expect(giveBack.calledOnce).to.be.true;
+        expect(revoke.args.map(([, , p]: any[]) => p._id)).to.deep.equal(['p1', 'p2', 'p1']);
+      });
+    });
 
     describe('of a person whose restore is not finished', () => {
       const heir = '65a0000000000000000000b1';
@@ -3400,7 +3579,7 @@ describe('UserController', () => {
             order.push(from === heir && to === userId ? 'back' : 'away');
             return [];
           },
-          list: sinon.stub().resolves({ rows: [], total: 0 }),
+          list: sinon.stub().resolves({ rows: [{ _id: 'p1', visibility: 'private', members: [] }], total: 1 }),
           listWithLinkedKb: sinon.stub().resolves([]),
         } as never);
       });
@@ -3422,7 +3601,9 @@ describe('UserController', () => {
       });
     });
 
-    it('revokes the project KB grants and erases the personal instances before the groups and memberships go', async () => {
+    it('revokes the project KB grants before the removal and once more after it; the personal instances, groups and memberships go after it', async () => {
+      // An admin deletes them, not they themselves.
+      req.user._id = req.user.userId = '507f1f77bcf86cd799439013';
       const revoke = sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
       const personalInstances = { eraseUser: sinon.stub().resolves(0), eraseOrg: sinon.stub() };
       const leave = ProjectService.removeUserFromAllProjects as sinon.SinonStub;
@@ -3430,10 +3611,13 @@ describe('UserController', () => {
       await deleting(personalInstances).deleteUser(req, res, next);
 
       expect(next.called).to.be.false;
-      expect(revoke.calledOnceWith(sinon.match.any, sinon.match.any, project, userId, 'user')).to.be.true;
-      expect(revoke.calledBefore(personalInstances.eraseUser)).to.be.true;
-      expect(personalInstances.eraseUser.calledBefore(groups)).to.be.true;
-      expect(groups.calledBefore(leave)).to.be.true;
+      expect(revoke.calledTwice).to.be.true;
+      expect(revoke.alwaysCalledWith(sinon.match.any, sinon.match.any, project, userId, 'user')).to.be.true;
+      expect(revoke.firstCall.calledBefore(removal.firstCall)).to.be.true;
+      // Another delete that stopped may have given it back meanwhile; the memberships say where, so they go later.
+      expect(removal.firstCall.calledBefore(revoke.secondCall)).to.be.true;
+      expect(revoke.secondCall.calledBefore(leave.firstCall)).to.be.true;
+      for (const step of [personalInstances.eraseUser, groups]) expect(removal.calledBefore(step)).to.be.true;
       expect(leave.calledOnceWith(req.user.orgId, userId)).to.be.true;
       expect(mockUser.isDeleted).to.be.true;
     });
@@ -3442,8 +3626,7 @@ describe('UserController', () => {
   describe('deleteUser (additional)', () => {
     beforeEach(stubHeir);
 
-    // The deletion is recorded before anything else changes; these tests are
-    // about what follows, so the record succeeds.
+    // The deletion is recorded; no test here reaches a real store.
     beforeEach(() => {
       sinon.stub(UserActivities, 'create').resolves({} as any);
     });
@@ -3699,8 +3882,7 @@ describe('UserController', () => {
   describe('deleteUser (additional cases)', () => {
     beforeEach(stubHeir);
 
-    // The deletion is recorded before anything else changes; these tests are
-    // about what follows, so the record succeeds.
+    // The deletion is recorded; no test here reaches a real store.
     beforeEach(() => {
       sinon.stub(UserActivities, 'create').resolves({} as any);
     });
@@ -4950,8 +5132,7 @@ describe('UserController', () => {
   describe('deleteUser - admin check', () => {
     beforeEach(stubHeir);
 
-    // The deletion is recorded before anything else changes; these tests are
-    // about what follows, so the record succeeds.
+    // The deletion is recorded; no test here reaches a real store.
     beforeEach(() => {
       sinon.stub(UserActivities, 'create').resolves({} as any);
     });
@@ -5807,8 +5988,7 @@ describe('UserController', () => {
   describe('deleteUser - full success flow', () => {
     beforeEach(stubHeir);
 
-    // The deletion is recorded before anything else changes; these tests are
-    // about what follows, so the record succeeds.
+    // The deletion is recorded; no test here reaches a real store.
     beforeEach(() => {
       sinon.stub(UserActivities, 'create').resolves({} as any);
     });
@@ -5848,8 +6028,7 @@ describe('UserController', () => {
   describe('deleteUser - OAuth hand-over', () => {
     beforeEach(stubHeir);
 
-    // The deletion is recorded before anything else changes; these tests are
-    // about what follows, so the record succeeds.
+    // The deletion is recorded; no test here reaches a real store.
     beforeEach(() => {
       sinon.stub(UserActivities, 'create').resolves({} as any);
     });
@@ -5902,7 +6081,7 @@ describe('UserController', () => {
       expect(res.json.firstCall.args[0].message).to.equal('User deleted successfully');
     });
 
-    it('is not deleted when their tokens cannot be revoked', async () => {
+    it('is deleted all the same when their tokens cannot be revoked, and the answer asks for another delete', async () => {
       stubDeletedMember();
       stubOAuthAppsForDeletedUser([]);
       tokenRepo.revokeAllForUser.rejects(new Error('store down'));
@@ -5910,8 +6089,8 @@ describe('UserController', () => {
 
       await controller.deleteUser(req, res, next);
 
-      expect(next.calledOnce).to.be.true;
-      expect(markDeleted.called).to.be.false;
+      expect(next.firstCall.args[0].message).to.equal(REMOVAL_NOT_FINISHED);
+      expect(markDeleted.calledOnce).to.be.true;
       expect(res.json.called).to.be.false;
     });
 
@@ -7119,8 +7298,7 @@ describe('UserController', () => {
   describe('deleteUser - userId/orgId branches', () => {
     beforeEach(stubHeir);
 
-    // The deletion is recorded before anything else changes; these tests are
-    // about what follows, so the record succeeds.
+    // The deletion is recorded; no test here reaches a real store.
     beforeEach(() => {
       sinon.stub(UserActivities, 'create').resolves({} as any);
     });

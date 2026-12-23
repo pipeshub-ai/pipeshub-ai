@@ -40,7 +40,11 @@ import {
   UserAddedEvent,
   UserUpdatedEvent,
 } from './entity_events.service';
-import { transferProjects, userDeletedEvent } from './user-lifecycle.service';
+import {
+  runRemovalSteps,
+  transferProjects,
+  userDeletedEvent,
+} from './user-lifecycle.service';
 import {
   SERVICE_ACCOUNT_ROLE,
   buildServiceAccountEmail,
@@ -530,7 +534,8 @@ export class ServiceAccountsService {
   }
 
   async remove(orgId: string, id: string, by?: string): Promise<void> {
-    const account = await this.findOrThrow(orgId, id);
+    const account = await this.findOrThrow(orgId, id, true);
+    if (account.isDeleted) return this.finishRemoval(orgId, account, by);
 
     // CLEANUP-G2: what the account started goes; what it shares with people moves to an admin, both with the removal
     // below; with no admin to take it nothing is deleted. Only where a delete erases for the org (ADR-OPS-08);
@@ -539,21 +544,8 @@ export class ServiceAccountsService {
       ? this.principalDeletion
       : null;
     await chatHandOver?.assertHandOverPossible(orgId, idOf(account));
-
-    await this.modelAccounts?.eraseUser(orgId, idOf(account));
-    await this.memories?.eraseUser(orgId, idOf(account));
-    // An account acts through the API like a person, so stores this build does not know of may hold its data.
-    await this.extension?.eraseUser(orgId, idOf(account));
-    // An account is an ordinary user record, so it may have added its own actions and MCP servers (main #4324).
-    await this.personalInstances?.eraseUser(orgId, idOf(account));
-
-    // What the account made goes to the admin who removes it, as a removed person's things do: its projects here, and
-    // its knowledge bases, agents and skills by the event below. No restore gives them back.
-    if (by !== undefined) await transferProjects(orgId, idOf(account), by);
-
-    // First, so that nothing acts as the account while its conversations change hands. One issued after this is refused
-    // once the account is removed, and a restore ends them all again.
-    await this.tokenRevoker?.revokeAllForServiceAccount(orgId, idOf(account));
+    // With the connectors service down the delete fails here, and nothing has changed.
+    await this.personalInstances?.assertAnswers?.();
 
     // Of two deletes at once, one removes and announces the account; the other answers as for a removed one.
     const removal = { onlyLive: true };
@@ -572,18 +564,50 @@ export class ServiceAccountsService {
       );
     }
     auditUserChange('service_account.delete', idOf(account));
+    await this.finishRemoval(orgId, removed, by);
+  }
 
-    await getGroupRepository().removeFromAll(orgId, account._id, {
-      everyGroup: true,
-    });
-
-    await this.publish(
-      userDeletedEvent(
-        { orgId, _id: account._id, email: account.email },
-        'delete',
-        { heirUserId: by ?? null },
-      ),
-    );
+  /** What follows the removal; a delete of an account already removed runs it again. */
+  private finishRemoval(
+    orgId: string,
+    account: UserDto,
+    by?: string,
+  ): Promise<void> {
+    const id = idOf(account);
+    const { email } = account;
+    return runRemovalSteps(account, [
+      // First. One issued after the removal is refused anyway, and a restore ends them all again.
+      [
+        'tokens',
+        () => this.tokenRevoker?.revokeAllForServiceAccount(orgId, id),
+      ],
+      // What the account made goes to the admin who removes it, as a removed person's things do: its projects here, and
+      // its knowledge bases, agents and skills by the event below. No restore gives them back.
+      [
+        'projects',
+        () => (by === undefined ? [] : transferProjects(orgId, id, by)),
+      ],
+      ['modelAccounts', () => this.modelAccounts?.eraseUser(orgId, id)],
+      ['memories', () => this.memories?.eraseUser(orgId, id)],
+      // An account acts through the API like a person, so stores this build does not know of may hold its data.
+      ['extension', () => this.extension?.eraseUser(orgId, id)],
+      // An account is an ordinary user record, so it may have added its own actions and MCP servers (main #4324).
+      ['instances', () => this.personalInstances?.eraseUser(orgId, id)],
+      [
+        'groups',
+        () =>
+          getGroupRepository().removeFromAll(orgId, id, { everyGroup: true }),
+      ],
+      [
+        'event',
+        () =>
+          this.publish(
+            userDeletedEvent({ orgId, _id: id, email }, 'delete', {
+              heirUserId: by ?? null,
+            }),
+          ),
+      ],
+    ]);
   }
 
   /**
@@ -593,7 +617,11 @@ export class ServiceAccountsService {
    * afterwards, so this can never be used to reach a human user's record by
    * passing their id to a service-account route.
    */
-  private async findOrThrow(orgId: string, id: string): Promise<UserDto> {
+  private async findOrThrow(
+    orgId: string,
+    id: string,
+    orRemoved = false,
+  ): Promise<UserDto> {
     // An id from another org reads as missing too: tagged, so a probe is audited.
     if (!isValidId(id)) {
       throw userRefusal(
@@ -601,7 +629,12 @@ export class ServiceAccountsService {
         'not_found',
       );
     }
-    const account = await getUserRepository().getServiceAccount(orgId, id);
+    const users = getUserRepository();
+    let account = await users.getServiceAccount(orgId, id);
+    if (!account && orRemoved) {
+      const any = await users.getAny(orgId, id);
+      if (any?.kind === 'service' && any.isDeleted) account = any;
+    }
     if (!account) {
       throw userRefusal(
         new NotFoundError('Service account not found'),

@@ -712,6 +712,39 @@ describe('ProjectKnowledgeBaseService', () => {
     });
   });
 
+  describe('regrantMember', () => {
+    const member = new mongoose.Types.ObjectId().toString();
+    const project = (role?: 'editor' | 'viewer') => makeProject({
+      linkedKnowledgeBaseId: 'kb-1',
+      visibility: 'org',
+      members: [
+        { principalType: 'user', principalId: new mongoose.Types.ObjectId().toString(), role: 'editor' },
+        ...(role ? [{ principalType: 'user', principalId: member, role }] : []),
+      ],
+    } as any);
+
+    for (const [role, kbRole] of [['editor', 'WRITER'], ['viewer', 'READER']] as const) {
+      it(`grants one person alone, in their role in the project (${role})`, async () => {
+        exec.resolves(respond(200));
+        await ProjectKnowledgeBaseService.regrantMember(appConfig, HEADERS, project(role), member);
+        expect(exec.args).to.deep.equal([
+          [permissionsUrl('kb-1'), HttpMethod.POST, HEADERS, { userIds: [member], teamIds: [], role: kbRole }],
+        ]);
+      });
+    }
+
+    it('grants the owner of the project as its owner', async () => {
+      exec.resolves(respond(200));
+      await ProjectKnowledgeBaseService.regrantMember(appConfig, HEADERS, { ...project('editor'), userId: member }, member);
+      expect(exec.firstCall.args[3]).to.deep.equal({ userIds: [member], teamIds: [], role: 'OWNER' });
+    });
+
+    it('grants nothing to someone who is not a member', async () => {
+      await ProjectKnowledgeBaseService.regrantMember(appConfig, HEADERS, project(), member);
+      expect(exec.called).to.equal(false);
+    });
+  });
+
   describe('revokePrincipalPermission', () => {
     const principalId = new mongoose.Types.ObjectId().toString();
 
@@ -765,13 +798,15 @@ describe('ProjectKnowledgeBaseService', () => {
     it('treats 404 (the principal never held a KB permission) as success', async () => {
       exec.resolves(respond(404));
 
-      await ProjectKnowledgeBaseService.revokePrincipalPermission(
+      const took = await ProjectKnowledgeBaseService.revokePrincipalPermission(
         appConfig,
         HEADERS,
         makeProject({ linkedKnowledgeBaseId: 'kb-1' }),
         principalId,
         'user',
       );
+
+      expect(took).to.equal(false);
     });
 
     it('surfaces any other failure so a stale permission edge is never left silently', async () => {

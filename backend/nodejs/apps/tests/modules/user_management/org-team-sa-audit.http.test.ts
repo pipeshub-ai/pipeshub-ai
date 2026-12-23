@@ -194,6 +194,7 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       },
       abortServiceAccountRestore: async (id: string) => { const u = users.find((x) => x._id === id); if (u) u.isDeleted = true; },
       finishServiceAccountRestore: async (id: string) => { const u = users.find((x) => x._id === id && !x.isDeleted); if (!u) return null; u.isDisabled = false; return { ...u }; },
+      getAny: async (o: string, id: string) => users.find((u) => u._id === id && u.orgId === o) ?? null,
       getServiceAccount: async (o: string, id: string) => { const u = liveSa(o, id); return u ? { ...u } : null; },
       getLiveFields: async (o: string, id: string) => liveSa(o, id),
       enableServiceAccount: async (o: string, id: string) => { const u = liveSa(o, id); if (!u || restoreInFlight) return false; u.isDisabled = false; return true; },

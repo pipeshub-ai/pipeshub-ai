@@ -754,7 +754,7 @@ export class ProjectService {
     memberPrincipalId: string,
     principalType: 'user' | 'team' = 'user',
     callerTeamIds: string[] = [],
-    beforeSave?: (project: ProjectDto) => Promise<void>,
+    beforeSave?: (project: ProjectDto) => Promise<unknown>,
   ): Promise<{ project: ProjectDto; removed: boolean }> {
     const { role, project } = await this.assertAccess(
       orgId,

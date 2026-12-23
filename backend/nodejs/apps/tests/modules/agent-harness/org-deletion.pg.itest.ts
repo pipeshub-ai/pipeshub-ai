@@ -112,7 +112,7 @@ for (const bin of pgBins()) {
             [orgId, id],
           );
           const members = await sql<{ user_id: string }>(
-            `SELECT user_id FROM conversation.chat_session_members WHERE org_id = $1 AND session_id = $2 ORDER BY pos`,
+            `SELECT user_id FROM conversation.session_members WHERE org_id = $1 AND session_id = $2 ORDER BY user_id`,
             [orgId, id],
           );
           return {
