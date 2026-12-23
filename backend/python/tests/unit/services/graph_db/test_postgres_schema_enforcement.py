@@ -454,6 +454,11 @@ VALID: list[tuple[str, str, tuple, dict]] = [
     ("stamp_external_org_parents", "stamp_external_org_parents", (ORG,), {}),
 ]
 
+# (id, method, args, kwargs) of a writer that returns the invalid document of ``records`` keyed ``r1`` as refused instead of raising
+REFUSED: list[tuple[str, str, tuple, dict]] = [
+    ("import missing required", "import_nodes", ([without(rec("r1"), "recordName")], "records"), {}),
+]
+
 
 def _run(h_args: tuple[str, str, tuple, dict]) -> tuple[Harness, str, tuple, dict]:
     _id, method, args, kwargs = h_args
@@ -467,9 +472,8 @@ def test_every_payload_writer_has_an_invalid_and_a_valid_case() -> None:
     # can make them invalid (their edges are checked in test_edge_helpers_validate_the_edges_they_build_before_writing)
     exempt = {"batch_update_connector_status", "update_indexing_status_for_record_ids", "link_record_to_group", "ensure_team_app_edge",
               "ensure_taxonomy_hierarchy_edge",     # its edge too; and a taxonomy node has no schema to break
-              "create_taxonomy_node_if_absent",
-              "import_nodes"}     # refuses an invalid document instead of raising: test_graph_import.py (PostgreSQL integration) checks its refusals
-    assert needing - {m for _, m, _, _ in INVALID} - exempt == set(), "writers with no invalid-payload case"
+              "create_taxonomy_node_if_absent"}
+    assert needing - {m for _, m, _, _ in INVALID + REFUSED} - exempt == set(), "writers with no invalid-payload case"
     assert needing - {m for _, m, _, _ in VALID} == set(), "writers with no valid-payload case"
     assert {m for _, m, _, _ in INVALID} <= set(CLASSIFICATION)
 
@@ -546,6 +550,17 @@ async def test_indexing_status_for_record_ids_with_a_bad_status_issues_no_statem
     with suppress(SchemaValidationError):
         await h.call("update_indexing_status_for_record_ids", ["r1"], "NOT_A_STATUS")
     assert_nothing_issued(h)
+
+
+# ---- writers that refuse an invalid document instead of raising --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("case", REFUSED, ids=[c[0] for c in REFUSED])
+async def test_an_invalid_document_is_refused_and_issues_no_write(case: tuple) -> None:
+    """A copy reports each invalid document and writes the rest, so the schema error comes back as a refusal, not an exception."""
+    h, method, args, kwargs = _run(case)
+    refused = await h.call(method, *args, **kwargs)
+    assert [(r.collection, r.key) for r in refused] == [("records", "r1")] and "recordName" in refused[0].reason
+    assert h.validated("validate_node") and h.writes == []
 
 
 # ---- rule 3 / create vs upsert: the lazy required check ---------------------------------------------------------------------------------
