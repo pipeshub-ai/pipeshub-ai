@@ -479,11 +479,13 @@ export const ChatResponse = React.memo(function ChatResponse({
     let scope = appliedFilters;
     const plain = isPlainChat(useChatStore.getState(), answerSlotId);
     if (plain && scope && hasAnyFilter(scope)) {
+      const openChat = useChatStore.getState().activeSlotId;
       setCheckingSources(true);
       await checkSources(scope);
       setCheckingSources(false);
       slot = useChatStore.getState().slots[answerSlotId];
-      if (!slot || slot.isStreaming) return;
+      // Another chat was opened meanwhile: it is not asked there.
+      if (!slot || slot.isStreaming || useChatStore.getState().activeSlotId !== openChat) return;
       const open = openTurnScope(scope);
       if (!open) return;
       scope = open;
@@ -1119,9 +1121,10 @@ export const ChatResponse = React.memo(function ChatResponse({
     questionPending && !(pendingAskUserQuestion && isAskUserQuestionExpired(pendingAskUserQuestion.payload));
   // Only the newest answer can be redone in its place: an older failed one of the viewer's is asked again as a new message.
   const canAskAgain = !isLastMessage && !columnMode && ext.allowRegenerate && !cannotRun(streamError);
-  const retry = () => {
+  const retry = async () => {
+    if (checkingSources) return;
     const slotId = answerSlotIdNow(scopedSlotId);
-    const slot = slotId ? useChatStore.getState().slots[slotId] : undefined;
+    let slot = slotId ? useChatStore.getState().slots[slotId] : undefined;
     // The newest answer the server stored as stopped or failed is asked again in its place, as Regenerate does: the
     // question shows once, for everyone, and the new answer takes the old one's place. A failure only this tab holds
     // (not stored, or not read back yet) is asked anew.
@@ -1141,9 +1144,19 @@ export const ChatResponse = React.memo(function ChatResponse({
       return;
     }
     // Nothing the question can be asked in: said before its failed copy goes.
-    const state = useChatStore.getState();
+    let state = useChatStore.getState();
     if (slotId && isPlainChat(state, slotId)) {
       if (appliedFilters && hasAnyFilter(appliedFilters)) {
+        const checks = checkSources(appliedFilters);
+        if (checks) {
+          const openChat = state.activeSlotId;
+          setCheckingSources(true);
+          await checks;
+          setCheckingSources(false);
+          state = useChatStore.getState();
+          slot = state.slots[slotId];
+          if (!slot || slot.isStreaming || state.activeSlotId !== openChat) return;
+        }
         if (!openTurnScope(appliedFilters)) return;
       } else if (picksAreClosed(state)) {
         sayNothingOpen('picked');

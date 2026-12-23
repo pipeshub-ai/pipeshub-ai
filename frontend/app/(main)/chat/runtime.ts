@@ -37,7 +37,7 @@ import {
   type StreamChatRequest,
   type ToolApprovalAnswer,
 } from './types';
-import { isPlainChat, openTurnScope, picksAreClosed, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
+import { isPlainChat, nothingOpenIn, openTurnScope, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
 import { hasAnyFilter, openSources } from './utils/tree-selection';
 import { withMentionedIds } from './utils/node-mentions';
 import {
@@ -381,13 +381,16 @@ export function buildStreamChatRequestForSlot(
   // A plain chat never sends a source the person can't open any more: its answer would be kept from them too. With
   // nothing else picked or named the question is not sent, since without a source it would ask everything.
   const plain = isPlainChat(currentState, slotId, effectiveAgentId);
-  const chatFilters = plain ? withoutClosedSources(pickedFilters, metaCache) : pickedFilters;
-  const resent = plain && stored ? openTurnScope(stored) : stored;
+  const resent = plain && stored ? openTurnScope(stored, isWebSearch) : stored;
   if (resent === null) return null;
-  if (plain && !resent && mentionIds.size === 0 && picksAreClosed(currentState)) {
+  const allClosed =
+    plain && !resent && !isWebSearch && mentionIds.size === 0 && nothingOpenIn(currentState.settings.filters, metaCache);
+  // Declining a tool always goes through, in the sources as picked: closed ones find nothing, none would be everything.
+  if (allClosed && toolApproval?.decision !== 'deny') {
     sayNothingOpen('picked');
     return null;
   }
+  const chatFilters = plain && !allClosed ? withoutClosedSources(pickedFilters, metaCache) : pickedFilters;
   const placeFilters: ChatKnowledgeFilters = resent
     ? resendScope(resent, isAgent)
     : mentionIds.size > 0

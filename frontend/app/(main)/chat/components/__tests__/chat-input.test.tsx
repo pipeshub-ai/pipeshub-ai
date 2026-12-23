@@ -209,6 +209,7 @@ import { ASSISTANT_CTX, useChatStore } from '@/chat/store';
 import { applyConversationModelInfoToStore } from '@/chat/utils/apply-conversation-model-info';
 import { useCommandStore } from '@/lib/store/command-store';
 import { toast, useToastStore } from '@/lib/store/toast-store';
+import { sayNothingOpen } from '@/chat/utils/open-scope';
 import { useCommandCatalog } from '@/chat/commands';
 import { useWorkspaceHeads } from '@/chat/builtin-results';
 import { chatSlots, useAuthStore } from '@/config';
@@ -2068,8 +2069,15 @@ describe('ChatInput — @ in agent and project chats', () => {
     });
     renderInput();
     expect(screen.getByTestId('nothing-open').textContent).toContain("You can't open any of the sources this chat is limited to.");
+    // Said there already, so not in a toast too; without the line the toast says it.
+    const toasts = () => useToastStore.getState().toasts.length;
+    const before = toasts();
+    sayNothingOpen('picked');
+    expect(toasts()).toBe(before);
     act(() => useChatStore.getState().setFilters({ apps: ['lost', 'open'], kb: [] }));
     expect(screen.queryByTestId('nothing-open')).toBeNull();
+    act(() => sayNothingOpen('picked'));
+    expect(toasts()).toBe(before + 1);
   });
 
   it('names no chip outside a project chat, and sends every chip', () => {

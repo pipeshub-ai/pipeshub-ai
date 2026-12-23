@@ -42,8 +42,19 @@ export const picksAreClosed = (state: Pick<ChatState, 'settings' | 'collectionMe
 export const nothingOpenText = (which: 'picked' | 'question'): string =>
   which === 'picked' ? i18n.t('chat.nothingOpen.picked') : i18n.t('chat.nothingOpen.question');
 
-/** Says why nothing was sent. */
+let linesShown = 0;
+
+/** The composer shows `nothingOpenText('picked')` under its box from now on, until the returned function is called. */
+export const nothingOpenLineShown = (): (() => void) => {
+  linesShown += 1;
+  return () => {
+    linesShown -= 1;
+  };
+};
+
+/** Says why nothing was sent, unless the line under the box says it already. */
 export const sayNothingOpen = (which: 'picked' | 'question'): void => {
+  if (which === 'picked' && linesShown > 0) return;
   toast.info(nothingOpenText(which));
 };
 
@@ -52,11 +63,14 @@ export const sayNothingOpen = (which: 'picked' | 'question'): void => {
  * any more, else what the composer has picked. With nothing left it is null and the person is told to choose: the
  * question is never widened to everything without them.
  */
-export function openTurnScope(turn: AppliedFilters): AppliedFilters | null {
+export function openTurnScope(
+  turn: AppliedFilters,
+  isWebSearch = useChatStore.getState().settings.queryMode === 'web-search'
+): AppliedFilters | null {
   const { collectionMetaCache: meta, collectionNamesCache: names, settings } = useChatStore.getState();
   const open = withoutClosedSources(turn, meta);
   // Web search looks in no source, so there is nothing to widen.
-  if (!hasAnyFilter(turn) || hasAnyFilter(open) || settings.queryMode === 'web-search') return open;
+  if (!hasAnyFilter(turn) || hasAnyFilter(open) || isWebSearch) return open;
   const picks = withoutClosedSources(settings.filters, meta);
   if (!hasAnyFilter(picks)) {
     sayNothingOpen('question');

@@ -38,10 +38,29 @@ describe('filtersFromAppliedFilters', () => {
     expect(useChatStore.getState().settings.filters.apps).toEqual([]);
   });
 
-  it('leaves out a source that was deleted since', () => {
+  describe('a source that was deleted since', () => {
     const gone = { ...node('old', 'Old handbook', 'app', 'KB'), deleted: true };
-    restoreAppliedFilters({ apps: [gone, node('jira-1', 'Jira', 'app', 'Jira')], kb: [] }, false);
-    expect(useChatStore.getState().settings.filters.apps).toEqual(['jira-1']);
+    const jira = node('jira-1', 'Jira', 'app', 'Jira');
+
+    it('stays picked in a plain chat as one that can not be opened, without its name', () => {
+      restoreAppliedFilters({ apps: [gone, jira], kb: [] }, false);
+      const { settings, collectionMetaCache } = useChatStore.getState();
+      expect(settings.filters.apps).toEqual(['old', 'jira-1']);
+      expect(collectionMetaCache.old).toMatchObject({ name: '', unavailable: true });
+      expect(collectionMetaCache['jira-1'].unavailable).toBeUndefined();
+    });
+
+    it('is not picked again when the question only named it with @', () => {
+      restoreAppliedFilters({ apps: [{ ...gone, mentioned: true }], kb: [] }, false);
+      expect(useChatStore.getState().settings.filters.apps).toEqual([]);
+    });
+
+    it("is left out of an agent's and a project's chat", () => {
+      restoreAppliedFilters({ apps: [gone, jira], kb: [] }, true);
+      expect(useChatStore.getState().agentKnowledgeScope?.apps).toEqual(['jira-1']);
+      restoreAppliedFilters({ apps: [gone, jira], kb: [] }, false, 'p1');
+      expect(useChatStore.getState().projectKnowledgeScope?.apps).toEqual(['jira-1']);
+    });
   });
 
   it('keeps a collection that was sent under apps', () => {

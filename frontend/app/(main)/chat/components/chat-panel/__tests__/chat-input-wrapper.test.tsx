@@ -32,6 +32,7 @@ vi.mock('@/chat/utils/check-sources', () => ({ checkSources: () => null, sourceC
 const search = vi.hoisted(() => vi.fn());
 vi.mock('@/chat/api', () => ({ ChatApi: { search: (...args: unknown[]) => search(...args) } }));
 
+import { restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
 import { ChatInputWrapper } from '../chat-input-wrapper';
 import { useChatStore } from '@/chat/store';
 import { useToastStore } from '@/lib/store/toast-store';
@@ -263,6 +264,34 @@ describe("ChatInputWrapper with a picked source the person can't open any more",
 
     await (captured.props?.onSend as Send)('alpha');
     expect(search.mock.calls[0][0].filters).toMatchObject({ apps: ['open'] });
+  });
+
+  describe('after a reload of a chat limited to a source that was deleted since', () => {
+    const node = (id: string) => ({ id, name: id, nodeType: 'app', connector: 'KB' });
+    const reload = (...others: string[]) => {
+      useChatStore.setState({ collectionMetaCache: {} });
+      restoreAppliedFilters({ apps: [{ ...node('gone'), deleted: true }, ...others.map(node)], kb: [] }, false);
+    };
+
+    it.each(['chat', 'search'] as const)('sends nothing and says why (%s)', async (mode) => {
+      useChatStore.getState().setMode(mode);
+      reload();
+      render(<ChatInputWrapper />);
+
+      await expect((captured.props?.onSend as Send)('alpha')).resolves.toBe(false);
+      expect(search).not.toHaveBeenCalled();
+      expect(useChatStore.getState().activeSlotId).toBeNull();
+      expect(useToastStore.getState().toasts).toHaveLength(1);
+    });
+
+    it('searches in the open one only', async () => {
+      useChatStore.getState().setMode('search');
+      reload('open');
+      render(<ChatInputWrapper />);
+
+      await (captured.props?.onSend as Send)('alpha');
+      expect(search.mock.calls[0][0].filters.apps).toEqual(['open']);
+    });
   });
 
   it('waits for a check still running before it decides', async () => {

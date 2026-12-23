@@ -35,6 +35,7 @@ const { useChatStore } = await import('../store');
 const { buildStreamChatRequestForSlot } = await import('../runtime');
 const { queueSend, queueOf } = await import('../utils/queued-send');
 const { sendNextQueued } = await import('../utils/send-when-free');
+const { restoreAppliedFilters } = await import('../utils/restore-applied-filters');
 const { retryTurnMessage } = await import('../components/message-area/message-pairs');
 
 const initialSettings = useChatStore.getState().settings;
@@ -151,6 +152,34 @@ describe("a plain chat whose picked source the person can't open any more", () =
     const named = buildStreamChatRequestForSlot(slotId, 'Q', question(['r1']));
     expect(named?.filters).toMatchObject({ apps: [], records: ['r1'] });
     expect(JSON.stringify(named)).not.toContain('a1');
+  });
+
+  it('after a reload a deleted source counts as closed: alone nothing is sent, beside an open one only that one goes', () => {
+    const node = (id: string) => ({ id, name: id, nodeType: 'app', connector: 'KB' });
+    const gone = { ...node('gone'), deleted: true };
+    const slotId = useChatStore.getState().createSlot(null);
+    restoreAppliedFilters({ apps: [gone], kb: [] }, false);
+    expect(buildStreamChatRequestForSlot(slotId, 'Q')).toBeNull();
+    restoreAppliedFilters({ apps: [gone, node('open')], kb: [] }, false);
+    const request = buildStreamChatRequestForSlot(slotId, 'Q');
+    expect(request?.filters.apps).toEqual(['open']);
+    expect(JSON.stringify(request)).not.toContain('gone');
+  });
+
+  it('declining a tool goes through, in the sources as picked and never in everything; allowing it waits for others', () => {
+    lose('a1');
+    const slotId = useChatStore.getState().createSlot(null);
+    const deny = buildStreamChatRequestForSlot(slotId, 'Tool approval: deny', undefined, { approvalId: 'ap-1', decision: 'deny' });
+    expect(deny).toMatchObject({ toolApproval: { decision: 'deny' }, filters: { apps: ['a1'] } });
+    expect(buildStreamChatRequestForSlot(slotId, 'Tool approval: allow', undefined, { approvalId: 'ap-1', decision: 'allow' })).toBeNull();
+  });
+
+  it('a web search looks in no source, so it goes; a turn that runs in Agent mode all the same does not', () => {
+    lose('a1');
+    useChatStore.setState({ settings: { ...useChatStore.getState().settings, queryMode: 'web-search' } });
+    const slotId = useChatStore.getState().createSlot(null);
+    expect(buildStreamChatRequestForSlot(slotId, 'Q')).not.toBeNull();
+    expect(buildStreamChatRequestForSlot(slotId, 'Q', undefined, undefined, { agentMode: true })).toBeNull();
   });
 
   it('Try again sends what is left of the question’s own scope', () => {

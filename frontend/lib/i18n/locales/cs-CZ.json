@@ -2067,7 +2067,7 @@
     "mentionCollections": "Kolekce",
     "sourceUnavailable": "Zdroj, který nemůžete otevřít",
     "nothingOpen": {
-      "picked": "Nemůžete otevřít žádný ze zdrojů, na které je tento chat omezen. Vyberte jiné zdroje, nebo je odeberte a ptejte se ve všem, co můžete otevřít.",
+      "picked": "Nemůžete otevřít žádný ze zdrojů, na které je tento chat omezen. Vyberte jiné zdroje, nebo odeberte tyto a ptejte se ve všem, co můžete otevřít.",
       "question": "Nemůžete otevřít žádný ze zdrojů, ve kterých byla tato otázka položena. Vyberte jiné zdroje a zeptejte se znovu."
     },
     "sourceLoading": "Načítání…",

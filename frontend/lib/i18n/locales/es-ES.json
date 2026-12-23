@@ -2018,7 +2018,7 @@
     "mentionCollections": "Colecciones",
     "sourceUnavailable": "Una fuente que no puedes abrir",
     "nothingOpen": {
-      "picked": "No puedes abrir ninguna de las fuentes a las que se limita este chat. Elige otras fuentes o quítalas para preguntar en todo lo que puedes abrir.",
+      "picked": "No puedes abrir ninguna de las fuentes a las que se limita este chat. Elige otras fuentes o quita estas para preguntar en todo lo que puedes abrir.",
       "question": "No puedes abrir ninguna de las fuentes en las que se hizo esta pregunta. Elige otras fuentes y vuelve a preguntar."
     },
     "sourceLoading": "Cargando…",

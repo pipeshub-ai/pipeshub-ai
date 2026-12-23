@@ -95,7 +95,7 @@ describe('node places while browsing as another viewer', () => {
     expect(useChatStore.getState().collectionMetaCache['folder-1']).toMatchObject({ ancestorIds: ['kb-1'], unavailable: true });
   });
 
-  it.each([401, 408, 429])('does not read %i as a refusal: the source may well open', async (statusCode) => {
+  it.each([400, 401, 408, 422, 429])('does not read %i as a refusal: the source may well open', async (statusCode) => {
     hub.getNodeChildren.mockRejectedValue({ statusCode });
     renderHook(() => useNodePlaces([{ id: `folder-${statusCode}`, nodeType: 'folder' }]));
     await act(async () => {});

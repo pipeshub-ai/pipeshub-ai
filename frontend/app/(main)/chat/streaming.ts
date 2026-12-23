@@ -56,6 +56,7 @@ import {
   selectAgentHarnessResumeEnabled,
 } from '@/lib/store/feature-flags-store';
 import { notifyAnswerFinishedInBackground } from './utils/background-finish';
+import { checkSources } from './utils/check-sources';
 import { isPlainChat, nothingOpenIn, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
 import { hasAnyFilter } from './utils/tree-selection';
 import { hasComposerApplied } from './stores/composer-filters-store';
@@ -2440,21 +2441,33 @@ export async function streamRegenerateForSlot(
   answers?: string,
 ): Promise<void> {
   const store = useChatStore.getState();
-  const slot = store.slots[slotId];
-  if (!slot || !slot.convId) return;
-  if (slot.remoteRunInProgress) return;
+  const asked = store.slots[slotId];
+  if (!asked || !asked.convId) return;
+  if (asked.remoteRunInProgress) return;
   // Where an edit was written, which is not this slot for an answer on a slot of its own: its words go back there.
   const editBoxSlotId = store.activeSlotId ?? slotId;
+  const giveEditBack = () => {
+    if (edit) store.updateSlot(editBoxSlotId, { composerRestore: edit.query });
+  };
 
   // A plain chat's question is not asked again in sources the person can't open any more, nor, with none left, in all.
-  if (isPlainChat(store, slotId) && store.settings.queryMode !== 'web-search') {
-    const asked = originalFilters ?? store.settings.filters;
-    if (nothingOpenIn(asked, store.collectionMetaCache)) {
+  const narrows = isPlainChat(store, slotId) && store.settings.queryMode !== 'web-search';
+  const checks = narrows && originalFilters ? checkSources(originalFilters) : null;
+  if (checks) await checks;
+  const slot = checks ? useChatStore.getState().slots[slotId] : asked;
+  // Closed, or answering something else, by the time the check is back.
+  if (!slot?.convId || (checks && (slot.isStreaming || slot.stopping || slot.remoteRunInProgress))) {
+    giveEditBack();
+    return;
+  }
+  if (narrows) {
+    const meta = useChatStore.getState().collectionMetaCache;
+    if (nothingOpenIn(originalFilters ?? store.settings.filters, meta)) {
       sayNothingOpen(originalFilters ? 'question' : 'picked');
-      if (edit) store.updateSlot(editBoxSlotId, { composerRestore: edit.query });
+      giveEditBack();
       return;
     }
-    originalFilters &&= withoutClosedSources(originalFilters, store.collectionMetaCache);
+    originalFilters &&= withoutClosedSources(originalFilters, meta);
   }
 
   // Rebuilding the primary answer leaves nothing to compare against.

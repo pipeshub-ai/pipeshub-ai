@@ -685,8 +685,8 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): N
           // A place is the same for everyone, but whether a node can be opened
           // is not: what another viewer cannot open is left unmarked, since
           // the mark is shared with your own chat.
-          // Signed out, too slow or too many requests say nothing about access: asked again, as after a server error.
-          const refused = status >= 400 && status < 500 && ![401, 408, 429].includes(status);
+          // Any other failure says nothing about access: asked again, as after a server error.
+          const refused = status === 403 || status === 404;
           if (refused && viewer) return;
           if (refused) {
             placeAttempts.delete(askedAs(id));

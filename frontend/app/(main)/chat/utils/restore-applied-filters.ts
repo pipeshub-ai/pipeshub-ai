@@ -13,20 +13,23 @@ const LEGACY_COLLECTIONS_APP_PREFIX = 'knowledgeBase_';
 
 // Someone a chat was shared with gets a node they cannot read as
 // `{ redacted, reason, name }`, with no id: there is nothing to select again.
-// Nor is there in a source that was deleted since.
-const selectable = (node: AppliedFilterNode | null | undefined): node is AppliedFilterNode =>
-  typeof node?.id === 'string' && node.id !== '' && node.deleted !== true;
+// Nor is there in a source that was deleted since, for an agent's or a project's chat. A plain chat keeps it as one
+// that can't be opened (`keepDeleted`): without it a chat limited to that source alone would ask in everything.
+const selectable =
+  (keepDeleted: boolean) =>
+  (node: AppliedFilterNode | null | undefined): node is AppliedFilterNode =>
+    typeof node?.id === 'string' && node.id !== '' && (keepDeleted || node.deleted !== true);
 
 // A source the question named with @ scoped that question only: it was never part of the chat's selection.
 const selected = (nodes: AppliedFilterNode[]): AppliedFilterNode[] =>
   // Nor is there anything to select in the stand-in of a source the person can't open.
   nodes.filter((node) => node.mentioned !== true && !isHiddenSource(node.id));
 
-function restorable(applied: AppliedFilters): AppliedFilters {
+function restorable(applied: AppliedFilters, keepDeleted: boolean): AppliedFilters {
   const kept = { ...applied };
   for (const bucket of BUCKETS) {
     const nodes = applied[bucket];
-    if (nodes) kept[bucket] = selected(nodes.filter(selectable));
+    if (nodes) kept[bucket] = selected(nodes.filter(selectable(keepDeleted)));
   }
   return {
     ...kept,
@@ -100,11 +103,11 @@ export const resendScope = (applied: Partial<AppliedFilters>, forAgent: boolean)
   scopeOf(applied, (bucket) => (applied[bucket] ?? []).map((node) => node.id), forAgent);
 
 /**
- * The selection a stored message carried, as chat filters. Collections that an
+ * The selection a stored message carried, as a plain chat's filters. Collections that an
  * older message stored under `kb` come back under `apps`, where they are sent now.
  */
 export function filtersFromAppliedFilters(applied: AppliedFilters): ChatKnowledgeFilters {
-  const kept = restorable(applied);
+  const kept = restorable(applied, true);
   const ids = (bucket: (typeof BUCKETS)[number]) => (kept[bucket] ?? []).map((node) => node.id);
   return {
     apps: [...new Set([...ids('apps'), ...ids('kb')])],
@@ -131,7 +134,7 @@ export function restoreAppliedFilters(
     if (forAgentChat) store.setAgentKnowledgeScope(null);
     return;
   }
-  const kept = restorable(applied);
+  const kept = restorable(applied, !forAgentChat && !projectId);
   // A node the viewer cannot read (no id) still counts: the chat was narrowed, only not to anything they can see.
   const narrowed = BUCKETS.some((bucket) => (applied[bucket] ?? []).some((node) => node?.mentioned !== true));
   // Every list empty, on a row stored before a missing list was kept absent: those rows hold the lists below app
@@ -156,6 +159,18 @@ export function restoreAppliedFilters(
   const meta: Record<string, CollectionMeta> = {};
   for (const bucket of BUCKETS) {
     for (const node of kept[bucket] ?? []) {
+      if (node.deleted) {
+        // Shown and left out like any source the person can't open, with no name.
+        meta[node.id] = {
+          name: '',
+          nodeType: node.nodeType,
+          connector: node.connector,
+          ancestorIds: store.collectionMetaCache[node.id]?.ancestorIds ?? [],
+          unavailable: true,
+          refusedAt: Date.now(),
+        };
+        continue;
+      }
       // A scope an API caller sent is stored by id alone; the pill then looks its name up.
       if (!node.name) continue;
       names[node.id] = node.name;

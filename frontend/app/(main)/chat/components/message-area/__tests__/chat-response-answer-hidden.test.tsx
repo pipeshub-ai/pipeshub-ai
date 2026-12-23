@@ -250,6 +250,23 @@ describe('ChatResponse hidden answer', () => {
       expect(askAgainButton().disabled).toBe(false);
     });
 
+    it('Ask again is not sent once another chat was opened meanwhile', async () => {
+      askAgainIn(['open']);
+      act(() => useChatStore.setState({ activeSlotId: 'slot-2' }));
+      await act(async () => {});
+      expect(streamMessageForSlot).not.toHaveBeenCalled();
+    });
+
+    it.each([[['lost'], 0], [['lost', 'open'], 1]] as const)('Try again on a failed answer checks them first (%s)', async (apps, sent) => {
+      const onRetry = vi.fn();
+      renderRow({ answer: '', status: 'stopped', messageId: undefined, onRetry, appliedFilters: { apps: apps.map(node), kb: [] } });
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(onRetry).not.toHaveBeenCalled();
+      await waitFor(() => expect(useToastStore.getState().toasts.length + onRetry.mock.calls.length).toBe(1));
+      expect(onRetry).toHaveBeenCalledTimes(sent);
+      expect(hub.getNodeChildren).toHaveBeenCalledTimes(apps.length);
+    });
+
     it('Ask again then goes in what the person chose instead', async () => {
       useChatStore.getState().setFilters({ apps: ['chosen'], kb: [] });
       const request: Record<string, unknown> = { query: 'q' };
