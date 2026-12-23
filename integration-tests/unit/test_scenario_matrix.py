@@ -351,6 +351,16 @@ class _Adapter(ScenarioAdapter):
         self.src.sync()
 
 
+@pytest.fixture(autouse=True)
+def _items_can_be_reached(monkeypatch: pytest.MonkeyPatch) -> None:
+    """There is no product to ask; a test about who reaches an item installs its answers (``product_answers``)."""
+
+    async def reachable(**_: object) -> None:
+        return None
+
+    monkeypatch.setattr(sm, "assert_reachable", reachable)
+
+
 def _run(src: _Source, unsupported: dict[str, str], adapter: _Adapter | None = None) -> MatrixRun:
     stores = _Filed(src)
     run = MatrixRun(  # type: ignore[arg-type]
@@ -787,8 +797,8 @@ async def test_a_deleted_item_passes_once_it_is_in_the_trash_and_hidden(product_
     await ConnectorScenarioMatrix().test_matrix_incr_delete(run)
 
     deleted, keep = run.item(Role.DELETE).record_name, run.item(Role.KEEP).record_name
-    # The same person still reaches another item, so being refused this one means something.
-    assert asked == [("hidden", f"Fake: '{deleted}'"), ("reachable", f"Fake: '{keep}'")]
+    # The same person reached it before, and still reaches another item, so being refused this one means something.
+    assert asked == [("reachable", f"Fake: '{deleted}'"), ("hidden", f"Fake: '{deleted}'"), ("reachable", f"Fake: '{keep}'")]
     assert src.trash and src.vectors[run.added[Role.DELETE].virtual_record_id], "nothing waited for the purge"
 
 
@@ -825,6 +835,26 @@ async def test_an_item_deleted_for_good_or_still_reachable_fails(product_answers
         await ConnectorScenarioMatrix().test_matrix_incr_delete(_run(src, _NO_SHARE_OR_FILTER))
 
 
+async def test_a_removal_proves_nothing_about_an_item_its_owner_never_reached(product_answers: ProductAnswers) -> None:
+    class _Filtering(_Adapter):
+        async def exclusion_filter(self, excluded: SourceItem, kept: list[SourceItem]) -> dict[str, Any]:
+            return {}
+
+        async def apply_filters(self, filters: dict[str, Any]) -> None:
+            raise AssertionError("the filter was applied to an item nobody could reach")
+
+    for check, unsupported in (
+        (ConnectorScenarioMatrix().test_matrix_incr_delete, _NO_SHARE_OR_FILTER),
+        (ConnectorScenarioMatrix().test_matrix_filter_change,
+         {k: v for k, v in _NO_SHARE_OR_FILTER.items() if k != Action.SET_FILTER.value}),
+    ):
+        src = _Source()
+        product_answers(src)
+        src.reachable = lambda *_: False  # type: ignore[method-assign]
+        with pytest.raises(AssertionError, match="cannot be reached"):
+            await check(_run(src, unsupported, _Filtering(src)))
+
+
 async def test_a_full_sync_keeps_a_deleted_item_hidden_whether_or_not_it_was_purged(product_answers: ProductAnswers) -> None:
     src = _Source()
     asked = product_answers(src)
@@ -832,7 +862,8 @@ async def test_a_full_sync_keeps_a_deleted_item_hidden_whether_or_not_it_was_pur
     await ConnectorScenarioMatrix().test_matrix_full_sync(run)
     src.purge()
     await ConnectorScenarioMatrix().test_matrix_full_sync(run)
-    assert asked == [("hidden", f"Fake: '{run.item(Role.DELETE).record_name}'")] * 2
+    what = f"Fake: '{run.item(Role.DELETE).record_name}'"
+    assert asked == [("reachable", what), ("hidden", what), ("hidden", what)]
 
     deleted = run.added[Role.DELETE]
     live = src.reachable

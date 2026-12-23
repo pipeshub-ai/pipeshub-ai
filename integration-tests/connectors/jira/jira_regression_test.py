@@ -669,6 +669,8 @@ class TestJiraSiteAndProjectIdentity:
             assert len(await graph_provider.fetch_record_group_names(cid, "PROJECT")) == 2, "both projects synced"
             status, project = await raw.call("GET", f"/rest/api/3/project/{TRASH_KEY}")
             assert status == 200, f"reading project {TRASH_KEY}: HTTP {status}"
+            status, kept = await raw.call("GET", f"/rest/api/3/project/{primary}")
+            assert status == 200, f"reading project {primary}: HTTP {status}"
             status, _ = await raw.call("DELETE", f"/rest/api/3/project/{TRASH_KEY}", params={"enableUndo": "true"})
             if status not in (202, 204):
                 pytest.skip(f"the source refused to trash {TRASH_KEY} (HTTP {status})")
@@ -679,6 +681,7 @@ class TestJiraSiteAndProjectIdentity:
                                   "TC-JIRA-REG-018 the trashed project removed")
                 left = await _external_ids(graph_provider, cid, "TICKET")
                 assert left and left < before, "the other project's issues went too, or nothing was removed"
+                assert not await group_removed(graph_provider, cid, str(kept["id"])), "the other project went too"
             finally:
                 await raw.call("POST", f"/rest/api/3/project/{TRASH_KEY}/restore")
             pipeshub_client.resync_connector(cid, full_sync=True)
