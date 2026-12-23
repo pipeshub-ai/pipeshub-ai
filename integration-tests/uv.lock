@@ -385,6 +385,7 @@ requires-dist = [
     { name = "selectolax", specifier = ">=0.3.21" },
     { name = "sentence-transformers", specifier = "==6.2.0" },
     { name = "setuptools", specifier = ">=84.1.0" },
+    { name = "shfmt-py", marker = "extra == 'dev'", specifier = "==4.3.0" },
     { name = "slack-sdk", specifier = "==3.45.0" },
     { name = "smbprotocol", specifier = "==1.17.0" },
     { name = "snowflake-connector-python" },

@@ -29,9 +29,9 @@ preStopSleepSeconds: 20
 # store identity, root filesystem or wire protocol, and the services keep their earlier behaviour (the table in
 # docs/agent-harness-v2/guides/HARNESS-OFF.md, "Security profile"). true adopts the hardened set: set it on a new
 # install (--set hardened=true), or on an existing one once you have read what flips. Each item that follows it
-# (networkPolicy.enabled and namespaceDefaultDeny, securityContext.readOnlyRootFilesystem, config.sandboxMode,
-# kafka.auth.enabled, mongodb.builtin.nonRoot, qdrant.podSecurityContext/securityContext) is left empty here; a value
-# you give it wins.
+# (networkPolicy.enabled and namespaceDefaultDeny, securityContext.readOnlyRootFilesystem,
+# storeSecurity.readOnlyRootFilesystem, config.sandboxMode, kafka.auth.enabled, mongodb.builtin.nonRoot,
+# qdrant.podSecurityContext/securityContext) is left empty here; a value you give it wins.
 hardened: false
 
 # Global configuration
@@ -154,6 +154,19 @@ securityContext:
   capabilities:
     drop:
       - ALL
+
+# The data stores the chart runs itself (Neo4j, Qdrant, ArangoDB, etcd, and the chart-owned MongoDB and Redis of
+# mongodb.builtin / redis.builtin). With a read-only root filesystem, every path a store writes outside its data volume
+# is an emptyDir: Neo4j's conf (seeded from the image on every start), plugins, run and /tmp; Qdrant's snapshots and
+# /tmp (its start marker goes there, unless qdrant.env.QDRANT_INIT_FILE_PATH names a path under /tmp/,
+# /qdrant/storage/ or /qdrant/snapshots/; any other path is refused); ArangoDB's /tmp and Foxx apps; MongoDB's /tmp
+# (its socket) and /data/configdb.
+# Redis and etcd write only to their data volumes. readOnlyRootFilesystem unset (null) follows `hardened`; a store's
+# own securityContext.readOnlyRootFilesystem (neo4j, qdrant, arango, etcd) wins over it. The Bitnami MongoDB and Redis
+# subcharts already run read-only with their own emptyDirs (their containerSecurityContext.readOnlyRootFilesystem,
+# true by default) on either profile; this switch does not reach them.
+storeSecurity:
+  readOnlyRootFilesystem: null
 
 service:
   type: ClusterIP
@@ -1564,8 +1577,13 @@ qdrant:
   # runs the -unprivileged image as uid 1000 (SEC-D-10), non-root from the start,
   # so use it on a new volume; compatibility runs it as root, as the chart's
   # earlier root-running image did, so files that image wrote stay writable.
-  # A non-empty map is yours and is used as given. For io_uring set qdrant.ioUring.localhostProfile
-  # rather than a seccompProfile here: it keeps the settings above.
+  # A non-empty podSecurityContext is yours and is used as given. On hardened, each
+  # key you set in securityContext replaces only that key of the restricted
+  # defaults (no privilege escalation, non-root, all capabilities dropped), so
+  # readOnlyRootFilesystem=false keeps the rest; runAsNonRoot is not added when
+  # this or podSecurityContext sets runAsUser: 0. On compatibility it is used as
+  # given. For io_uring set qdrant.ioUring.localhostProfile rather than a
+  # seccompProfile here: it keeps the settings above.
   podSecurityContext: {}
   securityContext: {}
   nodeSelector: {}
