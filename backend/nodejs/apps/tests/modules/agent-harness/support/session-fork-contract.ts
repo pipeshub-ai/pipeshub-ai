@@ -556,7 +556,7 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
         handedOver: [{ from: first, seq: 2 }],
         messages: [
           { messageType: 'user_query', senderId: null, content: 'FIRST question' },
-          { messageType: 'bot_response', senderId: null, content: 'FIRST answer' },
+          { messageType: 'bot_response', senderId: null, content: 'FIRST answer, 4711' },
           { messageType: 'user_query', senderId: null, content: 'own question' },
           { messageType: 'bot_response', senderId: null, content: 'own answer' },
         ],
@@ -567,7 +567,8 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
       expect(await workspaceFiles(world.backend, orgId, outcome.sessionId)).to.equal(null);
       const copied = await world.backend.messages(outcome.sessionId);
       expect(copied.map((m) => m.foreignTurn)).to.deep.equal([true, true, false, false]);
-      expect(JSON.stringify(copied)).to.not.include('FIRST');
+      // Nothing a search of the copy could match, whole or by how it begins.
+      for (const word of ['FIRST', 'FIR', '4711', '47']) expect(copied.map((m) => m.content).join('\n'), word).to.not.include(word);
     });
 
     it('FK-6: a source without a workspace gives the owner\'s fork none', async () => {

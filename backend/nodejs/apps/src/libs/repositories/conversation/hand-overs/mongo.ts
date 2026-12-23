@@ -4,6 +4,8 @@
  */
 import mongoose, { type ClientSession } from 'mongoose';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
+import type { IChatSessionDocument } from '../../../../modules/enterprise_search/types/conversation.interfaces';
+import { asQueryFilter } from '../../../utils/mongo-filter';
 import { HANDED_OVER, placesOfOthers, type HandedChat } from '../chat-files';
 
 /** Of `sessionIds`, the chats that were handed over. */
@@ -18,7 +20,11 @@ export async function handedOverChats(
   if (ids.length === 0) return new Map();
   const field = `metadata.${HANDED_OVER}`;
   const chats = await ChatSession.find(
-    { _id: { $in: ids }, orgId, [field]: { $exists: true } },
+    asQueryFilter<IChatSessionDocument>({
+      _id: { $in: ids },
+      orgId,
+      [field]: { $exists: true },
+    }),
     { userId: 1, [field]: 1 },
   )
     .session(session ?? null)
@@ -63,6 +69,7 @@ export function notAnEarlierOwners(
       { sessionId: { $nin: places.map((p) => p.sessionId) } },
       ...places.map(({ sessionId, others }) => ({
         sessionId,
+        senderId: null,
         $nor: others.map((p) => ({ seq: { $gt: p.after, $lte: p.upTo } })),
       })),
     ],

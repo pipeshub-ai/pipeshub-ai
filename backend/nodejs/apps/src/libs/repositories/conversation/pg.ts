@@ -58,12 +58,14 @@ import {
 } from './pg-rows';
 import { storedCitationMetadata } from './stored-shapes';
 import {
+  asOfItsOwner,
   chatsHolding,
   filesPutByAfterEdit,
   HANDED_OVER,
   keepEarlierOwners,
   whoPutFiles,
   type FileRow,
+  type HandedChat,
 } from './chat-files';
 import { cleanCitation, logDroppedCitationFields } from './citation-fields';
 import type {
@@ -1835,6 +1837,7 @@ export class PgConversationRepository
           JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
           WHERE m.org_id = $1 AND s.user_id = $2::text AND m.message_type <> 'tool_call' AND m.content ILIKE $3
             AND (m.author_user_id IS NULL OR m.author_user_id = $2::text) AND (m.requested_by IS NULL OR m.requested_by = $2::text)
+            AND (m.sender_id IS NULL OR m.sender_id = $2::text) AND m.removed_at IS NULL
             AND ${NAMED_OR_OWNERS}
           GROUP BY m.session_id ORDER BY max(m.created_at) DESC, m.session_id DESC LIMIT $4`,
         [k.orgId, owner, `%${likeEscape(text)}%`, cap + 1],

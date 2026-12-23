@@ -3095,6 +3095,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(found.answers.map((a) => a._id)).to.deep.equal([(await rows())[3]!._id]);
         expect((await repo.findIdsByContent(org, ann, 'bobs')).ids).to.deep.equal([]);
         expect((await repo.findIdsByContent(org, ann, 'anns')).ids).to.deep.equal([chat._id]);
+        expect((await repo.findIdsByContent(org, ann, 'carls')).ids).to.deep.equal([]);
       });
 
       for (const archived of ['no', 'only', 'any'] as const) {
@@ -3111,11 +3112,17 @@ export function describeConversationContract(fx: ConversationFixture): void {
           for (const [ref, over] of [[CHAT, {}], [{ kind: 'agent', agentKey: 'helper' } as SessionScope, { sessionType: 'agent', agentKey: 'helper' }]] as const) {
             for (const named of [{}, { requestedBy: bob }] as Array<Partial<NewMessage>>) {
               const chat = await open(org, bob, over as Partial<NewSession>, userMsg('what is the code'));
-              await repo.appendMessages(chat._id, org, [botMsg('it is HERON-1', named)]);
+              await repo.appendMessages(chat._id, org, [botMsg('it is HERON-1, worth 4711 euros', named)]);
               await repo.transferOwners(org, [chat._id], bob, ann);
-              await repo.appendMessages(chat._id, org, [userMsg('and the other'), botMsg('it is OSPREY-2')]);
+              await repo.appendMessages(chat._id, org, [userMsg('and the second one'), botMsg('it is OSPREY-2')]);
               if (archived === 'only') await repo.setArchived(ref, chat._id, org, { by: ann });
-              expect(await find(ann, 'HERON-1')).to.deep.equal({ chats: [], answers: [] });
+              // Ann's own copy of the chat: Bob's answer names him there, as a copy keeps it.
+              const copy = await open(org, ann, over as Partial<NewSession>, { ...userMsg('what is the code'), requestedBy: bob });
+              await repo.appendMessages(copy._id, org, [botMsg('it is HERON-1, worth 4711 euros', { requestedBy: bob })]);
+              if (archived === 'only') await repo.setArchived(ref, copy._id, org, { by: ann });
+              // Whole words and numbers, and how they begin.
+              for (const word of ['HERON-1', 'HERON', 'HER', '4711', '47', '4'])
+                expect(await find(ann, word), word).to.deep.equal({ chats: [], answers: [] });
               expect((await find(ann, 'OSPREY-2')).answers).to.include(chat._id);
               expect(await find(bob, 'OSPREY-2')).to.deep.equal({ chats: [], answers: [] });
             }

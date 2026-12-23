@@ -1314,7 +1314,9 @@ export class MongoConversationRepository implements ConversationRepository {
           // A row with no author is the owner's of its time (`notAnEarlierOwners`).
           authorUserId: { $in: [owner, null] },
           requestedBy: { $in: [owner, null] },
+          senderId: { $in: [owner, null] },
           ...notAnEarlierOwners(owner, await handedOverChats(searched, orgId)),
+          ...NOT_REMOVED,
           messageType: { $ne: 'tool_call' },
           content: { $regex: escapedSearch, $options: 'i' },
         },

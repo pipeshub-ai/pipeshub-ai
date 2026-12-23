@@ -23,6 +23,7 @@ import {
   replaceTurnWithBranch,
   redactMarkedCitationRows,
 } from '../../../../src/modules/enterprise_search/utils/fork-conversation'
+import * as handOvers from '../../../../src/libs/repositories/conversation/hand-overs/mongo'
 import { fakeReplicaSetSession, FakeQuery, InMemoryChatStore, oid } from '../controller/chat-test-harness'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { labelContentHash, labelStateOf } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
@@ -206,6 +207,68 @@ describe('copySessionUpToMessage', () => {
     // Its question is another person's and goes only with an answer of its turn: it stays behind too.
     const forked = store.messagesOf(result.conversation._id).map((m) => m.content)
     expect(forked).to.deep.equal([])
+  })
+
+  it("a chat handed over: the owner's copy has their own turns, and of an earlier owner's only what the reader check shows them", async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat', isShared: false })
+    // No row names anyone: the first two are from before the hand-over.
+    store.addMessage(source, { messageType: 'user_query', content: 'What is the code?' })
+    const before = store.addMessage(source, { messageType: 'bot_response', content: 'It is HERON-1.' })
+    store.addMessage(source, { messageType: 'user_query', content: 'And the other?' })
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'It is OSPREY-2.' })
+    sinon.stub(handOvers, 'handedOverChats').resolves(
+      new Map([[String(source._id), { ownerId: String(owner), handedOver: [{ from: String(oid()), seq: (before as { seq: number }).seq }] }]]),
+    )
+
+    const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+    const forked = store.messagesOf(result.conversation._id).map((m) => m.content)
+    expect(forked).to.deep.equal(['And the other?', 'It is OSPREY-2.'])
+  })
+
+  it("a chat handed over: an earlier owner's answer the reader check shows is copied as that person's", async () => {
+    configureVisibility({
+      labelRule: async () => true,
+      readable: async (_who, ids) => ({ readable: new Set(ids), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+    })
+    try {
+      const store = new InMemoryChatStore()
+      store.install()
+      const orgId = oid()
+      const owner = oid()
+      const first = String(oid())
+      const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat', isShared: false })
+      const ver = String(oid())
+      const content = 'It is HERON-1.'
+      const parts = [{ type: 'text', content }]
+      const direct = { records: ['rec-R'], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+      store.addMessage(source, { messageType: 'user_query', content: 'What is the code?' })
+      const before = store.addMessage(source, {
+        messageType: 'bot_response',
+        content,
+        parts,
+        labelVer: ver,
+        provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false },
+      } as never)
+      sinon.stub(handOvers, 'handedOverChats').resolves(
+        new Map([[String(source._id), { ownerId: String(owner), handedOver: [{ from: first, seq: (before as { seq: number }).seq }] }]]),
+      )
+
+      const result = await copySessionUpToMessage(source, String(before._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+      // A search of the owner's own words goes by who a row names (`findContentCandidates`).
+      const copied = store.messagesOf(result.conversation._id) as unknown as Array<{ messageType: string; requestedBy?: unknown }>
+      expect(copied.map((m) => [m.messageType, String(m.requestedBy)])).to.deep.equal([
+        ['user_query', first],
+        ['bot_response', first],
+      ])
+    } finally {
+      resetVisibility()
+    }
   })
 
   it("the owner's fork never copies what a collaborator picked on a card when their answer names them only by sender", async () => {
