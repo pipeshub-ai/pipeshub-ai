@@ -8,7 +8,9 @@ in-memory fakes.
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import gc
 import json
 import logging
 import sys
@@ -55,7 +57,10 @@ from app.connectors.core.base.token_service.startup_service import startup_servi
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.connectors.sources.microsoft.common.outlook_constants import OutlookSyncConfig
-from app.connectors.sources.microsoft.common.outlook_folders import notify_sync_outcome
+from app.connectors.sources.microsoft.common.outlook_folders import (
+    _request_mailbox,
+    notify_sync_outcome,
+)
 from app.connectors.sources.microsoft.outlook.connector import OutlookConnector
 from app.connectors.sources.microsoft.outlook_individual.connector import (
     OutlookIndividualConnector,
@@ -308,6 +313,58 @@ async def run_full_sync(connector: OutlookConnector, db: OutlookRecordsDb) -> di
 
 def stored_by_type(db: OutlookRecordsDb, record_type: RecordType) -> dict[str, Any]:
     return {k: r for k, r in db.records.items() if r.record_type == record_type}
+
+
+class BusyMailbox:
+    """Answers like Outlook: four requests at once per mailbox, 429 to any above them."""
+
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self.payload = payload
+        self.in_flight = 0
+        self.most = 0
+
+    async def __call__(self, _request: httpx.Request) -> httpx.Response:
+        self.in_flight += 1
+        self.most = max(self.most, self.in_flight)
+        try:
+            if self.in_flight > 4:
+                return graph_error(429, "ApplicationThrottled", "Application is over its MailboxConcurrency limit.")
+            await asyncio.sleep(0.01)
+            return json_response(self.payload)
+        finally:
+            self.in_flight -= 1
+
+
+class UnreadBody(httpx.AsyncByteStream):
+    """A body still on the wire: the response stays open until it is read or closed."""
+
+    async def __aiter__(self) -> Any:  # noqa: ANN401
+        yield b"%PDF-1.7"
+
+
+class TestMailboxConcurrency:
+    async def test_streaming_many_mails_of_one_mailbox_stays_within_outlooks_limit(self, connector, api, db) -> None:
+        serve_delta(api, {None: page([message("m1", "Plan")], delta_link=delta_url("D1"))})
+        await connector.run_sync()
+        mailbox = BusyMailbox(message("m1", "Plan"))
+        api.on("GET", "/v1.0/users/u-ana/messages/m1", mailbox)
+
+        responses = await asyncio.gather(*(connector.stream_record(db.records["m1"]) for _ in range(12)))
+
+        assert [r.status_code for r in responses] == [200] * 12
+        assert mailbox.most == 4
+
+    @pytest.mark.parametrize(("path", "mailbox"), [
+        ("/v1.0/users/U-Ana/messages/m1", "u-ana"),
+        ("/v1.0//users/u-ana/mailFolders/inbox/messages/delta()", "u-ana"),
+        ("/v1.0/users('u-ana')/mailfolders('inbox')/messages/delta", "u-ana"),
+        ("/v1.0/me/messages/m1/attachments/a1/$value", "me"),
+        ("/v1.0/users/u-ana", None),
+        ("/v1.0/users/u-ana/memberOf", None),
+        ("/v1.0/groups/g-eng/threads", None),
+    ])
+    def test_only_mail_requests_name_a_mailbox(self, path, mailbox) -> None:
+        assert _request_mailbox(path) == mailbox
 
 
 class TestClientAndTokens:
@@ -2069,6 +2126,64 @@ class TestOutlookPersonal:
 
         assert b"".join([chunk async for chunk in response.body_iterator]) == b"%PDF-1.7"
         assert 7 in backoff_sleeps
+
+    async def test_streaming_many_mails_stays_within_outlooks_limit_across_a_token_swap(self, personal, personal_api) -> None:
+        serve_me_delta(personal_api, {None: page([message("m1", "Plan")], delta_link=me_delta_url("D1"))})
+        await personal.run_sync()
+        mailbox = BusyMailbox(message("m1", "Plan"))
+        personal_api.on("GET", f"/v1.0/users/{OID}/messages/m1", mailbox)
+
+        first = [asyncio.create_task(personal.stream_record(self.db.records["m1"])) for _ in range(6)]
+        while not mailbox.in_flight:
+            await asyncio.sleep(0)
+        self.config_service.config["credentials"]["access_token"] = delegated_token(2)
+        responses = await asyncio.gather(*first, *(personal.stream_record(self.db.records["m1"]) for _ in range(6)))
+
+        assert [r.status_code for r in responses] == [200] * 12
+        assert mailbox.most == 4
+
+    async def test_an_open_attachment_holds_its_place_until_it_is_read_or_dropped(self, personal, personal_api) -> None:
+        serve_me_delta(personal_api, {None: page([message("m1", "Plan", attachments=True)], delta_link=me_delta_url("D1"))})
+        personal_api.on("GET", f"/v1.0/users/{OID}/messages/m1/attachments", page([file_attachment("a1")]))
+        await personal.run_sync()
+        personal_api.on("GET", "/v1.0/me/messages/m1/attachments/a1/$value", lambda _: httpx.Response(200, stream=UnreadBody()))
+        personal_api.on("GET", f"/v1.0/users/{OID}/messages/m1", message("m1", "Plan"))
+        opened = [await personal.stream_record(self.db.records["a1"]) for _ in range(4)]
+
+        waiting = asyncio.create_task(personal.stream_record(self.db.records["m1"]))
+        await asyncio.sleep(0.05)
+        assert not waiting.done(), "the mail is in the same mailbox as the four open attachments"
+        assert b"".join([chunk async for chunk in opened.pop().body_iterator]) == b"%PDF-1.7"
+        assert (await asyncio.wait_for(waiting, 5)).status_code == 200
+
+        opened.append(await personal.stream_record(self.db.records["a1"]))
+        opened.clear()  # four clients left before reading a byte
+        gc.collect()
+        assert (await asyncio.wait_for(personal.stream_record(self.db.records["m1"]), 5)).status_code == 200
+
+    async def test_a_mail_is_read_anyway_when_no_place_comes_free(self, personal, personal_api, monkeypatch) -> None:
+        serve_me_delta(personal_api, {None: page([message("m1", "Plan", attachments=True)], delta_link=me_delta_url("D1"))})
+        personal_api.on("GET", f"/v1.0/users/{OID}/messages/m1/attachments", page([file_attachment("a1")]))
+        await personal.run_sync()
+        monkeypatch.setattr(OutlookSyncConfig, "MAILBOX_SLOT_WAIT_SECONDS", 0.01)
+        personal_api.on("GET", "/v1.0/me/messages/m1/attachments/a1/$value", lambda _: httpx.Response(200, stream=UnreadBody()))
+        personal_api.on("GET", f"/v1.0/users/{OID}/messages/m1", message("m1", "Plan"))
+        opened = [await personal.stream_record(self.db.records["a1"]) for _ in range(4)]
+
+        assert (await asyncio.wait_for(personal.stream_record(self.db.records["m1"]), 5)).status_code == 200
+        assert len(opened) == 4
+
+    async def test_a_throttle_that_outlasts_the_retries_passes_on_microsofts_wait(self, personal, personal_api) -> None:
+        serve_me_delta(personal_api, {None: page([message("m1", "Plan")], delta_link=me_delta_url("D1"))})
+        await personal.run_sync()
+        mail = f"/v1.0/users/{OID}/messages/m1"
+        personal_api.on("GET", mail, graph_error(429, "ApplicationThrottled", headers={"Retry-After": "30"}))
+
+        with pytest.raises(HTTPException) as throttled:
+            await personal.stream_record(self.db.records["m1"])
+
+        assert throttled.value.status_code == 429
+        assert throttled.value.headers["Retry-After"] == "30"
 
     async def test_a_preview_asks_to_sign_in_again_when_the_token_is_gone_or_rejected(self, personal, personal_api) -> None:
         serve_me_delta(personal_api, {None: page([message("m1", "Plan")], delta_link=me_delta_url("D1"))})

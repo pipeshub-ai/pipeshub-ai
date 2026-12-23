@@ -124,6 +124,7 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     MailThreadRef,
     OutlookFolderInventoryMixin,
     cap_attachment_indexing,
+    cap_mailbox_calls,
     close_graph_client,
     graph_stream_error,
     iter_graph_stream,
@@ -437,6 +438,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     mode=GraphMode.APP,
                     resilience=self.resilience,
                 ))
+                cap_mailbox_calls(self.external_client, self.credentials.client_id, self.connector_id)
             except ValueError as e:
                 # azure-identity rejects a malformed tenant id or an empty secret before any request.
                 raise ConnectorInitError(
@@ -484,6 +486,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             mode=GraphMode.APP,
             resilience=self.resilience,
         ))
+        cap_mailbox_calls(self.external_client, self.credentials.client_id, self.connector_id)
         self.external_outlook_client = OutlookCalendarContactsDataSource(self.external_client)
         self.external_users_client = UsersGroupsDataSource(self.external_client)
 

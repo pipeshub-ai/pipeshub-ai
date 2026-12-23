@@ -1,8 +1,14 @@
 """Mail folder listing, inventory, mail ids, error mapping and run notifications shared by
 Outlook Personal and Outlook (team) connectors."""
 
+import asyncio
+import contextlib
 import functools
-from collections.abc import AsyncGenerator, Awaitable, Callable
+import re
+import threading
+import weakref
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from contextvars import ContextVar
 from email.utils import parseaddr, quote
 from logging import Logger
 from typing import Any, NamedTuple
@@ -92,6 +98,117 @@ def pace_graph_calls(client: MSGraphClient, policy: ResiliencePolicy | None) -> 
             await policy.acquire()
 
         http_client.event_hooks["request"].append(take_slot)
+    return client
+
+
+# The mailbox of a mail request: /v1.0/users/{id}/messages/..., /v1.0/me/mailFolders/..., and the
+# users('{id}')/mailfolders('{id}') form Graph may use in its links. The SDK doubles some slashes.
+_MAILBOX_PATH = re.compile(
+    r"^/+[^/]+/+(?:users/+(?P<id>[^/]+)|users\('(?P<quoted>[^']+)'\)|(?P<me>me))/+(?:messages|mailfolders)\b",
+    re.IGNORECASE,
+)
+# (app client id, mailbox) -> its slots, per event loop (an asyncio semaphore belongs to one loop) and
+# shared by every connector in the process. Weak values: a mailbox nobody is reading keeps no entry.
+_mailbox_slots: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, weakref.WeakValueDictionary[tuple[str, str], asyncio.Semaphore]
+] = weakref.WeakKeyDictionary()
+_mailbox_slots_lock = threading.Lock()
+# Retry-After of this task's last Graph call when it ended in a 429: the data source passes on only the
+# error text. Set again by every call, so an earlier call's wait is never read.
+_graph_retry_after: ContextVar[str | None] = ContextVar("outlook_graph_retry_after", default=None)
+
+
+def _request_mailbox(path: str) -> str | None:
+    """The mailbox a Graph path reads mail from ("me" for the signed-in user's), None for any other call."""
+    match = _MAILBOX_PATH.match(path)
+    return (match["id"] or match["quoted"] or match["me"]).lower() if match else None
+
+
+class _MailboxSlot:
+    """One of a mailbox's slots, given back once however often it is released."""
+
+    def __init__(self, slots: asyncio.Semaphore) -> None:
+        self._slots: asyncio.Semaphore | None = slots
+        self._loop = asyncio.get_running_loop()
+
+    def release(self) -> None:
+        slots, self._slots = self._slots, None
+        if slots is not None:
+            slots.release()
+
+    def release_from_any_thread(self) -> None:
+        with contextlib.suppress(RuntimeError):  # the loop is closed, and its slots with it
+            self._loop.call_soon_threadsafe(self.release)
+
+
+async def _take_mailbox_slot(app_id: str, mailbox: str) -> _MailboxSlot | None:
+    """Wait for one of the mailbox's slots; None when none came free in time and the call goes without."""
+    with _mailbox_slots_lock:
+        by_mailbox = _mailbox_slots.setdefault(asyncio.get_running_loop(), weakref.WeakValueDictionary())
+        slots = by_mailbox.get((app_id, mailbox))
+        if slots is None:
+            slots = by_mailbox[(app_id, mailbox)] = asyncio.Semaphore(OutlookSyncConfig.MAX_CALLS_PER_MAILBOX)
+    try:
+        async with asyncio.timeout(OutlookSyncConfig.MAILBOX_SLOT_WAIT_SECONDS):
+            await slots.acquire()
+    except TimeoutError:
+        return None
+    return _MailboxSlot(slots)
+
+
+class _SlotStream(httpx.AsyncByteStream):
+    """A response body that holds its mailbox slot until it is closed, or dropped without being read."""
+
+    def __init__(self, stream: httpx.AsyncByteStream, slot: _MailboxSlot) -> None:
+        self._stream = stream
+        self._slot = slot
+        # A reader that never starts (the client left first) never closes the response.
+        weakref.finalize(self, slot.release_from_any_thread).atexit = False
+
+    def __aiter__(self) -> AsyncIterator[bytes]:
+        return self._stream.__aiter__()
+
+    async def aclose(self) -> None:
+        try:
+            await self._stream.aclose()
+        finally:
+            self._slot.release()
+
+
+def cap_mailbox_calls(client: MSGraphClient, app_id: str, connector_id: str) -> MSGraphClient:
+    """Keep the mail calls ``client`` has in flight on one mailbox within what Outlook serves at once.
+
+    A call holds its slot from before it is paced until its body is read or closed, the SDK's retries
+    included. ``app_id`` is the Microsoft app's client id: Outlook counts per app and mailbox.
+    Shortcut: the cap is per event loop, so several processes reading one mailbox can still exceed it
+    together; the SDK's retries and the indexer's deferral handle the 429 that follows.
+    """
+    http_client = _graph_http_session(client)
+    send = http_client.send
+    # The SDK reads the signed-in user's mail as /users/{oid}, open_graph_stream as /me: one mailbox.
+    # Without an object id in the token both are "me", which only this connector's calls may share.
+    oid = getattr(client.get_client(), "_user_oid", None)
+    own_mailbox = oid.lower() if isinstance(oid, str) and oid != "me" else f"me:{connector_id}"
+
+    async def send_within_cap(request: httpx.Request, *, stream: bool = False, **kwargs: Any) -> httpx.Response:  # noqa: ANN401
+        _graph_retry_after.set(None)
+        mailbox = _request_mailbox(request.url.path)
+        slot = None
+        if mailbox is not None:
+            slot = await _take_mailbox_slot(app_id, own_mailbox if mailbox == "me" else mailbox)
+        try:
+            response = await send(request, stream=stream, **kwargs)
+            if response.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value:
+                _graph_retry_after.set(response.headers.get("Retry-After"))
+            if slot is not None and stream and not response.is_closed:
+                response.stream = _SlotStream(response.stream, slot)
+                slot = None  # the body gives it back
+            return response
+        finally:
+            if slot is not None:
+                slot.release()
+
+    http_client.send = send_within_cap  # type: ignore[method-assign]
     return client
 
 
@@ -262,12 +379,12 @@ async def read_child_folders(
 def graph_stream_error(error: Exception, connector: str) -> HTTPException:
     """The stream response for a failed Graph call: a rejected sign-in or a 401 asks to reconnect
     (409), and 403/404/429 keep their meaning. The data source passes on only the error text,
-    so the status is read from it."""
+    so the status is read from it, and a 429's Retry-After from the call itself (cap_mailbox_calls)."""
     if describe_sign_in_error(error):
         return map_source_status(HttpStatusCode.UNAUTHORIZED.value, connector=connector)
     status = graph_error_status(error)
     if status is not None:
-        return map_source_status(status, connector=connector)
+        return map_source_status(status, connector=connector, retry_after=_graph_retry_after.get())
     return to_stream_error(error, connector=connector)
 
 
