@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 from app import platform_events
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
-from app.core.org_context import for_org
+from app.core.org_context import for_org, org_of
 from app.core.org_jobs import for_each_org
 from app.modules.code_graph import enabled as code_graph_switch
 from app.modules.code_graph.build_state import BuildStateStore, PendingBuild, is_due
@@ -197,7 +197,7 @@ async def request_missing_builds(
             return_fields=["_key", "orgId", "connectorId", "externalGroupId"], raise_on_error=True,
         ) or []:
             group_id = group.get("_key")
-            if (not group_id or group_id in known or group.get("orgId") != org_id
+            if (not group_id or group_id in known or org_of(group) != org_id
                     or not str(group.get("externalGroupId") or "").endswith(CODE_GROUP_SUFFIX)):
                 continue
             # Nothing indexed yet, or still indexing: the last file to finish asks.
