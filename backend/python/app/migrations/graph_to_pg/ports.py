@@ -5,8 +5,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from app.migrations.graph_to_pg.model import Row
 
 
@@ -33,10 +31,11 @@ class Page:
 
 @dataclass(frozen=True)
 class Problem:
-    """A preflight finding that stops the copy. ``keys`` are row idents an accept-list may cover; a problem without keys cannot be accepted."""
+    """A preflight finding that stops the copy. ``keys`` are accept-list entries (``model.entry``) that may cover it; a problem without keys
+    cannot be accepted."""
     code: str
     detail: str
-    keys: tuple[str, ...] = ()
+    keys: tuple[tuple[str, str, str], ...] = ()
 
 
 class SourceGraphReader(Protocol):
@@ -50,11 +49,9 @@ class SourceGraphReader(Protocol):
         """Up to ``limit`` rows after the cursor, in the stream's key order, mapped to the PostgreSQL row shape."""
         ...
 
-    async def count(self, stream: Stream) -> int:
-        ...
-
     async def organizations(self) -> list[str]:
-        """The keys of the source's organization nodes."""
+        """The keys of the source's own organization nodes: not the external ones (an account a connector keeps as an organization,
+        ``isExternal``), which are copied as any other node."""
         ...
 
     async def preflight(self, org: str) -> list[Problem]:
@@ -65,12 +62,7 @@ class SourceGraphReader(Protocol):
         """Whether the source refuses writes now. An offline copy is only a copy if nothing changes under it."""
         ...
 
-
-class SourceKeyReader(Protocol):
-    """Re-reads by key, for a copy that follows changes after the bulk."""
-
-    async def nodes(self, coll: str, ids: Sequence[str]) -> list[Row]:
-        ...
-
-    async def edges_between(self, coll: str, from_coll: str, from_id: str, to_coll: str, to_id: str) -> list[Row]:
+    async def uptime(self) -> float:
+        """Seconds since the source server started. Read-only mode may not survive a restart, so a restart during the copy is found by an
+        uptime shorter than the time since the copy started; raises when the server does not say."""
         ...

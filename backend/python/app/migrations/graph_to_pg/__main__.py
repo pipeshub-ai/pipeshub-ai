@@ -1,15 +1,23 @@
 """Copy this install's graph into PostgreSQL. From ``backend/python``:
 
+    python -m app.migrations.graph_to_pg fill-source
     python -m app.migrations.graph_to_pg preflight [--accept FILE]
     python -m app.migrations.graph_to_pg bulk --offline [--workers N] [--accept FILE]
-    python -m app.migrations.graph_to_pg verify [--sample N] [--accept FILE]
+    python -m app.migrations.graph_to_pg verify [--sample N [--seed S]] [--accept FILE]
     python -m app.migrations.graph_to_pg status
     python -m app.migrations.graph_to_pg reset --yes
+    python -m app.migrations.graph_to_pg reset --wipe-target --confirm ORG_ID
 
 The source is the store ``DATA_STORE`` names (the one the install runs on now), read with the install's graph settings. The copy is
-written with the connectors login (``PG_CORE_URL``); its state and ``ANALYZE`` use the migrate login (``PG_MIGRATE_URL``). ``bulk --offline``
-needs the source in read-only mode first, and ``verify`` checks it still is. ``--accept FILE`` is a JSON list of row names a report printed,
-reviewed and accepted as not copied exactly.
+written with the connectors login (``PG_CORE_URL``), the install's org is read with the jobs login (``PG_JOBS_URL``), and the copy's state
+and ``ANALYZE`` use the migrate login (``PG_MIGRATE_URL``).
+
+``fill-source`` runs the source's own backfill of fields one collection keeps in step with another; run it while the source still takes
+writes, when preflight reports ``derived_fields_pending``. ``bulk --offline`` needs the source in read-only mode first, and ``verify``
+checks it still is and has not restarted. ``--accept FILE`` is a JSON list of entries a report printed (``{"row", "diff", "digest"}``),
+each a difference reviewed and accepted as not copied exactly; an entry covers that difference at that digest only. ``reset --yes`` ends
+the copy's job and keeps what it wrote; ``reset --wipe-target`` also deletes the org's rows from the PostgreSQL graph, which the copy
+started empty.
 
 The report is JSON on stdout, one event per line on stderr. Exit codes: 0 done, 1 failed, 2 usage, 3 the copy is not exact.
 """
@@ -22,20 +30,25 @@ import os
 import sys
 from typing import TYPE_CHECKING, Any
 
-from app.migrations.graph_to_pg.stage import USAGE, GraphStage, Stores
+from app.migrations.graph_to_pg.checkpoints import CopyRunning
+from app.migrations.graph_to_pg.ports import UnknownShape
+from app.migrations.graph_to_pg.stage import ERROR, USAGE, GraphStage, Stores
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
 # Per command: flag -> whether it takes a value. Anything else is a usage error, before any connection is opened.
 FLAGS: dict[str, dict[str, bool]] = {
+    "fill-source": {},
     "preflight": {"--accept": True},
     "bulk": {"--offline": False, "--online": False, "--workers": True, "--stop-after-batches": True, "--accept": True},
-    "verify": {"--sample": True, "--accept": True},
+    "verify": {"--sample": True, "--seed": True, "--accept": True},
     "status": {},
-    "reset": {"--yes": False},
+    "reset": {"--yes": False, "--wipe-target": False, "--confirm": True},
 }
-_INTS = ("--workers", "--stop-after-batches", "--sample")
+_INTS = ("--workers", "--stop-after-batches", "--sample", "--seed")
+# Errors whose text is the copy's own: printed. Any other (a driver's, a store's) is reported by its class only: its text can hold content.
+_OWN = (CopyRunning, UnknownShape)
 
 
 class Usage(ValueError):
@@ -56,8 +69,8 @@ def parse(argv: Sequence[str]) -> tuple[str, dict[str, Any]]:
             if not rest or rest[0].startswith("--"):
                 raise Usage(f"{f} needs a value")
             v = rest.pop(0)
-            if f in _INTS and (not v.isdigit() or int(v) < 1):
-                raise Usage(f"{f} takes a whole number of at least 1")
+            if f in _INTS and (not v.isdigit() or (int(v) < 1 and f != "--seed")):
+                raise Usage(f"{f} takes a whole number{'' if f == '--seed' else ' of at least 1'}")
             flags[f] = int(v) if f in _INTS else v
         else:
             flags[f] = True
@@ -65,22 +78,27 @@ def parse(argv: Sequence[str]) -> tuple[str, dict[str, Any]]:
         raise Usage("bulk --online needs the change feed, which this version does not have; copy with --offline")
     if cmd == "bulk" and "--offline" not in flags:
         raise Usage("bulk needs --offline")
-    if cmd == "reset" and "--yes" not in flags:
-        raise Usage("reset ends the running copy's job; say --yes")
+    if cmd == "verify" and "--seed" in flags and "--sample" not in flags:
+        raise Usage("--seed draws the --sample; give --sample too")
+    if cmd == "reset" and ("--yes" in flags) == ("--wipe-target" in flags):
+        raise Usage("reset ends the running copy's job: say --yes to keep what it wrote, or --wipe-target --confirm ORG_ID to delete it")
+    if cmd == "reset" and ("--wipe-target" in flags) != ("--confirm" in flags):
+        raise Usage("--wipe-target needs --confirm with the copy's org id, and --confirm goes with --wipe-target")
     return cmd, flags
 
 
-def read_accept(path: str | None) -> frozenset[str]:
+def read_accept(path: str | None) -> frozenset[tuple[str, str, str]]:
     if path is None:
         return frozenset()
     with open(path, encoding="utf-8") as f:
         rows = json.load(f)
-    if not isinstance(rows, list) or not all(isinstance(r, str) for r in rows):
-        raise Usage("--accept takes a JSON list of row names")
-    return frozenset(rows)
+    keys = ("row", "diff", "digest")
+    if not isinstance(rows, list) or not all(isinstance(r, dict) and sorted(r) == sorted(keys) and all(isinstance(r[k], str) for k in keys) for r in rows):
+        raise Usage('--accept takes a JSON list of {"row", "diff", "digest"} entries, as a report prints them')
+    return frozenset(tuple(r[k] for k in keys) for r in rows)
 
 
-#: DATA_STORE -> builder of (reader, provider) of that store.
+#: DATA_STORE -> builder of (reader, provider) of that store; the provider's ``disconnect`` closes it.
 SOURCES: dict[str, Callable[[logging.Logger], Awaitable[tuple[Any, Any]]]] = {}      # each store's reader registers here
 
 
@@ -92,10 +110,13 @@ async def deployment(logger: logging.Logger) -> Stores:
     store = os.environ.get("DATA_STORE", "arangodb")
     if store not in SOURCES:
         raise Usage(f"DATA_STORE={store!r}: the copy reads from one of {sorted(SOURCES)}")
+    missing = [v for v in ("PG_CORE_URL", "PG_JOBS_URL", "PG_MIGRATE_URL") if not os.environ.get(v)]
+    if missing:
+        raise Usage(f"the copy needs {', '.join(missing)}")
     reader, source = await SOURCES[store](logger)
     db = KernelDB(DbConfig.from_env("connectors"))
     await db.start()
-    return Stores(reader, source, PostgresGraphProvider(logger, db), db, CheckpointStore(os.environ["PG_MIGRATE_URL"]), close=source.http_client.disconnect)
+    return Stores(reader, source, PostgresGraphProvider(logger, db), db, CheckpointStore(os.environ["PG_MIGRATE_URL"]), close=source.disconnect)
 
 
 def _emit(event: dict[str, Any]) -> None:
@@ -109,24 +130,32 @@ async def main(argv: Sequence[str], build: Callable[[logging.Logger], Awaitable[
     except (Usage, OSError, json.JSONDecodeError) as e:
         sys.stderr.write(f"graph_to_pg: {e}\n{__doc__}")
         return USAGE
-    stores = await build(logging.getLogger("graph_to_pg"))
-    stage = GraphStage(stores, _emit)
+    stores: Stores | None = None
     try:
-        if cmd == "preflight":
+        stores = await build(logging.getLogger("graph_to_pg"))
+        stage = GraphStage(stores, _emit)
+        if cmd == "fill-source":
+            code, report = await stage.fill_source()
+        elif cmd == "preflight":
             code, report, _ = await stage.preflight(accept)
         elif cmd == "bulk":
             code, report = await stage.bulk(workers=flags.get("--workers", 4), stop_after=flags.get("--stop-after-batches"), accept=accept)
         elif cmd == "verify":
-            code, report = await stage.verify(sample=flags.get("--sample", 0), accept=accept)
+            code, report = await stage.verify(sample=flags.get("--sample", 0), seed=flags.get("--seed"), accept=accept)
         elif cmd == "status":
             code, report = await stage.status()
         else:
-            code, report = await stage.reset()
+            code, report = await stage.reset(wipe_org=flags.get("--confirm"))
+    except Usage as e:
+        code, report = USAGE, {"ok": False, "error": "usage", "detail": str(e)}
+    except Exception as e:
+        code, report = ERROR, {"ok": False, "error": type(e).__name__, **({"detail": str(e)} if isinstance(e, _OWN) else {})}
     finally:
-        await stores.jobs.close()
-        await stores.db.close()
-        if stores.close is not None:
-            await stores.close()
+        if stores is not None:
+            await stores.jobs.close()
+            await stores.db.close()
+            if stores.close is not None:
+                await stores.close()
     sys.stdout.write(json.dumps(report, sort_keys=True, default=str) + "\n")
     return code
 

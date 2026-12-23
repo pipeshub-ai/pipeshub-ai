@@ -61,6 +61,7 @@
   "app/events/events.py": 1,
   "app/events/processor.py": 1,
   "app/indexing_main.py": 2,
+  "app/migrations/graph_to_pg/stage.py": 1,
   "app/modules/artifacts/reader.py": 1,
   "app/modules/artifacts/record_backend.py": 1,
   "app/modules/artifacts/writer.py": 1,

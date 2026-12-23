@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import msgspec
 
-from app.core.org_context import for_org
+from app.core.org_context import for_org, org_of
 from app.migrations.graph_to_pg.model import EDGE, NODE, Row
 from app.schema.node_validator import SchemaValidationError
 from app.services.graph_db.postgres.base import _VALIDATOR, _check_type_edge
@@ -48,6 +48,9 @@ class PgGraphWriter:
             refused, edges = [], []
             for r in rows:
                 fc, fi, tc, ti, _ = r.key
+                if (named := org_of(r.doc)) is not None and named != self._org:      # as import_nodes refuses a node naming another org
+                    refused.append((r.ident, "the edge names another org"))
+                    continue
                 try:      # the provider refuses the whole batch for one bad edge: check each first, and refuse that one alone
                     _check_type_edge(coll, fc)
                     _VALIDATOR.validate_edge(coll, r.doc)

@@ -1,17 +1,33 @@
-"""The copy's row shape, fold and command line, without a store."""
+"""The copy's row shape, fold, command line and bulk bookkeeping, without a store."""
 from __future__ import annotations
+
+import importlib
+import inspect
+import json
+import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from app.migrations.graph_to_pg.__main__ import Usage, main, parse
+from app.migrations.graph_to_pg import __main__ as cli
+from app.migrations.graph_to_pg import stage as stage_mod
+from app.migrations.graph_to_pg.__main__ import Usage, main, parse, read_accept
+from app.migrations.graph_to_pg.checkpoints import MAX_PROGRESS
 from app.migrations.graph_to_pg.model import (
     EDGE,
     NODE,
     Fold,
+    bucket,
+    canonical,
+    collapsed,
     digest,
     edge_row,
+    entry,
     node_row,
 )
+from app.migrations.graph_to_pg.ports import Page, Stream
+from app.migrations.graph_to_pg.stage import REFUSED_KEPT, GraphStage, Stores
 
 
 def test_a_node_is_kept_as_the_provider_stores_it() -> None:
@@ -56,7 +72,8 @@ def test_the_fold_is_order_free_and_sees_any_change() -> None:
 @pytest.mark.parametrize("argv", [
     [], ["copy"], ["bulk"], ["bulk", "--offline", "--online"], ["bulk", "--offline", "--offline"], ["bulk", "--offline", "--workers"],
     ["bulk", "--offline", "--workers", "0"], ["bulk", "--offline", "--force"], ["verify", "--sample", "x"], ["reset"], ["status", "--yes"],
-    ["preflight", "--accept", "--sample"],
+    ["preflight", "--accept", "--sample"], ["reset", "--yes", "--wipe-target", "--confirm", "o"], ["reset", "--wipe-target"],
+    ["reset", "--yes", "--confirm", "o"], ["verify", "--seed", "3"], ["fill-source", "--yes"],
 ])
 def test_a_bad_command_line_is_a_usage_error(argv: list[str]) -> None:
     with pytest.raises(Usage):
@@ -67,6 +84,8 @@ def test_the_flags_of_each_command_are_read() -> None:
     assert parse(["bulk", "--offline", "--workers", "2", "--stop-after-batches", "3"]) == ("bulk", {"--offline": True, "--workers": 2, "--stop-after-batches": 3})
     assert parse(["verify", "--sample", "5", "--accept", "a.json"]) == ("verify", {"--sample": 5, "--accept": "a.json"})
     assert parse(["reset", "--yes"]) == ("reset", {"--yes": True})
+    assert parse(["reset", "--wipe-target", "--confirm", "o1"]) == ("reset", {"--wipe-target": True, "--confirm": "o1"})
+    assert parse(["verify", "--sample", "2", "--seed", "0"]) == ("verify", {"--sample": 2, "--seed": 0})
 
 
 async def test_a_usage_error_exits_2_before_any_store_is_opened(tmp_path) -> None:
@@ -74,5 +93,142 @@ async def test_a_usage_error_exits_2_before_any_store_is_opened(tmp_path) -> Non
         raise AssertionError("no store is opened for a usage error")
     assert await main(["bulk", "--online"], build) == 2
     bad = tmp_path / "accept.json"
-    bad.write_text('{"not": "a list"}')
-    assert await main(["verify", "--accept", str(bad)], build) == 2
+    for text in ('{"not": "a list"}', json.dumps([json.dumps(["node", "apps", "a1"])]), '[{"row": "r", "diff": "missing"}]'):
+        bad.write_text(text)       # a bare row name, or an entry without its digest, accepts nothing: it is refused
+        assert await main(["verify", "--accept", str(bad)], build) == 2
+    good = tmp_path / "ok.json"
+    good.write_text(json.dumps([{"row": "r", "diff": "missing", "digest": "00"}]))
+    assert read_accept(str(good)) == frozenset({("r", "missing", "00")})
+
+
+@pytest.mark.parametrize(("a", "b"), [(1, 1.0), (0, -0.0), (10**20, 1e20), (15 * 10**299, 1.5e300), ([1, {"x": 2}], [1.0, {"x": 2.0}])])
+def test_a_number_is_one_number_however_it_was_written(a: object, b: object) -> None:
+    """jsonb's numeric holds 1 and 1.0 as one value and 1e20 as 10**20, so the PostgreSQL side reads back what the source wrote either way."""
+    assert canonical(b) == a and type(canonical(b)) is type(a)
+    assert digest(node_row("apps", {"_key": "a", "v": a})) == digest(node_row("apps", {"_key": "a", "v": b}))
+    assert digest(node_row("apps", {"_key": "a", "v": 0.5})) != digest(node_row("apps", {"_key": "a", "v": 1}))
+    assert canonical(True) is True
+
+
+class _Jobs:
+    """The checkpoint store in memory, checking each save the way platform.job_checkpoint would (size), and that its pages were written."""
+
+    def __init__(self, written: set[str]) -> None:
+        self.progress: dict | None = None
+        self.job, self.saves, self._written = 1, 0, written
+
+    async def lock(self) -> None:
+        pass
+
+    async def running(self) -> dict | None:
+        return None if self.progress is None else json.loads(json.dumps(self.progress))
+
+    async def start(self, progress: dict) -> None:
+        await self.save(progress)
+
+    async def save(self, progress: dict) -> None:
+        assert len(json.dumps(progress, sort_keys=True)) <= MAX_PROGRESS
+        assert {n for n, st in progress["streams"].items() if st["rows"]} <= self._written      # saved only after the write returned
+        self.progress, self.saves = json.loads(json.dumps(progress)), self.saves + 1
+
+    async def analyze(self) -> None:
+        pass
+
+
+class _Reader:
+    name = "fake"
+
+    def __init__(self, streams: int) -> None:
+        self.n = streams
+
+    async def streams(self) -> list[Stream]:
+        return [Stream(NODE, f"collection_with_a_long_name_{i:02}") for i in range(self.n)]
+
+    async def page(self, stream: Stream, after: str | None, limit: int) -> Page:
+        return Page([node_row(stream.coll, {"_key": f"{stream.coll}-{'k' * 40}-{j}"}) for j in range(2)], None)
+
+    async def organizations(self) -> list[str]:
+        return ["o1"]
+
+    async def preflight(self, org: str) -> list:
+        return []
+
+    async def read_only(self) -> bool:
+        return True
+
+    async def uptime(self) -> float:
+        return 1000.0
+
+
+def _stage(streams: int, refuse: int, monkeypatch: pytest.MonkeyPatch) -> tuple[GraphStage, _Jobs]:
+    written: set[str] = set()
+    refused = [0]
+
+    async def write(_self: object, rows: list) -> list:
+        written.add(f"{NODE}:{rows[0].coll}")
+        out = [(r.ident, "refused") for i, r in enumerate(rows) if refused[0] + i < refuse]
+        refused[0] += len(out)
+        return out
+
+    async def census(_self: object) -> dict:
+        return {}
+    monkeypatch.setattr(stage_mod.PgGraphWriter, "write", write)
+    monkeypatch.setattr(stage_mod.PgGraphReader, "census", census)
+    source = SimpleNamespace(code_path_scope_pending=AsyncMock(return_value=False))
+    target = SimpleNamespace(get_all_orgs=AsyncMock(return_value=[{"_key": "o1"}]))
+    db = SimpleNamespace(run=AsyncMock(return_value=[{"live": "o1"}]))
+    jobs = _Jobs(written)
+    return GraphStage(Stores(_Reader(streams), source, target, db, jobs)), jobs
+
+
+async def test_the_progress_stays_in_its_budget_and_is_saved_after_each_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage, jobs = _stage(60, 120, monkeypatch)
+    code, report = await stage.bulk(workers=4)
+    assert (code, report["refused"], report["unaccepted"], len(report["refused_rows"])) == (3, 120, 120, REFUSED_KEPT)
+    assert jobs.saves >= 60 and all(st["done"] for st in jobs.progress["streams"].values())
+
+
+async def test_a_later_accept_list_judges_the_refusals_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage, _ = _stage(3, 2, monkeypatch)
+    code, report = await stage.bulk()
+    assert (code, report["unaccepted"]) == (3, 2)
+    accept = frozenset((e["row"], e["diff"], e["digest"]) for e in report["refused_rows"])
+    code, report = await stage.bulk(accept=accept)      # every stream is done: nothing is read again, the refusals are judged again
+    assert (code, report["unaccepted"], report["refused"]) == (0, 0, 2)
+    code, report = await stage.bulk(accept=frozenset((r, "changed", d) for r, _, d in accept))      # another difference than reviewed
+    assert (code, report["unaccepted"]) == (3, 2)
+
+
+def test_two_grants_on_one_pair_are_one_row_and_a_preflight_problem_verify_names_alike() -> None:
+    a = edge_row("permission", {"_from": "users/u1", "_to": "records/r1", "type": "USER", "role": "READER"})
+    b = edge_row("permission", {"_from": "users/u1", "_to": "records/r1", "type": "GROUP", "role": "WRITER"})
+    assert (a.ident, bucket(a)) == (b.ident, bucket(b)) and a.key != b.key      # PostgreSQL keeps one grant per pair
+    [problem] = collapsed([a, b, a])
+    assert sorted(problem.keys) == sorted({entry(a.ident, "collapsed", digest(a)), entry(b.ident, "collapsed", digest(b))})
+    assert collapsed([a, a]) == []                                                # the same row twice loses nothing
+    link = edge_row("recordLinks", {"_from": "records/a", "_to": "records/b", "relationshipType": "LINKED_TO", "x": 1})
+    legacy = edge_row("nodeRelations", {"_from": "records/a", "_to": "records/b", "relationshipType": "LINKED_TO", "x": 2})
+    assert [p.code for p in collapsed([link, legacy])] == ["collapsed"]
+
+
+@pytest.mark.parametrize("cls", ["app.services.graph_db.arango.arango_http_provider.ArangoHTTPProvider",
+                                 "app.services.graph_db.neo4j.neo4j_provider.Neo4jProvider"])
+def test_every_source_provider_closes_with_disconnect(cls: str) -> None:
+    module, name = cls.rsplit(".", 1)
+    assert inspect.iscoroutinefunction(getattr(importlib.import_module(module), name).disconnect)
+
+
+async def test_the_deployment_closes_the_source_through_its_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = SimpleNamespace(disconnect=AsyncMock())
+
+    async def builder(_logger: object) -> tuple:
+        return object(), provider
+    monkeypatch.setitem(cli.SOURCES, "fake", builder)
+    for var, value in {"DATA_STORE": "fake", "PG_CORE_URL": "postgresql://h/d", "PG_JOBS_URL": "postgresql://h/d", "PG_MIGRATE_URL": "postgresql://h/d"}.items():
+        monkeypatch.setenv(var, value)
+    monkeypatch.setattr("app.core.db.KernelDB.start", AsyncMock())
+    stores = await cli.deployment(logging.getLogger("t"))
+    assert stores.close == provider.disconnect and stores.source is provider
+    monkeypatch.delenv("PG_JOBS_URL")
+    with pytest.raises(Usage, match="PG_JOBS_URL"):          # the install's org is read with it: unset is an error, never a pass
+        await cli.deployment(logging.getLogger("t"))
