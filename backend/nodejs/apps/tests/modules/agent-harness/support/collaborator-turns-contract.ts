@@ -224,7 +224,7 @@ export function describeCollaboratorTurnsContract(
         }
       });
 
-      it("a turn after somebody else's names the records its own person could open of the earlier answers", async function () {
+      it("every later turn names the records its own person could open of the earlier answers", async function () {
         // The in-memory store journals nothing of a chat's earlier turns.
         if (backend.messages === undefined) this.skip();
         const first = await sharedSession();
@@ -236,9 +236,8 @@ export function describeCollaboratorTurnsContract(
             .map((event) => event.data?.['label']);
         const label = (actorId: string) => ({ complete: false, sources: [{ kind: 'indexed', recordId: `rec-of-${actorId}` }] });
 
-        // Only she ran in it so far: the session's own events say it.
         const again = await send(alice, { sessionId: first.sessionId });
-        expect(await named(again.run)).to.deep.equal([]);
+        expect(await named(again.run)).to.deep.equal([label(alice)]);
         await end(again.run);
         const bobs = await send(bob, { sessionId: first.sessionId });
         expect(await named(bobs.run)).to.deep.equal([label(bob)]);

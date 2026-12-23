@@ -203,6 +203,26 @@ describe('P1b T3 session import and rollback on a MongoDB replica set', function
       expect(label?.data?.['label']).to.deep.equal({ complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] });
     });
 
+    it('a chat imported before its sources were named: the next turn of the same person names them, once', async () => {
+      const h = harness();
+      const sessionId = await legacySession(h, [['What is the leave policy?', 'Twenty-five days.']]);
+      const first = await h.admit({ sessionId, ...text('And sick leave?') });
+      await answer(h, first.run, 'Ten days.');
+      h.setSenderHistory(async () => ({ given: { recordIds: ['rec-a'], readCut: true, complete: true } }));
+      const request = { sessionId, idempotencyKey: 'report-1', ...text('Make a file of that') };
+      const next = await h.admit(request);
+      expect((await h.admit(request)).created).to.equal(false);
+
+      const labels = (await h.backend.journal.readStream(h.tenant.orgId, sessionId, 0, 100)).filter(
+        (e) => e.type === 'x.pipeshub.history.labelled',
+      );
+      expect(labels.map((e) => [e.runId, e.data?.['label']])).to.deep.equal([
+        [first.run.runId, { complete: false, sources: [] }],
+        [next.run.runId, { complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] }],
+      ]);
+      expect(await imports(h, sessionId)).to.have.length(1);
+    });
+
     it('UX2 VC-5: an import whose answers a durable run wrote carries their labels, read from Mongo', async () => {
       const h = harness();
       const sessionId = await legacySession(h, [['What is the leave policy?', 'Twenty-five days.']]);

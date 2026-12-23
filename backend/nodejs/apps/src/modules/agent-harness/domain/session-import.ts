@@ -261,29 +261,29 @@ const NO_TURNS = inlineContentRef(canonicalJsonBytes([]));
 
 /**
  * What a run journals of the chat's earlier turns before `run.admitted`: its import, with its label, and the records
- * its person could open of the answers it is given. The label of an unknown import names those; else an event of their
- * own does, only where the session's events don't say it: `actors` ran in it before, and one of them, not this person,
- * may have brought those answers in; or the run is given turns of its own. With no import of its digest the worker
- * reads that event for its names alone. It goes first: what follows a run's import is read as that import's label.
+ * its person could open of the answers it is given. The run's own import names those when its label is unknown or holds
+ * them all; else an event of their own does, on every such turn: the session's earlier events may not name them (an
+ * import from before they were named, one by somebody else, a source given back since). With no import of its digest
+ * the worker reads that event for its names alone. It goes first: what follows a run's import is read as that import's
+ * label.
  */
 export function historyEvents(
-  command: Pick<
-    AdmitRunCommand,
-    'actorId' | 'historySources' | 'pinnedHistory'
-  >,
-  actors: readonly string[],
+  command: Pick<AdmitRunCommand, 'historySources'>,
   imported?: { plan: ImportPlan; ref: ImportContentRef },
 ): JournalEventInput[] {
   const named = labelNaming(
     { complete: false, sources: [] },
     command.historySources,
   );
+  const label = imported?.plan.label;
+  const held = new Set(
+    label?.sources.flatMap((s) => ('recordId' in s ? [s.recordId] : [])),
+  );
   const isSaid =
-    imported?.plan.label.complete === false ||
-    (command.pinnedHistory === undefined &&
-      actors.every((actor) => actor === command.actorId));
+    label?.complete === false ||
+    named.sources.every((s) => 'recordId' in s && held.has(s.recordId));
   return [
-    ...(isSaid || named.sources.length === 0
+    ...(isSaid
       ? []
       : [historyLabelledEvent(NO_TURNS, named)]),
     ...(imported === undefined

@@ -144,7 +144,7 @@ export interface AdmitRunCommand {
   sourcesGiven?: SourcesGiven;
   /**
    * The records of those the actor could open as the turn started (`openedByAsker`), also for a `/run`, whose answer
-   * keeps none: journaled where the worker can't tell them from the session (`historyEvents`), for the files it makes.
+   * keeps none: journaled with the run (`historyEvents`), for the files it makes.
    */
   historySources?: string[];
   /**

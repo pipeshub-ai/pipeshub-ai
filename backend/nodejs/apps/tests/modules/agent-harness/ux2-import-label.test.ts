@@ -79,24 +79,26 @@ describe('the label of imported history (UX2 VC-5)', () => {
     }
   });
 
-  it("names what a run was given where the session's own events don't: somebody else ran in it, or it has turns of its own", () => {
-    const dana = { actorId: 'dana', historySources: ['rec-a'] };
+  it("names what a run was given on every such turn, unless the run's own import does", () => {
+    const dana = { historySources: ['rec-a'] };
     const named = { complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] };
     const labels = (...args: Parameters<typeof historyEvents>) => historyEvents(...args).map((e) => e.data?.['label'] ?? e.type);
-    expect(labels(dana, ['carol'])).to.deep.equal([named]);
-    expect(labels({ ...dana, pinnedHistory: [] }, ['dana'])).to.deep.equal([named]);
-    expect(labels(dana, ['dana'])).to.deep.equal([]);
-    expect(labels({ actorId: 'dana' }, ['carol'])).to.deep.equal([]);
-    expect(labels({ ...dana, historySources: [] }, ['carol'])).to.deep.equal([]);
-    // Beside an import: its own label when that is not known, else an event before it.
+    expect(labels(dana)).to.deep.equal([named]);
+    expect(labels({})).to.deep.equal([]);
+    expect(labels({ historySources: [] })).to.deep.equal([]);
+    // Beside an import: its own label when that is not known or holds them, else an event before it.
     const ref = inlineContentRef(canonicalJsonBytes([{ role: 'user_query', content: 'q' }]));
-    const plan = { upToMessageSeq: 1, turns: [{ role: 'user_query', content: 'q' }], replacesHistory: false };
-    expect(labels(dana, ['carol'], { plan: { ...plan, label: UNKNOWN }, ref })).to.deep.equal(['session.imported', named]);
-    expect(labels(dana, ['carol'], { plan: { ...plan, label: PUBLIC }, ref })).to.deep.equal([named, 'session.imported', PUBLIC]);
+    const beside = (label: typeof UNKNOWN | typeof PRIVATE) => ({
+      plan: { upToMessageSeq: 1, turns: [{ role: 'user_query', content: 'q' }], replacesHistory: false, label },
+      ref,
+    });
+    expect(labels(dana, beside(UNKNOWN))).to.deep.equal(['session.imported', named]);
+    expect(labels(dana, beside(PUBLIC))).to.deep.equal([named, 'session.imported', PUBLIC]);
+    expect(labels({ historySources: ['rec-1'] }, beside(PRIVATE))).to.deep.equal(['session.imported', PRIVATE]);
     const append = admittedJournalAppend(
       { orgId: 'org_1', sessionId: 'ses_1', runId: 'run_1', actorId: 'dana' },
       'session',
-      historyEvents(dana, ['carol']),
+      historyEvents(dana),
     );
     expect(() => validateJournalAppend(append)).to.not.throw();
   });

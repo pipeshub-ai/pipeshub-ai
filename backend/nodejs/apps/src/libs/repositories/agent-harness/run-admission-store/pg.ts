@@ -663,11 +663,10 @@ export class PgRunAdmissionStore
     });
     let importSummary: SessionImportSummary | undefined;
     if (run.harnessMajor === 2) {
-      const actors = sessionCounter?.actors ?? [];
-      let importEvent = historyEvents(command, actors);
+      let importEvent = historyEvents(command);
       if (imported !== null) {
         const stored = await this.importContent.store(run, imported, tx);
-        importEvent = historyEvents(command, actors, {
+        importEvent = historyEvents(command, {
           plan: imported,
           ref: stored.ref,
         });

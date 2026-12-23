@@ -1093,6 +1093,32 @@ for (const bin of pgBins()) {
           expect(label?.data?.['label']).to.deep.equal({ complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] });
         });
 
+        it('a chat imported before its sources were named: the next turn of the same person names them, once', async () => {
+          const sessionId = await firstTurn();
+          await inOrg(orgId, () =>
+            getConversationRepository().appendMessages(sessionId, orgId, [
+              { messageType: 'user_query', content: 'What is the leave policy?' },
+              { messageType: 'bot_response', content: 'Twenty-five days.', citations: [] },
+            ] as unknown as NewMessage[]),
+          );
+          const moved = await send(sessionId, 'and sick leave?');
+          await answer(moved.run, 'Ten days.');
+          const given = { recordIds: ['rec-a'], readCut: true as const, complete: true };
+          const next = await send(sessionId, 'make a file of that', undefined, undefined, given);
+          expect((await send(sessionId, 'make a file of that', undefined, undefined, given)).created).to.equal(false);
+
+          const events = await backend.journal.readStream(orgId, sessionId, 0, 100);
+          expect(
+            events
+              .filter((event) => event.type === 'x.pipeshub.history.labelled')
+              .map((event) => [event.runId, event.data?.['label']]),
+          ).to.deep.equal([
+            [moved.run.runId, { complete: false, sources: [] }],
+            [next.run.runId, { complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] }],
+          ]);
+          expect(events.filter((event) => event.type === 'session.imported')).to.have.length(1);
+        });
+
         it('a turn given turns of its own names the records its person could open of them', async () => {
           const sessionId = await firstTurn();
           const pinned = await send(sessionId, 'and the budget?', PINNED, rows, { recordIds: ['rec-a'], complete: true });
