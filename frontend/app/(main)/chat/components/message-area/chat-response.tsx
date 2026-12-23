@@ -348,17 +348,28 @@ function hiddenNoticeKey(reason: HiddenReason, offersAskAgain: boolean): string 
 /** An answer the run gave before its last one, its chips scoped to it: the last answer holds the same numbers. */
 const EarlierAnswer = React.memo(function EarlierAnswer({
   cited,
+  hidden,
   citationCallbacks,
   rowKey,
 }: {
   cited: CitedAnswer | undefined;
+  /** Why the answer is hidden from its asker, when it is. */
+  hidden?: HiddenReason;
   citationCallbacks?: CitationCallbacks;
   rowKey: string | null;
 }) {
+  const { t } = useTranslation();
   const callbacks = useMemo<CitationCallbacks | undefined>(() => {
     const onPreview = citationCallbacks?.onPreview;
     return onPreview ? { ...citationCallbacks, onPreview: (citation) => onPreview(citation, cited?.citationMaps) } : citationCallbacks;
   }, [citationCallbacks, cited?.citationMaps]);
+  if (hidden) {
+    return (
+      <Text size="2" color="gray" data-testid="earlier-answer-hidden">
+        {t(hiddenNoticeKey(hidden, false))}
+      </Text>
+    );
+  }
   if (!cited) return null;
   return (
     <CitationMessageRowKeyContext.Provider value={rowKey}>
@@ -1380,6 +1391,7 @@ export const ChatResponse = React.memo(function ChatResponse({
             <EarlierAnswer
               key={`reply-${index}`}
               cited={earlierCited.get(index)}
+              hidden={part.answerHidden?.reason}
               citationCallbacks={citationCallbacks}
               rowKey={citationMessageRowKey ? `${citationMessageRowKey}::reply-${index}` : null}
             />

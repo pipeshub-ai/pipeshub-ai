@@ -1662,9 +1662,19 @@ export class ExecutionService {
     const transcript = runTranscript(events, run.runId);
     if (transcript === null) return undefined;
     const label = await this.turnLabel(run, events);
-    if (transcript.kind !== 'answer') return { ...transcript, label };
-    // What the run's tools read, cited or not, goes on its answer as a classic turn's does.
+    const keepsText =
+      transcript.kind === 'answer' ||
+      transcript.parts?.some((part) => part['type'] === 'text') === true;
+    if (!keepsText) return { ...transcript, label };
+    // What the run's tools read, cited or not, goes on its answer as a classic turn's does, and on a failure that keeps
+    // the answers it came after.
     const read = await this.sourcesRead(run, events);
+    if (transcript.kind !== 'answer')
+      return {
+        ...transcript,
+        ...(read !== undefined ? { sourcesRead: read } : {}),
+        label,
+      };
     return {
       ...transcript,
       completion:

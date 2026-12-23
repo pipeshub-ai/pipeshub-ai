@@ -753,6 +753,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/errux-answer-codes.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/errux-tool-failures.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/errux2-provider-wait.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/projection/failure-after-answers.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/fix-skillshow.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/fix-toolwords.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/fu2-failed-call-retraction.test.ts` unit

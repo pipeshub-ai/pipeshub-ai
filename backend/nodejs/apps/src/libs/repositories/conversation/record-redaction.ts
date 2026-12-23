@@ -173,12 +173,13 @@ const pendingApproval = (part: Obj): boolean =>
 
 /**
  * The parts without their tool results; when `reads`, without what each step was asked and said too; when `clearText`,
- * with every `text` part (a sub-agent's included) emptied. Null when nothing changes.
+ * with every `text` part (a sub-agent's included) emptied, or, for `earlier`, every one but the final. Null when
+ * nothing changes.
  */
 function partsWithout(
   parts: unknown,
   reads: boolean,
-  clearText: boolean,
+  clearText: boolean | 'earlier',
 ): unknown[] | null {
   if (!Array.isArray(parts)) return null;
   const before = parts as unknown[];
@@ -218,7 +219,8 @@ function partsWithout(
     }
     if (
       (part.type === 'text'
-        ? clearText
+        ? clearText === true ||
+          (clearText === 'earlier' && part.isFinal !== true)
         : reads && WORDED_STEPS.has(String(part.type))) &&
       typeof part.content === 'string' &&
       part.content !== ''
@@ -253,6 +255,7 @@ const nonEmpty = (list: unknown): boolean =>
  *   and every `text` part, a sub-agent's included), reasoning, follow-up questions, references and citations (but the
  *   links to the deleted records' own, which hold no text) go, its steps lose what they were asked and returned, and
  *   `sourceRemoved: true` marks it.
+ * - A failure that used one keeps its own words and loses every other `text` part: the answers its run gave before it.
  * - Any other row loses its tool results; one that `reads` loses its steps' arguments and words, its reasoning and
  *   follow-up questions, and every reference not shown to be a record it still read.
  * - A label that described the text is restamped for the new text, never one that no longer did.
@@ -271,7 +274,13 @@ export function rowWithoutRecords(
   const out: RowRedaction = {};
   if (removed && typeof row.content === 'string' && row.content !== '')
     out.content = '';
-  const parts = partsWithout(row.parts, reads || removed, removed);
+  // A failure keeps its own words, not the answers its run gave before it.
+  const failedAfter = row.messageType === 'error' && (reads || cites);
+  const parts = partsWithout(
+    row.parts,
+    reads || removed,
+    removed || (failedAfter && 'earlier'),
+  );
   if (parts !== null) out.parts = parts;
   if (reads || removed) {
     if (nonEmpty(row.reasoning)) out.reasoning = [];

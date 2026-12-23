@@ -15762,6 +15762,12 @@ components:
             Set on the single root-level `text` part carrying the answer. Every
             other root `text` part is an abandoned preamble turn. Never set on
             child parts nested under a `sub_agent`.
+        keptAnswer:
+          type: boolean
+          description: |
+            On a `text` part of a failed run: an answer the run gave before a message it then took.
+        answerHidden:
+          $ref: '#/components/schemas/HiddenAnswer'
         truncatedBy:
           type: string
           enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]

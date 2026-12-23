@@ -3323,6 +3323,11 @@
      "markers": []
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/projection/failure-after-answers.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/projection/fix-skillshow.test.ts",
      "level": "unit",
      "markers": []

@@ -29,6 +29,7 @@ import { fetchModelsForContext } from './utils/fetch-models-for-context';
 import { buildChatArtifact } from './utils/build-chat-artifact';
 import { appendResumeParts, settledSteps, withQuestionOnAsk } from './utils/tool-display';
 import { stripAnswerMarkers } from './utils/parse-download-markers';
+import { earlierReplies } from './utils/earlier-replies';
 import { debugLog } from './debug-logger';
 import {
   loadHistoricalMessages,
@@ -813,11 +814,17 @@ function notifyToolApprovalFailed(detail: string): void {
   });
 }
 
+/**
+ * The thread with a failed turn's row. `parts`: what had streamed of it; the answers the run gave before a message it
+ * then took stay with that message, as the stored failure keeps them.
+ */
 function withStreamingErrorMessage(
   currentMessages: ThreadMessageLike[],
   errorText: string,
-  streamError?: ChatStreamErrorInfo
+  streamError?: ChatStreamErrorInfo,
+  parts: MessagePart[] = [],
 ): ThreadMessageLike[] {
+  const answered = earlierReplies(parts);
   const failedMetadata = (metadata?: ThreadMessageLike['metadata']) => ({
     ...metadata,
     custom: {
@@ -825,6 +832,7 @@ function withStreamingErrorMessage(
       failed: true,
       createdAt: new Date().toISOString(),
       ...(streamError ? { streamError } : {}),
+      ...(answered.length > 0 ? { persistedParts: answered } : {}),
     },
   });
   const last = currentMessages[currentMessages.length - 1];
@@ -2274,7 +2282,7 @@ export async function streamMessageForSlot(
         // A failed answer to a card leaves the card as it was, to answer again.
         const failedMessages = resumeAskUserQuestion || reuseRowId
           ? currentMessages
-          : withStreamingErrorMessage(currentMessages, err, streamErrorInfo(error) ?? { code: ANSWER_FAILED });
+          : withStreamingErrorMessage(currentMessages, err, streamErrorInfo(error) ?? { code: ANSWER_FAILED }, latestParts);
         // The run's own error frame: the run began, so the server stores its failure. A send refused before it did not.
         if (failedMessages !== currentMessages && error instanceof ChatStreamError) failedRow = failedMessages[failedMessages.length - 1];
         useChatStore.getState().updateSlot(slotId, {
@@ -3519,7 +3527,12 @@ export async function followDurableRunInSlot(
         if (!slot || slot.stopping) return;
         useChatStore.getState().updateSlot(slotId, {
           isStreaming: false,
-          messages: withStreamingErrorMessage(slot.messages, refusedTurnText(error as { code?: string }) ?? error.message, streamErrorInfo(error)),
+          messages: withStreamingErrorMessage(
+            slot.messages,
+            refusedTurnText(error as { code?: string }) ?? error.message,
+            streamErrorInfo(error),
+            slot.streamingParts,
+          ),
           streamingContent: '',
           streamingParts: [],
           streamingCitationMaps: null,

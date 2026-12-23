@@ -312,6 +312,24 @@ describe('UXINT-5: waiting states', () => {
       expect(chips(document.body)).toEqual(['Citation 1: Doc 1', 'Citation 2: Doc 2']);
     });
 
+    it('a withheld one says why, above the failure', () => {
+      slot();
+      renderAnswer({
+        answer: 'This run took too long.',
+        failed: true,
+        persistedParts: [
+          { type: 'text', content: 'server words', answerHidden: { redacted: true, reason: 'access_check_unavailable' }, runId: RUN },
+          asked,
+          { type: 'text', content: 'This run took too long.', isFinal: true, runId: RUN },
+        ],
+      });
+      const earlier = screen.getByTestId('earlier-replies');
+      expect(earlier.textContent).toContain("We couldn't check your access");
+      expect(earlier.textContent).not.toContain('server words');
+      expect(earlier.textContent).toContain('and B?');
+      expect(document.body.textContent).toContain('This run took too long.');
+    });
+
     it('live: with its own sources, while the next answer numbers its own from 1', () => {
       slot({ isStreaming: true });
       renderAnswer({
