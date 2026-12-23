@@ -7,7 +7,8 @@ in memory for the streams it serves. A Node that does not name ``live_frames`` o
 ``publish`` only queues: one task per attempt and channel posts what gathered, one request at a time, so frames arrive in
 order and neither the model's tokens nor a command's output ever wait for Node. Best effort, like ``RedisLiveBus``:
 a failed or slow post loses its frames, the bus then stays quiet for a backoff period, and the journal supplies the text.
-A run's command output does not come back after that: ``BoundedCommandActivity`` stops at the first refused frame, on Redis too.
+Command output that arrives in that period ends for the run (``BoundedCommandActivity`` stops at the first refused frame, on
+Redis too); output that arrives only later goes on, with a gap. The command's result comes from the journal either way.
 """
 
 from __future__ import annotations
