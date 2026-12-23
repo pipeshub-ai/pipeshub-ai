@@ -527,6 +527,15 @@ describe('OAuthTokenService', () => {
       }
     })
 
+    it('refuses a token whose payload is not JSON as invalid, not as our failure', async () => {
+      const [header, , signature] = jwt.sign({ userId: 'user-1' }, testSecret).split('.')
+      const damaged = `${header}.${Buffer.from('{"userId":"us\u0001').toString('base64url')}.${signature}`
+      for (const read of [() => service.verifyAccessToken(damaged), () => service.verifyRefreshToken(damaged)]) {
+        const error = await read().then(() => null, (e: unknown) => e)
+        expect(error).to.be.instanceOf(InvalidTokenError)
+      }
+    })
+
     it('should verify a personal access token carrying the phpat_ prefix', async () => {
       const payload = {
         userId: 'user-1',

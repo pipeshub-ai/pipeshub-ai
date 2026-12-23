@@ -76,6 +76,10 @@ export function isGrantCoveredBy(
   return scopes.every((scope) => allowedScopes.includes(scope));
 }
 
+/** `jwt.verify` throws the parser's SyntaxError, not its own error, for a payload that is not JSON. */
+const isMalformedToken = (error: unknown): boolean =>
+  error instanceof jwt.JsonWebTokenError || error instanceof SyntaxError;
+
 /** What the personal-token views show; callers that need more pass their own. */
 const DEFAULT_TOKEN_LIST_LIMIT = 100;
 
@@ -547,7 +551,7 @@ export class OAuthTokenService {
       if (error instanceof jwt.TokenExpiredError) {
         throw new ExpiredTokenError('Access token has expired');
       }
-      if (error instanceof jwt.JsonWebTokenError) {
+      if (isMalformedToken(error)) {
         throw new InvalidTokenError('Invalid access token');
       }
       throw error;
@@ -573,7 +577,7 @@ export class OAuthTokenService {
       if (error instanceof jwt.TokenExpiredError) {
         throw new ExpiredTokenError('Refresh token has expired');
       }
-      if (error instanceof jwt.JsonWebTokenError) {
+      if (isMalformedToken(error)) {
         throw new InvalidTokenError('Invalid refresh token');
       }
       throw error;
