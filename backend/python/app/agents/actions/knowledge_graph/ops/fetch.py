@@ -22,6 +22,7 @@ from app.agents.actions.knowledge_graph.ops.scope import (
     ids_outside_scope,
     ids_refused_by_turn_filters,
     turn_dates_of,
+    turn_filter_name,
 )
 from app.agents.actions.knowledge_graph.ops.turn_people import (
     gate_once_per_call,
@@ -141,15 +142,21 @@ _UNAVAILABLE_PHRASING = {
     "storage_error": "could not be read right now (storage error) — retrying may work",
     "not_available": "not available",
     "publication_answer_only": "published for answers only — use what search returned, it cannot be opened in full",
-    "outside_filters": "outside the filters set on this conversation (its people or dates) — do not cite it",
 }
 
 # A record the user can read that only the people or dates set on the turn leave out.
 OUTSIDE_FILTERS = "outside_filters"
-OUTSIDE_FILTERS_NOTE = (
-    "These records are outside the filters set on this conversation (its people or dates), so they are not used "
-    "here. Do not cite them; answer from records inside the filters, or tell the user they fall outside them."
-)
+
+
+def outside_filters_note(which: str = "date or people filters") -> str:
+    """What the model is told about records the turn's filters leave out; ``which`` names the filter."""
+    return (
+        f"These records are outside the {which} set on this conversation, so they are not used here. "
+        f"Do not cite them; answer from records inside the {which}, or tell the user they fall outside it."
+    )
+
+
+OUTSIDE_FILTERS_NOTE = outside_filters_note()
 
 
 def is_unread_answer(data: object) -> bool:
@@ -171,8 +178,10 @@ def _unavailable_note(
     reasons: dict[str, str],
     record_id_shortener: Any = None,  # noqa: ANN401
     not_indexed: dict[str, dict[str, Any]] | None = None,
+    filter_name: str = "date or people filters",
 ) -> str:
-    """A per-id explanation, or an empty string when every id resolved.
+    """A per-id explanation, or an empty string when every id resolved. ``filter_name`` names the turn's filter
+    that left a record out (``scope.turn_filter_name``).
 
     A record that exists but has no indexed content gets its own block (its
     metadata and status) when the resolver described it: told only "not
@@ -209,7 +218,11 @@ def _unavailable_note(
     lines = []
     for reason, ids in grouped.items():
         ids_str = ", ".join(f"'{rid}'" for rid in ids)
-        lines.append(f"{ids_str}: {_UNAVAILABLE_PHRASING.get(reason, 'not available')}")
+        phrase = (
+            f"outside the {filter_name} set on this conversation — do not cite it"
+            if reason == OUTSIDE_FILTERS else _UNAVAILABLE_PHRASING.get(reason, "not available")
+        )
+        lines.append(f"{ids_str}: {phrase}")
     note = "\n\nNote: " + "; ".join(lines) if lines else ""
     return note + "".join(f"\n\n{block}" for block in described)
 
@@ -779,6 +792,7 @@ async def _execute_fetch_record(
             result.get("unavailable_reasons", {}),
             record_id_shortener,
             result.get("not_indexed_records"),
+            turn_filter_name(context.tool_state),
         )
         if (
             private_tokens is not None and unavailable_note
@@ -1029,7 +1043,7 @@ async def _execute_fetch_record(
         message = str(result.get("error") or "None of the requested records were available.")
         message += _unavailable_note(
             result["not_available_ids"], result.get("unavailable_reasons", {}), record_id_shortener,
-            result.get("not_indexed_records"),
+            result.get("not_indexed_records"), turn_filter_name(context.tool_state),
         )
         message += _recovery_hint()
         reasons = result.get("unavailable_reasons") or {}
@@ -1040,7 +1054,8 @@ async def _execute_fetch_record(
                 for rid in result["not_available_ids"]
             ]
             return ToolOutput(success=True, data=json.dumps({
-                "status": OUTSIDE_FILTERS, "recordIds": shown, "message": OUTSIDE_FILTERS_NOTE,
+                "status": OUTSIDE_FILTERS, "recordIds": shown,
+                "message": outside_filters_note(turn_filter_name(context.tool_state)),
             })), citation_ref_mapper
         pending = _index_not_ready(
             result["not_available_ids"], reasons, result.get("not_indexed_records") or {}, record_id_shortener,
