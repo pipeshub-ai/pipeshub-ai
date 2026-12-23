@@ -146,6 +146,26 @@ describe('the team MCP servers page', () => {
     );
   });
 
+  it('says which servers are down or blocked, not Connected', async () => {
+    const servers = [server('Up'), server('Down'), server('Blocked')];
+    const failure: Record<string, Partial<McpMyServerEntry>> = {
+      Down: { toolsErrorCode: 'unreachable', toolsError: "Couldn't reach the server." },
+      Blocked: { toolsErrorCode: 'blocked', toolsError: 'This address is blocked.' },
+    };
+    mcpApi.listInstances.mockResolvedValue({ instances: servers });
+    // As the API answers: only a listing with tools connects to the servers, so only it knows.
+    mcpApi.getMyMcpServers.mockImplementation(async (includeTools = true) => ({
+      instances: servers.map((entry) => ({ ...entry, ...(includeTools ? failure[entry.name] : {}) })),
+    }));
+    renderInTheme(<TeamMcpServersPage />);
+
+    expect(await screen.findByText("Can't reach server")).toBeTruthy();
+    expect(screen.getByText("Couldn't reach the server.")).toBeTruthy();
+    expect(screen.getByText('This address is blocked.')).toBeTruthy();
+    expect(screen.getAllByText('Connected')).toHaveLength(1);
+    expect(screen.getByRole('radio', { name: 'Unavailable (2)' })).toBeTruthy();
+  });
+
   it('lists every organization server on its own row, and links to the personal page', async () => {
     mcpApi.listInstances.mockResolvedValue({
       instances: [server('Jira — Support', { authMode: 'oauth', isAuthenticated: false }), server('Jira — Sales', { authMode: 'oauth', isAuthenticated: false })],

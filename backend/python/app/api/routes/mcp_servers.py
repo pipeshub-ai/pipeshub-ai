@@ -2919,7 +2919,8 @@ def _checked_tool_names(tools: dict[str, Any]) -> dict[str, Any]:
 
 
 class ToolRulesBody(BaseModel):
-    tools: dict[str, Literal["allow", "ask", "block"]] = Field(default_factory=dict)
+    # Required: a save replaces every rule, so a body that names none by mistake must not clear them. `{}` does.
+    tools: dict[str, Literal["allow", "ask", "block"]]
 
     _bounded = field_validator("tools")(_checked_tool_names)
 

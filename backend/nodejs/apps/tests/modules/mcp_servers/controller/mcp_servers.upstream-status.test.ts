@@ -38,35 +38,36 @@ async function answerFor(
 describe('mcp_servers controller: what an upstream failure reaches the browser as', () => {
   afterEach(() => sinon.restore())
 
-  it('passes a 502 (the MCP server failed) on as a 502 with its reason', async () => {
+  // A proxy in front of PipesHub may replace the body of a 502 or 504 with its own page; it leaves a 400 alone.
+  it('answers a 502 with a reason (the MCP server failed) as a 400 with that reason', async () => {
     const detail = "We couldn't load this MCP server's tools. Please try again; if it keeps failing, contact your admin."
     const { status, body } = await answerFor({ statusCode: 502, data: { detail } })
 
-    expect(status).to.equal(502)
+    expect(status).to.equal(400)
     expect(body.error.message).to.equal(detail)
   })
 
-  it('passes a coded 502 on with its message and its reasonCode', async () => {
+  it('answers a coded 502 as a 400 with its message and its reasonCode', async () => {
     const message = "We couldn't load this MCP server's tools. Please try again; if it keeps failing, contact your admin."
     const { status, body } = await answerFor({ statusCode: 502, data: { detail: { reasonCode: 'unreachable', message } } })
 
-    expect(status).to.equal(502)
+    expect(status).to.equal(400)
     expect(body.error.message).to.equal(message)
     expect(body.error.reasonCode).to.equal('unreachable')
   })
 
-  it('passes a 504 (the MCP server timed out) on as a 504', async () => {
+  it('answers a 504 with a reason (the MCP server timed out) as a 400', async () => {
     const { status, body } = await answerFor({ statusCode: 504, data: { detail: "The MCP server didn't answer in time." } })
 
-    expect(status).to.equal(504)
+    expect(status).to.equal(400)
     expect(body.error.message).to.match(/MCP server/)
   })
 
   // Only reader-written sentences reach the browser; any other upstream text is replaced.
-  it('keeps the 502 but not words that are not on the reader-written allowlist', async () => {
+  it('does not pass on words that are not on the reader-written allowlist', async () => {
     const { status, body } = await answerFor({ statusCode: 502, data: { detail: 'MCP runner refused: runner_unpinned' } })
 
-    expect(status).to.equal(502)
+    expect(status).to.equal(400)
     expect(body.error.message).to.not.include('runner_unpinned')
     expect(body.error.message).to.match(/MCP server/)
   })
@@ -80,13 +81,19 @@ describe('mcp_servers controller: what an upstream failure reaches the browser a
     expect(body.error.message).to.equal(detail)
   })
 
-  it('passes a 502 from a sign-in route on too, with its words', async () => {
+  it('answers a 502 of a sign-in route as a 400 too, with its words', async () => {
     const detail =
       'Dynamic client registration with the OAuth provider failed. Ask an administrator to configure a static OAuth app instead.'
     const { status, body } = await answerFor({ statusCode: 502, data: { detail } }, getMcpOAuthAuthorizationUrl)
 
-    expect(status).to.equal(502)
+    expect(status).to.equal(400)
     expect(body.error.message).to.equal(detail)
+  })
+
+  it('keeps a 504 with no reason a 504', async () => {
+    const { status } = await answerFor({ statusCode: 504, data: {} })
+
+    expect(status).to.equal(504)
   })
 
   it('keeps a 502 with no reason a 502, in plain words', async () => {

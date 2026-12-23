@@ -108,7 +108,8 @@ function TeamMcpServersPageContent() {
     try {
       const reads = [
         McpServersApi.getCatalog({ limit: 200 }),
-        McpServersApi.getMyMcpServers(false),
+        // With tools: only reading them shows that a server is down, blocked or asks for a new sign-in.
+        McpServersApi.getMyMcpServers(true),
         McpServersApi.listInstances(),
       ] as const;
       // The note shows one stored-settings failure for all three reads, so none of them may also toast.

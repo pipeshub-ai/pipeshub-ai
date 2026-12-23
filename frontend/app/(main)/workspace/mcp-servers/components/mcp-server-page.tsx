@@ -109,8 +109,9 @@ export function McpServerPage({
   const creator = useUserDirectoryEntry(creatorHidden ? null : instance.createdBy);
   const creatorName = !creatorHidden && creator ? creator.name?.trim() || instance.createdBy : null;
 
-  // A shared credential is everyone's, so only an admin may delete it.
-  const canDisconnect = instance.authMode !== 'none' && (isAdmin || !usesSharedCredential(instance)) && instance.isAuthenticated;
+  // A shared credential is everyone's, so only an admin may replace or delete it.
+  const canManageCredential = isAdmin || !usesSharedCredential(instance);
+  const canDisconnect = instance.authMode !== 'none' && canManageCredential && instance.isAuthenticated;
   const menuEntries: McpMenuEntry[] = [];
   if (instance.url) {
     const serverUrl = instance.url;
@@ -313,7 +314,7 @@ export function McpServerPage({
           isBusy={isBusy}
           onRefresh={() => void loadTools(false)}
           onAuthenticate={onAuthenticate}
-          onReauthenticate={onReauthenticate}
+          onReauthenticate={canManageCredential ? onReauthenticate : undefined}
           onEditServer={onEdit}
         />
       </Box>

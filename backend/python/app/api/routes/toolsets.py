@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from app.agents import toolset_store
 from app.agents.agent_loop import tool_approvals
@@ -2316,7 +2316,8 @@ async def _assert_instance_not_in_use(request: Request, instance: dict[str, Any]
 # ============================================================================
 
 class ToolsetToolRulesBody(BaseModel):
-    tools: dict[str, tool_approvals.Rule] = Field(default_factory=dict)
+    # Required: a save replaces every rule, so a body that names none by mistake must not clear them. `{}` does.
+    tools: dict[str, tool_approvals.Rule]
 
 
 def _require_tool_rules(instance: dict[str, Any]) -> None:

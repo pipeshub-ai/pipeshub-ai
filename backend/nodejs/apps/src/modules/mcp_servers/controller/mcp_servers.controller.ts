@@ -22,6 +22,7 @@ import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { Logger } from '../../../libs/services/logger.service';
 import {
   BadGatewayError,
+  BadRequestError,
   GatewayTimeoutError,
   HttpError,
   UnauthorizedError,
@@ -130,9 +131,11 @@ export const MCP_PROXY_TIMEOUT_MS = 90_000;
 
 /**
  * Python's MCP routes answer 502 when an MCP server or its sign-in provider failed and 504 when
- * one timed out. The status is kept (the shared mapping would make it a 500 about PipesHub
- * itself); the words are passed on only when they are on the reader-written allowlist, as for
- * any upstream 5xx, and otherwise replaced by a fixed sentence.
+ * one timed out, with a reason. That is answered 400: a proxy in front of PipesHub may replace the
+ * body of a 502 or 504 with its own page, and the reason would be lost. Without a reason the
+ * connectors service itself failed, so the status is kept. The words are passed on only when they
+ * are on the reader-written allowlist, as for any upstream 5xx, and otherwise replaced by a fixed
+ * sentence.
  */
 function mcpServerFailure(
   response: ConnectorServiceResponse<unknown>,
@@ -156,10 +159,12 @@ function mcpServerFailure(
       ? { reasonCode }
       : undefined;
   const error =
-    statusCode === 502
-      ? new BadGatewayError(message, metadata)
-      : new GatewayTimeoutError(message, metadata);
-  // The status as the cause lets the log class it as the upstream's failure, not ours.
+    typeof text === 'string'
+      ? new BadRequestError(message, metadata)
+      : statusCode === 502
+        ? new BadGatewayError(message, metadata)
+        : new GatewayTimeoutError(message, metadata);
+  // The cause keeps the status Python answered, which a 400 no longer shows.
   return withCause(markClientSafe(error), { status: statusCode });
 }
 
