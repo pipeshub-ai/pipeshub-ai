@@ -156,6 +156,7 @@ UPLOAD_PATH_SEGMENT_REASON = (
     "from the path and retry."
 )
 # Same wording as the gateway's FOLDER_NAME_DOT_MESSAGE, so both layers refuse alike.
+FOLDER_NAME_SEPARATOR_REASON = 'Folder names cannot contain "/" or "\\".'
 FOLDER_NAME_DOT_REASON = 'Folder names cannot be ".", ".." or only whitespace.'
 MOVE_INTO_ACTION = "move items into it"
 
@@ -398,6 +399,7 @@ def _browse_failure(result: object, missing: str, action: str) -> dict:
 # is ignored. These fields only describe the user's own file, so they are normalised, never a reason to refuse
 # an upload: only a name that is empty once cleaned makes a file unusable.
 MAX_UPLOAD_NAME = 255  # the length the API allows for a KB or folder name (api/models.py)
+NAME_TOO_LONG_REASON = f"This name is too long. Use at most {MAX_UPLOAD_NAME} characters."
 _MAX_UPLOAD_SIZE = 1 << 42
 _MAX_UPLOAD_TIME = 1 << 53
 _UPLOAD_EXTENSION = re.compile(r"[A-Za-z0-9_+-]{1,32}")
@@ -2146,14 +2148,39 @@ class KnowledgeBaseService:
                 if not new_name or not str(new_name).strip():
                     return {"success": False, "code": 400, "reason": "Record name cannot be empty"}
                 new_name = str(new_name).strip()
-                updates["recordName"] = new_name
+                current_name = current_record.get("recordName", "")
 
                 # Get file metadata to check if this is a file (not a folder)
                 file_doc = await self.graph_provider.get_document(record_id, "files")
+                is_folder = bool(file_doc) and file_doc.get("isFile") is False
+                if not is_folder:
+                    # As an upload names its file.
+                    new_name = _CONTROL_CHARS.sub("", new_name).strip()
+                    if not new_name:
+                        return {"success": False, "code": 400, "reason": "Record name cannot be empty"}
+                updates["recordName"] = new_name
+                if len(new_name) > MAX_UPLOAD_NAME and new_name != current_name:
+                    return {"success": False, "code": 400, "reason": NAME_TOO_LONG_REASON}
+
+                if is_folder and new_name != current_name:
+                    if "/" in new_name or "\\" in new_name:
+                        return {"success": False, "code": 400, "reason": FOLDER_NAME_SEPARATOR_REASON}
+                    if is_dot_folder_name(new_name):
+                        return {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
+                    parent_info = await self.graph_provider.get_record_parent_info(record_id)
+                    conflict = await self._assert_no_folder_sibling_conflict(
+                        kb_id=kb_context["kb_id"],
+                        parent_folder_id=(
+                            parent_info.get("id") if parent_info and parent_info.get("type") == "record" else None
+                        ),
+                        folder_name=new_name,
+                        exclude_record_id=record_id,
+                    )
+                    if conflict:
+                        return conflict
+
                 if file_doc and file_doc.get("isFile"):
                     # This is a file - check for duplicate file names
-                    current_name = current_record.get("recordName", "")
-                    
                     # Skip check if name unchanged
                     if current_name.lower() != new_name.lower():
                         # Resolve parent
