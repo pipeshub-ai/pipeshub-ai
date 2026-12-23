@@ -6,15 +6,18 @@ records they cannot. The record-scoped path ranks only what the user may open. A
 ``on`` (unset, a typo, a failed read) keeps the record-scoped path.
 """
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 import app.modules.retrieval.retrieval_service as mod
 from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import assert_not_logged
 
 
-@pytest.mark.parametrize("raw", ["on", "ON", " on "])
+@pytest.mark.parametrize("raw", ["on", "ON", " on ", "On\n", "\ton\t"])
 def test_on_turns_the_container_filter_on(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
     monkeypatch.setenv("SEARCH_CONTAINER_FILTER", raw)
     assert mod._container_filter_enabled() is True
@@ -25,7 +28,7 @@ def test_unset_keeps_the_record_scoped_path(monkeypatch: pytest.MonkeyPatch) -> 
     assert mod._container_filter_enabled() is False
 
 
-@pytest.mark.parametrize("raw", ["", "off", "true", "1", "yes", "enabled", "onn", "o n", "on,off"])
+@pytest.mark.parametrize("raw", ["", "off", "true", "1", "yes", "enabled", "onn", "o n", "on,off", '"on"', "on # comment", "\uff2f\uff2e"])
 def test_any_other_value_keeps_the_record_scoped_path(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
     monkeypatch.setenv("SEARCH_CONTAINER_FILTER", raw)
     assert mod._container_filter_enabled() is False
@@ -90,3 +93,71 @@ async def test_switch_on_takes_the_container_path_when_the_store_serves_it(
     assert containers.app_ids == frozenset({"app-1"})
     graph.get_accessible_containers.assert_awaited_once()
     service._get_accessible_virtual_ids_task.assert_not_awaited()
+
+
+def _scope_lines(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.getMessage().startswith("search.scope_path")]
+
+
+def _service_from_mocks(mock_config_service, mock_vector_db_service, mock_graph_provider, mock_blob_store) -> mod.RetrievalService:
+    registry = MagicMock()
+    registry.strategy_name = "single"
+    return mod.RetrievalService(
+        logger=logging.getLogger("test.scope_path"),
+        config_service=mock_config_service,
+        collection_registry=registry,
+        vector_db_service=mock_vector_db_service,
+        graph_provider=mock_graph_provider,
+        blob_store=mock_blob_store,
+    )
+
+
+@pytest.mark.parametrize(("on", "path"), [(False, "record_scoped"), (True, "container")])
+def test_start_up_names_the_path_in_force_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, on: bool, path: str,
+    mock_config_service, mock_vector_db_service, mock_graph_provider, mock_blob_store,
+) -> None:
+    monkeypatch.setattr(mod, "SEARCH_CONTAINER_FILTER", on)
+    monkeypatch.setattr(mod, "_SEARCH_CONTAINER_FILTER_IGNORED", False)
+    caplog.set_level(logging.INFO, logger="test.scope_path")
+
+    for _ in range(2):
+        _service_from_mocks(mock_config_service, mock_vector_db_service, mock_graph_provider, mock_blob_store)
+
+    lines = _scope_lines(caplog)
+    assert [(r.getMessage(), r.levelno, log_record_fields(r).get("path")) for r in lines] == [
+        ("search.scope_path", logging.INFO, path)
+    ]
+
+
+def test_a_value_other_than_on_is_named_ignored_without_the_value(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    mock_config_service, mock_vector_db_service, mock_graph_provider, mock_blob_store,
+) -> None:
+    monkeypatch.setenv("SEARCH_CONTAINER_FILTER", "Enabled-Sentinel-7")
+    monkeypatch.setattr(mod, "SEARCH_CONTAINER_FILTER", mod._container_filter_enabled())
+    monkeypatch.setattr(mod, "_SEARCH_CONTAINER_FILTER_IGNORED", mod._container_filter_ignored())
+    caplog.set_level(logging.INFO, logger="test.scope_path")
+
+    _service_from_mocks(mock_config_service, mock_vector_db_service, mock_graph_provider, mock_blob_store)
+
+    lines = _scope_lines(caplog)
+    assert [(r.getMessage(), r.levelno, log_record_fields(r).get("path")) for r in lines] == [
+        ("search.scope_path", logging.INFO, "record_scoped"),
+        ("search.scope_path.value_ignored", logging.WARNING, "record_scoped"),
+    ]
+    assert_not_logged(caplog.records, "Enabled-Sentinel-7")
+
+
+@pytest.mark.parametrize(("raw", "ignored"), [(None, False), ("", False), ("  ", False), ("on", False), (" On ", False), ("true", True), ("1", True)])
+def test_only_a_set_value_other_than_on_counts_as_ignored(monkeypatch: pytest.MonkeyPatch, raw: str | None, ignored: bool) -> None:
+    if raw is None:
+        monkeypatch.delenv("SEARCH_CONTAINER_FILTER", raising=False)
+    else:
+        monkeypatch.setenv("SEARCH_CONTAINER_FILTER", raw)
+    assert mod._container_filter_ignored() is ignored
+
+
+def test_a_failed_read_is_not_reported_as_ignored() -> None:
+    with patch.object(mod.os, "getenv", side_effect=RuntimeError("environment unreadable")):
+        assert mod._container_filter_ignored() is False

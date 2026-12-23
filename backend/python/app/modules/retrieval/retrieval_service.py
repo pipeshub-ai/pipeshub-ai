@@ -354,13 +354,35 @@ def _container_filter_enabled() -> bool:
     they cannot. The container filter is faster at very large scale, but ranks candidates that the access
     check then drops.
     """
+    return _container_filter_value() == "on"
+
+
+def _container_filter_value() -> str:
     try:
-        return os.getenv("SEARCH_CONTAINER_FILTER", "").strip().lower() == "on"
-    except Exception:  # any failure keeps the record-scoped path
-        return False
+        return os.getenv("SEARCH_CONTAINER_FILTER", "").strip().lower()
+    except Exception:  # a failed read counts as unset: the record-scoped path
+        return ""
+
+
+def _container_filter_ignored() -> bool:
+    """Set to something other than ``on``: start-up warns that the value was ignored."""
+    return _container_filter_value() not in ("", "on")
 
 
 SEARCH_CONTAINER_FILTER = _container_filter_enabled()
+_SEARCH_CONTAINER_FILTER_IGNORED = _container_filter_ignored()
+
+
+def _log_scope_path(logger: logging.Logger) -> None:
+    """Once per process, at start-up: which search path is in force. Never the variable's value."""
+    from app.utils.logging_fields import log_event, log_once
+
+    if not log_once("search.scope_path"):
+        return
+    path = "container" if SEARCH_CONTAINER_FILTER else "record_scoped"
+    log_event(logger, "search.scope_path", path=path)
+    if _SEARCH_CONTAINER_FILTER_IGNORED and not SEARCH_CONTAINER_FILTER:
+        log_event(logger, "search.scope_path.value_ignored", level=logging.WARNING, path=path)
 
 
 # One retry. A shortfall the first over-fetch did not cover is rare by design;
@@ -974,6 +996,7 @@ class RetrievalService:
             f"supports_sparse={self._capabilities.supports_sparse_vectors}, "
             f"supports_text_search={self._capabilities.supports_server_side_text_search}"
         )
+        _log_scope_path(self.logger)
 
     def _build_shadow(self, graph_provider: IGraphDBProvider) -> object | None:
         """The shadow comparator in shadow mode, else None. An invalid setting raises ValueError here, at start-up, naming the setting."""
