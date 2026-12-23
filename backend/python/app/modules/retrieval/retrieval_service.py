@@ -1429,6 +1429,10 @@ class RetrievalService:
         notice_apps = await self._notice_apps(
             await self._notice_app_ids(containers, user, org_id, filters), user_id, org_id
         )
+        if use_containers and access_status.notices(notice_apps, empty=True):
+            # The containers can be a few searches old (kept for the turn): name only what this person reaches now.
+            reached = await self._notice_app_ids(None, user, org_id, filters)
+            notice_apps = [a for a in notice_apps if str(a.get("id") or a.get("_key")) in reached]
 
         def nothing_found(message: str, status: Status = Status.ACCESSIBLE_RECORDS_NOT_FOUND) -> Scope:
             response = self._create_empty_response(message, status)

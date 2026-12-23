@@ -166,6 +166,32 @@ class TestReadableRecordFarDown:
         assert "That is all 1 readable, indexed record(s)." in text
 
 
+class TestAccessTakenAwayBetweenTwoCalls:
+    async def test_the_person_then_reads_as_no_one(self) -> None:
+        state = _state([PRIYA], {"u-p": _rows("p", 3)}, readable=("p1",))
+        ok, text = await execute_find_records_by_person(state, "Priya Shah")
+        assert ok and "Ticket p1" in text
+
+        state["graph_provider"].fake._permitted.clear()
+        reply = await execute_find_records_by_person(state, "Priya Shah")
+
+        assert reply == await _nobody("Priya Shah")
+        _no_leak(reply[1])
+
+    @pytest.mark.usefixtures("query_wiring")
+    async def test_a_record_query_no_longer_counts_or_names_the_person(self) -> None:
+        where = [{"person": {"name": "Priya Shah"}}]
+        state = _query_state([PRIYA], {"u-p": _rows("p", 3)}, readable=("p1",))
+        ok, text = await record_query.execute_find_records(state, where=where)
+        assert ok and "is Priya Shah (priya@x.io)" in text
+
+        state["graph_provider"].fake._permitted.clear()
+        reply = await record_query.execute_find_records(state, where=where)
+
+        assert reply == await record_query.execute_find_records(_query_state([], {}), where=where)
+        _no_leak(reply[1])
+
+
 class TestEntityListing:
     async def _unknown(self) -> tuple[bool, str]:
         return await execute_find_records_by_entity(_state([], {}), "t-none", entity_type="topic")

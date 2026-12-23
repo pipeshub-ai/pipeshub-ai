@@ -185,11 +185,12 @@ async def execute_find_co_mentioned_entities(
     except EntityAccessError:
         logger.warning("find_co_mentioned_entities failed", exc_info=True)
         return False, LOOKUP_FAILED_MSG
-    # A named entity is spelled by the mention rows; any other name remembered from an earlier call is shown only as a
-    # readable record spells it.
+    # A named entity is spelled by the mention rows; any other name remembered from an earlier call is shown only for an
+    # id that gave a readable record here, as such a record spells it.
     names = await readable_names(
         graph, org_id,
-        {i: n for i, t in types.items() if t != NAMED_ENTITY_TYPE and (n := (remembered.get(i) or {}).get("name"))},
+        {i: n for i, t in types.items()
+         if t != NAMED_ENTITY_TYPE and i in readable.first_record and (n := (remembered.get(i) or {}).get("name"))},
         types, [*readable.first_record.values(), *(r["_key"] for r in readable.records[:_NAME_RECORDS])],
     )
     names.update(await _organization_names(graph, context, [i for i in ids if i not in names], readable))

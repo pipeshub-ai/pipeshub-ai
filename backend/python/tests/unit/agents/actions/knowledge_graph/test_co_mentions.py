@@ -311,6 +311,27 @@ async def test_a_remembered_topic_name_is_shown_only_as_a_readable_record_spells
         assert ok and body.startswith(f"Entities mentioned with {heading}, counted over all 2 readable records")
 
 
+@pytest.mark.parametrize(("lost", "entity_type", "name"), [
+    ("rg-harbor", "record_group", "Harbor collection"),
+    ("u-ada", "person", "Ada Lovelace"),
+])
+async def test_the_remembered_name_of_an_id_without_a_readable_record_is_left_out(
+    listing: AsyncMock, lost: str, entity_type: str, name: str,
+) -> None:
+    async def _list(*_: object, entity_id: str, **__: object) -> EntityRecordPage:
+        return EntityRecordPage(records=[_record("r1")] if entity_id == ACCOUNT else [], next_cursor=None)
+
+    listing.side_effect = _list
+    state = _state(_ACCOUNT_ROWS)
+    _remember(state, lost, entity_type, name)
+    _remember(state, ACCOUNT, "organization", "Vandelay Industries")
+
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=[lost, ACCOUNT])
+
+    assert ok and body.startswith('Entities mentioned with "Vandelay Industries"')
+    assert name not in body
+
+
 async def test_an_id_no_search_in_the_request_returned_is_listed_as_the_type_its_readable_records_link(
     listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

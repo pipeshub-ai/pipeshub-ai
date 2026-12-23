@@ -164,6 +164,19 @@ async def test_the_cursor_is_a_position_and_later_pages_check_only_their_own_win
     assert checked[0] == "r2400" and len(graph.access.batches) == 1
 
 
+async def test_a_record_the_user_can_no_longer_open_is_not_in_the_next_call(env: AsyncMock) -> None:
+    graph = _graph(_rows(2))
+    state = _state(graph)
+    _, before = await values.execute_find_records_by_value(state, kinds=["date"])
+    assert _listed(before) == ["r000", "r001"]
+
+    graph.access.revoke("r000", user="u1")
+    ok, after = await values.execute_find_records_by_value(state, kinds=["date"])
+
+    assert ok and _listed(after) == ["r001"] and "doc-r000" not in after
+    assert len(graph.access.batches) == 2
+
+
 async def test_unreadable_records_are_never_named(env: AsyncMock) -> None:
     graph = _graph(_rows(10), readable={"r001", "r005"})
     ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"])

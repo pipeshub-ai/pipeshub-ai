@@ -86,6 +86,8 @@ def test_a_check_that_could_not_be_made_says_so_without_naming_anything() -> Non
 
 @pytest.fixture
 def service(logger, mock_config_service, mock_vector_db_service, mock_graph_provider, mock_blob_store) -> RetrievalService:
+    # The connector gate, asked again before a notice names a connector of the containers.
+    mock_graph_provider.get_knowledge_hub_access_v3 = AsyncMock(return_value={"gated_app_ids": ["c1"]})
     with patch("app.modules.retrieval.retrieval_service.SparseEmbedder"):
         registry = MagicMock()
         registry.strategy_name = "single"
@@ -104,6 +106,21 @@ async def test_a_search_reads_only_the_connectors_the_person_is_gated_into_and_r
     assert read.await_args.args[1] == ["c1"]
     assert result["status"] == Status.ACCESSIBLE_RECORDS_NOT_FOUND.value
     assert result["accessNotices"] == [{"code": "connector_syncing", "connectorId": "c1", "connectorName": "Jira", "firstSync": True}]
+
+
+async def test_a_connector_lost_since_the_containers_were_read_is_not_named(service, mock_graph_provider) -> None:
+    containers = MagicMock(is_empty=False, app_ids=frozenset({"c1", "c2"}))
+    apps = [{"id": "c1", "name": "Jira", "status": "SYNCING"}, {"id": "c2", "name": "Drive", "status": "SYNCING"}]
+    mock_graph_provider.get_knowledge_hub_access_v3 = AsyncMock(return_value={"gated_app_ids": ["c2", "c3"]})
+    with patch.object(service, "_resolve_search_scope", AsyncMock(return_value=(containers, {}, {"_key": "k"}))), \
+            patch.object(service, "_permission_filter", AsyncMock(return_value=None)), \
+            patch.object(access_status, "read_apps", AsyncMock(return_value=apps)):
+        result = await service.search_with_filters(queries=["q"], user_id="u1", org_id="o1")
+        assert [n["connectorId"] for n in result["accessNotices"]] == ["c2"]
+
+        mock_graph_provider.get_knowledge_hub_access_v3 = AsyncMock(side_effect=ConnectionError("down"))
+        result = await service.search_with_filters(queries=["q"], user_id="u1", org_id="o1")
+    assert "accessNotices" not in result
 
 
 async def test_a_search_with_no_notices_has_no_such_field(service) -> None:

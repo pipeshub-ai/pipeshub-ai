@@ -140,6 +140,31 @@ class TestAccessibleContainers:
 
 
 class TestGrants:
+    async def test_checks_at_the_same_time_share_one_read_and_the_next_check_reads_again(self) -> None:
+        provider = _provider()
+        provider.client.execute_query = AsyncMock(return_value=[])
+        access = {"grantee_ids": ["u1"], "gated_app_ids": [], "by_connector": {}}
+
+        async def read(**_: object) -> dict:
+            await asyncio.sleep(0.01)
+            return access
+
+        provider.get_knowledge_hub_access_v3 = AsyncMock(side_effect=read)
+
+        def check(user: str = "u1", org: str = "org1", **more: object) -> Awaitable[object]:
+            return provider.check_access(user, org, node_ids=["r1"], **more)
+
+        async def turn() -> None:
+            await asyncio.gather(check(), check(), check())
+            assert provider.get_knowledge_hub_access_v3.await_count == 1
+            await check()
+            assert provider.get_knowledge_hub_access_v3.await_count == 2
+            # Another person, another organization, a transaction and a time limit each read their own.
+            await asyncio.gather(check(), check("u2"), check(org="org2"), check(transaction="t1"), check(timeout=5.0))
+            assert provider.get_knowledge_hub_access_v3.await_count == 7
+
+        await _in_turn(turn)
+
     async def test_the_users_grants_are_read_each_time_they_are_asked_in_one_turn(self) -> None:
         provider = _provider()
         rows = [

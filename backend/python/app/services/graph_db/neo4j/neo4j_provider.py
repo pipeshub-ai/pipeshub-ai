@@ -25399,9 +25399,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         # Passed only when set, as `check_access` passes it: a caller written before the limit still answers the rest.
         limit: dict[str, float] = {"timeout": timeout} if timeout is not None else {}
         if access is None:
-            access = await self.get_knowledge_hub_access_v3(
-                user_key=user_key, org_id=org_id, transaction=transaction, **limit,
-            )
+            def grants() -> Awaitable[dict[str, Any]]:
+                return self.get_knowledge_hub_access_v3(
+                    user_key=user_key, org_id=org_id, transaction=transaction, **limit,
+                )
+
+            if transaction is None and timeout is None:
+                # The checks of one search run at the same time and share the read while it runs; the next check reads
+                # again. Per event loop: a read can be waited for only on the loop it runs on.
+                access = await self._kh_v3_shared(("access", asyncio.get_running_loop(), user_key, org_id), grants)
+            else:
+                access = await grants()
         # Each target is decided by walking UP from it: one parent per step in a
         # tree, so the cost follows depth, never the fan-out of a large group.
         # The arms are the listing's, cheapest first; every rule-bearing walk
