@@ -19,7 +19,10 @@ import {
   removeProjectMember,
   ensureProjectKnowledgeBase,
 } from '../../../../src/modules/projects/controller/project.controller'
+import { getProjectRepository } from '../../../../src/libs/repositories/project'
 import { MongoProjectRepository } from '../../../../src/libs/repositories/project/mongo'
+import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils'
+import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import {
   ProjectKnowledgeBaseService,
@@ -287,6 +290,50 @@ describe('project.controller', () => {
     })
   })
 
+  describe('updateProject: a save to private that is stored although its answer is lost', () => {
+    for (const syncFails of [false, true]) {
+      it(`closes the files to the org, and answers the save's own error${syncFails ? ', also when closing them fails' : ''}`, async () => {
+        stubNoTeamMemberships()
+        const allOrg = `all_${VALID_OID2}`
+        const shared = makeProjectDoc({ _id: PROJECT_ID, orgId: VALID_OID2, userId: VALID_OID, visibility: 'org', linkedKnowledgeBaseId: 'kb-1' })
+        let stored = shared
+        const teams = new Set([allOrg])
+        sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'owner', project: shared })
+        sinon.stub(getProjectRepository(), 'getLive').callsFake(async () => stored)
+        sinon.stub(ProjectService, 'update').callsFake(async () => {
+          stored = { ...shared, visibility: 'private' }
+          // The owner's other device gave the access again after it was taken away.
+          teams.add(allOrg)
+          throw new Error('connection lost')
+        })
+        let revokes = 0
+        const connector = sinon.stub(connectorUtils, 'executeConnectorCommand').callsFake((async (_uri: string, method: string, _headers: unknown, body: any) => {
+          if (method === HttpMethod.GET) {
+            return {
+              statusCode: 200,
+              data: { permissions: [{ id: 'k', userId: VALID_OID, role: 'OWNER' }, ...[...teams].map((id) => ({ id }))] },
+            }
+          }
+          revokes += 1
+          if (syncFails && revokes > 1) return { statusCode: 503 }
+          body.teamIds.forEach((id: string) => teams.delete(id))
+          return { statusCode: 200 }
+        }) as never)
+        const next = createMockNext()
+
+        await updateProject(createMockAppConfig())(
+          createMockRequest({ params: { projectId: PROJECT_ID }, body: { visibility: 'private' } }),
+          createMockResponse(),
+          next,
+        )
+
+        expect(teams.has(allOrg)).to.equal(syncFails)
+        expect(connector.getCalls().some((call) => call.args[1] === HttpMethod.POST), 'gives nothing').to.be.false
+        expect(next.firstCall.args[0].message).to.match(/^The sharing was not saved\. /)
+      })
+    }
+  })
+
   describe('updateProject', () => {
     it('applies the patch and returns the updated project with role', async () => {
       stubNoTeamMemberships()
@@ -510,7 +557,7 @@ describe('project.controller', () => {
         )
         expect(revokeStub.calledOnce).to.be.true
       }
-      expect(syncStub.called).to.be.false
+      expect(syncStub.getCalls().every((call) => call.args[3] === 'nothing')).to.be.true
     })
 
     it("leaves the org's access alone when a list was changed since it was read", async () => {

@@ -334,6 +334,7 @@ export const updateProject =
       );
       const headers = req.headers as Record<string, string>;
       let closed = false;
+      let closing: ProjectDto | undefined;
       // Narrower visibility is committed only after the org grant is gone.
       // Revoke first: a failed KB call must leave the project still org-wide.
       // Owner check here so a non-owner cannot drop the grant and then bounce
@@ -357,6 +358,7 @@ export const updateProject =
         // somebody else changed since it was read.
         ProjectService.assertNotArchived(current);
         if (expected) assertExpected(current, expected);
+        closing = current;
         if (current.linkedKnowledgeBaseId && current.visibility === 'org') {
           await ProjectKnowledgeBaseService.revokeOrgVisibility(
             appConfig,
@@ -378,6 +380,16 @@ export const updateProject =
           expected,
         );
       } catch (error) {
+        // It may be stored all the same, with only its answer lost. This takes away what the stored project doesn't
+        // give and never gives anything; a failure is logged there, and the save's own error stays the answer.
+        if (closing) {
+          await ProjectKnowledgeBaseService.syncMemberPermissions(
+            appConfig,
+            headers,
+            closing,
+            'nothing',
+          ).catch(() => undefined);
+        }
         throw closed ? closedToOrg(error) : error;
       }
       const role = ProjectService.computeRole(
