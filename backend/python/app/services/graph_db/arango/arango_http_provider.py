@@ -30676,11 +30676,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 results = [r for r in await self.execute_query(query.replace(pin_hint, ""), bind_vars=bind_vars) or [] if r]
             mark = next((r for r in results if r.get(_DECLARED_MARK)), None)
             results = [r for r in results if not r.get(_DECLARED_MARK)]
+            walked, declared = len(results), []
             if mark is not None and mark.get("userKey"):
-                results += await self._declared_members(
+                results += (declared := await self._declared_members(
                     str(mark["userKey"]), org_id, connector_id, kept_rows(row_limit_clause), bind_vars,
                     virtual_record_ids=virtual_record_ids, pin_hint=pin_hint, with_dates=with_dates,
-                )
+                ))
             answer = results[0] if results else {}
             if answer.get("appWide"):
                 # An app-level app admits a record the walk does not reach (RULE-K01, RULE-K02): its members are admitted as read,
@@ -30722,7 +30723,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     raise ReadBudgetExceeded()     # candidates left past the budget: the read cannot say it is complete
                 results = results if limit is None or not with_dates else results[:limit]
             if with_dates:
-                return _dated_rows(results)
+                # The walk and the declared arm are each cut at ``limit`` and may both name a record: the answer is one row per pair, at most ``limit``.
+                firsts: dict[tuple[str, str], DatedRow] = {}
+                for row in _dated_rows(results):
+                    firsts.setdefault((row.virtual_id, row.record_id), row)
+                rows = list(firsts.values())
+                # An arm cut at ``limit`` whose rows repeat a record (one in two declared groups) dedupes below it: the read was still cut.
+                cut_arm = limit is not None and not answer.get("appWide") and max(walked, len(declared)) >= limit
+                if cut_arm and len(rows) < limit:
+                    raise ReadBudgetExceeded()
+                return rows if limit is None else rows[:limit]
             elapsed = time.time() - query_start
             virtual_id_to_record_id = _smallest_record_per_virtual_id(results)
 

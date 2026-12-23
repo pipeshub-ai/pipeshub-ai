@@ -36,7 +36,11 @@ from tests.integration.graph_permissions.fixture_graph import (
     rg,
     user_app,
 )
-from tests.integration.graph_permissions.loaders import EDGE_TARGETS, NODE_TARGETS
+from tests.integration.graph_permissions.loaders import (
+    EDGE_TARGETS,
+    NODE_TARGETS,
+    arango_shape,
+)
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
@@ -85,9 +89,11 @@ def _graph() -> tuple[list, list]:
 class _World:
     """The seeded graph; every id, virtual record id and the org carry a per-run suffix, so runs and other tests do not meet."""
 
-    def __init__(self, graph: Any, run: str) -> None:  # noqa: ANN401
+    def __init__(self, graph: Any, run: str, backend: str) -> None:  # noqa: ANN401
         self.graph, self.run, self.org = graph, run, f"{ORG}-{run}"
-        self.nodes, self.edges = _graph()
+        # ArangoDB removes a deleted group rather than flagging it, and its schema has no isDeleted: the group and its edges are left out
+        # there, so the record below it is still one no arm reaches.
+        self.nodes, self.edges = arango_shape(*_graph()) if backend == "arango" else _graph()
 
     def sid(self, node_id: str) -> str:
         return f"{node_id}-{self.run}"
@@ -136,7 +142,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         disconnect = getattr(provider, "disconnect", None)
         if disconnect is not None:
             cleanup.push_async_callback(disconnect)
-        w = _World(provider, uuid.uuid4().hex[:10])
+        w = _World(provider, uuid.uuid4().hex[:10], request.param)
         cleanup.push_async_callback(w.remove)
         await w.seed()
         yield w
