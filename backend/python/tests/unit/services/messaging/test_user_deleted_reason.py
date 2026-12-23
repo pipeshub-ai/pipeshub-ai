@@ -20,6 +20,7 @@ def steps(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
         "transfer_skill_author": AsyncMock(return_value=(1, 0)),
         "erase_skill_author": AsyncMock(return_value=(0, 0)),
         "stop_user_runs": AsyncMock(),
+        "allow_user_runs": AsyncMock(),
     }
     for name, mock in mocks.items():
         monkeypatch.setattr(entity, name, mock)
@@ -64,7 +65,10 @@ async def test_a_deactivated_account_stops_its_answers_and_personal_connectors(s
     svc = _service()
     # A profile change says nothing about the account, and switching it on again turns nothing on.
     for quiet in ({}, {"isDisabled": False}):
+        steps["allow_user_runs"].assert_not_called()
         assert await svc._handle_user_updated(_event(**quiet)) is True
+    # Switched on again within the seconds the stop lasts, the next answer is not stopped by it.
+    steps["allow_user_runs"].assert_awaited_once_with("org-1", "u1")
     steps["stop_user_runs"].assert_not_called()
     steps["disable_personal_connectors"].assert_not_called()
     # The store for the answers being away does not keep the connectors running.

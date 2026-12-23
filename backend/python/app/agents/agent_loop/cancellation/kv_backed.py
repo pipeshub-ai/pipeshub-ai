@@ -87,6 +87,11 @@ async def stop_runs_of_user(kv: "KeyValueStore[str]", org_id: str, user_id: str)
     await kv.create_key(_user_stop_key(org_id, user_id), "1", overwrite=True, ttl=_USER_STOP_TTL_SECONDS)
 
 
+async def allow_runs_of_user(kv: "KeyValueStore[str]", org_id: str, user_id: str) -> None:
+    """Take back ``stop_runs_of_user``: a run this person starts from now on is not stopped."""
+    await kv.delete_key(_user_stop_key(org_id, user_id))
+
+
 class _BatchedReads:
     """The cancel keys the watchers read in one loop iteration, read from the store together (``get_keys``).
 

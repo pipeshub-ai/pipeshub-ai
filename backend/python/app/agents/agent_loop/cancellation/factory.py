@@ -16,6 +16,7 @@ from app.agents.agent_loop.cancellation.in_process import (
 )
 from app.agents.agent_loop.cancellation.kv_backed import (
     KVBackedRunCancellationRegistry,
+    allow_runs_of_user,
     stop_runs_of_user,
 )
 from app.config.constants.store_type import StoreType
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
     from app.agents.agent_loop.cancellation.registry import RunCancellationRegistry
     from app.config.key_value_store import KeyValueStore
 
-__all__ = ["build_run_cancellation_registry", "stop_user_runs"]
+__all__ = ["allow_user_runs", "build_run_cancellation_registry", "stop_user_runs"]
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +89,17 @@ async def stop_user_runs(org_id: str, user_id: str) -> None:
         return
     try:
         await stop_runs_of_user(store, org_id, user_id)
+    finally:
+        await store.close()
+
+
+async def allow_user_runs(org_id: str, user_id: str) -> None:
+    """Take back ``stop_user_runs`` for a person whose account is on again. Raises when the store cannot be written."""
+    store = _build_kv_store()
+    if store is None:
+        return
+    try:
+        await allow_runs_of_user(store, org_id, user_id)
     finally:
         await store.close()
 

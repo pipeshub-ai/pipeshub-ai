@@ -16,6 +16,7 @@ from app.agent_loop_lib.core.context import CancellationToken
 from app.agents.agent_loop.cancellation import kv_backed as kv_backed_module
 from app.agents.agent_loop.cancellation.kv_backed import (
     KVBackedRunCancellationRegistry,
+    allow_runs_of_user,
     stop_runs_of_user,
 )
 from app.agents.agent_loop.cancellation.registry import RunOwner
@@ -376,6 +377,19 @@ class TestStopOfAPerson:
         finally:
             for run in owners:
                 await registry.unregister(run)
+
+    async def test_a_run_started_after_the_stop_was_taken_back_goes_on(self) -> None:
+        store = _FakeKVStore()
+        registry = KVBackedRunCancellationRegistry(store)
+        await stop_runs_of_user(store, "org-1", "user-1")
+        await allow_runs_of_user(store, "org-1", "user-1")
+        token = CancellationToken()
+        await registry.register("run-1", token, _owner())
+        try:
+            await asyncio.sleep(0.05)
+            assert not token.is_cancelled
+        finally:
+            await registry.unregister("run-1")
 
 
 class _BatchingKVStore(_FakeKVStore):
