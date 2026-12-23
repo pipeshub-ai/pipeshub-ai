@@ -3319,6 +3319,8 @@ describe('UserController', () => {
 
       beforeEach(() => {
         order = [];
+        // The person is the caller here, so another admin is the heir.
+        (MongoUserRepository.prototype.listAdminIds as sinon.SinonStub).resolves([heir]);
         mockUser.purge = { heirUserId: heir, handedOverProjects: ['p1'], restoredAt: 7 };
         sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
         sinon.stub(Users, 'updateOne').resolves({} as any);
@@ -4389,6 +4391,12 @@ describe('UserController', () => {
           req.body = { emails: [open.email], groupIds: [] };
           stubActorAsOrgAdmin();
           sinon.stub(Users, 'find').resolves([{ ...open, hasLoggedIn }] as any);
+          sinon.stub(UserGroups, 'updateOne').resolves({} as any);
+          sinon.stub(UserCredentials, 'find').returns({
+            select: sinon.stub().returnsThis(),
+            lean: sinon.stub().returnsThis(),
+            exec: sinon.stub().resolves([]),
+          } as any);
           await controller.addManyUsers(req, res, next);
           expect(mockEventService.publishEvent.callCount).to.equal(1);
           expectFinished();

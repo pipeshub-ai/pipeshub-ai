@@ -2415,18 +2415,15 @@ export class UserController {
           'This account is deactivated. Reactivate it before you send the invite again.',
         );
       }
-      if (user.purge?.restoredAt !== undefined) {
-        const failure = await this.finishRestore(
-          req.user.orgId as string,
-          user,
-        );
-        if (failure) throw failure;
-      }
 
       const email = user?.email;
       const inviter = req.user?.fullName as string | undefined;
       const userId = req.user?.userId;
       const orgId = req.user?.orgId;
+      if (user.purge?.restoredAt !== undefined) {
+        const failure = await this.finishRestore(orgId as string, user);
+        if (failure) throw failure;
+      }
       const authToken = fetchConfigJwtGenerator(
         userId as string,
         orgId as string,

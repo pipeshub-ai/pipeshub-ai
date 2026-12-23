@@ -36,6 +36,7 @@ async def test_the_work_runs_under_the_org_given(monkeypatch: pytest.MonkeyPatch
     container.logger.return_value = logging.getLogger("script-org")
     container.graph_provider = AsyncMock(return_value=AsyncMock())
     container.entity_vector_store = AsyncMock(return_value=None)
+    container.config_service.return_value.list_keys_in_directory = AsyncMock(return_value=[])
     monkeypatch.setattr(indexing.IndexingAppContainer, "init", MagicMock(return_value=container))
     seen: list[str] = []
 
