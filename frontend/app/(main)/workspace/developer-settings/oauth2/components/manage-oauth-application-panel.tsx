@@ -1177,16 +1177,18 @@ export function ManageOAuthApplicationPanel({
                     )}
                     <Flex wrap="wrap" gap="3" style={{ marginTop: 'var(--space-2)' }}>
                       {GRANT_OPTIONS.map((opt) => (
-                        <Flex key={opt.value} align="center" gap="2">
-                          <Checkbox
-                            checked={grantTypes.has(opt.value)}
-                            onCheckedChange={(c) =>
-                              toggleGrant(opt.value, Boolean(c))
-                            }
-                          />
-                          <Text size="2" style={{ color: 'var(--slate-12)' }}>
-                            {t(opt.labelKey)}
-                          </Text>
+                        <Flex key={opt.value} align="center" gap="2" asChild>
+                          <label style={{ cursor: 'pointer' }}>
+                            <Checkbox
+                              checked={grantTypes.has(opt.value)}
+                              onCheckedChange={(c) =>
+                                toggleGrant(opt.value, Boolean(c))
+                              }
+                            />
+                            <Text size="2" style={{ color: 'var(--slate-12)' }}>
+                              {t(opt.labelKey)}
+                            </Text>
+                          </label>
                         </Flex>
                       ))}
                     </Flex>
@@ -1516,20 +1518,22 @@ export function ManageOAuthApplicationPanel({
                           }}
                         >
                           <Flex align="center" justify="between" gap="3" wrap="wrap">
-                            <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-                              <Checkbox
-                                checked={groupChecked}
-                                onCheckedChange={(c) =>
-                                  toggleCategory(items, c as CheckedState)
-                                }
-                              />
-                              <Text
-                                size="2"
-                                weight="medium"
-                                style={{ color: 'var(--slate-12)' }}
-                              >
-                                {category}
-                              </Text>
+                            <Flex align="center" gap="2" style={{ minWidth: 0 }} asChild>
+                              <label style={{ cursor: 'pointer' }}>
+                                <Checkbox
+                                  checked={groupChecked}
+                                  onCheckedChange={(c) =>
+                                    toggleCategory(items, c as CheckedState)
+                                  }
+                                />
+                                <Text
+                                  size="2"
+                                  weight="medium"
+                                  style={{ color: 'var(--slate-12)' }}
+                                >
+                                  {category}
+                                </Text>
+                              </label>
                             </Flex>
                             <Text size="2" style={{ color: 'var(--slate-11)' }}>
                               {selectedInCat}/{totalInCat}
@@ -1550,35 +1554,38 @@ export function ManageOAuthApplicationPanel({
                                   borderRadius: 'var(--radius-2)',
                                   border: '1px solid var(--olive-4)',
                                 }}
+                                asChild
                               >
-                                <Checkbox
-                                  checked={selectedScopes.has(scope.name)}
-                                  onCheckedChange={(c) =>
-                                    toggleScope(scope.name, Boolean(c))
-                                  }
-                                  style={{ marginTop: 2 }}
-                                />
-                                <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-                                  <Text
-                                    size="2"
-                                    weight="medium"
-                                    style={{
-                                      fontFamily:
-                                        'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-                                      color: 'var(--slate-12)',
-                                    }}
-                                  >
-                                    {scope.name}
-                                  </Text>
-                                  <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                                    {scope.description}
-                                  </Text>
-                                  {scope.requiresUserConsent && (
-                                    <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                                      {t('workspace.oauth2.create.requiresConsent')}
+                                <label style={{ cursor: 'pointer' }}>
+                                  <Checkbox
+                                    checked={selectedScopes.has(scope.name)}
+                                    onCheckedChange={(c) =>
+                                      toggleScope(scope.name, Boolean(c))
+                                    }
+                                    style={{ marginTop: 2 }}
+                                  />
+                                  <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
+                                    <Text
+                                      size="2"
+                                      weight="medium"
+                                      style={{
+                                        fontFamily:
+                                          'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                                        color: 'var(--slate-12)',
+                                      }}
+                                    >
+                                      {scope.name}
                                     </Text>
-                                  )}
-                                </Flex>
+                                    <Text size="2" style={{ color: 'var(--slate-11)' }}>
+                                      {scope.description}
+                                    </Text>
+                                    {scope.requiresUserConsent && (
+                                      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                                        {t('workspace.oauth2.create.requiresConsent')}
+                                      </Text>
+                                    )}
+                                  </Flex>
+                                </label>
                               </Flex>
                             ))}
                           </Flex>
