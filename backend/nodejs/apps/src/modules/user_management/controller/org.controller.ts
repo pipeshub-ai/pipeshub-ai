@@ -279,6 +279,8 @@ export class OrgController {
                   admin: { fullName: adminFullName, email: contactEmail },
                   passwordHash: hashedPassword,
                   ipAddress: req.ip,
+                  // The count above answers early; two sign-ups at the same moment both pass it.
+                  onlyOrg: true,
                 },
                 tx,
               );
