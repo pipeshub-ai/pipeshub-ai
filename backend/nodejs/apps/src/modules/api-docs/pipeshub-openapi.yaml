@@ -34861,9 +34861,9 @@ paths:
       summary: Add a file to a vector store (OpenAI-compatible)
       description: OpenAI `POST /v1/vector_stores/{vector_store_id}/files`. A record belongs to one collection,
         so a file from another collection (the files collection, another store) is copied in and indexed
-        there. Adding a file the store already holds (same id, or a copy with the same name and size) changes
-        nothing. The returned object keeps the requested `file_id`, and `GET .../files/{file_id}` finds
-        the copy by it. `attributes` and `chunking_strategy` are ignored.
+        there, in a folder named after its `file_id`. Two files with the same name, size or content are
+        two files. Adding a file id the store already holds changes nothing. The returned object keeps
+        the requested `file_id`, and `GET .../files/{file_id}` finds the copy by it. `attributes` and `chunking_strategy` are ignored.
       operationId: createVectorStoreFileOpenAI
       security:
       - bearerAuth: []
@@ -34926,7 +34926,8 @@ paths:
       - AI Models Providers
       summary: Retrieve a vector store file (OpenAI-compatible)
       description: OpenAI `GET /v1/vector_stores/{vector_store_id}/files/{file_id}`, by the file's own id
-        or the id it was added with.
+        or the id it was added with. A copy that does not record the id it was added with (one made by
+        an earlier version) is found by its name and content.
       operationId: retrieveVectorStoreFileOpenAI
       security:
       - bearerAuth: []
@@ -34976,7 +34977,9 @@ paths:
       - AI Models Providers
       summary: Remove a file from a vector store (OpenAI-compatible)
       description: 'OpenAI `DELETE /v1/vector_stores/{vector_store_id}/files/{file_id}`: deletes the record
-        that holds it in the collection (the copy, for a copied file). Needs `kb:delete`.'
+        that holds it in the collection (the copy, for a copied file). Needs `kb:delete`. When it is not
+        certain which copy was added with this id (a copy made by an earlier version does not record it),
+        nothing is deleted and the answer is 409: delete it by its id from `GET .../files`.'
       operationId: deleteVectorStoreFileOpenAI
       security:
       - bearerAuth: []
@@ -35018,6 +35021,12 @@ paths:
                 $ref: '#/components/schemas/OpenAIModelError'
         '404':
           description: No such object, or not one the caller can see (`not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAIModelError'
+        '409':
+          description: It is not certain which copy was added with this id; nothing is deleted (`conflict`).
           content:
             application/json:
               schema:

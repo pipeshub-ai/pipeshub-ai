@@ -21,6 +21,7 @@ import {
   Json,
   kbIdFromVectorStoreId,
   recordIdFromFileId,
+  toFileId,
   toVectorStoreId,
 } from '../utils/openai-format';
 import {
@@ -31,6 +32,7 @@ import {
   vectorStoreObject,
 } from '../utils/openai-objects';
 import { ApiCaller } from '../utils/pipeshub-api';
+import { ChatRunError } from '../utils/chat-run';
 import { callerOf } from './files.controller';
 import {
   OpenAICompatDeps,
@@ -63,30 +65,65 @@ async function storeObject(caller: ApiCaller, kb: Collection): Promise<Json> {
   return vectorStoreObject(kb, await listCollectionFiles(caller, kb.id));
 }
 
+interface StoreFile {
+  file: FileInfo;
+  /** False when `file` may have been added under another file id. */
+  certain: boolean;
+}
+
 /**
- * The record that holds `fileId` in this collection: the file itself when it
- * lives there, else the copy made when it was added (same name and size).
+ * The file itself when it lives in this collection, else its copy. A copy is
+ * kept in a folder named after the file id it was added with: a name, a size
+ * or the content can be shared by two files, the id cannot.
+ */
+function ownFile(recordId: string, inStore: FileInfo[]): StoreFile | null {
+  const direct = inStore.find((f) => f.recordId === recordId);
+  if (direct !== undefined) return { file: direct, certain: true };
+  const copies = inStore.filter((f) => f.folder === toFileId(recordId));
+  return copies[0] === undefined
+    ? null
+    : { file: copies[0], certain: copies.length === 1 };
+}
+
+async function readBytes(caller: ApiCaller, recordId: string): Promise<Buffer> {
+  return Buffer.from(
+    await (await downloadFile(caller, recordId)).arrayBuffer(),
+  );
+}
+
+/**
+ * The record that holds `recordId` in this collection. Copies made before they
+ * had their own folder do not say which file they came from: one with the same
+ * name and content is found, but never as certain.
  */
 async function resolveStoreFile(
   caller: ApiCaller,
-  kbId: string,
   recordId: string,
-  files?: FileInfo[],
-): Promise<FileInfo | null> {
-  const inStore = files ?? (await listCollectionFiles(caller, kbId));
-  const direct = inStore.find((f) => f.recordId === recordId);
-  if (direct !== undefined) return direct;
+  inStore: FileInfo[],
+): Promise<StoreFile | null> {
+  const own = ownFile(recordId, inStore);
+  if (own !== null) return own;
   let source: FileInfo;
   try {
     source = await getFile(caller, recordId);
-  } catch {
-    return null;
+  } catch (error) {
+    if (error instanceof ChatRunError && [403, 404].includes(error.status))
+      return null;
+    throw error;
   }
-  return (
-    inStore.find(
-      (f) => f.filename === source.filename && f.bytes === source.bytes,
-    ) ?? null
+  const alike = inStore.filter(
+    (f) =>
+      f.filename === source.filename &&
+      f.bytes === source.bytes &&
+      recordIdFromFileId(f.folder) === null,
   );
+  if (alike.length === 0) return null;
+  const content = await readBytes(caller, recordId);
+  for (const file of alike) {
+    if (content.equals(await readBytes(caller, file.recordId)))
+      return { file, certain: false };
+  }
+  return null;
 }
 
 /**
@@ -99,8 +136,8 @@ async function addFile(
   recordId: string,
   files: FileInfo[],
 ): Promise<FileInfo> {
-  const existing = await resolveStoreFile(caller, kbId, recordId, files);
-  if (existing !== null) return existing;
+  const existing = ownFile(recordId, files);
+  if (existing !== null) return existing.file;
   const source = await getFile(caller, recordId);
   const download = await downloadFile(caller, recordId);
   const bytes = new Uint8Array(await download.arrayBuffer());
@@ -110,8 +147,12 @@ async function addFile(
     source.filename,
     bytes,
     download.headers.get('content-type') ?? 'application/octet-stream',
+    toFileId(recordId),
   );
-  const copy = await getFile(caller, copyId);
+  const copy = {
+    ...(await getFile(caller, copyId)),
+    folder: toFileId(recordId),
+  };
   files.unshift(copy);
   return copy;
 }
@@ -276,18 +317,23 @@ async function storeFileParam(
   deps: OpenAICompatDeps,
   req: Request,
   res: Response,
-): Promise<{ kbId: string; fileId: string; file: FileInfo } | null> {
+): Promise<({ kbId: string; fileId: string } & StoreFile) | null> {
   const kbId = kbIdParam(req, res);
   if (kbId === null) return null;
   const fileId = asString(
     (req.params as Record<string, string | undefined>).fileId,
   );
   const recordId = recordIdFromFileId(fileId);
-  const file =
+  const caller = callerOf(deps, req);
+  const found =
     recordId === null
       ? null
-      : await resolveStoreFile(callerOf(deps, req), kbId, recordId);
-  if (file === null) {
+      : await resolveStoreFile(
+          caller,
+          recordId,
+          await listCollectionFiles(caller, kbId),
+        );
+  if (found === null) {
     sendError(
       res,
       404,
@@ -297,7 +343,7 @@ async function storeFileParam(
     );
     return null;
   }
-  return { kbId, fileId, file };
+  return { kbId, fileId, ...found };
 }
 
 export const retrieveVectorStoreFile =
@@ -326,6 +372,16 @@ export const removeVectorStoreFile =
     try {
       const found = await storeFileParam(deps, req, res);
       if (found === null) return;
+      if (!found.certain) {
+        sendError(
+          res,
+          409,
+          `It is not certain which file in the vector store was added as '${found.fileId}'. List the vector store's files and delete the one you mean by the id in that list.`,
+          'conflict',
+          'file_id',
+        );
+        return;
+      }
       await deleteFile(callerOf(deps, req), found.file.recordId);
       res.status(200).json({
         id: found.fileId,
@@ -360,20 +416,21 @@ async function batchObject(
   kbId: string,
   batchId: string,
   fileIds: string[],
+  inStore: FileInfo[],
 ): Promise<{ batch: Json; files: Json[] }> {
-  const inStore = await listCollectionFiles(caller, kbId);
   const resolved: FileInfo[] = [];
   const files: Json[] = [];
   for (const fileId of fileIds) {
-    const file = await resolveStoreFile(
+    const found = await resolveStoreFile(
       caller,
-      kbId,
       recordIdFromFileId(fileId) ?? '',
       inStore,
     );
-    if (file !== null) {
-      resolved.push(file);
-      files.push(vectorStoreFileObject(toVectorStoreId(kbId), file, fileId));
+    if (found !== null) {
+      resolved.push(found.file);
+      files.push(
+        vectorStoreFileObject(toVectorStoreId(kbId), found.file, fileId),
+      );
     }
   }
   const counts = fileCounts(resolved);
@@ -429,7 +486,7 @@ export const createFileBatch =
       const batchId = encodeBatchId(fileIds);
       res
         .status(200)
-        .json((await batchObject(caller, kbId, batchId, fileIds)).batch);
+        .json((await batchObject(caller, kbId, batchId, fileIds, files)).batch);
     } catch (error) {
       sendRunError(res, error);
     }
@@ -458,18 +515,15 @@ export const retrieveFileBatch =
     const fileIds = batchParam(req, res);
     if (fileIds === null) return;
     try {
-      res
-        .status(200)
-        .json(
-          (
-            await batchObject(
-              callerOf(deps, req),
-              kbId,
-              asString(req.params.batchId),
-              fileIds,
-            )
-          ).batch,
-        );
+      const caller = callerOf(deps, req);
+      const { batch } = await batchObject(
+        caller,
+        kbId,
+        asString(req.params.batchId),
+        fileIds,
+        await listCollectionFiles(caller, kbId),
+      );
+      res.status(200).json(batch);
     } catch (error) {
       sendRunError(res, error);
     }
@@ -486,11 +540,13 @@ export const listFileBatchFiles =
     const fileIds = batchParam(req, res);
     if (fileIds === null) return;
     try {
+      const caller = callerOf(deps, req);
       const { files } = await batchObject(
-        callerOf(deps, req),
+        caller,
         kbId,
         asString(req.params.batchId),
         fileIds,
+        await listCollectionFiles(caller, kbId),
       );
       const filter =
         typeof req.query.filter === 'string' ? req.query.filter : '';

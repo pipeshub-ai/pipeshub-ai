@@ -29,6 +29,8 @@ export interface FileInfo {
   /** PipesHub indexing status: COMPLETED, FAILED, QUEUED, IN_PROGRESS, ... */
   indexingStatus: string;
   kbId: string;
+  /** Name of the folder that holds the file; only listings set it. */
+  folder?: string;
 }
 
 const num = (value: unknown): number =>
@@ -168,6 +170,16 @@ export async function deleteCollection(
   );
 }
 
+/** The folder name of a listed item; the collection itself, or a group, is not a folder. */
+function folderOf(item: Json, kbId: string): string {
+  const parent = isJson(item.parent) ? item.parent : {};
+  return parent.id === kbId ||
+    parent.nodeType === 'app' ||
+    parent.nodeType === 'recordGroup'
+    ? ''
+    : asString(parent.name);
+}
+
 /** Every file record in a collection, folders included, newest first. */
 export async function listCollectionFiles(
   caller: ApiCaller,
@@ -204,6 +216,7 @@ export async function listCollectionFiles(
         createdAt: num(item.createdAt),
         indexingStatus: asString(item.indexingStatus),
         kbId,
+        folder: folderOf(item, kbId),
       });
     }
     const pagination =
@@ -241,14 +254,20 @@ export async function getFile(
   };
 }
 
-/** Uploads one file into a collection's root and returns its record id. */
+/** Uploads one file into a collection's root, or a folder there, and returns its record id. */
 export async function uploadFile(
   caller: ApiCaller,
   kbId: string,
   filename: string,
   bytes: Uint8Array,
   mimeType: string,
+  folder?: string,
 ): Promise<string> {
+  // Each "/" in the path makes a folder, so one in the name would move the file out of `folder`.
+  const path =
+    folder === undefined
+      ? filename
+      : `${folder}/${filename.replace(/\//g, '_')}`;
   const form = new FormData();
   form.append(
     'files',
@@ -257,7 +276,7 @@ export async function uploadFile(
   );
   form.append(
     'files_metadata',
-    JSON.stringify([{ file_path: filename, last_modified: Date.now() }]),
+    JSON.stringify([{ file_path: path, last_modified: Date.now() }]),
   );
   const response = await callApi(
     caller,

@@ -113,7 +113,10 @@ describe('openai_compat files, vector stores and projects against a fake collect
   let api: Server;
   let base = '';
   const kbs = new Map<string, { id: string; name: string; createdAtTimestamp: number; owner: boolean }>();
-  const records = new Map<string, { id: string; kbId: string; name: string; ext: string; bytes: Buffer; mime: string; status: string }>();
+  const records = new Map<string, { id: string; kbId: string; name: string; ext: string; bytes: Buffer; mime: string; status: string; folder?: string }>();
+  const deleteCalls: string[] = [];
+  let listingLags = false;
+  let brokenRead: string | null = null;
   const chatBodies: any[] = [];
   let seq = 0;
 
@@ -139,13 +142,15 @@ describe('openai_compat files, vector stores and projects against a fake collect
     fake.get('/api/v1/knowledgeBase/knowledge-hub/nodes/app/:kbId', (req, res) => {
       res.json({
         items: [...records.values()]
-          .filter((r) => r.kbId === req.params.kbId)
-          .map((r) => ({ id: r.id, name: r.name, extension: r.ext, nodeType: 'record', recordType: 'FILE', sizeInBytes: r.bytes.length, createdAt: 2000, indexingStatus: r.status })),
+          .filter((r) => r.kbId === req.params.kbId && !listingLags)
+          .map((r) => ({ id: r.id, name: r.name, extension: r.ext, nodeType: 'record', recordType: 'FILE', sizeInBytes: r.bytes.length, createdAt: 2000, indexingStatus: r.status,
+            parent: r.folder ? { id: `folder-${r.folder}`, nodeType: 'folder', name: r.folder } : { id: r.kbId, nodeType: 'app', name: kbs.get(r.kbId)?.name } })),
         pagination: { hasNext: false },
       });
     });
     fake.get('/api/v1/knowledgeBase/record/:id', (req, res) => {
       const r = records.get(req.params.id);
+      if (brokenRead === req.params.id) return void res.status(503).json({ error: { message: 'Try again later' } });
       if (!r) return void res.status(404).json({ error: { message: 'Record not found' } });
       res.json({ record: { recordName: r.name, sizeInBytes: r.bytes.length, createdAtTimestamp: 2000, indexingStatus: r.status, mimeType: r.mime }, knowledgeBase: { id: r.kbId } });
     });
@@ -163,6 +168,7 @@ describe('openai_compat files, vector stores and projects against a fake collect
       res.json({});
     });
     fake.delete('/api/v1/knowledgeBase/record/:id', (req, res) => {
+      deleteCalls.push(req.params.id);
       records.delete(req.params.id);
       res.json({});
     });
@@ -171,7 +177,21 @@ describe('openai_compat files, vector stores and projects against a fake collect
       res.setHeader('content-type', r.mime);
       res.end(r.bytes);
     });
-    fake.post('/api/v1/knowledgeBase/:kbId/upload', up.array('files'), (req, res) => {
+    // As the real collection has it: a path makes folders, and one place holds a name once.
+    const intoFolder: express.RequestHandler = (req, res, next) => {
+      const path = String(JSON.parse(req.body.files_metadata)[0].file_path).split('/');
+      const leaf = path.pop()!;
+      const folder = path.join('/') || undefined;
+      const f = (req.files as Express.Multer.File[])[0]!;
+      const name = leaf.slice(0, leaf.lastIndexOf('.'));
+      const taken = [...records.values()].some((r) => r.kbId === req.params.kbId && r.folder === folder && r.name === name && r.mime === f.mimetype);
+      if (!taken && folder === undefined) return next();
+      const id = `rec${++seq}`;
+      if (!taken) records.set(id, { id, kbId: req.params.kbId as string, name, ext: leaf.slice(leaf.lastIndexOf('.') + 1), bytes: f.buffer, mime: f.mimetype, status: 'COMPLETED', folder });
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end(`event: ${taken ? 'file:failed' : 'file:succeeded'}\ndata: ${JSON.stringify({ recordId: id, ...(taken ? { errors: ['name taken'], reason: 'DUPLICATE_NAME' } : {}) })}\n\nevent: done\ndata: {}\n\n`);
+    };
+    fake.post('/api/v1/knowledgeBase/:kbId/upload', up.array('files'), intoFolder, (req, res) => {
       const f = (req.files as Express.Multer.File[])[0]!;
       const id = `rec${++seq}`;
       const dot = f.originalname.lastIndexOf('.');
@@ -279,6 +299,151 @@ describe('openai_compat files, vector stores and projects against a fake collect
     const again = await (await json('GET', `/vector_stores/${vs.id}/file_batches/${batch.id}`)).json();
     expect(again.file_counts).to.include({ completed: 1, total: 1 });
     expect((await json('POST', `/vector_stores/${vs.id}/files`, { file_id: 'nope' })).status).to.equal(400);
+  });
+
+  describe('files that share a name', () => {
+    const inKb = (kbId: string) => [...records.values()].filter((r) => r.kbId === kbId);
+    const texts = (vsId: string) => inKb(kbIdFromVectorStoreId(vsId)!).map((r) => r.bytes.toString()).sort();
+    const newStore = async (fileIds: string[] = []) =>
+      (await json('POST', '/vector_stores', { name: 'Same names', file_ids: fileIds })).json();
+    /** A file kept in a place of its own, as in another collection. */
+    const place = (text: string, name = 'same', kbId = `place${++seq}`) => {
+      const id = `rec${++seq}`;
+      records.set(id, { id, kbId, name, ext: 'md', bytes: Buffer.from(text), mime: 'text/markdown', status: 'COMPLETED' });
+      return `file-${id}`;
+    };
+    const add = (vsId: string, fileId: string) => json('POST', `/vector_stores/${vsId}/files`, { file_id: fileId });
+    const get = (vsId: string, fileId: string) => json('GET', `/vector_stores/${vsId}/files/${fileId}`);
+    const remove = (vsId: string, fileId: string) => json('DELETE', `/vector_stores/${vsId}/files/${fileId}`);
+
+    beforeEach(() => {
+      deleteCalls.length = 0;
+    });
+    afterEach(() => {
+      listingLags = false;
+      brokenRead = null;
+    });
+
+    it('adds both files of the same name and size, and deletes only the one asked for', async () => {
+      const [one, two] = [place('text1'), place('text2')];
+      const vs = await newStore();
+      expect((await add(vs.id, one)).status).to.equal(200);
+      expect((await get(vs.id, two)).status).to.equal(404);
+      expect((await remove(vs.id, two)).status).to.equal(404);
+      expect((await add(vs.id, two)).status).to.equal(200);
+      expect(texts(vs.id)).to.deep.equal(['text1', 'text2']);
+      expect((await remove(vs.id, two)).status).to.equal(200);
+      expect(texts(vs.id)).to.deep.equal(['text1']);
+      expect((await get(vs.id, two)).status).to.equal(404);
+      expect((await get(vs.id, one)).status).to.equal(200);
+    });
+
+    it('keeps two files with the same name and the same content apart', async () => {
+      const [one, two] = [place('equal'), place('equal')];
+      const vs = await newStore([one]);
+      const [first] = inKb(kbIdFromVectorStoreId(vs.id)!);
+      expect((await get(vs.id, two)).status).to.equal(404);
+      expect((await remove(vs.id, two)).status).to.equal(404);
+      await add(vs.id, two);
+      await add(vs.id, two);
+      expect(texts(vs.id)).to.deep.equal(['equal', 'equal']);
+      expect((await remove(vs.id, two)).status).to.equal(200);
+      expect(inKb(kbIdFromVectorStoreId(vs.id)!).map((r) => r.id)).to.deep.equal([first!.id]);
+    });
+
+    it('takes files of the same name and other sizes, in a new store and in a batch', async () => {
+      const ids = [place('a'), place('bb'), place('cc')];
+      const vs = await newStore(ids.slice(0, 2));
+      expect(vs.file_counts.total).to.equal(2);
+      const batch = await (await json('POST', `/vector_stores/${vs.id}/file_batches`, { file_ids: ids })).json();
+      expect(batch.file_counts).to.include({ completed: 3, failed: 0, total: 3 });
+      expect(texts(vs.id)).to.deep.equal(['a', 'bb', 'cc']);
+      await remove(vs.id, ids[2]!);
+      const after = await (await json('GET', `/vector_stores/${vs.id}/file_batches/${batch.id}`)).json();
+      expect(after.file_counts).to.include({ completed: 2, failed: 1, total: 3 });
+    });
+
+    it('counts the files of a new batch before the listing shows them', async () => {
+      const id = place('late');
+      const vs = await newStore();
+      listingLags = true;
+      const batch = await (await json('POST', `/vector_stores/${vs.id}/file_batches`, { file_ids: [id] })).json();
+      expect(batch).to.include({ status: 'completed' });
+    });
+
+    it('finds the copy when the name holds a slash or the copy was renamed', async () => {
+      const id = place('slash', 'plan 1/2');
+      const vs = await newStore([id]);
+      const [copy] = inKb(kbIdFromVectorStoreId(vs.id)!);
+      expect(copy).to.include({ name: 'plan 1_2', folder: id });
+      copy!.name = 'renamed';
+      expect((await get(vs.id, id)).status).to.equal(200);
+      expect((await remove(vs.id, id)).status).to.equal(200);
+      expect(deleteCalls).to.deep.equal([copy!.id]);
+    });
+
+    it('does not take a store named like a file id for the folder of a copy', async () => {
+      const id = place('named');
+      const vs = await newStore();
+      const kbId = kbIdFromVectorStoreId(vs.id)!;
+      kbs.get(kbId)!.name = id;
+      place('other', 'other', kbId);
+      expect((await get(vs.id, id)).status).to.equal(404);
+      expect((await remove(vs.id, id)).status).to.equal(404);
+    });
+
+    it('refuses to delete when the folder of a copy holds another file too', async () => {
+      const id = place('mine');
+      const vs = await newStore([id]);
+      const kbId = kbIdFromVectorStoreId(vs.id)!;
+      records.get(recordIdFromFileId(place('extra', 'extra', kbId))!)!.folder = id;
+      expect((await remove(vs.id, id)).status).to.equal(409);
+      expect(deleteCalls).to.deep.equal([]);
+    });
+
+    describe('with a copy that does not record its file id', () => {
+      it('finds it by name and content, and deletes it only by its own id', async () => {
+        const one = place('older');
+        const vs = await newStore();
+        const copy = place('older', 'same', kbIdFromVectorStoreId(vs.id)!);
+        expect((await get(vs.id, one)).status).to.equal(200);
+        const refused = await remove(vs.id, one);
+        expect(refused.status).to.equal(409);
+        expect((await refused.json()).error).to.include({ code: 'conflict', param: 'file_id' });
+        expect(deleteCalls).to.deep.equal([]);
+        expect((await remove(vs.id, copy)).status).to.equal(200);
+        expect(deleteCalls).to.deep.equal([recordIdFromFileId(copy)]);
+      });
+
+      it('does not take it for a file with other content', async () => {
+        const two = place('text2');
+        const vs = await newStore();
+        place('text1', 'same', kbIdFromVectorStoreId(vs.id)!);
+        expect((await get(vs.id, two)).status).to.equal(404);
+        expect((await remove(vs.id, two)).status).to.equal(404);
+        expect((await add(vs.id, two)).status).to.equal(200);
+        expect(texts(vs.id)).to.deep.equal(['text1', 'text2']);
+        expect((await remove(vs.id, two)).status).to.equal(200);
+        expect(texts(vs.id)).to.deep.equal(['text1']);
+      });
+
+      it('adds a file with the same content as a copy of its own', async () => {
+        const two = place('equal');
+        const vs = await newStore();
+        const copy = place('equal', 'same', kbIdFromVectorStoreId(vs.id)!);
+        await add(vs.id, two);
+        expect(texts(vs.id)).to.deep.equal(['equal', 'equal']);
+        expect((await remove(vs.id, two)).status).to.equal(200);
+        expect(inKb(kbIdFromVectorStoreId(vs.id)!).map((r) => `file-${r.id}`)).to.deep.equal([copy]);
+      });
+    });
+
+    it('does not answer "not found" when the file could not be read', async () => {
+      const id = place('down');
+      const vs = await newStore();
+      brokenRead = recordIdFromFileId(id);
+      expect((await get(vs.id, id)).status).to.equal(503);
+    });
   });
 
   it('reads, renames and deletes a vector store, its files and plain files', async () => {
