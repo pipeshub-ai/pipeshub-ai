@@ -37,7 +37,7 @@ from app.core.org_context import spawn_detached, spawn_in_request
 from app.core.org_jobs import for_each_org
 from app.services.cache.invalidation_hooks import notify_connector_permissions_changed
 from app.services.graph_db.common.app_visibility import CREDENTIALS_REVOKED_AT
-from app.services.graph_db.conditions import EQ, NOT_FALSE, NOT_NULL, Cond
+from app.services.graph_db.conditions import EQ, NOT_FALSE, NOT_NULL, NOT_TRUE, Cond
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.interface.producer import IMessagingProducer
@@ -164,6 +164,12 @@ def adopt_stored_token(credentials: object, requested_refresh_token: str) -> tup
         if not live.is_expired:
             return live, stored_rt
     return None, stored_rt
+
+
+def _switch_off_unfinished(app: dict[str, Any] | None) -> bool:
+    """Signed out under the revoked mark, yet still on: a switch-off whose statement landed and whose publish never ran."""
+    return bool(app) and app.get(ConnectorStateKeys.IS_AUTHENTICATED) is False and app.get(ConnectorStateKeys.IS_ACTIVE) is True \
+        and app.get(CREDENTIALS_REVOKED_AT) is not None
 
 
 def connector_refresh_lock_key(connector_id: str) -> str:
@@ -412,6 +418,7 @@ class TokenRefreshService:
         self.logger.debug(f"Found {len(authenticated_connectors)} authenticated OAuth connectors to refresh")
 
         await self._retry_mark_take_backs(connectors)
+        await self._finish_unfinished_switch_offs(connectors)
 
         # 3. Process each connector for refresh
         await self._process_connectors_for_refresh(authenticated_connectors)
@@ -919,30 +926,51 @@ class TokenRefreshService:
                     log_event(self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.ERROR, outcome="failure", reason="not_updated")
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_DEAUTHENTICATE_FAILED, e, level=logging.ERROR)
-        event_sent = False
+        finished = False
         if updated:
-            # The appDisabled consumer owns isActive and sync-stop; written here, under the same mark, if it can't be reached
-            event_sent = await self._send_app_disabled_event(connector_id)
-            if not event_sent:
-                try:
-                    _ = await self.graph_provider.update_node_fields_if(
-                        connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.IS_ACTIVE: False},
-                        [Cond(CREDENTIALS_REVOKED_AT, NOT_NULL)],
-                    )
-                except Exception as e:
-                    log_refresh_failure(self.logger, EVENT_DEAUTHENTICATE_FAILED, e, level=logging.ERROR)
-            log_deauthenticated(
-                self.logger, reason=reason, strikes=MAX_REFRESH_TOKEN_INVALID_FAILURES,
-                app_disabled_event="sent" if event_sent else "direct_write",
-            )
-        if updated:
+            finished = await self._finish_switch_off(connector_id, reason=reason)
             self._stop_timer(connector_id, timer, in_timer=in_timer)
         if marked or updated:
             await notify_connector_permissions_changed(connector_id, await self._org_of_connector(connector_id))
-        told = updated and await self._notify_switched_off(connector_id)
+        told = finished and await self._notify_switched_off(connector_id)
         if told:
             self._told_switched_off[connector_id] = time.monotonic()
         return told
+
+    async def _finish_switch_off(self, connector_id: str, *, reason: str) -> bool:
+        """Stop a connector whose switch-off statement has landed (signed out under the revoked mark): publish appDisabled, whose
+        consumer owns isActive and stops the sync, or write isActive under the mark when the bus can't be reached. Whether it is
+        now off. A direct write the store refuses (a sign-in cleared the mark since) leaves it on and signed in; one that fails
+        leaves the switch-off unfinished, for the next scan to finish."""
+        if await self._send_app_disabled_event(connector_id):
+            log_deauthenticated(self.logger, reason=reason, strikes=MAX_REFRESH_TOKEN_INVALID_FAILURES, app_disabled_event="sent")
+            return True
+        try:
+            stopped = await self.graph_provider.update_node_fields_if(
+                connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.IS_ACTIVE: False},
+                [Cond(CREDENTIALS_REVOKED_AT, NOT_NULL), Cond(ConnectorStateKeys.IS_AUTHENTICATED, NOT_TRUE)],
+            )
+        except Exception as e:
+            log_refresh_failure(self.logger, EVENT_DEAUTHENTICATE_FAILED, e, level=logging.ERROR)
+            return False
+        if not stopped:
+            log_event(self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.WARNING, outcome="skipped", reason="mark_removed")
+            return False
+        log_deauthenticated(self.logger, reason=reason, strikes=MAX_REFRESH_TOKEN_INVALID_FAILURES, app_disabled_event="direct_write")
+        return True
+
+    async def _finish_unfinished_switch_offs(self, connectors: list[dict[str, Any]]) -> None:
+        """Finish each switch-off among one org's connectors whose process stopped after its statement and before its publish: the
+        connector is signed out under the revoked mark but still on, so its sync runs on and its owner was never told. Read again
+        just before, so one that a sign-in or a finished switch-off changed since the listing is left alone."""
+        for connector in connectors:
+            if not _switch_off_unfinished(connector):
+                continue
+            connector_id = connector.get('_key')
+            if not _switch_off_unfinished(await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value)):
+                continue
+            if await self._finish_switch_off(connector_id, reason="unfinished_switch_off") and await self._notify_switched_off(connector_id):
+                self._told_switched_off[connector_id] = time.monotonic()
 
     async def _mark_credentials_revoked(self, connector_id: str, now: int) -> bool:
         """Note when the credentials were first found revoked: a hide-when-off connector serves for a day from then.

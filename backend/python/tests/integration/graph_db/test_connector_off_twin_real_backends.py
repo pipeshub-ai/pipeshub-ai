@@ -18,7 +18,9 @@ from tests.integration.graph_db.connector_off_twin_support import (
     check_a_failed_revoked_mark_is_struck_again,
     check_a_failed_take_back_is_retried_by_the_scan,
     check_a_reverted_off_restores_a_handoff_only_for_the_state_it_read,
-    check_a_take_back_and_a_switch_off_racing_leave_one_consistent_state,
+    check_a_crash_between_the_statement_and_the_publish_is_finished_by_the_next_scan,
+    check_a_sign_in_before_the_direct_write_leaves_it_on_and_tells_no_one,
+    check_a_take_back_racing_a_whole_switch_off_never_leaves_it_off_without_a_mark,
     check_a_take_back_between_mark_and_switch_off_leaves_it_on_and_struck_again,
     check_a_retried_on_clears_only_after_a_recorded_handoff,
     check_a_sign_in_between_mark_and_switch_off_keeps_it_signed_in,
@@ -119,8 +121,17 @@ async def test_a_take_back_between_mark_and_switch_off_leaves_it_on_and_struck_a
     await check_a_take_back_between_mark_and_switch_off_leaves_it_on_and_struck_again(world)
 
 
-async def test_a_take_back_and_a_switch_off_racing_leave_one_consistent_state(world: World) -> None:
-    await check_a_take_back_and_a_switch_off_racing_leave_one_consistent_state(world)
+@pytest.mark.parametrize("bus", [True, False])
+async def test_a_take_back_racing_a_whole_switch_off_never_leaves_it_off_without_a_mark(world: World, bus: bool) -> None:
+    await check_a_take_back_racing_a_whole_switch_off_never_leaves_it_off_without_a_mark(world, bus=bus)
+
+
+async def test_a_sign_in_before_the_direct_write_leaves_it_on_and_tells_no_one(world: World) -> None:
+    await check_a_sign_in_before_the_direct_write_leaves_it_on_and_tells_no_one(world)
+
+
+async def test_a_crash_between_the_statement_and_the_publish_is_finished_by_the_next_scan(world: World) -> None:
+    await check_a_crash_between_the_statement_and_the_publish_is_finished_by_the_next_scan(world)
 
 
 async def test_a_reverted_off_restores_a_handoff_only_for_the_state_it_read(world: World) -> None:

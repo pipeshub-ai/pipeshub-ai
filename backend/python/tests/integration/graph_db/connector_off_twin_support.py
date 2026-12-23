@@ -491,39 +491,153 @@ async def check_a_take_back_between_mark_and_switch_off_leaves_it_on_and_struck_
     b._send_app_disabled_event.assert_awaited_once()
 
 
-async def check_a_take_back_and_a_switch_off_racing_leave_one_consistent_state(world: World, rounds: int = 20) -> None:
-    """A take-back of a mark and a switch-off under it, started together many times with random delays: exactly one lands, and the
-    connector is either signed in with no mark or switched off with the mark, never switched off without it."""
+class _Crash(BaseException):
+    """A process dying: not an Exception, so no handler in the service swallows it."""
+
+
+class _HookOn:
+    """The store, except that ``hook`` runs once just before the first ``update_node_fields_if`` whose updates match ``when``."""
+
+    def __init__(self, graph: Any, when: Any, hook: Any) -> None:  # noqa: ANN401
+        self._g, self._when, self._hook = graph, when, hook
+
+    def __getattr__(self, attr: str) -> Any:  # noqa: ANN401
+        return getattr(self._g, attr)
+
+    async def update_node_fields_if(self, key: str, collection: str, updates: dict, conditions: list, *a: Any, **k: Any) -> bool:  # noqa: ANN401
+        if self._hook is not None and self._when(updates):
+            hook, self._hook = self._hook, None
+            await hook()
+        return await self._g.update_node_fields_if(key, collection, updates, conditions, *a, **k)
+
+
+def _striking_service(graph: Any) -> Any:  # noqa: ANN401
+    """A process whose config store still holds the credential its strikes were counted against (``new``)."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    service = _refresh_service(graph)
+    service.configuration_service = MagicMock()
+    service.configuration_service.get_config = AsyncMock(return_value={"credentials": {"refresh_token": "new"}})
+    service._notify_switched_off = AsyncMock(return_value=True)
+    return service
+
+
+def _consumer(graph: Any, sent: list) -> Any:  # noqa: ANN401
+    async def publish(connector_id: str) -> bool:
+        sent.append(connector_id)
+        await graph.update_node(connector_id, CollectionNames.APPS.value, {"isActive": False})   # the appDisabled consumer's write
+        return True
+    return publish
+
+
+async def check_a_take_back_racing_a_whole_switch_off_never_leaves_it_off_without_a_mark(world: World, *, bus: bool, rounds: int = 20) -> None:
+    """A take-back of a mark and another process's whole ``_switch_off`` under it, started together with random delays. Every
+    round: the owner is told exactly when the connector was stopped (published or written directly), a told connector is off
+    under its mark, an untold one is on and signed in, and it is never off without a mark."""
     import asyncio
     import os
     import random
+    from unittest.mock import AsyncMock, patch
 
-    from app.services.graph_db.conditions import NOT_NULL, Cond
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
 
     seed = int.from_bytes(os.urandom(4), "big")
     rng = random.Random(seed)
-    app = world.apps["off"]
-    await world.set_off({POLICY: "hide", "authType": "OAUTH"})
+    app, apps = world.apps["off"], CollectionNames.APPS.value
+    trs = "app.connectors.core.base.token_service.token_refresh_service"
+    await world.set_off({POLICY: "hide", "authType": "OAUTH", "isActive": True})
     for i in range(rounds):
         t = world.now - 25 * HOUR_MS - i
-        await world.graph.update_node(app, CollectionNames.APPS.value, {REVOKED: t, "isAuthenticated": True, "isActive": True})
-        a = _refresh_service(world.graph)
+        await world.graph.update_node(app, apps, {REVOKED: t, "isAuthenticated": True, "isActive": True})
+        a, b, sent = _striking_service(world.graph), _striking_service(world.graph), []
+        b._send_app_disabled_event = AsyncMock(side_effect=_consumer(world.graph, sent)) if bus else AsyncMock(return_value=False)
 
-        async def take_back(d: float = rng.random() * 0.004, t: int = t, a: Any = a) -> bool:  # noqa: ANN401
+        async def take_back(a: Any = a, t: int = t, d: float = rng.random() * 0.006) -> bool:  # noqa: ANN401
             await asyncio.sleep(d)
             return await a._unmark_credentials_revoked(app, t)
 
-        async def switch_off(d: float = rng.random() * 0.004) -> bool:
+        async def switch_off(b: Any = b, d: float = rng.random() * 0.006) -> bool:  # noqa: ANN401
             await asyncio.sleep(d)
-            return await world.graph.update_node_fields_if(
-                app, CollectionNames.APPS.value, {"isAuthenticated": False}, [Cond(REVOKED, NOT_NULL)],
-            )
+            with patch(f"{trs}.notify_connector_permissions_changed", new_callable=AsyncMock):
+                return await b._switch_off(app, reason="refresh_token_invalid", rejected=RejectedCredential(refresh_token="new"))
 
-        took, switched = await asyncio.gather(take_back(), switch_off())
-        stored = await world.graph.get_document(app, CollectionNames.APPS.value)
-        state = (stored.get("isAuthenticated"), stored.get(REVOKED))
-        assert took != switched, (seed, i, took, switched, state)
-        assert state == ((True, None) if took else (False, t)), (seed, i, state)
+        took, told = await asyncio.gather(take_back(), switch_off())
+        stored = await world.graph.get_document(app, apps)
+        state = (stored.get("isAuthenticated"), stored.get("isActive"), stored.get(REVOKED))
+        context = (seed, i, bus, took, told, len(sent), state)
+        assert not (state[2] is None and False in state[:2]), context           # never off without a mark
+        if bus:
+            assert bool(sent) == told, context
+        if told:
+            assert state[0] is False and state[1] is False and state[2] is not None, context
+        else:
+            assert state == (True, True, None) and took, context
+
+
+async def check_a_sign_in_before_the_direct_write_leaves_it_on_and_tells_no_one(world: World) -> None:
+    """Bus down: the switch-off statement lands, then a sign-in clears the mark before the direct isActive write. The write is
+    refused under the mark; the connector stays on and signed in, its owner is not told, and no deauthenticated line is logged."""
+    from unittest.mock import AsyncMock, patch
+
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    app, apps = world.apps["off"], CollectionNames.APPS.value
+    await world.set_off({POLICY: "hide", "authType": "OAUTH", "isActive": True, REVOKED: None})
+
+    async def sign_in() -> None:
+        await world.graph.update_node(app, apps, {REVOKED: None, "isAuthenticated": True})
+    b = _striking_service(_HookOn(world.graph, lambda updates: updates == {"isActive": False}, sign_in))
+    b._send_app_disabled_event = AsyncMock(return_value=False)
+    trs = "app.connectors.core.base.token_service.token_refresh_service"
+    with patch(f"{trs}.notify_connector_permissions_changed", new_callable=AsyncMock), patch(f"{trs}.log_deauthenticated") as deauthenticated:
+        told = await b._switch_off(app, reason="refresh_token_invalid", rejected=RejectedCredential(refresh_token="new"))
+    stored = await world.graph.get_document(app, apps)
+    assert (stored.get("isAuthenticated"), stored.get("isActive"), stored.get(REVOKED)) == (True, True, None), stored
+    assert told is False
+    b._notify_switched_off.assert_not_awaited()
+    deauthenticated.assert_not_called()
+
+
+async def check_a_crash_between_the_statement_and_the_publish_is_finished_by_the_next_scan(world: World) -> None:
+    """A process dies after the switch-off statement and before its publish: the connector is signed out under the mark but still
+    on, and its owner was never told. A restarted process's scan finishes it (publishes, its consumer stops the connector) and tells
+    the owner."""
+    from unittest.mock import AsyncMock, patch
+
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    app, apps = world.apps["off"], CollectionNames.APPS.value
+    trs = "app.connectors.core.base.token_service.token_refresh_service"
+    await world.set_off({POLICY: "hide", "authType": "OAUTH", "isActive": True, REVOKED: None})
+    b = _striking_service(world.graph)
+
+    async def die(_connector_id: str) -> bool:
+        raise _Crash
+    b._send_app_disabled_event = AsyncMock(side_effect=die)
+    try:
+        with patch(f"{trs}.notify_connector_permissions_changed", new_callable=AsyncMock):
+            await b._switch_off(app, reason="refresh_token_invalid", rejected=RejectedCredential(refresh_token="new"))
+    except _Crash:
+        pass
+    stored = await world.graph.get_document(app, apps)
+    assert (stored.get("isAuthenticated"), stored.get("isActive")) == (False, True) and stored.get(REVOKED) is not None, stored
+    b._notify_switched_off.assert_not_awaited()
+
+    restarted, sent = _striking_service(world.graph), []
+    restarted._send_app_disabled_event = AsyncMock(side_effect=_consumer(world.graph, sent))
+    restarted._filter_authenticated_oauth_connectors = AsyncMock(return_value=[])
+    with patch(f"{trs}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        await restarted._refresh_org_tokens(world.org)
+    stored = await world.graph.get_document(app, apps)
+    assert (stored.get("isAuthenticated"), stored.get("isActive")) == (False, False) and stored.get(REVOKED) is not None, stored
+    assert sent == [app]
+    restarted._notify_switched_off.assert_awaited_once_with(app)
 
 
 async def check_a_reverted_off_restores_a_handoff_only_for_the_state_it_read(world: World) -> None:

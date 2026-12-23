@@ -1095,3 +1095,94 @@ async def test_a_switch_off_under_a_queued_mark_empties_this_process_queue_at_on
         await service._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(refresh_token="new"))
     assert graph.doc["isAuthenticated"] is False
     assert service._marks_to_take_back == {}
+
+
+@pytest.mark.asyncio
+async def test_a_direct_write_refused_after_a_sign_in_leaves_it_on_and_tells_no_one() -> None:
+    """Bus down: the switch-off statement lands, then a sign-in clears the mark before the direct isActive write. That write is
+    refused under the mark, so the connector stays on and signed in: no "switched off" notice, no deauthenticated line."""
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    graph = _StoredApp()
+    service = _with_stored_credentials(_refresh_service(graph), refresh_token="old")
+    service._send_app_disabled_event = AsyncMock(return_value=False)
+    service._notify_switched_off = AsyncMock(return_value=True)
+    write = graph.update_node_fields_if
+
+    async def sign_in_first(key: str, collection: str, updates: dict, conditions: list, *a: object, **k: object) -> bool:
+        if updates == {"isActive": False}:
+            graph.doc.update({CREDENTIALS_REVOKED_AT: None, "isAuthenticated": True})
+        return await write(key, collection, updates, conditions, *a, **k)
+
+    graph.update_node_fields_if = sign_in_first
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock), \
+         patch(f"{_REFRESH}.log_deauthenticated") as deauthenticated, patch(f"{_REFRESH}.log_event") as logged:
+        told = await service._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(refresh_token="old"))
+    assert told is False
+    assert (graph.doc["isAuthenticated"], graph.doc["isActive"], graph.doc.get(CREDENTIALS_REVOKED_AT)) == (True, True, None)
+    service._notify_switched_off.assert_not_awaited()
+    deauthenticated.assert_not_called()
+    assert logged.call_args.kwargs["reason"] == "mark_removed"
+
+
+@pytest.mark.asyncio
+async def test_a_direct_write_that_fails_is_not_reported_as_switched_off() -> None:
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    graph = _StoredApp()
+    service = _with_stored_credentials(_refresh_service(graph), refresh_token="old")
+    service._send_app_disabled_event = AsyncMock(return_value=False)
+    service._notify_switched_off = AsyncMock(return_value=True)
+    write = graph.update_node_fields_if
+
+    async def store_down_for_is_active(key: str, collection: str, updates: dict, conditions: list, *a: object, **k: object) -> bool:
+        if updates == {"isActive": False}:
+            raise ConnectionError("store blip")
+        return await write(key, collection, updates, conditions, *a, **k)
+
+    graph.update_node_fields_if = store_down_for_is_active
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock), \
+         patch(f"{_REFRESH}.log_deauthenticated") as deauthenticated, patch(f"{_REFRESH}.log_refresh_failure"):
+        told = await service._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(refresh_token="old"))
+    assert told is False
+    assert (graph.doc["isAuthenticated"], graph.doc["isActive"]) == (False, True)   # unfinished: the next scan finishes it
+    service._notify_switched_off.assert_not_awaited()
+    deauthenticated.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bus", [True, False])
+async def test_the_scan_finishes_a_switch_off_that_stopped_after_its_statement(bus: bool) -> None:
+    """A process stopped after the switch-off statement and before its publish: the connector is signed out under the mark but
+    still on. The next scan finishes it (publishes appDisabled, or writes isActive under the mark) and tells the owner."""
+    graph = _StoredApp()
+    graph.doc.update({"isAuthenticated": False, "isActive": True, CREDENTIALS_REVOKED_AT: 7})
+    service = _refresh_service(graph)
+    service._told_switched_off = {}
+    service._send_app_disabled_event = AsyncMock(return_value=bus)
+    service._notify_switched_off = AsyncMock(return_value=True)
+    await _scan(service, graph)
+    service._send_app_disabled_event.assert_awaited_once_with("c1")
+    assert graph.doc["isActive"] is (True if bus else False)      # with the bus up, its consumer writes isActive
+    service._notify_switched_off.assert_awaited_once_with("c1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", [
+    {"isAuthenticated": True, "isActive": True, CREDENTIALS_REVOKED_AT: 7},     # signed in (a strike's mark, not switched off yet)
+    {"isAuthenticated": False, "isActive": False, CREDENTIALS_REVOKED_AT: 7},   # switched off and finished
+    {"isAuthenticated": False, "isActive": True, CREDENTIALS_REVOKED_AT: None},  # signed out with no mark: not this switch-off's
+])
+async def test_the_scan_leaves_every_other_state_alone(state: dict) -> None:
+    graph = _StoredApp()
+    graph.doc.update(state)
+    service = _refresh_service(graph)
+    service._send_app_disabled_event = AsyncMock(return_value=True)
+    service._notify_switched_off = AsyncMock(return_value=True)
+    await _scan(service, graph)
+    service._send_app_disabled_event.assert_not_awaited()
+    service._notify_switched_off.assert_not_awaited()
