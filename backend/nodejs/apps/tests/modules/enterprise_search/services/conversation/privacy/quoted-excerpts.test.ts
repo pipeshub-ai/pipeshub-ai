@@ -130,6 +130,58 @@ describe('quoted words a reader is given', () => {
     expect(String(dana[0]?.content)).to.include('R says revenue grew')
   })
 
+  describe('where rows are judged record by record, with no label rule', () => {
+    const excerpt = 'def plan():\n"""\nCANARY-HERON\n"""\n\nreturn "CANARY-HERON"'
+    const quoting = `${HEADER}${excerpt}${FOOTER}Is this right?`
+    const inProject: ReaderSession = { _id: ROOM, orgId: ORG, userId: DANA, projectId: 'project-1', projectVisibility: 'project' }
+    const hidden = { redacted: true, reason: 'no_longer_accessible' }
+    /** The rows as `who` reads them; `closed`: they can't open what the answer used. */
+    const read = async (who: string, rows: ReaderRow[], chat: ReaderSession, closed = true) =>
+      (
+        await readerView(reader(who), chat, rows, {
+          deps: { ...depsOver(rows), labelRule: async () => false, rowsUpTo: async () => [] },
+          member: true,
+          perRecordView: async <M extends object>(list: M[]): Promise<M[]> =>
+            list.map((m) => (closed && (m as { messageType?: string }).messageType === 'bot_response' ? { ...m, content: '', answerHidden: hidden } : m)),
+        })
+      ).rows as Array<Record<string, unknown>>
+
+    for (const [how, chat] of [['shared by name', session], ['shared through its project', inProject]] as const) {
+      it(`${how}: a question that quotes an answer the reader can't see is its own words alone; its author keeps it whole`, async () => {
+        const rows = [answer('return "CANARY-HERON"'), question(quoting)]
+        const bob = await read(BOB, rows, chat)
+        expect(JSON.stringify(bob)).to.not.include('CANARY')
+        expect(bob[1]?.content).to.equal('Is this right?')
+        expect((await read(DANA, rows, chat, false))[1]?.content).to.equal(quoting)
+      })
+    }
+
+    it('a quote of an answer the reader may see is left out as well', async () => {
+      const [a, q] = await read(CAROL, [answer('return "CANARY-HERON"'), question(quoting)], session, false)
+      expect(a?.content).to.include('CANARY')
+      expect(q?.content).to.equal('Is this right?')
+    })
+
+    it("the chat's owner reads a question of whoever had the chat before without its quote", async () => {
+      for (const named of [{ authorUserId: BOB }, { authorUserId: undefined, requestedBy: BOB }, { authorUserId: undefined, senderId: BOB }]) {
+        const [q] = await read(DANA, [question(quoting, BOB, named)], session)
+        expect(q?.content, JSON.stringify(named)).to.equal('Is this right?')
+      }
+    })
+
+    it('a note is read without its quote, and a row read with no id too', async () => {
+      const note = question(quoting, DANA, { messageType: 'note' })
+      const { _id, ...noId } = question(quoting)
+      const rows = await read(BOB, [note, noId], session)
+      expect(rows.map((r) => r.content)).to.deep.equal(['Is this right?', 'Is this right?'])
+    })
+
+    it('a quote that never closes leaves nothing', async () => {
+      const [q] = await read(BOB, [question(`${HEADER}CANARY-HERON`)], session)
+      expect(q?.content).to.equal('')
+    })
+  })
+
   it('a reply excerpt of a question that still opens with a quote is withheld from every reader, its author included', async () => {
     const quoting = question(`${HEADER}R says revenue grew${FOOTER}Why?`)
     const stored = 'Quoted excerpt: """ R says revenue grew """ Why?'
