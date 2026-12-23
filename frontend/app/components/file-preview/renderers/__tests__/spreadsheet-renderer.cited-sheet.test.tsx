@@ -57,6 +57,34 @@ describe('a spreadsheet citation opens on its own sheet', () => {
   });
 });
 
+describe('dates and times', () => {
+  async function show(bytes: ArrayBuffer | Uint8Array, fileName: string) {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => bytes })));
+    const { container } = render(<Theme><SpreadsheetRenderer fileUrl="blob:x" fileName={fileName} /></Theme>);
+    await waitFor(() => expect(screen.getByText('Order')).toBeTruthy());
+    return Array.from(container.querySelectorAll('tbody td')).map((cell) => cell.textContent);
+  }
+
+  it('shows a workbook cell in its own format, a short date with the year first, and never machine text', async () => {
+    const ws = XLSX.utils.aoa_to_sheet([['Order', 'Day', 'At', 'Share', 'Sent'], [46085, 46085, 0.385417, 0.12, 46085.5]]);
+    Object.assign(ws.A2, { z: 'dd/mm/yyyy' });
+    Object.assign(ws.B2, { z: 'm/d/yy' });
+    Object.assign(ws.C2, { z: 'hh:mm' });
+    Object.assign(ws.D2, { z: '0%' });
+    Object.assign(ws.E2, { z: 'dd.mm.yyyy hh:mm' });
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Orders');
+    const cells = await show(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), 'orders.xlsx');
+    expect(cells).toEqual(expect.arrayContaining(['04/03/2026', '2026-03-04', '09:15', '12%', '2026-03-04 12:00']));
+  });
+
+  it('shows a CSV as it is written', async () => {
+    const csv = 'Order,Day,At,Code\n2026-03-04,12/11/2026,09:15,007\n';
+    const cells = await show(new TextEncoder().encode(csv), 'orders.csv');
+    expect(cells).toEqual(expect.arrayContaining(['2026-03-04', '12/11/2026', '09:15', '007']));
+  });
+});
+
 describe('a citation that names no place (a whole-file summary)', () => {
   it('opens the first sheet at the top and marks no row', async () => {
     const bytes = workbook();

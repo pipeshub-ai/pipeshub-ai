@@ -26,12 +26,15 @@ const XLSX_READ_OPTIONS = {
   cellFormula: false,
   cellHTML: false,
   cellStyles: false,
-  cellText: false,
+  cellText: true,
   cellDates: true,
+  // The short date follows the reader's region in Excel; without one, write it so day and month cannot be mixed up.
+  dateNF: 'yyyy-mm-dd',
   cellNF: false,
   sheetStubs: false,
   WTF: false,
-  raw: false,
+  // A CSV holds text only: show it as written.
+  raw: true,
   dense: false,
 };
 
@@ -170,6 +173,17 @@ function formatCellValue(value: unknown): string {
   return String(value).trim();
 }
 
+/** What the cell shows in its own format; a date whose format the parser cannot read, such as `dd.mm.yyyy`, as ISO. */
+function cellText(cell: XLSX.CellObject | undefined): string {
+  if (cell?.w) return cell.w;
+  const value = cell?.v;
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const iso = value.toISOString();
+    return iso.endsWith('T00:00:00.000Z') ? iso.slice(0, 10) : iso.slice(0, 16).replace('T', ' ');
+  }
+  return value?.toString().trim() ?? '';
+}
+
 function colLetter(index: number): string {
   let result = '';
   let n = index;
@@ -221,7 +235,7 @@ function processWorkbook(workbook: XLSX.WorkBook): { data: WorkbookData; sheets:
     for (const colIndex of visibleColumns) {
       const addr = XLSX.utils.encode_cell({ r: headerRowIndex, c: colIndex });
       const cell = worksheet[addr];
-      headers.push(cell?.w || cell?.v?.toString() || `Column ${colIndex + 1}`);
+      headers.push(cellText(cell) || `Column ${colIndex + 1}`);
     }
 
     // Count total visible data rows (excl. header and hidden rows) before capping.
@@ -251,7 +265,7 @@ function processWorkbook(workbook: XLSX.WorkBook): { data: WorkbookData; sheets:
         const colIndex = visibleColumns[i];
         const addr = XLSX.utils.encode_cell({ r: rowIndex, c: colIndex });
         const cell = worksheet[addr];
-        rowData[`__col_${i}`] = cell?.w || cell?.v?.toString().trim() || '';
+        rowData[`__col_${i}`] = cellText(cell);
       }
 
       data.push(rowData);
