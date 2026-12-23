@@ -89,6 +89,7 @@ const LOCAL_REPO_PUSH_PATH =
   /^\/api\/v1\/local-repos\/[^/]+\/(files|manifest)\/?$/i;
 // The license install route matches the same way.
 const LICENSE_INSTALL_PATH = /^\/api\/v1\/license\/?$/i;
+const AGENTS_LIST_PATH = /^\/api\/v1\/agents\/?$/i;
 
 // Field paths are built from the request's own keys, so only plain names are
 // repeated back; anything else (a key that is itself markup) is not echoed.
@@ -643,13 +644,18 @@ export const xssSanitizationMiddleware = (
 
     // Validate query parameters
     if (req.query && typeof req.query === 'object' && !Array.isArray(req.query)) {
-      validateNoXSS(req.query, 'query');
+      // The agents list only compares `search` with names, descriptions and tags: `<b>` or `onboarding=2026`
+      // is a word that finds nothing, not a bad request.
+      const { search, ...others } = req.query;
+      const freeSearch =
+        search !== undefined && AGENTS_LIST_PATH.test(req.path);
+      const checked = freeSearch ? others : req.query;
+      validateNoXSS(checked, 'query');
       // After validation passes, sanitize to ensure clean data
-      req.query = sanitizeValue(
-        req.query,
-        undefined,
-        budget,
-      ) as typeof req.query;
+      req.query = {
+        ...(sanitizeValue(checked, undefined, budget) as typeof req.query),
+        ...(freeSearch && { search }),
+      };
     }
 
     // Validate route parameters

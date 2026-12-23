@@ -130,6 +130,9 @@ const modelFieldsSchema = {
   reasoningEffort: z.enum(REASONING_EFFORT_VALUES).optional(),
 };
 
+/** The most actions one turn may name. */
+const MAX_TURN_TOOLS = 1024;
+
 /** Execution-context fields shared by every stream/regenerate body schema. */
 const contextFieldsSchema = {
   timezone: z
@@ -144,7 +147,13 @@ const contextFieldsSchema = {
       ),
     )
     .optional(),
-  tools: z.array(z.string().min(1)).optional(),
+  // Refused here, before the turn is stored; the query service refuses the same number (`_MAX_TOOLS`).
+  tools: z
+    .array(z.string().min(1))
+    .max(MAX_TURN_TOOLS, {
+      error: `Too many actions: maximum ${String(MAX_TURN_TOOLS)} actions are allowed per request.`,
+    })
+    .optional(),
   // AG-UI is the only supported wire protocol (see
   // utils/agui.ts::resolveProtocol, which always resolves to `agui`
   // regardless of this field). Kept accepted-but-inert for callers still
@@ -630,7 +639,15 @@ export const cancelAgentConversationStreamParamsSchema =
     body: cancelRunBodySchema,
   });
 
-/** Schema for GET /:agentKey/conversations/:conversationId — fetch one agent conversation with message pagination/filtering. */
+/** The messages of one conversation are paged, not filtered: a filter is refused rather than ignored. Empty is not sent. */
+const messageFilterNotOffered = z
+  .literal('', {
+    error:
+      'Filtering the messages of a conversation is not supported. Remove startDate, endDate and messageType, and use page and limit.',
+  })
+  .optional();
+
+/** Schema for GET /:agentKey/conversations/:conversationId — fetch one agent conversation with message pagination. */
 export const getAgentConversationByIdSchema = z.object({
   params: z.object({
     ...agentKeyParam,
@@ -647,41 +664,9 @@ export const getAgentConversationByIdSchema = z.object({
       .string()
       .optional()
       .transform((value) => (value === 'asc' ? 'asc' : 'desc')),
-    startDate: z
-      .preprocess(
-        (value) => (value === '' ? undefined : value),
-        z.string().optional(),
-      )
-      .refine(
-        (value) => !value || !isNaN(new Date(value).getTime()),
-        'Invalid start date format',
-      ),
-    endDate: z
-      .preprocess(
-        (value) => (value === '' ? undefined : value),
-        z.string().optional(),
-      )
-      .refine(
-        (value) => !value || !isNaN(new Date(value).getTime()),
-        'Invalid end date format',
-      ),
-    messageType: z
-      .preprocess(
-        (value) => (value === '' ? undefined : value),
-        z.string().optional(),
-      )
-      .refine(
-        (value) =>
-          !value ||
-          [
-            'user_query',
-            'bot_response',
-            'error',
-            'feedback',
-            'system',
-          ].includes(value),
-        'Invalid message type. Must be one of: user_query, bot_response, error, feedback, system',
-      ),
+    startDate: messageFilterNotOffered,
+    endDate: messageFilterNotOffered,
+    messageType: messageFilterNotOffered,
   }),
 });
 
@@ -1295,22 +1280,7 @@ export const listAgentsQuerySchema = z.object({
       .trim()
       .min(1)
       .max(1000, { message: 'Search parameter too long (max 1000 characters)' })
-      .optional()
-      .superRefine((value, ctx) => {
-        if (!value) {
-          return;
-        }
-
-        try {
-          validateNoXSS(value, 'search parameter');
-          validateNoFormatSpecifiers(value, 'search parameter');
-        } catch (error: any) {
-          ctx.addIssue({
-            code: 'custom',
-            message: error.message,
-          });
-        }
-      }),
+      .optional(),
     sort_by: z
       .string()
       .trim()

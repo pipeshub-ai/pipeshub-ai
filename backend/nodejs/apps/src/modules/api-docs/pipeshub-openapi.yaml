@@ -16,7 +16,7 @@ info:
     ## Behaviour common to every route
     App-level middleware runs before any router, so the following applies to every operation below, before authentication, unless an exception is named.
 
-    **Markup filter.** A query value, or any string in a JSON or form-encoded body, that looks like markup is refused with `400 HTTP_BAD_REQUEST`. The message names where the value was, for example `HTML tags, scripts, and XSS content are not allowed in the field "name".` or `... in the query parameter "search".` (a field name that is not a plain identifier path reads `the request`), and says what counted: text in angle brackets such as `<id>` counts as an HTML tag, an encoded script tag counts, or script content such as `onclick=`, `javascript:` or `data:text/html` counts. A string over 100,000 characters is refused as too long instead: `The value of the field "name" is too long: it has more than 100,000 characters, the most a value may have. Please shorten it and try again.` It looks for an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), and any string longer than 100,000 characters. A string the filter lets through is rewritten before the route sees it: the filter trims surrounding whitespace, drops a lone `<` together with everything after it (`a < b` arrives as `a`), and escapes `>` as `&gt;`. POST and PUT under `/agents/`, `/conversations/`, `/connectors` and `/api-toolsets`, and POST, PUT and PATCH under `/skills`, skip the filter. So does the question of a search: the `query` string of a JSON body sent to `POST /search` or `POST /retrieve` is neither checked nor rewritten, unless it is longer than 100,000 characters. On `POST /mcp`, the same holds for the free-text argument of a chat or search tool call and for each `citations[].quote` of a `pipeshub_show_citations` call, which is text copied from a record (a Slack message's `<!here>` included).
+    **Markup filter.** A query value, or any string in a JSON or form-encoded body, that looks like markup is refused with `400 HTTP_BAD_REQUEST`. The message names where the value was, for example `HTML tags, scripts, and XSS content are not allowed in the field "name".` or `... in the query parameter "search".` (a field name that is not a plain identifier path reads `the request`), and says what counted: text in angle brackets such as `<id>` counts as an HTML tag, an encoded script tag counts, or script content such as `onclick=`, `javascript:` or `data:text/html` counts. A string over 100,000 characters is refused as too long instead: `The value of the field "name" is too long: it has more than 100,000 characters, the most a value may have. Please shorten it and try again.` It looks for an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), and any string longer than 100,000 characters. A string the filter lets through is rewritten before the route sees it: the filter trims surrounding whitespace, drops a lone `<` together with everything after it (`a < b` arrives as `a`), and escapes `>` as `&gt;`. POST and PUT under `/agents/`, `/conversations/`, `/connectors` and `/api-toolsets`, and POST, PUT and PATCH under `/skills`, skip the filter. So does the question of a search: the `query` string of a JSON body sent to `POST /search` or `POST /retrieve` is neither checked nor rewritten, unless it is longer than 100,000 characters. Nor is the `search` of `GET /agents`, which is only compared with names, descriptions and tags. On `POST /mcp`, the same holds for the free-text argument of a chat or search tool call and for each `citations[].quote` of a `pipeshub_show_citations` call, which is text copied from a record (a Slack message's `<!here>` included).
 
     **Body parsers.** `application/json` bodies (up to 10 MB, 5 MB on `/mcp`) and `application/x-www-form-urlencoded` bodies (up to 100 KB and 1000 fields) are parsed for every method. A JSON body that does not parse or whose top level is not an object or an array (a bare string, number, `true`, `false` or `null`), or a body shorter or longer than its `Content-Length`, is answered `400 HTTP_BAD_REQUEST` (`The request body is not valid JSON.`, `The request body does not match its Content-Length.`), a body past these limits `413 HTTP_PAYLOAD_TOO_LARGE`, and an unsupported content encoding or character set `415 HTTP_UNSUPPORTED_MEDIA_TYPE`; a JSON body over 5 MB on `/mcp` gets its `413` as a JSON-RPC error (see `POST /mcp`). Form values arrive as text and the request validators do not convert them, so a number, a boolean or a free-form object sent form-encoded is refused (`400 VALIDATION_ERROR`) or read as a string. A list sent form-encoded is read as a list only when its key repeats, so a single value or an empty list cannot be sent. The form media type is therefore listed only on operations whose body is a flat object of text fields: every value a string (string enums included), with no lists or nested objects.
 
@@ -14327,6 +14327,7 @@ components:
           example: "2026-04-12T16:00:00+05:30"
         tools:
           type: array
+          maxItems: 1024
           items:
             type: string
             minLength: 1
@@ -14411,7 +14412,10 @@ components:
             the turn the server names the run itself (the `runId` in the
             stream's `conversation_created` and `RUN_STARTED` frames), and
             either id stops it. The same request sent again with the same
-            `runId` is the same turn, not a second one. It is scoped to the
+            `runId` is the same turn, not a second one: for an hour it is
+            refused with `409`, unless the durable harness
+            serves the turn. A request that was itself refused leaves its
+            `runId` free. It is scoped to the
             caller: another user or org sending the same value gets a turn of
             its own and can stop nothing of yours.
         reasoningEffort:
@@ -14818,6 +14822,7 @@ components:
             offset). Sent alongside `timezone` for time-aware answers.
         tools:
           type: array
+          maxItems: 1024
           items:
             type: string
             minLength: 1
@@ -14897,7 +14902,10 @@ components:
             the turn the server names the run itself (the `runId` in the
             stream's `conversation_created` and `RUN_STARTED` frames), and
             either id stops it. The same request sent again with the same
-            `runId` is the same turn, not a second one. It is scoped to the
+            `runId` is the same turn, not a second one: for an hour it is
+            refused with `409`, unless the durable harness
+            serves the turn. A request that was itself refused leaves its
+            `runId` free. It is scoped to the
             caller: another user or org sending the same value gets a turn of
             its own and can stop nothing of yours.
         reasoningEffort:
@@ -15085,6 +15093,7 @@ components:
           example: "2026-05-11T15:43:21+05:30"
         tools:
           type: array
+          maxItems: 1024
           items:
             type: string
             minLength: 1
@@ -15125,7 +15134,10 @@ components:
             the turn the server names the run itself (the `runId` in the
             stream's `conversation_created` and `RUN_STARTED` frames), and
             either id stops it. The same request sent again with the same
-            `runId` is the same turn, not a second one. It is scoped to the
+            `runId` is the same turn, not a second one: for an hour it is
+            refused with `409`, unless the durable harness
+            serves the turn. A request that was itself refused leaves its
+            `runId` free. It is scoped to the
             caller: another user or org sending the same value gets a turn of
             its own and can stop nothing of yours.
 
@@ -15275,6 +15287,7 @@ components:
           example: "2026-04-12T16:00:00+05:30"
         tools:
           type: array
+          maxItems: 1024
           items:
             type: string
             minLength: 1
@@ -15354,7 +15367,10 @@ components:
             the turn the server names the run itself (the `runId` in the
             stream's `conversation_created` and `RUN_STARTED` frames), and
             either id stops it. The same request sent again with the same
-            `runId` is the same turn, not a second one. It is scoped to the
+            `runId` is the same turn, not a second one: for an hour it is
+            refused with `409`, unless the durable harness
+            serves the turn. A request that was itself refused leaves its
+            `runId` free. It is scoped to the
             caller: another user or org sending the same value gets a turn of
             its own and can stop nothing of yours.
 
@@ -15571,6 +15587,7 @@ components:
             offset). Sent alongside `timezone` for time-aware answers.
         tools:
           type: array
+          maxItems: 1024
           items:
             type: string
             minLength: 1
@@ -15650,7 +15667,10 @@ components:
             the turn the server names the run itself (the `runId` in the
             stream's `conversation_created` and `RUN_STARTED` frames), and
             either id stops it. The same request sent again with the same
-            `runId` is the same turn, not a second one. It is scoped to the
+            `runId` is the same turn, not a second one: for an hour it is
+            refused with `409`, unless the durable harness
+            serves the turn. A request that was itself refused leaves its
+            `runId` free. It is scoped to the
             caller: another user or org sending the same value gets a turn of
             its own and can stop nothing of yours.
         reasoningEffort:
@@ -57036,6 +57056,7 @@ paths:
             Also a run that ended on the error answer `needs_reconciliation` (a tool action
             must be reconciled by an admin before the run can go on); that answer is saved
             with status `Failed` and the response carries `X-Conversation-Id`.
+            Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           content:
             application/json:
               schema:
@@ -57304,7 +57325,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: The `projectId` names an archived project (`HTTP_CONFLICT`); unarchive it to start chats in it. Returned before the SSE stream opens.
+          description: |
+            The `projectId` names an archived project (`HTTP_CONFLICT`); unarchive it to start chats in it. Returned before the SSE stream opens.
+            Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           content:
             application/json:
               schema:
@@ -59922,6 +59945,7 @@ paths:
             A tool action must be reconciled by an admin before the run can
             go on: the run ended on that error answer (`needs_reconciliation`),
             which is saved as the conversation's last message with status `Failed`.
+            Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -60183,6 +60207,12 @@ paths:
             Answered before the stream opens when the conversation does not
             exist, is deleted, belongs to another user or is an agent
             conversation (`HTTP_NOT_FOUND`, "Conversation not found").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Returned before the SSE stream opens when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           content:
             application/json:
               schema:
@@ -61477,6 +61507,7 @@ paths:
             byte (`error.code`): `HTTP_AGENT_HARNESS_REGENERATE_NOT_LAST`
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
+            Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           content:
             application/json:
               schema:
@@ -65405,13 +65436,12 @@ paths:
             type: string
             minLength: 1
             maxLength: 1000
-            pattern: '^(?![\s\S]*?(?:(?<!\w)%(?:\d{1,10}\$)?[#0\-+ ]{0,10}(?:\d{1,10})?(?:\.\d{1,10})?(?:h{1,2}|l{1,2}|L|z|j|t)?[nsxXp]|<[^>]{0,10000}>))[\s\S]*?\S'
+            pattern: '\S'
           description: |
             Case-insensitive search across agent name, description, and tags.
             Leading/trailing whitespace is trimmed; a blank value is refused with
-            `VALIDATION_ERROR`, and so is a printf-style format specifier (`%s`,
-            `%x`, ...). Markup (HTML tags, `javascript:`, event handlers) is
-            refused with `HTTP_BAD_REQUEST` by the sanitizer every route runs.
+            `VALIDATION_ERROR`. Any other text is taken as it is, `<b>` or `50 %x`
+            included.
         - in: query
           name: sort_by
           required: false
@@ -65480,11 +65510,11 @@ paths:
                       hasPrev: false
         '400':
           description: |
-            Validation failed for one or more query params (`VALIDATION_ERROR`), or
-            `search` carries markup (`HTTP_BAD_REQUEST`). A `400` from the query service
+            Validation failed for one or more query params (`VALIDATION_ERROR`).
+            A `400` from the query service
             (for example "User email is missing") keeps its status and its words.
 
-            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+            Also returned, before authentication, when a query value other than `search`, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
               schema:
@@ -67331,6 +67361,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: This `runId` was already sent (`HTTP_CONFLICT`); send a new one. Returned before the SSE stream opens.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '424':
           $ref: '#/components/responses/SetupRequired'
         '503':
@@ -67484,6 +67520,12 @@ paths:
             (`HTTP_NOT_FOUND`, "Conversation not found"); where the agent harness
             serves the chat, also when no agent with this key is one the caller
             may use (`HTTP_NOT_FOUND`, "Agent not found").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Returned before the SSE stream opens when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           content:
             application/json:
               schema:
@@ -67719,6 +67761,7 @@ paths:
             byte (`error.code`): `HTTP_AGENT_HARNESS_REGENERATE_NOT_LAST`
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
+            Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           content:
             application/json:
               schema:
@@ -68205,6 +68248,7 @@ paths:
             A tool action must be reconciled by an admin before the run can
             go on: the run ended on that error answer (`needs_reconciliation`),
             which is saved as the conversation's last message with status `Failed`.
+            Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -69209,6 +69253,9 @@ paths:
 
         - `page`: Page number (default: 1)
         - `limit`: Messages per page (default: 20, max: 100)
+
+        The messages cannot be filtered: `startDate`, `endDate` and
+        `messageType` are refused with `400`.
       operationId: getAgentConversationById
       x-pipeshub-sdk: true
       security:
@@ -69256,32 +69303,6 @@ paths:
           schema:
             type: string
             default: desc
-        - name: startDate
-          in: query
-          description: |
-            Filter messages created on or after this date, as an ISO 8601 date
-            or date-time. The validator accepts any string JavaScript `Date` can
-            parse (so also forms like `May 1 2020` or `2999/01/01`); one it
-            cannot parse returns HTTP 400. An empty value is read as not sent.
-          schema:
-            type: string
-            pattern: '^$|^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$'
-        - name: endDate
-          in: query
-          description: |
-            Filter messages created on or before this date, as an ISO 8601 date
-            or date-time. The validator accepts any string JavaScript `Date` can
-            parse (so also forms like `May 1 2020` or `2999/01/01`); one it
-            cannot parse returns HTTP 400. An empty value is read as not sent.
-          schema:
-            type: string
-            pattern: '^$|^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$'
-        - name: messageType
-          in: query
-          description: Filter messages by type. An empty value is read as not sent.
-          schema:
-            type: string
-            enum: ['', user_query, bot_response, error, feedback, system]
       responses:
         '200':
           description: Agent conversation detail
@@ -69609,6 +69630,7 @@ paths:
             A run that ended on the error answer `needs_reconciliation` (a tool action
             must be reconciled by an admin before the run can go on); that answer is saved
             with status `Failed` and the response carries `X-Conversation-Id`.
+            Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
           content:
             application/json:
               schema:
