@@ -69,6 +69,18 @@ async def test_a_failed_excel_table_summary_falls_back_with_one_text_free_line(c
     assert_text_free(caplog.records, *SENTINELS)
 
 
+async def test_a_refused_key_alerts_once_and_its_repeated_table_summaries_warn(caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    parser = CSVParser(config_service=None)
+    parser._call_llm = AsyncMock(side_effect=[openai_error(401), openai_error(401)])  # one error per call, as in use
+
+    for _ in range(2):
+        await parser.get_table_summary(MagicMock(), [{"name": "a"}])
+
+    lines = [r for r in caplog.records if r.getMessage() == "table_summary.failed"]
+    assert [(r.error_class, r.levelno) for r in lines] == [("misconfigured", logging.ERROR), ("misconfigured", logging.WARNING)]
+
+
 def _vlm(monkeypatch: pytest.MonkeyPatch, invoke: AsyncMock, pages: int = 1) -> VLMOCRStrategy:
     monkeypatch.setattr(vlm_module, "get_llm_gateway", lambda: SimpleNamespace(invoke=invoke))
     strategy = VLMOCRStrategy(logging.getLogger("test.vlm"), MagicMock())

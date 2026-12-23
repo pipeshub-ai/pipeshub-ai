@@ -145,3 +145,17 @@ async def test_mg9_the_cli_runs_the_migration_and_prints_its_report(capsys: pyte
     assert _instances(graph)["ts-1"] == "jira-1"
     assert await main(["--revert"], stores) == 0
     assert _instances(graph)["ts-1"] is None
+
+
+async def test_mg10_an_entry_another_process_adds_meanwhile_stays_in_the_ledger() -> None:
+    graph, config = _world()
+    update = config.update_config
+
+    async def other_process_first(key: str, mutate: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        if not config.values.get(LEDGER_PATH):
+            config.values[LEDGER_PATH] = {"applied": [{"toolsetKey": "ts-other"}]}
+        return await update(key, mutate, **kwargs)
+
+    config.update_config = other_process_first  # type: ignore[method-assign]
+    await _migration(graph, config).apply()
+    assert [e["toolsetKey"] for e in config.values[LEDGER_PATH]["applied"]] == ["ts-other", "ts-1"]

@@ -9,7 +9,10 @@ import {
 import { orgLifecycle } from '../org-lifecycle';
 import { Logger } from '../services/logger.service';
 import { AuthenticatedServiceRequest, AuthenticatedUserRequest } from './types';
-import { AuthTokenService } from '../services/authtoken.service';
+import {
+  AuthTokenService,
+  unverifiedClaims,
+} from '../services/authtoken.service';
 import { inject, injectable } from 'inversify';
 import {
   getActivityRepository,
@@ -130,7 +133,7 @@ export class AuthMiddleware {
       }
 
       // peek at the token payload to determine token type
-      const rawDecoded = jwt.decode(token) as Record<string, any> | null;
+      const rawDecoded = unverifiedClaims(token);
 
       if (!this.isOAuthToken(rawDecoded)) {
         // authenticate regular token
@@ -534,7 +537,9 @@ export class AuthMiddleware {
             if (activityTimestamp > tokenIssuedAt) {
               throw authRefusal(
                 new UnauthorizedError(
-                  'Password reset link expired, please request for a new link',
+                  scope === TokenScopes.VALIDATE_EMAIL
+                    ? 'This email link was already used or has expired. Sign in, and if your email address has not changed, ask for the change again from your profile.'
+                    : 'Password reset link expired, please request for a new link',
                 ),
                 'link_used',
               );

@@ -5,6 +5,8 @@ import { useTranslation } from 'react-i18next';
 import { Box, Button, Code, Flex, Link as RadixLink, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Link } from '@/lib/navigation';
+import { Fold } from '@/app/components/ui/fold';
+import { SettingsSection } from '../../components/settings-section';
 import { useToastStore } from '@/lib/store/toast-store';
 import { i18n } from '@/lib/i18n';
 import { engineName } from '../../ai-accounts/access-copy';
@@ -63,7 +65,7 @@ const MARKS: Readonly<Record<SetupState, { icon: string; color: string }>> = {
 
 /**
  * ENGINE-SETUP for an org admin: one row per check, each failing one with its own fix, and Re-check, which asks the
- * server anew and updates the rows in place. Once every check passes it folds to one green line.
+ * server anew and updates the rows in place. Once every check passes it folds to one green line that opens the rows.
  */
 export function EngineSetupChecklist({
   setup,
@@ -92,63 +94,64 @@ export function EngineSetupChecklist({
   };
 
   const recheckButton = (
-    <Button type="button" size="1" variant="soft" disabled={checking} onClick={() => void recheck()} data-testid="engine-setup-recheck">
+    <Button type="button" size="1" variant="soft" color="gray" disabled={checking} onClick={() => void recheck()} data-testid="engine-setup-recheck">
       <MaterialIcon name="refresh" size={14} />
       {t(checking ? 'aiAccounts.codingEngine.setup.rechecking' : 'aiAccounts.codingEngine.setup.recheck')}
     </Button>
   );
 
-  if (setup.ready && !open) {
-    return (
-      <Flex align="center" gap="2" wrap="wrap" data-testid="engine-setup-ready" style={{ minHeight: 32 }}>
-        <MaterialIcon name="check_circle" size={16} color="var(--green-11)" />
-        <Text size="2" style={{ color: 'var(--green-11)' }}>
-          {t('aiAccounts.codingEngine.setup.ready', { engines: engineList(setup.readyEngines) })}
-        </Text>
-        <Button type="button" size="1" variant="ghost" onClick={() => setOpen(true)}>
-          {t('aiAccounts.codingEngine.setup.showChecks')}
-        </Button>
-      </Flex>
-    );
-  }
-
-  return (
-    <Box
-      id="engine-setup"
-      role="region"
-      aria-labelledby="engine-setup-title"
-      data-testid="engine-setup-checklist"
-      style={{ border: '1px solid var(--gray-a5)', borderRadius: 'var(--radius-2)', padding: 'var(--space-3)', maxWidth: 720 }}
-    >
-      <Flex align="center" justify="between" gap="3" wrap="wrap">
-        <Flex align="baseline" gap="2">
-          <Text id="engine-setup-title" size="2" weight="bold">
-            {t('aiAccounts.codingEngine.setup.title')}
-          </Text>
-          <Text size="1" color="gray" data-testid="engine-setup-count">
-            {t('aiAccounts.codingEngine.setup.count', { ok, total })}
-          </Text>
-        </Flex>
-        <Flex align="center" gap="2">
-          {setup.ready && (
-            <Button type="button" size="1" variant="ghost" onClick={() => setOpen(false)}>
-              {t('aiAccounts.codingEngine.setup.hideChecks')}
-            </Button>
-          )}
-          {recheckButton}
-        </Flex>
-      </Flex>
+  const checklist = (
+    <Box data-testid="engine-setup-checklist">
       {failed && (
-        <Text as="p" size="1" role="alert" style={{ color: 'var(--red-11)', marginTop: 'var(--space-2)' }}>
+        <Text as="p" size="1" role="alert" mb="3" style={{ color: 'var(--red-11)' }}>
           {t('aiAccounts.codingEngine.setup.recheckFailed')}
         </Text>
       )}
-      <Flex direction="column" gap="3" style={{ marginTop: 'var(--space-3)' }} aria-live="polite">
+      <div className="hairline-rows" aria-live="polite">
         {setup.checks.map((check) => (
           <CheckRow key={check.id} check={check} />
         ))}
-      </Flex>
+      </div>
     </Box>
+  );
+  const title = t('aiAccounts.codingEngine.setup.title');
+
+  return (
+    <div id="engine-setup" role="region" aria-label={title}>
+      {setup.ready ? (
+        <SettingsSection>
+          <div>
+            <Flex align="center" gap="2" wrap="wrap" data-testid="engine-setup-ready" style={{ minHeight: 32 }}>
+              <MaterialIcon name="check_circle" size={16} color="var(--green-11)" />
+              <Text size="2" style={{ color: 'var(--green-11)', flex: 1, minWidth: 0 }}>
+                {t('aiAccounts.codingEngine.setup.ready', { engines: engineList(setup.readyEngines) })}
+              </Text>
+              {open && recheckButton}
+              <Button type="button" size="1" variant="soft" color="gray" aria-expanded={open} onClick={() => setOpen(!open)}>
+                {t(open ? 'aiAccounts.codingEngine.setup.hideChecks' : 'aiAccounts.codingEngine.setup.showChecks')}
+              </Button>
+            </Flex>
+            <Fold open={open}>
+              <Box pt="4">{checklist}</Box>
+            </Fold>
+          </div>
+        </SettingsSection>
+      ) : (
+        <SettingsSection
+          title={title}
+          rightAction={
+            <Flex align="center" gap="3">
+              <Text size="1" color="gray" data-testid="engine-setup-count">
+                {t('aiAccounts.codingEngine.setup.count', { ok, total })}
+              </Text>
+              {recheckButton}
+            </Flex>
+          }
+        >
+          {checklist}
+        </SettingsSection>
+      )}
+    </div>
   );
 }
 
@@ -171,16 +174,20 @@ function CheckRow({ check }: { check: SetupCheck }) {
       <Box style={{ paddingTop: 2 }}>
         <MaterialIcon name={mark.icon} size={16} color={mark.color} label={stateLabel(check.state)} />
       </Box>
-      <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>
-        <Text size="2" weight="medium">
-          {setupCheckName(check.id)}
-        </Text>
-        {line && (
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
-            {line}
+      <Flex direction={{ initial: 'column', sm: 'row' }} gap={{ initial: '1', sm: '4' }} style={{ flex: 1, minWidth: 0 }}>
+        <Box width={{ initial: 'auto', sm: '200px' }} flexShrink="0">
+          <Text size="2" weight="medium">
+            {setupCheckName(check.id)}
           </Text>
+        </Box>
+        {line && (
+          <Flex direction="column" gap="2" style={{ flex: 1, minWidth: 0 }}>
+            <Text size="1" style={{ color: 'var(--slate-11)', lineHeight: '20px' }}>
+              {line}
+            </Text>
+            {check.state === 'action_needed' && check.fix && <Fix check={check.id} fix={check.fix} />}
+          </Flex>
         )}
-        {check.state === 'action_needed' && check.fix && <Fix check={check.id} fix={check.fix} />}
       </Flex>
     </Flex>
   );
@@ -212,7 +219,7 @@ function Fix({ check, fix }: { check: SetupCheckId; fix: SetupFix }) {
         <Code size="1" variant="soft" style={{ wordBreak: 'break-all' }}>
           {fix.value}
         </Code>
-        <Button type="button" size="1" variant="soft" onClick={() => void copy()}>
+        <Button type="button" size="1" variant="soft" color="gray" onClick={() => void copy()}>
           <MaterialIcon name="content_copy" size={14} />
           {t('aiAccounts.codingEngine.setup.copyCommand')}
         </Button>

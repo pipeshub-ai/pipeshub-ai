@@ -120,12 +120,14 @@ class ChatState(TypedDict):
     project_tools_selected: bool  # A project chat whose tools are the ones enabled on the project
     timezone: str | None  # User's timezone (e.g., "America/New_York")
     current_time: str | None  # Current time in user's timezone (ISO 8601)
+    admitted_on: str | None  # The UTC day a durable run was admitted; None outside one
     locale: str | None  # G-52: the person's locale (BCP 47), which sets the answer's language
     apps: list[str] | None  # List of app IDs to search in (extracted from knowledge array)
     kb: list[str] | None  # List of KB app IDs to search in (extracted from knowledge array)
     agent_knowledge: list[dict[str, Any]] | None
     picked_source_ids: list[str] | None  # The sources the request picked (`named_sources.picked_source_ids`)
     agent_skills: list[str] | None  # Names of skills explicitly assigned to this agent (AGENT_HAS_SKILL edges) — see AgentContext.agent_skills
+    agent_owner_key: str | None  # Graph user key of the agent's owner; assigned skills load only while the owner can see them
     connector_configs: dict[str, Any] | None  # Per-connector sync/indexing filter values from etcd (route pre-fetch)
     has_knowledge: bool  # Whether the agent has real knowledge sources configured (excludes NO_KB_SELECTED sentinel)
     # connector_instances: Deprecated - use toolsets instead
@@ -708,6 +710,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "project_tools_selected": project_tools_selected,
         "timezone": timezone,
         "current_time": current_time,
+        "admitted_on": chat_query.get("admittedOn"),
         "locale": locale,
         "apps": apps,  # Extracted from knowledge connector IDs
         "kb": kb,
@@ -715,6 +718,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         PICKED_SOURCES_KEY: chat_query.get("pickedSourceIds"),
         PICKED_FILES_KEY: chat_query.get("pickedFileIds"),
         "agent_skills": chat_query.get("skills"),
+        "agent_owner_key": chat_query.get("agentOwnerKey"),
         "connector_configs": chat_query.get("connector_configs") or {},
         "has_knowledge": has_knowledge,
         # connector_instances: Deprecated - use toolsets instead

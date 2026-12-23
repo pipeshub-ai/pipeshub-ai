@@ -1,14 +1,18 @@
 """The forms a pasted web address can take, and the record addresses they name."""
 
+import time
+
 import pytest
 
 from app.config.constants.arangodb import RecordRelations
 from app.connectors.core.base.data_processor.record_links import (
     MAX_ISSUE_KEYS,
     MAX_LINKED_URLS,
+    MAX_MARKDOWN_CHARS,
     addresses_linking_to,
     canonical_address,
     link_target,
+    markdown_prose,
     mentions_in,
     related_for_urls,
 )
@@ -194,3 +198,220 @@ class TestMentionsIn:
         text = " ".join(f"PA-{n}" for n in range(1, MAX_ISSUE_KEYS + 20))
         assert len(mentions_in(text)) == MAX_ISSUE_KEYS
 
+
+
+class TestMarkdownProse:
+    """What of a Markdown body is the author's prose: code and HTML comments carry pasted logs and the examples an
+    issue template ships, which would link every issue opened from it."""
+
+    def test_html_comment_is_dropped(self) -> None:
+        body = "Steps\n<!-- e.g. https://github.com/acme/api/issues/1 or PROJ-123 -->\nSee OPS-7"
+        assert mentions_in(markdown_prose(body)) == mentions_in("Steps\n \nSee OPS-7")
+
+    @pytest.mark.parametrize("opening", ["<!--", "   <!--"])
+    def test_an_unclosed_comment_that_opens_a_line_runs_to_the_end(self, opening: str) -> None:
+        # An HTML block: GitHub renders nothing of the text after it.
+        prose = markdown_prose(f"Fix OPS-7\n{opening} e.g. PROJ-123\nSee https://github.com/acme/api/issues/2")
+        assert prose.strip() == "Fix OPS-7"
+
+    @pytest.mark.parametrize("after", ["\n\nSee OPS-9", "\nSee OPS-9"])
+    def test_an_unclosed_comment_in_a_quote_ends_with_the_quote(self, after: str) -> None:
+        # The HTML block is inside the quote, which a line without the quote marker ends.
+        prose = markdown_prose(f"> <!-- e.g. PROJ-123{after}")
+        assert "PROJ-123" not in prose and "OPS-9" in prose
+
+    def test_an_unclosed_comment_inside_a_line_is_text(self) -> None:
+        # Not a comment on GitHub ("&lt;!--" is shown), so the mentions after it are the author's.
+        prose = markdown_prose("Fix OPS-7 <!-- not closed\nSee OPS-9 https://github.com/acme/api/issues/2")
+        assert "OPS-9" in prose and "issues/2" in prose
+
+    def test_a_comment_marker_in_fenced_code_does_not_hide_the_text_after_the_fence(self) -> None:
+        body = "Crash\n```html\n<!-- TODO: fix\n```\nRelated: https://github.com/acme/api/issues/12\nSee OPS-12"
+        assert mentions_in(markdown_prose(body)) == mentions_in("Related: https://github.com/acme/api/issues/12\nSee OPS-12")
+
+    def test_a_comment_marker_in_inline_code_does_not_hide_the_text_after_it(self) -> None:
+        prose = markdown_prose("Starts with `<!--` and then OPS-9")
+        assert "OPS-9" in prose and "<!--" not in prose
+
+    def test_a_fence_inside_a_comment_is_part_of_the_comment(self) -> None:
+        # The comment starts first, so its end decides: the fence marker inside it opens no code block.
+        prose = markdown_prose("Intro\n<!--\n```\nPROJ-1\n-->\nafter OPS-9")
+        assert "PROJ-1" not in prose and "OPS-9" in prose
+
+    @pytest.mark.parametrize("fence", ["```", "~~~", "````"])
+    def test_fenced_code_is_dropped(self, fence: str) -> None:
+        body = f"Crash in OPS-7\n{fence}text\nERROR UTF-8 https://github.com/acme/api/issues/12\n{fence}\nafter"
+        prose = markdown_prose(body)
+        assert "issues/12" not in prose and "UTF-8" not in prose
+        assert "OPS-7" in prose and "after" in prose
+
+    def test_a_closed_fence_in_a_crlf_body_keeps_the_text_after_it(self) -> None:
+        prose = markdown_prose("Crash\r\n```\r\nSHA-256\r\n```\r\nSee OPS-12 https://github.com/acme/api/issues/3")
+        assert "SHA-256" not in prose
+        assert "OPS-12" in prose and "issues/3" in prose
+
+    def test_unclosed_fence_runs_to_the_end(self) -> None:
+        assert "SHA-256" not in markdown_prose("OPS-7\n```\nSHA-256")
+
+    def test_inline_code_is_dropped(self) -> None:
+        prose = markdown_prose("Set `ISO-8601` dates, then ``a ` b https://x.example/y`` and OPS-7")
+        assert "ISO-8601" not in prose and "x.example" not in prose and "OPS-7" in prose
+
+    def test_a_fence_closes_only_on_its_own_character_with_nothing_after_it(self) -> None:
+        prose = markdown_prose("```\nOPS-1\n```~~\nOPS-2\n```\nOPS-3")
+        assert "OPS-1" not in prose and "OPS-2" not in prose and "OPS-3" in prose
+
+    @pytest.mark.parametrize("body", ["- ~~~\n  PROJ-1\n  ~~~\nSee OPS-9", "> ~~~\n> PROJ-1\n> ~~~\n\nSee OPS-9"])
+    def test_a_fence_inside_a_list_item_or_a_quote_is_code(self, body: str) -> None:
+        prose = markdown_prose(body)
+        assert "PROJ-1" not in prose and "OPS-9" in prose
+
+    def test_a_code_span_does_not_cross_paragraphs(self) -> None:
+        prose = markdown_prose("Stray `\n\nSee OPS-9\n\nEnds ` here")
+        assert "OPS-9" in prose
+
+    def test_a_code_span_may_hold_one_line_break(self) -> None:
+        assert "PROJ-1" not in markdown_prose("Run `make\nPROJ-1` then OPS-9")
+
+    def test_an_escaped_backtick_opens_no_code_span(self) -> None:
+        assert "OPS-7" in markdown_prose("a \\` b OPS-7 c \\` d")
+
+    def test_a_backslash_inside_a_code_span_does_not_escape_its_closing_backtick(self) -> None:
+        prose = markdown_prose("`PROJ-1\\` then OPS-9")
+        assert "PROJ-1" not in prose and "OPS-9" in prose
+
+    @pytest.mark.parametrize("unit", ["`", "a `", "[", "![", "<", "<a ", "a <", "*", "_a ", "\\", '<a b="'])
+    def test_a_body_past_the_limit_costs_no_more_than_one_at_it(self, unit: str) -> None:
+        # The control is the same marker at the limit, timed here: a scan that grows with the text past the limit
+        # (a quadratic one grows sixteen-fold) fails, whatever the machine's speed. mentions_in runs on the event loop.
+        def cost(chars: int) -> float:
+            body = (unit * (chars // len(unit) + 1))[:chars]
+            runs = []
+            for _ in range(3):
+                started = time.process_time()
+                markdown_prose(body)
+                runs.append(time.process_time() - started)
+            return min(runs)
+
+        at_limit = cost(MAX_MARKDOWN_CHARS)
+        assert cost(4 * MAX_MARKDOWN_CHARS) < 2 * at_limit + 0.05
+
+    def test_autolink_outranks_a_code_span_that_starts_inside_it(self) -> None:
+        related = mentions_in(markdown_prose("See <https://github.com/acme/api/issues/2`b`c> and OPS-9"))
+        assert {r.external_record_id for r in related} >= {"OPS-9"}
+        assert any("issues/2" in (r.weburl or r.external_record_id) for r in related)
+        assert "issues/2`b`c" in markdown_prose("See <https://github.com/acme/api/issues/2`b`c>")
+
+    @pytest.mark.parametrize("body", ['<div title="<!--">OPS-7</div>', 'a <span title="<!--">OPS-7</span>'])
+    def test_a_comment_marker_in_a_quoted_attribute_is_not_a_comment(self, body: str) -> None:
+        assert "OPS-7" in markdown_prose(body)
+
+    @pytest.mark.parametrize("comment", ["<!-->", "<!--->"])
+    def test_a_short_comment_is_closed_and_the_html_after_it_kept(self, comment: str) -> None:
+        prose = markdown_prose(f"<div>\n{comment}\nSee OPS-9\n\nafter")
+        assert "OPS-9" in prose and "after" in prose
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "[spec](https://docs.example.com/a`b`c) and OPS-9",
+            '[spec](https://docs.example.com/a`b`c "the `spec`") and OPS-9',
+            "[spec](<https://docs.example.com/a`b`c>) and OPS-9",
+        ],
+    )
+    def test_a_backtick_in_a_link_destination_is_part_of_the_address(self, body: str) -> None:
+        related = mentions_in(markdown_prose(body))
+        assert [r.weburl for r in related if r.weburl] == ["https://docs.example.com/a`b`c"]
+        assert "OPS-9" in {r.external_record_id for r in related}
+
+    def test_a_code_span_around_a_link_tail_is_still_code(self) -> None:
+        prose = markdown_prose("[a] then `](https://x.example/PROJ-1)` and OPS-9")
+        assert "PROJ-1" not in prose and "x.example" not in prose and "OPS-9" in prose
+
+    def test_a_link_tail_with_no_label_before_it_leaves_code_spans_alone(self) -> None:
+        assert "PROJ-1" not in markdown_prose("see ](https://x.example/a`PROJ-1`b)")
+
+    def test_a_link_tail_after_a_closed_label_leaves_code_spans_alone(self) -> None:
+        # The "[" belongs to "[a]", which is closed: the later "](" closes nothing, so its backticks are code.
+        assert "PROJ-1" not in markdown_prose("[a] then ](x`PROJ-1`) and OPS-9")
+        assert "PROJ-1" not in markdown_prose("\\[a then ](x`PROJ-1`) and OPS-9")
+        assert "OPS-9" in markdown_prose("[a] then ](x`PROJ-1`) and OPS-9")
+
+    def test_a_label_with_a_bracket_inside_still_closes_with_its_destination(self) -> None:
+        related = mentions_in(markdown_prose("[a [b] c](https://docs.example.com/a`b`c) and OPS-9"))
+        assert [r.weburl for r in related if r.weburl] == ["https://docs.example.com/a`b`c"]
+
+    @pytest.mark.parametrize(
+        ("body", "address"),
+        [
+            ("[a](https://docs.example.com/a(b(c))d`e`)", "https://docs.example.com/a(b(c))d`e`"),
+            ("[a](https://docs.example.com/a(b)`e`)", "https://docs.example.com/a(b)`e`"),
+            ("[a](https://docs.example.com/a\\)`e`)", "https://docs.example.com/a\\)`e`"),
+        ],
+    )
+    def test_nested_and_escaped_parentheses_stay_in_the_destination(self, body: str, address: str) -> None:
+        assert address in markdown_prose(body)
+
+    def test_short_tails_that_fail_leave_a_later_destination_whole(self) -> None:
+        body = ("[a](" + "(" * 33 + " ") * 3 + "x" * 5000 + " [spec](https://docs.example.com/a`b`c)"
+        assert "https://docs.example.com/a`b`c" in markdown_prose(body)
+
+    def test_a_label_around_a_link_is_no_label(self) -> None:
+        # A link holds no other link: the outer "](" closes nothing, so its backticks are code.
+        assert "PROJ-1" not in markdown_prose("[a [b](x) c](/y`PROJ-1`)")
+        assert "PROJ-1" not in markdown_prose("[a \\![b](x) c](/y`PROJ-1`)")
+        # The labels closed do not count against a link that follows.
+        assert "https://x.example/a`b`c" in markdown_prose("[a [b](x) c](/y) [d](https://x.example/a`b`c)")
+
+    def test_a_link_around_an_image_keeps_its_destination(self) -> None:
+        prose = markdown_prose("[![build](https://x.example/i`1`.svg)](https://x.example/a`b`c)")
+        assert "https://x.example/i`1`.svg" in prose and "https://x.example/a`b`c" in prose
+
+    def test_unbalanced_parentheses_end_no_destination(self) -> None:
+        assert "PROJ-1" not in markdown_prose("[a](https://x.example/a(b`PROJ-1` c)")
+
+    @pytest.mark.parametrize("spaces", [64, 256, 4096])
+    def test_a_link_tail_of_spaces_that_never_closes_is_read_once(self, spaces: int) -> None:
+        # The control is the same text with its ")": read once either way.
+        def cost(body: str) -> float:
+            runs = []
+            for _ in range(3):
+                started = time.process_time()
+                assert "x" in markdown_prose(body)
+                runs.append(time.process_time() - started)
+            return min(runs)
+
+        unclosed = "[x](" + " " * spaces + "x"
+        assert cost(unclosed) < 10 * cost(unclosed + ")") + 0.05
+
+    def test_an_autolink_keeps_its_address_as_written(self) -> None:
+        related = mentions_in(markdown_prose("See <https://docs.example.com/spec%20v2> and `<https://x.example/y>`"))
+        assert [r.weburl for r in related] == ["https://docs.example.com/spec%20v2"]
+
+    def test_a_crlf_body_keeps_its_code_closed_at_the_limit(self) -> None:
+        # Cut after the line endings are read as the parser reads them: the closing backtick stays inside the limit.
+        body = "\r\n" * 32760 + "`OPS-7 " + "a" * 10 + "`"
+        assert "OPS-7" not in markdown_prose(body)
+
+    @pytest.mark.parametrize(
+        "unit",
+        ["a<?", "a<!--", "a<![CDATA[", "a<!A", "a<a ", "[a](", '[a](x "', "[a a](b(", "[a](x", "[", "[[a](b(c"],
+    )
+    def test_unclosed_raw_html_and_link_tails_below_the_limit_cost_linear_time(self, unit: str) -> None:
+        # The control is the same marker at a quarter of the limit: linear time grows four-fold, a scan that runs to
+        # the end of the text from each marker sixteen-fold.
+        def cost(chars: int) -> float:
+            body = (unit * (chars // len(unit) + 1))[:chars]
+            runs = []
+            for _ in range(3):
+                started = time.process_time()
+                markdown_prose(body)
+                runs.append(time.process_time() - started)
+            return min(runs)
+
+        quarter = cost(MAX_MARKDOWN_CHARS // 4)
+        assert cost(MAX_MARKDOWN_CHARS) < 10 * quarter + 0.05
+
+    def test_prose_is_kept(self) -> None:
+        body = "Fixes [OPS-7](https://acme.atlassian.net/browse/OPS-7), see https://drive.google.com/file/d/abc/view"
+        assert markdown_prose(body) == body

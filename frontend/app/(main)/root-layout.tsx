@@ -1,16 +1,20 @@
 'use client'
 
 import { IconFontScript } from '@/app/components/ui/icon-font-script';
+import '@/app/components/ui/shimmer-clock';
+import '@/app/components/ui/surface-morph';
+import { LoaderMark } from '@/app/components/ui/loader-mark';
 import React, { Suspense, useEffect, useState } from "react"
 import { usePathname } from "next/navigation"
-import { Flex, Box, Text } from "@radix-ui/themes"
-import { MaterialIcon } from "../components/ui/MaterialIcon"
+import { Flex, Box } from "@radix-ui/themes"
 import { ThemeProvider, ThemeScript } from "../components/theme-provider"
 import { SWRConfig } from "swr"
 import { axiosFetcher } from "@/lib/api"
 import { UploadProgressTracker } from "../components/upload-progress-tracker"
+import { SetupRequiredCard } from "./components/setup-required-card"
+import { SetupPanel } from "./components/setup-panel"
 import { ToastContainer } from "../components/feedback"
-import { I18nextProvider, useTranslation } from 'react-i18next'
+import { I18nextProvider } from 'react-i18next'
 import i18n from '@/lib/i18n/config'
 import { useLanguageStore } from '@/lib/store/language-store'
 import { UserProfileInitializer } from './components/user-profile-initializer'
@@ -18,7 +22,7 @@ import { OrgProfileInitializer } from './components/org-profile-initializer'
 import { ElectronLocalSyncBootstrap } from './components/electron-local-sync-bootstrap'
 import { UserBackgroundSurvey } from "./components/surveys/user-background"
 import { OnboardingTour } from "./components/tours/onboarding"
-import { useOnboardingRedirect } from "./onboarding/use-onboarding-redirect"
+import { GettingStartedGuide } from "./components/getting-started/guide"
 import { useAppliedSidebarWidth } from "@/lib/store/sidebar-width-store"
 import { AuthGuard } from '@/app/components/ui/auth-guard'
 import { HealthGate } from '@/app/components/ui/health-gate'
@@ -26,7 +30,7 @@ import { LicenseBanners } from '@/app/components/license-notices/license-banners
 import { UpdateBanner } from '@/app/components/update-notice/update-banner'
 import { AuthHydrator } from '@/lib/store/auth-hydrator'
 import { OrgUrlCleaner } from '@/lib/navigation'
-import { useUserStore, selectIsProfileInitialized } from '@/lib/store/user-store'
+import { useUserStore, selectNeedsFullName } from '@/lib/store/user-store'
 import { FullNameDialog } from './components/full-name-dialog'
 import { AppLayoutExtras, BrandProvider } from '@/config'
 import { ServerUrlGuard } from '@/app/components/electron/server-url-setup'
@@ -39,7 +43,7 @@ import { MobileMenuButton } from './components/mobile-menu-button'
 import { useInboxLive } from '@/lib/harness-jobs/use-inbox-live'
 import ChatSidebar from './chat/sidebar'
 import { isChatRailPath } from './chat/sidebar/chat-rail-routes'
-import { RouteLoadingCover, SidebarSlot } from './components/route-loading'
+import { LostScriptWatch, RouteLoadingCover, SidebarSlot } from './components/route-loading'
 
 // Extra pixels beyond sidebarWidth needed to accommodate the "More Chats"
 // secondary panel that SidebarBase adds when open (it widens the cluster).
@@ -54,7 +58,6 @@ export default function RootLayout({
   sidebar: React.ReactNode
 }) {
   const [mounted, setMounted] = useState(false)
-  const { t } = useTranslation()
   const language = useLanguageStore((state) => state.language)
 
   // Set mounted flag and sync i18n after hydration
@@ -84,8 +87,27 @@ export default function RootLayout({
       <head>
         <ThemeScript />
         <IconFontScript />
+        <LostScriptWatch />
       </head>
       <body style={{ backgroundColor: 'var(--surface-raised)' }}>
+        {/* In the page's first HTML, before any script runs: the page loader, already moving, so a reload never
+            shows a blank screen. The app's loading screen takes its place on the first render, on the same clock. */}
+        {!mounted && (
+          <div
+            aria-hidden
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 2147483647,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: 'var(--olive-1)',
+            }}
+          >
+            <LoaderMark size={64} />
+          </div>
+        )}
         <I18nextProvider i18n={i18n}>
           <BrandProvider>
             <ThemeProvider>
@@ -93,13 +115,6 @@ export default function RootLayout({
             <Suspense fallback={null}>
               <OrgUrlCleaner />
             </Suspense>
-            {/* Landscape block — pure CSS visibility, no JS */}
-            <div className="landscape-block-overlay">
-              <MaterialIcon name="screen_rotation" size={48} color="var(--gray-11)" />
-              <Text size="3" style={{ color: 'var(--gray-11)', maxWidth: '220px' }}>
-                {t('common.rotateLandscape')}
-              </Text>
-            </div>
             <ServerUrlGuard>
               <AuthGuard>
                 <HealthGate>
@@ -136,19 +151,14 @@ function AppLayout({
   const chatRail = isChatRailPath(usePathname())
 
   // ── Full-name guard ────────────────────────────────────────────────────────
-  const profile = useUserStore((s) => s.profile)
-  const isProfileInitialized = useUserStore(selectIsProfileInitialized)
+  const showFullNameDialog = useUserStore(selectNeedsFullName)
   const updateProfile = useUserStore((s) => s.updateProfile)
-
-  const showFullNameDialog =
-    isProfileInitialized && (!profile?.fullName || profile.fullName.trim() === '')
 
   const handleFullNameSuccess = (savedFullName: string) => {
     updateProfile({ fullName: savedFullName })
   }
   // ──────────────────────────────────────────────────────────────────────────
 
-  useOnboardingRedirect()
   // The Needs you count for the badge, the menu dot and the Jobs page; after NotificationProvider opens its socket.
   useInboxLive()
 
@@ -250,6 +260,9 @@ function AppLayout({
         </Flex>
 
         <UploadProgressTracker key="upload-progress-tracker" />
+        {/* What a refused action needs when no chat composer is on screen to show it. */}
+        <SetupRequiredCard key="setup-required-card" floating />
+        <SetupPanel key="setup-panel" />
         {/* Full-name guard — blocks access until the user sets their full name */}
         <FullNameDialog
           key="full-name-dialog"
@@ -259,6 +272,7 @@ function AppLayout({
         <AppLayoutExtras key="app-layout-extras" />
         {/* User background survey — shown once after login/onboarding */}
         <UserBackgroundSurvey key="user-background-survey" />
+        <GettingStartedGuide key="getting-started-guide" />
         {/* Onboarding tour card — bottom-left corner, guides new users through first steps.
              Currently gated by the NEXT_PUBLIC_ONBOARDING_TOUR_ACTIVE env var.
              TODO: replace the env-var flag with an API call (similar to the onboarding flow above):

@@ -248,6 +248,18 @@ def test_write_ratio_of_two_is_not_pressure() -> None:
     assert c.step(sig(c, 0, write_ratio=2.0)).reason == "grow"
 
 
+def test_one_shortfall_is_taken_off_once_while_the_pool_drains() -> None:
+    """The records in flight finish minutes after a cut, and until then the room reads the same: the limit is what they are plus the room."""
+    c = make(initial=14)
+    limits = [c.step(sig(c, 5.0 * i, in_use=14, room=-2)).limit for i in range(12)]
+    assert limits == [12] * 12
+    assert c.step(sig(c, 60, in_use=14, room=-2)).reason == "draining"
+    assert c.step(sig(c, 65, in_use=13, room=-1)).limit == 12
+    # A shortfall that grows meanwhile is taken off, a quarter of the limit a tick at most, down to what fits and to the floor.
+    assert [c.step(sig(c, 70 + 5 * i, in_use=13, room=-7)).limit for i in range(4)] == [9, 6, 6, 6]
+    assert [c.step(sig(c, 90 + 5 * i, in_use=13, room=-30)).limit for i in range(5)] == [4, 3, 2, 2, 2]
+
+
 def test_ledger_is_the_only_release() -> None:
     c = make(initial=20)
     assert c.step(sig(c, 0, room=-3)).limit == 17  # the pool plus the room

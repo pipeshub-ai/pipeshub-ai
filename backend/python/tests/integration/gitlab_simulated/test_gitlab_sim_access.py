@@ -252,3 +252,63 @@ async def test_the_notes_lists_refuse_an_activity_filter_gitlab_does_not_accept(
     assert len(listed("all_notes").json()) == 2
     for bad in ("only_comment", "comments", "ALL_NOTES", ""):
         assert listed(bad).status_code == 400, bad
+
+
+def _member_reads_on_gitlab_time(world, monkeypatch) -> None:
+    """Time the member reads on GitLab's clock, which each sync moves on by minutes: on the wall clock two syncs of a
+    test run within the same second, and reads that close together prove nothing about a member who left."""
+    import app.connectors.sources.gitlab.leavers as leavers_module
+    import app.connectors.sources.gitlab.users as users_module
+
+    for module in (users_module, leavers_module):
+        monkeypatch.setattr(module, "get_epoch_timestamp_in_ms", lambda: int(world.gl.clock.t * 1000))
+
+
+async def _linked_ids(world) -> set[str]:
+    return {str(link.source_user_id) for link in await world.processor.get_app_user_links(world.connector_id)}
+
+
+async def test_a_removed_confidential_author_and_assignee_lose_access(world, org, monkeypatch) -> None:
+    _member_reads_on_gitlab_time(world, monkeypatch)
+    gl, p = world.gl, org["project"]
+    gina = gl.add_user("gina", world.email("gina"))
+    p.members[gina.id] = Membership(10)
+    await world.add_pipeshub_user(gina.email)
+    gl.add_issue(p, "Reported by a guest", author=org["gus"], confidential=True)
+    gl.add_issue(p, "Assigned to a guest", author=org["dev"], confidential=True, assignees=[gina])
+    gl.clock.advance(60)  # a later issue holds the checkpoint, so the issue step does not list the others again
+    gl.add_issue(p, "Later work", author=org["dev"])
+    await world.sync()
+    assert {str(org["gus"].id), str(gina.id)} <= await _linked_ids(world)
+
+    del p.members[org["gus"].id]
+    del p.members[gina.id]
+    await world.sync()
+    diff = await world.diff()
+    assert diff.clean(), diff
+
+    await world.sync()
+    diff = await world.diff()
+    assert diff.clean(), diff
+    assert not {str(org["gus"].id), str(gina.id)} & await _linked_ids(world)
+
+
+async def test_a_demoted_or_rejoining_author_reads_their_confidential_issue(world, org, monkeypatch) -> None:
+    _member_reads_on_gitlab_time(world, monkeypatch)
+    gl, p = world.gl, org["project"]
+    gl.add_issue(p, "Planner's note", author=org["pat"], confidential=True)
+    gl.add_issue(p, "Guest's report", author=org["gus"], confidential=True)
+    gl.clock.advance(60)  # a later issue holds the checkpoint, so the issue step does not list the others again
+    gl.add_issue(p, "Later work", author=org["dev"])
+    await world.sync()
+
+    p.members[org["pat"].id] = Membership(10)
+    del p.members[org["gus"].id]
+    await world.sync()
+    diff = await world.diff()
+    assert diff.clean(), diff
+
+    p.members[org["gus"].id] = Membership(10)
+    await world.sync()
+    diff = await world.diff()
+    assert diff.clean(), diff
