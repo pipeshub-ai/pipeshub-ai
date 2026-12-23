@@ -242,6 +242,21 @@ describe('RunSweeper: sandboxes of expired engine runs are reaped (E1)', () => {
       }),
     ).to.equal('http://env:8095');
     expect(await sandboxBrokerEndpoint(store(null), {})).to.equal(null);
+    // The address cannot be read: the variable's, else an error, never "no broker".
+    const unread = {
+      get: async () => {
+        throw new Error('store down');
+      },
+    } as never;
+    expect(
+      await sandboxBrokerEndpoint(unread, {
+        SANDBOX_BROKER_BACKEND: 'http://env:8095',
+      }),
+    ).to.equal('http://env:8095');
+    await sandboxBrokerEndpoint(unread, {}).then(
+      () => expect.fail('resolved'),
+      (error: Error) => expect(error.message).to.equal('store down'),
+    );
     // Set but empty: no broker, though an earlier version stored an address.
     expect(
       await sandboxBrokerEndpoint(

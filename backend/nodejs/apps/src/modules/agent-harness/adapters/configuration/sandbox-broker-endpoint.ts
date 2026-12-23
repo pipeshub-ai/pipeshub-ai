@@ -11,7 +11,8 @@ export interface EndpointsSource {
  * (what every Python process reads), else `SANDBOX_BROKER_BACKEND`; null when
  * neither names one, or when the variable is set but empty: the deployment runs
  * no broker, whatever address an earlier version stored. Read on every call, so
- * a moved broker needs no restart.
+ * a moved broker needs no restart. Rejects when the address cannot be read and
+ * the variable names none.
  */
 export async function sandboxBrokerEndpoint(
   store: EndpointsSource,
@@ -26,7 +27,9 @@ export async function sandboxBrokerEndpoint(
       raw === null
         ? null
         : (parseKvObject(raw) as Record<string, unknown>)['sandboxBroker'];
-  } catch {
+  } catch (error) {
+    // Unread is not "no broker": a caller would take the sandboxes for gone.
+    if (fromEnv === undefined) throw error;
     configured = null;
   }
   const endpoint =
