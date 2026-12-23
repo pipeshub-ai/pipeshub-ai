@@ -11,6 +11,7 @@ import { KnowledgeBaseApi } from '@/knowledge-base/api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { useChatStore } from '../store';
 import type { AttachmentRef } from '../types';
+import { downloadOriginal } from '../utils/download-original';
 
 /** The newest preview request across every reply row and the composer: the preview is one shared panel, so a request from elsewhere is stale too. */
 let latestPreviewRequest = 0;
@@ -32,7 +33,13 @@ export function useAttachmentPreview() {
       const isStale = () =>
         requestSeq !== latestPreviewRequest || useChatStore.getState().previewFile?.id !== att.recordId;
       const hideFileDetails = !options?.withDetails;
-      const base = { id: att.recordId, name: att.recordName, hideFileDetails, showDownload: true };
+      const base = {
+        id: att.recordId,
+        name: att.recordName,
+        hideFileDetails,
+        showDownload: true,
+        onDownload: () => void downloadOriginal(att.recordId, att.recordName),
+      };
       setPreviewFile({ ...base, url: '', type: att.mimeType, isLoading: true });
       setPreviewMode('panel');
 
