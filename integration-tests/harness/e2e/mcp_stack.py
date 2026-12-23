@@ -293,7 +293,7 @@ def _reason_code(body: Json) -> str:
     return str((error if isinstance(error, dict) else body).get("reasonCode") or "")
 
 
-def _no_answer_yet(answer: Any) -> bool:  # noqa: ANN401
+def _no_answer_yet(answer: Any) -> bool:
     """The MCP server was too slow or not up: a 400 that says so, or a 502/504 of a proxy or an earlier version."""
     if answer.status in (502, 504):
         return True
