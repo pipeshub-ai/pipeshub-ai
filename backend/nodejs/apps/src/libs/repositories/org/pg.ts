@@ -31,7 +31,7 @@ import { callerSlug, slugRefused } from './slug';
 import { kernelTx } from '../pg';
 
 /** Held from the check for a live organisation to the commit of the one that is created. */
-const ONLY_ORG_LOCK = registerLockKey('identity_only_org', 7405);
+const ONLY_ORG_LOCK = registerLockKey('identity_only_org', 7420);
 
 interface OrgRow {
   org_id: string;
