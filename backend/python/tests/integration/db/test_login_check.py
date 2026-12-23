@@ -51,10 +51,13 @@ async def _refused(cfg: DbConfig) -> str:
 async def test_a_plain_service_login_starts_and_reports_the_server(make, env) -> None:
     db = await make("query", pooler="none")
     assert db.login is not None and db.login.problems == ()
+    # read on the login's own session, before the role switch: under the service role pg_stat_ssl hides the row (None)
+    assert db.login.server_tls is False
     assert db.login.summary() == f"server_tls=off io_method={'worker' if env.cluster.major >= 18 else ''}"
 
 
 async def test_the_jobs_login_is_checked_and_a_plain_one_starts(env) -> None:
+    # pipeshub_jobs itself reaches no listed role; its own USING (true) policies are the catalog check's (rule 18)
     db = KernelDB(DbConfig(service="query", dsn=env.dsn("query"), jobs_dsn=env.dsn("jobs"), pooler="none"))
     await db.start()
     await db.close()
@@ -65,7 +68,20 @@ async def test_the_jobs_login_is_checked_and_a_plain_one_starts(env) -> None:
     # SET reaches an attribute that membership does not inherit
     ((f"CREATE ROLE {PLANT}_helper NOLOGIN BYPASSRLS", "CREATE ROLE {u} LOGIN IN ROLE pipeshub_query",
       f"GRANT {PLANT}_helper TO {{u}} WITH INHERIT FALSE, SET TRUE"), "login_bypassrls t_login_plant_helper"),
+    (("CREATE ROLE {u} LOGIN REPLICATION IN ROLE pipeshub_query",), "login_replication t_login_plant"),
     (("CREATE ROLE {u} LOGIN IN ROLE pipeshub_query, pg_read_all_data",), "login_reads_all pg_read_all_data"),
+    (("CREATE ROLE {u} LOGIN IN ROLE pipeshub_query, pg_write_all_data",), "login_writes_all pg_write_all_data"),
+    (("CREATE ROLE {u} LOGIN IN ROLE pipeshub_query, pg_read_server_files",), "login_server_files pg_read_server_files"),
+    (("CREATE ROLE {u} LOGIN IN ROLE pipeshub_query, pg_write_server_files",), "login_server_files pg_write_server_files"),
+    (("CREATE ROLE {u} LOGIN IN ROLE pipeshub_query, pg_execute_server_program",), "login_server_files pg_execute_server_program"),
+    # roles whose policies are USING (true), and the owners of SECURITY DEFINER functions: SET alone is enough to read every row
+    *[(("CREATE ROLE {u} LOGIN IN ROLE pipeshub_query", f"GRANT {r} TO {{u}} WITH INHERIT FALSE, SET TRUE"), f"login_unscoped_role {r}")
+      for r in ("pipeshub_vetted_identity", "pipeshub_vetted_retrieval", "pipeshub_backup", "pipeshub_import")],
+    ((f"CREATE ROLE {PLANT}_helper NOLOGIN", f"CREATE SCHEMA {PLANT}_s AUTHORIZATION {PLANT}_helper",
+      f"CREATE FUNCTION {PLANT}_s.f() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'",
+      f"ALTER FUNCTION {PLANT}_s.f() OWNER TO {PLANT}_helper",
+      "CREATE ROLE {u} LOGIN IN ROLE pipeshub_query", f"GRANT {PLANT}_helper TO {{u}} WITH INHERIT FALSE, SET TRUE"),
+     "login_owns_definer t_login_plant_helper"),
     # a managed service's administrator: CREATEROLE and CREATEDB, the database's owner
     (("CREATE ROLE {u} LOGIN CREATEROLE CREATEDB IN ROLE pipeshub_query", "ALTER DATABASE {db} OWNER TO {u}"), "login_createrole t_login_plant"),
 ])
@@ -73,23 +89,24 @@ async def test_a_login_that_reaches_around_row_security_refuses_to_start(env, se
     async with _login(env, *setup) as dsn:
         cfg = DbConfig(service="query", dsn=dsn, pooler="none", strict=False)
         msg = await _refused(cfg)
-        assert problem in msg and "main database login" in msg, msg
+        assert problem in msg and "main database login of service query (PG_CORE_URL or PGVECTOR_DSN)" in msg, msg
 
 
-async def test_a_member_of_a_platform_administrator_group_refuses_to_start(env) -> None:
+@pytest.mark.parametrize("group", ["rds_superuser", "cloudsqlsuperuser", "alloydbsuperuser", "azure_pg_admin"])
+async def test_a_member_of_a_platform_administrator_group_refuses_to_start(env, group) -> None:
     admin = await env.admin()
-    made = not await admin.fetchval("SELECT 1 FROM pg_roles WHERE rolname = 'rds_superuser'")
+    made = not await admin.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", group)
     if made:
-        await admin.execute("CREATE ROLE rds_superuser NOLOGIN")
+        await admin.execute(f"CREATE ROLE {group} NOLOGIN")
     await admin.close()
     try:
-        async with _login(env, "CREATE ROLE {u} LOGIN IN ROLE pipeshub_query, rds_superuser") as dsn:
+        async with _login(env, f"CREATE ROLE {{u}} LOGIN IN ROLE pipeshub_query, {group}") as dsn:
             msg = await _refused(DbConfig(service="query", dsn=dsn, pooler="none"))
-            assert "login_admin_member rds_superuser" in msg, msg
+            assert f"login_admin_member {group}" in msg, msg
     finally:
         if made:
             admin = await env.admin()
-            await admin.execute("DROP ROLE rds_superuser")
+            await admin.execute(f"DROP ROLE {group}")
             await admin.close()
 
 
@@ -115,7 +132,8 @@ async def test_the_migration_login_as_a_service_login_refuses_to_start(env) -> N
 async def test_a_jobs_login_with_bypassrls_refuses_to_start(env) -> None:
     async with _login(env, "CREATE ROLE {u} LOGIN BYPASSRLS IN ROLE pipeshub_jobs") as jobs:
         msg = await _refused(DbConfig(service="query", dsn=env.dsn("query"), jobs_dsn=jobs, pooler="none"))
-        assert "the jobs database login" in msg and "login_bypassrls t_login_plant" in msg, msg
+        assert "jobs database login of service query (PG_JOBS_URL or PGVECTOR_JOBS_DSN)" in msg, msg
+        assert "login_bypassrls t_login_plant" in msg, msg
 
 
 async def test_a_check_that_cannot_run_refuses_to_start(env, monkeypatch) -> None:
