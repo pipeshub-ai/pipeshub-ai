@@ -1596,7 +1596,12 @@ carry it.
   check's `capability` and `passed`; a passed check is DEBUG, and a failed one WARNING (the admin's settings) with `status` and
   `code` when the failure has them (the vendor's for an S3 call, the HTTP status for the signed GET), never its text. A save
   the check refuses is answered 400 by `createStorageConfig` itself, its message quoting the vendor for the admin's dialog,
-  so it has no `http.request.error` line; the access line is `bad_request`.
+  so it has no `http.request.error` line; the access line is `bad_request`. When the save kept a stored key pair, the
+  message names the failed capabilities only, never the vendor's text.
+- The Azure Blob settings check (`checkAzureBlobAccess`, run when an admin saves Azure Blob settings) writes one WARNING
+  `Azure Blob Storage settings check failed` with `outcome` (`refused` or `unavailable`) and the vendor's `status` and
+  `code`, never its text. `createStorageConfig` answers the save itself, 400 for `refused` and 503 for `unavailable`, with a
+  fixed message, so the WARNING is the failure's one line; the access line is `bad_request` or `unavailable`.
 - A document whose blob moved but whose record did not is ERROR (`moveTree: blob relocated but the record update failed`): it
   needs a human. Ids go in fields (`document_id`, `connector_id`), never in the message.
 - `POST /internal/move-tree` onto its own path (body strings arrive trimmed, so a path ending in a space can equal its

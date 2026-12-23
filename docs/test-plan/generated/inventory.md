@@ -5250,6 +5250,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-page-layout.test.tsx` unit
 - `frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-resources-tab.test.tsx` unit
 - `frontend/app/(main)/workspace/skills/personal/components/__tests__/version-when.test.ts` unit
+- `frontend/app/(main)/workspace/storage/__tests__/storage-page.test.tsx` unit
 - `frontend/app/(main)/workspace/teams/__tests__/api.test.ts` unit
 - `frontend/app/(main)/workspace/teams/__tests__/page-delete-confirm.test.tsx` unit
 - `frontend/app/(main)/workspace/teams/__tests__/page-search-race.test.tsx` unit
@@ -5294,6 +5295,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/tests/e2e/workspace/profile.spec.ts` e2e-browser
 - `frontend/tests/e2e/workspace/prompts.spec.ts` e2e-browser
 - `frontend/tests/e2e/workspace/services.spec.ts` e2e-browser
+- `frontend/tests/e2e/workspace/storage.spec.ts` e2e-browser
 - `frontend/tests/e2e/workspace/u4-schedules.spec.ts` e2e-browser
 - `frontend/tests/e2e/workspace/ui3-trigger-settings.spec.ts` e2e-browser
 - `frontend/tests/e2e/workspace/web-search.spec.ts` e2e-browser
