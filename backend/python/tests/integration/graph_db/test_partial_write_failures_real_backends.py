@@ -146,6 +146,8 @@ logger = logging.getLogger("partial-write-failures-it")
 
 NEO4J_LOCK_TIMEOUT = "LockAcquisitionTimeout"
 ARANGO_CONFLICT = "1200"
+# The real check, for a test that needs retry_on_deadlock's rerun: the world fixture turns it off.
+_IS_RETRYABLE = graph_data_store_module._is_retryable
 
 
 @dataclass
@@ -1329,13 +1331,18 @@ async def move_into_each_other(
         processor.on_records_moved = write
 
 
-async def test_two_folders_moved_into_each_other_at_once_make_no_cycle(world: _World) -> None:
+async def test_two_folders_moved_into_each_other_at_once_make_no_cycle(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     w = world
+    # The second move's lock of the app document meets the first's. ArangoDB fails it at once with a conflict
+    # instead of waiting, and on_records_moved runs again, as in the service: the rerun sees the first move.
+    monkeypatch.setattr(graph_data_store_module, "_is_retryable", _IS_RETRYABLE)
     kb = await _kb_tree(w)
 
     answers = await move_into_each_other(kb.service, w.processor, kb.kb_id, kb.owner, kb.old, kb.new)
 
     assert sorted(a.get("code", 200) for a in answers) == [200, 400], answers
+    refused = next(a for a in answers if a.get("code") == 400)
+    assert "circular reference" in refused["reason"], answers
     # One folder is still at the root, the other in it.
     assert sorted([await _parents(w, kb.old), await _parents(w, kb.new)]) in (
         sorted([[kb.kb_id], [kb.old]]), sorted([[kb.kb_id], [kb.new]])

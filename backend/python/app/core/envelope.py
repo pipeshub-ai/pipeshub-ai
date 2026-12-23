@@ -13,7 +13,7 @@ logged and (``ORG_CONTEXT_MODE=enforce``) rejected.
 
 Replay: a signature older than ``ENVELOPE_MAX_AGE_SECONDS`` (default 900) is stale (counted and
 logged in shadow mode, rejected in enforce mode). The one exception is a message of ``WAIT_TOLERANT_EVENT_TYPES``
-(the events that index a record: new, update, reindex; and the stage jobs that enrich it) whose transport says when the broker took it (``accepted_at``): it is judged by its age at that moment, so the
+(the events that index a record, and the jobs of the pipeline stages) whose transport says when the broker took it (``accepted_at``): it is judged by its age at that moment, so the
 time it then waited in a backlog is not held against it (:func:`fresh_when_accepted`). Inside that window a consumer given an
 :class:`Inbox` skips an event id it already finished (:func:`open_configured` raises
 ``DuplicateEnvelope``); the id is recorded only after the handler succeeded
@@ -49,16 +49,18 @@ MAX_FUTURE_SKEW_SECONDS = 300
 DEFAULT_ADMITTED_MAX_AGE_SECONDS = 86400  # how long an admission of a delivery counts; re-stamped each time the delivery moves
 # Event types a consumer still runs when the message outlived the signature age only by waiting in the broker
 # (:func:`fresh_when_accepted`). Only an event whose handler decides from what is stored when it runs belongs here:
-# running such an event late, or twice, changes nothing that running it on time would not. The three record events do
-# nothing for a record that is gone or in the trash, and index one from the content its source holds when they run,
-# never from content the event carries: a newRecord or an unforced reindexRecord of an indexed record is acknowledged, an
-# updateRecord of a record indexed from the same bytes is skipped, and a forced reindex does again what was asked
-# for. A stageJob (classification, named entities) is decided the same way, by its stored stage state and the record's
-# revision (StageJobHandler): an unforced one that is settled, or whose output is current, runs nothing, one whose
-# records are gone or on a newer revision writes nothing to them, and a forced one runs again as asked. It does not look
-# at the trash, whether it is late, on time or published again by the stage sweep. An event whose effect depends on when
-# or in what order it runs (a delete, a purge hop, a membership sync) keeps the plain age check.
-WAIT_TOLERANT_EVENT_TYPES = frozenset({"newRecord", "updateRecord", "reindexRecord", "stageJob"})
+# running such an event late, or twice, changes nothing that running it on time would not.
+# newRecord, updateRecord, reindexRecord: index a record from the content its source holds when they run, never from
+# content the event carries, and do nothing for a record that is gone or in the trash. A newRecord or an unforced
+# reindexRecord of an indexed record is acknowledged, an updateRecord of a record indexed from the same bytes is
+# skipped, and a forced reindex does again what was asked for.
+# stageJob, followerJob: name one content revision and one stage of the pipeline, and act on its stage state, claimed
+# by compare-and-set. A stage job whose revision moved on, whose records are gone or in the trash, or whose output is
+# current does nothing (a forced one runs once for the claim that asked, however many copies of it arrive); a follower
+# job of an older run, or whose copies are settled, does nothing.
+# An event whose effect depends on when or in what order it runs (a delete, a purge hop, a membership sync)
+# keeps the plain age check.
+WAIT_TOLERANT_EVENT_TYPES = frozenset({"newRecord", "updateRecord", "reindexRecord", "stageJob", "followerJob"})
 
 
 _logger = logging.getLogger(__name__)
@@ -250,7 +252,7 @@ def _unsigned(message: dict[str, Any]) -> "Opened":
 class Opened:
     ctx: OrgContext | None  # None: unsigned message with no payload.orgId (stays unbound, fails closed)
     message: dict[str, Any]  # `ctx` removed, `payload` decoded
-    late_seconds: float | None = None  # its age, when it is past the signature age and runs anyway (fresh_when_accepted)
+    late_seconds: float | None = None  # its age, when it is past the signature age and runs anyway (admitted, fresh_when_accepted, or stale in shadow mode)
 
 
 def _record_id_of(payload: object) -> str:
@@ -273,7 +275,8 @@ async def open_envelope(
     """Verify a consumed message and derive its OrgContext. Raises EnvelopeRejected.
 
     ``admitted``: a consumer already opened this delivery with every check passed, and can prove it (see
-    :func:`admission_valid`), so the age comparison is skipped. The signature, shape, org and future-skew checks always run.
+    :func:`admission_valid`), so its age refuses nothing; one past the signature age says how old it is (``late_seconds``).
+    The signature, shape, org and future-skew checks always run.
 
     ``accepted_at``: when the broker took the message, by the broker's own clock (epoch seconds), from a transport that
     records it. A message past the signature age is then judged by :func:`fresh_when_accepted`; one that passes is
@@ -341,7 +344,9 @@ async def _open_envelope(
     at = (now or time.time)()
     age = at - c["issuedAt"]
     late_seconds: float | None = None
-    if age > max_age_seconds() and not admitted and fresh_when_accepted(event_type, c["issuedAt"], accepted_at, at):
+    if age > max_age_seconds() and admitted:
+        late_seconds = age  # opened before with every check passed: it runs, and says how old it is by now
+    elif age > max_age_seconds() and fresh_when_accepted(event_type, c["issuedAt"], accepted_at, at):
         # Old only because it waited in the broker: it runs, and is counted apart from the stale ones.
         late_seconds = age
         platform_events.emit("message.envelope.accepted_late", topic=topic, event_type=event_type[:64])
@@ -351,10 +356,11 @@ async def _open_envelope(
                 "the broker took it inside the signature age and it waited there",
                 max_age_seconds(), topic, event_type[:64], int(age),
             )
-    elif age > max_age_seconds() and not admitted:
+    elif age > max_age_seconds():
         platform_events.emit("message.envelope.expired", topic=topic, event_type=event_type[:64])
         if enforcing():
             raise EnvelopeRejected("stale", event_type=event_type[:64], record_id=_record_id_of(payload), age_seconds=age)
+        late_seconds = age  # shadow mode runs it all the same
         _log_loud(f"stale:{topic}", "validly signed envelope older than %ss topic=%s: accepted in shadow mode", max_age_seconds(), topic)
     if -age > MAX_FUTURE_SKEW_SECONDS:
         raise EnvelopeRejected("future", event_type=event_type[:64], record_id=_record_id_of(payload), age_seconds=age)
@@ -375,8 +381,8 @@ def fresh_when_accepted(event_type: str, issued_at: int, accepted_at: float | No
     """Whether a verified message that is past the signature age now was inside it when the broker took it, so that
     only its wait in the broker made it old.
 
-    ``accepted_at`` is the broker's own time for the message (epoch seconds; the time part of a Redis stream entry id),
-    never a field of the message. True only for an event type of ``WAIT_TOLERANT_EVENT_TYPES``, signed no more than
+    ``accepted_at`` is the broker's own time for the message (epoch seconds; the time part of a Redis stream entry id, a
+    Kafka timestamp the broker set, the time a row of the PostgreSQL queue was inserted), never a field of the message. True only for an event type of ``WAIT_TOLERANT_EVENT_TYPES``, signed no more than
     ``ENVELOPE_MAX_AGE_SECONDS`` before the broker took it (and not more than the future skew after), and taken no
     longer ago than ``ENVELOPE_ADMITTED_MAX_AGE_SECONDS``. A copy of an old message written to the broker again gets
     the broker's time of that write, which is past the age, so it is as stale as before.
@@ -655,6 +661,12 @@ def ctx_of(message: Any) -> OrgContext | None:  # noqa: ANN401
     return message.org_ctx or legacy_ctx({"payload": message.payload, "requestId": message.requestId})
 
 
+def late_fields(message: Any) -> dict[str, int]:  # noqa: ANN401
+    """``late_seconds`` for the ``index.end`` line of a delivery that ran past the signature age, whatever its outcome; else nothing."""
+    late = getattr(message, "late_seconds", None)
+    return {"late_seconds": int(late)} if isinstance(late, (int, float)) else {}
+
+
 async def open_stream_message(
     topic: str, raw: Any, model: type, *, admitted: bool = False, accepted_at: float | None = None,  # noqa: ANN401
 ) -> Any:  # noqa: ANN401
@@ -662,11 +674,14 @@ async def open_stream_message(
 
     Verifies like :func:`open_configured` (no inbox: parsing may run more than once per
     delivery, and a record's own state says what was indexed), builds ``model(**message, org_ctx=ctx)``. Raises EnvelopeRejected.
-    A message that runs past the signature age (``accepted_at``, see :func:`open_envelope`) also carries ``late_seconds``.
+    A message that runs past the signature age (``admitted``, ``accepted_at`` or shadow mode, see :func:`open_envelope`) also carries ``late_seconds``, and
+    no ``signedUrl``: the download URL it was published with can serve the file as it was then, and without it the record
+    handler asks the connector, which reads what the source holds now.
     """
     if not isinstance(raw, dict):
         return model(**raw)
     opened = await open_configured(topic, raw, admitted=admitted, accepted_at=accepted_at)
     if opened.late_seconds is None:
         return model(**opened.message, org_ctx=opened.ctx)
+    opened.message["payload"].pop("signedUrl", None)
     return model(**opened.message, org_ctx=opened.ctx, late_seconds=opened.late_seconds)

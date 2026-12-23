@@ -2001,7 +2001,11 @@
         "backend/nodejs/apps/src/modules/agent-harness/ports/memory-store.ts",
         "backend/python/harness_core/testing/contracts/memories.py",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/memory/index.ts",
-        "backend/nodejs/apps/src/libs/repositories/agent-harness/memory/pg.ts"
+        "backend/nodejs/apps/src/libs/repositories/agent-harness/memory/pg.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/application/memory-parts/*.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/memory-parts.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/ports/part-registry.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/adapters/in-memory-part-registry.ts"
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/memory*.ts",
@@ -2016,7 +2020,9 @@
         "backend/python/tests/unit/harness/test_memories.py",
         "backend/python/tests/unit/harness/test_mem03_recall_memories.py",
         "backend/python/tests/unit/harness/test_mem02_incidental_facts.py",
-        "frontend/app/(main)/workspace/memories/**/*.test.ts*"
+        "frontend/app/(main)/workspace/memories/**/*.test.ts*",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts"
       ]
     },
     {
@@ -2138,6 +2144,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/r38-memory-integrity.test.ts",
         "backend/python/tests/unit/harness/test_r38_memory_integrity.py",
         "backend/python/tests/unit/harness/test_wp96_provenance.py",
+        "backend/python/tests/unit/harness/test_cit1a_chat_citation_readers.py",
         "backend/python/tests/unit/harness_core/provenance/**",
         "backend/nodejs/apps/tests/modules/agent-harness/wp96-provenance-records.test.ts",
         "backend/python/tests/unit/harness/test_node_interactions.py",
@@ -2909,6 +2916,7 @@
         "backend/nodejs/apps/src/libs/repositories/agent-harness/pending-reaps/mongo.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/pending-reaps/schema/pending-reaps.schema.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/attachment-carriers/mongo.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/erased-run.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/session-retention.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/erasure-backfill.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/session-erasure/mongo.ts",
@@ -3027,6 +3035,7 @@
         "backend/python/tests/unit/harness/test_opik_conversation_trace.py",
         "backend/nodejs/apps/tests/modules/agent-harness/support/erasure-census.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/erasure-job-store-contract.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/named-run.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/folder-sandbox-broker.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/agent-erasure-*.ts",
         "backend/nodejs/apps/tests/modules/enterprise_search/harness-*eras*.ts",

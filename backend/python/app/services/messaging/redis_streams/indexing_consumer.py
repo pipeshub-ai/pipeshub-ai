@@ -28,6 +28,7 @@ from app.core.envelope import (
     EnvelopeRejected,
     ctx_of,
     decode_message,
+    late_fields,
     open_stream_message,
 )
 from app.core.org_context import bind_optional, spawn_detached
@@ -4387,18 +4388,13 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 # whose whole body rides in the envelope, and parsing it inline
                 # blocks every other in-flight record on this one worker loop.
                 raw = await offload_if_large(decode_message, value_str)
-                # The entry id's time is the server's own at XADD: an event that indexes a record (new, update, reindex)
-                # or a stage job, signed inside the signature age of it, is not stale for having waited behind a backlog since
+                # The entry id's time is the server's own at XADD: an event of envelope.WAIT_TOLERANT_EVENT_TYPES signed
+                # inside the signature age of it is not stale for having waited behind a backlog since
                 # (envelope.fresh_when_accepted).
                 entry_ms = broker_events.stream_entry_ms(message_id)
-                message = await open_stream_message(
+                return await open_stream_message(
                     stream_name, raw, StreamMessage, accepted_at=entry_ms / 1000.0 if entry_ms else None,
                 )
-                if message.late_seconds is not None:
-                    # The download URL it was published with can serve the file as it was then: without it the record
-                    # handler asks the connector, which reads what the source holds now.
-                    message.payload.pop("signedUrl", None)
-                return message
             except EnvelopeRejected as e:
                 self.logger.error("Envelope rejected for %s on %s: %s", message_id, stream_name, e.describe())
             except (json.JSONDecodeError, ValidationError, TypeError) as e:
@@ -4937,10 +4933,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             topic=stream_name,
             published_at_ms=broker_events.stream_entry_ms(message_id),
         )
-        late_seconds = getattr(parsed_message, "late_seconds", None)
-        if isinstance(late_seconds, (int, float)):
-            # Ran past the envelope's signature age (it waited in the stream): said on index.end, whatever the outcome.
-            timeline.note(late_seconds=int(late_seconds))
+        timeline.note(**late_fields(parsed_message))
 
         async def release_own_record_lease() -> None:
             # Before telling the sink: our own record lease reads as a live holder, which keeps it from failing a record

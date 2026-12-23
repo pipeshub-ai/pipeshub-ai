@@ -11,6 +11,7 @@ from psycopg import errors as pg
 
 from db import surface
 
+from .conftest import MANAGED_ADMIN
 from .rls_fixture import KT_ROLES, KT_SURFACE, ORG_A, ORG_B, ORG_P, uow
 
 BASE = Path(__file__).resolve().parents[1] / "surface.snapshot.txt"
@@ -61,7 +62,7 @@ def test_catalog_is_clean_and_covers_every_kind(org_db):
             "audit_records", "budget_accounts", "budget_reservations", "command_receipts", "cp_bindings",
             "cp_capability_ledger", "cp_catalog_items", "cp_grants", "cp_installation_history", "cp_installations", "cp_migration_ledger",
             "cp_org_heads", "cp_policy_history", "cp_policy_layers", "data_keys", "engine_signins", "erasure_backfill_items",
-            "erasure_backfill_markers", "inbox_preferences", "journal_payloads", "journal_record_refs", "memories", "memory_tombstones", "next_runs", "personal_choices", "principal_erasures",
+            "erasure_backfill_markers", "inbox_preferences", "journal_payloads", "journal_record_refs", "memories", "memory_part_holders", "memory_parts", "memory_tombstones", "next_runs", "personal_choices", "principal_erasures",
             "run_end_notices", "run_events", "run_watchers", "runs", "sandbox_snapshots", "schedule_counters", "schedule_firings", "schedules",
             "session_counters", "session_erasures", "session_events", "session_forks", "stream_counters", "workspace_heads", "workspace_keys",
             "workspace_manifests", "workspace_writers")}
@@ -301,10 +302,14 @@ PLANTS = [
 @pytest.mark.parametrize("plant", PLANTS, ids=[p[0] for p in PLANTS])
 def test_planted_defect_is_detected(org_db, plant):
     _, sql, expect = plant
+    # A managed service's administrator cannot revoke PUBLIC's EXECUTE on the large-object functions: there the grant is already in place
+    # and is the known exception the catalog reports as a warning, not a failure.
+    warned = bool(MANAGED_ADMIN) and expect == "43 role can use" and sql.endswith("TO PUBLIC")
+    expect = "43 managed platform" if warned else expect
     with org_db.admin(autocommit=False) as c:
         try:
             c.execute(sql)
-            found = org_db.violations(c)
+            found = [tuple(r) for r in c.execute("SELECT rule, object FROM kernel.rls_warnings")] if warned else org_db.violations(c)
         finally:
             c.rollback()
     assert any(rule.startswith(expect) for rule, _ in found), f"{expect!r} not reported; got {sorted({r for r, _ in found})}"
@@ -633,6 +638,7 @@ def test_the_reset_drops_session_state(org_db):
         assert y.execute("SELECT current_setting('application_name')").fetchone()[0] != "left-behind"
 
 
+@pytest.mark.superuser_bootstrap
 def test_large_objects_cannot_be_created_or_read_by_app_roles(org_db):
     with org_db.pooled() as c:
         with uow(c, "pipeshub_node", ORG_A), pytest.raises(pg.InsufficientPrivilege):
@@ -827,6 +833,7 @@ def test_a_user_mapping_names_its_role_as_every_role_column_does(org_db):
     assert lines == {f"usermapping s_um {surface.BOOTSTRAP_SUPERUSER}", "usermapping s_um PUBLIC", "usermapping s_um pipeshub_node"}
 
 
+@pytest.mark.superuser_bootstrap
 def test_large_object_functions_are_a_warning_on_a_declared_managed_platform(org_db):
     with org_db.admin(autocommit=False) as c:
         try:
