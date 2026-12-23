@@ -4197,7 +4197,7 @@ class RetrievalService:
 
         # The same query is searched with the same vector for a while (see
         # query_embedding_cache): a remote model's vectors vary slightly per call.
-        cache: QueryEmbeddingCache | None = getattr(self, "_query_embeddings", None)
+        cache: QueryEmbeddingCache[float] | None = getattr(self, "_query_embeddings", None)
         instructed = [instruct_query(dense_embeddings, query) for query in queries]
 
         async def embed(text: str) -> list[float]:

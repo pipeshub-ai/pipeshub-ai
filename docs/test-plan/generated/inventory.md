@@ -3928,12 +3928,14 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_route_modules_import_alone.py` unit
 - `backend/python/tests/unit/api/routes/test_search.py` unit
 - `backend/python/tests/unit/api/routes/test_search_deadline.py` unit
+- `backend/python/tests/unit/api/routes/test_search_exact_name.py` unit
 - `backend/python/tests/unit/api/routes/test_search_llm_resolver.py` unit
 - `backend/python/tests/unit/api/routes/test_search_outside_dates.py` unit
 - `backend/python/tests/unit/api/routes/test_search_people.py` unit
 - `backend/python/tests/unit/api/routes/test_search_people_hidden_counts.py` unit
 - `backend/python/tests/unit/api/routes/test_search_people_members.py` unit
 - `backend/python/tests/unit/api/routes/test_search_people_recent.py` unit
+- `backend/python/tests/unit/api/routes/test_search_same_answer.py` unit
 - `backend/python/tests/unit/api/routes/test_search_timeline.py` unit
 - `backend/python/tests/unit/api/routes/test_search_unindexed_matches.py` unit
 - `backend/python/tests/unit/api/routes/test_sec5_mcp_cross_org.py` unit
