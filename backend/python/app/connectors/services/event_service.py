@@ -324,6 +324,14 @@ class ConnectorCacheMarks(Protocol):
     async def clear_delete_marks(self, org_id: str, connector_id: str) -> None: ...
 
 
+def _same_source_version(read: object, stored: object) -> bool:
+    """Whether ``stored`` is still the version of the record a batch read: only a connector's write changes these."""
+    return all(
+        getattr(read, field, None) == getattr(stored, field, None)
+        for field in ("version", "external_revision_id", "source_updated_at")
+    )
+
+
 class EventService:
     """Event service for handling connector-specific events"""
 
@@ -1866,11 +1874,16 @@ class EventService:
         self, connector: BaseConnector, records: list[Record], withheld: set[str],
     ) -> int:
         """Reindex, as stored, the batch's records that are still NOT_STARTED (the connector stopped before publishing
-        them), except those the connector withheld on purpose. Returns how many events reached the broker."""
-        stored = await self.graph_provider.get_typed_records_batch(
-            [r.id for r in records if r.id not in withheld], raise_on_error=True,
-        )
-        left = [r for r in stored.values() if r is not None and r.indexing_status == ProgressStatus.NOT_STARTED.value]
+        them), except those the connector withheld on purpose and still stored as the batch read them: a sync that
+        wrote a newer version of a withheld record since is pending work of its own. Returns how many events reached
+        the broker."""
+        snapshot = {r.id: r for r in records}
+        stored = await self.graph_provider.get_typed_records_batch([r.id for r in records], raise_on_error=True)
+        left = [
+            r for r in stored.values()
+            if r is not None and r.indexing_status == ProgressStatus.NOT_STARTED.value
+            and not (r.id in withheld and _same_source_version(snapshot.get(r.id), r))
+        ]
         if not left:
             return 0
         return len(await connector.data_entities_processor.reindex_existing_records(left))

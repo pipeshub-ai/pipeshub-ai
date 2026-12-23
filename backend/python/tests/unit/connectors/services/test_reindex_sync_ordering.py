@@ -277,6 +277,13 @@ async def test_a_superseded_batch_whose_requeue_fails_lets_the_walk_go_on_and_fa
     assert raised.value.failed_batches == 1 and raised.value.__cause__ is cause
 
 
+def _stored(rows: dict) -> object:
+    """``get_typed_records_batch`` over ``rows``: only the ids asked for."""
+    async def read(ids: list[str], **_: object) -> dict:
+        return {i: rows[i] for i in ids if i in rows}
+    return read
+
+
 @pytest.mark.parametrize("superseded", [False, True])
 async def test_a_record_the_connector_withheld_is_not_requeued_by_the_batch_recovery(superseded: bool) -> None:
     """A record the connector left NOT_STARTED on purpose (GitHub: an issue that moved) stays unqueued this round,
@@ -285,7 +292,8 @@ async def test_a_record_the_connector_withheld_is_not_requeued_by_the_batch_reco
     graph = AsyncMock(get_document=AsyncMock(return_value=app))
     graph.get_records_by_status = AsyncMock(return_value=[_record("moved"), _record("changed")])
     left = SimpleNamespace(id="changed", indexing_status="NOT_STARTED")
-    graph.get_typed_records_batch = AsyncMock(return_value={"changed": left})
+    moved = SimpleNamespace(id="moved", indexing_status="NOT_STARTED")
+    graph.get_typed_records_batch = AsyncMock(side_effect=_stored({"changed": left, "moved": moved}))
     processor = MagicMock(reindex_existing_records=AsyncMock(return_value=["changed"]))
     refused, _, _ = _processor(unchanged=True)
 
@@ -301,8 +309,29 @@ async def test_a_record_the_connector_withheld_is_not_requeued_by_the_batch_reco
             service, SimpleNamespace(reindex_records=reindex_records, data_entities_processor=processor),
             "github", "c7", "o1", None, None, 0, None, ["FAILED"],
         )
-    graph.get_typed_records_batch.assert_awaited_once_with(["changed"], raise_on_error=True)
     processor.reindex_existing_records.assert_awaited_once_with([left])
+
+
+async def test_a_withheld_record_a_sync_wrote_since_is_requeued_by_the_batch_recovery() -> None:
+    """The connector withheld a record from the batch, then a sync wrote a newer version of it and its indexing event
+    was lost: the batch's recovery hands that newer version on, as it does any other record a sync left NOT_STARTED."""
+    graph = AsyncMock(get_document=AsyncMock(return_value={**IDLE, "status": AppStatus.SYNCING.value}))
+    graph.get_records_by_status = AsyncMock(return_value=[SimpleNamespace(**vars(_record("moved")), version=3)])
+    newer = SimpleNamespace(id="moved", indexing_status="NOT_STARTED", version=4)
+    graph.get_typed_records_batch = AsyncMock(side_effect=_stored({"moved": newer}))
+    processor = MagicMock(reindex_existing_records=AsyncMock(return_value=["moved"]))
+    refused, _, _ = _processor(unchanged=True)
+
+    async def reindex_records(records: list) -> None:
+        withhold_from_reindex("moved")
+        await _write(refused)
+
+    service = SimpleNamespace(graph_provider=graph, logger=MagicMock())
+    await EventService._reindex_batches(
+        service, SimpleNamespace(reindex_records=reindex_records, data_entities_processor=processor),
+        "github", "c7", "o1", None, None, 0, None, ["FAILED"],
+    )
+    processor.reindex_existing_records.assert_awaited_once_with([newer])
 
 
 async def test_a_failed_batch_logs_how_many_recovery_events_reached_the_broker(caplog: pytest.LogCaptureFixture) -> None:

@@ -477,6 +477,17 @@ class TestMarkdownProse:
         body = "See [spec][1]\n\n[1]: https://docs.example.com/a\n[2]: https://docs.example.com/b"
         assert [r.weburl for r in mentions_in(markdown_prose(body))] == ["https://docs.example.com/a"]
 
+    def test_a_label_with_an_escaped_line_break_names_its_definition(self) -> None:
+        body = "[x][a\\\nb]\n\n[a\\\nb]: https://docs.example.com/a"
+        assert [r.weburl for r in mentions_in(markdown_prose(body))] == ["https://docs.example.com/a"]
+
+    def test_a_reference_address_is_read_where_its_link_is(self) -> None:
+        """An early reference link keeps its place in the address budget ahead of later prose addresses."""
+        later = "\n".join(f"https://other.example.com/{i}" for i in range(MAX_LINKED_URLS))
+        body = f"See [spec][1].\n\n[1]: https://docs.example.com/spec\n\n{later}"
+        weburls = [r.weburl for r in mentions_in(markdown_prose(body))]
+        assert weburls[0] == "https://docs.example.com/spec"
+
     @pytest.mark.parametrize("unit", ["[a]: /x\n", "[a][b] ", "[[a]", "https://", " www.a"])
     def test_definitions_references_and_bare_urls_cost_linear_time(self, unit: str) -> None:
         def cost(chars: int) -> float:
