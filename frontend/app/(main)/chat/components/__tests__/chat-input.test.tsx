@@ -1838,6 +1838,21 @@ describe('ChatInput — agent checks before sending', () => {
     expect(router.push).toHaveBeenCalledWith('/agents/edit?agentKey=agent%2F1');
   });
 
+  it('sends to an agent with removed tools when Actions is off, since the turn uses none of them', () => {
+    useChatStore.setState({
+      agentDeprecatedToolNames: ['old_search'],
+      agentChatToolGroups: [{ label: 'Search', fullNames: ['search.find'], toolsetSlug: 'search' }],
+      scopedAgentCapabilities: { 'agent/1': { actions: false } },
+    });
+    const { onSend } = renderInput({ isAgentChat: true, agentId: 'agent/1' });
+    type('Hello agent');
+
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+
+    expect(onSend).toHaveBeenCalled();
+    expect(useToastStore.getState().toasts).toEqual([]);
+  });
+
   it('refuses a selection of more than 1024 tools', () => {
     useChatStore.setState({
       settings: { ...useChatStore.getState().settings, queryMode: 'agent' },
@@ -2092,6 +2107,29 @@ describe('ChatInput — @ in agent and project chats', () => {
       for (const old of ['Old app name', 'Secret plan', 'Old group']) expect(everything, old).not.toContain(old);
       for (const id of IDS) expect(everything, id).not.toContain(id);
     });
+
+    for (const phone of [false, true]) {
+      it(`takes one off on a ${phone ? 'phone' : 'desktop'} and still lists the one that cannot be opened, never its id`, () => {
+        device.isMobile = phone;
+        const hidden = 'hidden-0123456789abcdef';
+        useChatStore.setState({
+          projectScope: projectScope({ apps: ['app-1'], kb: ['kb-1'], records: [hidden] }),
+          projectKnowledgeScope: null,
+          collectionMetaCache: {
+            'app-1': { name: 'Jira', nodeType: 'app', connector: 'JIRA', ancestorIds: [] },
+            'kb-1': { name: 'Specs', nodeType: 'app', connector: 'KB', ancestorIds: [] },
+            [hidden]: { name: '', nodeType: 'hidden', connector: '', unavailable: true },
+          },
+          collectionNamesCache: { 'app-1': 'Jira', 'kb-1': 'Specs' },
+        });
+        renderInput();
+        fireEvent.click(screen.getByRole('button', { name: /remove.*specs/i }));
+        expect(useChatStore.getState().projectKnowledgeScope).toMatchObject({ apps: ['app-1'], kb: [] });
+        expect(screen.queryByText('Specs')).toBeNull();
+        expect(screen.getByText("A source you can't open")).toBeTruthy();
+        expect(shown()).not.toContain('hidden-');
+      });
+    }
   });
 });
 

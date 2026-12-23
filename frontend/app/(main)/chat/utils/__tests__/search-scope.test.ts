@@ -76,6 +76,19 @@ describe('searchScopeOf', () => {
     expect(searchScopeOf(state(), null)).not.toHaveProperty('noSources');
   });
 
+  it("never sends the stand-in of a source the person can't open, and says so when only that is left on", () => {
+    const hidden = 'hidden-0123456789abcdef';
+    expect(searchScopeOf(state({ projectKnowledgeScope: { apps: ['app-1'], kb: [], records: [hidden] } }), null)).toEqual({
+      projectId: 'p-alpha',
+      filters: { apps: ['app-1'], kb: [] },
+    });
+    expect(searchScopeOf(state({ projectKnowledgeScope: { apps: [], kb: [], records: [hidden] } }), null)).toEqual({
+      projectId: 'p-alpha',
+      filters: { apps: [], kb: [] },
+      noSources: true,
+    });
+  });
+
   it('with an agent sends no project, as a chat with an agent does', () => {
     expect(searchScopeOf(state(), 'agent-1')).toEqual({ filters: { apps: ['elsewhere'], kb: [] } });
   });

@@ -40,9 +40,11 @@ export function searchScopeOf(state: SearchScopeState, agentId: string | null): 
   const projectId = slot?.projectId ?? projectScope?.projectId ?? state.activeProjectId ?? null;
   if (!projectId) return { filters: buildAssistantApiFilters(state.settings.filters) };
   const picked = projectScope?.projectId === projectId ? state.projectKnowledgeScope : null;
+  const filters = buildAssistantApiFilters(picked ?? { apps: [], kb: [] });
   return {
-    filters: buildAssistantApiFilters(picked ?? { apps: [], kb: [] }),
+    filters,
     projectId,
-    ...(picked && !hasAnyFilter(picked) ? { noSources: true as const } : {}),
+    // Also when all that is left on is a source the person can't open: that is not nothing picked.
+    ...(picked && !hasAnyFilter(filters) ? { noSources: true as const } : {}),
   };
 }

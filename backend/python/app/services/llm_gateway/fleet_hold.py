@@ -35,6 +35,7 @@ from app.services.notification.types import (
     NotificationStatus,
     NotificationType,
 )
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.services.llm_gateway.fleet_redis import FleetRedis
@@ -339,7 +340,7 @@ async def run_hold_leader(
         except asyncio.CancelledError:
             raise
         except FleetBreakerUnavailable as exc:
-            logger.warning("provider hold tick skipped: %s", exc)
+            logger.warning("provider hold tick skipped: %s", error_text(exc))
         except Exception:
             logger.warning("provider hold tick failed", exc_info=True)
         await asyncio.sleep(interval_s)

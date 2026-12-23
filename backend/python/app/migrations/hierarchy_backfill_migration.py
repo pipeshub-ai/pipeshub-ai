@@ -4,6 +4,7 @@ from app.config.configuration_service import ConfigurationService
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.permissions.structure_generation import note_org_structure_change
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 
@@ -32,7 +33,7 @@ class HierarchyBackfillMigrationService:
         except SecretUnavailable:
             raise
         except Exception as e:
-            self.logger.debug(f"Unable to read migration flag (assuming not done): {e}")
+            self.logger.debug(f"Unable to read migration flag (assuming not done): {error_text(e)}")
             return False
 
     async def migrate(self) -> dict[str, Any]:
@@ -43,7 +44,7 @@ class HierarchyBackfillMigrationService:
         except NotImplementedError:
             return {"success": True, "added": {}, "skipped": True, "unsupported": True}
         except Exception as e:
-            self.logger.error(f"❌ Hierarchy backfill migration failed: {e}", exc_info=True)
+            self.logger.error(f"Hierarchy backfill migration failed: {error_text(e)}", exc_info=True)
             return {"success": False, "added": {}, "error": str(e)}
 
         added = (result or {}).get("added", {})
@@ -53,7 +54,7 @@ class HierarchyBackfillMigrationService:
         try:
             await self.config_service.update_config(self.MIGRATION_FLAG_KEY, lambda _current: {"done": True, "added": added, "timestamp": get_epoch_timestamp_in_ms()})
         except Exception as e:
-            self.logger.warning(f"⚠️ Failed to set the hierarchy backfill flag: {e}; it will re-run (harmlessly)")
+            self.logger.warning(f"Failed to set the hierarchy backfill flag: {error_text(e)}; it will re-run (harmlessly)")
         return {"success": True, "added": added}
 
 

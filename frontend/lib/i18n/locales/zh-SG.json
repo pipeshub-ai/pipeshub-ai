@@ -1112,7 +1112,8 @@
       "notConnected": "未连接",
       "connect": "连接",
       "actionConnected": "{{name}} 已连接",
-      "limitedToCount": "· 限定为 {{count}} 项"
+      "limitedToCount": "· 限定为 {{count}} 项",
+      "allTabsOff": "内部搜索和操作均已关闭。请在 + 菜单中开启其中一项，以选择此聊天使用的内容。"
     },
     "projectResources": {
       "noConnectors": "此项目未启用任何连接器。",
@@ -1855,7 +1856,9 @@
       "newHarnessAgentNeeds": "此智能体需要新版智能体执行框架",
       "newHarnessNewChats": "适用于新聊天",
       "newHarnessPaused": "你的组织已暂停新的 agent harness 运行。恢复之前，聊天使用经典聊天。",
-      "newHarnessPausedHint": "暂时暂停：聊天使用经典聊天"
+      "newHarnessPausedHint": "暂时暂停：聊天使用经典聊天",
+      "actions": "操作",
+      "actionsTooltip": "操作：允许智能体使用其已连接的应用和 MCP 服务器"
     },
     "resizePanels": "调整聊天和预览面板大小",
     "steering": {

@@ -17,7 +17,7 @@ import { useTranslation } from 'react-i18next';
 import { useThemeAppearance } from '@/app/components/theme-provider';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
-import { useChatStore, type ScopedRowSource } from '@/chat/store';
+import { projectCapabilitiesKey, useChatStore, type ScopedRowSource } from '@/chat/store';
 import { bareToolFullName } from '@/chat/tool-groups';
 import { McpServerIcon } from '@/app/(main)/workspace/mcp-servers/components';
 import {
@@ -36,10 +36,11 @@ import {
 import { CollectionLeadingIcon } from './connectors-collections/collection-row';
 import { MAX_TOOLSETS_LIST_LIMIT, ToolsetsApi, type BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import { ToolsetConnectRows, actionName, actionsToConnect } from './toolset-connect-rows';
-import { hasAnyFilter, sameSelection } from '@/chat/utils/tree-selection';
+import { hasAnyFilter, openSources, sameSelection } from '@/chat/utils/tree-selection';
+import { isHiddenSource } from '@/chat/project-types';
 import { sourceDisplayName } from '@/chat/utils/source-display-name';
 import { AgentMcpTabNotice, AgentPanelFooterExtras } from '@/config';
-import type { ChatKnowledgeFilters } from '@/chat/types';
+import type { AgentCapabilities, ChatKnowledgeFilters } from '@/chat/types';
 
 type ExpansionViewMode = 'inline' | 'overlay';
 
@@ -204,7 +205,7 @@ function connectorIconHint(row: { connectorKind?: string; label: string }): stri
 }
 
 /** Stable fallback so the Zustand selector always returns the same reference when no scoped caps exist. */
-const DEFAULT_AGENT_CAPS = { internalSearch: true, webSearch: true } as const;
+const DEFAULT_AGENT_CAPS: AgentCapabilities = { internalSearch: true, webSearch: true };
 const EMPTY_STRINGS: string[] = [];
 const EMPTY_ROWS: never[] = [];
 const EMPTY_KNOWLEDGE = { apps: EMPTY_STRINGS, kb: EMPTY_STRINGS };
@@ -241,6 +242,9 @@ function useScopedResourceSource(scope: ScopedResourcesSource) {
   );
 
   const projectScope = useChatStore((s) => s.projectScope);
+  const projectCaps = useChatStore((s) =>
+    s.projectScope ? s.scopedAgentCapabilities[projectCapabilitiesKey(s.projectScope.projectId)] : undefined
+  );
   const projectKnowledgeScope = useChatStore((s) => s.projectKnowledgeScope);
   const projectSelectedTools = useChatStore((s) => s.projectStreamTools);
   const setProjectKnowledgeScope = useChatStore((s) => s.setProjectKnowledgeScope);
@@ -266,6 +270,7 @@ function useScopedResourceSource(scope: ScopedResourcesSource) {
       setTools: setProjectStreamTools,
       getToolCatalog: getProjectToolCatalog,
       internalSearchEnabled: hasAnyFilter(defaults) || Boolean(projectScope?.linkedKnowledgeBaseId),
+      actionsOn: projectCaps?.actions !== false,
     };
   }
 
@@ -282,6 +287,7 @@ function useScopedResourceSource(scope: ScopedResourcesSource) {
     setTools: setAgentStreamTools,
     getToolCatalog: getAgentToolCatalog,
     internalSearchEnabled: agentHasInternalSearch ? scopedCaps.internalSearch : false,
+    actionsOn: scopedCaps.actions !== false,
   };
 }
 
@@ -435,6 +441,7 @@ export function AgentScopedResourcesPanel({
     setTools,
     getToolCatalog,
     internalSearchEnabled,
+    actionsOn,
   } = useScopedResourceSource(source);
 
   const copy = useMemo(
@@ -482,7 +489,8 @@ export function AgentScopedResourcesPanel({
    * Omit when the agent never had knowledge (tools-only / retrieval-less agents).
    */
   const showKnowledgeClearedWarning = useMemo(
-    () => !hasAnyFilter(eff) && hasAnyFilter(defaults),
+    // A source the person can't open leaves nothing to search, though it is still on.
+    () => !hasAnyFilter(openSources(eff)) && hasAnyFilter(defaults),
     [eff, defaults]
   );
 
@@ -590,9 +598,13 @@ export function AgentScopedResourcesPanel({
     setTools(null);
   }, [setScope, setTools]);
 
+  // The "+" menu's Actions switch (toolsets and MCP servers) turns both tabs off the same way.
   const disabledTabs = useMemo<TabValue[]>(
-    () => (!internalSearchEnabled ? ['connectors', 'collections'] : []),
-    [internalSearchEnabled]
+    () => [
+      ...(!internalSearchEnabled ? (['connectors', 'collections'] as TabValue[]) : []),
+      ...(!actionsOn ? (['actions', 'mcp'] as TabValue[]) : []),
+    ],
+    [internalSearchEnabled, actionsOn]
   );
   const hiddenTabs = useMemo<TabValue[]>(
     () => [
@@ -608,6 +620,9 @@ export function AgentScopedResourcesPanel({
       if (fallback) setTab(fallback);
     }
   }, [disabledTabs, hiddenTabs, tab]);
+
+  // Every tab off (Internal search and Actions both switched off): say so instead of a disabled tab's body.
+  const allTabsOff = TAB_VALUES.every((v) => disabledTabs.includes(v) || hiddenTabs.includes(v));
 
   // A row matches on its own name or on the heading it is listed under.
   const collectionsLabel = t('nav.collections', { defaultValue: 'Collections' });
@@ -641,7 +656,10 @@ export function AgentScopedResourcesPanel({
   const serverQuery = useDebouncedSearch(search.trim(), 300);
   const knowledgeTabRows = tab === 'collections' ? collectionRows : tab === 'connectors' ? connectors : EMPTY_ROWS;
   const searchRoots = useMemo(
-    () => knowledgeTabRows.map((row) => ({ id: row.id, nodeType: row.nodeType ?? 'app' })),
+    () =>
+      knowledgeTabRows
+        .filter((row) => !isHiddenSource(row.id))
+        .map((row) => ({ id: row.id, nodeType: row.nodeType ?? 'app' })),
     [knowledgeTabRows]
   );
   const listedIds = useMemo(() => new Set(knowledgeTabRows.map((row) => row.id)), [knowledgeTabRows]);
@@ -1016,7 +1034,14 @@ export function AgentScopedResourcesPanel({
         </IconButton>
       </Flex>
 
-      <Flex align="center" gap="2" style={{ width: '100%', flexShrink: 0 }}>
+      {allTabsOff && (
+        <Text size="2" role="note" style={{ color: 'var(--slate-11)', padding: 'var(--space-2) var(--space-1)' }}>
+          {t('chat.agentResources.allTabsOff', {
+            defaultValue: 'Internal search and Actions are off. Turn one on in the + menu to choose what this chat uses.',
+          })}
+        </Text>
+      )}
+      <Flex align="center" gap="2" style={{ width: '100%', flexShrink: 0, display: allTabsOff ? 'none' : undefined }}>
         <TextField.Root
           size="2"
           placeholder={searchPlaceholder}
@@ -1030,7 +1055,7 @@ export function AgentScopedResourcesPanel({
         </TextField.Root>
       </Flex>
 
-      {(tab === 'connectors' || tab === 'collections') && showKnowledgeClearedWarning && (
+      {!allTabsOff && (tab === 'connectors' || tab === 'collections') && showKnowledgeClearedWarning && (
         <Callout.Root color="amber" size="1" style={{ flexShrink: 0 }}>
           <Callout.Icon>
             <MaterialIcon name="warning" size={16} color="var(--amber-11)" />
@@ -1044,7 +1069,7 @@ export function AgentScopedResourcesPanel({
       <Flex
         direction="column"
         gap="2"
-        style={{ flex: 1, minHeight: 0, overflowY: 'auto', width: '100%' }}
+        style={{ flex: 1, minHeight: 0, overflowY: 'auto', width: '100%', display: allTabsOff ? 'none' : undefined }}
       >
         {tab === 'connectors' && (
           <>
@@ -1064,7 +1089,7 @@ export function AgentScopedResourcesPanel({
                 name: labelOf(c.id, c.label),
                 nodeType: c.nodeType ?? 'app',
                 connector: connectorIconHint(c),
-                hasChildren: true,
+                hasChildren: !isHiddenSource(c.id),
                 ancestorIds: [],
               }))
             )}

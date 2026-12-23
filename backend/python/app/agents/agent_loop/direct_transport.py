@@ -32,6 +32,7 @@ from app.agents.agent_loop.prompt_cache.strategies import ANTHROPIC_PARAM
 from app.ai_mode.guard import ai_mode_async_client
 from app.ai_mode.local_wire import local_runtime_async_client
 from app.services.model_identity.transport.instrument import identity_async_http_client
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.transport.base import LLMTransport
@@ -140,7 +141,7 @@ def build_direct_transport(
         logger.warning(
             "build_direct_transport: no direct transport for %s (model=%s): %s; "
             "falling back to LangChain",
-            class_name, model_name or "?", exc,
+            class_name, model_name or "?", error_text(exc),
         )
         return None
 

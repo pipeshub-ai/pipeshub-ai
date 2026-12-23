@@ -514,7 +514,7 @@ class TrashMixin(PgBase):
         """
         current_org_id()      # resolved before the try: a missing org raises, it is not a failed reindex
         try:
-            self.logger.debug(f"🔄 Starting reindex for record {record_id} by user {user_id} with depth {depth}")
+            self.logger.debug(f"Starting reindex for record {record_id} by user {user_id} with depth {depth}")
 
             # Normalize depth only when including children (-1 or >MAX -> MAX_REINDEX_DEPTH); depth 0 stays 0
             if depth != 0 and (depth == -1 or depth > MAX_REINDEX_DEPTH):
@@ -551,7 +551,7 @@ class TrashMixin(PgBase):
             connector_id = record.get("connectorId", "")
             origin = record.get("origin", "")
 
-            self.logger.debug(f"📋 Record details - Origin: {origin}, Connector: {connector_name}, ConnectorId: {connector_id}")
+            self.logger.debug(f"Record details - Origin: {origin}, Connector: {connector_name}, ConnectorId: {connector_id}")
 
             # Get user
             user = await self.get_user_by_user_id(user_id, org_id=org_id)
@@ -728,7 +728,7 @@ class TrashMixin(PgBase):
         """
         current_org_id()      # resolved before the try: a missing org raises, it is not a failed reindex
         try:
-            self.logger.debug(f"🔄 Validating record group reindex for {record_group_id} with depth {depth} by user {user_id}")
+            self.logger.debug(f"Validating record group reindex for {record_group_id} with depth {depth} by user {user_id}")
 
             # Handle negative depth: -1 means unlimited (set to MAX_REINDEX_DEPTH), other negatives are invalid (set to 0)
             if depth == -1:
