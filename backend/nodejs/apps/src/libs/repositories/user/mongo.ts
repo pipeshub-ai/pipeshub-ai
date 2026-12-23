@@ -39,10 +39,10 @@ const oid = (id: string): mongoose.Types.ObjectId =>
   new mongoose.Types.ObjectId(id);
 
 const dto = (row: unknown): UserDto => {
-  const user = toPlain<UserDto>(row);
+  const user = toPlain<UserDto | null>(row);
   // An open restore is for `withOpenRestore` only: these rows are also what the API answers.
   if (user?.purge && !user.isDeleted) delete user.purge;
-  return user;
+  return user as UserDto;
 };
 const withOpenRestore = (row: unknown): UserDto => toPlain<UserDto>(row);
 

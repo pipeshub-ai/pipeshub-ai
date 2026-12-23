@@ -2392,7 +2392,10 @@ export class UserController {
         throw new BadRequestError('User has already accepted the invite');
       }
       if (user.purge?.restoredAt !== undefined) {
-        const failure = await this.finishRestore(req.user.orgId, user);
+        const failure = await this.finishRestore(
+          req.user.orgId as string,
+          user,
+        );
         if (failure) throw failure;
       }
 
