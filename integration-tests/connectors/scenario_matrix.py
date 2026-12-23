@@ -17,16 +17,17 @@ connector, and asks every store:
   content under the new folder name;
 - update permissions: sharing with a second person lets them open and find it,
   and unsharing takes that away again;
-- delete: the record, its vectors and its search hit are gone;
+- delete: the record goes to the trash, and the owner neither finds nor opens it;
 - full sync: every record survives with the same id and stays searchable, and
   an item the connector never saw is picked up;
-- filter change: an already-synced item that the new filter excludes is removed
-  from every store (graph, vectors, blob storage and MongoDB), and the rest stay
-  searchable;
+- filter change: an already-synced item that the new filter excludes goes to the
+  trash the same way, and the rest stay searchable;
 - indexing settings change: with manual indexing switched on, a new item is
   synced but not indexed;
 - scheduled sync: with a one-minute schedule, a change lands without anyone
-  triggering a sync.
+  triggering a sync;
+- purge: the deleted item leaves every store (graph, vectors, blob storage and
+  MongoDB) once the trash is purged.
 
 A connector plugs in with two things, both in a ``*_scenario_matrix_test.py``
 module next to its suite:
@@ -46,6 +47,10 @@ once; every mutation is applied in one go and synced once. Each test then checks
 its own part. That keeps a connector's whole matrix to a handful of syncs, which
 is what makes it affordable in the nightly shards.
 
+The purge waits for the age a record must have in the trash, so it is checked
+once, last, on the item deleted first; every other scenario asks only that a
+removed item is in the trash and hidden (``helper/source_removal.py``).
+
 Waits poll real conditions (a record's status, its vectors' text, a search hit),
 never fixed sleeps. The matrix runs on the Neo4j leg only, unless
 ``SCENARIO_MATRIX_GRAPHS`` says otherwise (see ``graph_leg_skip``).
@@ -64,15 +69,22 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, ClassVar, Iterable
 
 import pytest
 
-from helper.connector_visibility import search_connector_as, search_connector_as_admin
-from helper.cross_store import RecordFootprint, assert_fully_deleted
+from helper.connector_visibility import search_connector_as, search_connector_as_admin, search_verdict
+from helper.cross_store import RecordFootprint
 from helper.delete_footprint import envelope_location
 from helper.graph_provider_utils import async_poll_until, wait_for_sync_completion
 from helper.mongo_store import records_folder
 from helper.record_access import access_matches, record_access_status, wait_for_record_access
-from helper.second_user import NO_ACCESS_STATUSES
+from helper.source_removal import (
+    assert_hidden,
+    assert_in_trash,
+    assert_reachable,
+    assert_trashed,
+    needs_fast_purge,
+    stored_record,
+    wait_purged,
+)
 from helper.storage_incremental import restart_sync
-from retrieval.ranking import virtual_id_of
 
 if TYPE_CHECKING:
     from helper.blob_store import BlobStoreProbe
@@ -249,36 +261,6 @@ def item_text(role: Role, token: str) -> str:
         f"Scenario matrix {role.value} note {token}. "
         f"{body_marker(token)} covers the quarterly budget, hiring plan and launch city."
     )
-
-
-def search_verdict(
-    status: int, body: Any, virtual_record_id: str, *, denial_is_miss: bool = False,
-) -> bool | None:
-    """What one search proved: ``True`` a hit, ``False`` a miss, ``None`` nothing.
-
-    A miss needs a 200 whose hit list parsed. A 5xx, an expired login, or a body
-    without ``searchResults`` proves nothing, so a delete or unshare check must
-    keep polling rather than pass while search is down. For someone other than
-    the owner, an explicit refusal (403/404: the connector does not resolve for
-    them at all) is the answer to "can they find it", so the sharee's searches
-    count it as a miss. The owner's never do: a refusal to the owner is a fault.
-    """
-    if denial_is_miss and status in NO_ACCESS_STATUSES:
-        return False
-    if status != 200 or not isinstance(body, dict):
-        return None
-    response = body.get("searchResponse") or body
-    hits = response.get("searchResults") if isinstance(response, dict) else None
-    if not isinstance(hits, list):
-        return None
-    record_ids: list[str] = []
-    for hit in hits:
-        record_id = virtual_id_of(hit) if isinstance(hit, dict) else None
-        # A hit that names no record cannot prove this record is absent.
-        if record_id is None:
-            return None
-        record_ids.append(record_id)
-    return virtual_record_id in record_ids
 
 
 class ScenarioAdapter:
@@ -484,6 +466,9 @@ class MatrixRun:
         self.added: dict[Role, RecordView] = {}
         # Where an item's content was filed before it was moved.
         self.paths_before_move: dict[Role, str] = {}
+        # Where the deleted item's content was filed, read before the delete, and which backend held it.
+        self.deleted_footprint: tuple[RecordFootprint, str] | None = None
+        self._deleted_record: dict[str, Any] | None = None
         self.rounds = _Rounds()
 
     def supports(self, action: Action) -> bool:
@@ -529,14 +514,14 @@ class MatrixRun:
         the flat ``records/<vrid>`` one, so the folder is read from MongoDB: guessing
         it would check a folder that never held anything and pass.
         """
-        assert self.mongo is not None, "the filter check reads where the record was filed from MongoDB"
+        assert self.mongo is not None, "the purge check reads where the record was filed from MongoDB"
         assert view.virtual_record_id, f"{item.record_name!r} has no virtual record id to check"
         prefix, vendor = await envelope_location(
             self.mongo, self.org_id, view.virtual_record_id,
             within=records_folder(self.org_id, self.connector_id),
         )
         return RecordFootprint(
-            record_name=item.record_name, virtual_record_id=view.virtual_record_id,
+            record_name=item.record_name, record_id=view.id, virtual_record_id=view.virtual_record_id,
             org_id=self.org_id, storage_prefix=prefix, connector_id=self.connector_id,
         ), vendor
 
@@ -632,6 +617,27 @@ class MatrixRun:
                 f"and still did not after {timeout}s (last search: HTTP "
                 f"{last.get('status', 'none')}, {seen})."
             ) from exc
+
+    def _reach(self, item: SourceItem, view: RecordView) -> dict[str, Any]:
+        """Who asks for ``item``, by its own text, and as which record."""
+        assert view.virtual_record_id, f"{item.record_name!r} has no virtual record id to search for"
+        return {
+            "client": self.client, "connector_id": self.connector_id, "record_id": view.id,
+            "virtual_record_id": view.virtual_record_id, "query": item.text,
+            "what": f"{self.adapter.source}: {item.record_name!r}", "as_user": self.adapter.owner,
+        }
+
+    async def assert_reachable(self, item: SourceItem, view: RecordView) -> None:
+        await assert_reachable(**self._reach(item, view))
+
+    async def assert_hidden(self, item: SourceItem, view: RecordView) -> None:
+        await assert_hidden(**self._reach(item, view))
+
+    async def deleted_record(self) -> dict[str, Any] | None:
+        """The deleted item's record as it was when its removal was first seen: the purge takes it minutes later."""
+        if self._deleted_record is None:
+            self._deleted_record = await stored_record(self.graph, self.added[Role.DELETE].id)
+        return self._deleted_record
 
     async def is_removed(self, item: SourceItem, before: RecordView) -> bool:
         return self.adapter.is_removed(await self.record(item), before)
@@ -754,10 +760,17 @@ class MatrixRun:
                     self.items[Role.PERMISSION], self.adapter.sharee, grant=True
                 )
             if self.supports(Action.DELETE):
-                await self.adapter.delete_item(self.items[Role.DELETE])
+                deleted, before_delete = self.items[Role.DELETE], self.added[Role.DELETE]
+                # Without this, a person who never had the item passes for one who lost it.
+                await self.assert_reachable(deleted, before_delete)
+                self.deleted_footprint = await self.footprint(deleted, before_delete)
+                await self.adapter.delete_item(deleted)
 
                 async def _deleted() -> bool:
-                    return await self.is_removed(self.items[Role.DELETE], self.added[Role.DELETE])
+                    if not await self.is_removed(deleted, before_delete):
+                        return False
+                    await self.deleted_record()
+                    return True
 
                 # Otherwise a delete that never lands fails the content and rename tests too.
                 if not self.is_known_bug("incr_delete"):
@@ -984,7 +997,7 @@ class ConnectorScenarioMatrix:
     @pytest.mark.order(5)
     @needs(Action.CREATE, Action.DELETE)
     async def test_matrix_incr_delete(self, scenario_run: MatrixRun) -> None:
-        """A deleted item's record, vectors and search hit are all gone."""
+        """A deleted item goes to the trash, and the owner neither finds nor opens it any more."""
         run = scenario_run
         await run.mutate_round()
         before = run.added[Role.DELETE]
@@ -992,10 +1005,11 @@ class ConnectorScenarioMatrix:
         # A known-bug delete is expected to stay; there is no point waiting the full timeout.
         await run.wait_gone(item, timeout=60 if run.is_known_bug("incr_delete") else SYNC_TIMEOUT_SEC,
                             before=before)
-        assert before.virtual_record_id
-        await run.vector.assert_embeddings_gone(before.virtual_record_id)
-        await run.wait_search(item.text, before.virtual_record_id, expect=False,
-                              as_user=run.adapter.owner)
+        assert_trashed(await run.deleted_record(), f"{run.adapter.source}: {item.record_name!r}")
+        await run.assert_hidden(item, before)
+        # The same person reaches an item that was not deleted, so it is the delete that hides this one.
+        keep = run.item(Role.KEEP)
+        await run.assert_reachable(keep, await run.wait_indexed(keep))
         await run.assert_storage_consistent()
 
     @pytest.mark.order(6)
@@ -1047,36 +1061,29 @@ class ConnectorScenarioMatrix:
             assert await run.is_removed(deleted, gone), (
                 f"{run.adapter.source}: the full sync brought back an item deleted at the source"
             )
-            assert gone.virtual_record_id
-            await run.vector.assert_embeddings_gone(gone.virtual_record_id)
-            await run.wait_search(deleted.text, gone.virtual_record_id, expect=False,
-                                  as_user=run.adapter.owner)
+            await run.assert_hidden(deleted, gone)
         await run.assert_storage_consistent()
 
     @pytest.mark.order(7)
     @needs(Action.CREATE, Action.SET_FILTER)
     async def test_matrix_filter_change(self, scenario_run: MatrixRun) -> None:
-        """An already-synced item a narrowed filter excludes leaves every store; the rest stay searchable."""
+        """An already-synced item a narrowed filter excludes goes to the trash, hidden; the rest stay searchable."""
         run = scenario_run
         await run.add_round()
         excluded = run.item(Role.FILTERED)
         kept = [run.item(Role.KEEP)]
         # Read now, not from the add round: the full sync before this may have re-indexed it.
-        footprint, vendor = await run.footprint(excluded, await run.wait_indexed(excluded))
+        before = await run.wait_indexed(excluded)
+        await run.assert_reachable(excluded, before)
 
         async def body() -> None:
             await run.adapter.apply_filters(await run.adapter.exclusion_filter(excluded, kept))
             await run.settle()
 
         await run.rounds.run("filter", body)
-        # Graph by name, so wait on the record first: the other stores follow its delete.
         await run.wait_gone(excluded)
-        await assert_fully_deleted(
-            footprint, run.graph, run.vector, run.blob, run.mongo, storage_vendor=vendor,
-        )
-        await run.wait_search(
-            excluded.text, footprint.virtual_record_id, expect=False, as_user=run.adapter.owner,
-        )
+        await assert_in_trash(run.graph, before.id, f"{run.adapter.source}: {excluded.record_name!r}")
+        await run.assert_hidden(excluded, before)
         keep = run.item(Role.KEEP)
         await _admin_can_find(run, keep, await run.wait_indexed(keep))
         await run.assert_storage_consistent()
@@ -1156,3 +1163,21 @@ class ConnectorScenarioMatrix:
             run.client.update_connector_filters_sync_safe(
                 run.connector_id, sync={"selectedStrategy": "MANUAL"}
             )
+
+    @needs_fast_purge
+    @pytest.mark.order(10)
+    @needs(Action.CREATE, Action.DELETE)
+    async def test_matrix_purge(self, scenario_run: MatrixRun) -> None:
+        """The item deleted at the source leaves every store once the trash is purged.
+
+        The one wait for the purge, and last: the item went to the trash with the first
+        changes, so most of the age the purge asks for has passed by now.
+        """
+        run = scenario_run
+        if run.is_known_bug("incr_delete"):
+            pytest.skip(f"{run.adapter.source}: a delete never reaches the trash (a known bug)")
+        await run.mutate_round()
+        assert run.deleted_footprint is not None
+        footprint, vendor = run.deleted_footprint
+        await wait_purged(footprint, run.graph, run.vector, run.blob, run.mongo, storage_vendor=vendor)
+        await run.assert_storage_consistent()
