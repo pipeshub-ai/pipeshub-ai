@@ -22,6 +22,8 @@ from tests.unit.harness_core.durable.test_budgetend import (
 )
 
 ESSAY = "An essay about rivers."
+PAGE = "https://example.com/rivers"
+CITED = f"Rivers are long, says [a report]({PAGE})."
 RAN_OUT = cut_short_fallback("budget", ["web__search"])
 
 
@@ -46,11 +48,16 @@ def _events(*types: str) -> tuple[JournalEvent, ...]:
 ANSWERED_THEN_TAKEN = _events("model.response", "x.pipeshub.message.presented", "input.consumed")
 
 
-async def _part_texts(ending: RunEnding) -> list[str]:
+async def _finalized(ending: RunEnding) -> dict[str, Any]:
     context = make_context(conversation_id="s-1", protocol="agui", run_id="run-1")
+    context.tool_state["web_records"] = [{"url": PAGE, "title": "Rivers", "content": "Rivers are long."}]
     events = await PipesHubPresenter(context, ToolRegistry()).finalize(ending)
     [event] = [e for e in events if e.type == "x.pipeshub.answer.finalized"]
-    return list(event.data["partTexts"])  # type: ignore[arg-type]
+    return dict(event.data)
+
+
+async def _part_texts(ending: RunEnding) -> list[str]:
+    return list((await _finalized(ending))["partTexts"])
 
 
 @pytest.mark.parametrize("reason", ["budget", "time", "turns"])
@@ -108,3 +115,35 @@ async def test_the_run_itself_refused_every_call_for_the_added_message_keeps_the
     assert (await world.run(kernel)).status == "completed"
     [first, last] = await _part_texts(seen.ending)
     assert first == ESSAY and last.startswith("This reply stopped early")
+
+
+def _answered_twice(last: str, outcome: Any = "answered") -> RunEnding:  # noqa: ANN401
+    return RunEnding(
+        outcome=outcome,
+        texts=(CITED, last),
+        events=(*ANSWERED_THEN_TAKEN, *_events("model.response", "x.pipeshub.message.presented")),
+    )
+
+
+@pytest.mark.parametrize("last", ["", "---\nConfidence: High"], ids=["empty", "empty once its confidence is read"])
+async def test_an_empty_last_answer_keeps_what_the_answer_before_it_cites(last: str) -> None:
+    data = await _finalized(_answered_twice(last))
+    assert data["answerMatchType"] == "Fallback Response"
+    [first, final] = data["partTexts"]
+    assert "[1]" in first and final == data["answer"]
+    assert len(data["citations"]) == 1
+
+
+async def test_a_question_to_the_person_keeps_what_the_answer_before_it_cites() -> None:
+    context = make_context(conversation_id="s-1", protocol="agui", run_id="run-1")
+    context.tool_state["web_records"] = [{"url": PAGE, "title": "Rivers", "content": "Rivers are long."}]
+    presenter = PipesHubPresenter(context, ToolRegistry(), report_confidence=True)
+    events = await presenter.finalize(_answered_twice("", "needs_input"))
+    [event] = [e for e in events if e.type == "x.pipeshub.answer.finalized"]
+    assert event.data["answer"] == ""
+    assert len(event.data["citations"]) == 1  # type: ignore[arg-type]
+
+
+async def test_an_empty_answer_alone_cites_nothing() -> None:
+    data = await _finalized(RunEnding(outcome="answered", texts=("",), events=ANSWERED_THEN_TAKEN[:2]))
+    assert data["citations"] == []

@@ -123,6 +123,27 @@ describe("the answers an asker's own failed run keeps", () => {
     expect(await own(before, settled([], ['r-1', 'r-2']))).to.deep.equal(before);
   });
 
+  it('a finished run whose last answer came back empty: the answer before it is judged by what it cites', async () => {
+    const empty = row({
+      messageType: 'bot_response',
+      content: 'Nothing came back.',
+      citations: [{ citationId: 'c1', citationData: { metadata: { recordId: 'r-1' } } }],
+      parts: [
+        { type: 'text', content: 'Carol earns 185k [1].' },
+        { type: 'user_input', content: 'And Bob?', messageSeq: 1 },
+        { type: 'text', content: 'Nothing came back.', isFinal: true },
+      ],
+    });
+    expect(texts(await own(empty, settled(['r-1', 'r-2'])))).to.deep.equal([
+      'Carol earns 185k [1].',
+      'And Bob?',
+      'Nothing came back.',
+    ]);
+    const hidden = await own(empty, settled(['r-2'], ['r-1']));
+    expect(hidden['answerHidden']).to.deep.equal({ ...ANSWER_LOST });
+    expect(JSON.stringify(hidden)).to.not.include('Carol');
+  });
+
   it('a copy of the row is judged as the row is', async () => {
     const copy = { ...stripMessageForCopy(row()), _id: 'a2', sessionId: CHAT, seq: 2 } as unknown as Row;
     withheld(await own(copy, settled(['r-1'], ['r-2'])), ANSWER_LOST, LOST.content);
