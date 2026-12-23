@@ -19367,6 +19367,26 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_controls.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_cursor.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_oracle.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_route.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_records_read.py",
      "level": "unit",
      "markers": []

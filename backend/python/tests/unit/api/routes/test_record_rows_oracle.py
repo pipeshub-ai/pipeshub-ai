@@ -15,11 +15,12 @@ from __future__ import annotations
 import datetime
 import os
 import random
+from typing import Any
 
 import pytest
 
 from app.modules.record_rows import engine
-from app.modules.record_rows.engine import RowsTooMany
+from app.modules.record_rows.engine import RowsTooMany, RowsUnavailable
 from tests.permissions.gen.proptest import random_world
 from tests.permissions.model import Node, Parent, WorldBuilder
 from tests.support.record_rows_checks import (
@@ -112,6 +113,19 @@ async def test_too_broad_stops_the_check_once_past_the_bound(monkeypatch: pytest
     assert stopped == full - (200 // 10 - 3), (stopped, full)
 
 
+async def test_a_reach_the_store_calls_incomplete_is_unavailable_never_a_partial_answer() -> None:
+    """The reach is read uncut, so a store that still answers "incomplete" is an unknown state: unavailable, never the
+    documents it did name."""
+    graph, u = _many_groups_world(5, 0)
+
+    async def incomplete(*_: Any, **__: Any) -> tuple[list[str], bool]:  # noqa: ANN401
+        return [], False
+
+    graph.record_filter_readable = incomplete  # type: ignore[method-assign]
+    with pytest.raises(RowsUnavailable):
+        await ask(graph, u, {})
+
+
 def _copy_pair_world(box_readable: bool) -> tuple[RowsGraph, str]:
     """One document in two connectors: the Box copy has the smaller id."""
     b = WorldBuilder()
@@ -143,20 +157,24 @@ async def test_a_copy_pair_across_connectors_is_read_in_the_asked_connector() ->
     assert (await ask(graph, u, {"filters": {"apps": [box]}}))["total"] == 1
 
 
-async def test_every_listed_copy_is_checked_and_the_readable_one_is_cited() -> None:
+async def test_every_copy_is_checked_and_the_readable_one_is_cited() -> None:
     graph, u = _copy_pair_world(box_readable=False)
     answer = await ask(graph, u, {"columns": ["connector"]})
     assert answer["total"] == 1 and answer["rows"][0]["recordId"] == graph.ns.id("b-copy")
     asked = [c[1] for c in graph.calls if c[0] == "check_access_rows"]
-    assert [a["nodes"] for a in asked] == [2], "both listed copies in one node check; nothing left for the fallback"
+    assert [a["nodes"] for a in asked] == [2], "both copies in one node check; nothing left for the fallback"
     assert (await ask(graph, u, {"filters": {"apps": [graph.ns.id("box")]}}))["total"] == 0
 
 
-async def test_a_document_whose_listed_copies_all_fail_falls_back_to_a_readable_one() -> None:
+async def test_a_document_whose_read_copies_all_fail_falls_back_to_a_readable_one() -> None:
     graph, u = _copy_pair_world(box_readable=False)
     unlisted = graph.ns.id("b-copy")
-    listed = graph._listed
-    graph._listed = lambda *a: {v: [r for r in rids if r != unlisted] for v, rids in listed(*a).items()}  # type: ignore[method-assign]
+    copies = graph.get_vrid_copies
+
+    async def without(*a: Any, **kw: Any) -> list[tuple[str, str, str, str]]:  # noqa: ANN401
+        return [row for row in await copies(*a, **kw) if row[0] != unlisted]
+
+    graph.get_vrid_copies = without  # type: ignore[method-assign]
     answer = await ask(graph, u, {"columns": ["connector"]})
     assert answer["total"] == 1 and answer["rows"][0]["recordId"] == unlisted
     asked = [c[1] for c in graph.calls if c[0] == "check_access_rows"]
@@ -178,6 +196,24 @@ def _shape(copies: list[tuple[str, str, str]], *, apps: tuple[str, ...] = ("A", 
         if kind != "hidden":
             b.grant(u, rid)
     return RowsGraph(b.build()), u
+
+
+async def test_one_node_check_never_carries_more_than_a_batch_of_ids_and_copies_are_read_a_page_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A document with many copies: every copy is checked, but no ``check_access`` call carries more than ``CHECK_BATCH``
+    node ids and no copies read returns more than ``CHECK_BATCH`` rows, so neither grows with the copy count."""
+    assert engine.CHECK_BATCH == 5_000
+    monkeypatch.setattr(engine, "CHECK_BATCH", 10)
+    graph, u = _shape([(f"c{i:02d}", "AB"[i % 2], "readable" if i == 24 else "hidden") for i in range(25)]
+                      + [(f"z{i:02d}", "A", "readable") for i in range(3)])
+    graph.records[graph.ns.id("z00")]["virtualRecordId"] = "other"
+    answer = await ask(graph, u, {"columns": ["connector"]})
+    assert answer["total"] == 2 and {r["recordId"] for r in answer["rows"]} == {graph.ns.id("c24"), graph.ns.id("z00")}
+    nodes = [c[1]["nodes"] for c in graph.calls if c[0] == "check_access_rows" and c[1]["nodes"]]
+    assert max(nodes) <= 10 and sum(nodes) >= 25, nodes
+    pages = [c[1] for c in graph.calls if c[0] == "get_vrid_copies"]
+    assert {p["limit"] for p in pages} == {10} and len(pages) >= 3, pages
 
 
 async def test_a_scoped_fallback_cites_a_readable_copy_in_the_asked_connector() -> None:

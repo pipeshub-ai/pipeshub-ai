@@ -45,7 +45,9 @@ def oracle_docs(graph: RowsGraph, user: str, body: dict[str, Any]) -> dict[str, 
 def oracle_docs_in(graph: dict[str, Any], user_key: str, org_id: str, body: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """``oracle_docs`` over a compiled graph (as a store holds it)."""
     filters = body.get("filters") or {}
-    scope = frozenset(filters.get("apps") or ()) or None
+    # unscoped reads every app of the org: a record in no app of the org (an upload filed nowhere) is never a row
+    scope = frozenset(filters.get("apps") or ()) or frozenset(
+        n["id"] for n in graph["nodes"] if n["kind"] == "App" and n["props"].get("orgId") == org_id)
     docs = expected(graph, user_key, org_id, scope=scope)
     mimes, after = filters.get("mimeTypes"), filters.get("updatedAfterMs")
     return {v: d for v, d in docs.items()

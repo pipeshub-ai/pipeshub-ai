@@ -54,6 +54,7 @@ async def test_the_gates_pass_unplanted() -> None:
 
 async def test_plant_1_records_not_indexed_kept_turns_the_oracle_gate_red(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(engine, "is_searchable_record", lambda _row: True)
+    monkeypatch.setattr(RowsGraph, "copies_indexed_only", False)  # the engine's own check is the one tested
     with pytest.raises(AssertionError):
         await _oracle_gate()
 

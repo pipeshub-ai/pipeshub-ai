@@ -3,13 +3,14 @@
 One row per document (virtual record id): copies of the same content count once. The rows are exactly what the access
 check admits for this request, and no figure in the answer depends on a record the caller cannot open:
 
-1. The caller's listing (``get_accessible_virtual_record_copies``, the search enumeration read live, never from a
-   cache) names every record it reaches per document, inside the request's connectors and collections. It may name
-   more than the caller can open; it decides nothing.
-2. ``check_access`` on the listed records (by node id, with the request's ``access``) admits each document with a listed
-   record the caller can open that is indexed and in scope; the smallest such record is cited.
-3. Only the documents with no listed record admitted go to ``check_access`` by virtual record id, limited to the
-   request's connectors, which cites the smallest readable indexed copy, if any.
+1. The caller's reach (``record_filter_readable``, the search enumeration read live, never from a cache, plus every
+   member of a Collection or app whose gate the caller passes) names every document in the request's connectors and
+   collections the caller may open. It may name more than the caller can open; it decides nothing.
+2. The document's copies (``get_vrid_copies``, in pages of ``CHECK_BATCH``) go to ``check_access`` by node id, with the
+   request's ``access``, at most ``CHECK_BATCH`` ids a call; a document with a copy the caller can open that is indexed
+   and in scope is admitted, and the smallest such copy is cited.
+3. Only the documents with no copy admitted go to ``check_access`` by virtual record id, limited to the request's
+   connectors, which cites the smallest readable indexed copy, if any.
 4. Type, date and extension filters run in Python on the fields read for the admitted record; they only narrow.
 
 The total counts the documents left after the filters. More than ``record_rows_max`` admitted documents (readable
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
 
 CHECK_BATCH = 5_000
 PROJECT_BATCH = 1_000
+_REACH_CEILING = 1 << 30  # no cut: the walk reads every row it reaches (an int every store's LIMIT takes)
 MAX_GROUPS = 1_000
 MAX_LIMIT = 200
 DEFAULT_LIMIT = 20
@@ -288,6 +290,12 @@ async def _scope(graph: IGraphDBProvider, org_id: str, req: RowsRequest, bound: 
     return _Scope(apps=conn, kb=kb, empty=not (conn or kb))
 
 
+async def _org_app_ids(graph: IGraphDBProvider, org_id: str) -> list[str]:
+    """Every connector and collection of the org: what an unscoped request reads."""
+    apps = await graph.get_org_apps(org_id, active_only=False, raise_on_error=True)
+    return sorted({str(a.get("_key") or a.get("id")) for a in apps or [] if a.get("_key") or a.get("id")})
+
+
 def _empty_answer(req: RowsRequest, columns_unavailable: Iterable[str]) -> dict[str, Any]:
     return _answer(req, [], [], columns_unavailable)
 
@@ -316,8 +324,8 @@ async def compute_rows(
 ) -> dict[str, Any]:
     """The answer for ``user_id`` of ``org_id`` (both from the verified token). ``deadline`` is a ``time.monotonic()``
     instant: the access read, the checks and the projection get what is left as their store timeout; the user, app and
-    listing reads take none (their interfaces have no timeout) and are bounded by the route's wait only. ``bound``: the whole connectors and collections a
-    connected app is limited to (None: no limit). ``excluded_app_ids``: demo connectors the caller switched off."""
+    reach and copies reads take none (their interfaces have no timeout) and are bounded by the route's wait only.
+    ``bound``: the whole connectors and collections a connected app is limited to (None: no limit). ``excluded_app_ids``: demo connectors the caller switched off."""
 
     def left() -> float:
         remaining = deadline - time.monotonic()
@@ -332,13 +340,20 @@ async def compute_rows(
     if scope.empty or not user_key:
         return _empty_answer(req, pre.columns_unavailable)
     access = await graph.get_knowledge_hub_access_v3(user_key, org_id, timeout=left())
-    listing_filters = {k: list(v) for k, v in (("apps", scope.apps), ("kb", scope.kb)) if v}
-    listing = await graph.get_accessible_virtual_record_copies(
-        user_id=user_id, org_id=org_id, filters=listing_filters or None, exclude_app_ids=excluded_app_ids,
-    )
-    in_scope = scope.ids
-    keep = ROW_FIELDS | ext.projection_fields(req.extras)
+    # unscoped reads every app of the org; a copy in no app of the org is never a row, whichever document it carries
+    in_scope = scope.ids if scope.ids is not None else frozenset(await _org_app_ids(graph, org_id))
     rows_max = int(getattr(graph, "record_rows_max", 25_000))
+    # The search enumeration's walk plus every member of a Collection or app the viewer passes the gate of (a group's
+    # grant to a Collection included): one vrid per document. Not cut at the ceiling: the walk may name records the
+    # caller cannot open, and the too-broad answer must never depend on one.
+    connector_ids = sorted(in_scope)
+    vrids, complete = await graph.record_filter_readable(
+        user_id, org_id, connector_ids=connector_ids, filters=None, time_range=None,
+        exclude_app_ids=excluded_app_ids, ceiling=_REACH_CEILING,
+    )
+    if not complete:
+        raise RowsUnavailable()
+    keep = ROW_FIELDS | ext.projection_fields(req.extras)
     fields = sorted(keep)
 
     def usable(doc: Mapping[str, Any], vrid: str) -> bool:
@@ -347,7 +362,7 @@ async def compute_rows(
         # readable; pass the allowed connectors to the fallback if demo data ever holds copies of real documents.
         # A stub is never a row: the node check names it (placeholder_ids) and the check by document never cites one.
         return (doc.get("virtualRecordId") == vrid and is_searchable_record(doc)
-                and connector not in excluded_app_ids and (in_scope is None or connector in in_scope))
+                and connector not in excluded_app_ids and connector in in_scope)
 
     async def project(record_ids: Iterable[str]) -> list[dict[str, Any]]:
         ids = sorted(set(record_ids))
@@ -364,16 +379,29 @@ async def compute_rows(
         if vrid not in cited or _rid(doc) < _rid(cited[vrid]):
             cited[vrid] = doc
 
-    vrids = sorted(listing)
+    vrids = sorted(set(vrids))
     for i in range(0, len(vrids), CHECK_BATCH):
         batch = vrids[i:i + CHECK_BATCH]
-        by_record = {rid: v for v in batch for rid in listing[v] if rid}
-        check = await graph.check_access(user_key, org_id, node_ids=list(by_record), access=access, timeout=left())
-        passed = check.node_ids - check.placeholder_ids
-        for doc in await project(r for r in by_record if r in passed):
-            vrid = by_record.get(_rid(doc))
-            if vrid is not None and usable(doc, vrid):
-                cite(vrid, doc)
+        after: tuple[str, str] | None = None
+        while True:
+            # Copies in pages of CHECK_BATCH: one node check never carries more ids, and no more copies are held at once.
+            copies = await graph.get_vrid_copies(org_id, batch, metadata_filters=None, time_range=None, after=after,
+                                                 limit=CHECK_BATCH)
+            if not copies:
+                break
+            after = (copies[-1][1], copies[-1][0])
+            by_record = {rid: v for rid, v, connector, _ in copies
+                         if connector not in excluded_app_ids and connector in in_scope
+                         and (v not in cited or rid < _rid(cited[v]))}
+            if by_record:
+                check = await graph.check_access(user_key, org_id, node_ids=list(by_record), access=access, timeout=left())
+                passed = check.node_ids - check.placeholder_ids
+                for doc in await project(r for r in by_record if r in passed):
+                    vrid = by_record.get(_rid(doc))
+                    if vrid is not None and usable(doc, vrid):
+                        cite(vrid, doc)
+            if len(copies) < CHECK_BATCH:
+                break
         rest = {v for v in batch if v not in cited}
         if rest:
             check = await graph.check_access(

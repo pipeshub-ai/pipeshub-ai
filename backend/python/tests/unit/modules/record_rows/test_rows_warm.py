@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
-import time
 from typing import Any
 
 import pytest
@@ -51,7 +50,7 @@ def _fields(graph: RowsGraph) -> list[Any]:
 async def test_each_org_sends_the_answer_a_real_call_sends_as_up_to_three_users() -> None:
     graph = _graph()
     await warm.RowsWarmup(graph, None, LOG).warm_once()
-    listings = [kw for name, kw in graph.calls if name == "get_accessible_virtual_record_copies"]
+    listings = [kw for name, kw in graph.calls if name == "record_filter_readable"]
     assert len(listings) == warm.WARM_USERS  # one answer per warmed user (the world has more users)
     warmed = _fields(graph)
     assert warmed, "the projection was sent"
@@ -82,19 +81,23 @@ class _Orgs(_WarmGraph):
 
 
 async def test_orgs_are_warmed_side_by_side(monkeypatch: pytest.MonkeyPatch) -> None:
+    running: list[int] = [0]
+    peak: list[int] = [0]
     done: list[str] = []
 
     async def warm_org(self: warm.RowsWarmup, org_id: str) -> None:
-        await asyncio.sleep(0.2)
+        running[0] += 1
+        peak[0] = max(peak[0], running[0])
+        await asyncio.sleep(0.05)  # every org's turn to start comes before any org ends, unless they run one at a time
+        running[0] -= 1
         done.append(org_id)
 
     monkeypatch.setattr(warm.RowsWarmup, "_warm_org", warm_org)
     graph = _Orgs(random_world(random.Random(1)))
-    graph.names = ("a", "b", "c", "d")
-    started = time.monotonic()
+    graph.names = ("a", "b", "c", "d", "e", "f")
     await warm.RowsWarmup(graph, None, LOG).warm_once()
-    assert sorted(done) == ["a", "b", "c", "d"]
-    assert time.monotonic() - started < 0.5, "four orgs of 0.2 s each ran side by side, not one after another (0.8 s)"
+    assert sorted(done) == ["a", "b", "c", "d", "e", "f"]
+    assert peak[0] == warm.ORG_CONCURRENCY > 1, "orgs run side by side, never one at a time, at most ORG_CONCURRENCY at once"
 
 
 async def test_each_org_has_its_own_budget(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
@@ -111,6 +114,25 @@ async def test_each_org_has_its_own_budget(monkeypatch: pytest.MonkeyPatch, capl
     with caplog.at_level(logging.WARNING):
         await warm.RowsWarmup(graph, None, LOG).warm_once()
     assert done == ["a"], "a slow org does not take another's budget"
+    fields = failure_line(caplog.records, "graph.provider.step_failed", "timeout", logging.WARNING)
+    assert fields.get("op") == "rows_warmup"
+
+
+async def test_a_hung_org_list_ends_the_run_on_the_budget(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """The org list is bounded like each org: a store that takes the read and never answers ends the run with a WARNING,
+    so the monitor goes back to watching for the next restart."""
+    monkeypatch.setattr(warm, "ORG_BUDGET_SECONDS", 0.05)
+    hung = asyncio.Event()
+
+    class Hung(_WarmGraph):
+        async def get_all_orgs(self, **_: object) -> list[dict]:
+            await hung.wait()
+            return []
+
+    warmup = warm.RowsWarmup(Hung(random_world(random.Random(1))), None, LOG)
+    with caplog.at_level(logging.WARNING):
+        await warmup.warm_once()
+    assert warmup.runs == 1 and not warmup.running and warmup.first_done.is_set()
     fields = failure_line(caplog.records, "graph.provider.step_failed", "timeout", logging.WARNING)
     assert fields.get("op") == "rows_warmup"
 
@@ -161,10 +183,10 @@ async def test_warming_is_true_only_while_a_run_is_going(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(warm.RowsWarmup, "_warm_org", warm_org)
     monkeypatch.setattr(warm, "READY_WAIT_SECONDS", 0.1)
-    started = time.monotonic()
     task = await warm.start_rows_warmup(_graph(), None, LOG)
     try:
-        assert time.monotonic() - started < 1.0, "start-up waits a bounded time"
+        # start_rows_warmup came back while its first run is still held at the gate: the start-up wait is bounded
+        assert not task.done() and not warm.RowsWarmup.current.first_done.is_set()
         assert await until(lambda: seen == [True])
         assert warm.warming()
         gate.set()

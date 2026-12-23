@@ -91,7 +91,9 @@ class RowsWarmup:
         self.running = True
         try:
             with system("rows_warmup"):
-                orgs = await self.graph.get_all_orgs(active=True, raise_on_error=True) or []
+                # bounded like each org: a hung read must not keep the monitor from seeing the next restart
+                orgs = await asyncio.wait_for(self.graph.get_all_orgs(active=True, raise_on_error=True),
+                                              ORG_BUDGET_SECONDS) or []
             slots = asyncio.Semaphore(ORG_CONCURRENCY)
 
             async def one(org_id: str) -> None:

@@ -127,7 +127,7 @@ def test_the_request_is_validated_and_never_carries_an_identity(body: object, wh
     response = _post(_client(graph), "session", body)
     assert response.status_code == 400, why
     assert response.json()["error"] == "invalid"
-    assert not any(name.startswith(("check_access", "get_accessible_virtual_record")) for name, _ in graph.calls), \
+    assert not any(name.startswith(("check_access", "record_filter_readable", "get_vrid_copies")) for name, _ in graph.calls), \
         "refused before any read"
 
 
@@ -168,12 +168,12 @@ def test_every_enumerated_id_goes_through_check_access_with_the_request_access(m
     monkeypatch.setattr(RowsGraph, "check_access", recording)
     response = _post(_client(graph), "session", {})
     assert response.status_code == 200
-    listing = [kw for name, kw in graph.calls if name == "get_accessible_virtual_record_copies"]
-    assert len(listing) == 1
+    walk = [kw for name, kw in graph.calls if name == "record_filter_readable"]
+    assert len(walk) == 1 and walk[0]["connector_ids"] == sorted(graph.apps), "an unscoped request reads every app of the org"
     listed = graph.ns.id(VIEWER)
-    listed_ids = {rid for copies in _run_listing(graph).values() for rid in copies}
+    listed_ids = set(_copies(graph))
     asked_nodes = {n for call in seen for n in call.get("node_ids", ())}
-    assert asked_nodes == listed_ids, "every listed record is checked; none skipped, none bounded"
+    assert asked_nodes == listed_ids, "every copy of every reached document is checked; none skipped"
     access = next(kw for name, kw in graph.calls if name == "get_knowledge_hub_access_v3")
     assert access["user_key"] == listed
     for call in seen:
@@ -183,13 +183,20 @@ def test_every_enumerated_id_goes_through_check_access_with_the_request_access(m
         assert call["user_key"] == listed and call["org_id"] == graph.ns.org
 
 
-def _run_listing(graph: RowsGraph) -> dict[str, tuple[str, ...]]:
+def _copies(graph: RowsGraph) -> list[str]:
     import asyncio
 
-    return asyncio.run(graph.get_accessible_virtual_record_copies(graph.ns.id(VIEWER), graph.ns.org))
+    async def read() -> list[str]:
+        org = graph.ns.org
+        vrids, _ = await graph.record_filter_readable(graph.ns.id(VIEWER), org, connector_ids=sorted(graph.apps), filters=None,
+                                                      time_range=None, ceiling=10**9)
+        rows = await graph.get_vrid_copies(org, vrids, metadata_filters=None, time_range=None, after=None, limit=10**9)
+        return [rid for rid, *_ in rows]
+
+    return asyncio.run(read())
 
 
-FAULTS = ["get_user_by_user_id", "get_knowledge_hub_access_v3", "get_accessible_virtual_record_copies", "check_access_rows",
+FAULTS = ["get_user_by_user_id", "get_knowledge_hub_access_v3", "record_filter_readable", "get_vrid_copies", "check_access_rows",
           "get_records_by_record_ids", "get_org_apps"]
 
 
@@ -284,7 +291,7 @@ def test_an_unknown_user_reads_nothing_and_no_store_is_asked_for_their_records()
     users["session"]["userId"] = "w-nobody"
     response = _post(_client(graph, users), "session", {})
     assert response.status_code == 200 and response.json()["total"] == 0 and response.json()["rows"] == []
-    assert not any(name.startswith("get_accessible_virtual_record") for name, _ in graph.calls)
+    assert not any(name in ("record_filter_readable", "get_vrid_copies") for name, _ in graph.calls)
 
 
 def test_while_a_restart_warm_up_runs_every_viewer_gets_warming_up_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -298,10 +305,10 @@ def test_while_a_restart_warm_up_runs_every_viewer_gets_warming_up_at_once(monke
         graph = RowsGraph(world)
         client = _client(graph)
         for user in ("session", "pat-kb"):
-            started = time.monotonic()
+            clock = install_clock(monkeypatch)
             response = _post(client, user, {"groupBy": ["connector"]})
             answers.append((response.status_code, response.content, response.headers.get("retry-after")))
-            assert time.monotonic() - started < 1.0, "answered at once, not at the deadline"
+            assert clock.wakes == [], "answered at once: the route never waited for its deadline"
         assert graph.calls == [], "no read before the answer"
     assert len(set(answers)) == 1
     status, content, retry = answers[0]

@@ -75,6 +75,7 @@ class RowsGraph:
 
     check_access = IGraphDBProvider.check_access
     record_rows_max = 25_000
+    copies_indexed_only = True  # False: a copies read that also names copies not indexed
 
     def __init__(self, world: World, prefix: str = "w", *, faults: Iterable[str] = (), delay: float = 0.0,
                  listing_scoped: bool = True) -> None:
@@ -165,6 +166,27 @@ class RowsGraph:
                                                    exclude_app_ids: frozenset[str] = frozenset()) -> dict[str, tuple[str, ...]]:
         await self._enter("get_accessible_virtual_record_copies", filters=filters, exclude_app_ids=exclude_app_ids)
         return {v: tuple(rids) for v, rids in self._listed(user_id, org_id, filters, exclude_app_ids).items()}
+
+    async def record_filter_readable(self, user_id: str, org_id: str, *, connector_ids: list[str], filters: dict | None,
+                                     time_range: dict | None, exclude_app_ids: frozenset[str] = frozenset(),
+                                     ceiling: int) -> tuple[list[str], bool]:
+        await self._enter("record_filter_readable", connector_ids=list(connector_ids), exclude_app_ids=exclude_app_ids,
+                          ceiling=ceiling)
+        if not connector_ids:
+            return [], True
+        found = sorted(self._listed(user_id, org_id, {"apps": list(connector_ids)}, exclude_app_ids))
+        return (found, True) if len(found) <= ceiling else ([], False)
+
+    async def get_vrid_copies(self, org_id: str, vrids: list[str], *, metadata_filters: dict | None, time_range: dict | None,
+                              after: tuple[str, str] | None, limit: int) -> list[tuple[str, str, str, str]]:
+        await self._enter("get_vrid_copies", n=len(vrids), after=after, limit=limit)
+        wanted = set(vrids)
+        rows = sorted((str(p["virtualRecordId"]), rid) for rid, p in self.records.items()
+                      if p.get("virtualRecordId") in wanted and p.get("orgId") == org_id and not p.get("isDeleted")
+                      and not p.get("isPlaceholder")
+                      and (not self.copies_indexed_only or p.get("indexingStatus") in SEARCHABLE or p.get("hasIndexedCopy")))
+        rows = [r for r in rows if after is None or r > after][:limit]
+        return [(rid, v, str(self.records[rid].get("connectorId")), str(self.records[rid].get("origin") or "")) for v, rid in rows]
 
     async def get_records_by_record_ids(self, record_ids: list[str], org_id: str, *_: object, raise_on_error: bool = False,
                                         fields: list[str] | None = None, timeout: float | None = None,

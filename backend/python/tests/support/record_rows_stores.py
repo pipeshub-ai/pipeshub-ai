@@ -97,21 +97,11 @@ def store_bodies(ns: Namespace) -> list[dict[str, Any]]:
     ]
 
 
-def listing_gap(graph: dict[str, Any], record_id: str) -> bool:
-    """A document the search listing does not enumerate on these harness worlds although ``check_access`` admits it: one
-    whose cited copy is in a generated Collection app (the listing walks a Collection through the product's collection
-    permission edges, which the generator does not write) or in no app at all (an upload attached to nothing). Rows never
-    admit what the listing does not name; such a document is missing from search the same way (declared, not hidden)."""
-    nodes = {n["id"]: n for n in graph["nodes"]}
-    app = nodes.get(nodes[record_id]["props"].get("connectorId"))
-    return app is None or app["kind"] != "App" or app["props"].get("type") == "KB"
-
-
 async def store_conformance(provider: Any, layer: GraphCheckLayer, seeds: list[int], *, crowd: int = 60) -> dict[str, int]:  # noqa: ANN401
-    """For each seed and viewer: the rows equal the oracle's documents (each the oracle's cited copy) apart from the
-    declared listing gaps, never one more, and a twin with a hidden crowd answers the same, page by page. Returns how many
-    documents were checked and how many were declared gaps."""
-    stats = {"checked": 0, "gaps": 0}
+    """For each seed and viewer: the rows equal the oracle's documents (each the oracle's cited copy), never one more and
+    never one fewer, and a twin with a hidden crowd answers the same, page by page. Returns how many documents were
+    checked."""
+    stats = {"checked": 0}
     for seed in seeds:
         world = random_world(random.Random(seed))
         twins = {u: with_crowd(world, u, crowd) for u in world.users()}
@@ -131,11 +121,8 @@ async def store_conformance(provider: Any, layer: GraphCheckLayer, seeds: list[i
                     over = sorted(set(got) - set(want))
                     under = sorted(set(want) - set(got))
                     other = sorted(v for v in got if v in want and got[v] != want[v])
-                    gaps = [v for v in under if listing_gap(graph, want[v])]
-                    assert not over and not other and under == gaps, (
-                        f"{layer.name} seed {seed} {user} {body}: over {over}, under {under} (declared gaps {gaps}), other copy {other}")
-                    stats["gaps"] += len(gaps)
-                    docs = {v: d for v, d in docs.items() if v not in gaps}
+                    assert not over and not under and not other, (
+                        f"{layer.name} seed {seed} {user} {body}: over {over}, under {under}, other copy {other}")
                     # values, order, groups and the filtered total, against the oracle's documents (not only twin against twin)
                     assert rows == expected_rows(graph, docs, body), f"{layer.name} seed {seed} {user} {body}: row values or order"
                     group_by = body.get("groupBy") or []
