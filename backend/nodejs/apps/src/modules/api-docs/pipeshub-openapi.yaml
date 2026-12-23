@@ -90079,9 +90079,8 @@ paths:
         Server-Sent Events stream that polls the embedding server's download
         status internally (every ~3s) and forwards each snapshot to the
         client as a `progress` event, until `status` reaches `ready` or
-        `failed`, at which point the stream closes. For a model the embedding
-        server does not track, `status` stays `not_found` and the stream stays
-        open until the client disconnects.
+        `failed`, or is `not_found` (a model the embedding server does not
+        track), at which point the stream closes.
 
         Pair this with `POST .../prepare-model`: call that first to kick off
         the load/download, then open this stream with the same `model` to

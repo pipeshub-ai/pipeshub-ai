@@ -3767,7 +3767,8 @@ export const streamEmbeddingDownloadProgress =
           res.write(`event: progress\ndata: ${JSON.stringify(payload)}\n\n`);
         }
 
-        if (payload.status === 'ready' || payload.status === 'failed') {
+        // `not_found`: nothing prepares this model, so nothing more will come.
+        if (['ready', 'failed', 'not_found'].includes(payload.status)) {
           break;
         }
       } catch (error: any) {

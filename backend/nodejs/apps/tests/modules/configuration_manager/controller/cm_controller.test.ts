@@ -9464,6 +9464,19 @@ describe('ConfigurationManager Controller', () => {
       expect(res.end.calledOnce).to.be.true
     })
 
+    it('ends the stream after one event for a model nothing prepared', async () => {
+      nock('http://localhost:8002')
+        .get('/download-progress/BAAI%2Fbge-m3')
+        .reply(200, { model: 'BAAI/bge-m3', status: 'not_found', progress: 0 })
+      const res = createMockSSEResponse()
+
+      await streamEmbeddingDownloadProgress()(createMockSSERequest(), res, createMockNext())
+
+      expect(res.write.calledOnce).to.be.true
+      expect(res.write.firstCall.args[0]).to.include('"status":"not_found"')
+      expect(res.end.calledOnce).to.be.true
+    })
+
     it('should stream a failed event and stop when the embedding server errors', async () => {
       nock('http://localhost:8002')
         .get('/download-progress/BAAI%2Fbge-m3')
