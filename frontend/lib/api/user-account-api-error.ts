@@ -1,5 +1,6 @@
 import { getUserFacingErrorMessage } from './api-error';
 import { apiErrorBody } from './caught-api-error';
+import { appLocale } from '@/lib/utils/app-locale';
 
 /** Error body returned by userAccount APIs (e.g. POST /userAccount/authenticate). */
 export interface UserAccountApiErrorBody {
@@ -55,5 +56,5 @@ export function formatBlockedUntil(blockedUntilIso?: string): string | undefined
   if (!blockedUntilIso) return undefined;
   const date = new Date(blockedUntilIso);
   if (Number.isNaN(date.getTime())) return undefined;
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+  return new Intl.DateTimeFormat(appLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(date);
 }

@@ -78,6 +78,7 @@ import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 export { formatToolPayload } from './tool-result';
 import { answeredQuestions } from './ask-user-question-card';
 import { TRAIL_FOLD_EVENT, viewFollowsEnd } from './keep-on-screen';
+import { appLocale } from '@/lib/utils/app-locale';
 
 interface AgentActivityTimelineProps {
   parts: MessagePart[];
@@ -840,7 +841,7 @@ const CODE_TOOLS_WITHHELD_KEYS: Record<string, string> = {
 
 /** A time of day in the person's own locale and time zone ("17:20"). */
 function clockTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  return new Date(iso).toLocaleTimeString(appLocale(), { hour: '2-digit', minute: '2-digit' });
 }
 
 /** Notices a later one makes stale: once a retired task carries on, "it is paused" is no longer true, and back. */

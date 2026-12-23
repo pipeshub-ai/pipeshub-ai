@@ -43,6 +43,7 @@ import { SkillCommandTab, commandProblem } from './skill-command-tab';
 import { useCommandCatalog } from '@/chat/commands';
 import { formatSize } from '@/lib/utils/formatters';
 import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
+import { appLocale } from '@/lib/utils/app-locale';
 
 const EMPTY_SKILL: Skill = {
   name: '',
@@ -1503,7 +1504,7 @@ export function StagedResourcesTab({
 export function versionWhen(at: string | number | null): string {
   if (at === null || at === '') return '';
   const date = new Date(typeof at === 'number' && at < 1e12 ? at * 1000 : at);
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(appLocale(), { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 function VersionsTab({

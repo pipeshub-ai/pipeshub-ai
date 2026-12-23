@@ -13,6 +13,7 @@ import type {
   SSEApprovalRequestedEvent,
   SSEApprovalResolvedEvent,
 } from './types';
+import { appLocale } from '@/lib/utils/app-locale';
 
 const CONNECT_PREFIX = 'ix.connect.';
 
@@ -106,8 +107,8 @@ export function rejectedTime(since: string, now: Date = new Date()): string {
   if (Number.isNaN(at.getTime())) return since;
   const sameDay = at.toDateString() === now.toDateString();
   return sameDay
-    ? at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
-    : at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    ? at.toLocaleTimeString(appLocale(), { hour: 'numeric', minute: '2-digit' })
+    : at.toLocaleString(appLocale(), { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 export const isConnectCard = (card: Pick<PendingApproval, 'kind'>): boolean => card.kind === 'connect';
