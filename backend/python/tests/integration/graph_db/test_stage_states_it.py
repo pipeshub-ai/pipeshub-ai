@@ -412,10 +412,16 @@ async def test_a_forced_request_is_answered_once_and_an_ordinary_claim_does_not_
     assert forced["force"] is True and forced["forceId"]
     for _ in range(2):
         state = await deliver(forced)
-        assert (stage.runs, state.status, state.force_answered) == (1, ProgressStatus.COMPLETED, forced["forceId"])
+        assert (stage.runs, state.status, state.force_answered) == (1, ProgressStatus.COMPLETED, (forced["forceId"],))
 
     assert await coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=False) is not None
     claimed = await states.get(job.state_key)
-    assert claimed is not None and (claimed.force, claimed.force_id, claimed.force_answered) == (False, None, forced["forceId"])
+    assert claimed is not None and (claimed.force, claimed.force_id, claimed.force_answered) == (False, None, (forced["forceId"],))
     state = await deliver(forced)
     assert (stage.runs, state.status) == (1, ProgressStatus.COMPLETED)
+
+    assert await coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True) is not None
+    again = producer.jobs()[-1]
+    for payload in (again, forced, again):
+        state = await deliver(payload)
+        assert (stage.runs, state.force_answered) == (2, (forced["forceId"], again["forceId"]))

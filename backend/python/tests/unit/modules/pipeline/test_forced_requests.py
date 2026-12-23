@@ -91,6 +91,39 @@ async def test_a_copy_left_over_does_not_run_on_a_claim_made_since() -> None:
     assert h.stage.runs == 1 and h.state(job).status is ProgressStatus.COMPLETED
 
 
+async def test_a_late_copy_of_an_earlier_request_does_not_run_once_a_later_one_is_answered_too() -> None:
+    h, job = WorkerHarness(), make_job()
+    requests = []
+    for _ in range(2):
+        requests.append(await _request(h, job))
+        await h.deliver(requests[-1])
+    assert h.stage.runs == 2 and h.state(job).force_answered == tuple(r.force_id for r in requests)
+    for left_over in (*requests, *requests):
+        await h.deliver(left_over)
+    assert h.stage.runs == 2
+
+
+async def test_a_state_remembers_the_latest_answers_only() -> None:
+    h, job = WorkerHarness(), make_job()
+    ids = []
+    for _ in range(10):
+        forced = await _request(h, job)
+        await h.deliver(forced)
+        ids.append(forced.force_id)
+    assert h.state(job).force_answered == tuple(ids[-8:])
+
+
+async def test_a_request_no_run_has_answered_still_runs_after_an_ordinary_claim() -> None:
+    """A re-index claims the stage in between and finds the output current; only a fresh run answers the request."""
+    h = WorkerHarness()
+    job = _current(h)
+    forced = await _request(h, job)
+    await h.handler.on_message_abandoned(_message(forced), reason="max delivery attempts reached", attempts=3)
+    assert await h.coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=False) is not None
+    await h.deliver(forced)
+    assert h.stage.runs == 1 and h.state(job).force_answered == (forced.force_id,)
+
+
 @pytest.mark.parametrize("ordinary_first", [True, False])
 async def test_a_copy_from_before_the_request_neither_answers_nor_repeats_it(ordinary_first: bool) -> None:
     h = WorkerHarness()
@@ -98,7 +131,7 @@ async def test_a_copy_from_before_the_request_neither_answers_nor_repeats_it(ord
     forced = await _request(h, job)
     for copy in (job, forced) if ordinary_first else (forced, job):
         await h.deliver(copy)
-    assert h.stage.runs == 1 and h.state(job).force_answered == forced.force_id
+    assert h.stage.runs == 1 and h.state(job).force_answered == (forced.force_id,)
 
 
 async def test_an_older_copy_whose_record_is_gone_answers_nothing() -> None:
@@ -109,10 +142,12 @@ async def test_an_older_copy_whose_record_is_gone_answers_nothing() -> None:
     forced = await _request(h, job)
     h.stage.result = StageResult(outcome=StageOutcome.STALE)
     await h.deliver(earlier)
-    assert h.state(job).superseded and h.state(job).force_answered is None
+    assert h.state(job).superseded and h.state(job).force_answered == ()
+    await h.deliver(earlier)  # forced again now that no claim stands, and it still does nothing
+    assert h.state(job).force_answered == ()
     h.stage.result = COMPLETED
     await h.deliver(forced)
-    assert h.state(job).status is ProgressStatus.COMPLETED and h.state(job).force_answered == forced.force_id
+    assert h.state(job).status is ProgressStatus.COMPLETED and h.state(job).force_answered == (forced.force_id,)
 
 
 async def test_an_older_copy_given_up_on_leaves_the_request_open() -> None:
@@ -167,15 +202,17 @@ async def test_the_output_a_pause_kept_does_not_answer_a_request_made_since(flee
     assert (h.stage.runs, resume.await_count) == (1, 1)
 
 
-@pytest.mark.parametrize("older", ["ordinary", "left over"])
+@pytest.mark.parametrize("older", ["ordinary", "answered request", "request not answered yet"])
 async def test_no_older_copy_acts_on_a_claim_that_waits_for_its_budget(fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch, older: str) -> None:
     """The claim is written before the pause budget is reset. With Redis down the reset fails and the claim is let go, so nothing may be sent for it."""
     h, job = BudgetHarness(fleet), make_job()
+    h.seed(job, ProgressStatus.FAILED, reason="before")
     copy = job if older == "ordinary" else await _request(h, job)
-    h.stage.result = StageResult(outcome=StageOutcome.FAILED, reason="before")
-    if older == "ordinary":
-        h.seed(job)
-    await _deliver(h, copy)
+    if older == "answered request":
+        h.stage.result = StageResult(outcome=StageOutcome.FAILED, reason="before")
+        await _deliver(h, copy)
+    elif older == "request not answered yet":
+        await h.handler.on_message_abandoned(_message(copy), reason="max delivery attempts reached", attempts=3)
     runs = h.stage.runs
 
     async def redis_is_down(self: PauseStore, *_args: object, **_kwargs: object) -> None:
@@ -204,9 +241,23 @@ async def test_a_run_whose_record_status_could_not_be_written_is_done_again(monk
         down.setattr(h.headlines, "set_headline", AsyncMock(side_effect=ConnectionError("graph unavailable")))
         with pytest.raises(ConnectionError):
             await h.deliver(forced)
-    assert h.state(job).force_answered is None
+    assert h.state(job).force_answered == ()
     await _deliver(h, forced)
-    assert h.headlines.writes[-1][2] is ProgressStatus(ends.value.upper()) and h.state(job).force_answered == forced.force_id
+    assert h.headlines.writes[-1][2] is ProgressStatus(ends.value.upper()) and h.state(job).force_answered == (forced.force_id,)
+
+
+async def test_a_failed_run_that_did_not_release_the_waiting_copies_is_done_again() -> None:
+    """The release only logs its failure, so nothing else would try it again."""
+    h, job = WorkerHarness(), make_job()
+    release = AsyncMock(side_effect=[ConnectionError("graph unavailable"), None])
+    h.handler._on_headline_settled = release
+    forced = await _request(h, job)
+    h.stage.result = StageResult(outcome=StageOutcome.FAILED, reason="refused")
+    for answered in ((), (forced.force_id,)):
+        with pytest.raises(StageFailed):
+            await h.deliver(forced)
+        assert h.state(job).force_answered == answered
+    assert h.stage.runs == release.await_count == 2
 
 
 async def test_a_run_whose_answer_could_not_be_written_has_still_done_its_work(
@@ -234,4 +285,4 @@ async def test_a_forced_job_of_an_older_release_runs_as_it_did() -> None:
     nameless = job.model_copy(update={"force": True})
     for _ in range(2):
         await h.deliver(nameless)
-    assert h.stage.runs == 2 and h.state(job).force_answered is None
+    assert h.stage.runs == 2 and h.state(job).force_answered == ()

@@ -155,6 +155,10 @@ class StageFailed(ProcessingError):
 # A delivery that finds its state settled here is a leftover duplicate.
 _SETTLED = frozenset({ProgressStatus.SKIPPED, ProgressStatus.FAILED})
 _TERMINAL = frozenset({ProgressStatus.COMPLETED, ProgressStatus.SKIPPED, ProgressStatus.FAILED})
+#: A claim is waiting for its job, or its run is under way.
+_CLAIMED = frozenset({ProgressStatus.QUEUED, ProgressStatus.IN_PROGRESS})
+#: Answered forced requests a state remembers. Their copies come within a day, and a file is rarely forced this often in one.
+_FORCE_ANSWERS_KEPT = 8
 SUPERSEDED = "superseded by a newer revision"
 # Drops the output a pause kept on the state (``StageState.paused_output``).
 _NOTHING_PAUSED: dict[str, str | None] = {"paused_output": None, "paused_fingerprint": None}
@@ -332,9 +336,12 @@ class StageJobHandler:
             note(foreign_status=state.status.value)
             return
         status = state.status
-        if job.force and job.force_id is not None and job.force_id == state.force_answered:
-            # A copy left over from a forced request a run has answered: the sweep publishes a job that waits again, and a
-            # broker may deliver one twice. It is an ordinary delivery now, or each copy would call the model again.
+        if job.force and job.force_id is not None and (
+            job.force_id in state.force_answered or (status in _CLAIMED and state.force_id not in (None, job.force_id))
+        ):
+            # A copy left over from a forced request: the sweep publishes a job that waits again, and a broker may deliver one
+            # twice. A run has answered the request, or a newer one has claimed the stage, whose own job makes the fresh run
+            # (and only once its pause budget is reset). An ordinary delivery now, or each copy would call the model again.
             job = job.model_copy(update={"force": False})
         fingerprint = (await stage.fingerprint(job, io)).digest()
 
@@ -661,6 +668,7 @@ class StageJobHandler:
         if not await self._settle(job, ProgressStatus.FAILED, attempt=attempt, reason=reason):
             return
         note(stage_outcome="failed")
+        followed_up = True
         if stage.headline is not None:
             updated = await self._headlines.set_headline(
                 job.record_ids, stage.headline, ProgressStatus.FAILED, rev=job.rev,
@@ -669,24 +677,30 @@ class StageJobHandler:
             try:
                 await self._headline_settled(job, updated, ProgressStatus.FAILED)
             except Exception as e:
+                followed_up = False
                 log_failure(
                     self._logger, "stage.follow_up_failed", e, level=logging.WARNING,
                     include_error_text=not quotes_content(e),
                 )
-        await self._answer_forced_request(job, ProgressStatus.FAILED, attempt)
+        if followed_up:
+            await self._answer_forced_request(job, ProgressStatus.FAILED, attempt)
         raise StageFailed(reason, record_id=job.job_id)
 
     async def _answer_forced_request(self, job: StageJob, status: ProgressStatus, attempt: int) -> None:
         """Note on the state that a run has answered the forced request ``job`` belongs to (``_handle_job`` reads it).
 
-        The run's last write: one that stops before its record status and successors are written is done again by the next
-        copy, as ever. Best effort, for the same reason: where it is not written, the copies left run as they always did."""
+        The run's last write: one that stops before its record status, its follow-up and its successors are written is done
+        again by the next copy, as ever. Best effort, for the same reason: where it is not written, the copies left run as
+        they always did."""
         if not job.force or job.force_id is None:
             return
         try:
+            state = await self._states.get(job.state_key)
+            if state is None or job.force_id in state.force_answered:
+                return
+            answered = (*state.force_answered, job.force_id)[-_FORCE_ANSWERS_KEPT:]
             _ = await self._states.cas(
-                job.state_key, expected=status, new=status, patch=StageStatePatch(force_answered=job.force_id),
-                expected_attempt=attempt,
+                job.state_key, expected=status, new=status, patch=StageStatePatch(force_answered=answered), expected_attempt=attempt,
             )
         except Exception as e:
             log_failure(self._logger, "stage.force_answer_failed", e, level=logging.WARNING, include_error_text=not quotes_content(e))

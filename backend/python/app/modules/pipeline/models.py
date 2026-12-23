@@ -365,9 +365,9 @@ class StageState(BaseModel):
     priority: Priority
     trigger: str
     force: bool = False
-    # The forced request of the last claim (``StageJob.force_id``), and the last one a run has answered to its end.
+    # The forced request of the last claim (``StageJob.force_id``), and the latest ones a run has answered to its end, oldest first.
     force_id: str | None = None
-    force_answered: str | None = None
+    force_answered: tuple[str, ...] = ()
     # Content facts of the revision, so successors' ``applies`` needs no content read.
     mime_type: str | None = None
     text_digest: str
@@ -557,7 +557,7 @@ class StageStatePatch(BaseModel):
     trigger: str | None = None
     force: bool | None = None
     force_id: str | None = None
-    force_answered: str | None = None
+    force_answered: tuple[str, ...] | None = None
     fingerprint: str | None = None
     output: str | None = None
     paused_output: str | None = None
