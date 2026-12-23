@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.agents.agent_loop.skills.graph_store import transfer_skill_author
+from app.services.messaging.kafka.handlers import entity
 from app.services.principal_lifecycle import user_handover
 from app.services.principal_lifecycle.user_handover import (
     give_back_handover,
@@ -509,6 +511,31 @@ async def test_a_project_collection_made_while_the_heir_owned_the_project_comes_
         assert g.docs["apps"]["kb-p"]["createdBy"] == ("u1" if creator == "admin1" else "editor")
 
 
+async def test_a_project_opened_first_by_the_heir_comes_back_with_the_event_of_the_restore(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The person is removed while their project has no files, the heir opens them, the person is invited back. The API
+    half of the same order: user-lifecycle.service.test.ts, "files of a project first opened by the heir"; on the real
+    stores: fresh_org_support.py, "project, made by the heir"."""
+    g, kv = _world(), FakeKv({})
+    await _delete(g, kv)
+    assert "kb-p" not in {i["id"] for i in kv.keys[KEY]["items"]}
+    _with_project(g, "admin1")
+    g.docs.setdefault("organizations", {})[ORG] = {"_key": ORG}
+    container = MagicMock()
+    container.config_service.return_value = kv
+    svc = entity.EntityEventService(logger=MagicMock(), graph_provider=g, app_container=container)  # type: ignore[arg-type]
+    for step in ("_relink_source_accounts", "_adopt_existing_person", "_get_or_create_knowledge_base", "_get_or_create_all_team_and_add_user"):
+        monkeypatch.setattr(svc, step, AsyncMock())
+    monkeypatch.setattr(svc, "_schedule_connector_link", MagicMock())
+    event = {
+        "orgId": ORG, "userId": "u1", "email": "u1@test.local", "syncAction": "immediate", "restored": True,
+        "heirUserId": "admin1", "returnedCollections": [{"id": "kb-p", "heirRole": None}],
+    }
+    for _ in range(2):  # delivered twice
+        assert await svc._handle_user_added(event) is True
+        assert (g.docs["apps"]["kb-p"]["createdBy"], _role(g, "uk", "kb-p"), _member(g, "uk", "kb-p")) == ("u1", "OWNER", True)
+        assert (_role(g, "hk", "kb-p"), _member(g, "hk", "kb-p"), KEY in kv.keys) == (None, False, False)
+
+
 @pytest.mark.parametrize("event", ["names the wrong heir", "is old: a third person holds it", "is repeated"])
 async def test_an_event_gives_no_collection_the_heir_does_not_hold(event: str) -> None:
     g, kv = _with_project(_world(), "admin1"), FakeKv({})
@@ -556,6 +583,17 @@ async def test_an_ownership_left_over_on_a_recorded_project_collection_becomes_t
     await _delete(g, kv)
     await give_back_handover(g, kv, ORG, "u1", "uk", heir_user_id="admin1", returned={"kb-1": "READER"})
     assert _role(g, "hk", "kb-1") == after and not _member(g, "hk")
+
+
+@pytest.mark.parametrize("before", ["READER", "WRITER", "OWNER"])
+async def test_an_heir_who_is_no_member_of_the_project_any_more_keeps_nothing_on_its_files(before: str) -> None:
+    """The project's owner removed them before the restore was finished."""
+    g, kv = _world(), FakeKv({})
+    g.docs["apps"]["kb-1"]["isHidden"] = True
+    g.link("permission", "users", "hk", "apps", "kb-1", role=before)
+    await _delete(g, kv)
+    await give_back_handover(g, kv, ORG, "u1", "uk", heir_user_id="admin1", returned={"kb-1": None})
+    assert _role(g, "hk", "kb-1") is None and not _member(g, "hk") and _role(g, "uk", "kb-1") == "OWNER"
 
 
 @pytest.mark.parametrize("change", [{"orgId": "org-2"}, {"isHidden": False}, {"type": "DRIVE"}, {"isDeleted": True}])

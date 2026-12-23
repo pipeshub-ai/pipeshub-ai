@@ -8,10 +8,12 @@ import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/co
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum';
 import {
   BadGatewayError,
+  ConflictError,
   ForbiddenError,
   InternalServerError,
   NotFoundError,
 } from '../../../../src/libs/errors/http.errors';
+import { setUserRepository } from '../../../../src/libs/repositories/user';
 import { itAsOrg } from '../../../helpers/request-org-context';
 
 /** Awaits `promise`, asserts it rejects with an instance of `ErrorType`
@@ -100,10 +102,12 @@ describe('ProjectKnowledgeBaseService', () => {
 
   beforeEach(() => {
     exec = sinon.stub(connectorUtils, 'executeConnectorCommand');
+    setUserRepository({ getAny: async () => ({ _id: OWNER_ID }) } as never);
   });
 
   afterEach(() => {
     sinon.restore();
+    setUserRepository();
   });
 
   describe('ensureLinkedKb', () => {
@@ -283,6 +287,24 @@ describe('ProjectKnowledgeBaseService', () => {
 
       expect(kbId).to.equal('kb-1');
       expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.have.length(0);
+    });
+
+    it('makes no second KB while the owner\'s restore is open and the linked one is not back with them', async () => {
+      sinon.stub(Project, 'findOne').resolves(makeProject({ linkedKnowledgeBaseId: 'kb-1' }));
+      const linkStub = sinon.stub(Project, 'findOneAndUpdate');
+      exec.withArgs(`${KB_URL}/kb-1`, HttpMethod.GET).resolves(respond(404));
+      const getAny = sinon.stub().resolves({ _id: OWNER_ID, purge: { restoredAt: 7 } });
+      setUserRepository({ getAny } as never);
+
+      await expectRejection(
+        ProjectKnowledgeBaseService.ensureLinkedKb(appConfig, HEADERS, ORG_ID, PROJECT_ID),
+        ConflictError,
+        /try again/,
+      );
+
+      expect(getAny.firstCall.args).to.deep.equal([ORG_ID, OWNER_ID]);
+      expect(bodiesSentTo(exec, `${KB_URL}/`, HttpMethod.POST)).to.have.length(0);
+      expect(linkStub.called).to.equal(false);
     });
 
     it('self-heals a stale link: recreates on 404 and guards the swap on the stale id', async () => {

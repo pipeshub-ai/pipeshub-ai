@@ -276,9 +276,11 @@ async def _give_back_items(
                 await _leave_to_its_owner(graph, org_id, user_id, user_key, key)
             return False
         if of_project:
-            # A project has one owner: any other ownership of its files is an older one left over.
-            before = item.get("heirRole")
-            role = before if before and before != "OWNER" else returned[key]
+            # What the project gives the heir now decides whether they keep any; the role they had before, which one: a
+            # viewer who edits through a team. A project has one owner: another OWNER is an older one left over.
+            role, before = returned[key], item.get("heirRole")
+            if role and before and before != "OWNER":
+                role = before
             item = {**item, "heirRole": role, "ofProject": True}
         await give_back_item(graph, user_key, heir_key, doc, item)
         return True

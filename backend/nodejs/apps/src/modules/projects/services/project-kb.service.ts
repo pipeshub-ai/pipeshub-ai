@@ -1,4 +1,5 @@
 import {
+  ConflictError,
   NotFoundError,
   InternalServerError,
 } from '../../../libs/errors/http.errors';
@@ -9,6 +10,7 @@ import {
 } from '../../tokens_manager/utils/connector.utils';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { getProjectRepository } from '../../../libs/repositories/project';
+import { getUserRepository } from '../../../libs/repositories/user';
 import { ProjectDto } from '../types/project.interfaces';
 
 type KbRole = 'OWNER' | 'WRITER' | 'READER';
@@ -198,6 +200,10 @@ export class ProjectKnowledgeBaseService {
         }
         return previousKbId;
       }
+      // While the owner's restore is open the files are still on their way back to them, and not found until then.
+      const owner = await getUserRepository().getAny(orgId, project.userId);
+      if (owner?.purge?.restoredAt !== undefined)
+        throw new ConflictError('Another change holds this record; try again');
       // Self-heal: Mongo points at a KB that no longer exists upstream —
       // fall through and recreate, racing on the same stale value below.
     }

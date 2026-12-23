@@ -22,8 +22,9 @@ gets back what the heir still holds unchanged, collections, agents, templates, s
 someone else before the first give-back was finished: it stays with the first heir.
 
 Each change is checked again inside the transaction that writes it, so a run can be repeated. Nothing starts this
-command by itself. A run stops after ``--limit`` changes; go on with the printed ``after``. A dry run goes on only past
-a whole collection: give it a limit above the most memberships one collection has. Output is one JSON object with ids
+command by itself. A run stops after ``--limit`` changes, not counting the give-backs that were finished; go on with the
+printed ``after``. A dry run goes on only past a whole collection, and what goes to a project's owner is done for a whole
+collection or not at all: give it a limit above the most memberships one collection has. Output is one JSON object with ids
 and counts. Exit code 2 when it failed, also for an unknown organization; 3 when it did not look at everything, so
 nothing found says nothing about the rest: some restored people do not have everything back (``not_given_back``; a
 project's collection stays there until ``--projects`` gave it back and the command ran once more), some collections of projects are not in the file, or there was no file
@@ -115,10 +116,10 @@ UNCLEAR = frozenset({"no_creator", "creator_not_found", "holder_not_found", "som
 
 async def kept_because(
     graph: IGraphDBProvider, org_id: str, kb: dict[str, Any], user_key: str, transaction: str | None = None,
-    *, project_checked: bool = False,
+    *, project_owner: str | None = None,
 ) -> str | None:
-    """Why the person's membership of the organization's collection stays; None: it goes. ``project_checked``: the
-    members of the project the collection belongs to are known and have their roles."""
+    """Why the person's membership of the organization's collection stays; None: it goes. ``project_owner``: who owns the
+    project the collection belongs to, when its members are known and have their roles."""
     kb_id, creator = _key(kb), kb.get("createdBy")
     edge = await graph.get_edge(user_key, _USERS, kb_id, _APPS, _MEMBERSHIP, transaction, raise_on_error=True)
     if edge is None:
@@ -130,6 +131,8 @@ async def kept_because(
     user = await _user_at(graph, org_id, user_key)
     if not user:
         return "holder_not_found"
+    if project_owner and user.get("userId") == project_owner:
+        return "project_owner"
     role = await graph.get_user_kb_permission(kb_id, user_key, transaction, org_id=org_id)
     if creator in (user_key, user.get("userId")):
         if role or not kb.get("isHidden"):
@@ -138,7 +141,7 @@ async def kept_because(
         return "creator_not_found"
     if not role and await _something_else_lets_in(graph, user_key, kb_id, transaction):
         return "something_else_lets_in"
-    if not role and kb.get("isHidden") and not project_checked:
+    if not role and kb.get("isHidden") and not project_owner:
         return "project_not_checked"
     return None
 
@@ -202,7 +205,7 @@ async def _edits_through_a_team(graph: IGraphDBProvider, members: list[dict[str,
     for m in members:
         if m.get("type") == "team" and m.get("role") == "editor" and await graph.get_edge(
             _key(user), _USERS, str(m.get("id")), _TEAMS, _PERMISSION, raise_on_error=True,
-        ):
+        ) is not None:
             return True
     return False
 
@@ -219,7 +222,7 @@ async def remove_leftover_memberships(
     checked = 0
     not_checked: list[str] = []
     refused: list[str] = []
-    settled: set[str] = set()  # collections whose project members have their roles
+    settled: dict[str, str] = {}  # collections whose project members have their roles, with the project's owner
     kept: Counter[str] = Counter()
     removed = 0
 
@@ -232,6 +235,8 @@ async def remove_leftover_memberships(
 
     async def remove(kb: dict[str, Any], user_key: str) -> str | None:
         kb_id = _key(kb)
+        # Read before the removal: once that is committed, nothing may keep the caches from hearing of it.
+        user = await graph.get_document(user_key, _USERS, raise_on_error=True) or {}
 
         async def write(tx_store: Any) -> str | None:  # noqa: ANN401
             # Locks the organization's collection as it was listed, so its creator cannot change before this commits.
@@ -239,7 +244,7 @@ async def remove_leftover_memberships(
             if not await tx_store.lock_app_if_unchanged(kb_id, listed):
                 return "changed_meanwhile"
             reason = await kept_because(
-                graph, org_id, kb, user_key, tx_store.txn, project_checked=kb_id in settled,
+                graph, org_id, kb, user_key, tx_store.txn, project_owner=settled.get(kb_id),
             )
             if reason is None:
                 await tx_store.batch_delete_edges(
@@ -249,13 +254,13 @@ async def remove_leftover_memberships(
 
         reason = await GraphDataStore(graph.logger, graph).execute_idempotent_in_transaction(write, explicit=True)
         if reason is None:
-            user = await graph.get_document(user_key, _USERS, raise_on_error=True) or {}
             await notify_kb_records_changed(kb_id, org_id)
             await notify_principals_changed(org_id, user_ids=[u for u in [user.get("userId")] if u])
         return reason
 
-    async def give_to_project_owner(kb: dict[str, Any], project: dict[str, Any]) -> dict[str, Any]:
-        """The collection as it is afterwards."""
+    async def give_to_project_owner(kb: dict[str, Any], project: dict[str, Any]) -> dict[str, Any] | None:
+        """The collection as it is afterwards, in a dry run as it would be. None, and nothing done: its changes do not fit
+        under the limit. They are made together or not at all, as the next run would find it changed since the file."""
         kb_id = _key(kb)
         owner = await _user_of(graph, org_id, project["owner"])
         if not owner or owner.get("isActive") is False:
@@ -268,15 +273,22 @@ async def remove_leftover_memberships(
             # It may have gone to another person since, and its project with it: ask again with a new file.
             unclear.append({"collection": kb_id, "user": str(kb.get("createdBy")), "why": "changed_since_the_file"})
             return kb
+        elif len(found) + len(handed) + len(others) > limit:
+            return None
         else:
-            settled.add(kb_id)
+            settled[kb_id] = project["owner"]
         for other in others:
             role = _own_role(project["members"], other)
             if role != "WRITER" and await _edits_through_a_team(graph, project["members"], other):
                 unclear.append({"collection": kb_id, "user": _key(other), "why": "may_edit_through_a_team"})
                 continue
+            held = (await graph.get_edge(_key(other), _USERS, kb_id, _APPS, _PERMISSION, raise_on_error=True) or {}).get("role")
+            if held and held != "OWNER":
+                role = held  # a role given to them stays
             created = kb.get("createdBy") in (_key(other), other.get("userId"))
-            if apply:
+            if not apply:
+                kb = {**kb, "createdBy": project["owner"]} if created else kb
+            else:
                 try:
                     kb = {**kb, **await give_back_item(
                         graph, _key(owner), _key(other), kb,
@@ -297,18 +309,22 @@ async def remove_leftover_memberships(
         for kb_id in page:
             if len(found) + len(handed) >= limit:
                 return report(finished=False)
-            checked += 1
             hidden = kbs[kb_id].get("isHidden") is True
             if hidden and kb_id not in (projects or {}):
                 not_checked.append(kb_id)
             elif hidden and projects:
-                kbs[kb_id] = await give_to_project_owner(kbs[kb_id], projects[kb_id])
+                kb = await give_to_project_owner(kbs[kb_id], projects[kb_id])
+                if kb is None:
+                    return report(finished=False)
+                kbs[kb_id] = kb
                 if kb_id not in settled:
                     refused.append(kb_id)
             for holder in sorted(set(members.get(kb_id, []))):
                 user_key = holder.partition("/")[2]
-                reason = await kept_because(graph, org_id, kbs[kb_id], user_key, project_checked=kb_id in settled)
-                if reason is None and len(found) >= limit:
+                if not apply and any((h["collection"], h["from"]) == (kb_id, user_key) for h in handed):
+                    continue  # goes with what is listed there
+                reason = await kept_because(graph, org_id, kbs[kb_id], user_key, project_owner=settled.get(kb_id))
+                if reason is None and len(found) + len(handed) >= limit:
                     return report(finished=False)
                 if reason is None and apply:
                     reason = await remove(kbs[kb_id], user_key)
@@ -319,6 +335,7 @@ async def remove_leftover_memberships(
                     kept[reason] += 1
                     if reason in UNCLEAR:
                         unclear.append({"collection": kb_id, "user": user_key, "why": reason})
+            checked += 1
             after = kb_id
     return report(finished=True)
 
@@ -366,7 +383,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--org", required=True, help="the one organization to check")
     parser.add_argument("--projects", type=Path, default=None, help="the file project-collections.js wrote for this organization")
     parser.add_argument("--apply", action="store_true", help="remove them (default: dry run)")
-    parser.add_argument("--limit", type=_positive, default=100, help="stop after this many memberships")
+    parser.add_argument("--limit", type=_positive, default=100, help="stop after this many changes")
     parser.add_argument("--after", default=None, help="go on after this collection, the 'after' of an earlier run")
     return parser
 

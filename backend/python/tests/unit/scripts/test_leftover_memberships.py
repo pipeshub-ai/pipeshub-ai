@@ -256,6 +256,7 @@ async def test_a_projects_collection_goes_to_the_projects_owner(creator: str, me
     dry = await remove_leftover_memberships(g, ORG, projects=projects)  # type: ignore[arg-type]
     assert g.edges == before and g.docs["apps"]["kb-1"]["createdBy"] == creator
     assert {"collection": "kb-1", "from": "hk", "to": "uk", "role": role} in dry["given_to_project_owner"]
+    assert dry["found"] == []
 
     await remove_leftover_memberships(g, ORG, apply=True, projects=projects)  # type: ignore[arg-type]
     assert g.docs["apps"]["kb-1"]["createdBy"] == "u1"
@@ -266,6 +267,59 @@ async def test_a_projects_collection_goes_to_the_projects_owner(creator: str, me
     after = dict(g.edges)
     again = await remove_leftover_memberships(g, ORG, apply=True, projects=projects)  # type: ignore[arg-type]
     assert (again["given_to_project_owner"], again["found"], again["unclear"]) == ([], [], []) and g.edges == after
+
+
+@pytest.mark.parametrize("owner_role", ["OWNER", None])
+async def test_the_dry_run_of_a_collection_an_editor_made_lists_what_apply_removes_and_never_the_projects_owner(owner_role: str | None) -> None:
+    lists = []
+    for apply in (False, True):
+        g = _project_world("editor")
+        for user in ("ek", "uk"):
+            g.link("userAppRelation", "users", user, "apps", "kb-1", isExternalUser=False)
+        g.link("permission", "users", "ek", "apps", "kb-1", role="WRITER")
+        g.link("permission", "users", "hk", "apps", "kb-1", role="READER")
+        if owner_role:
+            g.link("permission", "users", "uk", "apps", "kb-1", role=owner_role)
+        projects = _projects({"type": "user", "id": "editor", "role": "viewer"}, {"type": "user", "id": "admin1", "role": "viewer"})
+        result = await remove_leftover_memberships(g, ORG, apply=apply, projects=projects)  # type: ignore[arg-type]
+        lists.append((result["found"], result["given_to_project_owner"], result["unclear"]))
+        assert _is_member(g, "uk") and _is_member(g, "ek") is not apply
+        # The role listed is the one that stays: one given to them is not lowered.
+        assert _role(g, "ek") == "WRITER"
+    assert lists[0] == lists[1] == (
+        [{"collection": "kb-1", "user": "hk"}], [{"collection": "kb-1", "from": "ek", "to": "uk", "role": "WRITER"}], [],
+    )
+
+
+async def test_the_limit_holds_for_a_projects_collection_too_which_changes_as_a_whole_or_not() -> None:
+    g = _project_world("editor")  # two changes: its creator, and the heir who holds it as owner
+    before = dict(g.edges)
+    for apply in (False, True):
+        result = await remove_leftover_memberships(g, ORG, apply=apply, limit=1, projects=_projects())  # type: ignore[arg-type]
+        assert (result["given_to_project_owner"], result["after"], result["finished"], result["collections_checked"]) == ([], None, False, 0)
+        assert g.edges == before and g.docs["apps"]["kb-1"]["createdBy"] == "editor"
+    g.put("apps", "kb-2", orgId=ORG, type="KB", createdBy="u1")
+    g.link("userAppRelation", "users", "hk", "apps", "kb-2", isExternalUser=False)
+    result = await remove_leftover_memberships(g, ORG, apply=True, limit=2, projects=_projects())  # type: ignore[arg-type]
+    assert (len(result["given_to_project_owner"]), result["found"], result["after"], result["finished"]) == (2, [], "kb-1", False)
+    result = await remove_leftover_memberships(g, ORG, apply=True, limit=2, after="kb-1", projects=_projects())  # type: ignore[arg-type]
+    assert (result["found"], result["finished"]) == ([{"collection": "kb-2", "user": "hk"}], True)
+
+
+async def test_the_caches_hear_of_a_removal_also_when_the_store_is_down_right_after_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    g, people = _world(), AsyncMock()
+    del g.edges[("userAppRelation", "users", "uk", "apps", "kb-1")]
+    monkeypatch.setattr(leftover_memberships, "notify_principals_changed", people)
+    read = g.get_document
+
+    async def get_document(key: str, collection: str, *args: object, **kwargs: object) -> dict | None:
+        if not _is_member(g):
+            raise ConnectionError("down")
+        return await read(key, collection, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(g, "get_document", get_document)
+    await remove_leftover_memberships(g, ORG, apply=True)  # type: ignore[arg-type]
+    people.assert_awaited_once_with(ORG, user_ids=["admin1"])
 
 
 @pytest.mark.parametrize(("why", "projects", "change"), [

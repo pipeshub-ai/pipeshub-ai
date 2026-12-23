@@ -6,6 +6,8 @@ import { setOAuthTokenRepository } from '../../../../src/libs/repositories/oauth
 import { setProjectRepository } from '../../../../src/libs/repositories/project';
 import { setSessionFamilyRepository } from '../../../../src/libs/repositories/session-family';
 import { setUserRepository, type UserDto, type UserPurgeState } from '../../../../src/libs/repositories/user';
+import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service';
+import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
 import { currentOrgContext, getCurrentOrgId } from '../../../../src/libs/context/orgContext';
 import {
@@ -357,6 +359,46 @@ describe('user lifecycle service', () => {
       expect((await changed.run())[0]).to.deep.equal({ id: 'kb-p1', heirRole: 'WRITER' });
       expect(changed.projects[0]!.members).to.deep.equal([member(A2, 'editor'), member(A1, 'editor')]);
     });
+  });
+
+  // The graph half of the same order: test_user_handover.py, "a_project_opened_first_by_the_heir". The two meet in the
+  // body that makes the collection and in what the restore's event names.
+  it('files of a project first opened by the heir come back with the project', async () => {
+    install([{ _id: A1, createdAt: new Date(1) }]);
+    const project = {
+      _id: 'p1', orgId: ORG, userId: U, visibility: 'private', linkedKnowledgeBaseId: null as string | null, members: [] as object[],
+    };
+    setProjectRepository({
+      list: async (_o: string, who: string, q: { scope: string; skip: number }) => ({
+        rows: project.userId === who && q.scope === 'mine' && q.skip === 0 ? [{ ...project }] : [], total: 1,
+      }),
+      transferOwner: async (_o: string, from: string, to: string, ids?: string[]) => {
+        if (project.userId !== from || (ids && !ids.includes('p1'))) return [];
+        project.userId = to;
+        return ['p1'];
+      },
+      getLive: async () => ({ ...project }),
+      claimLinkedKb: async (_id: string, before: string | null, kbId: string) => {
+        if (project.linkedKnowledgeBaseId !== before) return false;
+        project.linkedKnowledgeBaseId = kbId;
+        return true;
+      },
+      listWithLinkedKb: async (_o: string, ids: string[]) => (ids.includes('p1') && project.linkedKnowledgeBaseId ? [{ ...project }] : []),
+    } as never);
+    const exec = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: 201, data: { id: 'kb-p' } } as never);
+    try {
+      const removal = await deactivateUser(ORG, U, { actorUserId: A1, reason: 'delete' });
+      expect(removal).to.deep.equal({ heirUserId: A1, handedOverProjects: ['p1'], heirProjectRoles: [] });
+
+      await ProjectKnowledgeBaseService.ensureLinkedKb({ connectorBackend: 'http://kb' } as never, {}, ORG, 'p1', A1);
+      expect(exec.args.map((a) => a[3])).to.deep.equal([{ name: 'project:p1', isHidden: true, ownerUserId: A1 }]);
+
+      const returned = await giveBackProjects(ORG, U, { ...removal, heirUserId: A1, restoredAt: 7 });
+      expect(project.userId).to.equal(U);
+      expect(returned).to.deep.equal([{ id: 'kb-p', heirRole: null }]);
+    } finally {
+      exec.restore();
+    }
   });
 
   it('deactivateUser suspend only revokes (delegation grants included)', async () => {
