@@ -11,9 +11,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.config.constants.arangodb import AppStatus
+from app.config.constants.arangodb import AppStatus, Connectors
+from app.connectors.core.constants import SyncRunOutcome
 from app.connectors.core.sync.sync_coordinator import SyncLease
-from app.connectors.core.sync.sync_runner import SyncStartNotRecorded, run_sync_task
+from app.connectors.core.sync.sync_runner import (
+    SyncRunStats,
+    SyncStartNotRecorded,
+    _announce_sync_end,
+    run_sync_task,
+)
 from tests.support.platform_event_capture import event_calls
 
 
@@ -697,3 +703,11 @@ class TestHeartbeat:
         await asyncio.gather(*sync_runner._cleanup_tasks, return_exceptions=True)
         release.set()
         assert AppStatus.IDLE.value in _statuses(gp)
+
+
+@pytest.mark.parametrize(("held", "said"), [(Connectors.GITHUB, "GITHUB"), (Connectors.GITHUB.value, "GITHUB"), ("", "unknown"), (None, "unknown")])
+def test_the_sync_end_names_a_connector_that_holds_its_name_as_text(held: object, said: str) -> None:
+    connector = MagicMock(connector_name=held)
+    with event_calls("connector.sync.completed") as ended:
+        _announce_sync_end(connector, "c1", "full", SyncRunOutcome.SUCCEEDED, seconds=1.0, stats=SyncRunStats(), error=None)
+    assert ended.call_args.kwargs["connector"] == said
