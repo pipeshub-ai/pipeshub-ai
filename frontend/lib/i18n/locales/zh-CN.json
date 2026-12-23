@@ -6270,7 +6270,7 @@
         "apiKeyLabel": "API 密钥",
         "apiKeyPlaceholder": "输入你的 Context.dev API 密钥",
         "apiKeyHelper": "在 {{url}} 获取 API 密钥",
-        "fallbackNotice": "保存 Context.dev 后，启用网页搜索时，它可能作为备用提供方接收搜索查询。",
+        "fallbackNotice": "如果 Context.dev 是首个配置的搜索提供方，它将成为默认提供方。保存后，启用网页搜索时，也允许其作为备用提供方接收搜索查询。",
         "configuredFallback": "Context.dev 已配置，可能作为备用提供方接收搜索查询。将其设为默认提供方可优先使用。"
       }
     },

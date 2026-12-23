@@ -5916,7 +5916,7 @@
         "apiKeyLabel": "API key",
         "apiKeyPlaceholder": "Enter your Context.dev API key",
         "apiKeyHelper": "Get your API key from {{url}}",
-        "fallbackNotice": "Saving Context.dev allows it to receive search queries as a fallback when web search is enabled.",
+        "fallbackNotice": "If this is the first configured search provider, Context.dev becomes the default. Saving it also permits fallback searches while web search is enabled.",
         "configuredFallback": "Context.dev is configured and may receive search queries as a fallback. Set it as default to try it first."
       }
     },
