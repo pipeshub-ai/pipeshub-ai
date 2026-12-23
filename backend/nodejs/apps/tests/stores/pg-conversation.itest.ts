@@ -18,6 +18,8 @@ import { describeSemanticSearchContract } from './contract/semantic-search.contr
 import { CONVERSATION_ORG_ARGS, OrgLedger, PG_BINS, PgStack, haveStack, inOrg, newId, scoped, scopedUow, startPgStack } from './pg-store-harness';
 import { waitUntil } from './admin-delete-race';
 import { redactMarkedCitationRows } from '../../src/modules/enterprise_search/utils/fork-conversation';
+import { oncePerRunId, useRunClaims } from '../../src/modules/enterprise_search/utils/run-claim';
+import { PostgresCacheService } from '../../src/libs/services/cache/postgresCache.service';
 
 const suite = haveStack ? describe : describe.skip;
 
@@ -44,6 +46,22 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     });
     after(async () => {
       await stack?.stop();
+    });
+
+    it('gives one runId sent several times at once to one request', async () => {
+      const body = { runId: 'fb9da315-f0bc-44d9-8343-8dfc8090424e' };
+      const req = { user: { orgId: newId(), userId: newId() }, body } as never;
+      let runs = 0;
+      const refused: unknown[] = [];
+      const turn = oncePerRunId(() => Promise.resolve(void (runs += 1)));
+      useRunClaims(new PostgresCacheService());
+      try {
+        await Promise.all(Array.from({ length: 6 }, () => turn(req, { once: () => undefined } as never, (e) => refused.push(e))));
+        expect(runs).to.equal(1);
+        expect(refused.map((e) => (e as { statusCode?: number }).statusCode)).to.deep.equal([409, 409, 409, 409, 409]);
+      } finally {
+        useRunClaims(undefined);
+      }
     });
 
     // As an edition binds the two share seams (conversation_0017) to share rows of its own: the seams this build

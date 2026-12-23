@@ -47,7 +47,7 @@ vi.mock('@/lib/store/auth-hydrator', () => ({ AuthHydrator: nothing }));
 vi.mock('@/lib/navigation', () => ({ OrgUrlCleaner: nothing }));
 vi.mock('@/lib/store/user-store', () => ({
   useUserStore: (select: (s: unknown) => unknown) => select({ profile: { fullName: 'Ada' }, updateProfile: () => {} }),
-  selectIsProfileInitialized: () => true,
+  selectNeedsFullName: () => false,
 }));
 vi.mock('@/app/(main)/components/full-name-dialog', () => ({ FullNameDialog: nothing }));
 vi.mock('@/app/components/electron/server-url-setup', () => ({ ServerUrlGuard: passthrough }));

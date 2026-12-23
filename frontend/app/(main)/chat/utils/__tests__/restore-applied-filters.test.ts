@@ -38,6 +38,12 @@ describe('filtersFromAppliedFilters', () => {
     expect(useChatStore.getState().settings.filters.apps).toEqual([]);
   });
 
+  it('leaves out a source that was deleted since', () => {
+    const gone = { ...node('old', 'Old handbook', 'app', 'KB'), deleted: true };
+    restoreAppliedFilters({ apps: [gone, node('jira-1', 'Jira', 'app', 'Jira')], kb: [] }, false);
+    expect(useChatStore.getState().settings.filters.apps).toEqual(['jira-1']);
+  });
+
   it('keeps a collection that was sent under apps', () => {
     expect(filtersFromAppliedFilters({ apps: [node('alpha', 'GS-Alpha', 'app', 'KB')], kb: [] }).apps).toEqual([
       'alpha',

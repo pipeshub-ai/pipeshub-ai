@@ -1,9 +1,12 @@
 import { describe, it, expect } from 'vitest';
+import { processMarkdownContent } from '../process-markdown-content';
 import { repairStreamingMarkdown, settledAnswerText, withoutUndefinedFootnotes } from '../repair-streaming-markdown';
 
 describe('repairStreamingMarkdown', () => {
-  it('converts escaped newlines to real newlines', () => {
-    expect(repairStreamingMarkdown('line one\\nline two')).toBe('line one\nline two');
+  it('keeps a backslash and an n as written: code, a Windows path, a formula', () => {
+    const content = 'Use `"\\n".join(lines)` for C:\\new\\notes.txt when \\(a \\ne 0\\).';
+    expect(repairStreamingMarkdown(content)).toBe(content);
+    expect(processMarkdownContent(content)).toBe(content);
   });
 
   it('returns empty/falsy content unchanged', () => {
@@ -48,11 +51,6 @@ describe('repairStreamingMarkdown', () => {
   it('leaves plain prose (no leading pipe) untouched', () => {
     const content = 'Just a partial sentence still bei';
     expect(repairStreamingMarkdown(content)).toBe(content);
-  });
-
-  it('handles escaped newlines feeding into a partial table row', () => {
-    const content = '| Col1 | Col2 |\\n| --- | --- |\\n| a | b';
-    expect(repairStreamingMarkdown(content)).toBe('| Col1 | Col2 |\n| --- | --- |');
   });
 
   it('does not touch a partial row while a fence is still open (fence repair takes precedence)', () => {

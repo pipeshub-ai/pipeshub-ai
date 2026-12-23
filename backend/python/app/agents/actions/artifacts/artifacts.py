@@ -530,6 +530,11 @@ class ArtifactManager:
                 ),
             })
 
+        from app.agents.agent_loop.artifact_provenance import note_read_artifact
+
+        # What this file was made from counts for whatever the model makes of it next.
+        await note_read_artifact(self.chat_state, registry, org_id=actor.org_id, artifact_id=metadata.artifact_id)
+
         total = len(text)
         start = max(0, offset)
         limit = max(1, min(max_chars, _MAX_ARTIFACT_CONTENT_CHARS))

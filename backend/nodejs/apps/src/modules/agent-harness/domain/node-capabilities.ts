@@ -157,6 +157,13 @@ export const ATTACHMENT_COUNT_FEATURE = 'attachment_count';
 export const APPROVAL_NOT_APPROVABLE_FEATURE = 'approval_not_approvable';
 
 /**
+ * `x.pipeshub.citations.recorded` carrying `asAgent`: its records were read as a service agent's own identity
+ * (`SourcesRead.asAgent`). Without it the worker sends the event as before, and the asker's answer is judged by what
+ * the asker can open.
+ */
+export const AGENT_READS_FEATURE = 'agent_reads';
+
+/**
  * MEM-V2 V1.5: `context.noted`, a resolved note journaled as its key, references and hash. Never in
  * `NODE_CAPABILITIES`: a claim names it only while every live worker can fold it (`ExecutionService.resolvedNotesSafe`).
  */
@@ -199,6 +206,7 @@ export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
     ATTACHMENT_COUNT_FEATURE,
     CAPABILITY_ANNOUNCEMENTS_FEATURE,
     APPROVAL_NOT_APPROVABLE_FEATURE,
+    AGENT_READS_FEATURE,
   ],
 });
 

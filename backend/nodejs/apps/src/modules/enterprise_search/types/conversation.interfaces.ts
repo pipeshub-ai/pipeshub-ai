@@ -110,6 +110,8 @@ export interface IAppliedFilterNode {
   extension?: string;
   mimeType?: string;
   mentioned?: boolean;
+  /** Only when read back: the source was deleted since. */
+  deleted?: boolean;
 }
 
 /** The nodes a user selected for a turn, by the filter key each is sent under. */
@@ -183,7 +185,8 @@ export interface IMessagePart {
   /**
    * `engine_task`: a durable engine run's progress lines (`frames`), for the task card after a reload;
    * `approval`: a call held for a person's approval and what became of it (U3);
-   * `mcp_sign_in`: MCP servers to sign in to again, for more permission.
+   * `mcp_sign_in`: MCP servers to sign in to again, for more permission;
+   * `notice`: what the run went without (`code`, `item`, `reason`).
    */
   type:
     | 'text'
@@ -194,7 +197,13 @@ export interface IMessagePart {
     | 'engine_task'
     | 'approval'
     | 'mcp_sign_in'
-    | 'context_compacted';
+    | 'context_compacted'
+    | 'notice';
+  /** `notice` `mcp_unavailable`: the server's name, why it was not used, and the instance its action opens. */
+  code?: string;
+  item?: string;
+  reason?: string;
+  instance?: string;
   content?: string;
   /** `user_input`: the message's number in its run; `consumed: false` if the run never took it. */
   messageSeq?: number;

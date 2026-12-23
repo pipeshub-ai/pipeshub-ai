@@ -1,6 +1,6 @@
 'use client'
 
-import React from "react";
+import React, { useLayoutEffect, useRef } from "react";
 
 interface MaterialIconProps {
   name: string;
@@ -29,6 +29,34 @@ interface MaterialIconProps {
  */
 export const DECORATIVE_BY_DEFAULT = true;
 
+/** Where each arrow points, in degrees clockwise from right. */
+const ARROW_ANGLE: Record<string, number> = {
+  chevron_right: 0, expand_more: 90, chevron_left: 180, expand_less: -90,
+  keyboard_arrow_right: 0, keyboard_arrow_down: 90, keyboard_arrow_up: -90,
+  arrow_right: 0, arrow_drop_down: 90, arrow_drop_up: -90,
+};
+
+/**
+ * Turns an arrow into its new direction when its name changes (a section opening swaps `chevron_right` for
+ * `expand_more`): the new glyph starts where the old one pointed. The `rotate` property leaves `transform` to the caller.
+ */
+function useArrowTurn(name: string) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const before = useRef(name);
+  useLayoutEffect(() => {
+    const from = ARROW_ANGLE[before.current];
+    const to = ARROW_ANGLE[name];
+    before.current = name;
+    if (from === undefined || to === undefined || from === to) return;
+    if (!ref.current?.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    ref.current.animate([{ rotate: `${from - to}deg` }, { rotate: '0deg' }], {
+      duration: 220,
+      easing: 'cubic-bezier(0.2, 0, 0, 1)',
+    });
+  }, [name]);
+  return ref;
+}
+
 /** Optical size follows the drawn size, within the font's 20 to 48 range. */
 const opticalSize = (size: number) => Math.min(48, Math.max(20, size));
 
@@ -47,6 +75,7 @@ export const MaterialIcon = ({
   label,
   className,
 }: MaterialIconProps) => {
+  const ref = useArrowTurn(name);
   const a11y = label
     ? { role: 'img' as const, 'aria-label': label }
     : DECORATIVE_BY_DEFAULT
@@ -54,6 +83,7 @@ export const MaterialIcon = ({
       : {};
   return (
     <span
+      ref={ref}
       className={className ? `material-icons-outlined ${className}` : 'material-icons-outlined'}
       {...a11y}
       style={{

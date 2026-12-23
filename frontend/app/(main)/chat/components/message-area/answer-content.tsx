@@ -35,6 +35,7 @@ import { useCopyText } from '@/lib/hooks/use-copy-text';
 import type { Root, Blockquote } from 'mdast';
 import { splitMarkdownBlocks } from '../../utils/split-streaming-markdown';
 import { useFramePacedText } from './use-frame-paced-text';
+import { useStreamFade } from './use-stream-fade';
 import { withoutUndefinedFootnotes } from '../../utils/repair-streaming-markdown';
 import { downloadCode } from '../../utils/code-download';
 import { downloadTableCsv, tableNodeToRows, type TableNode } from '../../utils/table-csv';
@@ -1552,6 +1553,7 @@ export const AnswerContent = React.memo(function AnswerContent({
 
   // The caret is a pseudo-element of the element `caretHost` picks, so drawing it never splits the text.
   const boxRef = useRef<HTMLDivElement>(null);
+  useStreamFade(boxRef, Boolean(isStreaming));
   useLayoutEffect(() => {
     const box = boxRef.current;
     if (!box) return;
