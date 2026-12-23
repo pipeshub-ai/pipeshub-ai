@@ -520,9 +520,9 @@ def _named_keys(source: str) -> set[str]:
     """A key for every key, prefix and pattern the matrix's SQL names, for any role."""
     # A key put together from pieces would be read here as its pieces, so its grant would go unchecked: write it as one literal.
     assert not re.search(r"\|\||\bconcat(_ws)?\s*\(|\bformat\s*\(", source, re.I), "the matrix builds a key from pieces"
-    # "([0-9a-f]{24})?" is an org's id that may stand before the key.
-    named = {k.removeprefix("^").removesuffix("$").replace("([0-9a-f]{24})?", "").replace("[^/]+", "x")
-             for k in re.findall(r"'([^']+)'", source) if not k.startswith("pipeshub_")}
+    # "([0-9a-f]{24})?" is an org's id that may stand before the key: a key without it and one with it.
+    named = {k.removeprefix("^").removesuffix("$").replace("([0-9a-f]{24})?", org).replace("[^/]+", "x")
+             for k in re.findall(r"'([^']+)'", source) if not k.startswith("pipeshub_") for org in ("", "0" * 24)}
     # A pattern left in a name is no key, so its grant would go unchecked: teach this function the pattern.
     assert [k for k in named if re.search(r"[\\\[\](){}*+?$|^]", k)] == []
     return named
@@ -530,7 +530,7 @@ def _named_keys(source: str) -> set[str]:
 
 def test_a_key_the_matrix_builds_from_pieces_or_leaves_as_a_pattern_is_refused():
     assert _named_keys("p_key ^@ '/services/a/' OR p_key ~ '^/services/b/[^/]+'") == {"/services/a/", "/services/b/x"}
-    assert _named_keys("p_key ~ '^([0-9a-f]{24})?/services/c$'") == {"/services/c"}
+    assert _named_keys("p_key ~ '^([0-9a-f]{24})?/services/c$'") == {"/services/c", "0" * 24 + "/services/c"}
     for source in ("p_key ^@ ('/services/a/' || 'b/')", "p_key ^@ concat('/services/a/', 'b/')", "p_key ~ '^/services/(a|b)/'"):
         with pytest.raises(AssertionError):
             _named_keys(source)
