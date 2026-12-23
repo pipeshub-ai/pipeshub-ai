@@ -84,6 +84,12 @@ export const ORG_TABLES: Readonly<Record<string, 'erase' | { keep: string }>> =
       },
     ],
     [
+      'conversation.session_members',
+      {
+        keep: 'a view over `chat_session_members`, which is erased: it holds no rows of its own (the erase lists tables only)',
+      },
+    ],
+    [
       'identity.org_slugs',
       {
         keep: 'global: only its two vetted claims write it and no service role reaches it; the slug stays with the tombstone',

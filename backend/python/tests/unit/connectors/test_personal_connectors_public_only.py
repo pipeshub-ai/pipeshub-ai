@@ -19,6 +19,7 @@ import ast
 import logging
 import re
 import socket
+import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -310,6 +311,12 @@ def _sources_of_client_modules() -> list[Path]:
     return [p for p in sorted(_APP.rglob("*.py")) if "/sources/client/" not in p.as_posix() and not p.name.startswith("example")]
 
 
+def _may_name(name: str, source: str) -> bool:
+    """Whether a parse of ``source`` can hold an identifier with ``name`` in it: parsing every file takes most of the time limit.
+    An identifier is one unbroken token, and Python reads it in its NFKC form, so the text is searched in that form."""
+    return name in (source if source.isascii() else unicodedata.normalize("NFKC", source))
+
+
 def _passes_public_only(call: ast.Call) -> list[ast.keyword]:
     return [k for k in call.keywords if k.arg == "public_only" or k.arg is None]
 
@@ -421,7 +428,8 @@ class TestNoCallerRelaxesItWithoutTheScopeRule:
         offenders = [
             f"{path.relative_to(_APP).as_posix()}:{node.value.lineno}"
             for path in _sources_of_client_modules()
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig")))
+            if _may_name("public_only", source := path.read_text(encoding="utf-8-sig"))
+            for node in ast.walk(ast.parse(source))
             if isinstance(node, ast.keyword)
             and node.arg == "public_only"
             and isinstance(node.value, ast.Constant)
@@ -432,7 +440,10 @@ class TestNoCallerRelaxesItWithoutTheScopeRule:
     def test_no_rest_client_is_built_outside_the_client_module(self) -> None:
         offenders = []
         for path in _sources_of_client_modules():
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
+            source = path.read_text(encoding="utf-8-sig")
+            if not _may_name("RESTClientVia", source):
+                continue
+            for node in ast.walk(ast.parse(source)):
                 if isinstance(node, ast.Call):
                     name = getattr(node.func, "id", getattr(node.func, "attr", ""))
                     if re.fullmatch(r"(Jira|Confluence)RESTClientVia\w+", name):

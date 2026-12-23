@@ -14,7 +14,7 @@ import logging
 import os
 import socket
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from pydantic import ValidationError
@@ -156,6 +156,8 @@ class StageFailed(ProcessingError):
 _SETTLED = frozenset({ProgressStatus.SKIPPED, ProgressStatus.FAILED})
 _TERMINAL = frozenset({ProgressStatus.COMPLETED, ProgressStatus.SKIPPED, ProgressStatus.FAILED})
 SUPERSEDED = "superseded by a newer revision"
+# Drops the output a pause kept on the state (``StageState.paused_output``).
+_NOTHING_PAUSED: dict[str, str | None] = {"paused_output": None, "paused_fingerprint": None}
 # How deliveries ended, per stage, for /health. The keys are fixed at construction, so a
 # snapshot taken from another thread never sees a dict change size.
 OUTCOME_COUNTERS: tuple[str, ...] = (
@@ -355,6 +357,8 @@ class StageJobHandler:
                 finished_at_ms=None,
                 fingerprint=None,
                 reason=None,
+                # A forced run starts over: what an earlier pause kept must not outlive it.
+                **(_NOTHING_PAUSED if job.force else {}),
             ),
             expected_attempt=state.attempt,
         )
@@ -378,7 +382,7 @@ class StageJobHandler:
             else:
                 with llm_job(job.state_key, allowance=allowance) as trace:
                     async with asyncio.timeout(stage.budget_s) as budget:
-                        result = await self._run_or_resume(job, stage, io, prior, fingerprint)
+                        result = await self._run_or_resume(job, stage, io, state, prior, fingerprint)
         except TimeoutError:
             if budget is not None and budget.expired():  # not a shorter timeout raised inside the stage
                 note(timeout_s=stage.budget_s)
@@ -427,14 +431,17 @@ class StageJobHandler:
         )
 
     async def _run_or_resume(
-        self, job: StageJob, stage: Stage[Any], io: StageIO, prior: PauseState | None, fingerprint: str
+        self, job: StageJob, stage: Stage[Any], io: StageIO, state: StageState, prior: PauseState | None, fingerprint: str
     ) -> StageResult:
-        """The stage's run, or its ``resume_paused`` from the output its last pause kept for this fingerprint. A forced
-        run starts over; a stage that cannot use the kept output (it returns None) runs from the start."""
+        """The stage's run, or its ``resume_paused`` from the output its last pause kept for this fingerprint: on the
+        stage state when the pause budget could not be written then, else with the budget. A forced run starts over; a
+        stage that cannot use the kept output (it returns None) runs from the start."""
         refused = await self._refused_by_ai_mode(job)
         if refused is not None:
             return refused
-        kept = prior.kept_for(fingerprint) if prior is not None and not job.force else None
+        kept = None
+        if not job.force:
+            kept = state.paused_output_for(fingerprint) or (prior.kept_for(fingerprint) if prior is not None else None)
         resume = getattr(stage, "resume_paused", None)
         if kept is not None and resume is not None:
             result = await resume(job, io, kept)
@@ -604,7 +611,12 @@ class StageJobHandler:
             reason = result.reason
             if verdict is Verdict.PARK or verdict is Verdict.REDRIVE:
                 reason = parked_reason(judgement.decision.state, await self._pause.limits(), result.provider_label)
-            if not await self._settle(job, ProgressStatus.PAUSED, attempt=attempt, reason=reason):
+            paused = _NOTHING_PAUSED
+            if judgement is None:
+                # The budget, which keeps a paused output, could not be written: the state keeps it instead. A pause with
+                # none leaves what is there, as the budget's own note is left.
+                paused = {"paused_output": result.output, "paused_fingerprint": fingerprint} if result.output else {}
+            if not await self._settle(job, ProgressStatus.PAUSED, attempt=attempt, reason=reason, paused=paused):
                 return
             note(stage_outcome=outcome.value)
             if judgement is not None:
@@ -810,20 +822,25 @@ class StageJobHandler:
         reason: str | None = None,
         output: str | None = None,
         superseded: bool = False,
+        paused: Mapping[str, str | None] | None = None,
     ) -> bool:
         """Move this run's state (claimed as ``attempt``) out of IN_PROGRESS; whether it still owned it.
 
         If the sweeper reclaimed it meanwhile (it took this worker for dead) and nobody claimed it
         since, settle from wherever it is unless that is terminal. Once another run has claimed it,
-        the state is that run's: this one writes nothing."""
+        the state is that run's: this one writes nothing.
+
+        ``paused`` is what a PAUSED outcome writes to ``paused_output`` and its fingerprint. COMPLETED and SKIPPED drop
+        them; QUEUED and FAILED leave them, as the budget does, for a later run with the same fingerprint."""
         terminal = status in _TERMINAL
         patch = (
             StageStatePatch(
                 fingerprint=fingerprint, output=output, reason=reason, finished_at_ms=self._clock_ms(), worker_id=None,
                 superseded=superseded, **self._terminal_marks(job.stage),
+                **({} if status is ProgressStatus.FAILED else _NOTHING_PAUSED),
             )
             if terminal
-            else StageStatePatch(reason=reason, worker_id=None)
+            else StageStatePatch(reason=reason, worker_id=None, **(paused or {}))
         )
         if await self._states.cas(
             job.state_key, expected=ProgressStatus.IN_PROGRESS, new=status, patch=patch, expected_attempt=attempt

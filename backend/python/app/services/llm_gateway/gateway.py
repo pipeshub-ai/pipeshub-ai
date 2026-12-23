@@ -64,6 +64,7 @@ from app.services.spend_guard.retry_policy import (
     decide_retry,
     process_retry_budget,
 )
+from app.utils.embedding_retry import is_quota_exhausted
 from app.utils.indexing_metrics import note_llm_call, note_rate_limit_retry
 from app.utils.llm import LLMUnavailableError, is_provider_unavailable
 
@@ -1116,6 +1117,9 @@ class LLMGateway:
         if trial or caller_expired or _is_timeout(exc):
             # A half-open trial is one request; a call that ran out of time (headers may have said 429, the body never came)
             # is not sent again.
+            return None
+        if is_quota_exhausted(exc):
+            # A used-up balance answers 429 too, but waiting never refills it: the user would wait for the same refusal.
             return None
         if _is_throttle(exc, policy, seen):
             return RetryKind.THROTTLE
