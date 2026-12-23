@@ -2787,6 +2787,7 @@ async function regenerateAnswersInternal(
           replaceMessageId: messageId,
           run,
           parts,
+          sourcesRead: contentAccumulator.getSourcesRead(),
         });
         await live.dropReplacedTurn?.();
       }

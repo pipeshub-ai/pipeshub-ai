@@ -3,6 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import { resetActiveRunsForTests, stopAllRuns } from '../../../../src/modules/enterprise_search/utils/active-runs'
 import { StreamedTranscript, stoppedAnswer } from '../../../../src/modules/enterprise_search/utils/turn-stream'
+import { MAX_SOURCES_READ } from '../../../../src/modules/agent-harness/domain/sources-read'
 import { settle } from '../controller/chat-test-harness'
 import { appConfig, delta, flows, RUN, startStream } from '../controller/streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
@@ -197,6 +198,33 @@ describe('a stopped run keeps what it streamed', () => {
       expect(transcript.getText()).to.equal('Kept.')
     })
 
+    it('keeps what the run said it read as a service agent, a sub-agent’s included, and nothing of any other run', () => {
+      const transcript = new StreamedTranscript()
+      const asAgent = (...recordIds: string[]) => ({ sourcesRead: { recordIds, complete: true, asAgent: true } })
+      feed(transcript, 'TEXT_MESSAGE_START', { runId: RUN, messageId: 'm1', ...asAgent('rec-before') })
+      feed(transcript, 'TOOL_CALL_START', toolStart('c1'))
+      feed(transcript, 'TOOL_CALL_RESULT', { runId: 'child', parentRunId: RUN, toolCallId: 'x1', content: 'cut short', ...asAgent('rec-before', 'rec-child') })
+      feed(transcript, 'TEXT_MESSAGE_CONTENT', delta('So far', { messageId: 'm2' }))
+      const sourcesRead = { recordIds: ['rec-before', 'rec-child'], complete: false, asAgent: true }
+      expect(transcript.getSourcesRead()).to.deep.equal(sourcesRead)
+      expect(stoppedAnswer(transcript)).to.deep.include({ answer: 'So far', sourcesRead })
+      expect(JSON.stringify(transcript.getParts())).to.not.include('rec-')
+
+      const person = new StreamedTranscript()
+      feed(person, 'TOOL_CALL_RESULT', { runId: RUN, toolCallId: 'c1', content: 'Record ID: rec-person', sourcesRead: { recordIds: ['rec-person'], complete: true } })
+      expect(person.getSourcesRead()).to.equal(undefined)
+      expect(stoppedAnswer(person)).to.not.have.property('sourcesRead')
+    })
+
+    it('keeps no more records than an answer may name', () => {
+      const transcript = new StreamedTranscript()
+      const ids = (from: string) => Array.from({ length: MAX_SOURCES_READ }, (_, i) => `${from}-${i}`)
+      for (const from of ['a', 'b']) {
+        feed(transcript, 'TOOL_CALL_RESULT', { runId: RUN, toolCallId: from, sourcesRead: { recordIds: ids(from), complete: true, asAgent: true } })
+      }
+      expect(transcript.getSourcesRead()?.recordIds).to.have.length(MAX_SOURCES_READ)
+    })
+
     it('saves no parts when nothing streamed', () => {
       const transcript = new StreamedTranscript()
       expect(transcript.getParts()).to.deep.equal([])
@@ -228,6 +256,43 @@ describe('a stopped run keeps what it streamed', () => {
           searchStep('blocked'),
           { type: 'text', content: '', isFinal: true },
         ])
+      })
+
+      it(`${flow.name}: saves what the run said it read as a service agent, and sends it to nobody`, async () => {
+        const run = await startStream(flow)
+        run.ai.send('TOOL_CALL_START', toolStart('c1'))
+        run.ai.send('TOOL_CALL_RESULT', {
+          runId: RUN,
+          toolCallId: 'c1',
+          content: '3 blocks',
+          status: 'completed',
+          sourcesRead: { recordIds: ['rec-agent'], complete: true, asAgent: true },
+        })
+        run.ai.send('TEXT_MESSAGE_CONTENT', delta('The launch moved'))
+        await settle()
+
+        expect(await stopAllRuns(5_000)).to.equal(1)
+        await run.res.ended
+
+        expect(run.answer()).to.deep.include({
+          status: 'stopped',
+          content: 'The launch moved',
+          sourcesRead: { recordIds: ['rec-agent'], complete: false, asAgent: true },
+        })
+        expect(run.res.body).to.include('3 blocks')
+        expect(run.res.body).to.not.include('rec-agent')
+      })
+
+      it(`${flow.name}: saves nothing of what a run read as the person`, async () => {
+        const run = await startStream(flow)
+        run.ai.send('TOOL_CALL_RESULT', { runId: RUN, toolCallId: 'c1', content: 'Record ID: rec-person', status: 'completed' })
+        run.ai.send('TEXT_MESSAGE_CONTENT', delta('The launch moved'))
+        await settle()
+
+        expect(await stopAllRuns(5_000)).to.equal(1)
+        await run.res.ended
+
+        expect(run.answer()?.sourcesRead).to.equal(undefined)
       })
 
       it(`${flow.name}: stopped after a model call the AI backend discarded, saves only what replaced it`, async () => {

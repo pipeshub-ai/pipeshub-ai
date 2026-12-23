@@ -399,9 +399,18 @@ describe("the harness's checks of a person's own answers", () => {
       expect(await history({ agentKey: 'agent-1' })).to.equal(null)
     })
 
-    it('a stopped answer that kept only its steps goes while the agent can open what they name', async () => {
+    it('an older stopped answer that kept only its steps, results included, goes while the agent can open what they name', async () => {
       const parts = [{ type: 'tool_call', toolCallId: 'c1', toolName: 'retrieval_search', status: 'completed', resultPreview: 'Record ID: rec-agent\nBudget' }]
       rows = [ask(1, 'budget?'), answer(2, FACT, { status: 'stopped', sourcesGiven: { recordIds: [], complete: true }, parts })]
+      expect(await history({ agentKey: 'agent-1' })).to.equal(null)
+      agentOpens = []
+      expect(contents(await history({ agentKey: 'agent-1' }))).to.deep.equal(['budget?', ''])
+    })
+
+    it('an answer cut off before its end goes while the agent can open what its run had read', async () => {
+      const parts = [{ type: 'tool_call', toolCallId: 'c1', toolName: 'retrieval_search', status: 'completed', resultSummary: '3 blocks' }]
+      const sourcesRead = { recordIds: ['rec-agent'], complete: false, asAgent: true }
+      rows = [ask(1, 'budget?'), answer(2, FACT, { status: 'stopped', sourcesRead, sourcesGiven: { recordIds: [], complete: true }, parts })]
       expect(await history({ agentKey: 'agent-1' })).to.equal(null)
       agentOpens = []
       expect(contents(await history({ agentKey: 'agent-1' }))).to.deep.equal(['budget?', ''])

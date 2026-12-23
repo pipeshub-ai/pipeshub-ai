@@ -256,6 +256,7 @@ from app.modules.agents.privacy.ledger import (
     note_tool_finished,
     note_tool_started,
 )
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.agents.privacy.transport import with_ledger
 from app.services.featureflag.platform_settings import (
     is_agent_harness_on,
@@ -1256,6 +1257,7 @@ class PipesHubAgentFactory:
             emitter = AGUIEventEmitter(
                 context.event_sink, thread_id=context.conversation_id or "",
                 text_filter=lambda text, final: private_stream_text(context, text, final=final),
+                read_so_far=lambda: sources_read_of_state(context.tool_state),
             )
             collector = TranscriptCollector(ref_to_url=context.citation_ref_to_url)
             context.transcript_collector = collector

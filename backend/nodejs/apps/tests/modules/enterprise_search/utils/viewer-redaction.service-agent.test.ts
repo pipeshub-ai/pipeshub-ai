@@ -399,7 +399,37 @@ describe("the per-record view of a service agent's answer, read by its asker", (
       expect(await seen([plain, older], agentOpening([]), {}, [AGENT_READ])).to.equal(undefined)
     })
 
-    describe('an answer stopped before its run said what it read', () => {
+    describe('an answer cut off before its end, with what its run had read by then', () => {
+      // As it is saved: the steps keep their summaries, and the list is never complete.
+      const cutOff = read({
+        status: 'stopped',
+        content: 'The launch moved',
+        citations: undefined,
+        sourcesRead: { recordIds: [AGENT_READ], complete: false, asAgent: true },
+        sourcesGiven: { recordIds: [], complete: true },
+        parts: [
+          { type: 'tool_call', toolCallId: 'c1', toolName: 'retrieval_search', status: 'completed', resultSummary: 'Retrieved 3 blocks from 2 records' },
+          { type: 'text', content: 'The launch moved' },
+        ],
+      })
+
+      it('is shown, and given to the next turn, while the agent can open it', async () => {
+        const rows = [plain, cutOff]
+        const told = async (agent: Readable) => {
+          const known = knownFor()
+          known.asAgents = new Map([[SVC, agent]])
+          return (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known, { agentKey: SVC }))[1]?.content
+        }
+        expect(await seen(rows, agentOpening([]))).to.deep.equal(LOST)
+        expect(await seen(rows, agentOpening([AGENT_READ]))).to.equal(undefined)
+        expect(await told(agentOpening([]))).to.equal('')
+        expect(await told(agentOpening([AGENT_READ]))).to.equal('The launch moved')
+        const given = await sourcesGivenBy(viewerOf(ASKER, ORG), rows, rows, { ownerId: ASKER, agentChat: true, agentKey: SVC })
+        expect(given.asAgents).to.deep.equal([{ agentKey: SVC, recordIds: [AGENT_READ] }])
+      })
+    })
+
+    describe('an older stopped answer, from before the AI service said what its run read', () => {
       const step = { type: 'tool_call', toolCallId: 'c1', toolName: 'retrieval_search', status: 'completed', resultPreview: `Record ID: ${AGENT_READ}\nThe launch moved to May.` }
       const stopped = (over: Record<string, unknown> = {}) =>
         read({ status: 'stopped', content: 'The launch moved', citations: undefined, sourcesRead: undefined, sourcesGiven: { recordIds: [], complete: true }, parts: [step, { type: 'text', content: 'The launch moved' }], ...over })
