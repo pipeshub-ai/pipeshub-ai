@@ -2260,9 +2260,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
         # SINGLE: duplicateReconcilePending. The reconcile retry sweep looks for
         # the few records with it set; unindexed that is a label scan per tick.
+        # The flag alone: a composite index with the due time holds no record
+        # that lacks one, and the read counts a missing due time as 0
+        # (``coalesce``), so Neo4j cannot use such an index and scans.
         indexes.append(
-            "CREATE INDEX record_duplicate_reconcile_pending IF NOT EXISTS "
-            "FOR (n:Record) ON (n.duplicateReconcilePending, n.duplicateReconcileDueAt)"
+            "CREATE INDEX record_duplicate_reconcile_flag IF NOT EXISTS "
+            "FOR (n:Record) ON (n.duplicateReconcilePending)"
         )
 
         # SINGLE: indexingStatus (pipeline queries)
