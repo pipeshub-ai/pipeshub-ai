@@ -64,7 +64,8 @@ RUN cd /tmp && npm pack --silent tar@7.5.24 && \
     tar -xzf tar-7.5.24.tgz -C "$dir" --strip-components=1 && rm -f tar-7.5.24.tgz && \
     test "$(node -p "require('$dir/package.json').version")" = 7.5.24 && \
     mkdir -p /tmp/npm-check/use && cd /tmp/npm-check && printf '{"name":"npm-check","version":"1.0.0"}' > package.json && \
-    npm pack --silent && cd use && printf '{}' > package.json && npm install --offline --no-audit --no-fund --silent ../npm-check-1.0.0.tgz && \
+    npm pack --silent && cd use && printf '{"name":"use","version":"1.0.0","dependencies":{"npm-check":"file:../npm-check-1.0.0.tgz"}}' > package.json && \
+    npm install --package-lock-only --ignore-scripts --offline --no-audit --no-fund --silent && npm ci --ignore-scripts --offline --no-audit --no-fund --silent && \
     test -f node_modules/npm-check/package.json && cd / && rm -rf /tmp/npm-check /root/.npm
 
 FROM ${RUNTIME_BASE_IMAGE} AS runtime-base
