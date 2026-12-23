@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useId, useRef, useState } from 'react';
-import { Box, DropdownMenu, Flex, IconButton, Text, Tooltip } from '@radix-ui/themes';
+import { Box, DropdownMenu, Flex, IconButton, Spinner, Text, Tooltip } from '@radix-ui/themes';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { pressable } from '@/app/components/ui/pressable';
@@ -29,7 +29,7 @@ export interface SubMenuConfig {
 export interface RowAction {
   icon: string;
   label: string;
-  /** Runs when the action is picked (omit when using `subMenu`). */
+  /** Runs when the action is picked (omit when using `subMenu`). Return the promise: the entry stays off until it settles. */
   onClick?: () => void | Promise<void>;
   /** Visual variant (danger renders in red) */
   variant?: 'default' | 'danger';
@@ -62,11 +62,21 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
   // would catch the next Escape meant for the panel the picked item opened.
   const hoverArmed = useRef(false);
   const triggerId = useId();
+  /** Labels of the actions still running: the menu closes at once, so a second pick must not run them again. */
+  const [running, setRunning] = useState<string[]>([]);
 
   const visibleActions = actions.filter(Boolean) as RowAction[];
   if (visibleActions.length === 0) return null;
 
   const subMenuAction = visibleActions.find((a) => a.subMenu);
+
+  const run = (action: RowAction) => {
+    if (running.includes(action.label)) return;
+    const result = action.onClick?.();
+    if (!(result instanceof Promise)) return;
+    setRunning((labels) => [...labels, action.label]);
+    void result.finally(() => setRunning((labels) => labels.filter((label) => label !== action.label)));
+  };
 
   const handleOpenChange = (isOpen: boolean) => {
     setOpen(isOpen);
@@ -84,6 +94,7 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
       // On a desktop Radix gives the id that names its menu.
       {...(isMobile && { id: triggerId })}
       aria-label={t('common.moreOptions')}
+      aria-busy={running.length > 0 || undefined}
       onPointerMove={() => { hoverArmed.current = true; }}
       onPointerLeave={() => { hoverArmed.current = false; }}
       // Radix opens on pointer down and on keys; this also covers a click from assistive technology.
@@ -93,7 +104,9 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
       }}
       style={{ cursor: 'pointer' }}
     >
-      <MaterialIcon name="more_horiz" size={16} color="var(--slate-11)" />
+      <Spinner loading={running.length > 0}>
+        <MaterialIcon name="more_horiz" size={16} color="var(--slate-11)" />
+      </Spinner>
     </IconButton>
   );
 
@@ -145,8 +158,8 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
               <IconMenuItem
                 icon={action.icon}
                 color={action.variant === 'danger' ? 'red' : undefined}
-                disabled={action.disabled}
-                onSelect={() => void action.onClick?.()}
+                disabled={action.disabled || running.includes(action.label)}
+                onSelect={() => run(action)}
               >
                 {action.label}
               </IconMenuItem>
@@ -185,7 +198,7 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
         >
           {visibleActions.map((action, i) => {
             const isDanger = action.variant === 'danger';
-            const isDisabled = action.disabled === true;
+            const isDisabled = action.disabled === true || running.includes(action.label);
 
             const row = (
               <Flex
@@ -200,7 +213,7 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
                   if (action.subMenu) {
                     setView('rolePicker');
                   } else {
-                    action.onClick?.();
+                    run(action);
                     handleOpenChange(false);
                   }
                 }}
@@ -212,7 +225,7 @@ export function EntityRowActionMenu({ actions }: EntityRowActionMenuProps) {
                     if (action.subMenu) {
                       setView('rolePicker');
                     } else {
-                      action.onClick?.();
+                      run(action);
                       handleOpenChange(false);
                     }
                   }
