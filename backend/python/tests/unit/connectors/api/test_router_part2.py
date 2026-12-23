@@ -2903,7 +2903,7 @@ class TestDeleteConnectorInstance:
 
         graph_provider = AsyncMock()
         graph_provider.check_connector_in_use = AsyncMock(return_value=[{"id": "kb-agent", "name": "kb-agent"}])
-        graph_provider.get_document = AsyncMock(return_value={"scope": "team"})
+        graph_provider.get_org_apps = AsyncMock(return_value=[{"_key": "c1", "scope": "team"}])
         producer = req.app.container.messaging_producer
         producer.send_message = AsyncMock()
 
@@ -2934,7 +2934,7 @@ class TestDeleteConnectorInstance:
         graph_provider.check_connector_in_use = AsyncMock(
             return_value=[{"id": a, "name": a} for a in ("a1", "a2", "a3", "a4")]
         )
-        graph_provider.get_document = AsyncMock(return_value={"scope": "team"})
+        graph_provider.get_org_apps = AsyncMock(return_value=[{"_key": "c1", "scope": "team"}])
 
         with patch("app.connectors.api.router.check_beta_connector_access", new_callable=AsyncMock), \
              patch("app.connectors.api.router._validate_connector_deletion_permissions"):

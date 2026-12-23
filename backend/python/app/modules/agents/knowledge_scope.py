@@ -574,11 +574,12 @@ async def agents_that_can_use(
     graph_provider: IGraphDBProvider, connector_id: str, agents: Sequence[dict[str, Any]], org_id: str,
 ) -> list[dict[str, Any]]:
     """Of the agents that name a connector (``check_connector_in_use``), those whose keeper can use it: the one the agent
-    belongs to, by the rule a save applies (``sources_not_open_to``). A service agent searches what is shared with the whole
-    organization (``service_account_knowledge``), or a collection its bound account can open. An agent whose keeper is gone
-    counts: others may still use it. A failed read raises."""
-    app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
-    if not app:  # nothing to weigh them by
+    belongs to, by their own access also when an admin (``sources_not_open_to``). A service agent searches what is shared with
+    the whole organization (``service_account_knowledge``), or a collection its bound account can open. An agent whose keeper
+    is gone counts: others may still use it. A failed read raises."""
+    apps = await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=[connector_id])
+    app = next((a for a in apps if str(a.get("_key") or a.get("id")) == connector_id), None)
+    if app is None:  # below, a connector that is not listed would read as one no keeper can use
         return list(agents)
     collection = _is_collection(app)
     if (

@@ -169,7 +169,15 @@ async def test_a_check_that_cannot_be_made_refuses_the_delete(graph, monkeypatch
     assert "Agent" not in detail
 
 
-async def test_a_connector_that_cannot_be_read_keeps_every_agent(graph) -> None:
+@pytest.mark.parametrize("connector", ["personal", "collection"])
+async def test_a_connector_missing_from_the_organizations_list_keeps_every_agent(graph, monkeypatch, connector: str) -> None:
+    _attach(graph, connector, "of-alice")
+    graph.let_open("alice", connector)
+    monkeypatch.setattr(graph, "get_org_apps", AsyncMock(return_value=[]))
+    assert (await _delete(graph, connector, monkeypatch))[0] == 409
+
+
+async def test_a_connector_that_does_not_exist_keeps_every_agent(graph) -> None:
     from app.modules.agents.knowledge_scope import agents_that_can_use
 
     agents: list[dict[str, Any]] = [{"id": "a", "name": "A", "createdBy": "k-alice"}]
