@@ -115,6 +115,7 @@ from app.config.constants.service import (
 from app.config.redaction import REDACTED_PLACEHOLDER
 from app.config.replace_unreadable import replacement_allowed
 from app.connectors.api.connector_stats_cache import connector_stats
+from app.connectors.api.linked_items import OpenIds, with_openable_links
 from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
@@ -862,6 +863,7 @@ async def _resolve_record_content_response(
     range_header: str | None = None,
     if_range: str | None = None,
     text_layer: bool = False,
+    every_link: bool = False,
 ) -> Response | StreamingResponse:
     """Shared dispatch: UPLOAD/ARTIFACT/ATTACHMENTS → blob storage;
     CONNECTOR → lazy-init connector + stream_record.
@@ -869,6 +871,9 @@ async def _resolve_record_content_response(
     Used by `stream_record`, `stream_record_internal`, `download_file`, and the
     new agent-facing internal content endpoint, so the routing decision lives
     in exactly one place.
+
+    The blocks of a connector record name the records linked to it: only those
+    ``user_id`` can open, unless ``every_link`` (the indexing service).
     """
     _refuse_placeholder_content(record)
 
@@ -903,6 +908,8 @@ async def _resolve_record_content_response(
         logger=logger,
     )
 
+    open_ids = None if every_link else _openable_by_caller(request, graph_provider, user_id, org_id)
+
     if text_layer and convert_to is None and not _over_layer_cap(record):
         named = await ocr_viewing.layer_name(
             graph_provider, config_service, logger, org_id=org_id, record_id=record.id,
@@ -912,6 +919,7 @@ async def _resolve_record_content_response(
             try:
                 served = await _serve_text_layer(
                     connector_obj, record, user_id, org_id, config_service, named, emit_validators=emit_validators,
+                    open_ids=open_ids,
                 )
             except BaseException:
                 ocr_viewing.LAYERED_OPENS.release()
@@ -922,7 +930,7 @@ async def _resolve_record_content_response(
             logger.info("ocr.layer_busy record_id=%s max_concurrent=%d", record.id, ocr_viewing.MAX_LAYERED_OPENS)
 
     if not emit_validators:
-        return await _serve_record_bytes(connector_obj, record, user_id, convert_to)
+        return await _serve_record_bytes(connector_obj, record, user_id, convert_to, open_ids=open_ids)
 
     # The validator is read where a 200 would start its byte read, after every refusal above, so a 304
     # is only ever an answer to a caller who could have had the bytes.
@@ -957,11 +965,11 @@ async def _resolve_record_content_response(
         if streamed is not None:
             return streamed
         # The object changed twice while it was being read: the bytes answer as they always did, with no tag.
-        response = await _serve_record_bytes(connector_obj, record, user_id, convert_to)
+        response = await _serve_record_bytes(connector_obj, record, user_id, convert_to, open_ids=open_ids)
         response.headers.update(_validator_headers(None))
         return response
 
-    response = await _serve_record_bytes(connector_obj, record, user_id, convert_to)
+    response = await _serve_record_bytes(connector_obj, record, user_id, convert_to, open_ids=open_ids)
     if etag is not None:
         # The tag names the bytes only if the stored object did not change while they were read.
         info2 = await _served_info(connector_obj, record)
@@ -1032,6 +1040,7 @@ async def _serve_text_layer(
     named: tuple[str, str],
     *,
     emit_validators: bool,
+    open_ids: OpenIds | None,
 ) -> Response | StreamingResponse:
     """The layered copy the record names, when the source holds exactly the bytes it was made from; else the original.
 
@@ -1044,7 +1053,7 @@ async def _serve_text_layer(
 
     document_id, rev = named
     served, original = await _revision_of(
-        await _serve_record_bytes(connector_obj, record, user_id, None), ocr_viewing.max_layer_bytes(),
+        await _serve_record_bytes(connector_obj, record, user_id, None, open_ids=open_ids), ocr_viewing.max_layer_bytes(),
     )
     layered = None
     if served is None and log_once("connectors.stream.layer_original_over_cap"):
@@ -1196,13 +1205,30 @@ def _validator_headers(etag: str | None, *, ranges: bool = False) -> dict[str, s
     return headers
 
 
+def _openable_by_caller(request: Request, graph_provider: IGraphDBProvider, user_id: str, org_id: str) -> OpenIds:
+    """Which of some records the caller can open: the user's access, less what a connected app's limit leaves out."""
+
+    async def open_ids(ids: set[str]) -> set[str]:
+        found = await accessible_node_ids(graph_provider, ids, user_id, org_id)
+        if found and connection_limit(request.state.user) is not None:
+            found -= await ids_outside_connection(request, graph_provider, org_id, user_id, found)
+        return found
+
+    return open_ids
+
+
 async def _serve_record_bytes(
     connector_obj: BaseConnector,
     record: Record,
     user_id: str,
     convert_to: str | None,
+    *,
+    open_ids: OpenIds | None,
 ) -> Response | StreamingResponse:
+    """The connector's bytes. Blocks name only the linked records ``open_ids`` admits; None (indexing) keeps them all."""
     buffer = await _invoke_connector_stream(connector_obj, record, user_id)
+    if open_ids is not None:
+        buffer = await with_openable_links(buffer, record, open_ids)
 
     if convert_to == MimeTypes.PDF.value:
         needs_conversion, record_name, file_extension = get_pdf_conversion_info(record)
@@ -2455,6 +2481,7 @@ async def download_file(
             request=request,
             config_service=request.app.container.config_service(),
             graph_provider=graph_provider,
+            every_link=is_scoped,
         )
 
     except HTTPException as e:
