@@ -199,8 +199,9 @@ class _StageDeadlineExceeded(Exception):
 
 # Verdicts, stops and waits that say nothing about the file's content (a pod with no memory now answers 429).
 _NOT_A_REJECTION = (
-    PasswordProtectedError, MultimodalModelNotConfiguredError, OcrRefusedError, RecordGone, DoclingNotServing,
-    LaneWaitTimeout, PodMemoryFull, PodMemoryTooSmall,
+    PasswordProtectedError, MultimodalModelNotConfiguredError, RecordGone, DoclingNotServing, LaneWaitTimeout,
+    PodMemoryFull, PodMemoryTooSmall,
+    OcrRefusedError,
 )
 
 
