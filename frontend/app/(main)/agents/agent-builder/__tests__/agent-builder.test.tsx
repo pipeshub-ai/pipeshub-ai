@@ -616,10 +616,10 @@ describe('editing an agent', () => {
 
     await waitFor(() => expect(agentsApi.updateAgent).toHaveBeenCalledTimes(1));
     expect(agentsApi.updateAgent.mock.calls[0][0]).toBe(agent._key);
-    expect(lastSavedPayload(agentsApi.updateAgent)).toMatchObject({
+    // Only what was edited here: a tab opened before somebody else's save leaves the rest as they saved it.
+    expect(lastSavedPayload(agentsApi.updateAgent)).toEqual({
       name: 'Sales helper v2',
       instructions: 'Always cite the playbook page.',
-      systemPrompt: 'You are a helpful sales assistant.',
     });
     const done = await screen.findByRole('dialog', { name: 'Published' });
     expect(within(done).getByText('Chats with this agent use it from now on.')).toBeTruthy();
