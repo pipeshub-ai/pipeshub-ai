@@ -294,18 +294,20 @@ describe('ProjectService', () => {
       return stub.firstCall.args[0][0].$match;
     }
 
-    it('counts only the chats the caller can open: their own and project-shared ones', async () => {
+    it('counts only the chats the caller can open: their own and project-shared ones, not archived ones', async () => {
       const projectId = new mongoose.Types.ObjectId();
       stubFindChain([
         { _id: projectId, orgId: new mongoose.Types.ObjectId(ORG_ID), userId: new mongoose.Types.ObjectId(OWNER_ID), members: [], visibility: 'private' },
       ]);
       sinon.stub(Project, 'countDocuments').resolves(1);
       const org = new mongoose.Types.ObjectId(ORG_ID);
+      // Every chat carries `isArchived` (the schema writes false); an archived one is in Archived chats, not counted.
       const chats = [
-        { orgId: org, userId: new mongoose.Types.ObjectId(MEMBER_ID), projectId, isDeleted: false, title: 'mine' },
-        { orgId: org, userId: new mongoose.Types.ObjectId(OWNER_ID), projectId, isDeleted: false, projectVisibility: 'project', title: 'shared to the project' },
-        { orgId: org, userId: new mongoose.Types.ObjectId(OWNER_ID), projectId, isDeleted: false, projectVisibility: 'private', title: 'someone else\'s own' },
-        { orgId: org, userId: new mongoose.Types.ObjectId(MEMBER_ID), projectId, isDeleted: true, title: 'deleted' },
+        { orgId: org, userId: new mongoose.Types.ObjectId(MEMBER_ID), projectId, isDeleted: false, isArchived: false, title: 'mine' },
+        { orgId: org, userId: new mongoose.Types.ObjectId(OWNER_ID), projectId, isDeleted: false, isArchived: false, projectVisibility: 'project', title: 'shared to the project' },
+        { orgId: org, userId: new mongoose.Types.ObjectId(OWNER_ID), projectId, isDeleted: false, isArchived: false, projectVisibility: 'private', title: 'someone else\'s own' },
+        { orgId: org, userId: new mongoose.Types.ObjectId(MEMBER_ID), projectId, isDeleted: true, isArchived: false, title: 'deleted' },
+        { orgId: org, userId: new mongoose.Types.ObjectId(MEMBER_ID), projectId, isDeleted: false, isArchived: true, title: 'archived' },
       ];
       // The count as the store runs it: the `$match` over the chats, grouped by project.
       sinon.stub(ChatSession, 'aggregate').callsFake((async (pipeline: Array<{ $match: Record<string, unknown> }>) => {
