@@ -189,6 +189,28 @@ describe('OverviewTab: record status', () => {
     expect(screen.getByRole('button', { name: /Reindex failed \(4\)/ })).toBeTruthy();
   });
 
+  it('gives the time for the backlog it shows, not for the one the progress answer counted', async () => {
+    // 600 left at 60 a minute is ten minutes; the cells count 120, which is two.
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 590, inProgress: 10, failed: 0, indexedRecently: 600, perMinute: 60, etaSeconds: 600, waitingInLine: false } })
+    );
+    const { unmount } = renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 10, QUEUED: 117, IN_PROGRESS: 3 })} />
+    );
+    expect(await screen.findByText('Making searchable · 120 left · about 2 min')).toBeTruthy();
+    expect(section('Records').getByText('about 2 min')).toBeTruthy();
+    expect(screen.queryByText(/about 10 min/)).toBeNull();
+    unmount();
+
+    // The answer saw nothing moving; the cells show a record in progress, so nothing is "waiting in line".
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 8, inProgress: 0, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: true } })
+    );
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ QUEUED: 7, IN_PROGRESS: 1 })} />);
+    expect(await screen.findByText('Making searchable · 8 left')).toBeTruthy();
+    expect(screen.queryByText(/None are being indexed right now/)).toBeNull();
+  });
+
   it('shows placeholders instead of numbers while stats load', () => {
     renderInTheme(
       <OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 40 })} statsLoading />

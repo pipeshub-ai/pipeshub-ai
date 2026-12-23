@@ -248,18 +248,22 @@ export function ConnectorOverview({
   const failed = countOf(['FAILED']);
   const notIndexed = countOf(NOT_INDEXED);
   // The line sits right above the cells and is read at another moment, from another count: left alone it gives
-  // a different backlog than the cell under it.
-  const lineView = view && records
+  // a different backlog than the cell under it. What depends on the backlog follows it: the progress answer's
+  // estimate is for its own backlog, so the time is worked out again from the speed it measured.
+  const inProgress = byStatus.IN_PROGRESS ?? 0;
+  const indexingShown = indexing && records
     ? {
-        ...view,
-        indexing: {
-          ...view.indexing,
-          waiting: backlog - (byStatus.IN_PROGRESS ?? 0),
-          inProgress: byStatus.IN_PROGRESS ?? 0,
-          failed,
-        },
+        ...indexing,
+        waiting: backlog - inProgress,
+        inProgress,
+        failed,
+        etaSeconds: indexing.etaSeconds != null && indexing.perMinute > 0
+          ? Math.round((backlog / indexing.perMinute) * 60)
+          : null,
+        waitingInLine: backlog > 0 && inProgress === 0 && indexing.indexedRecently === 0,
       }
-    : view;
+    : indexing;
+  const lineView = view && indexingShown ? { ...view, indexing: indexingShown } : view;
 
   const byReason = stats?.byReason ?? [];
   let attentionGroups: ReasonGroup[] = byReason.filter((g) => NEEDS_ATTENTION.has(g.indexingStatus));
@@ -454,7 +458,7 @@ export function ConnectorOverview({
               label={t(`${K}.records.indexing`)}
               value={backlog}
               sub={backlog > 0
-                ? (indexing?.etaSeconds != null ? etaLabel(t, indexing.etaSeconds) : t(`${K}.eta.unknown`))
+                ? (indexingShown?.etaSeconds != null ? etaLabel(t, indexingShown.etaSeconds) : t(`${K}.eta.unknown`))
                 : undefined}
               onClick={onViewRecords ? () => onViewRecords(BEING_INDEXED, backlog) : undefined}
             />
@@ -471,7 +475,7 @@ export function ConnectorOverview({
             />
           </Grid>
         ) : null}
-        {indexing?.waitingInLine ? (
+        {indexingShown?.waitingInLine ? (
           <Text size="1" style={{ color: 'var(--gray-11)' }}>{t(`${K}.indexing.inLineHelp`)}</Text>
         ) : null}
 
