@@ -189,21 +189,20 @@ class CaptureRuntime:
             raise GraphCaptureUnavailable("a capture marker could not be recorded")
 
     async def _flush(self) -> bool:
-        """Record the markers kept from earlier writes; False when they still cannot be recorded (they are kept)."""
-        with self._pending_lock:
-            batch, self._pending = self._pending, []
-        done = 0
-        try:
-            for collections, reason in batch:
-                await self.sink.markers(collections, reason)  # type: ignore[union-attr]
-                done += 1
-        except BaseException as e:
+        """Record the markers kept from earlier writes; True only once none is left. A marker stays kept until it is recorded, so a
+        flush running beside another never sees an empty list early; two may record the same marker, which only re-copies it twice."""
+        while True:
             with self._pending_lock:
-                self._pending[:0] = batch[done:]
-            if not isinstance(e, Exception):
-                raise
-            return False
-        return True
+                if not self._pending:
+                    return True
+                marker = self._pending[0]
+            try:
+                await self.sink.markers(*marker)  # type: ignore[union-attr]
+            except Exception:
+                return False
+            with self._pending_lock:
+                if self._pending and self._pending[0] is marker:
+                    del self._pending[0]
 
 RUNTIME = CaptureRuntime()
 
@@ -246,7 +245,8 @@ def install_capture(cls: type) -> None:
     def make(fn: Callable, name: str) -> Callable:
         @functools.wraps(fn)
         async def captured(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-            if runtime.state is off:
+            # a class that never captures (the copy's PostgreSQL target) shares mixin wrappers: never refused by a source's switch
+            if runtime.state is off or (args and not getattr(args[0], "captures_writes", True)):
                 return await fn(*args, **kwargs)
             return await runtime.call(fn, name, args, kwargs)
         return captured

@@ -109,6 +109,9 @@ The epoch (`kg/read.py` `EPOCH`, kg_0034's write marks) moves on every statement
 - **Every armed write carries a server-side time limit at or below `T_write`** (Neo4j transaction timeout, AQL `maxRuntime`): the ledger's hold after an abnormal end is only as good as that limit. Neo4j's default is none.
 - **A process keeps reading the switch and sending its heartbeat once a switch is configured**, from its first read on: today a first read of `off` is final, so a process started before a move is planned never learns of it.
 - **The heartbeat row exists before the process's first intent can commit, and its floor is never empty** (`capture/ledger.py`).
+- **The heartbeat retries kept markers and reports "markers pending"**, and a pending marker blocks the copy's barrier and the fence. Today a marker that could not be recorded is retried only by the next captured write, so a process that stops writing keeps it unrecorded.
+
+Collection DDL (`create_collection`, `create_graph`) is not reported: it adds no document or edge, so there is nothing for the copy to re-read.
 
 ## Decisions
 
