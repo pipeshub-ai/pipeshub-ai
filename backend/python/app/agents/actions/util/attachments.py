@@ -19,7 +19,7 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 
@@ -36,9 +36,16 @@ from app.services.record_content import (
     RecordTooLargeError,
     ResolvedRecordContent,
 )
+from app.services.record_content.models import (
+    GRAPH_CALLER_BUGS,
+    graph_did_not_answer,
+)
 from app.utils.error_class import is_stamped, log_failure
 from app.utils.http_client_events import aiohttp_tracing
-from app.utils.record_access import knowledge_user_id_of
+from app.utils.record_access import knowledge_user_id_of, read_as_agent
+
+if TYPE_CHECKING:
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 logger = logging.getLogger(__name__)
 _audit_logger = logging.getLogger("pipeshub.attachment_audit")
@@ -117,6 +124,27 @@ class AttachmentBundle:
             fail_msgs = "; ".join(f"{f.ref}: {f.error}" for f in self.failures)
             parts.append(f"{len(self.failures)} failed: {fail_msgs}")
         return ". ".join(parts)
+
+
+async def _reader_of(state: dict[str, Any], graph: IGraphDBProvider, actor: Actor, ref: str) -> Actor:
+    """Whom `ref` is read as: `actor`, or in a service agent's run the person asking, for their own upload to this
+    chat. That id is then named among what the run read, so the answer shows only to who may open the file."""
+    if not read_as_agent(state):
+        return actor
+    # At use: the knowledge ops load the agent stack.
+    from app.agents.actions.knowledge_graph.ops.scope import askers_own_uploads
+    from app.modules.agents.qna.chat_state import remember_record_ids
+
+    try:
+        theirs = await askers_own_uploads(state, graph, actor.org_id, [ref])
+    except GRAPH_CALLER_BUGS:
+        raise
+    except Exception as exc:
+        raise graph_did_not_answer(f"Could not check access to record {ref}") from exc
+    if ref not in theirs:
+        return actor
+    remember_record_ids(state, [ref])
+    return actor.model_copy(update={"user_id": str(state["user_id"])})
 
 
 async def resolve_attachments(
@@ -207,7 +235,8 @@ async def resolve_attachments(
         run_id=state.get("run_id"), acl_version=state.get("acl_version"),
         conversation_id=state.get("conversation_id"),
     )
-    # Knowledge records are read as the run's user; the chat's artifacts as their owner.
+    # Knowledge records are read as the run's user; the chat's artifacts as their owner, and so are the files the
+    # person asking a service agent uploaded to this chat (``_reader_of``).
     artifact_actor = artifact_owner(state)
 
     # Build the artifact registry only when blob_store is available — it is
@@ -235,7 +264,7 @@ async def resolve_attachments(
         async with sem:
             try:
                 return await resolver.resolve(
-                    actor=actor,
+                    actor=await _reader_of(state, graph_provider, actor, ref),
                     ref=ref,
                     conversation_id=conversation_id,
                     max_bytes=per_ref_max,

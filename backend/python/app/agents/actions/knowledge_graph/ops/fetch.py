@@ -17,6 +17,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.scope import (
+    askers_own_uploads,
     ids_by_turn_dates,
     ids_by_turn_filters,
     ids_outside_scope,
@@ -693,6 +694,10 @@ async def _execute_fetch_record(
         connection_sources=connection_sources_of((context.tool_state or {}).get("filters")),
         # The turn's people and dates: the links named beside a record keep to them.
         admit_ids=lambda ids: ids_by_turn_filters(
+            context.tool_state, context.graph_provider, context.org_id, ids,
+        ),
+        # Read as a service agent, a run still opens the files its asker uploaded to this chat.
+        asker_uploads=lambda ids: askers_own_uploads(
             context.tool_state, context.graph_provider, context.org_id, ids,
         ),
         # A continuation reads what the first page left stored; it never starts a parse.

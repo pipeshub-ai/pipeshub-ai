@@ -58,6 +58,7 @@ from harness_core.knowledge.publications import ReadGrant
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
+    from app.harness.knowledge.read_gate import AskerUploads
     from app.modules.pipeline.parse_now import ParseNow
     from app.utils.chat_helpers import AdmitIds
 
@@ -706,6 +707,7 @@ async def _fetch_multiple_records_impl(
     caller_user_id: str | None = None,
     gate: RecordReadGate | None = None,
     admit_ids: AdmitIds | None = None,
+    asker_uploads: AskerUploads | None = None,
 ) -> dict[str, Any]:
     """
     Fetch multiple complete records at once.
@@ -715,7 +717,8 @@ async def _fetch_multiple_records_impl(
     For SQL_TABLE records, also enriches with FK parent/child record IDs.
 
     Every id is first checked in one batch with ``RecordReadGate`` (the check
-    retrieval applies; ``caller_user_id`` is a service-account agent's caller),
+    retrieval applies; ``caller_user_id`` is a service-account agent's caller,
+    ``asker_uploads`` names the files read as the person asking it),
     the ids already in the map too. If a record_id is not found in the map, it
     then attempts to:
     1. Fetch the Record from graph_provider to get virtual_record_id
@@ -759,7 +762,9 @@ async def _fetch_multiple_records_impl(
     config_service = graph_provider.config_service if graph_provider else None
 
     if gate is None and graph_provider is not None and org_id and user_id:
-        gate = RecordReadGate(graph_provider, org_id, user_id, caller_user_id=caller_user_id)
+        gate = RecordReadGate(
+            graph_provider, org_id, user_id, caller_user_id=caller_user_id, asker_uploads=asker_uploads,
+        )
 
     wait_seconds = await parse_now_wait_seconds(parse_now.config_service) if parse_now is not None else 0
     if not wait_seconds:
@@ -882,6 +887,7 @@ def create_fetch_full_record_tool(
     parse_now: ParseNow | None = None,
     caller_user_id: str | None = None,
     admit_ids: AdmitIds | None = None,
+    asker_uploads: AskerUploads | None = None,
 ) -> Callable:
     """
     Factory function to create the tool with runtime dependencies injected.
@@ -896,6 +902,8 @@ def create_fetch_full_record_tool(
                  see `_fetch_multiple_records_impl`
         caller_user_id: A service-account agent's caller, whose access bounds
                  its creator's
+        asker_uploads: In a service agent's run, which of the ids are the asker's
+                 own uploads to the chat, read as the asker
         parse_now: Asks indexing to parse a record that is not indexed and waits
                    for it; None reads what is indexed and nothing more
     """
@@ -954,6 +962,7 @@ def create_fetch_full_record_tool(
                 parse_now=parse_now,
                 caller_user_id=caller_user_id,
                 admit_ids=admit_ids,
+                asker_uploads=asker_uploads,
             )
         except Exception as e:
             # Return error as dict

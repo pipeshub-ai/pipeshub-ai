@@ -1407,6 +1407,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/knowledge/test_read_gate_matrix.py` unit
 - `backend/python/tests/unit/harness/knowledge/test_run_org_binding.py` unit
 - `backend/python/tests/unit/harness/knowledge/test_service_agent_knowledge_identity.py` unit
+- `backend/python/tests/unit/harness/knowledge/test_service_agent_reads_the_askers_upload.py` unit
 - `backend/python/tests/unit/harness/knowledge/test_wp12_knowledge_service.py` unit
 - `backend/python/tests/unit/harness/test_r10_package_interactions.py` unit
 - `backend/python/tests/unit/harness/test_read_gate_batch.py` unit

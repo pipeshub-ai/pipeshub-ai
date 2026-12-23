@@ -6630,6 +6630,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/knowledge/test_service_agent_reads_the_askers_upload.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/knowledge/test_wp12_knowledge_service.py",
      "level": "unit",
      "markers": []

@@ -155,6 +155,21 @@ describe("the per-record view of a service agent's answer, read by its asker", (
       expect(hiddenOf(await asker([named, read()]))).to.deep.equal(LOST)
       expect(hiddenOf(await asker([question({ appliedFilters: undefined }), read({ citations: citing(NOT_LABELLED) })]))).to.deep.equal(LOST)
     })
+
+    it('asks another reader about a file the asker uploaded, whether the answer cites it or only read it', async () => {
+      const sourcesRead = { recordIds: [AGENT_READ, FILE], complete: true, asAgent: true }
+      // The file came with an earlier question, before this page: only the answer's own list names it here.
+      const later = question({ appliedFilters: undefined })
+      for (const citations of [citing(FILE), citing(AGENT_READ), []]) {
+        const rows = [later, read({ citations, sourcesRead })]
+        expect(hiddenOf(await asker(rows, knownFor([AGENT_READ]), OTHER))).to.deep.equal(LOST)
+        expect(hiddenOf(await asker(rows, knownFor([AGENT_READ, FILE]), OTHER))).to.equal(undefined)
+      }
+      const filed = question({ appliedFilters: undefined, attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] })
+      const own = read({ citations: citing(FILE), sourcesRead })
+      expect(hiddenOf(await asker([filed, own], knownFor([FILE])))).to.equal(undefined)
+      expect(hiddenOf(await asker([filed, own]))).to.deep.equal(LOST)
+    })
   })
 
   it('hides it when it cites a record its label does not say the agent read, and the asker cannot open', async () => {
