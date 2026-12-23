@@ -136,14 +136,18 @@ async def test_cap02_in_broker_mode_the_app_sizes_from_the_brokers_daemon(
     assert (app.ceiling(), app.plan.binding) == (ceiling, binding)
 
 
-async def test_cap02_a_broker_that_does_not_report_its_host_leaves_the_app_as_before(
+async def test_cap02_a_broker_that_does_not_report_its_host_leaves_the_app_its_own_view(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(capacity_module, "_docker_info", _info(SMALL))
+    # The app holds no Docker credential on a broker install: asking the daemon would fail on every retry.
+    async def no_docker() -> object:
+        raise AssertionError("the daemon was asked")
+
+    monkeypatch.setattr(capacity_module, "_docker_info", no_docker)
     machine, _ = await read_broker_machine_size(
         "compose", CapacitySettings(), health_detail=_health({"engineVersion": "28.0.4"}),
     )
-    assert machine.source == "docker_info"
+    assert machine.source == "proc_fallback"
     assert machine.ceiling is None
 
 

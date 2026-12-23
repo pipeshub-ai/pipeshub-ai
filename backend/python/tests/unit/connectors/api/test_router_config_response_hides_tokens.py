@@ -20,6 +20,7 @@ from app.connectors.api.router import (
     update_connector_instance_config,
     update_connector_instance_filters_sync_config,
 )
+from tests.support.config_double import bridge_cas
 
 _ROUTER = "app.connectors.api.router"
 _CONFIG_PATH = "/services/connectors/conn1/config"
@@ -55,6 +56,7 @@ def _config_service() -> AsyncMock:
     svc = AsyncMock()
     svc.get_config = AsyncMock(side_effect=lambda path, **kwargs: stored if path == _CONFIG_PATH else kwargs.get("default", {}))
     svc.set_config = AsyncMock(return_value=True)
+    bridge_cas(svc)
     return svc
 
 

@@ -2,7 +2,7 @@
  * MEMSW: a person turns their own memory off and on, from their Memories page, whatever the org's policy. Off, their
  * runs are given none of their memories and keep none (a running run's later proposals are refused and its pending
  * ones discarded at its end); what they already have stays listed for them to delete. A switch that cannot be read
- * is off. The switch is stored with the person's other harness choices, and their erasure removes it.
+ * makes memory unavailable, never off. The switch is stored with the person's other harness choices, and their erasure removes it.
  */
 import 'reflect-metadata';
 import { expect } from 'chai';
@@ -19,7 +19,10 @@ import { InMemoryRecordReadAccess } from '../../../src/modules/agent-harness/ada
 import { MemoryService } from '../../../src/modules/agent-harness/application/memory-service';
 import { SharedCitationService } from '../../../src/modules/agent-harness/application/shared-citations';
 import { AGENT_HARNESS_MEMORIES } from '../../../src/modules/agent-harness/composition';
-import { HarnessMemoryRefusedError } from '../../../src/modules/agent-harness/domain/errors';
+import {
+  HarnessMemoryRefusedError,
+  MemoryCheckUnavailableError,
+} from '../../../src/modules/agent-harness/domain/errors';
 import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
 import { PERSONAL_MEMORY } from '../../../src/modules/agent-harness/domain/memory';
 import { ExecutionStore } from '../../../src/modules/agent-harness/ports/execution-store';
@@ -98,7 +101,7 @@ describe('MEMSW: a person\'s own memory switch', () => {
     expect(await service.recallForRun(ORG, 'run-1')).to.have.length(1);
   });
 
-  it('MEMSW-3: a switch that cannot be read is off; a deployment without one keeps memory on and cannot switch it', async () => {
+  it('MEMSW-3: a switch that cannot be read makes memory unavailable, never off; a deployment without one keeps memory on and cannot switch it', async () => {
     const failing = make({
       choices: {
         memoryOff: async () => {
@@ -107,8 +110,9 @@ describe('MEMSW: a person\'s own memory switch', () => {
         writeMemoryOff: async () => undefined,
       },
     });
-    expect(await failing.admission({ orgId: ORG, actorId: 'alice' })).to.equal(undefined);
-    expect(await failing.ownChoice(alice)).to.deep.equal({ remember: false });
+    for (const read of [failing.admission({ orgId: ORG, actorId: 'alice' }), failing.ownChoice(alice)]) {
+      expect(await read.then(() => null, (error: unknown) => error)).to.be.instanceOf(MemoryCheckUnavailableError);
+    }
     const without = make({ choices: undefined });
     expect(await without.ownChoice(alice)).to.deep.equal({ remember: true });
     let refused: unknown;

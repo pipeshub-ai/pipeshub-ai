@@ -40,6 +40,7 @@ from app.harness.sandbox.docker_broker import (
     VOLUME_PREFIX,
     DockerSandboxBroker,
     WriteBound,
+    docker_unreachable,
 )
 from app.harness.sandbox.docker_client import DockerClientProvider
 from app.harness.sandbox.egress_config import broker_egress_wiring
@@ -386,7 +387,11 @@ async def _sweep_warm(broker: DockerSandboxBroker, stopped: asyncio.Event) -> No
         try:
             swept = await broker.sweep_warm()
         except Exception as exc:
-            _LOG.error("broker.warm_sweep_failed", exc=exc, errorType=type(exc).__name__)
+            if docker_unreachable(exc):
+                # An outage, not a fault here: the next round sweeps again.
+                _LOG.warning("broker.warm_sweep_failed", errorType=type(exc).__name__)
+            else:
+                _LOG.error("broker.warm_sweep_failed", exc=exc, errorType=type(exc).__name__)
             continue
         if swept:
             _LOG.info("broker.warm_swept", count=swept)

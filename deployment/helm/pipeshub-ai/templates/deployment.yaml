@@ -307,6 +307,15 @@ spec:
             - name: harness-metrics-credential
               mountPath: /run/pxh-monitoring
             {{- end }}
+          {{- if gt (include "pipeshub-ai.preStopSleep" . | int) 0 }}
+          # Keep everything serving while the Service and the load balancer take this pod out. At SIGTERM the process monitor stops the
+          # query service (search) first while Node still accepts, so a request still routed here would get a 503. The sleep runs before
+          # SIGTERM and counts in the grace period. It does not cover a pod the Service keeps routing to until readiness fails.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", {{ include "pipeshub-ai.preStopSleep" . | quote }}]
+          {{- end }}
           {{- if .Values.healthCheck.startupProbe.enabled }}
           # Stays on /api/v1/health, which answers once Node does. Waiting here for the Python services would restart a
           # pod whose first start (imports on a slow node, a model download) outlasts the probe's window; readiness

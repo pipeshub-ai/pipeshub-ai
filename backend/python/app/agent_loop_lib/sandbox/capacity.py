@@ -22,9 +22,11 @@ startup: in docker mode from the daemon's ``/info`` (through the Docker
 proxy, which answers a filtered copy), or from ``SANDBOX_HOST_*`` when a
 deployment passes the sandbox runner's limits in; in broker mode from the
 sandbox broker, which sizes its own ceiling from its daemon with these same
-functions and reports the machine and that ceiling (``broker_detail``); in
-local mode from this container's cgroup. E2B runs elsewhere and has a fixed
-ceiling of 100. Until the machine answers, the ceiling is the minimum.
+functions and reports the machine and that ceiling (``broker_detail``), or,
+from a broker that does not report it, from ``SANDBOX_HOST_*`` or else this
+container's view of the machine, since this process has no Docker credential
+there; in local mode from this container's cgroup. E2B runs elsewhere and has
+a fixed ceiling of 100. Until the machine answers, the ceiling is the minimum.
 """
 
 from __future__ import annotations
@@ -467,15 +469,26 @@ def _refused(exc: BaseException) -> bool:
     return getattr(exc, "status_code", None) == 403
 
 
+async def _own_view(pid_limit: int | None) -> MachineSize:
+    """The machine as this container sees it, for when the daemon cannot be
+    asked. Its process term is the configured *pid_limit* only, never read
+    here: nothing shows the daemon shares this kernel."""
+    own = await asyncio.to_thread(read_own_mem_total)
+    return MachineSize(own, float(os.cpu_count() or 0) or None, pid_limit, "proc_fallback")
+
+
 async def read_machine_size(
     mode: Mode,
     settings: CapacitySettings,
     *,
     docker_info: Callable[[], Awaitable[Mapping[str, Any]]] | None = None,
+    docker_access: bool = True,
 ) -> tuple[MachineSize, DockerInfo | None]:
     """The machine the sandboxes of *mode* run on, and the daemon's filtered
     ``/info`` when it was read. Raises ``DockerUnreachable`` when Docker does
-    not answer."""
+    not answer. With *docker_access* false (the sandbox broker backend, where
+    this process holds no Docker credential) the daemon is never asked: the
+    size is this container's view of the machine."""
     if mode == "e2b":
         return MachineSize(None, None, None, "fixed"), None
     if mode == "local":
@@ -489,6 +502,8 @@ async def read_machine_size(
             settings.host_memory_bytes, settings.host_cpu_millis / 1000, pid_limit, "helm_env",
         )
         return machine, None
+    if not docker_access:
+        return await _own_view(settings.host_pid_limit), None
     try:
         raw = await (docker_info or _docker_info)()
     except Exception as exc:
@@ -499,8 +514,7 @@ async def read_machine_size(
             "sandbox capacity: /info refused by the docker proxy (an older proxy image?); "
             "sizing from this container's view",
         )
-        own = await asyncio.to_thread(read_own_mem_total)
-        return MachineSize(own, float(os.cpu_count() or 0) or None, None, "proc_fallback"), None
+        return await _own_view(settings.host_pid_limit), None
     info = DockerInfo.from_api(raw if isinstance(raw, dict) else {})
     same = fingerprint_same_machine(info, await asyncio.to_thread(read_own_mem_total))
     pid_limit = settings.host_pid_limit
@@ -586,7 +600,9 @@ async def read_broker_machine_size(
 ) -> tuple[MachineSize, DockerInfo | None]:
     """In broker mode the broker alone reaches the daemon that runs the
     sandboxes, so the machine comes from it. A broker that does not report it
-    leaves the machine to ``read_machine_size``, as before it did. Raises
+    leaves the machine to ``read_machine_size``, as before it did, without
+    asking the daemon: only the broker holds a Docker credential there, so the
+    app's own client would fail on every retry and never size. Raises
     ``DockerUnreachable`` while the broker does not answer."""
     try:
         detail = await (health_detail or _broker_health_detail)()
@@ -594,7 +610,7 @@ async def read_broker_machine_size(
         raise DockerUnreachable(f"the sandbox broker did not answer ({type(exc).__name__})") from exc
     machine = machine_from_broker(detail)
     if machine is None:
-        return await read_machine_size(mode, settings)
+        return await read_machine_size(mode, settings, docker_access=False)
     return machine, None
 
 
@@ -886,6 +902,7 @@ def _docker_mode(env: Mapping[str, str]) -> Mode:
 
 
 def _resolve_backend() -> str | None:
+    """The configured sandbox backend, or ``None`` when there is none."""
     try:
         from app.agent_loop_lib.sandbox.coding.settings import resolve_sandbox_mode
 
@@ -895,6 +912,8 @@ def _resolve_backend() -> str | None:
 
 
 def _mode_for(backend: str | None, env: Mapping[str, str] | None = None) -> Mode:
+    if backend is None:
+        return "compose"
     if backend == "e2b":
         return "e2b"
     if backend == "local":

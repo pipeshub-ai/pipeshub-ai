@@ -473,6 +473,22 @@ async def claim_pending(
     return Claim("claimed", pending)
 
 
+async def expire_claims(config_service: "ConfigurationService", approval_ids: list[str]) -> None:
+    """Settles saved calls as expired, so no later answer runs them: the cards they belong to showed a deleted
+    record's text and were cleared. A call already answered keeps its outcome. A store failure raises."""
+    record = {
+        "claimedAt": time.time(),
+        "outcome": Outcome(
+            answer="expired", status="blocked", result="The approval request expired.",
+            preview="The approval request expired.",
+        ).model_dump(by_alias=True),
+    }
+    for approval_id in dict.fromkeys(a for a in approval_ids if isinstance(a, str) and a):
+        await config_service.create_config_if_absent(
+            get_mcp_tool_approval_claim_path(approval_id), record, ttl_seconds=_RECORD_TTL_SECONDS,
+        )
+
+
 def _outcome_of(raw: Any) -> Optional[Outcome]:  # noqa: ANN401
     try:
         return Outcome.model_validate(raw["outcome"]) if isinstance(raw, dict) and isinstance(raw.get("outcome"), dict) else None
@@ -1220,6 +1236,11 @@ async def _show(run: Any, call_id: str, tool_name: str, pending: PendingCall, ta
         # The card says why it didn't run. A call refused for lost access shows none of its arguments: they may
         # hold what the person can no longer read.
         start.update(args={}, approval_reason=outcome.reason)
+        start.pop("args_summary", None)
+    elif outcome.answer == "expired":
+        # An expired call ran nothing, and its card may have been cleared of a deleted record's text
+        # (`expire_claims`): its saved arguments are not shown again.
+        start.update(args={})
         start.pop("args_summary", None)
     if outcome.ran:
         # Kept on the reply's part: regenerating that reply could run the action again.

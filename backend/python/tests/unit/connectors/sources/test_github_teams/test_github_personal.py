@@ -173,6 +173,9 @@ class TestResolveReposWithFilters:
         result = await sync._resolve_repos_with_filters()
 
         assert result == []
+        # An incomplete listing is the run's to report (WARNING until the third failed run): no ERROR here.
+        c.logger.error.assert_not_called()
+        c.logger.warning.assert_called()
 
     async def test_inaccessible_repo_in_filter_is_skipped(self) -> None:
         c = make_mock_connector()

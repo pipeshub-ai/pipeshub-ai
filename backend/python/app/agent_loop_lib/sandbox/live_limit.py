@@ -50,6 +50,7 @@ from app.agent_loop_lib.sandbox.live_settings import MAX_MEMORY_OVERCOMMIT, Live
 from app.core.org_context import spawn_detached
 from app.services.resource_governor.lane_ledger import pid_alive
 from app.services.resource_governor.shared_slots import sandbox_state_directory
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -452,7 +453,7 @@ class LiveLimit:
             except OSError as exc:
                 logger.warning(
                     "sandbox live limit: the state directory cannot be used (%s); each worker "
-                    "keeps its own live limit", exc,
+                    "keeps its own live limit", error_text(exc),
                 )
         return LiveLedger(None)
 

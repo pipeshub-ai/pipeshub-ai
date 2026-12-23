@@ -136,6 +136,25 @@ describe('ChatSections', () => {
     expect(screen.getByText('Your chats')).toBeTruthy();
   });
 
+  it('with a way to start one, keeps an empty Shared chats with its + and the short line it is given', () => {
+    const before = chatSlots.useSharedChatsStart;
+    const onAdd = vi.fn();
+    chatSlots.useSharedChatsStart = () => ({ onAdd, addLabel: 'Start one', emptyText: 'Started ones show here' });
+    try {
+      useChatStore.setState({ sharedConversations: [] });
+      render(<ChatSections onOpenMoreChats={() => {}} />);
+      const add = screen.getByRole('button', { name: 'Start one' });
+      const heading = screen.getByText(SHARED()).parentElement as HTMLElement;
+      expect(heading.contains(add)).toBe(true);
+      expect((heading.parentElement as HTMLElement).textContent).toBe(`${heading.textContent}Started ones show here`);
+      expect(screen.queryByText('No shared chats yet')).toBeNull();
+      fireEvent.click(add);
+      expect(onAdd).toHaveBeenCalledTimes(1);
+    } finally {
+      chatSlots.useSharedChatsStart = before;
+    }
+  });
+
   it('with no chats of your own, says the one line "Your chats will appear here" and shows no More', () => {
     useChatStore.setState({ sharedConversations: [], conversations: [] });
     render(<ChatSections onOpenMoreChats={() => {}} />);
