@@ -46953,6 +46953,12 @@ paths:
         leaves it undeleted, so the delete can be asked again. The rest of the
         platform is then told it is gone. This cannot be undone.
 
+        The rest of its data (documents, search index, chats, files, accounts)
+        stays until the `orgPurge` background task erases it, once
+        `softDeleteGraceDays` (30 by default) have passed. That task only logs
+        what it would delete unless its dry run is turned off
+        (`JANITOR_ORG_PURGE_DRY_RUN=false`).
+
         **Requirements:**
 
         - Must be authenticated

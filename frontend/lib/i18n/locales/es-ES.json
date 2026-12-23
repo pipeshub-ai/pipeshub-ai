@@ -10922,7 +10922,7 @@
       "title": "Eliminar organización",
       "deleteLabel": "Eliminar {{org}}",
       "deleteButton": "Eliminar organización…",
-      "descriptionNow": "Elimina {{org}} y sus datos para todos, al instante. No se puede deshacer.",
+      "descriptionNow": "Cierra al instante el acceso de todos a {{org}}. No se puede deshacer. Sus datos se borran más tarde, y solo si el borrado está activado en este servidor.",
       "deleteNow": "Se cierra la sesión de todos al instante y nadie puede cancelarlo."
     },
     "dialog": {
@@ -10934,7 +10934,7 @@
       "failed": "No se pudo eliminar la organización",
       "nameMismatch": "El nombre que escribiste no coincide. No se eliminó nada.",
       "typedMismatch": "No coincide con el nombre de la organización",
-      "deletedNow": "En cuanto confirmes, se cerrará la sesión de todos y nadie podrá iniciarla, tampoco tú, y {{org}} y sus datos se eliminarán al instante. No se puede deshacer."
+      "deletedNow": "En cuanto confirmes, se cerrará la sesión de todos y nadie podrá iniciarla, tampoco tú. No se puede deshacer. Los datos guardados de {{org}} se borran más tarde: tras un período de espera (30 días de forma predeterminada) y solo si el borrado está activado en este servidor."
     }
   },
   "agentTransfer": {
