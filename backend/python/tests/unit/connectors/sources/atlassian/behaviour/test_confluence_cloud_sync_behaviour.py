@@ -1646,8 +1646,10 @@ class TestContentGoneFromSource:
             search.indexed = {"11": v1_page("11")}
             db.fail_record_scan = True
 
+        bind_run_stats(SyncRunStats())
         await connector._sync_spaces_content([ENG])
 
+        assert unread_parts() == (1 if failure == "search" else 0)
         assert "11" in db.records
         assert self._checkpoint(checkpoints) is None, "the next sync is a full one again"
 

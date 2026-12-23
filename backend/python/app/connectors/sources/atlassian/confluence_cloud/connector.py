@@ -3621,10 +3621,12 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
                 except Exception as e:
                     self.logger.warning(f"Could not search space {space_key} for filtered-out content: {e}")
+                    note_unread_parts()
                     return None
                 found_page = read_page(data, listed_item_id)
                 if found_page is None:
                     self.logger.warning(f"Could not search space {space_key} for filtered-out content; nothing removed")
+                    note_unread_parts()
                     return None
                 results = found_page.results
                 found.update(str(item["id"]) for item in results if isinstance(item, dict) and item.get("id"))
@@ -3634,6 +3636,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 next_token = self._extract_cursor_from_next_link(next_url)
                 if not results or not next_token or next_token in followed:
                     self.logger.warning(f"Can't follow the search of space {space_key}; nothing removed")
+                    note_unread_parts()
                     return None
                 followed.add(next_token)
                 token = next_token
@@ -3678,6 +3681,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         if not stored:
             return
         listed = await self._list_folder_ids(space.short_name)
+        if listed is None:
+            note_unread_parts()
         if self.data_entities_processor.full_sync_running(self.connector_id):
             # A failed listing keeps every stored folder. A folder filled in above an in-scope page is
             # not listed when the filters leave it out; unseen, the full sync would unlink it and hide its pages.
