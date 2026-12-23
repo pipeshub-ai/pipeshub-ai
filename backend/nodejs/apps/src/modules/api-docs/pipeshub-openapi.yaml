@@ -59902,12 +59902,14 @@ paths:
       summary: Purge a temporary conversation
       description: |
         Hard-deletes a temporary chat the caller owns: the session, its
-        messages, its citations, its artifacts and the files attached to it.
-        A file another conversation still carries stays. A normal
+        messages, its citations, its artifacts and the files its messages
+        carry. A file another conversation still carries stays, and so does
+        one that cannot be shown to be the caller's upload. A file uploaded
+        but never sent is removed by a separate clean-up. A normal
         conversation answers `400`. Used when the user leaves a temporary
-        chat. If its files cannot be deleted, the request fails and the chat
+        chat. If deleting a file fails, the request fails and the chat
         stays, so it can be sent again; a sweeper also deletes the chat after
-        `expiresAt`, and retries until its files are gone.
+        `expiresAt`, and tries again while a file fails.
       operationId: purgeTemporaryConversation
       x-pipeshub-sdk: true
       security:
