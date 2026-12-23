@@ -200,16 +200,12 @@ async def test_a_failed_read_is_raised_and_another_orgs_document_is_not_read_as_
     graph._col(SKILLS)[f"{ORG}_report"]["orgId"] = "org-2"
     assert await replaced_skills(graph, ORG, version.definition, version) == frozenset()
 
-    read = graph.get_document
-
-    async def down(key: str, collection: str, *args: object, raise_on_error: bool = False, **kwargs: object) -> dict | None:
-        if collection != SKILLS:
-            return await read(key, collection, *args, raise_on_error=raise_on_error, **kwargs)
+    async def down(*_: object, raise_on_error: bool = False, **__: object) -> list[dict]:
         if raise_on_error:
             raise ConnectionError("graph down")
-        return None
+        return []
 
-    monkeypatch.setattr(graph, "get_document", down)
+    monkeypatch.setattr(graph, "get_nodes_by_field_in", down)
     with pytest.raises(ConnectionError):
         await _names_in_chat(graph)
 
@@ -234,3 +230,64 @@ async def test_a_rollback_does_not_link_the_new_skill(monkeypatch: pytest.Monkey
     request.body = AsyncMock(return_value=b"")
     await route.rollback_agent_version(request, "agent-1", 1)
     assert [body["skills"] for body in written] == [[]]
+
+
+def _skill_clock(monkeypatch: pytest.MonkeyPatch, at: int) -> None:
+    monkeypatch.setattr("app.agents.agent_loop.skills.graph_store.get_epoch_timestamp_in_ms", lambda: at)
+
+
+AHEAD = 1_800_000_000_000
+
+
+async def test_a_skill_written_by_a_clock_ahead_of_the_publishers_stays_in_its_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    graph = _AgentGraph()
+    _skill_clock(monkeypatch, AHEAD)
+    await _published_with_report(graph)
+    assert await _names_in_chat(graph) == {"report"}
+    assert await _names_in_a_run(graph, 1) == {"report"}
+    assert (await _publish(graph))[1] is False
+
+
+async def test_a_skill_created_after_the_draft_was_read_is_not_the_one_published(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph = _AgentGraph()
+    store = GraphSkillStore(graph, ORG, ALICE.key)
+    await store.create_skill("report", _skill_md("report", "Alice's report"))
+    await _assign(graph, "report")
+    draft = await graph.get_agent("agent-1")
+    _skill_clock(monkeypatch, AHEAD)
+    await _replace_report(store)
+    version, _ = await AgentVersionStore(graph).publish(ORG, "agent-1", draft, published_by=ALICE.user_id)
+    assert version.published_at < AHEAD
+    assert await _names_in_chat(graph) == set()
+
+
+async def test_a_chat_reads_its_skills_at_once_and_a_caller_without_skills_reads_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    graph = _AgentGraph()
+    store = GraphSkillStore(graph, ORG, ALICE.key)
+    names = [f"skill-{i}" for i in range(12)]
+    for name in names:
+        await store.create_skill(name, _skill_md(name, "One of many"))
+    await _assign(graph, *names)
+    await _publish(graph)
+    agent = await graph.get_agent("agent-1")
+    reads: list[str] = []
+    for method in ("get_document", "get_nodes_by_field_in"):
+        read = getattr(graph, method)
+
+        def counted(first: str, second: str, *args: object, _read: Any = read, _method: str = method, **kwargs: object) -> object:  # noqa: ANN401
+            if SKILLS in (first, second):
+                reads.append(_method)
+            return _read(first, second, *args, **kwargs)
+
+        monkeypatch.setattr(graph, method, counted)
+
+    chat = await route.agent_for_chat(agent, graph, ORG, "agent-1", None, resolved=True)
+    assert {s["name"] for s in chat["skills"]} == set(names)
+    assert reads == ["get_nodes_by_field_in"]
+    reads.clear()
+    await route.agent_for_chat(agent, graph, ORG, "agent-1", None, resolved=True, skills=False)
+    assert reads == []

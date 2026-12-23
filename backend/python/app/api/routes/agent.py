@@ -1316,15 +1316,18 @@ async def agent_for_chat(
     config_service: ConfigurationService | None,
     *,
     resolved: bool = False,
+    skills: bool = True,
 ) -> dict[str, Any]:
     """The definition an agent chat runs: the latest published version (OWD-14), not an unpublished draft. Where the
     agent harness is off for the org it is the saved agent, as a release without versions ran (ADR-OPS-08). Node
     resolves a turn (``X-PipesHub-Resolved``) only for an org with the harness on, so a resolved turn reads no
-    setting for it."""
+    setting for it. ``skills=False`` is for a caller that reads no skill of it: they stay as the version froze them,
+    unchecked."""
     if not resolved and not await is_agent_harness_on(config_service):
         return agent
     version = await AgentVersionStore(graph_provider).current(org_key, agent_id, agent)
-    return await without_replaced_skills(graph_provider, org_key, pinned_agent(agent, version), version)
+    published = pinned_agent(agent, version)
+    return await without_replaced_skills(graph_provider, org_key, published, version) if skills else published
 
 
 def _assigned_skill_names(agent: dict[str, Any]) -> list[str] | None:

@@ -338,7 +338,9 @@ async def _agent_filters(
     _require_live_person(user_doc)
     if not await graph_provider.check_agent_permission(agent_key, user_doc["_key"], org_id):
         raise AgentNotFoundError(agent_key)
-    agent = await agent_for_chat(agent, graph_provider, org_id, agent_key, container.config_service())
+    agent = await agent_for_chat(
+        agent, graph_provider, org_id, agent_key, container.config_service(), skills=False,
+    )
     # Read as the caller, never as an agent's service account: the list names only people the caller can read.
     filters = await _resolve_turn_filters(
         agent_id=agent_key,

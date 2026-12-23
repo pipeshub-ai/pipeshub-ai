@@ -10,13 +10,12 @@ runs the latest. An agent with no version yet gets version 1 from its current de
 the startup migration, or on its first read here, whichever comes first.
 
 Only the backend-agnostic graph surface is used (``ensure_nodes``, ``get_document``,
-``get_nodes_by_filters``, ``get_documents_paginated``, ``delete_nodes``), so it runs unchanged on
+``get_nodes_by_filters``, ``get_nodes_by_field_in``, ``get_edges_from_node``, ``get_documents_paginated``, ``delete_nodes``), so it runs unchanged on
 Neo4j and ArangoDB.
 """
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import hashlib
 import json
@@ -132,6 +131,18 @@ def pinned_agent(live: Mapping[str, Any], version: AgentVersion) -> dict[str, An
     return {**copy.deepcopy(identity), **copy.deepcopy(version.definition)}
 
 
+async def _skills_now(graph: IGraphDBProvider, org_id: str, definition: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """What the org's skills of the names in ``definition`` are now, by name, in one read. A failed read raises."""
+    names = {s["name"] for s in definition.get("skills") or [] if isinstance(s, dict) and s.get("name")}
+    if not names:
+        return {}
+    rows = await graph.get_nodes_by_field_in(
+        CollectionNames.AGENT_SKILLS.value, "_key", sorted(f"{org_id}_{name}" for name in names),
+        ["name", "orgId", "source", "createdBy", "createdAtTimestamp", "generation"], raise_on_error=True,
+    )
+    return {row["name"]: row for row in rows if org_of(row) == org_id}
+
+
 async def replaced_skills(
     graph: IGraphDBProvider, org_id: str, definition: Mapping[str, Any], version: AgentVersion,
 ) -> frozenset[str]:
@@ -144,16 +155,31 @@ async def replaced_skills(
         is_seeded_builtin,
     )
 
-    names = sorted({s["name"] for s in definition.get("skills") or [] if isinstance(s, dict) and s.get("name")})
+    return frozenset(
+        name for name, skill in (await _skills_now(graph, org_id, definition)).items()
+        if not is_seeded_builtin(skill) and not _requires_bound_to({"createdAtTimestamp": version.published_at}, skill)
+    )
 
-    async def replaced(name: str) -> bool:
-        doc = await graph.get_document(f"{org_id}_{name}", CollectionNames.AGENT_SKILLS.value, raise_on_error=True)
-        if doc is None or org_of(doc) != org_id or is_seeded_builtin(doc):
-            return False
-        return not _requires_bound_to({"createdAtTimestamp": version.published_at}, doc)
 
-    found = await asyncio.gather(*(replaced(name) for name in names))
-    return frozenset(name for name, gone in zip(names, found, strict=True) if gone)
+async def _publish_time(graph: IGraphDBProvider, org_id: str, agent_key: str, agent: Mapping[str, Any]) -> int:
+    """When a version of ``agent`` is published: now, but never before a skill it gives was created, whatever the clock
+    of that skill's writer says (``replaced_skills``). A skill of the name that the agent does not link is not it."""
+    from app.agents.agent_loop.skills.graph_store import (
+        _requires_bound_to,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    now = get_epoch_timestamp_in_ms()
+    skills = await _skills_now(graph, org_id, agent)
+    ahead = {name: skill for name, skill in skills.items() if int(skill.get("createdAtTimestamp") or 0) > now}
+    if not ahead:
+        return now
+    links = await graph.get_edges_from_node(
+        f"{CollectionNames.AGENT_INSTANCES.value}/{agent_key}", CollectionNames.AGENT_HAS_SKILL.value, raise_on_error=True,
+    )
+    return max([now, *(
+        int(ahead[link["skillName"]]["createdAtTimestamp"])
+        for link in links if link.get("skillName") in ahead and _requires_bound_to(link, ahead[link["skillName"]])
+    )])
 
 
 async def without_replaced_skills(
@@ -186,6 +212,7 @@ def version_document(
     agent: Mapping[str, Any],
     *,
     published_by: str | None,
+    published_at: int | None = None,
     source: VersionSource = VersionSource.PUBLISH,
     rolled_back_from: int | None = None,
     note: object = None,
@@ -204,7 +231,7 @@ def version_document(
         "rolledBackFrom": rolled_back_from,
         "note": _note(note),
         "publishedBy": published_by,
-        "publishedAtTimestamp": get_epoch_timestamp_in_ms(),
+        "publishedAtTimestamp": get_epoch_timestamp_in_ms() if published_at is None else published_at,
         "publishId": publish_id or uuid.uuid4().hex,
     }
 
@@ -286,7 +313,8 @@ class AgentVersionStore:
             number = 1 if latest is None else latest.version + 1
             doc = version_document(
                 org_id, agent_key, number, agent,
-                published_by=published_by, source=source, rolled_back_from=rolled_back_from, note=note,
+                published_by=published_by, published_at=await _publish_time(self._graph, org_id, agent_key, agent),
+                source=source, rolled_back_from=rolled_back_from, note=note,
             )
             await self._graph.ensure_nodes([doc], _VERSIONS)
             stored = await self.get(org_id, agent_key, number)
