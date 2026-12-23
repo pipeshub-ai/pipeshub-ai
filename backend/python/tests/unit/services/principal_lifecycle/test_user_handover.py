@@ -364,6 +364,26 @@ async def test_a_project_collection_that_keeps_changing_holds_up_no_other() -> N
     assert _role(g, "hk", "kb-p") is None and not _member(g, "hk", "kb-p")
 
 
+@pytest.mark.parametrize("returned", [{}, {"kb-private": None}])
+async def test_a_collection_created_for_someone_elses_project_does_not_come_back(returned: dict[str, str | None]) -> None:
+    """Removed and invited again before the removal's event is handled: the person's own access is taken at both, then
+    the hand-over records the collection by its creator, then the restore's event comes."""
+    g, kv = _world(), FakeKv({})
+    for kb in ("kb-1", "kb-private"):
+        g.docs["apps"][kb].update(isHidden=True, hideConnector=False, name=f"project:{kb}")
+        g.edges.pop(("permission", "users", "uk", "apps", kb), None)
+        g.edges.pop(("userAppRelation", "users", "uk", "apps", kb), None)
+    await _delete(g, kv)
+    assert "kb-1" in {i["id"] for i in kv.keys[KEY]["items"]}  # type: ignore[index]
+
+    await give_back_handover(g, kv, ORG, "u1", "uk", heir_user_id="admin1" if returned else None, returned=returned)
+
+    assert _role(g, "uk", "kb-1") is None and not _member(g, "uk", "kb-1")
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "admin1" and _role(g, "hk", "kb-1") == "OWNER"  # never without an owner
+    assert _role(g, "uk", "kb-private") == ("OWNER" if returned else None)
+    assert KEY not in kv.keys
+
+
 async def test_a_record_that_is_gone_meanwhile_is_not_written_again() -> None:
     g = _world()
     g.docs["apps"]["kb-1"].update(isHidden=True, name="project:p")

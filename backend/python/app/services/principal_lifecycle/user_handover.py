@@ -3,7 +3,7 @@ until the user's purge, so a restore inside the grace window gives back what the
 
 Recorded before anything moves and merged across redeliveries; an item is given back while it still names the heir as
 its creator and is unchanged: a collection by its name, as a start or a sync of the service also saves it, anything else
-by the version it got at the hand-over. The collection of a project that came back always comes back with it. Each item
+by the version it got at the hand-over. The collection of a project comes back with the project, and only then. Each item
 goes back in one transaction, so a crashed give-back resumes. One that cannot be given back holds up no other: the record
 stays until nothing is left to do, so the next delivery, the next restore or the operator command goes on with it.
 
@@ -271,6 +271,8 @@ async def _give_back_items(
         if (
             not doc or doc.get("isDeleted") or doc.get("createdBy") != held_by
             or not (of_project or _left_alone(doc, item))
+            # A project's collection follows the project: the person may only have created it for someone else's.
+            or (collection == _APPS and not of_project and doc.get("isHidden"))
         ):
             if collection == _APPS and not of_project:
                 await _leave_to_its_owner(graph, org_id, user_id, user_key, key)
