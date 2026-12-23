@@ -382,8 +382,8 @@ export function buildParts(timeline: Timeline): MessagePart[] {
     textParts.push(text);
   }
   const answer = finalAnswer(timeline);
-  // An ending without citations (a failure, or a stop no worker answered) says nothing of what the answers before it
-  // used: they are marked, and judged by what the run read.
+  // A run that failed or was stopped says nothing of what the answers before that used, whatever its own ending cites:
+  // they are marked, and judged by what the run read.
   const markKept = (final: MessagePart | null): void => {
     for (const kept of answersFollowed(timeline, parts))
       if (kept !== final) kept['keptAnswer'] = true;
@@ -405,10 +405,7 @@ export function buildParts(timeline: Timeline): MessagePart[] {
     }
     const elapsed = between(timeline.startedAt, timeline.endedAt);
     if (elapsed !== undefined) final['elapsedMs'] = elapsed;
-    if (
-      timeline.answer === null ||
-      (answer.outcome === 'error' && answer.citations.length === 0)
-    )
+    if (answer.outcome === 'error' || answer.outcome === 'stopped')
       markKept(final);
     // On the final part too: a viewer other than the owner keeps only that part (`sharedCompletion`).
     const cut = cutShortField(answer);
