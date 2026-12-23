@@ -32,6 +32,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.sources.client.microsoft.microsoft import MSGraphClient
 from app.sources.external.microsoft.teams.teams import TeamsDataSource
+from app.utils.error_class import failure_reason
 
 from msgraph.generated.models.aad_user_conversation_member import AadUserConversationMember
 from msgraph.generated.models.channel import Channel
@@ -914,7 +915,7 @@ class Teams:
 
         # ValueErrors come from argument validation (e.g. recurrence); their text says what to fix.
         if isinstance(error, ValueError):
-            logger.error(f"Invalid arguments for {operation}: {error}")
+            logger.error("Invalid arguments for %s: %s", operation, failure_reason(error))
             return False, json.dumps({"error": str(error)})
 
         if (
@@ -924,7 +925,7 @@ class Teams:
             or "unauthorized" in error_msg
             or "get_client" in error_msg
         ):
-            logger.error(f"Teams authentication error during {operation}: {error}")
+            logger.error("Teams authentication error during %s: %s", operation, failure_reason(error))
             return False, json.dumps({
                 "error": (
                     "Teams toolset is not authenticated. "
@@ -933,7 +934,7 @@ class Teams:
                 )
             })
 
-        logger.error(f"Failed to {operation}: {error}")
+        logger.error("Failed to %s: %s", operation, failure_reason(error))
         return False, json.dumps({"error": str(error)})
 
     @staticmethod
@@ -1042,7 +1043,7 @@ class Teams:
                     if matched_team:
                         return matched_team
             except Exception as e:
-                logger.debug("create_team polling attempt %s failed: %s", attempt + 1, e)
+                logger.debug("create_team polling attempt %s failed: %s", attempt + 1, failure_reason(e))
 
             if attempt < attempts - 1:
                 await asyncio.sleep(delay_seconds)
@@ -1180,12 +1181,12 @@ class Teams:
                     raise TeamsAmbiguousUserError(user_identifier, partial_matches)
                 return partial_matches[0]["id"]
 
-            logger.debug(f"Could not resolve Teams user identifier '{user_identifier}'")
+            logger.debug("Could not resolve a Teams user identifier")
             return None
         except (TeamsAmbiguousUserError, TeamsUserLookupError):
             raise
         except Exception as e:
-            logger.error(f"Error resolving Teams user identifier '{user_identifier}': {e}")
+            logger.error("Error resolving a Teams user identifier: %s", failure_reason(e))
             return None
 
     @staticmethod
@@ -1257,7 +1258,7 @@ class Teams:
 
             if not user_id:
                 user_id = user
-                logger.debug(f"Could not resolve Teams user '{user}', trying as-is: {user_id}")
+                logger.debug("Could not resolve a Teams user; trying the value as given")
 
             response = await self.client.teams_get_user(user_id=user_id)
             if response.success and response.data:
