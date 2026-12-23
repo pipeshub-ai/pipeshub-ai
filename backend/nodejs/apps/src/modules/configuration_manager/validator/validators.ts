@@ -188,10 +188,16 @@ export const smtpEnabledSchema = z.object({
   }),
 });
 
+// Blank means the same as left out: the sign-in address is built from this value.
+const microsoftTenantIdSchema = z
+  .string()
+  .default('common')
+  .transform((id) => id.trim() || 'common');
+
 export const azureAdConfigSchema = z.object({
   body: z.object({
     clientId: z.string().min(1, { message: 'Azure client ID is required' }),
-    tenantId: z.string().optional().default('common'),
+    tenantId: microsoftTenantIdSchema,
     enableJit: z.boolean().optional().default(true),
   }),
 });
@@ -212,7 +218,7 @@ export const githubAuthConfigSchema = z.object({
 
 export const microsoftConfigSchema = z.object({
   clientId: z.string().min(1, { message: 'Microsoft client ID is required' }),
-  tenantId: z.string().optional().default('common'),
+  tenantId: microsoftTenantIdSchema,
   enableJit: z.boolean().optional().default(false),
 });
 

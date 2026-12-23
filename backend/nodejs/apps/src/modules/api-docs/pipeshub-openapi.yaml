@@ -24689,7 +24689,7 @@ components:
           example: "12345678-1234-1234-1234-123456789abc"
         tenantId:
           type: string
-          description: Microsoft tenant ID. May be left out; an explicit `null` is rejected.
+          description: Microsoft tenant ID. Left out or blank, `common` is saved; an explicit `null` is rejected.
           default: "common"
         enableJit:
           type: boolean
@@ -31438,7 +31438,7 @@ components:
           example: "12345678-1234-1234-1234-123456789abc"
         tenantId:
           type: string
-          description: Tenant ID; `common` when the request left it out
+          description: Tenant ID; `common` when the request left it out or blank
           example: "common"
         authority:
           type: string
