@@ -5899,7 +5899,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Early return if no unmatched filenames / description reconciliation needed
             if not unmatched_removed_filenames and not has_description_change and not changelog_truncated:
                 if deleted_count > 0:
-                    self.logger.info(
+                    self.logger.debug(
                         f"🗑️ Deleting {deleted_count} attachment(s) for issue {issue_key} based on changelog events"
                     )
                 return delete_ids
@@ -5941,12 +5941,12 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
             if deleted_count > 0:
                 if deleted_by_filename > 0:
-                    self.logger.info(
+                    self.logger.debug(
                         f"🗑️ Deleting {deleted_count} attachment(s) for issue {issue_key} "
                         f"({deleted_by_filename} by filename match, {deleted_count - deleted_by_filename} by ID diff)"
                     )
                 else:
-                    self.logger.info(
+                    self.logger.debug(
                         f"🗑️ Deleting {deleted_count} attachment(s) for issue {issue_key} that were removed from Jira"
                     )
 
@@ -6046,7 +6046,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 attachment_images_not_inlined(raw_description_html, desc_inlined, attachments_by_id),
             )
             if fallback is not None:
-                self.logger.info(
+                self.logger.debug(
                     "Jira issue %s: rendered description lost text to an unknown-macro "
                     "placeholder; indexing the raw description instead",
                     issue_key or issue_id,
@@ -7244,7 +7244,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             current_project_id = self._issue_project_id(issue)
             stored_project_id = str(getattr(record, "external_record_group_id", None) or "")
             if current_project_id and stored_project_id and current_project_id != stored_project_id:
-                self.logger.info(
+                self.logger.debug(
                     "Issue %s moved to project %s since it was synced; left for the next sync", issue_id, current_project_id
                 )
                 return None
@@ -7257,7 +7257,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Issue {issue_id} has not changed at source")
                 return None
 
-            self.logger.info(f"Issue {issue_id} has changed at source (timestamp: {record.source_updated_at if hasattr(record, 'source_updated_at') else 'N/A'} -> {current_updated_at})")
+            self.logger.debug(f"Issue {issue_id} has changed at source (timestamp: {record.source_updated_at if hasattr(record, 'source_updated_at') else 'N/A'} -> {current_updated_at})")
 
             # A reindex does not rebuild comment records (it has not read the roles, groups and product
             # access a sync reads): an issue that has or had a restricted comment leaves them to the next
@@ -7402,7 +7402,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 # did not resolve (application roles are read by the sync): writing would
                 # replace the stored audience with a partial one. A level read in full that
                 # grants nobody is settled and is written. The stored record stays as it is.
-                self.logger.info(
+                self.logger.debug(
                     f"Issue {issue_id}: its security level cannot be applied outside a sync; "
                     "leaving the stored record for the next sync"
                 )
@@ -7412,7 +7412,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 # Its `updated` and the level digests do not move, so only the project's retry list brings it back.
                 await self._retry_in_next_sync(project.get("key") or project_ref, str(issue_id))
             if comments_wait or members_pending:
-                self.logger.info(
+                self.logger.debug(
                     f"Issue {issue_id}: its access is written now and its restricted comments or level members by the next sync"
                 )
                 issue_record.source_updated_at = getattr(record, "source_updated_at", None) or 0
@@ -7499,7 +7499,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Attachment {attachment_id} has not changed at source")
                 return None
 
-            self.logger.info(f"🔄 Attachment {attachment_id} has changed at source")
+            self.logger.debug(f"🔄 Attachment {attachment_id} has changed at source")
 
             # Increment version
             version = record.version + 1 if hasattr(record, 'version') else 1

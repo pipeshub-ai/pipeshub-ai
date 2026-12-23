@@ -2366,7 +2366,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             current_revision = attachment.last_modified_date_time.isoformat() if attachment.last_modified_date_time else None
             if record.external_revision_id != current_revision:
                 is_updated = True
-                self.logger.info(f"Attachment {attachment_id} has changed at source (revision changed)")
+                self.logger.debug(f"Attachment {attachment_id} has changed at source (revision changed)")
 
             if not is_updated:
                 self.logger.debug(f"Attachment {attachment_id} has not changed at source, skipping update")

@@ -2482,7 +2482,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
 
             # Only return data if there's an actual update (metadata, content, or permissions)
             if record_update.is_updated:
-                self.logger.info(f"Record {message_id} has changed at source. Updating.")
+                self.logger.debug(f"Record {message_id} has changed at source. Updating.")
                 # Ensure we keep the internal DB ID
                 record_update.record.id = record.id
                 return (record_update.record, record_update.new_permissions)
@@ -2623,7 +2623,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     return None
 
                 if record_update.is_updated:
-                    self.logger.info(f"Drive file record {stable_attachment_id} has changed at source. Updating.")
+                    self.logger.debug(f"Drive file record {stable_attachment_id} has changed at source. Updating.")
                     record_update.record.id = record.id
                     return (record_update.record, record_update.new_permissions)
 
@@ -2722,7 +2722,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
 
             # Only return data if there's an actual update (metadata, content, or permissions)
             if record_update.is_updated:
-                self.logger.info(f"Record {stable_attachment_id} has changed at source. Updating.")
+                self.logger.debug(f"Record {stable_attachment_id} has changed at source. Updating.")
                 # Ensure we keep the internal DB ID
                 record_update.record.id = record.id
                 return (record_update.record, record_update.new_permissions)

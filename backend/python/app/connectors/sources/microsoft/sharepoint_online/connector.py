@@ -5015,7 +5015,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 # that succeeds is checked like the first.
                 gone, item = await self._graph_probe(read_item)
                 if gone:
-                    self.logger.info(f"File item {item_id} is gone at the source; removing it instead of reindexing")
+                    self.logger.debug(f"File item {item_id} is gone at the source; removing it instead of reindexing")
                     return await self._remove_reindexed_record(record)
                 if not item:
                     self.logger.warning(f"File item {item_id} could not be read at the source")
@@ -5023,7 +5023,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
             # Check if item is deleted
             if hasattr(item, 'deleted') and item.deleted is not None:
-                self.logger.info(f"File item {item_id} has been deleted at source")
+                self.logger.debug(f"File item {item_id} has been deleted at source")
                 return await self._remove_reindexed_record(record)
 
             saved = await within.get() if within is not None else None
@@ -5056,7 +5056,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
             # Only return data if there's an actual update
             if record_update.is_updated:
-                self.logger.info(f"File record {item_id} has changed at source. Updating.")
+                self.logger.debug(f"File record {item_id} has changed at source. Updating.")
                 # Ensure we keep the internal DB ID
                 record_update.record.id = record.id
                 return (record_update.record, record_update.new_permissions or [])
@@ -5157,7 +5157,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if not is_updated:
                 return None
 
-            self.logger.info(f"Page record {page_id} has changed at source. Updating.")
+            self.logger.debug(f"Page record {page_id} has changed at source. Updating.")
 
             # Get site name for page record creation
             site_name = ""
@@ -5240,7 +5240,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if not is_updated:
                 return None
 
-            self.logger.info(f"List item record {item_id} has changed at source. Updating.")
+            self.logger.debug(f"List item record {item_id} has changed at source. Updating.")
 
             # Create updated list item record
             list_item_record = await self._create_list_item_record(item, site_id, list_id)

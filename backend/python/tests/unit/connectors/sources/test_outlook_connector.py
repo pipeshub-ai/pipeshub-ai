@@ -29,6 +29,7 @@ from app.connectors.sources.microsoft.outlook.connector import (
     OutlookUserListing,
 )
 from tests.support.data_store import runs_in_its_transaction
+from tests.support.log_capture import logged_line
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
     stub_source_accounts,
 )
@@ -53,7 +54,6 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
-from tests.support.log_capture import logged_line
 
 # ===========================================================================
 # Helpers

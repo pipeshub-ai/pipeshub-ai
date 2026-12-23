@@ -6476,7 +6476,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Issue {issue_id} has not changed at source")
                 return None
 
-            self.logger.info(f"Issue {issue_id} has changed at source (timestamp: {record.source_updated_at if hasattr(record, 'source_updated_at') else 'N/A'} -> {current_updated_at})")
+            self.logger.debug(f"Issue {issue_id} has changed at source (timestamp: {record.source_updated_at if hasattr(record, 'source_updated_at') else 'N/A'} -> {current_updated_at})")
             # Build user lookup from emailAddress if available (for _extract_issue_data).
             # Legacy DC issues expose only ``key``/``name`` on user references (no
             # ``accountId``); ``_fetch_users`` keys ``source_user_id`` by
@@ -6531,7 +6531,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             if security is not None and security.enforce and security.knowledge == SchemeKnowledge.PRESENT and (
                 await self._null_levels_jira_left_out([issue])
             ):
-                self.logger.info(f"Issue {issue_id}: its security level could not be checked; leaving the stored record")
+                self.logger.debug(f"Issue {issue_id}: its security level could not be checked; leaving the stored record")
                 return None
             if parent_external_id:
                 # The parent's level may have changed since the last sync read it.
@@ -6635,7 +6635,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 # The level could not be read in full (a null level always can), or a holder did not
                 # resolve (application roles are read by the sync): writing would replace the stored
                 # audience with a partial one. The stored record stays as it is for the next sync.
-                self.logger.info(
+                self.logger.debug(
                     f"Issue {issue_id}: its security level cannot be applied outside a sync; "
                     "leaving the stored record for the next sync"
                 )
@@ -6723,7 +6723,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Attachment {attachment_id} has not changed at source")
                 return None
 
-            self.logger.info(f"🔄 Attachment {attachment_id} has changed at source")
+            self.logger.debug(f"🔄 Attachment {attachment_id} has changed at source")
 
             # Get attachment metadata
             filename = attachment_data.get("filename", "unknown")

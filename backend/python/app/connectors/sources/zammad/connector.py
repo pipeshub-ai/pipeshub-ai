@@ -4440,7 +4440,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                     self.logger.debug(f"Ticket {ticket_id} has not changed at source")
                     return None
 
-            self.logger.info(f"Ticket {ticket_id} has changed at source")
+            self.logger.debug(f"Ticket {ticket_id} has changed at source")
 
             # Re-transform ticket
             updated_ticket = await self._transform_ticket_to_ticket_record(ticket_data)
@@ -4539,7 +4539,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                     self.logger.debug(f"KB answer {answer_id} has not changed at source")
                     return None
 
-            self.logger.info(f"KB answer {answer_id} has changed at source")
+            self.logger.debug(f"KB answer {answer_id} has changed at source")
 
             # Get category info and permissions
             category_id = answer_data.get("category_id")

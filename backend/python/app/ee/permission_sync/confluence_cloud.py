@@ -1182,7 +1182,7 @@ class ConfluenceCloudPermissionsMixin:
 
             # Save to database (empty members list)
             await self.data_entities_processor.on_new_user_groups([(pseudo_group, [])])
-            self.logger.info(f"Created pseudo-group for user without email: {account_id}")
+            self.logger.debug(f"Created pseudo-group for user without email: {account_id}")
 
             return pseudo_group
 

@@ -830,7 +830,7 @@ class GitLabProjectsPermissionsMixin:
             org_id=c.data_entities_processor.org_id,
         )
         await c.data_entities_processor.on_new_user_groups([(pseudo_group, [])])
-        self.logger.info("Created pseudo-group for user without email: %s", account_id)
+        self.logger.debug("Created pseudo-group for user without email: %s", account_id)
         return pseudo_group
 
 

@@ -563,7 +563,7 @@ class DropboxPermissionsMixin:
 
         # 3. Perform the appropriate action based on event_type
         if event_type == "group_add_member":
-            self.logger.info(f"Adding member {member_account_id} to group '{group_name}' ({group_id})")
+            self.logger.debug(f"Adding member {member_account_id} to group '{group_name}' ({group_id})")
 
             # Determine permission type (specific to 'add' events)
             permission_type = PermissionType.WRITE  # Default permission
@@ -578,7 +578,7 @@ class DropboxPermissionsMixin:
             )
 
         elif event_type == "group_remove_member":
-            self.logger.info(f"Removing member {member_account_id} from group '{group_name}' ({group_id})")
+            self.logger.debug(f"Removing member {member_account_id} from group '{group_name}' ({group_id})")
 
             try:
                 await self.data_entities_processor.on_user_group_member_removed(
@@ -612,7 +612,7 @@ class DropboxPermissionsMixin:
             self.logger.warning("Could not extract group_id from group_delete event")
             return
 
-        self.logger.info(f"Deleting group {group_name} ({group_id})")
+        self.logger.debug(f"Deleting group {group_name} ({group_id})")
 
         try:
             await self.data_entities_processor.on_user_group_deleted(
@@ -642,7 +642,7 @@ class DropboxPermissionsMixin:
             self.logger.warning("Could not extract group_id from group_create event")
             return
 
-        self.logger.info(f"Creating group {group_name} ({group_id})")
+        self.logger.debug(f"Creating group {group_name} ({group_id})")
 
         try:
             # Process the single newly created group
@@ -668,9 +668,9 @@ class DropboxPermissionsMixin:
             # Send to processor (reused from _sync_user_groups section 4)
             user_groups_batch = [(processor_group, member_permissions)]
 
-            self.logger.info(f"Submitting newly created group {group_name} to processor...")
+            self.logger.debug(f"Submitting newly created group {group_name} to processor...")
             await self.data_entities_processor.on_new_user_groups(user_groups_batch)
-            self.logger.info(f"Successfully processed group_create event for {group_name}")
+            self.logger.debug(f"Successfully processed group_create event for {group_name}")
 
         except Exception as e:
             log_unexpected(self.logger, f"Failed to process single group {group_name} ({group_id}): {type(e).__name__}", e)
@@ -749,7 +749,7 @@ class DropboxPermissionsMixin:
             )
             return
 
-        self.logger.info(f"Renaming group {group_id} from '{old_name}' to '{new_name}'")
+        self.logger.debug(f"Renaming group {group_id} from '{old_name}' to '{new_name}'")
 
         try:
             await self._update_group_name(group_id, new_name, old_name)
@@ -765,7 +765,7 @@ class DropboxPermissionsMixin:
             connector_id=self.connector_id,
         )
         if success:
-            self.logger.info(
+            self.logger.debug(
                 f"Successfully renamed group {group_id} from '{old_name}' to '{new_name}'"
             )
         else:
@@ -817,7 +817,7 @@ class DropboxPermissionsMixin:
         # Convert boolean to permission type
         new_permission_type = PermissionType.OWNER if new_is_owner else PermissionType.WRITE
 
-        self.logger.info(
+        self.logger.debug(
             f"Changing role for user {user_account_id} in group '{group_name}' ({group_id}) "
             f"to {'owner' if new_is_owner else 'member'} (permission: {new_permission_type})"
         )
@@ -828,7 +828,7 @@ class DropboxPermissionsMixin:
             )
 
             if success:
-                self.logger.info(
+                self.logger.debug(
                     f"Successfully updated role for {user_account_id} in group {group_name}"
                 )
             else:

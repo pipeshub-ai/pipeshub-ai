@@ -1676,7 +1676,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         if not permissions and inherited_permissions_disabled and not can_list_children:
             return ([], True, [])
         if not permissions and user_email:
-            self.logger.info(
+            self.logger.debug(
                 f"Empty permission list for file {resource_id}; "
                 f"falling back to read access for {user_email}"
             )
@@ -2757,7 +2757,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 self.data_entities_processor, self.connector_id, file_id, tracked_folder_ids
             )
         ):
-            self.logger.info(
+            self.logger.debug(
                 f"📁 Folder {file_name} entered folder-filter scope; fetching descendants"
             )
             async for child_batch in fetch_folder_children(
@@ -2839,7 +2839,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             return
 
         if existing_record.mime_type in FOLDER_MIME_TYPES:
-            self.logger.info(
+            self.logger.debug(
                 "📁 Folder %s exited folder-filter scope; deleting folder and descendants",
                 existing_record.record_name,
             )
@@ -2847,13 +2847,13 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 [existing_record.id], self.connector_id, include_trashed_roots=True
             )
             total_deleted = len((result or {}).get("deleted_records") or [])
-            self.logger.info(
+            self.logger.debug(
                 "Deleted folder %s and %d descendant(s)",
                 existing_record.record_name,
                 max(total_deleted - 1, 0),
             )
         else:
-            self.logger.info(
+            self.logger.debug(
                 "File %s exited folder-filter scope; deleting record",
                 existing_record.record_name,
             )
@@ -2924,7 +2924,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # access intact, and stale access is the worse way to be wrong here.
         if user is None:
             return None
-        self.logger.info(f"Removing permission from record {record.record_name} for user {user.email}")
+        self.logger.debug(f"Removing permission from record {record.record_name} for user {user.email}")
         await self._drop_reporters_grant(record, user, owner_sources, drive_id)
         return _Withdrawal.LOST
 
@@ -3191,7 +3191,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if await self._another_synced_user_can_open(record, user, {}, unknown_is_undecided=True):
                 return _Settled.KEPT
         except _RemovalUndecided as e:
-            self.logger.info(f"Whether anyone else can open file {file_id} is still not settled: {e}")
+            self.logger.debug(f"Whether anyone else can open file {file_id} is still not settled: {e}")
             return _Settled.UNDECIDED
         await self._delete_record_tree(record)
         return _Settled.REMOVED
@@ -3332,7 +3332,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if drive_id in self._drive_members_unread:
                 # Unknown is not empty: a member of that group may still open it. Kept, as for a group grant whose
                 # members cannot be read, so a refusal that does not clear does not hold the drive's changes.
-                self.logger.info(f"Keeping {item.record_name}: a member group of its drive could not be read")
+                self.logger.debug(f"Keeping {item.record_name}: a member group of its drive could not be read")
                 await self._drop_reporters_grant(item, user, sources, drive_id)
                 unknown = True
                 return True
@@ -3731,7 +3731,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if e.resp.status == HttpStatusCode.NOT_FOUND.value:
                 return True
             if is_permission_denied_403(e):
-                self.logger.info(
+                self.logger.debug(
                     f"{owner.email} can no longer open {record.record_name}; keeping the record"
                 )
                 return False
@@ -3777,7 +3777,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
     async def _delete_record_tree(self, record: Record) -> None:
         """Delete a record; a folder takes the records under it along."""
-        self.logger.info("Deleting record: %s", record.record_name)
+        self.logger.debug("Deleting record: %s", record.record_name)
         if record.mime_type in FOLDER_MIME_TYPES:
             await self.data_entities_processor.on_records_deleted_cascade(
                 [record.id], self.connector_id, include_trashed_roots=True

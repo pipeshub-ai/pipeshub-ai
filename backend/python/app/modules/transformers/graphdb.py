@@ -588,7 +588,7 @@ class GraphDBTransformer(Transformer):
                 deleted_count = await tx_store.batch_delete_edges(plan.stale, plan.collection)
                 for edge in plan.stale:
                     self.logger.debug(f"🗑️ Deleted stale {plan.label} edge: {record_id} -> {edge['to_collection']}/{edge['to_id']}")
-                self.logger.info(
+                self.logger.debug(
                     f"🧹 Deleted {deleted_count} stale {plan.label} edges for record {record_id}"
                 )
 

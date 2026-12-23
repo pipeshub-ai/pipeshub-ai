@@ -6269,7 +6269,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Page {page_id} has not changed at source (version {current_version})")
                 return None
 
-            self.logger.info(f"Page {page_id} has changed at source (version {record.external_revision_id} -> {current_version})")
+            self.logger.debug(f"Page {page_id} has changed at source (version {record.external_revision_id} -> {current_version})")
 
             # Transform page to WebpageRecord with existing record context
             webpage_record = self._transform_to_webpage_record(
@@ -6336,7 +6336,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Blogpost {blogpost_id} has not changed at source (version {current_version})")
                 return None
 
-            self.logger.info(f"Blogpost {blogpost_id} has changed at source (version {record.external_revision_id} -> {current_version})")
+            self.logger.debug(f"Blogpost {blogpost_id} has changed at source (version {record.external_revision_id} -> {current_version})")
 
             # Transform blogpost to WebpageRecord with existing record context
             webpage_record = self._transform_to_webpage_record(
@@ -6418,7 +6418,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Attachment {attachment_id} has not changed at source (version {current_version})")
                 return None
 
-            self.logger.info(f"Attachment {attachment_id} has changed at source (version {record.external_revision_id} -> {current_version})")
+            self.logger.debug(f"Attachment {attachment_id} has changed at source (version {record.external_revision_id} -> {current_version})")
 
             # Get space_id from parent page or use existing
             parent_space_id = record.external_record_group_id
@@ -6947,7 +6947,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Comment {record.external_record_id} has not changed at source (version {current_version})")
                 return None
             
-            self.logger.info(f"Comment {record.external_record_id} has changed at source (version {record.external_revision_id} -> {current_version})")
+            self.logger.debug(f"Comment {record.external_record_id} has changed at source (version {record.external_revision_id} -> {current_version})")
             
             # A reply's parent is its parent comment, so the page comes from the payload.
             page_id = comment_data.get("pageId") or comment_data.get("blogPostId")

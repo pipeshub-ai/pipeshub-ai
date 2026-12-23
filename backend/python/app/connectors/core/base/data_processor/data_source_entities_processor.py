@@ -3519,7 +3519,7 @@ class DataSourceEntitiesProcessor:
                     record_node_id, CollectionNames.BELONGS_TO.value
                 )
                 if not belongs_to_edges:
-                    self.logger.info(
+                    self.logger.debug(
                         "No BELONGS_TO edge for record %s; running _process_record without permissions "
                         "to restore graph edges",
                         record.record_name,
@@ -3937,7 +3937,7 @@ class DataSourceEntitiesProcessor:
                 )
                 return _not_stored(record, SkipReason.OWNED_ELSEWHERE)
             if same_id is not None and not is_live_record(same_id):
-                self.logger.info(
+                self.logger.debug(
                     "Skipping %s (%s): its id belongs to a record in the trash", record.record_name, record.id
                 )
                 return _not_stored(record, SkipReason.IN_TRASH)
@@ -3966,7 +3966,7 @@ class DataSourceEntitiesProcessor:
             # an item trashed before the trash kept vectors has none.
             reindex_restored = self._trash_outcome(record, existing_record, publishes_event=publishes_event)
             if reindex_restored is None:
-                self.logger.info(
+                self.logger.debug(
                     "Skipping %s (%s): it is in the trash (deleted by %s)",
                     record.record_name,
                     existing_record.id,
@@ -9115,7 +9115,7 @@ class DataSourceEntitiesProcessor:
 
         if deleted:
             await self._access_changed([connector_id])
-            self.logger.info(f"Deleted permission from record {record_id} for user {user_email}")
+            self.logger.debug(f"Deleted permission from record {record_id} for user {user_email}")
         else:
             self.logger.warning(f"No permission on record {record_id} to delete for user {user_email}")
 

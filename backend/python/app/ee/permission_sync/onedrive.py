@@ -833,7 +833,7 @@ class OneDrivePermissionsMixin:
         """Read a group's members and save it. Raises GraphReadFailedError if they can't be read."""
         app_users = await self._collect_group_users(group)
         await self.data_entities_processor.on_new_user_groups([(self._to_app_user_group(group), app_users)])
-        self.logger.info(f"Processed group creation/update for: {group.display_name} with {len(app_users)} user members")
+        self.logger.debug(f"Processed group creation/update for: {group.display_name} with {len(app_users)} user members")
 
     async def _get_users_from_nested_group(self, nested_group: object) -> list[AppUser]:
         """

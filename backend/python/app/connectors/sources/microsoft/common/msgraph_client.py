@@ -700,7 +700,7 @@ class MSGraphClient:
                 else:
                     break
 
-            self.logger.info(f"Retrieved {len(permissions)} permissions for file ID {item_id}.")
+            self.logger.debug(f"Retrieved {len(permissions)} permissions for file ID {item_id}.")
             return permissions
         except ODataError as e:
             self.logger.error(f"Error fetching file permissions for File ID {item_id}: {e}")

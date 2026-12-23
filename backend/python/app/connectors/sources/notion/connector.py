@@ -2152,7 +2152,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
         rows = await self._with_user_grants([(record, [])], active_connection())
         await self.data_entities_processor.on_new_records(rows)
-        self.logger.info(
+        self.logger.debug(
             "Placeholder sweep: resolved %s -> %r",
             stub.external_record_id, record.record_name,
         )
@@ -6267,7 +6267,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
             await self.data_entities_processor.on_new_records([(minimal_record, [])])
 
-            self.logger.info(f"Created placeholder record: {external_id} -> {minimal_record.id}")
+            self.logger.debug(f"Created placeholder record: {external_id} -> {minimal_record.id}")
 
             return ChildRecord(
                 child_type=ChildType.RECORD,

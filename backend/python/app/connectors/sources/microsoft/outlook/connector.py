@@ -4203,7 +4203,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 current_ts = datetime_to_epoch_ms(current_modified)
                 if current_ts and current_ts > record.source_updated_at:
                     is_updated = True
-                    self.logger.info(f"GROUP_MAIL attachment {attachment_id} has changed at source")
+                    self.logger.debug(f"GROUP_MAIL attachment {attachment_id} has changed at source")
 
             if not is_updated:
                 self.logger.debug(f"GROUP_MAIL attachment {attachment_id} has not changed at source")
@@ -4353,7 +4353,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             current_revision = attachment.last_modified_date_time.isoformat() if attachment.last_modified_date_time else None
             if record.external_revision_id != current_revision:
                 is_updated = True
-                self.logger.info(f"Attachment {attachment_id} has changed at source (revision changed)")
+                self.logger.debug(f"Attachment {attachment_id} has changed at source (revision changed)")
 
             if not is_updated:
                 self.logger.debug(f"Attachment {attachment_id} has not changed at source, skipping update")

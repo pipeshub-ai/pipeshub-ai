@@ -5879,7 +5879,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     self.logger.debug(f"Issue {issue_id} has not changed at source")
                     return None
 
-            self.logger.info(f"Issue {issue_id} has changed at source")
+            self.logger.debug(f"Issue {issue_id} has changed at source")
 
             # The issue's current team, which is not always the one it was stored under
             team_id = (issue_data.get("team") or {}).get("id") or record.external_record_group_id or ""
@@ -5892,7 +5892,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 if group is None or not self._team_in_filter(team_id):
                     # Moved to a team this connector does not sync: it must not stay
                     # readable through its old team.
-                    self.logger.info(f"Issue {issue_id} moved to a team outside the sync; removing it")
+                    self.logger.debug(f"Issue {issue_id} moved to a team outside the sync; removing it")
                     await self._remover.remove_record(record)
                     return None
             elif not self._team_in_filter(team_id):
@@ -5949,7 +5949,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     self.logger.debug(f"Project {project_id} has not changed at source")
                     return None
 
-            self.logger.info(f"Project {project_id} has changed at source")
+            self.logger.debug(f"Project {project_id} has changed at source")
 
             # Get team_id from external_record_group_id
             team_id = record.external_record_group_id or ""

@@ -88,6 +88,6 @@ class EdgeReconciler:
         deleted_count = await tx_store.batch_delete_edges(stale_edges, edge_collection)
         for to_full in stale_tos:
             self.logger.debug(f"🗑️ Deleted stale {label} edge: {record_id} -> {to_full}")
-        self.logger.info(
+        self.logger.debug(
             f"🧹 Deleted {deleted_count} stale {label} edges for record {record_id}"
         )

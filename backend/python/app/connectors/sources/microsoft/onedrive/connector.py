@@ -2130,7 +2130,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             record_id: The ID of the record to reindex
         """
         try:
-            self.logger.info(f"Handling reindex event for record {record_id}")
+            self.logger.debug(f"Handling reindex event for record {record_id}")
 
             # Get the record from database
             record = await self.data_entities_processor.get_record_by_external_id(
@@ -2164,7 +2164,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                             await self.source_accounts.recheck(record_update.new_permissions or []),
                         )
 
-            self.logger.info(f"Completed reindex for record {record_id}")
+            self.logger.debug(f"Completed reindex for record {record_id}")
 
         except Exception as e:
             self.logger.error(f"❌ Error handling reindex event: {e}")

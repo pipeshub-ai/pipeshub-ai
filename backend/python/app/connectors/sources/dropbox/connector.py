@@ -1192,7 +1192,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         try:
             if not await self._held_by_suspended_member(folder_id, live):
                 return False
-            self.logger.info(f"Shared folder '{name}' ({folder_id}) is held by a suspended member; keeping it as stored")
+            self.logger.debug(f"Shared folder '{name}' ({folder_id}) is held by a suspended member; keeping it as stored")
             self._kept_folders.add(folder_id)
             await self._keep_stored_group(folder_id)
         except Exception as e:

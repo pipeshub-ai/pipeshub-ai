@@ -167,7 +167,7 @@ def unsynced_attachment_kind(attachment: object) -> str | None:
 def cap_attachment_indexing(record: FileRecord, logger: Logger) -> None:
     """Keep an attachment over the size cap out of automatic indexing; it still syncs and previews."""
     if (record.size_in_bytes or 0) > OutlookSyncConfig.MAX_INDEXED_ATTACHMENT_BYTES:
-        logger.info(
+        logger.debug(
             f"Attachment '{record.record_name}' ({record.size_in_bytes} bytes) is over the "
             f"{OutlookSyncConfig.MAX_INDEXED_ATTACHMENT_BYTES} byte cap; saved without indexing"
         )
