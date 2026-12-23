@@ -33,8 +33,8 @@ interface ComposerDraftControls {
   markSent: () => SentFrom;
   /**
    * The send did not go through: keep `text` as the draft again. False when the box is not for it by now: it holds a
-   * question being edited, or shows another conversation. In the second case the text (with its `quote`) is the first
-   * one's draft, before what was typed there since.
+   * question being edited, or shows another conversation. The text (with its `quote`) is then the draft of the
+   * conversation it was sent from, before what was typed there since; after an edit it is put back in the box.
    */
   unmarkSent: (text: string, from?: SentFrom, quote?: DraftQuote) => boolean;
 }
@@ -79,6 +79,8 @@ export function useComposerDraft({
   // unmounted in that window. A ref, not state, so its last save already sees it.
   const sentRef = useRef(false);
   const sentFromRef = useRef<SentFrom | null>(null);
+  // Text that came back while a question was being edited, for the box once the edit is over.
+  const heldRef = useRef<{ key: string; text: string } | null>(null);
   const canSave = useCallback(() => !pausedRef.current && !sentRef.current, []);
   const lastRef = useRef<{ key: string | null; slotId: string | null } | null>(null);
   // The last user seen, kept across a signed-out gap so A -> signed out -> B is
@@ -100,6 +102,7 @@ export function useComposerDraft({
       clearDraft(leavingKey);
       ownerKeyRef.current = draftKey;
       if (sentFromRef.current?.key === leavingKey) sentFromRef.current.key = draftKey;
+      if (heldRef.current?.key === leavingKey) heldRef.current.key = draftKey;
       if (canSave()) persist(draftKey, messageRef.current);
       return;
     }
@@ -127,6 +130,19 @@ export function useComposerDraft({
   useEffect(() => {
     if (message !== '' || quotedExcerpt) sentRef.current = false;
   }, [message, quotedExcerpt]);
+
+  useEffect(() => {
+    const held = heldRef.current;
+    if (paused || !held) return;
+    heldRef.current = null;
+    // In another conversation by now: it is that one's stored draft.
+    if (held.key !== ownerKeyRef.current) return;
+    const stored = loadDraftFields(held.key);
+    const back = stored.text || held.text;
+    setMessage((current) => (!current || back.endsWith(current) ? back : `${held.text}\n${current}`));
+    setQuotedExcerpt?.((current) => current ?? stored.quotedExcerpt);
+    setQuotedExcerptTruncated?.((current) => current || stored.quotedExcerptTruncated);
+  }, [paused, setMessage, setQuotedExcerpt, setQuotedExcerptTruncated]);
 
   useEffect(() => {
     const key = ownerKeyRef.current;
@@ -161,7 +177,7 @@ export function useComposerDraft({
 
   const unmarkSent = useCallback((text: string, from?: SentFrom, quote?: DraftQuote) => {
     const key = ownerKeyRef.current;
-    if (from?.key && from.key !== key) {
+    if (from?.key && (from.key !== key || pausedRef.current)) {
       // Never kept for one person once another is signed in.
       if (from.userId === knownUserRef.current) {
         const since = loadDraftFields(from.key);
@@ -169,6 +185,7 @@ export function useComposerDraft({
           excerpt: quote?.excerpt || since.quotedExcerpt,
           truncated: quote?.excerpt ? quote.truncated : since.quotedExcerptTruncated,
         });
+        if (from.key === key) heldRef.current = { key, text };
       }
       return false;
     }

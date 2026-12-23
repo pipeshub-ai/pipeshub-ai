@@ -210,6 +210,17 @@ describe("a plain chat whose picked source the person can't open any more", () =
     expect(buildStreamChatRequestForSlot(slotId, 'and then?')).toBeNull();
   });
 
+  it('goes out in agent mode with internal search off, says so to the server and does not carry the closed one', () => {
+    lose('a1');
+    const { settings } = useChatStore.getState();
+    useChatStore.setState({
+      settings: { ...settings, queryMode: 'agent', agentCapabilities: { ...settings.agentCapabilities, internalSearch: false } },
+    });
+    const request = buildStreamChatRequestForSlot(useChatStore.getState().createSlot(null), 'Q');
+    expect(request).toMatchObject({ chatMode: 'agent', filters: { apps: [], kb: [] }, agentCapabilities: { internalSearch: false } });
+    expect(JSON.stringify(request)).not.toContain('a1');
+  });
+
   it('after a reload a deleted source counts as closed: alone nothing is sent, beside an open one only that one goes', () => {
     const node = (id: string) => ({ id, name: id, nodeType: 'app', connector: 'KB' });
     const gone = { ...node('gone'), deleted: true };

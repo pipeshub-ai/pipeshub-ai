@@ -56,7 +56,7 @@ import {
   selectAgentHarnessResumeEnabled,
 } from '@/lib/store/feature-flags-store';
 import { notifyAnswerFinishedInBackground } from './utils/background-finish';
-import { isPlainChat, nothingOpenIn, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
+import { isPlainChat, looksInNoSource, nothingOpenIn, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
 import { hasAnyFilter } from './utils/tree-selection';
 import { hasComposerApplied } from './stores/composer-filters-store';
 import { noteDateRefusal } from './utils/date-refusal';
@@ -2448,9 +2448,9 @@ export async function streamRegenerateForSlot(
   const editBoxSlotId = store.activeSlotId ?? slotId;
 
   // A plain chat's question is not asked again in sources the person can't open any more, nor, with none left, in all.
-  if (isPlainChat(store, slotId) && store.settings.queryMode !== 'web-search') {
+  if (isPlainChat(store, slotId)) {
     const asked = originalFilters ?? store.settings.filters;
-    if (nothingOpenIn(asked, store.collectionMetaCache)) {
+    if (!looksInNoSource(store.settings) && nothingOpenIn(asked, store.collectionMetaCache)) {
       sayNothingOpen(originalFilters ? 'question' : 'picked');
       if (edit) store.updateSlot(editBoxSlotId, { composerRestore: edit.query });
       return;

@@ -63000,6 +63000,9 @@ paths:
             listed for a save of `tools`; nothing was saved. Try again.
             Also when `visibility: private` was saved but the organization's access to the project's files
             could not be removed; send `visibility: private` again.
+            Also when `visibility: private` could not be saved after the organization's access to the
+            project's files was taken away ("The sharing was not saved. ..."). The access stays closed;
+            send `visibility: private` again, and `visibility: org` after it to give the access back.
           content:
             application/json:
               schema:

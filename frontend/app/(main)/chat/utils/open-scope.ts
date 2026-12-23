@@ -41,9 +41,16 @@ export const withoutClosedSources = <T extends Lists>(filters: T, meta: MetaCach
 export const nothingOpenIn = (filters: Lists, meta: MetaCache): boolean =>
   hasAnyFilter(filters) && !hasAnyFilter(withoutClosedSources(filters, meta));
 
-/** `nothingOpenIn` for what the composer of a plain chat has picked. Web search looks in none of them. */
+/**
+ * Whether a question of a plain chat looks in none of its sources, so a closed one doesn't hold it up: web search, and
+ * agent mode with internal search off. The other modes don't send that switch and search whatever it says.
+ */
+export const looksInNoSource = ({ queryMode, agentCapabilities }: ChatState['settings']): boolean =>
+  queryMode === 'web-search' || (queryMode === 'agent' && !agentCapabilities.internalSearch);
+
+/** `nothingOpenIn` for what the composer of a plain chat has picked. */
 export const picksAreClosed = (state: Pick<ChatState, 'settings' | 'collectionMetaCache'>): boolean =>
-  (state.settings.mode === 'search' || state.settings.queryMode !== 'web-search') &&
+  (state.settings.mode === 'search' || !looksInNoSource(state.settings)) &&
   nothingOpenIn(state.settings.filters, state.collectionMetaCache);
 
 /** None of the sources picked in the composer, or stored with the question, can be opened. */
@@ -73,12 +80,12 @@ export const sayNothingOpen = (which: 'picked' | 'question'): void => {
  */
 export function openTurnScope(
   turn: AppliedFilters,
-  isWebSearch = useChatStore.getState().settings.queryMode === 'web-search'
+  noSource = looksInNoSource(useChatStore.getState().settings)
 ): AppliedFilters | null {
   const { collectionMetaCache: meta, collectionNamesCache: names, settings } = useChatStore.getState();
   const open = withoutClosedSources(turn, meta);
-  // Web search looks in no source, so there is nothing to widen.
-  if (!hasAnyFilter(turn) || hasAnyFilter(open) || isWebSearch) return open;
+  // It looks in no source, so there is nothing to widen.
+  if (!hasAnyFilter(turn) || hasAnyFilter(open) || noSource) return open;
   const picks = withoutClosedSources(settings.filters, meta);
   if (!hasAnyFilter(picks)) {
     sayNothingOpen('question');
