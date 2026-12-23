@@ -1065,3 +1065,29 @@ def test_the_migration_and_admin_urls_get_the_services_tls_note(monkeypatch, cap
             bootstrap_roles.main([])
     assert [r.getMessage().split()[0] for r in caplog.records] == ["PG_MIGRATE_URL"]
     assert "pw" not in caplog.text and "db.example.com" not in caplog.text
+
+
+def test_the_maintenance_worker_s_jobs_url_gets_the_tls_note(monkeypatch, caplog):
+    import logging
+
+    from db import maintain, tls
+
+    monkeypatch.delenv("PGSSLMODE", raising=False)
+    monkeypatch.delenv("PG_ALLOW_PLAINTEXT", raising=False)
+    monkeypatch.setattr(tls._module(), "_SEEN", set())
+    monkeypatch.setenv("PG_JOBS_URL", "postgresql://pipeshub_jobs:pw@db.example.com/x")
+    with caplog.at_level(logging.WARNING):
+        maintain._jobs_url()
+    assert [r.getMessage().split()[0] for r in caplog.records] == ["PG_JOBS_URL"]
+
+
+def test_a_db_tool_prints_the_tls_info_lines_that_python_would_drop():
+    import subprocess
+    import sys
+
+    code = ("from db import tls; tls.note_plaintext('PG_ADMIN_URL', 'postgresql://a@db.example.com/x?sslmode=disable'); "
+            "import os; os.environ['PG_ALLOW_PLAINTEXT'] = '1'; tls.note_plaintext('PG_MIGRATE_URL', 'postgresql://m@db.example.com/x')")
+    env = {k: v for k, v in __import__("os").environ.items() if k not in ("PGSSLMODE", "PG_ALLOW_PLAINTEXT")}
+    r = subprocess.run([sys.executable, "-c", code], cwd=locations.BACKEND_DIR, env=env, capture_output=True, text=True, check=True)
+    assert "PG_ADMIN_URL connects to PostgreSQL without TLS (sslmode=disable)" in r.stderr, r.stderr
+    assert "PG_ALLOW_PLAINTEXT=1: PostgreSQL connections without TLS are allowed" in r.stderr, r.stderr

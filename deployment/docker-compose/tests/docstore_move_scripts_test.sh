@@ -74,9 +74,9 @@ case "$args" in
     [[ "$args" == *" run "*" --entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai node /app/backend/dist/scripts/docstore-migrate.js "* ]] \
       || step="APP_STARTED_INSTEAD:$tool"
     # the URLs reach the container through the environment, built from the env file
-    [[ "${PG_MIGRATE_URL:-}" == "postgresql://pipeshub_migrate:${EXPECT_MIGRATE_PW}@postgres:5432/pipeshub" ]] || step="$step:BAD_MIGRATE_URL"
-    [[ "${PG_NODE_URL:-}" == "postgresql://pipeshub_node_login:${EXPECT_NODE_PW}@pgbouncer:6432/pipeshub" ]] || step="$step:BAD_NODE_URL"
-    [[ "${PG_IMPORT_URL:-}" == postgresql://pipeshub_import:*@postgres:5432/pipeshub ]] || step="$step:BAD_IMPORT_URL"
+    [[ "${PG_MIGRATE_URL:-}" == "postgresql://pipeshub_migrate:${EXPECT_MIGRATE_PW}@postgres:5432/pipeshub?sslmode=disable" ]] || step="$step:BAD_MIGRATE_URL"
+    [[ "${PG_NODE_URL:-}" == "postgresql://pipeshub_node_login:${EXPECT_NODE_PW}@pgbouncer:6432/pipeshub?sslmode=disable" ]] || step="$step:BAD_NODE_URL"
+    [[ "${PG_IMPORT_URL:-}" == postgresql://pipeshub_import:*@postgres:5432/pipeshub\?sslmode=disable ]] || step="$step:BAD_IMPORT_URL"
     [[ "${MIGRATE_SCHEMA_COMMAND:-}" == none ]] || step="$step:BAD_SCHEMA_COMMAND"
     printf '%s\n' "${PG_IMPORT_URL:-}" >>"$IMPORT_URLS"
     echo '{"ok": true}'
@@ -174,7 +174,7 @@ check_eq "exits 0" "$RC" 0
 check_eq "steps in order" "$(steps)" \
   "verifier login-open stop:pipeshub-ai tool:preflight tool:migrate --offline login-close"
 check "the login is opened with a SCRAM verifier, not the password" "$(cat "$SQL")" "ALTER ROLE pipeshub_import LOGIN PASSWORD 'SCRAM-SHA-256\$"
-pw="$(sed -n 's#^postgresql://pipeshub_import:\(.*\)@postgres:5432/pipeshub$#\1#p' "$IMPORT_URLS" | sed -n 1p)"
+pw="$(sed -n 's#^postgresql://pipeshub_import:\(.*\)@postgres:5432/pipeshub?sslmode=disable$#\1#p' "$IMPORT_URLS" | sed -n 1p)"
 check_not "the tool gets a non-empty import password" "x${pw}x" "xx"
 no_secret_shown "the import password is never shown" "$pw"
 no_secret_shown "the migrate password is never shown" "$MIGRATE_PW"

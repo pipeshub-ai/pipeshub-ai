@@ -6,6 +6,7 @@ import {
   tlsState,
 } from '../../../src/libs/db/pool';
 import { Logger } from '../../../src/libs/services/logger.service';
+import { createMigratePool } from '../../../src/scripts/docstore-migrate/runtime';
 import { envGuard } from '../../helpers/env-guard';
 
 const secret = 's3cretpw';
@@ -125,6 +126,12 @@ describe('createPgPool TLS note', () => {
     await open('silent', 'db.example.com/x?sslmode=prefer');
     expect(tlsWarnings()).to.have.length(0);
     expect(tlsInfos()).to.have.length(0);
+  });
+
+  it('checks the migrate pool of the document-store move', async () => {
+    await createMigratePool(url('db.example.com/migrate-pool')).end();
+    expect(tlsWarnings().map((c) => String(c.args[0]))).to.have.length(1);
+    expect(String(tlsWarnings()[0].args[0])).to.include('PG_MIGRATE_URL');
   });
 
   it('PG_ALLOW_PLAINTEXT=1 turns every warning into one info line', async () => {
