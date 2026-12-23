@@ -1127,6 +1127,26 @@ describe('license check: features, install and the permission sync answer', () =
           await enforcedAt(at(NOW, (UPGRADE_GRACE_DAYS + 2) * DAY_MS)),
         ).to.deep.include({ allowed: false });
       });
+
+      it('after that start, removing the clock mark to recover gives 21 days from then, not a grace until the far date', async () => {
+        await reportAffected(true);
+        await enforcedAt(new Date('2099-01-01T00:00:00.000Z'));
+        await store.write(CLOCK_KEY, null);
+        restart();
+        const recovered = at(NOW, DAY_MS);
+        expect(await enforcedAt(recovered)).to.deep.equal({
+          allowed: true,
+          until: at(recovered, UPGRADE_GRACE_DAYS * DAY_MS).toISOString(),
+          status: 'none',
+        });
+        expect(await upgrade()).to.deep.equal({
+          upgradedAt: recovered.toISOString(),
+          affected: true,
+        });
+        expect(
+          await enforcedAt(at(recovered, UPGRADE_GRACE_DAYS * DAY_MS)),
+        ).to.deep.include({ allowed: false });
+      });
     });
 
     it('when on, gives no grace to an install the connectors report as unaffected', async () => {

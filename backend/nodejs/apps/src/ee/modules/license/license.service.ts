@@ -457,6 +457,15 @@ async function upgradeRecord(
     affected: null,
   };
   let changed = stored === null;
+  // Licence time never runs behind the clock mark, so a record dated ahead of it is left from a clock since put
+  // right, with the mark removed to recover: the grace then counts from now, not from that date.
+  if (
+    Date.parse(record.upgradedAt) - now.getTime() >
+    CLOCK_ROLLBACK_TOLERANCE_MS
+  ) {
+    record.upgradedAt = now.toISOString();
+    changed = true;
+  }
   if (record.affected === null) {
     const reported = (await store.read(INSTALL_AFFECTED_KEY)) as {
       affected?: unknown;
