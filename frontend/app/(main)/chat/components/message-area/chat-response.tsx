@@ -1069,12 +1069,13 @@ export const ChatResponse = React.memo(function ChatResponse({
   const sourcesCount = effectiveCitationMaps.sourcesOrder.length;
   const citationCount = Object.keys(effectiveCitationMaps.citationsOrder).length;
   const connectors = useMemo(() => sourceConnectors(effectiveCitationMaps), [effectiveCitationMaps]);
-  // The answer's way into the column, on its Sources tab, when the answer drew on something; an extension that sets
-  // its own actions (even none) keeps them.
+  // The answer's way into the column, first on its row: on its Sources tab when the answer drew on something; with no
+  // sources, a finished stored answer still opens the column, for its Context and Outputs (as in a group chat). An
+  // extension that sets its own actions (even none) keeps them.
   const leadingActions =
     ext.leadingActions !== undefined
       ? ext.leadingActions
-      : panelTakesTabs && answerSlotId && rowId && connectors.length > 0
+      : panelTakesTabs && answerSlotId && rowId && (connectors.length > 0 || (!isStreaming && Boolean(messageId)))
         ? <SourcesButton slotId={answerSlotId} connectors={connectors} answerKey={rowId} />
         : undefined;
 
