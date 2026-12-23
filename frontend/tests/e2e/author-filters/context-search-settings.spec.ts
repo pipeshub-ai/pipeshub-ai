@@ -34,13 +34,13 @@ test('Context key instructions follow the selected language', async ({ page }, t
   await testInfo.attach('context-localized-form', { body: await page.screenshot(), contentType: 'image/png' });
 });
 
-test('saving Context beside an existing default discloses fallback queries', async ({ page }, testInfo) => {
+test('saving Context beside an existing default preserves explicit selection', async ({ page }, testInfo) => {
   const { providers, posted } = await setup(page, 'en-US');
   await page.getByRole('button', { name: 'Configure: Context.dev' }).click();
-  await expect(page.getByText('If this is the first configured search provider, Context.dev becomes the default. Saving it also permits fallback searches while web search is enabled.')).toBeVisible();
+  await expect(page.getByText('If this is the first configured search provider, Context.dev becomes the default. It is used only when selected by an agent or as the workspace default.')).toBeVisible();
   await page.getByPlaceholder('Enter your Context.dev API key').fill('synthetic-context-browser-key');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByText('Context.dev is configured and may receive search queries as a fallback. Set it as default to try it first.')).toBeVisible();
+  await expect(page.getByText('Context.dev is now configured. Click "Set as default" to start using it.')).toBeVisible();
   expect(posted).toEqual([{ provider: 'context', configuration: { apiKey: 'synthetic-context-browser-key' }, isDefault: false }]);
   expect(providers.find((provider) => provider.isDefault)?.provider).toBe('serper');
   await testInfo.attach('context-saved-fallback-notice', { body: await page.screenshot(), contentType: 'image/png' });
@@ -52,9 +52,9 @@ test('Context German configuration addresses administrators formally', async ({ 
   await page.getByRole('button', { name: /Context.dev/ }).click();
   await expect(page.getByPlaceholder('Geben Sie Ihren Context.dev-API-Schlüssel ein')).toBeVisible();
   await expect(page.getByText('Ihren API-Schlüssel finden Sie unter https://www.context.dev/dashboard/api-keys')).toBeVisible();
-  await expect(page.getByText('Wenn Context.dev der erste konfigurierte Suchanbieter ist, wird es zum Standardanbieter. Durch das Speichern erlauben Sie außerdem Suchanfragen als Ersatzanbieter, solange die Websuche aktiviert ist.')).toBeVisible();
+  await expect(page.getByText('Wenn Context.dev der erste konfigurierte Suchanbieter ist, wird es zum Standardanbieter. Es wird nur verwendet, wenn ein Agent es auswählt oder es als Standard im Arbeitsbereich festgelegt ist.')).toBeVisible();
   await page.getByPlaceholder('Geben Sie Ihren Context.dev-API-Schlüssel ein').fill('synthetic-context-browser-key');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByText('Context.dev ist eingerichtet und kann Suchanfragen als Ersatzanbieter erhalten. Legen Sie es als Standard fest, um es zuerst abzufragen.')).toBeVisible();
+  await expect(page.getByText('Context.dev is now configured. Click "Set as default" to start using it.')).toBeVisible();
   await testInfo.attach('context-formal-german-form', { body: await page.screenshot(), contentType: 'image/png' });
 });
