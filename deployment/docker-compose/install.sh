@@ -252,8 +252,9 @@ Options:
       --upgrade        Pull or rebuild images and recreate containers (data preserved)
       --rotate-signing-secrets
                        Replace JWT, scoped JWT, and cookie signing secrets.
-                       Every session, refresh token, password-reset link, and
-                       in-flight service token stops working. Requires an
+                       Every session, refresh token, password-reset link,
+                       in-flight service token, personal access token and
+                       OAuth access token stops working. Requires an
                        existing .env. Combine with --upgrade to rotate during
                        an image refresh. Pass --yes to skip the confirm prompt.
       --skip-gvisor    Do not install gVisor (runsc); sandboxes use hardened runc
@@ -5184,6 +5185,8 @@ if $FLAG_ROTATE_SIGNING_SECRETS; then
   warn "This replaces JWT, scoped JWT, and cookie signing secrets."
   warn "Every signed-in user will be logged out. Refresh tokens, password-reset"
   warn "links, and in-flight service-to-service tokens will stop working."
+  warn "All personal access tokens and OAuth access tokens stop working too, so scripts and"
+  warn "MCP clients that use one lose access: users must create new tokens and sign in again."
   if ! $FLAG_YES; then
     printf "\n  ${BOLD}Type ROTATE to confirm:${RESET} "
     read -r _rotate_confirm
