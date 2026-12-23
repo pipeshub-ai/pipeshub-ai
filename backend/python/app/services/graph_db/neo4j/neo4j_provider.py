@@ -4939,10 +4939,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 RETURN {return_expr}
                 """
 
+            # Named fields are property values, which need no conversion by the driver; a whole node does.
             results = await self.client.execute_query(
                 query,
                 parameters=parameters,
-                txn_id=transaction
+                txn_id=transaction,
+                plain=bool(return_fields),
             )
 
             # Convert results
