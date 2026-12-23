@@ -15,6 +15,7 @@ import { inboxFailed } from '../../../src/libs/context/envelope';
 import telemetryPlugin from '../../../src/plugins/telemetry';
 import { eventBuffer } from '../../../src/plugins/telemetry/event-buffer';
 import { metricsBackend } from '../../../src/plugins/telemetry/metrics-backend';
+import { setCollectionConsent } from '../../../src/plugins/telemetry/flag';
 import { COLLECTION_NEEDS_CONSENT } from '../../../src/edition';
 import { resetClientMetrics } from '../../../src/plugins/telemetry/modules/client-metrics';
 
@@ -36,6 +37,15 @@ const headers = {
 };
 
 function announceEverything(): void {
+  // Data Collection setting, first: where recording waits for consent an opt-out stops recording and drops
+  // what was gathered (see flag.ts), so the opt-outs come before anything else and consent is given again
+  // for the rest of the comparison. Where it does not wait, the order changes nothing.
+  emitPlatformEvent('org.data_collection_setting.changed', { orgId: 'org-1', enabled: false });
+  emitPlatformEvent('org.data_collection_setting.changed', { orgId: { toString: () => 'org-obj' }, enabled: false });
+  emitPlatformEvent('org.data_collection_setting.changed', { orgId: 'org-2', enabled: true });
+  emitPlatformEvent('org.data_collection_setting.changed', { orgId: undefined, enabled: true });
+  setCollectionConsent(true);
+
   // sign-in, account set-up, organisation creation
   emitPlatformEvent('user.signed_in', { orgId: 'org-1', userId: 'user-1', email: 'Ada@Example.COM', firstSignIn: true, authMethod: 'password' });
   emitPlatformEvent('user.signed_in', { orgId: undefined, userId: undefined, email: undefined, firstSignIn: false, authMethod: 'google' });
@@ -81,11 +91,6 @@ function announceEverything(): void {
     orgId: 'org-1', userId: 'user-1', emailDomain: emailDomain('ada@example.com'), limited: false, itemCount: 0, ...requestClient({}),
   });
 
-  // Data Collection setting
-  emitPlatformEvent('org.data_collection_setting.changed', { orgId: 'org-1', enabled: false });
-  emitPlatformEvent('org.data_collection_setting.changed', { orgId: 'org-2', enabled: true });
-  emitPlatformEvent('org.data_collection_setting.changed', { orgId: undefined, enabled: true });
-  emitPlatformEvent('org.data_collection_setting.changed', { orgId: { toString: () => 'org-obj' }, enabled: false });
 
   // relational database
   emitPlatformEvent('db.query.completed', { service: 'node_api', site: 'users.find_by_id', access: 'read', durationSeconds: 0.004 });
