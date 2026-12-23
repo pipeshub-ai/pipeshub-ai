@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -132,6 +133,28 @@ async def test_parity_and_switching_rich_names(world, org) -> None:
     assert all(final[k] == v for k, v in ids_inc.items() if k != blob(p, "a%20b.py"))
     assert blob(p, "a%20b.py") not in final and blob(p, "a b.py") in final
     assert not await dupes(world, p)
+    assert (await world.diff()).clean(), await world.diff()
+
+
+async def test_two_names_with_one_look_are_both_removed_by_one_commit(world, org) -> None:
+    """Two files whose names differ only in how the accent is stored are two files: a commit that deletes both, among others, leaves
+    neither, in the next sync and with no full listing."""
+    gl, p = world.gl, org["project"]
+    pair = [unicodedata.normalize(form, "caf\u00e9.py") for form in ("NFD", "NFC")]
+    assert pair[0] != pair[1]
+    files = {name: f"v = {i}\n" for i, name in enumerate([*pair, *(f"m{n}.py" for n in range(10))])}
+    gl.commit(p, {**files, "keep.py": "k = 1\n"})
+    await world.sync()
+    before = await code_ids(world)
+    assert {blob(p, name) for name in files} <= set(before)
+
+    gl.commit(p, dict.fromkeys(files))
+    since = len(gl.calls)
+    await world.sync()
+    assert listing_calls(world, since) == []
+    left = [str(d["externalRecordId"]) for d in await code_docs(world)]
+    assert not {blob(p, name) for name in files} & set(left), left
+    assert left.count(blob(p, "keep.py")) == 1
     assert (await world.diff()).clean(), await world.diff()
 
 

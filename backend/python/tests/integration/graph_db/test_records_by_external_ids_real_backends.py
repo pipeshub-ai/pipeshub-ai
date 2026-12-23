@@ -10,6 +10,7 @@ ArangoDB 3.12. Work periods read a container's stored periods with it.
 from __future__ import annotations
 
 import logging
+import unicodedata
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -82,5 +83,26 @@ async def test_one_read_answers_what_the_single_reads_answer(graph: Any) -> None
         assert set(live) == {"jira-sprint-10000-1", "jira-sprint-10000-2"}
         assert live["jira-sprint-10000-1"].id == f"r1-{run}"
         assert await graph.get_records_by_connector_external_ids(connector, []) == {}
+    finally:
+        await graph.delete_nodes_and_edges([d["id"] for d in docs], CollectionNames.RECORDS.value)
+
+
+@pytest.mark.parametrize("others", [0, 6, 21, 22])
+async def test_names_that_differ_only_in_how_an_accent_is_stored_are_each_found(graph: Any, others: int) -> None:  # noqa: ANN401
+    """With few ids and with many: ArangoDB searches a list of eight or more in another way than a shorter one."""
+    run = uuid.uuid4().hex[:8]
+    connector = f"gitlab-{run}"
+    composed, decomposed = (unicodedata.normalize(form, "/r/-/blob/HEAD/caf\u00e9.py") for form in ("NFC", "NFD"))
+    assert composed != decomposed
+    names = [composed, decomposed, *(f"/r/-/blob/HEAD/{chr(97 + i)}.py" for i in range(others))]
+    docs = [_record(f"n{i}-{run}", name, connector) for i, name in enumerate(names)]
+    await graph.batch_upsert_nodes(docs, collection=CollectionNames.RECORDS.value)
+    expected = {name: f"n{i}-{run}" for i, name in enumerate(names)}
+    try:
+        for asked in (sorted(names), sorted(names, reverse=True), [*names, *names]):
+            found = await graph.get_records_by_connector_external_ids(connector, asked)
+            assert {k: v.id for k, v in found.items()} == expected
+        only = await graph.get_records_by_connector_external_ids(connector, [decomposed])
+        assert {k: v.id for k, v in only.items()} == {decomposed: expected[decomposed]}
     finally:
         await graph.delete_nodes_and_edges([d["id"] for d in docs], CollectionNames.RECORDS.value)

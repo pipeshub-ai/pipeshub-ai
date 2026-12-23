@@ -7628,13 +7628,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         wanted = list(dict.fromkeys(external_ids))
         if not wanted:
             return {}
-        # externalRecordId leads the persistent (externalRecordId, connectorId) index.
+        # One `==` per id, served by the persistent (externalRecordId, connectorId) index. Not `IN @external_ids`: ArangoDB sorts
+        # a longer IN list by collation and searches it in halves, and two names that differ only in how an accent is stored
+        # (one character, or a letter and a mark) tie in that order, so one of the two was not found.
         query = f"""
-        FOR doc IN {CollectionNames.RECORDS.value}
-            FILTER doc.externalRecordId IN @external_ids
-            AND doc.connectorId == @connector_id
-            AND {aql_record_visibility("doc", visibility)}
-            RETURN doc
+        FOR external_id IN @external_ids
+            FOR doc IN {CollectionNames.RECORDS.value}
+                FILTER doc.externalRecordId == external_id
+                AND doc.connectorId == @connector_id
+                AND {aql_record_visibility("doc", visibility)}
+                RETURN doc
         """
         try:
             results = await self.http_client.execute_aql(
