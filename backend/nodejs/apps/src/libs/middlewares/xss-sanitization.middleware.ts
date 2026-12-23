@@ -94,6 +94,17 @@ const LICENSE_INSTALL_PATH = /^\/api\/v1\/license\/?$/i;
 // repeated back; anything else (a key that is itself markup) is not echoed.
 const SAFE_FIELD_PATH = /^[A-Za-z0-9_.[\]-]{1,200}$/;
 
+// The two routes that ask a question in OpenAI's format. The router matches the same way.
+const OPENAI_CHAT_PATH =
+  /^\/api\/v1\/openai\/(chat\/completions|responses)\/?$/i;
+
+/**
+ * Everything this server answers itself. A GET for any other address loads a page of the web app (`app.ts`, the static
+ * files and the shell): no handler reads its query, and the page shows it only as text, so refusing it here would put
+ * a raw JSON error where a page belongs. A new route outside `/api` belongs in this list.
+ */
+const SERVER_PATH = /^\/(?:api|v1|mcp|slack|\.well-known|auth\.md)(?:\/|$)/i;
+
 const MCP_LOGO_PATH = /^\/api\/v1\/mcp-servers\/instances\/[^/]+\/logo$/;
 
 /**
@@ -533,6 +544,21 @@ export const xssSanitizationMiddleware = (
     }
 
     if (req.path.startsWith('/api/v1/conversations/') && (req.method === 'POST' || req.method === 'PUT')) {
+      next();
+      return;
+    }
+
+    // The same free text as the conversation routes, which each of these calls with it: that route holds the length
+    // limit. Checked here, code in a message was refused, and `5 > 3` reached the model as `5 &gt; 3`.
+    if (req.method === 'POST' && OPENAI_CHAT_PATH.test(req.path)) {
+      next();
+      return;
+    }
+
+    if (
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      !SERVER_PATH.test(req.path)
+    ) {
       next();
       return;
     }
