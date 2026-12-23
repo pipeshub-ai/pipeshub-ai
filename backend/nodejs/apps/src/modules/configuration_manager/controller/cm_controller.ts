@@ -3768,7 +3768,9 @@ export const streamEmbeddingDownloadProgress =
         }
 
         // `not_found`: nothing prepares this model, so nothing more will come.
-        if (['ready', 'failed', 'not_found'].includes(payload.status)) {
+        if (
+          ['ready', 'failed', 'not_found'].includes(payload.status as string)
+        ) {
           break;
         }
       } catch (error: any) {
@@ -4179,14 +4181,15 @@ export const updateAIModelProvider =
       const targetModel = located.model;
       const targetModelType = located.modelType;
       // A field the request leaves out stays as it is stored.
-      const sent = req.body as Pick<
-        AIModelConfiguration,
-        'isMultimodal' | 'isReasoning' | 'isDefault' | 'contextLength'
+      const sent = req.body as Partial<
+        Pick<
+          AIModelConfiguration,
+          'isMultimodal' | 'isReasoning' | 'isDefault' | 'contextLength'
+        >
       >;
-      const isMultimodal =
-        sent.isMultimodal ?? targetModel.isMultimodal ?? false;
-      const isReasoning = sent.isReasoning ?? targetModel.isReasoning ?? false;
-      const isDefault = sent.isDefault ?? targetModel.isDefault ?? false;
+      const isMultimodal = sent.isMultimodal ?? targetModel.isMultimodal;
+      const isReasoning = sent.isReasoning ?? targetModel.isReasoning;
+      const isDefault = sent.isDefault ?? targetModel.isDefault;
       const contextLength =
         sent.contextLength === undefined
           ? targetModel.contextLength
@@ -4488,7 +4491,7 @@ export const updateAIModelProvider =
           localityRemoved =
             locality === undefined &&
             revalidateLocality(current.modelType, current.model);
-          if (sent.isDefault === true) {
+          if (sent.isDefault) {
             for (const config of latest[current.modelType] ?? []) {
               if (config.modelKey !== modelKey) {
                 config.isDefault = false;
