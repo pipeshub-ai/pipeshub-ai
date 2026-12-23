@@ -4382,10 +4382,13 @@ def _format_connector_in_use_detail(connector_name: str, agent_names: list[str],
     """Build the 409 detail message for a connector that is in use by agents, ``unnamed`` of them only counted."""
     total = len(agent_names) + unnamed
     if not agent_names:
-        return f"Cannot delete connector '{connector_name}': currently in use by " + (
-            "an agent you can't open. Its owner has to remove it from the agent first." if total == 1
-            else f"{total} agents you can't open. Their owners have to remove it from the agents first."
-        )
+        if total == 1:
+            who = "an agent you can't open. Its owner has to remove it from the agent first."
+        elif total <= _MAX_AGENTS_LOOKED_AT:
+            who = f"{total} agents you can't open. Their owners have to remove it from the agents first."
+        else:  # not all of them were looked at
+            who = f"{total} agents. It has to be removed from all of them first."
+        return f"Cannot delete connector '{connector_name}': currently in use by {who}"
     if total == 1:
         return (
             f"Cannot delete connector '{connector_name}': currently in use by "

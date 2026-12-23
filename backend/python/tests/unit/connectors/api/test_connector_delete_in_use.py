@@ -120,12 +120,35 @@ async def test_a_service_agent_holds_up_a_collection_its_account_can_open(graph,
     assert (await _delete(graph, "collection", monkeypatch))[0] == status
 
 
-@pytest.mark.parametrize("created_by", [None, "k-gone"])
-@pytest.mark.parametrize(("connector", "status"), [("personal", 202), ("team", 409)])
-async def test_an_agent_without_an_owner(graph, monkeypatch, created_by: str | None, connector: str, status: int) -> None:
+@pytest.mark.parametrize("created_by", [None, "k-gone", "k-removed", "k-elsewhere"])
+@pytest.mark.parametrize("connector", ["personal", "limited", "team"])
+async def test_an_agent_whose_owner_is_gone_holds_it_up(graph, monkeypatch, created_by: str | None, connector: str) -> None:
+    graph.add_node(USERS_COLL, {"_key": "k-removed", "userId": "u-removed", "orgId": "org-1", "isActive": False})
+    graph.add_node(USERS_COLL, {"_key": "k-elsewhere", "userId": "u-elsewhere", "orgId": "org-2"})
     graph.nodes[AGENTS]["of-alice"]["createdBy"] = created_by
     _attach(graph, connector, "of-alice")
+    assert await _delete(graph, connector, monkeypatch) == (
+        409, IN_USE + "an agent you can't open. Its owner has to remove it from the agent first.")
+
+
+@pytest.mark.parametrize("account", ["gone", "removed"])
+@pytest.mark.parametrize(("connector", "status"), [("collection", 409), ("personal", 202)])
+async def test_a_service_agent_whose_account_is_gone(graph, monkeypatch, account: str, connector: str, status: int) -> None:
+    if account == "gone":
+        del graph.nodes[USERS_COLL]["k-svc"]
+    else:
+        graph.nodes[USERS_COLL]["k-svc"]["isActive"] = False
+    _attach(graph, connector, "sa-bound")
     assert (await _delete(graph, connector, monkeypatch))[0] == status
+
+
+async def test_a_refusal_does_not_say_of_agents_nobody_looked_at_that_they_cannot_be_opened(graph, monkeypatch) -> None:
+    names = [f"a{n}" for n in range(router._MAX_AGENTS_LOOKED_AT + 1)]
+    for name in names:
+        graph.add_agent(name, "bob" if name == names[-1] else "alice")
+    _attach(graph, "team", *names)
+    assert await _delete(graph, "team", monkeypatch) == (
+        409, IN_USE + f"{len(names)} agents. It has to be removed from all of them first.")
 
 
 @pytest.mark.parametrize(("method", "connector"), [

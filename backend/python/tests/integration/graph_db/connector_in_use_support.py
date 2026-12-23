@@ -20,22 +20,24 @@ if TYPE_CHECKING:
 ORGS, USERS, APPS = CollectionNames.ORGS.value, CollectionNames.USERS.value, CollectionNames.APPS.value
 AGENTS, KNOWLEDGE = CollectionNames.AGENT_INSTANCES.value, CollectionNames.AGENT_KNOWLEDGE.value
 
-# Agent: who made it, and the account a service agent is bound to.
+# Agent: who made it, and the account a service agent is bound to. "removed" is an account that was removed, "gone" one that never was.
 _AGENTS = {
     "creators": ("creator", {}),
     "colleagues": ("colleague", {}),
+    "orphan": ("removed", {}),
     "service": ("creator", {"isServiceAccount": True}),
     "bound": ("creator", {"isServiceAccount": True, "serviceAccountUserId": "account"}),
+    "unbacked": ("creator", {"isServiceAccount": True, "serviceAccountUserId": "gone"}),
 }
 # Connector: its fields, and the agents that hold up its delete.
 _CONNECTORS = {
-    "personal": ({"type": "Google Drive", "scope": "personal"}, {"creators"}),
-    "limited": ({"type": "Google Drive", "scope": "team", "accessLimit": AccessLimit.CREATOR.value}, {"creators"}),
+    "personal": ({"type": "Google Drive", "scope": "personal"}, {"creators", "orphan"}),
+    "limited": ({"type": "Google Drive", "scope": "team", "accessLimit": AccessLimit.CREATOR.value}, {"creators", "orphan"}),
     "everyone": ({"type": "Google Drive", "scope": "team", "accessLimit": AccessLimit.ORG.value}, set(_AGENTS)),
     "team": ({"type": "Google Drive", "scope": "team"}, set(_AGENTS)),
-    "collection": ({"type": Connectors.KNOWLEDGE_BASE.value, "scope": "personal"}, {"creators"}),
+    "collection": ({"type": Connectors.KNOWLEDGE_BASE.value, "scope": "personal"}, {"creators", "orphan", "unbacked"}),
     # The colleague and the service account were given this one.
-    "shared": ({"type": Connectors.KNOWLEDGE_BASE.value, "scope": "personal"}, {"creators", "colleagues", "bound"}),
+    "shared": ({"type": Connectors.KNOWLEDGE_BASE.value, "scope": "personal"}, {"creators", "colleagues", "bound", "orphan", "unbacked"}),
 }
 
 
@@ -50,7 +52,7 @@ async def check(graph: IGraphDBProvider) -> None:
         seeded[collection].append(f"{name}-{run}")
         return f"{name}-{run}"
 
-    people = {who: key(who, USERS) for who in ("creator", "colleague", "account")}
+    people = {who: key(who, USERS) for who in ("creator", "colleague", "account", "removed")}
     agents = {name: key(f"agent-{name}", AGENTS) for name in (*_AGENTS, "deleted")}
     apps = {name: key(f"app-{name}", APPS) for name in _CONNECTORS}
     links = [(agent, app, key(f"source-{agent}-{app}", KNOWLEDGE)) for agent in agents for app in apps]
@@ -58,7 +60,8 @@ async def check(graph: IGraphDBProvider) -> None:
         try:
             assert await graph.batch_upsert_nodes([{"_key": org, "accountType": "individual", "isActive": True, "name": org}], ORGS)
             assert await graph.batch_upsert_nodes([
-                {"_key": k, "userId": f"uid-{k}", "orgId": org, "email": f"{k}@example.com", "isActive": True} for k in people.values()
+                {"_key": k, "userId": f"uid-{k}", "orgId": org, "email": f"{k}@example.com", "isActive": who != "removed"}
+                for who, k in people.items()
             ], USERS)
             assert await graph.batch_upsert_nodes([
                 {"_key": apps[name], "orgId": org, "name": name, "appGroup": "Google Workspace", "isActive": True,
@@ -79,7 +82,7 @@ async def check(graph: IGraphDBProvider) -> None:
             ] + [{"_key": agents["deleted"], "name": "deleted", "createdBy": people["creator"], **plain, "isDeleted": True}]
             for doc in docs:
                 if "serviceAccountUserId" in doc:
-                    doc["serviceAccountUserId"] = f"uid-{people['account']}"
+                    doc["serviceAccountUserId"] = f"uid-{people.get(doc['serviceAccountUserId'], f'gone-{run}')}"
             assert await graph.batch_upsert_nodes(docs, AGENTS)
             assert await graph.batch_upsert_nodes([
                 {"_key": k, "connectorId": apps[app], "filters": "{}", "createdBy": people["creator"], **stamps} for _, app, k in links

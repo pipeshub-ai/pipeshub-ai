@@ -35,6 +35,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     gated,
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
+from app.core.org_context import org_of
 from app.modules.agents.capability_summary import PROJECT_FILES_KEY
 from app.modules.agents.qna.chat_state import (
     _extract_kb_app_ids,
@@ -43,7 +44,7 @@ from app.modules.agents.qna.chat_state import (
 from app.modules.retrieval.selection_scope import SERVER_SET_FILTER_KEYS, has_selection
 from app.utils import error_class
 from app.utils.connector_instances import fetch_user_connector_instances
-from app.utils.user_lookup import get_caller_user, read_or_503
+from app.utils.user_lookup import get_caller_user, is_live_identity, read_or_503
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -574,7 +575,8 @@ async def agents_that_can_use(
 ) -> list[dict[str, Any]]:
     """Of the agents that name a connector (``check_connector_in_use``), those whose keeper can use it: the one the agent
     belongs to, by the rule a save applies (``sources_not_open_to``). A service agent searches what is shared with the whole
-    organization (``service_account_knowledge``), or a collection its bound account can open. A failed read raises."""
+    organization (``service_account_knowledge``), or a collection its bound account can open. An agent whose keeper is gone
+    counts: others may still use it. A failed read raises."""
     app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
     if not app:  # nothing to weigh them by
         return list(agents)
@@ -586,23 +588,25 @@ async def agents_that_can_use(
         return list(agents)
 
     def keeper(agent: dict[str, Any]) -> tuple[str, bool] | None:
-        """The id of who the agent belongs to, and whether it is an account's ``userId`` rather than a user key."""
+        """The id of who the agent belongs to, and whether it is an account's ``userId`` rather than a user key. None for a
+        service agent that never searches this connector."""
         if agent.get("isServiceAccount"):
             account = str(agent.get("serviceAccountUserId") or "").strip()
             return (account, True) if account and collection else None
-        creator = str(agent.get("createdBy") or "").strip()
-        return (creator, False) if creator else None
+        return str(agent.get("createdBy") or "").strip(), False
 
     gate = asyncio.Semaphore(_KEEPERS_AT_ONCE)
 
     async def opens(who: str, *, is_account: bool) -> bool:
+        if not who:
+            return True
         async with gate:
             user = (
                 await graph_provider.get_user_by_user_id(who, raise_on_error=True, org_id=org_id) if is_account
                 else await graph_provider.get_document(who, CollectionNames.USERS.value, raise_on_error=True)
             )
-            if not user:
-                return False
+            if not user or org_of(user) not in (None, org_id) or not is_live_identity(user):
+                return True
             user_id, user_key = str(user.get("userId") or ""), str(user.get("_key") or user.get("id") or "")
             if app.get("createdBy") and app["createdBy"] in (user_id, user_key):
                 return True
