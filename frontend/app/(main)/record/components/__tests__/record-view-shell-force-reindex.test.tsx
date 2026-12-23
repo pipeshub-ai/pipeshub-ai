@@ -21,6 +21,7 @@ vi.mock('@/app/components/ui/auth-guard', () => ({ LoadingScreen: () => <div>loa
 vi.mock('@/app/(main)/knowledge-base/api', () => {
   const getRecordDetails = vi.fn(async (..._args: unknown[]) => ({
     record: { id: 'r1', recordName: 'Plan.pdf', recordType: 'FILE', mimeType: 'application/pdf', origin: 'UPLOAD', indexingStatus: env.status },
+    permissions: [{ relationship: 'OWNER' }],
   }));
   return {
     KnowledgeBaseApi: {

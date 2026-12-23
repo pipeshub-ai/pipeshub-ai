@@ -3232,7 +3232,7 @@ describe('UserAccountController', () => {
       }
     });
 
-    it('sends the "your password was reset" notice only when there was a password before', async () => {
+    it('says "reset" only when there was a password before, and "set" for a first one', async () => {
       mockIamService.getUserById.resolves({
         statusCode: 200,
         data: { _id: 'u1', email: 'test@test.com', orgId: 'o1' },
@@ -3246,7 +3246,8 @@ describe('UserAccountController', () => {
       stored.resolves(null);
       await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!', 'link-a'), res, next);
       expect(next.called, String(next.firstCall?.args[0])).to.be.false;
-      expect(notice.called, 'a first password').to.be.false;
+      expect(notice.calledOnceWith('test@test.com', securityEvents.AUTH_PASSWORD_SET), 'a first password').to.be.true;
+      notice.resetHistory();
 
       stored.resolves({
         hashedPassword: await bcrypt.hash('OldValid1!', 4),
