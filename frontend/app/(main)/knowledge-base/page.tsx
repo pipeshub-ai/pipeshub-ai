@@ -66,7 +66,7 @@ import {
   applyClientSideFilters,
   isKbCollectionsHubApp,
 } from './utils/all-records-transformer';
-import { buildFilterParams, buildAllRecordsFilterParams, hasKnowledgeHubFlatteningFilters, toTablePagination } from './utils';
+import { buildFilterParams, buildAllRecordsFilterParams, hasKnowledgeHubFlatteningFilters, toTablePagination, withCollectionsInFront } from './utils';
 import { ShareSidebar } from '@/app/components/share';
 import type { SharedAvatarMember } from '@/app/components/share';
 import { createKBShareAdapter } from './share-adapter';
@@ -1279,7 +1279,12 @@ function KnowledgeBasePageContent() {
         currentSearchQuery
       );
 
-      const data = await KnowledgeHubApi.getNavigationNodes(
+      // The search below looks inside the collections, never at their own names: those are asked apart. Not with a filter
+      // set, which no collection can match. shortcut: 200 matching collections at most; page them if someone has more.
+      const namedCollections = params.q && !hasKnowledgeHubFlatteningFilters(currentFilter) && !currentFilter.nodeTypes?.length
+        ? KnowledgeHubApi.searchNodes({ q: params.q, origins: 'COLLECTION', flattened: false, limit: 200, signal: controller.signal })
+        : null;
+      const listing = KnowledgeHubApi.getNavigationNodes(
         useFlattenedSearch
           ? {
               // File-level filters: search records across collections (not app nodes).
@@ -1295,7 +1300,9 @@ function KnowledgeBasePageContent() {
             },
         { signal: controller.signal }
       );
+      const [found, named] = await Promise.all([listing, namedCollections]);
       if (controller.signal.aborted || !stillSignedIn()) return;
+      const data = named ? withCollectionsInFront(found, named.items) : found;
 
       setTableData(data);
       setSelectedNode(null);
