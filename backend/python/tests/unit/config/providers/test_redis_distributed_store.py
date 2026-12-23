@@ -430,6 +430,9 @@ class TestClose:
         loop = asyncio.new_event_loop()
         thread = threading.Thread(target=loop.run_forever, daemon=True)
         thread.start()
+        running = threading.Event()
+        loop.call_soon_threadsafe(running.set)
+        assert running.wait(5)
         try:
             yield loop, thread
         finally:
@@ -449,6 +452,41 @@ class TestClose:
             store._clients[thread.ident] = (MagicMock(close=close), loop)
             await store.close()
             assert closed_on == [loop]
+
+    @pytest.mark.asyncio
+    async def test_a_close_the_other_loop_cancels_does_not_end_the_callers_close(self):
+        store = _make_store()
+
+        async def close():
+            asyncio.current_task().cancel()
+            await asyncio.sleep(0)
+
+        with self._loop_in_another_thread() as (loop, thread):
+            store._clients[thread.ident] = (MagicMock(close=close), loop)
+            own = _mock_client(store)
+            await store.close()
+        own.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_caller_stays_cancelled(self):
+        store = _make_store()
+        started, ended = threading.Event(), threading.Event()
+
+        async def close():
+            started.set()
+            try:
+                await asyncio.sleep(60)
+            finally:
+                ended.set()
+
+        with self._loop_in_another_thread() as (loop, thread):
+            store._clients[thread.ident] = (MagicMock(close=close), loop)
+            closing = asyncio.create_task(store.close())
+            assert await asyncio.to_thread(started.wait, 5)
+            closing.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await closing
+            assert await asyncio.to_thread(ended.wait, 5), "the close on the other loop is cancelled too"
 
     @pytest.mark.asyncio
     async def test_a_client_whose_loop_has_stopped_is_dropped_without_a_warning(self, caplog):
