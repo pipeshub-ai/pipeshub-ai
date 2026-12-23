@@ -25068,6 +25068,12 @@ components:
           description: |
             When true, Labs marks the flag Beta: a feature still in beta, whether or not it is the
             agent harness's (Scheduled runs is Beta and listed on every install, ADR-SCH-02).
+        unavailableReason:
+          type: string
+          description: |
+            Present when this install cannot serve the feature, and says why. The flag is off then, and
+            turning it on answers 400 with the same text.
+          example: "Not available yet when PipesHub stores its data in PostgreSQL."
 
     # -------------------- Skills Schemas --------------------
       additionalProperties: false

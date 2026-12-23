@@ -127,6 +127,7 @@ import {
   PLATFORM_FEATURE_FLAGS,
 } from '../constants/constants';
 import { DURABLE_AGENT_FLAG } from '../utils/flag-overrides';
+import { docStore } from '../../../libs/repositories/store-select';
 import { REASONING_EFFORT_VALUES } from '../../enterprise_search/constants/constants';
 import {
   getPlatformSettingsForSave,
@@ -1299,6 +1300,18 @@ const withoutHarnessFlags = <T>(flags: Record<string, T>): Record<string, T> =>
 export const AGENT_HARNESS_OFF_MESSAGE =
   'The agent harness is not enabled on this install. Set AGENT_HARNESS_WORKER_ENABLED=true and restart to use it.';
 
+/** Each flag the install's document store cannot serve (ChatCompareFeature refuses it too), and why. */
+const unavailableFlags = (env: EnvFlagEnvironment): Map<string, string> =>
+  new Map(
+    docStore(env) === 'postgres'
+      ? PLATFORM_FEATURE_FLAGS.flatMap((f) =>
+          f.unavailableOnPostgres !== undefined
+            ? [[f.key, f.unavailableOnPostgres]]
+            : [],
+        )
+      : [],
+  );
+
 /** What a Labs save decides, for its audit entry: the settings it sends, by path; never `expected`. */
 const labsDecision = (save: {
   fileUploadMaxSizeBytes?: unknown;
@@ -1351,6 +1364,13 @@ export const setPlatformSettings =
         throw new BadRequestError(AGENT_HARNESS_OFF_MESSAGE, {
           reasonCode: 'agent_harness_off',
         });
+      }
+      for (const [key, reason] of unavailableFlags(env)) {
+        if (featureFlags?.[key] === true) {
+          throw new BadRequestError(reason, {
+            reasonCode: 'feature_unavailable',
+          });
+        }
       }
       const orgId = String(currentOrgContext().orgId);
       // Read for a save: an admin's explicit replacement starts from the defaults when the stored settings cannot be read.
@@ -1517,9 +1537,21 @@ export const getAvailablePlatformFeatureFlags =
     // Labs UI.
     // `previousDefault` only reads settings saved before overrides (UX1); the page never needs it.
     const harnessOn = agentHarnessSwitchedOn(env);
+    const unavailable = unavailableFlags(env);
     const flags = PLATFORM_FEATURE_FLAGS.filter(
       (f) => !f.hidden && (harnessOn || f.requiresAgentHarness !== true),
-    ).map(({ previousDefault: _previous, ...flag }) => flag);
+    ).map(
+      ({
+        previousDefault: _previous,
+        unavailableOnPostgres: _onPostgres,
+        ...flag
+      }) => ({
+        ...flag,
+        ...(unavailable.has(flag.key)
+          ? { unavailableReason: unavailable.get(flag.key) }
+          : {}),
+      }),
+    );
     res.status(200).json({ flags }).end();
   };
 
@@ -1545,6 +1577,7 @@ export const getEffectivePlatformFeatureFlags =
       const { featureFlags } = await getPlatformSettingsFromStore(
         keyValueStoreService,
       );
+      for (const key of unavailableFlags(env).keys()) featureFlags[key] = false;
       if (!agentHarnessSwitchedOn(env)) {
         // ADR-OPS-06: the browser shows nothing of the harness; the fields stay for clients that read them.
         res

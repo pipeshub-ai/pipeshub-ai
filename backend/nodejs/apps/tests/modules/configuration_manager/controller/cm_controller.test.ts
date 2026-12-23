@@ -997,6 +997,36 @@ describe('ConfigurationManager Controller', () => {
       }
     })
 
+    it('on PostgreSQL, Compare models is listed with the reason, reported off and cannot be turned on', async () => {
+      const reason = 'Not available yet when PipesHub stores its data in PostgreSQL.'
+      const compareOf = async (env: NodeJS.ProcessEnv) => {
+        const res = createMockResponse()
+        await getAvailablePlatformFeatureFlags(env)(createMockRequest(), res, createMockNext())
+        return res.json.firstCall.args[0].flags.find((f: any) => f.key === 'ENABLE_CHAT_COMPARE')
+      }
+      expect(await compareOf({ DOC_STORE: 'postgres' })).to.include({ unavailableReason: reason })
+      expect(await compareOf({ DOC_STORE: 'mongo' })).to.not.have.any.keys('unavailableReason', 'unavailableOnPostgres')
+
+      const stored = `encrypted:${JSON.stringify({ featureFlags: { ENABLE_CHAT_COMPARE: true } })}`
+      const effectiveOn = async (store: string) => {
+        const res = createMockResponse()
+        await getEffectivePlatformFeatureFlags(
+          createMockKeyValueStore({ get: sinon.stub().resolves(stored) }),
+          undefined,
+          { ...HARNESS_OFF, DOC_STORE: store },
+        )(createMockRequest(), res, createMockNext())
+        return res.json.firstCall.args[0].featureFlags.ENABLE_CHAT_COMPARE
+      }
+      expect(await effectiveOn('mongo')).to.equal(true)
+      expect(await effectiveOn('postgres')).to.equal(false)
+
+      const next = createMockNext()
+      await inRequestOrg(
+        setPlatformSettings(createMockKeyValueStore(), testControlPlane(), { DOC_STORE: 'postgres' }),
+      )(createMockRequest({ body: { featureFlags: { ENABLE_CHAT_COMPARE: true } } }), createMockResponse(), next)
+      expect(next.firstCall.args[0]).to.include({ statusCode: 400, message: reason })
+    })
+
     it('marks each harness flag for the Labs Beta badge, and every one defaults off (BETA)', async () => {
       const res = createMockResponse()
 
