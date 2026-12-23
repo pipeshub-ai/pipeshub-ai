@@ -218,7 +218,7 @@ describe('an answer whose source was deleted and redacted is not hidden as lost 
           deps: {
             labelRule: async () => true,
             strictLabels: async () => true,
-            readable: async (_who, ids) => ({
+            readable: async (_who: unknown, ids: string[]) => ({
               readable: new Set(ids.filter((id) => settled.ids.has(id))),
               asked: new Set(ids),
               deleted: new Set(ids.filter((id) => settled.deleted?.has(id) === true)),
