@@ -11,6 +11,7 @@ from app.sources.client.notion.notion import NotionResponse, NotionTokenConfig
 from app.config.configuration_service import ConfigurationService
 import logging
 from app.config.providers.etcd.etcd3_encrypted_store import Etcd3EncryptedKeyValueStore
+from app.utils.error_class import error_text
 
 async def main():
     # Set up logging
@@ -31,7 +32,7 @@ async def main():
         )
         print(f"Notion client created successfully: {notion_client}")
     except Exception as e:
-        logger.error(f"Failed to create Notion client: {e}")
+        logger.error(f"Failed to create Notion client: {error_text(e)}")
         print(f"❌ Error creating Notion client: {e}")
         return
     

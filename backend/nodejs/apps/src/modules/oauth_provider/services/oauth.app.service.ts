@@ -122,6 +122,28 @@ function isScriptCapableRedirectUri(uri: string): boolean {
 }
 
 /**
+ * Refuses an address no browser is sent to as written: a user name or password in it, a `*` (nothing is matched as a
+ * wildcard), a space, a `#` even with nothing after it, or `https:host` without its slashes.
+ */
+function assertPlainRedirectUri(uri: string, parsed: URL): void {
+  if (uri.includes('#')) {
+    throw new InvalidRedirectUriError(
+      `Redirect URI must not contain a fragment: ${uri}`,
+    );
+  }
+  if (
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    /[\s*]/.test(uri) ||
+    /^https?:(?!\/\/)/i.test(uri)
+  ) {
+    throw new InvalidRedirectUriError(
+      `Redirect URI must be a full address without a user name, a space or "*": ${uri}`,
+    );
+  }
+}
+
+/**
  * RFC 8252 §7.3: a native app listens on a port it picks at run time, so a loopback redirect URI
  * registered without a port matches the same URI on any port.
  */
@@ -1257,12 +1279,7 @@ export class OAuthAppService {
             `Redirect URI must use HTTPS (HTTP or an app scheme only on loopback): ${uri}`,
           );
         }
-        // Disallow fragments
-        if (parsed.hash) {
-          throw new InvalidRedirectUriError(
-            `Redirect URI must not contain a fragment: ${uri}`,
-          );
-        }
+        assertPlainRedirectUri(uri, parsed);
       } catch (error) {
         if (error instanceof InvalidRedirectUriError) throw error;
         throw new InvalidRedirectUriError(`Invalid redirect URI: ${uri}`);
@@ -1284,11 +1301,7 @@ export class OAuthAppService {
       } catch {
         throw new InvalidRedirectUriError(`Invalid redirect URI: ${uri}`);
       }
-      if (parsed.hash) {
-        throw new InvalidRedirectUriError(
-          `Redirect URI must not contain a fragment: ${uri}`,
-        );
-      }
+      assertPlainRedirectUri(uri, parsed);
       const appScheme =
         parsed.protocol !== 'https:' && parsed.protocol !== 'http:';
       if (

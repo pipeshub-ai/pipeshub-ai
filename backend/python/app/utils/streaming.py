@@ -81,7 +81,12 @@ from app.utils.confidence_trailer import (
 from app.utils.confidence_trailer import (
     strip_partial_confidence_trailer as strip_partial_confidence_trailer,
 )
-from app.utils.error_class import classify_error, log_failure, model_key_level
+from app.utils.error_class import (
+    classify_error,
+    error_text,
+    log_failure,
+    model_key_level,
+)
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.is_truncated import TruncatedReplyError, is_truncated
 from app.utils.llm import LLMUnavailableError
@@ -192,7 +197,7 @@ async def stream_content(
     # Validate that signed_url is actually a string, not a coroutine
     if not isinstance(signed_url, str):
         error_msg = f"Expected signed_url to be a string, but got {type(signed_url).__name__}"
-        logger.error(f"❌ {error_msg} | Record ID: {record_id}")
+        logger.error(f"{error_msg} | Record ID: {record_id}")
         raise TypeError(error_msg)
     MAX_FILE_NAME_LEN = 200
     # Extract file path from signed URL for logging (remove query parameters for security)
@@ -256,24 +261,24 @@ async def stream_content(
                     # Distinguish between different error types
                     if response.status == HttpStatusCode.BAD_REQUEST.value:
                         logger.error(
-                            f"❌ BAD REQUEST (400): The presigned URL may be malformed or the request is invalid. "
+                            f"BAD REQUEST (400): The presigned URL may be malformed or the request is invalid. "
                             f"This could be: URL encoding issue, malformed query parameters, or invalid signature. "
                             f"{log_prefix}{error_details}"
                         )
                     elif response.status == HttpStatusCode.FORBIDDEN.value:
                         logger.error(
-                            f"❌ ACCESS DENIED (403): Failed to fetch file content due to permissions issue. "
+                            f"ACCESS DENIED (403): Failed to fetch file content due to permissions issue. "
                             f"This could be: expired presigned URL, insufficient IAM permissions (s3:GetObject), "
                             f"or bucket policy restrictions. {log_prefix}{error_details}"
                         )
                     elif response.status == HttpStatusCode.NOT_FOUND.value:
                         logger.error(
-                            f"❌ FILE NOT FOUND (404): The file may not exist or the key may be incorrect "
+                            f"FILE NOT FOUND (404): The file may not exist or the key may be incorrect "
                             f"(possibly encoding issue with special characters). {log_prefix}{error_details}"
                         )
                     else:
                         logger.error(
-                            f"❌ HTTP {response.status}: Failed to fetch file content. {log_prefix}{error_details}"
+                            f"HTTP {response.status}: Failed to fetch file content. {log_prefix}{error_details}"
                         )
                     if response.headers.get("x-ms-error-code") == "BlobArchived":
                         raise not_downloadable(
@@ -293,14 +298,14 @@ async def stream_content(
                 async for chunk in response.content.iter_chunked(8192):
                     yield chunk
     except asyncio.TimeoutError as e:
-        logger.error(f"❌ TIMEOUT: Fetching file content timed out | {log_prefix}")
+        logger.error(f"TIMEOUT: Fetching file content timed out | {log_prefix}")
         raise map_source_status(
             HttpStatusCode.GATEWAY_TIMEOUT.value, connector=connector
         ) from e
     except aiohttp.ClientError as e:
         logger.error(
             # Only the type: the message of a redirect or URL error holds the whole signed URL.
-            f"❌ NETWORK ERROR: Failed to fetch file content from signed URL: {type(e).__name__} | {log_prefix}"
+            f"NETWORK ERROR: Failed to fetch file content from signed URL: {type(e).__name__} | {log_prefix}"
         )
         raise map_source_status(
             HttpStatusCode.BAD_GATEWAY.value, connector=connector
@@ -643,7 +648,7 @@ async def handle_simple_mode(
                 }
                 return
         except Exception as e:
-            logger.debug("handle_simple_mode: fast-path failed, falling back to LLM call: %s", str(e))
+            logger.debug("handle_simple_mode: fast-path failed, falling back to LLM call: %s", error_text(e))
 
         async for event in call_aiter_llm_stream_simple(
             llm, messages, final_results, records, target_words_per_chunk,
@@ -1089,7 +1094,7 @@ def _apply_structured_output(llm: BaseChatModel, schema: type[BaseModel], *, inc
             logger.debug("Using structured output")
             return model_with_structure
         except Exception as e:
-            logger.warning("Failed to apply structured output, falling back to default. Error: %s", str(e))
+            logger.warning("Failed to apply structured output, falling back to default. Error: %s", error_text(e))
             logger.debug("Using non-structured LLM")
 
     logger.debug("Using non-structured LLM")

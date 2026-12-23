@@ -158,7 +158,9 @@ function NavRow({ icon, label, href, onClick, accent = false, selected = false, 
         className={SIDEBAR_ROW_TINT_CLASS}
         style={style}
       >
-        <Link href={href} onClick={handleLinkClick} aria-current={selected ? 'page' : undefined}>
+        {/* Full prefetch: these pages sit behind the (main) loading boundary, so the default stops there and a click
+            would paint an empty shell until the page arrives. */}
+        <Link href={href} prefetch onClick={handleLinkClick} aria-current={selected ? 'page' : undefined}>
           {inner}
         </Link>
       </Button>

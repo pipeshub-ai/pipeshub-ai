@@ -766,6 +766,7 @@ so C-16 can tell "not a flag" from "forgotten".
 | `EGRESS_PROXY_COMPONENT_KEY_PREVIOUS` | env | key material: the egress proxy's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02) |
 | `SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS` | env | key material: the sandbox broker's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02) |
 | `READ_ONLY_SOURCES` | env | policy: the Box and SharePoint toolsets and catalog items are not offered while on. Off when unset, blank or 0/false/no/off; any other value turns it on, so a mistyped value never lets a write tool back in. Read by Python (app/agents/read_only_sources.py) and by the Node release catalog, which parses it the same way |
+| `PG_CORE_CONNECTORS_URL` | env | deployment: the connector service's PostgreSQL login, which the sync point step of a SECRET_KEY rotation uses (ADR-KEY-01); unset, the process's own login |
 
 ## Deep-run defaults (WP-62, not flags)
 

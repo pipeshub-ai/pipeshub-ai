@@ -26,6 +26,7 @@ from app.models.entities import AppUser
 from app.sources.external.microsoft.users_groups.users_groups import (
     UsersGroupsDataSource,
 )
+from tests.support.log_capture import logged_line
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
     stub_source_accounts,
 )
@@ -210,10 +211,11 @@ async def test_outlook_user_without_source_id_is_not_withdrawn() -> None:
 async def test_outlook_read_failure_of_stored_users_withdraws_nobody(caplog: pytest.LogCaptureFixture) -> None:
     c, stored = _outlook(["a", "gone"], [_page([_graph_user("a")])])
     c.data_entities_processor.get_app_user_links = AsyncMock(side_effect=RuntimeError("db down"))
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.WARNING):
         await c._sync_users()
     c.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
-    assert any("db down" in r.message and r.levelno == logging.ERROR for r in caplog.records)
+    logged_line(caplog.records, logging.WARNING, "Could not read the stored users", "db down")
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert set(stored) == {"a", "gone"}
 
 
@@ -412,10 +414,11 @@ async def test_sharepoint_user_without_source_id_is_not_withdrawn() -> None:
 async def test_sharepoint_read_failure_of_stored_users_withdraws_nobody(caplog: pytest.LogCaptureFixture) -> None:
     c, stored = _sharepoint(["a", "gone"], [_app_user("a")])
     c.data_entities_processor.get_app_user_links = AsyncMock(side_effect=RuntimeError("db down"))
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.WARNING):
         await c._sync_users()
     c.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
-    assert any("db down" in r.message and r.levelno == logging.ERROR for r in caplog.records)
+    logged_line(caplog.records, logging.WARNING, "Could not read the stored users", "db down")
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert set(stored) == {"a", "gone"}
 
 

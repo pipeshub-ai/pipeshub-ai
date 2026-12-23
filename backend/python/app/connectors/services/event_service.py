@@ -22,6 +22,7 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
+    connector_sync_lock,
     dispose_connector,
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
@@ -133,7 +134,7 @@ def _message_timestamp_ms(payload: dict[str, Any]) -> int | None:
 
 
 def _running_here(connector_id: str) -> bool:
-    """Is a sync for this connector running in *this* process?
+    """Is a sync for this connector running in *this* process, or a job that holds its sync lock (linking a new user)?
 
     Deliberately the local question, and deliberately synchronous: its callers
     are protecting an in-process object (a connector's HTTP sessions) from being
@@ -142,7 +143,9 @@ def _running_here(connector_id: str) -> bool:
     something they are not asking.
     """
     coordinator = get_coordinator()
-    return coordinator is not None and coordinator.is_running_here(connector_id)
+    return connector_sync_lock(connector_id).locked() or (
+        coordinator is not None and coordinator.is_running_here(connector_id)
+    )
 
 
 def _is_folder(record: object) -> bool:
@@ -755,7 +758,8 @@ class EventService:
             is_initialized = await connector.init()
 
             if not is_initialized:
-                self.logger.error(f"Failed to initialize {connector_name} connector (init returned False). Not storing in container.")
+                # The connector logged why; a refused setup is the customer's to fix.
+                self.logger.warning(f"Failed to initialize {connector_name} connector (init returned False). Not storing in container.")
                 await self._dispose_unstored(connector_name, connector)
                 return False
 

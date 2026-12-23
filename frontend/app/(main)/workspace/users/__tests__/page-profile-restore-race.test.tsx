@@ -38,8 +38,9 @@ vi.mock('@/lib/store/user-store', () => ({
   selectIsProfileInitialized: (s: { isProfileInitialized: boolean }) => s.isProfileInitialized,
 }));
 
+const addToast = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/store/toast-store', () => ({
-  useToastStore: (selector: (s: { addToast: () => void }) => unknown) => selector({ addToast: vi.fn() }),
+  useToastStore: (selector: (s: { addToast: () => void }) => unknown) => selector({ addToast }),
 }));
 
 vi.mock('../api', () => ({
@@ -101,5 +102,13 @@ describe('Users page — a profile opened from the address while its person is l
     await act(async () => lookup.resolve(user('9', 'Ivan')));
     expect(useUsersStore.getState().isProfilePanelOpen).toBe(true);
     expect(useUsersStore.getState().profileUser?.userId).toBe('9');
+  });
+
+  it('says so when the address names nobody', async () => {
+    render(page());
+    await act(async () => undefined);
+    await act(async () => lookup.resolve(null));
+    expect(useUsersStore.getState().isProfilePanelOpen).toBe(false);
+    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'This person was not found' }));
   });
 });

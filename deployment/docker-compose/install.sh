@@ -82,7 +82,7 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
               LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_API_KEY_FILE LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR \
               LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
-              EMBEDDING_SERVER_THREADS UPDATE_CHECK PIPESHUB_UPDATE_HELPER PIPESHUB_UPDATER_RUN; do
+              EMBEDDING_SERVER_THREADS UPDATE_CHECK PIPESHUB_UPDATE_HELPER PIPESHUB_UPDATER_RUN PIPESHUB_REQUIRE_HEALTHY; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -252,8 +252,9 @@ Options:
       --upgrade        Pull or rebuild images and recreate containers (data preserved)
       --rotate-signing-secrets
                        Replace JWT, scoped JWT, and cookie signing secrets.
-                       Every session, refresh token, password-reset link, and
-                       in-flight service token stops working. Requires an
+                       Every session, refresh token, password-reset link,
+                       in-flight service token, personal access token and
+                       OAuth access token stops working. Requires an
                        existing .env. Combine with --upgrade to rotate during
                        an image refresh. Pass --yes to skip the confirm prompt.
       --skip-gvisor    Do not install gVisor (runsc); sandboxes use hardened runc
@@ -305,8 +306,8 @@ Options:
                        absolute, or relative to this directory)
       --stop           Stop the running stack (data preserved)
       --uninstall      Stop and remove ALL data volumes (irreversible)
-      --delete-postgres  With --uninstall: also delete the PostgreSQL data volume. Without it, --yes keeps that volume and an
-                       interactive run asks.
+      --delete-postgres  With --uninstall: also delete the PostgreSQL data volume. Without it, --yes keeps that volume, with the
+                       files, settings and search index its data needs, and an interactive run asks.
   -h, --help           Show this help
 
 Environment overrides (bypass prompts in CI):
@@ -704,8 +705,12 @@ secure_secret_key() { # args: hardened(true|false); reads and may set SECRET_KEY
   fi
   warn "SECRET_KEY in $ENV_FILE $weak. Generating a new random key; the old one is kept as SECRET_KEY_PREVIOUS so"
   warn "everything stored under it still opens. Once PipesHub is up, move your data to the new key:"
-  warn "  docker compose exec pipeshub-ai node dist/modules/agent-harness/ops/rotate-secret-key-cli.js rotate"
-  warn "  docker compose exec pipeshub-ai node dist/modules/agent-harness/ops/rotate-secret-key-cli.js retire"
+  # an install without the repository has no scripts/, and no compose files but docker-compose.yml
+  local step compose="docker compose"
+  [[ ! -f scripts/pipeshub-compose.sh ]] || compose="scripts/pipeshub-compose.sh"
+  for step in rotate retire; do   # single quotes: the container's shell expands $MONGO_URI (unused with every store on PostgreSQL)
+    warn "  ${compose} exec -w /app/backend pipeshub-ai sh -c 'node dist/modules/agent-harness/ops/rotate-secret-key-cli.js ${step} --mongo-uri \"\$MONGO_URI\" --db \"\$MONGO_DB_NAME\"'"
+  done
   warn "then remove SECRET_KEY_PREVIOUS from $ENV_FILE and run ./install.sh again."
   SECRET_KEY_PREVIOUS="$SECRET_KEY"
   SECRET_KEY="$(gen_secret 32)"
@@ -1004,13 +1009,19 @@ ai_mode_uses_bundled_server() {
   [[ -z "$url" || "$url" == "http://local-llm:8080/v1" ]]
 }
 
+# docker-compose.postgres-only.yml removes the sandbox broker (it reads its component document from Redis or etcd): code runs
+# go through the Docker API proxy (SANDBOX_MODE=docker), hardened or not.
+pg_only_override() { [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-only.yml* ]]; }
+
 # The opt-in PostgreSQL profiles are not derived from a selector: keep the ones already set (in the shell or in the saved .env), and
-# postgres and postgres-migrate whenever the document-store override is in use, since it depends on services of both.
+# postgres and postgres-migrate whenever the document-store override is in use, since it depends on services of both. The backup
+# service has the postgres profile, so its override turns it on too: the server would archive with nothing taking backups.
 # postgres-metrics is on wherever PostgreSQL runs (the postgres profile, or either PostgreSQL override) unless PIPESHUB_PG_METRICS=off.
 opt_in_profiles() {
   local o have="${COMPOSE_PROFILES:-},$(_unquote "$(_saved_env_val COMPOSE_PROFILES)")"
   for o in postgres postgres-migrate; do
-    if [[ ",${have}," == *",${o},"* || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* ]]; then
+    if [[ ",${have}," == *",${o},"* || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* \
+       || ( "$o" == postgres && "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-backup.yml* ) ]]; then
       echo "$o"
     fi
   done
@@ -1286,12 +1297,15 @@ prefetch_private_models() {
 # names) otherwise silently leaves the graph DB or broker container down.
 derive_compose_profiles() {
   local p=()
-  case "${DATA_STORE:-}" in
-    arangodb) p+=("graph-arango") ;;
-    neo4j)    p+=("graph-neo4j") ;;
-  esac
-  [[ "${KV_STORE_TYPE:-}"  == "etcd"  ]] && p+=("kv-etcd")
-  [[ "${MESSAGE_BROKER:-}" == "kafka" ]] && p+=("broker-kafka")
+  # docker-compose.postgres-only.yml removes these stores, so it needs none of their profiles.
+  if [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" != *docker-compose.postgres-only.yml* ]]; then
+    case "${DATA_STORE:-}" in
+      arangodb) p+=("graph-arango") ;;
+      neo4j)    p+=("graph-neo4j") ;;
+    esac
+    [[ "${KV_STORE_TYPE:-}"  == "etcd"  ]] && p+=("kv-etcd")
+    [[ "${MESSAGE_BROKER:-}" == "kafka" ]] && p+=("broker-kafka")
+  fi
   # Code execution: the sandbox image and the Docker API proxy. Eval skips it
   # (Neo4j stays: search ACLs live there; run_code is the cut); e2b/local need
   # none of it. The broker and egress proxy run on the broker and while an install
@@ -1896,6 +1910,7 @@ sandbox_isolation_label() { # args: plan gvisor_state
   case "$1" in
     disabled) echo "off (run_code unavailable)"; return ;;
     keep)     echo "SANDBOX_MODE=${SANDBOX_MODE:-} (unchanged)"; return ;;
+    docker)   echo "hardened Docker (runc) through the Docker API proxy (SANDBOX_MODE=docker): reduced isolation, shared host kernel"; return ;;
   esac
   if [[ "$2" == "present" ]]; then
     echo "gVisor (runsc) via the sandbox broker"
@@ -2984,6 +2999,18 @@ volume_exists() {
   docker volume inspect "$1" >/dev/null 2>&1
 }
 
+# A store keeps the password it was first started with, so a new one for a volume that exists would lock the app out of
+# it, and take down the install that uses it now (a second directory, or a lost .env).
+# args: volume, the store's name
+refuse_volume_without_password() {
+  volume_exists "$1" || return 0
+  die "The ${2} data volume ${1} exists, but its password is not in ${ENV_FILE},
+  and a new password would not open it. Nothing was changed. Either:
+    - run install.sh in the directory that has this install's .env, or copy that .env here, or
+    - install a separate copy:  PIPESHUB_PROJECT=my-copy PIPESHUB_PORT=3200 ./install.sh, or
+    - if you do not need that data, delete it and run this again:  docker volume rm ${1}"
+}
+
 # The project's mongodb container ids, one per line.
 mongo_container_ids() {
   docker ps -aq \
@@ -3360,21 +3387,36 @@ if $FLAG_UNINSTALL; then
   if [[ -n "$_pg_vol" ]]; then
     if $FLAG_YES; then
       _keep_pg=true
-      info "Keeping the PostgreSQL data volume; pass --delete-postgres to remove it too."
+      info "Keeping the PostgreSQL data volume and what its data needs; pass --delete-postgres to remove everything."
     else
+      info "If you keep the PostgreSQL data volume, the files, settings and search index its data needs are kept too."
       printf "\n  ${BOLD}%s${RESET} [y/N]: " "Also delete the PostgreSQL data volume?"
       read -r _confirm_pg
       [[ "${_confirm_pg:-N}" =~ ^[Yy]$ ]] || _keep_pg=true
     fi
   fi
   if $_keep_pg; then
-    # Stop and remove every container (all profiles), then every volume of the project except the database's.
+    # The database points to the stored files, the settings and secrets, the vectors and the graph: kept without them,
+    # a reinstall lists files that cannot be opened. A store that an override moved to PostgreSQL is not needed.
+    _keep_vols=" postgres_data pg_backup_repo pipeshub_data pipeshub_root_local redis_data "
+    pg_only_override || _keep_vols+="qdrant_storage etcd_data kafka_data zookeeper_data zookeeper_log "
+    case "${PIPESHUB_COMPOSE_OVERRIDES:-}" in
+      *docker-compose.postgres-only.yml*|*docker-compose.postgres-graph.yml*) ;;
+      *docker-compose.postgres-docstore.yml*) _keep_vols+="neo4j_data arango_data " ;;
+      *) _keep_vols+="neo4j_data arango_data mongodb_data mongodb_replset_key " ;;
+    esac
+    _kept=""; _removed=""
+    # Stop and remove every container (all profiles), then every other volume of the project.
     docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" down --remove-orphans
     while IFS= read -r _vol; do
-      [[ -z "$_vol" || "$_vol" == "${PROJECT_NAME}_postgres_data" ]] && continue
-      docker volume rm "$_vol" >/dev/null || warn "Could not remove volume $_vol"
+      [[ -n "$_vol" ]] || continue
+      if [[ "$_keep_vols" == *" ${_vol#"${PROJECT_NAME}_"} "* ]]; then _kept="${_kept:+$_kept, }$_vol"; continue; fi
+      if docker volume rm "$_vol" >/dev/null; then _removed="${_removed:+$_removed, }$_vol"; else warn "Could not remove volume $_vol"; fi
     done < <(docker volume ls -q --filter "label=com.docker.compose.project=${PROJECT_NAME}")
-    success "PipesHub stopped and data volumes removed, except PostgreSQL (project ${PROJECT_NAME})."
+    success "PipesHub stopped and removed (project ${PROJECT_NAME}). Your data is kept in these volumes: ${_kept}."
+    info "Removed volumes: ${_removed:-none}."
+    info "Keep ${ENV_FILE} too: it holds their passwords and the encryption key. ./install.sh starts PipesHub again with this data."
+    info "To delete it all: ./install.sh --uninstall --delete-postgres"
     exit 0
   fi
   docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" down -v --remove-orphans
@@ -3686,6 +3728,15 @@ apply_requested_image_repo() {
   export_requested_image_source
 }
 
+# PIPESHUB_COMPOSE_OVERRIDES given to a run that reuses a .env without it: saved, or the next run without the variable
+# would plan other stores. A value already in .env is left as it is.
+apply_requested_overrides() { # args: the value this run was started with
+  [[ -n "$1" && -z "$(env_unquoted PIPESHUB_COMPOSE_OVERRIDES)" ]] || return 0
+  env_line_value PIPESHUB_COMPOSE_OVERRIDES "$1" >/dev/null || exit 1
+  _REQUESTED_SOURCE_VARS+=("PIPESHUB_COMPOSE_OVERRIDES=$1")
+  export_requested_image_source
+}
+
 # Re-applied after every re-read of .env, which still holds the old values until the save below.
 export_requested_image_source() {
   local kv
@@ -3696,7 +3747,10 @@ export_requested_image_source() {
 # MongoDB's checks), so a stopped run leaves .env as it was, and a later plain --upgrade does what this run did.
 persist_requested_image_source() {
   local kv
-  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do persist_env_var "${kv%%=*}" "${kv#*=}"; done
+  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do
+    kv="${kv%%=*}=$(env_line_value "${kv%%=*}" "${kv#*=}")" || exit 1
+    persist_env_var "${kv%%=*}" "${kv#*=}"
+  done
   _REQUESTED_SOURCE_VARS=()
 }
 
@@ -3705,6 +3759,7 @@ persist_requested_image_source() {
 if $FLAG_ROTATE_SIGNING_SECRETS && ! $ENV_EXISTS; then
   die ".env not found. Signing-secret rotation requires an existing install."
 fi
+_overrides_given="$PIPESHUB_COMPOSE_OVERRIDES"
 if $FLAG_UPGRADE; then
   $ENV_EXISTS || die ".env not found. Run ./install.sh (without --upgrade) to set up first."
   info "Upgrade mode — reusing existing .env."
@@ -3713,6 +3768,7 @@ if $FLAG_UPGRADE; then
   # Before the engine check, which reads the capabilities of the image this run will start.
   apply_requested_image_source
   apply_requested_image_repo
+  apply_requested_overrides "$_overrides_given"
   if $FLAG_ENABLE_ENGINES; then engines_check_upgrade; fi
   apply_requested_tag
 elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
@@ -3724,6 +3780,7 @@ elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
   SKIP_WIZARD=true
   apply_requested_image_source
   apply_requested_image_repo
+  apply_requested_overrides "$_overrides_given"
 else
   SKIP_WIZARD=false
   if $INSTALL_SEPARATE && $ENV_EXISTS; then
@@ -3932,7 +3989,13 @@ if ! ${SKIP_WIZARD:-false}; then
   # ── 5. EXISTING VOLUME DETECTION ────────────────────────────────────────────
   header "Existing data detection"
 
-  DETECTED_ARANGO=false; DETECTED_NEO4J=false; DETECTED_ETCD=false; DETECTED_KAFKA=false
+  # What the .env being rewritten says for KEY, so that rewriting the settings does not change what the install runs. A
+  # separate copy starts from the defaults. args: key [default]
+  saved_choice() {
+    if $INSTALL_SEPARATE; then printf '%s' "${2:-}"; else env_unquoted "$1" "${2:-}"; fi
+  }
+
+  DETECTED_ARANGO=false; DETECTED_NEO4J=false; DETECTED_ETCD=false; DETECTED_KAFKA=false; DETECTED_POSTGRES=false
 
   if volume_exists "${PROJECT_NAME}_arango_data"; then
     DETECTED_ARANGO=true
@@ -3950,7 +4013,11 @@ if ! ${SKIP_WIZARD:-false}; then
     DETECTED_KAFKA=true
     success "Found existing Kafka volume: ${PROJECT_NAME}_kafka_data"
   fi
-  if ! $DETECTED_ARANGO && ! $DETECTED_NEO4J; then
+  if volume_exists "${PROJECT_NAME}_postgres_data"; then
+    DETECTED_POSTGRES=true
+    success "Found existing PostgreSQL volume: ${PROJECT_NAME}_postgres_data"
+  fi
+  if ! $DETECTED_ARANGO && ! $DETECTED_NEO4J && ! $DETECTED_POSTGRES; then
     info "No existing graph database volumes found — starting fresh."
   fi
 
@@ -3973,7 +4040,7 @@ if ! ${SKIP_WIZARD:-false}; then
     DEPLOY_TYPE="$PIPESHUB_DEPLOY_TYPE"
     info "Using PIPESHUB_DEPLOY_TYPE=$DEPLOY_TYPE"
   else
-    prompt_choice DEPLOY_TYPE "Deployment type?" "slim" "slim" "full" "eval"
+    prompt_choice DEPLOY_TYPE "Deployment type?" "$(saved_choice DEPLOY_TYPE slim)" "slim" "full" "eval"
   fi
 
   case "$DEPLOY_TYPE" in
@@ -3995,6 +4062,10 @@ if ! ${SKIP_WIZARD:-false}; then
   if $DETECTED_ETCD; then
     DEFAULT_KV="etcd"; info "Defaulting KV store to etcd to reuse existing data volume."
   fi
+  # The stores the install already names win over a volume left from an earlier choice: another store would start empty.
+  case "$(saved_choice DATA_STORE)" in arangodb) DEFAULT_GRAPH="arango" ;; neo4j) DEFAULT_GRAPH="neo4j" ;; esac
+  case "$(saved_choice MESSAGE_BROKER)" in redis) DEFAULT_BROKER="redis" ;; kafka) DEFAULT_BROKER="kafka" ;; esac
+  case "$(saved_choice KV_STORE_TYPE)" in redis) DEFAULT_KV="redis" ;; etcd) DEFAULT_KV="etcd" ;; esac
 
   if [[ "$DEPLOY_TYPE" == "eval" && "$DEFAULT_GRAPH" != "neo4j" ]]; then
     warn "Eval requires Neo4j (search ACLs live in the graph). Using neo4j instead of $DEFAULT_GRAPH."
@@ -4014,15 +4085,30 @@ if ! ${SKIP_WIZARD:-false}; then
     IMAGE_SOURCE="prebuilt"
   else
     # Interactive — only ask if no env override and not --yes
-    IMAGE_SOURCE="prebuilt"
+    IMAGE_SOURCE="$(saved_choice IMAGE_SOURCE prebuilt)"
+    [[ "$IMAGE_SOURCE" == "local" ]] || IMAGE_SOURCE="prebuilt"
     if ! $FLAG_YES; then
       printf "\n  ${BOLD}Image source:${RESET}\n\n"
       printf "  ${GREEN}[1] Prebuilt${RESET}  — Pull from Docker Hub (recommended, fast).\n"
       printf "  [2] Build from source — Compile locally from the repository\n"
       printf "         (developer / contributor option, takes 10–30+ minutes).\n\n"
-      prompt_choice IMAGE_SOURCE "Image source?" "prebuilt" "prebuilt" "local"
-      [[ "$IMAGE_SOURCE" == "local" ]] && FLAG_BUILD=true
+      prompt_choice IMAGE_SOURCE "Image source?" "$IMAGE_SOURCE" "prebuilt" "local"
     fi
+    if [[ "$IMAGE_SOURCE" == "local" ]]; then FLAG_BUILD=true; fi
+  fi
+
+  # The saved tag is the default while the image source stays, so an install pinned to a release is not upgraded here.
+  # A change between the full and the slim image keeps the release and takes its other image.
+  _saved_tag=""
+  if [[ "$IMAGE_SOURCE" == "$(saved_choice IMAGE_SOURCE prebuilt)" ]]; then _saved_tag="$(saved_choice IMAGE_TAG)"; fi
+  _saved_type="$(saved_choice DEPLOY_TYPE)"
+  if [[ "$IMAGE_SOURCE" == "prebuilt" && "$_saved_type" != "$DEPLOY_TYPE" ]]; then
+    case "$_saved_type:$DEPLOY_TYPE:$_saved_tag" in
+      *:full:slim|full:*:latest) _saved_tag="" ;;
+      *:full:*-slim) _saved_tag="${_saved_tag%-slim}" ;;
+      full:*:*-slim) ;;
+      full:*:[0-9]*.[0-9]*.[0-9]*) _saved_tag="${_saved_tag}-slim" ;;
+    esac
   fi
 
   if [[ "$IMAGE_SOURCE" == "local" ]]; then
@@ -4042,8 +4128,8 @@ if ! ${SKIP_WIZARD:-false}; then
     elif [[ -n "${PIPESHUB_VERSION:-}" ]]; then
       IMAGE_TAG="$PIPESHUB_VERSION"
     else
-      IMAGE_TAG="local"
-      info "Building from source — image will be tagged: ${APP_IMAGE_REPO}:local"
+      IMAGE_TAG="${_saved_tag:-local}"
+      info "Building from source — image will be tagged: ${APP_IMAGE_REPO}:${IMAGE_TAG}"
     fi
     SANDBOX_DOCKER_IMAGE="pipeshubai/pipeshub-sandbox:${IMAGE_TAG}"
     warn "First local build can take 10–30+ minutes depending on your machine."
@@ -4052,7 +4138,8 @@ if ! ${SKIP_WIZARD:-false}; then
     IMAGE_SOURCE="prebuilt"
     # Empty lets compose.yml default apply: pipeshubai/pipeshub-sandbox:${IMAGE_TAG}. A mirror (an air-gapped
     # install) names its own copy, which a later --upgrade then leaves alone.
-    SANDBOX_DOCKER_IMAGE="${PIPESHUB_SANDBOX_IMAGE:-}"
+    SANDBOX_DOCKER_IMAGE="${PIPESHUB_SANDBOX_IMAGE:-$(saved_choice SANDBOX_DOCKER_IMAGE)}"
+    if [[ "$SANDBOX_DOCKER_IMAGE" == pipeshubai/pipeshub-sandbox:* ]]; then SANDBOX_DOCKER_IMAGE="${PIPESHUB_SANDBOX_IMAGE:-}"; fi
     if [[ -n "$CLI_VERSION" ]]; then
       IMAGE_TAG="$CLI_VERSION"
       info "Using pinned version from --version flag: $IMAGE_TAG"
@@ -4064,7 +4151,7 @@ if ! ${SKIP_WIZARD:-false}; then
       printf "  - ${GREEN}%s${RESET} (rolling tag — always the latest published release)\n" "$DEFAULT_IMAGE_TAG"
       printf "  - A specific version (e.g. 0.7.0) for reproducible deployments.\n"
       printf "    Available tags: https://hub.docker.com/r/pipeshubai/pipeshub-ai/tags\n\n"
-      prompt_input IMAGE_TAG "Image tag to deploy?" "$DEFAULT_IMAGE_TAG"
+      prompt_input IMAGE_TAG "Image tag to deploy?" "${_saved_tag:-$DEFAULT_IMAGE_TAG}"
     fi
   fi
 
@@ -4124,12 +4211,15 @@ if ! ${SKIP_WIZARD:-false}; then
 
   # ── 9. RESOLVE COMPOSE_PROFILES ─────────────────────────────────────────────
   PROFILES=()
-  case "$GRAPH_DB" in
-    arango*) PROFILES+=("graph-arango") ;;
-    neo4j*)  PROFILES+=("graph-neo4j") ;;
-  esac
-  [[ "$KV_STORE"  == "etcd"  ]] && PROFILES+=("kv-etcd")
-  [[ "$BROKER"    == "kafka" ]] && PROFILES+=("broker-kafka")
+  # docker-compose.postgres-only.yml removes these stores, so it needs none of their profiles.
+  if ! pg_only_override; then
+    case "$GRAPH_DB" in
+      arango*) PROFILES+=("graph-arango") ;;
+      neo4j*)  PROFILES+=("graph-neo4j") ;;
+    esac
+    [[ "$KV_STORE"  == "etcd"  ]] && PROFILES+=("kv-etcd")
+    [[ "$BROKER"    == "kafka" ]] && PROFILES+=("broker-kafka")
+  fi
   # Code execution. --reconfigure keeps an explicit choice; docker stays docker
   # so the launch below moves it to the broker only once the broker is healthy.
   SANDBOX_MODE="$(env_unquoted SANDBOX_MODE)"
@@ -4139,9 +4229,10 @@ if ! ${SKIP_WIZARD:-false}; then
   else
     # Hardened, a fresh install with the harness, or the harness asked for: the broker. Otherwise (an existing .env
     # under the compatibility profile) docker, as the release it comes from ran code.
+    if pg_only_override && [[ "$SANDBOX_MODE" == broker ]]; then SANDBOX_MODE=docker; fi
     case "$SANDBOX_MODE" in
       broker|docker|e2b|local) ;;
-      *) if ! image_can sandbox-broker "$(app_image_capabilities)"; then SANDBOX_MODE=docker
+      *) if pg_only_override || ! image_can sandbox-broker "$(app_image_capabilities)"; then SANDBOX_MODE=docker
          elif [[ "$PIPESHUB_HARDENED" == true || "$(agent_harness_requested)" == true ]] \
            || [[ "$AGENT_HARNESS_WORKER_ENABLED" == true && "$_env_existed" != true ]]; then SANDBOX_MODE=broker
          else SANDBOX_MODE=docker; fi ;;
@@ -4152,6 +4243,17 @@ if ! ${SKIP_WIZARD:-false}; then
   # --reconfigure rebuilds the profiles from the choices above: the opt-in ones must survive it (the saved override needs them).
   while IFS= read -r _opt; do [[ -n "$_opt" ]] && PROFILES+=("$_opt"); done < <(opt_in_profiles)
   COMPOSE_PROFILES="$(IFS=','; echo "${PROFILES[*]}")"
+
+  # Without an .env a data volume of this project is another directory's install, or one whose .env was lost.
+  if ! $ENV_EXISTS || $INSTALL_SEPARATE; then
+    refuse_volume_without_password "${PROJECT_NAME}_postgres_data" PostgreSQL
+    case ",${COMPOSE_PROFILES}," in
+      *,graph-neo4j,*)  refuse_volume_without_password "${PROJECT_NAME}_neo4j_data" Neo4j ;;
+      *,graph-arango,*) refuse_volume_without_password "${PROJECT_NAME}_arango_data" ArangoDB ;;
+    esac
+  elif { pg_only_override || [[ ",${COMPOSE_PROFILES}," == *,postgres,* ]]; } && [[ -z "$(env_unquoted PG_MIGRATE_PASSWORD)" ]]; then
+    refuse_volume_without_password "${PROJECT_NAME}_postgres_data" PostgreSQL
+  fi
 
   # Coding engines: asked only where this app image, the harness and code execution can run them. Off unless
   # PIPESHUB_ENGINES=on (the environment or the .env being rewritten) or --enable-engines; --yes takes that default.
@@ -4216,10 +4318,12 @@ if ! ${SKIP_WIZARD:-false}; then
     prompt_input DESIRED_PORT "Port to expose PipesHub on?" "$DESIRED_PORT"
   fi
 
-  # Validate it's a number
-  [[ "$DESIRED_PORT" =~ ^[0-9]+$ ]] || die "Invalid port: $DESIRED_PORT"
+  # 10#: a leading zero (080) is not octal.
+  [[ "$DESIRED_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$DESIRED_PORT >= 1 && 10#$DESIRED_PORT <= 65535 )) \
+    || die "Invalid port: $DESIRED_PORT. Use a number from 1 to 65535."
+  DESIRED_PORT=$(( 10#$DESIRED_PORT ))
   APP_PORT="$DESIRED_PORT"
-  MAX_PORT=$(( DESIRED_PORT + 20 ))
+  MAX_PORT=$(( DESIRED_PORT + 20 > 65535 ? 65535 : DESIRED_PORT + 20 ))
 
   while port_in_use "$APP_PORT" 2>/dev/null && ! port_owned_by_project "$APP_PORT" && (( APP_PORT < MAX_PORT )); do
     warn "Port ${APP_PORT} is in use, trying $(( APP_PORT + 1 ))..."
@@ -4372,11 +4476,15 @@ if ! ${SKIP_WIZARD:-false}; then
   printf "    • OAuth callbacks from Google, Microsoft, Slack, etc.\n"
   printf "    • Webhook notifications from external services\n"
   printf "    • Correct browser security (prevents white-screen on plain HTTP)\n\n"
-  printf "  Leave blank for local / localhost-only access.\n\n"
+  if [[ -n "$(saved_choice FRONTEND_PUBLIC_URL)" ]]; then
+    printf "  Press Enter to keep the current one; to remove it, clear FRONTEND_PUBLIC_URL in .env.\n\n"
+  else
+    printf "  Leave blank for local / localhost-only access.\n\n"
+  fi
 
   FRONTEND_PUBLIC_URL="${PIPESHUB_PUBLIC_URL:-}"
-  if [[ -z "$FRONTEND_PUBLIC_URL" ]] && ! $FLAG_YES; then
-    prompt_input FRONTEND_PUBLIC_URL "Public HTTPS URL?" ""
+  if [[ -z "$FRONTEND_PUBLIC_URL" ]]; then
+    prompt_input FRONTEND_PUBLIC_URL "Public HTTPS URL?" "$(saved_choice FRONTEND_PUBLIC_URL)"
   fi
   FRONTEND_PUBLIC_URL="${FRONTEND_PUBLIC_URL%/}"  # strip trailing slash
 
@@ -4920,9 +5028,13 @@ esac
 APP_IMAGE_CAPABILITIES="$(app_image_capabilities)"
 _image_runs_broker=false
 image_can sandbox-broker "$APP_IMAGE_CAPABILITIES" && _image_runs_broker=true
+if pg_only_override; then
+  _image_runs_broker=false
+  if [[ "${SANDBOX_MODE-__unset__}" == broker ]]; then SANDBOX_MODE=docker; fi
+fi
 SANDBOX_PLAN="$(sandbox_plan "${DEPLOY_TYPE:-}" "${SANDBOX_MODE-__unset__}" "${PIPESHUB_HARDENED:-false}" \
   "$(agent_harness_requested)" "$_image_runs_broker")"
-if [[ "$_image_runs_broker" != true ]]; then
+if [[ "$_image_runs_broker" != true ]] && ! pg_only_override; then
   case "${SANDBOX_MODE-__unset__}" in
     broker) warn "${APP_IMAGE_REPO}:${IMAGE_TAG:-latest} cannot run the sandbox broker that SANDBOX_MODE=broker names: code execution will not work until the image is upgraded." ;;
     *) [[ "$SANDBOX_PLAN" == docker ]] && info "${APP_IMAGE_REPO}:${IMAGE_TAG:-latest} predates the sandbox broker: code execution stays on SANDBOX_MODE=docker." ;;
@@ -5061,20 +5173,33 @@ if ${SKIP_WIZARD:-false} && ! $FLAG_PRINT_ENV_ONLY; then
   fi
 fi
 
+# What Compose hands the app service for KEY (an environment name, or image) once every file is read: a later override
+# wins over an earlier one. Nothing when Compose cannot say.
+app_service_config() { # args: key
+  docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config 2>/dev/null | awk -v key="$1:" '
+    /^  [^ ]/ { app = ($1 == "pipeshub-ai:") }
+    app && $1 == key && !found { found = 1; sub(/^[^:]*: */, ""); gsub(/"/, ""); print }' || true
+}
+
 printf "\n"
 printf "  %-22s %s\n" "Compose project:" "$PROJECT_NAME"
 printf "  %-22s %s\n" "Image source:"  "${IMAGE_SOURCE:-prebuilt}"
 printf "  %-22s %s\n" "Image tag:"     "${IMAGE_TAG:-latest}"
 # This override puts every store on PostgreSQL, whatever the selections in .env say.
-_pg_only=""
-[[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-only.yml* ]] && _pg_only="postgres (docker-compose.postgres-only.yml)"
+_pg_only=""; _kv_shown=""; _broker_shown=""
+if pg_only_override; then
+  _pg_only="postgres (docker-compose.postgres-only.yml)"
+  # An override after it may put these two back on another store.
+  _kv_shown="$(app_service_config KV_STORE_TYPE)"; [[ "${_kv_shown:-postgres}" != postgres ]] || _kv_shown="$_pg_only"
+  _broker_shown="$(app_service_config MESSAGE_BROKER)"; [[ "${_broker_shown:-postgres}" != postgres ]] || _broker_shown="$_pg_only"
+fi
 # This one puts the graph on PostgreSQL, whatever DATA_STORE in .env says.
 _pg_graph=""
 [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-graph.yml* ]] && _pg_graph="postgres (docker-compose.postgres-graph.yml)"
 _graph_db="${_pg_graph:-${DATA_STORE:-(unset)}}"
 printf "  %-22s %s\n" "Graph DB:"      "${_pg_only:-$_graph_db}"
-printf "  %-22s %s\n" "KV store:"      "${_pg_only:-${KV_STORE_TYPE:-redis}}"
-printf "  %-22s %s\n" "Broker:"        "${_pg_only:-${MESSAGE_BROKER:-redis}}"
+printf "  %-22s %s\n" "KV store:"      "${_kv_shown:-${KV_STORE_TYPE:-redis}}"
+printf "  %-22s %s\n" "Broker:"        "${_broker_shown:-${MESSAGE_BROKER:-redis}}"
 printf "  %-22s %s\n" "Profiles:"      "${COMPOSE_PROFILES:-(none)}"
 printf "  %-22s %s\n" "Code execution:" "$(case "$SANDBOX_PLAN" in (migrate) echo "moving to the sandbox broker (from SANDBOX_MODE=docker)" ;; (broker) echo "sandbox broker" ;; (docker) echo "SANDBOX_MODE=docker (the app, through the Docker API proxy)" ;; (*) sandbox_isolation_label "$SANDBOX_PLAN" "" ;; esac)"
 # The engine images are checked just before the stack starts, so the state it starts with is printed at the end.
@@ -5102,6 +5227,8 @@ if $FLAG_ROTATE_SIGNING_SECRETS; then
   warn "This replaces JWT, scoped JWT, and cookie signing secrets."
   warn "Every signed-in user will be logged out. Refresh tokens, password-reset"
   warn "links, and in-flight service-to-service tokens will stop working."
+  warn "All personal access tokens and OAuth access tokens stop working too, so scripts and"
+  warn "MCP clients that use one lose access: users must create new tokens and sign in again."
   if ! $FLAG_YES; then
     printf "\n  ${BOLD}Type ROTATE to confirm:${RESET} "
     read -r _rotate_confirm
@@ -5894,7 +6021,8 @@ upgrade_qdrant_storage_locked() {
   local unproven image_ran marker_read marker_now opened_now
   local before after backup="" reply do_backup=true need free differed="" opened baseline pending="" base_from=""
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
-  image="$("${compose_cmd[@]}" config --images qdrant 2>/dev/null | head -1)"
+  # A project without a Qdrant service (docker-compose.postgres-only.yml) has no storage to upgrade; Compose fails there.
+  image="$("${compose_cmd[@]}" config --images qdrant 2>/dev/null | head -1)" || return 0
   [[ -n "$image" ]] || return 0
   target="$(qdrant_image_version "$image")"
   target_minor="$(qdrant_minor "$target")"
@@ -5990,6 +6118,23 @@ upgrade_qdrant_storage_locked() {
 
   info "Qdrant ${from} (${from_src}) -> ${target}: Qdrant upgrades one minor release at a time, so ${volume} is"
   info "opened by each release in between first. This takes a few minutes per release on a large collection."
+  local -a walk=()
+  for step in "${QDRANT_UPGRADE_STEPS[@]}"; do
+    (( $(qdrant_minor "$step") > from_minor && $(qdrant_minor "$step") < target_minor )) && walk+=("$step")
+  done
+  # Every image the walk runs is on this host before anything stops: a docker run that cannot get one halfway would leave
+  # the app and Qdrant down. (The pinned one has run already, to read the records; bash 3.2: an empty array is unbound.)
+  local missing="" do_pull
+  do_pull="$(should_pull_image false "$FLAG_NO_PULL" "${PIPESHUB_NO_PULL:-}")"
+  for step in "$from" ${walk[@]+"${walk[@]}"}; do
+    docker image inspect "qdrant/qdrant:v${step}" >/dev/null 2>&1 && continue
+    if [[ "$do_pull" == true ]]; then
+      info "Pulling qdrant/qdrant:v${step}..."
+      docker pull -q "qdrant/qdrant:v${step}" >/dev/null && continue
+    fi
+    missing+=" qdrant/qdrant:v${step}"
+  done
+  [[ -z "$missing" ]] || die "The Qdrant upgrade needs images this host does not have$([[ "$do_pull" == true ]] && echo " and could not pull" || echo " (--no-pull)"):${missing}. docker pull them, or docker load them on an air-gapped host, and run install.sh again. Nothing was stopped or changed."
   # Sized and asked before anything is stopped: an operator who declines here leaves PipesHub running as it was.
   # (Sizing a running volume read-only is only an estimate of the copy, which is taken once it is stopped.)
   need="$(docker run --rm --network none -v "${volume}:/qdrant/storage:ro" --entrypoint du "qdrant/qdrant:v${from}" \
@@ -6088,10 +6233,6 @@ upgrade_qdrant_storage_locked() {
     info "Qdrant ${from}: $(printf '%s\n' "$before" | grep -c . || true) collections counted before upgrading."
   fi
   stop_qdrant_probe
-  local -a walk=()
-  for step in "${QDRANT_UPGRADE_STEPS[@]}"; do
-    (( $(qdrant_minor "$step") > from_minor && $(qdrant_minor "$step") < target_minor )) && walk+=("$step")
-  done
   # bash 3.2 under set -u calls an empty array unbound.
   for step in ${walk[@]+"${walk[@]}"} "$target"; do
     if [[ "$step" == "$target" ]]; then
@@ -6530,6 +6671,67 @@ if project_has_pinned_container_names; then
   warn_pinned_container_rename
 fi
 
+# The app image is neither pulled nor on this machine, so nothing could start: stop before its tag is saved and before
+# anything runs. A .env this run rewrote is put back, as is the digest an earlier run pinned. args: image
+refuse_missing_app_image() {
+  if [[ -n "${_backup:-}" ]]; then
+    cat "$_backup" > "$ENV_FILE" || die "Could not put ${ENV_FILE} back: copy ${_backup} over it."
+    info "${ENV_FILE} is back as it was before this run."
+  else
+    env_file_set PIPESHUB_APP_PINNED "$_app_pin_before"
+    env_file_set PIPESHUB_SANDBOX_PINNED "$_sandbox_pin_before"
+  fi
+  error "The app image $1 could not be pulled and is not on this machine."
+  error "This run started nothing; a stack that is already running keeps its version and your data is untouched."
+  error "What to do: check the version and the network, then run ./install.sh --upgrade --version TAG."
+  error "Tags: https://hub.docker.com/r/pipeshubai/pipeshub-ai/tags. On an air-gapped host, load the image first (docker load) and add --no-pull."
+  exit 1
+}
+
+# Notes the release running now in .pipeshub-image-history before another one replaces it, so that rollback.sh can go
+# back to it (a one-click upgrade does the same in pipeshub-updater.sh). A rolling tag (slim, latest) would not go
+# back, so the release itself is written. Without a running app: the tag still saved in .env.
+record_previous_image() {
+  local cid ref version="" next prev history="${SCRIPT_DIR}/.pipeshub-image-history"
+  local label='{{ index .Config.Labels "org.opencontainers.image.version" }}'
+  prev="$(env_unquoted IMAGE_TAG)"
+  cid="$(docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+    --filter "label=com.docker.compose.service=pipeshub-ai" 2>/dev/null | head -1)" || cid=""
+  if [[ -n "$cid" ]]; then
+    [[ "$(docker inspect "$cid" --format '{{.Image}}' 2>/dev/null)" != "$(docker image inspect "$_APP_IMAGE" --format '{{.Id}}' 2>/dev/null)" ]] || return 0
+    version="$(docker inspect "$cid" --format "$label" 2>/dev/null)" || version=""
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || version=""
+    next="$(docker image inspect "$_APP_IMAGE" --format "$label" 2>/dev/null)" || next=""
+    [[ -z "$version" || "$version" != "$next" ]] || return 0
+    ref="$(docker inspect "$cid" --format '{{.Config.Image}}' 2>/dev/null)" || ref=""
+    ref="${ref%%@*}"
+    if [[ "${ref##*/}" == *:* ]]; then prev="${ref##*:}"; fi
+  fi
+  case "$prev" in
+    slim) prev="${version:+${version}-slim}" ;;
+    latest) prev="$version" ;;
+  esac
+  [[ -n "$prev" && "$prev" != "${IMAGE_TAG:-latest}" ]] || return 0
+  [[ "$(tail -n 1 "$history" 2>/dev/null | cut -d' ' -f2)" != "$prev" ]] || return 0
+  printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$prev" >> "$history" \
+    || warn "Could not write ${history}; ./rollback.sh will need the version to go back to (${prev})."
+}
+
+# PIPESHUB_PG_METRICS=off drops the exporters' profile, but Compose leaves the containers of a profile that is off
+# running: this project's own are removed here.
+remove_metrics_exporters_if_off() {
+  [[ "$PG_METRICS_CHOICE" == off ]] || return 0
+  local svc ids
+  for svc in postgres-exporter pgbouncer-exporter; do
+    ids="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+      --filter "label=com.docker.compose.service=${svc}" 2>/dev/null)" || ids=""
+    [[ -n "$ids" ]] || continue
+    # shellcheck disable=SC2086 # one id per line
+    if docker rm -f $ids >/dev/null 2>&1; then info "Removed ${svc} (PIPESHUB_PG_METRICS=off)."
+    else warn "Could not remove ${svc}, which PIPESHUB_PG_METRICS=off turns off; remove it with docker rm -f."; fi
+  done
+}
+
 # MongoDB's one-time fixes, which can stop the app and change its data: run once the images are verified, so a refused
 # image leaves a running deployment and its data as they were (refuse_image says so), and before anything starts.
 prepare_mongo_for_launch() {
@@ -6571,6 +6773,8 @@ if $_USE_BUILD; then
     die "Fix the error above and re-run install.sh."
   fi
 else
+  _app_pin_before="$(env_unquoted PIPESHUB_APP_PINNED)"
+  _sandbox_pin_before="$(env_unquoted PIPESHUB_SANDBOX_PINNED)"
   # The pull must fetch the tag, not the digest an earlier run pinned.
   env_file_set PIPESHUB_APP_PINNED ""
   env_file_set PIPESHUB_SANDBOX_PINNED ""
@@ -6588,6 +6792,9 @@ else
         -p "$PROJECT_NAME" \
         --env-file "$ENV_FILE" \
         pull "${_PULL_SERVICES[@]}" 2>&1; then
+      _app_image_used="$(app_service_config image)"
+      docker image inspect "${_app_image_used:-$_APP_IMAGE}" >/dev/null 2>&1 \
+        || refuse_missing_app_image "${_app_image_used:-$_APP_IMAGE}"
       _cached=true
       docker image inspect "$_APP_IMAGE" >/dev/null 2>&1 || _cached=false
       if [[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]]; then
@@ -6608,6 +6815,13 @@ else
     else
       info "Skipping image refresh; using locally cached images (--no-pull)."
     fi
+    # Compose would pull an absent app image itself while starting; here a pull that fails still leaves everything as it was.
+    _app_image_used="$(app_service_config image)"
+    if ! docker image inspect "${_app_image_used:-$_APP_IMAGE}" >/dev/null 2>&1; then
+      info "The app image ${_app_image_used:-$_APP_IMAGE} is not on this machine; pulling it..."
+      docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" pull pipeshub-ai 2>&1 \
+        || refuse_missing_app_image "${_app_image_used:-$_APP_IMAGE}"
+    fi
   fi
   pin_release_images "$_DO_PULL" "$([[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]] && echo true || echo false)"
   # After the images are verified (a refused image must leave the running deployment and its storage untouched) and
@@ -6616,6 +6830,7 @@ else
   preflight_gvisor_engines
   upgrade_qdrant_storage
   prepare_mongo_for_launch
+  record_previous_image
   persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
@@ -6627,6 +6842,7 @@ else
     die "Fix the error above and re-run install.sh."
   fi
 fi
+remove_metrics_exporters_if_off
 engines_check_broker_after_launch
 
 if $FLAG_UPGRADE && ! $ENGINES_REQUESTED && ! $FLAG_DISABLE_ENGINES && [[ "$(env_unquoted PIPESHUB_ENGINES)" == on ]]; then
@@ -6922,9 +7138,11 @@ printf "  ${BOLD}URLs${RESET}\n"
 printf "  ${DIM}%s${RESET}\n" "$(printf '─%.0s' {1..53})"
 printf "  ${CYAN}Local:${RESET}   http://localhost:${APP_PORT}\n"
 if [[ -n "${FRONTEND_PUBLIC_URL:-}" ]]; then
-  printf "  ${CYAN}Public:${RESET}  %s\n\n" "${FRONTEND_PUBLIC_URL}"
-  printf "  ${YELLOW}Note:${RESET} Ensure DNS for %s points to this machine\n" "${FRONTEND_PUBLIC_URL}"
-  printf "  and that your reverse proxy (Nginx, Caddy, Cloudflare) is configured.\n"
+  printf "  ${CYAN}Public:${RESET}  %s\n" "${FRONTEND_PUBLIC_URL}"
+  if [[ ! "$FRONTEND_PUBLIC_URL" =~ ^https?://(localhost|127\.[0-9.]+|\[::1\])([:/]|$) ]]; then
+    printf "\n  ${YELLOW}Note:${RESET} Ensure DNS for %s points to this machine\n" "${FRONTEND_PUBLIC_URL}"
+    printf "  and that your reverse proxy (Nginx, Caddy, Cloudflare) is configured.\n"
+  fi
 fi
 # curl | bash leaves the user's shell wherever they started. Clone users can
 # re-run the repo-root wrapper; standalone users must use this directory.
@@ -6983,5 +7201,5 @@ if $READY; then
 else
   printf "${BOLD}${YELLOW}%s${RESET}\n\n" "$(printf '━%.0s' {1..64})"
 fi
-# The one-click helper reports success only for an upgrade that came up healthy.
-if [[ "${PIPESHUB_UPDATER_RUN:-}" == 1 ]] && ! $CONTAINER_HEALTHY; then exit 1; fi
+# The one-click helper and rollback.sh (PIPESHUB_REQUIRE_HEALTHY) report success only for a run that came up healthy.
+if [[ "${PIPESHUB_UPDATER_RUN:-}" == 1 || "${PIPESHUB_REQUIRE_HEALTHY:-}" == 1 ]] && ! $CONTAINER_HEALTHY; then exit 1; fi

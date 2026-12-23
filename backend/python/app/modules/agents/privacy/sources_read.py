@@ -17,6 +17,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from app.utils.record_access import read_as_agent
+
 # Ids kept at most; past it the list is incomplete.
 MAX_SOURCES_READ = 2000
 
@@ -86,12 +88,14 @@ def sources_read_of_state(state: Mapping[str, Any] | None) -> dict[str, Any] | N
     try:
         records = state.get("virtual_record_id_to_result")
         known = state.get("known_record_ids")
-        return sources_read(
+        read = sources_read(
             records=records if isinstance(records, Mapping) else None,
             final_results=_list(state.get("final_results")),
             tool_records=_list(state.get("tool_records")),
             known_record_ids=known if isinstance(known, (set, frozenset, list, tuple)) else None,
         )
+        # Read as a service agent, not as the asker: Node shows the asker their own answer without asking for each.
+        return {**read, "asAgent": True} if read is not None and read_as_agent(state) else read
     except Exception:
         return {"recordIds": [], "complete": False}
 
