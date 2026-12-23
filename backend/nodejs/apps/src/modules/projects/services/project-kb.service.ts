@@ -150,7 +150,7 @@ export class ProjectKnowledgeBaseService {
       `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
       HttpMethod.POST,
       headers,
-      { userIds, teamIds: [], role },
+      { userIds, teamIds: [], role, byProject: true },
     );
     if (response.statusCode !== 200 && response.statusCode !== 201) {
       throw handleBackendError(
@@ -177,7 +177,7 @@ export class ProjectKnowledgeBaseService {
       // `_get_kb_virtual_ids`, regardless of the project's editor/viewer
       // distinction for that team. A known platform-level limitation, not
       // something this service can fix.
-      { userIds: [], teamIds },
+      { userIds: [], teamIds, byProject: true },
     );
     if (response.statusCode !== 200 && response.statusCode !== 201) {
       throw handleBackendError(
@@ -502,7 +502,7 @@ export class ProjectKnowledgeBaseService {
       `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
       HttpMethod.DELETE,
       headers,
-      body,
+      { ...body, byProject: true },
       { timeoutMs: ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS },
     );
     if (response.statusCode !== 200 && response.statusCode !== 404) {

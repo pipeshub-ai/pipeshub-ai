@@ -55176,6 +55176,9 @@ paths:
 
             - OAuth token lacks the `kb:write` scope
             - Caller is `WRITER` or `READER`: `Only KB owners can grant permissions`
+            - The knowledge base holds a project's files: `These files belong to a project, and access to them
+              follows its members. Share the project instead.` Change the project's members or `visibility`
+              instead; nothing was changed. Only a caller with access to it gets this answer
           content:
             application/json:
               schema:
@@ -55425,6 +55428,9 @@ paths:
 
             - OAuth token lacks the `kb:write` scope
             - Caller is `WRITER` or `READER`: `Only KB owners can update permissions`
+            - The knowledge base holds a project's files: `These files belong to a project, and access to them
+              follows its members. Share the project instead.` Change the project's members or `visibility`
+              instead; nothing was changed. Only a caller with access to it gets this answer
           content:
             application/json:
               schema:
@@ -55575,6 +55581,9 @@ paths:
 
             - OAuth token lacks the `kb:delete` scope
             - Caller is `WRITER` or `READER`: `Only KB owners can remove permissions`
+            - The knowledge base holds a project's files: `These files belong to a project, and access to them
+              follows its members. Share the project instead.` Change the project's members or `visibility`
+              instead; nothing was changed. Only a caller with access to it gets this answer
             - The creator of the knowledge base is among the users:
               `Cannot remove the collection creator. The creator must always retain access.`
           content:

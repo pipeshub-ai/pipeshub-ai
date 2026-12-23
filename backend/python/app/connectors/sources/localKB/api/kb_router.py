@@ -1178,6 +1178,7 @@ async def create_kb_permissions(
             user_ids=user_ids,
             team_ids=team_ids,
             role=role,
+            by_project=body.get("byProject") is True,
         )
         if not result or result.get("success") is False:
             _raise_refusal(result)
@@ -1277,6 +1278,7 @@ async def remove_kb_permission(
             requester_id=user_id,
             user_ids=body.get("userIds"),
             team_ids=body.get("teamIds"),
+            by_project=body.get("byProject") is True,
         )
         if not result or result.get("success") is False:
             _raise_refusal(result)

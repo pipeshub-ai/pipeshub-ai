@@ -537,6 +537,16 @@ class TestProjectScopeOnlyOnProjectKb:
         getattr(kb_svc, service_method).assert_not_awaited()
 
 
+@pytest.mark.parametrize(("sent", "by_project"), [({}, False), ({"byProject": True}, True), ({"byProject": "yes"}, False)])
+@pytest.mark.parametrize("method,path,body,service_method,_,__", TestProjectScopeOnlyOnProjectKb.CALLS[1:3])
+def test_a_change_is_the_projects_only_when_it_says_so(method, path, body, service_method, _, __, sent, by_project) -> None:
+    app, kb_svc, _k = _make_app()
+    called = AsyncMock(return_value=TestProjectScopeOnlyOnProjectKb.OK[service_method])
+    setattr(kb_svc, service_method, called)
+    assert TestClient(app).request(method, path, json={**body, **sent}).status_code == 200
+    assert called.await_args.kwargs["by_project"] is by_project
+
+
 class TestCreateFolderInKbRoot:
     def test_success(self):
         app, kb_svc, _ = _make_app()

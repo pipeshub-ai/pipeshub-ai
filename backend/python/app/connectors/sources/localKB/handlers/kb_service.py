@@ -184,11 +184,24 @@ KB_NEW_MEMBERS_ADDED_ROLES_UNSAVED_REASON = (
 )
 
 
+PROJECT_FILES_SHARING_REASON = (
+    "These files belong to a project, and access to them follows its members. Share the project instead."
+)
+
+
 def _hidden_kb_follows_project_membership(kb_doc: dict | None) -> bool:
     """A project's linked file collection is `isHidden`. Its membership must
     follow the project, so the person who first opened it is not an immovable
     creator the way they are on a normal Collection."""
     return bool(kb_doc) and kb_doc.get("isHidden") is True
+
+
+def _refuse_other_sharing(kb_doc: dict | None, *, by_project: bool) -> dict | None:
+    """Only the project itself changes who may open its files, and it changes no other collection."""
+    if by_project == _hidden_kb_follows_project_membership(kb_doc):
+        return None
+    reason = "This is not a project's file collection." if by_project else PROJECT_FILES_SHARING_REASON
+    return {"success": False, "code": 403, "reason": reason}
 
 
 def _is_hidden_orphan_initiator(kb_doc: dict | None, user_id: str) -> bool:
@@ -589,6 +602,7 @@ class KnowledgeBaseService:
         permission_denied_reason: Optional[str] = None,
         *,
         for_write: bool = False,
+        by_project: bool | None = None,
         org_id: str | None = None,
     ) -> tuple[Optional[str], Optional[str], Optional[Dict]]:
         """
@@ -612,6 +626,8 @@ class KnowledgeBaseService:
                 insufficient (overrides the generic message).
             for_write: refuse (409) a KB that is being deleted. Checked after the role, so
                 a caller with no access cannot learn that the KB is being deleted.
+            by_project: set (with ``for_write``) for a change of who may open the KB: whether the project
+                makes it. See ``_refuse_other_sharing``; checked after the role too.
             org_id: the request's org when the caller has it; else the bound one. With neither, no user is read.
         """
         org_id = org_id or bound_org_id()
@@ -665,18 +681,18 @@ class KnowledgeBaseService:
             return None, None, {"success": False, "code": 403, "reason": reason}
 
         if for_write:
-            refusal = await self._refuse_if_deleting(kb_id)
+            refusal = await self._refuse_if_deleting(kb_id, by_project=by_project)
             if refusal:
                 return None, None, refusal
 
         return user_key, user_role, None
 
-    async def _refuse_if_deleting(self, kb_id: str) -> dict | None:
+    async def _refuse_if_deleting(self, kb_id: str, *, by_project: bool | None = None) -> dict | None:
         """409 when the KB is being deleted. A failed read raises: an unknown state is not "live"."""
         kb = await self.graph_provider.get_document(kb_id, CollectionNames.APPS.value, raise_on_error=True)
         if kb is not None and kb.get("status") == APP_STATUS_DELETING:
             return {"success": False, "code": 409, "reason": KB_BEING_DELETED_REASON, "errorCode": "KB_BEING_DELETED"}
-        return None
+        return None if by_project is None else _refuse_other_sharing(kb, by_project=by_project)
 
     async def _resolve_user_ids_to_graph_keys(
         self,
@@ -1070,19 +1086,19 @@ class KnowledgeBaseService:
         owner so an editor's JWT is not required to share the new collection."""
         if writer_user_ids:
             result = await self.create_kb_permissions(
-                kb_id, owner_user_id, writer_user_ids, [], "WRITER",
+                kb_id, owner_user_id, writer_user_ids, [], "WRITER", by_project=True,
             )
             if not (result or {}).get("success"):
                 return result
         if reader_user_ids:
             result = await self.create_kb_permissions(
-                kb_id, owner_user_id, reader_user_ids, [], "READER",
+                kb_id, owner_user_id, reader_user_ids, [], "READER", by_project=True,
             )
             if not (result or {}).get("success"):
                 return result
         if team_ids:
             result = await self.create_kb_permissions(
-                kb_id, owner_user_id, [], team_ids, "",
+                kb_id, owner_user_id, [], team_ids, "", by_project=True,
             )
             if not (result or {}).get("success"):
                 return result
@@ -2404,8 +2420,10 @@ class KnowledgeBaseService:
         user_ids: List[str],  # External user IDs
         team_ids: List[str],  # External team IDs
         role: str,
+        *,
+        by_project: bool = False,
     ) -> Optional[Dict]:
-        """Optimized version - single AQL query approach"""
+        """Optimized version - single AQL query approach. ``by_project``: the project that owns the KB shares it."""
         try:
             self.logger.info(f"🚀 Creating {role} permissions for {len(user_ids)} users and {len(team_ids)} teams on KB {kb_id}")
 
@@ -2427,7 +2445,7 @@ class KnowledgeBaseService:
             requester_key, _, err = await self._resolve_user_and_kb_access(
                 kb_id, requester_id, required_roles=["OWNER"],
                 permission_denied_reason="Only KB owners can grant permissions",
-                for_write=True,
+                for_write=True, by_project=by_project,
             )
             if err:
                 return err
@@ -2462,7 +2480,7 @@ class KnowledgeBaseService:
             ]
             if role_changes:
                 allowed = await self.update_kb_permission(
-                    kb_id, requester_id, role_changes, [], role, validate_only=True,
+                    kb_id, requester_id, role_changes, [], role, validate_only=True, by_project=by_project,
                 )
                 if not (allowed or {}).get("success"):
                     return allowed
@@ -2478,7 +2496,9 @@ class KnowledgeBaseService:
             )
 
             if result.get("success") and role_changes:
-                updated = await self.update_kb_permission(kb_id, requester_id, role_changes, [], role)
+                updated = await self.update_kb_permission(
+                    kb_id, requester_id, role_changes, [], role, by_project=by_project,
+                )
                 if not (updated or {}).get("success"):
                     # The new members above are already written.
                     await notify_kb_records_changed(kb_id, scope_org=_ambient_org())
@@ -2513,6 +2533,7 @@ class KnowledgeBaseService:
         new_role: str,
         *,
         validate_only: bool = False,
+        by_project: bool = False,
     ) -> Optional[Dict]:
         """Update permissions for users and teams on a knowledge base. With
         ``validate_only`` the guards run and nothing is written."""
@@ -2540,7 +2561,7 @@ class KnowledgeBaseService:
             requester_key, _, err = await self._resolve_user_and_kb_access(
                 kb_id, requester_id, required_roles=["OWNER"],
                 permission_denied_reason="Only KB owners can update permissions",
-                for_write=True,
+                for_write=True, by_project=by_project,
             )
             if err:
                 return err
@@ -2751,6 +2772,8 @@ class KnowledgeBaseService:
         requester_id: str,
         user_ids: List[str],
         team_ids: List[str],
+        *,
+        by_project: bool = False,
     ) -> Optional[Dict]:
         """Remove permissions for users and teams from a knowledge base"""
         try:
@@ -2773,7 +2796,7 @@ class KnowledgeBaseService:
                 kb_id, requester_id,
                 required_roles=None if removing_only_self else ["OWNER"],
                 permission_denied_reason="Only KB owners can remove permissions",
-                for_write=True,
+                for_write=True, by_project=by_project,
             )
             if err:
                 return err

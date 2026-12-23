@@ -519,6 +519,8 @@ describe('ProjectKnowledgeBaseService', () => {
 
       await sync();
 
+      // The collection takes such a change from its project only.
+      expect(writes().every(([, body]) => (body as any).byProject === true)).to.equal(true);
       expect(state()).to.deep.equal({
         users: { [OWNER_ID]: 'OWNER', [editor.id]: 'WRITER', [viewer.id]: 'READER' },
         teams: [team.id, ALL].sort(),
@@ -682,7 +684,7 @@ describe('ProjectKnowledgeBaseService', () => {
 
         await close(left.id);
 
-        expect(writes()).to.deep.equal([[HttpMethod.DELETE, { userIds: [left.id], teamIds: [] }]]);
+        expect(writes()).to.deep.equal([[HttpMethod.DELETE, { userIds: [left.id], teamIds: [], byProject: true }]]);
         expect(exec.calledOnce).to.equal(true);
       });
 
@@ -731,7 +733,7 @@ describe('ProjectKnowledgeBaseService', () => {
         permissionsUrl('kb-1'),
         HttpMethod.DELETE,
         HEADERS,
-        { userIds: [principalId], teamIds: [] },
+        { userIds: [principalId], teamIds: [], byProject: true },
         { timeoutMs: ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS },
       ]);
     });
@@ -747,7 +749,7 @@ describe('ProjectKnowledgeBaseService', () => {
         'team',
       );
 
-      expect(exec.firstCall.args[3]).to.deep.equal({ userIds: [], teamIds: [principalId] });
+      expect(exec.firstCall.args[3]).to.deep.equal({ userIds: [], teamIds: [principalId], byProject: true });
     });
 
     it('treats 404 (the principal never held a KB permission) as success', async () => {
@@ -799,7 +801,7 @@ describe('ProjectKnowledgeBaseService', () => {
         permissionsUrl('kb-1'),
         HttpMethod.DELETE,
         HEADERS,
-        { userIds: [], teamIds: [`all_${ORG_ID}`] },
+        { userIds: [], teamIds: [`all_${ORG_ID}`], byProject: true },
         { timeoutMs: ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS },
       ]);
     });

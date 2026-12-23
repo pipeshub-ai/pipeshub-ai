@@ -1958,6 +1958,41 @@ class TestCreateKbPermissions:
         assert result["updatedUsers"] == ["u3"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("change", ["create_kb_permissions", "update_kb_permission", "remove_kb_permission"])
+    @pytest.mark.parametrize(("hidden", "by_project", "role", "code"), [
+        (True, False, "OWNER", 403),
+        (False, True, "OWNER", 403),
+        # Only somebody with access learns that these are a project's files.
+        (True, False, None, 404),
+        (True, True, "OWNER", None),
+        (False, False, "OWNER", None),
+    ])
+    async def test_only_the_project_changes_who_may_open_its_files(
+        self, service, change: str, hidden: bool, by_project: bool, role: str | None, code: int | None,
+    ) -> None:
+        _setup_kb_owner_resolve(service)
+        graph = service.graph_provider
+        graph.get_user_kb_permission = AsyncMock(return_value=role)
+        graph.get_document = AsyncMock(return_value={"createdBy": "someone", "isHidden": hidden})
+        graph.get_kb_permissions = AsyncMock(return_value={"users": {"gk_u1": "WRITER"}, "teams": {}})
+        graph.count_kb_owners = AsyncMock(return_value=1)
+        graph.create_kb_permissions = AsyncMock(return_value={"success": True, "grantedCount": 0})
+        graph.update_kb_permission = AsyncMock(return_value=True)
+        graph.remove_kb_permission = AsyncMock(return_value=True)
+        args = ["kb1", "requester1", ["u1"], []] + ([] if change == "remove_kb_permission" else ["READER"])
+
+        result = await getattr(service, change)(*args, by_project=by_project)
+
+        writes = [graph.create_kb_permissions, graph.update_kb_permission, graph.remove_kb_permission]
+        if code is None:
+            assert result["success"] is True
+            assert any(w.await_count for w in writes)
+            return
+        assert (result["success"], result["code"]) == (False, code)
+        assert ("project" in result["reason"]) == (code == 403)
+        assert not any(w.await_count for w in writes)
+
+    @pytest.mark.asyncio
     async def test_a_repeat_share_names_no_one(self, service) -> None:
         _setup_kb_owner_resolve(service)
         service.graph_provider.get_kb_permissions = AsyncMock(return_value={
@@ -1984,8 +2019,8 @@ class TestCreateKbPermissions:
 
         assert result["success"] is True
         assert service.update_kb_permission.await_args_list == [
-            call("kb1", "requester1", ["u1"], [], "READER", validate_only=True),
-            call("kb1", "requester1", ["u1"], [], "READER"),
+            call("kb1", "requester1", ["u1"], [], "READER", validate_only=True, by_project=False),
+            call("kb1", "requester1", ["u1"], [], "READER", by_project=False),
         ]
         assert service.graph_provider.create_kb_permissions.await_args.kwargs["user_ids"] == ["gk_u2"]
 
@@ -2002,7 +2037,7 @@ class TestCreateKbPermissions:
             side_effect=lambda **_: order.append("create") or {"success": True, "grantedCount": 1},
         )
         service.update_kb_permission = AsyncMock(
-            side_effect=lambda *a, validate_only=False: order.append("check" if validate_only else "update")
+            side_effect=lambda *a, validate_only=False, **_: order.append("check" if validate_only else "update")
             or {"success": True},
         )
 
@@ -2036,7 +2071,7 @@ class TestCreateKbPermissions:
         service.graph_provider.create_kb_permissions = AsyncMock(return_value={"success": True, "grantedCount": 1})
         failure = {"success": False, "code": 500, "reason": "could not update"}
         service.update_kb_permission = AsyncMock(
-            side_effect=lambda *a, validate_only=False: {"success": True} if validate_only else failure,
+            side_effect=lambda *a, validate_only=False, **_: {"success": True} if validate_only else failure,
         )
 
         with patch(
@@ -2273,7 +2308,7 @@ class TestUpdateKbPermission:
         )
         service.graph_provider.update_kb_permission = AsyncMock(return_value=True)
 
-        result = await service.update_kb_permission("kb1", "req1", ["u1"], [], "WRITER")
+        result = await service.update_kb_permission("kb1", "req1", ["u1"], [], "WRITER", by_project=True)
         assert result["success"] is True
 
     @pytest.mark.asyncio
@@ -2545,7 +2580,7 @@ class TestRemoveKbPermission:
         service.graph_provider.count_kb_owners = AsyncMock(return_value=2)
         service.graph_provider.remove_kb_permission = AsyncMock(return_value=True)
 
-        result = await service.remove_kb_permission("kb1", "req1", ["u1"], [])
+        result = await service.remove_kb_permission("kb1", "req1", ["u1"], [], by_project=True)
         assert result["success"] is True
 
     @pytest.mark.asyncio
@@ -2568,7 +2603,7 @@ class TestRemoveKbPermission:
         )
         service.graph_provider.count_kb_owners = AsyncMock(return_value=1)
 
-        result = await service.remove_kb_permission("kb1", "req1", ["u1"], [])
+        result = await service.remove_kb_permission("kb1", "req1", ["u1"], [], by_project=True)
         assert result["success"] is False
         assert result["code"] == 400
 

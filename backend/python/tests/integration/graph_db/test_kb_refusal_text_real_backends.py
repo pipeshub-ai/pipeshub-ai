@@ -23,6 +23,9 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
+from tests.integration.graph_db.project_files_sharing_support import (
+    check_only_the_project_shares_its_files,
+)
 from tests.integration.kb_org import bound_to_org
 from tests.integration.real_graph import (
     backend_unavailable,
@@ -153,3 +156,7 @@ async def test_an_upload_folder_that_is_not_in_the_knowledge_base_is_not_named(w
         "reason": f"The folder was not found in knowledge base '{w.kb_name}' ({w.kb_id}). "
                   "The folder may not exist or may belong to a different knowledge base.",
     }
+
+
+async def test_only_the_project_shares_its_files(world: _World) -> None:
+    await check_only_the_project_shares_its_files(world.service.graph_provider, world.service, world.org_id)
