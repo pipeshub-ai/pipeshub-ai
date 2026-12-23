@@ -77378,7 +77378,8 @@ paths:
                     or create one when none is linked, and sign every user who stored a record for the
                     instance (a started OAuth flow counts) out of it. On other auth types (except `NONE`)
                     they replace, not merge, the credentials stored on the instance; a value echoed back
-                    masked keeps the stored one, and `null` is read as `{}` and clears them. On a personal
+                    masked keeps the stored one, and `null` is read as `{}` and clears them. A changed server
+                    address also signs every user of the instance out. On a personal
                     instance they replace its stored settings the same way, limited to the setup fields its
                     toolset declares; an OAuth one must keep a client ID and secret.
                   additionalProperties: true
@@ -77414,7 +77415,7 @@ paths:
                       a personal instance was.
                   deauthenticatedUserCount:
                     type: integer
-                    description: Users whose saved authentication was cleared because the OAuth configuration changed.
+                    description: Users whose saved authentication was cleared because the OAuth configuration or the server address changed.
         '400':
           description: |
             The body is not a JSON object (`The request body must be a JSON object.`), or `authConfig` is

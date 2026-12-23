@@ -655,7 +655,12 @@ export function AdminManageActionPanel({
           /* ignore */
         }
       }
-      onNotify?.(t('workspace.actions.manage.saveSuccess'));
+      const signedOut = putRes.deauthenticatedUserCount ?? 0;
+      onNotify?.(
+        signedOut > 0
+          ? t('workspace.actions.manage.saveDeauthNotice', { count: signedOut })
+          : t('workspace.actions.manage.saveSuccess')
+      );
       onSaved();
       onClose();
     } catch (e) {
