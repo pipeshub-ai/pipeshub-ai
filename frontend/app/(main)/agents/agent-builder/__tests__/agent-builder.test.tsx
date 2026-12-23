@@ -7,8 +7,6 @@ import { useToastStore } from '@/lib/store/toast-store';
 import type { AgentFormPayload } from '../types';
 import type { KnowledgeHubAppNode } from '../../types';
 import { clearSessionCache } from '@/lib/api/session-cache';
-import { ApiToolsetsApi } from '../../../workspace/api-toolsets/api';
-import { toolset as apiToolset } from '../../../workspace/api-toolsets/__tests__/fixtures';
 import {
   OWNER_USER_ID,
   agentDetail,
@@ -381,6 +379,9 @@ describe('building a new agent', () => {
   });
 
   it('lists the API actions among the tools', async () => {
+    // Loaded here: above, they would pull in the real config before its mock is in place.
+    const { ApiToolsetsApi } = await import('../../../workspace/api-toolsets/api');
+    const { toolset: apiToolset } = await import('../../../workspace/api-toolsets/__tests__/fixtures');
     useFeatureFlagsStore.setState((s) => ({ flags: { ...s.flags, ENABLE_API_TOOLSETS: true } }));
     const listed = vi.spyOn(ApiToolsetsApi, 'listInstances').mockResolvedValue([apiToolset({ name: 'Ticket desk' })]);
     await renderNewAgent();
