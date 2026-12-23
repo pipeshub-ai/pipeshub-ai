@@ -100,15 +100,13 @@ import {
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
 import { HistorySource } from '../../../../modules/agent-harness/ports/history-source';
-import { JournalEventInput } from '../../../../modules/agent-harness/domain/journal';
 import {
   AccountedConversation,
   EMPTY_LEDGER,
   ImportPlan,
   planSessionImport,
   SessionImportSummary,
-  sessionImportedEvent,
-  historyLabelledEvent,
+  historyEvents,
 } from '../../../../modules/agent-harness/domain/session-import';
 import { SessionImportContent } from '../../../../modules/agent-harness/application/session-import-content';
 import { RunHistoryContent } from '../../../../modules/agent-harness/application/run-history-content';
@@ -669,13 +667,13 @@ export class PgRunAdmissionStore
     });
     let importSummary: SessionImportSummary | undefined;
     if (run.harnessMajor === 2) {
-      let importEvent: JournalEventInput[] | undefined;
+      let importEvent = historyEvents(command);
       if (imported !== null) {
         const stored = await this.importContent.store(run, imported, tx);
-        importEvent = [
-          sessionImportedEvent(imported, stored.ref),
-          historyLabelledEvent(stored.ref, imported.label),
-        ];
+        importEvent = historyEvents(command, {
+          plan: imported,
+          ref: stored.ref,
+        });
         importSummary = {
           upToMessageSeq: imported.upToMessageSeq,
           messages: imported.turns.length,

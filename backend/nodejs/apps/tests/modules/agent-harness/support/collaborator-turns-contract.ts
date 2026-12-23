@@ -31,6 +31,7 @@ import {
 import { NextRunService } from '../../../../src/modules/agent-harness/application/next-run-service';
 import { SessionRoleLookup } from '../../../../src/modules/agent-harness/ports/session-roles';
 import { principalRefFor } from '../../../../src/modules/agent-harness/domain/run-spec';
+import type { SourcesGiven } from '../../../../src/modules/agent-harness/domain/sources-given';
 import { SESSION_ROLES_FEATURE } from '../../../../src/modules/agent-harness/domain/session-audience';
 import {
   joinLabels,
@@ -89,6 +90,8 @@ export function describeCollaboratorTurnsContract(
 
     let records: InMemoryRecordReadAccess;
     let labelCheck: Pick<SharedCitationService, 'passingTurns'>;
+    /** What the earlier answers of the chat used, by who asks; undefined: no check of them is bound. */
+    let givenTo: ((actorId: string) => SourcesGiven) | undefined;
 
     const admission = (): RunAdmissionService =>
       new RunAdmissionService({
@@ -100,6 +103,10 @@ export function describeCollaboratorTurnsContract(
         roles: backend.roles,
         collaboratorTurns: { enabled: async () => enabled },
         turnLabels: labelCheck,
+        senderHistory: () => {
+          const given = givenTo;
+          return given === undefined ? undefined : async ({ actorId }) => ({ given: given(actorId) });
+        },
       });
 
     const send = async (
@@ -175,6 +182,7 @@ export function describeCollaboratorTurnsContract(
       carol = userId();
       records = new InMemoryRecordReadAccess();
       labelCheck = new SharedCitationService(records);
+      givenTo = undefined;
     });
 
     describe('admission as the sender (CA)', () => {
@@ -214,6 +222,40 @@ export function describeCollaboratorTurnsContract(
             .map((message) => message.senderId ?? null);
           expect(senders).to.deep.equal([null, bob]);
         }
+      });
+
+      it("every later turn names the records its own person could open of the earlier answers", async function () {
+        // The in-memory store journals nothing of a chat's earlier turns.
+        if (backend.messages === undefined) this.skip();
+        const first = await sharedSession();
+        await end(first.run);
+        givenTo = (actorId) => ({ recordIds: [`rec-of-${actorId}`], read: ['rec-lacks'], mayLack: ['rec-lacks'], complete: true });
+        const named = async (run: HarnessRun) =>
+          (await backend.journal.readStream(run.orgId, run.sessionId, 0, 200))
+            .filter((event) => event.type === 'x.pipeshub.history.labelled' && event.runId === run.runId)
+            .map((event) => event.data?.['label']);
+        const label = (actorId: string) => ({ complete: false, sources: [{ kind: 'indexed', recordId: `rec-of-${actorId}` }] });
+
+        const again = await send(alice, { sessionId: first.sessionId });
+        expect(await named(again.run)).to.deep.equal([label(alice)]);
+        await end(again.run);
+        const bobs = await send(bob, { sessionId: first.sessionId });
+        expect(await named(bobs.run)).to.deep.equal([label(bob)]);
+        await end(bobs.run);
+        // A `/run` keeps no list on its answer, and the files it writes close with these all the same.
+        const command = await send(alice, {
+          sessionId: first.sessionId,
+          input: {
+            query: '/run ls',
+            recordIds: [],
+            filters: {},
+            attachments: [],
+            model: { chatMode: 'auto' },
+            sandboxCommand: { timeoutS: 60 },
+          } as SubmitDurableRun['input'],
+        });
+        expect(command.run.sourcesGiven).to.equal(undefined);
+        expect(await named(command.run)).to.deep.equal([label(alice)]);
       });
 
       it('CA-3: with the org switch off, a collaborator is refused and nothing is written', async () => {

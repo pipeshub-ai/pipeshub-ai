@@ -13,7 +13,7 @@ from app.services.artifact_registry.access import (
 )
 from app.services.artifact_registry.models import Actor
 
-from .fakes import FakeGraphProvider
+from .fakes import FakeGraphProvider, stored_provenance
 
 ORG = "org-1"
 USER = "user-1"
@@ -58,11 +58,17 @@ class TestAuthorizeReadWrite:
         graph.add_user(USER, key="ukey-1")
         _seed_record(graph, "art-1")
         graph.edges["permission"].append({"from_id": "ukey-1", "to_id": "art-1", "role": "READER"})
+        graph.nodes["artifacts"]["art-1"] = {"provenance": stored_provenance([])}
         policy = AccessPolicy(graph, NoChatContentAccess())
         actor = Actor(org_id=ORG, user_id=USER)
 
         assert (await policy.authorize_read(actor, "art-1"))["_key"] == "art-1"
-        with pytest.raises(AccessDeniedError):
+        with pytest.raises(AccessDeniedError) as refused:
+            await policy.authorize_write(actor, "art-1")
+        assert not isinstance(refused.value, ArtifactNotFoundError)
+
+        graph.nodes["artifacts"]["art-1"] = {"provenance": stored_provenance(None)}
+        with pytest.raises(ArtifactNotFoundError):
             await policy.authorize_write(actor, "art-1")
 
     async def test_missing_record_raises_not_found(self) -> None:

@@ -6,10 +6,12 @@ import {
   MAX_SOURCES_GIVEN,
   parseSourcesGiven,
   sourcesGivenToOthers,
+  sourcesGivenToRun,
   withPicksClosed,
+  withSourcesLeft,
 } from '../../../src/modules/agent-harness/domain/sources-given';
 
-/** What an answer keeps of the sources of the earlier answers its run was given: all of them, or none and unknown. */
+/** What an answer keeps of the sources of the earlier answers its run was given: all of them, or the first and unknown. */
 
 const ids = (count: number, prefix = 'rec') => Array.from({ length: count }, (_, i) => `${prefix}-${i}`);
 
@@ -29,19 +31,26 @@ describe('the sources of the earlier answers an answer was given', () => {
     expect(joinSourcesGiven([{ recordIds: ['a'], complete: true }, { recordIds: [], complete: false }]).complete).to.equal(false);
   });
 
-  it('past the cap none is kept, and that is said; unknown to everyone else, and to all where something unnamed is among them', () => {
+  it('past the cap the first are kept, and that is said; unknown to everyone else, and to all where something unnamed is among them', () => {
     expect(joinSourcesGiven([{ recordIds: ids(MAX_SOURCES_GIVEN), complete: true }]).complete).to.equal(true);
-    expect(joinSourcesGiven([{ recordIds: ids(MAX_SOURCES_GIVEN + 1), complete: true }])).to.deep.equal({
-      recordIds: [],
+    const over = joinSourcesGiven([{ recordIds: ids(MAX_SOURCES_GIVEN + 1), read: ['x'], complete: true }]);
+    expect(over).to.deep.equal({
+      recordIds: ids(MAX_SOURCES_GIVEN + 1).sort().slice(0, MAX_SOURCES_GIVEN),
+      read: ['x'],
       readCut: true,
       tooMany: true,
       complete: false,
     });
-    const over = joinSourcesGiven([{ recordIds: ids(MAX_SOURCES_GIVEN + 1), complete: true }]);
+    // A file made of them still closes with those that are kept, the used ones first.
+    expect(sourcesGivenToRun(over)).to.deep.equal({ recordIds: [...over.recordIds, 'x'], complete: false });
     // The next answer keeps saying so, beside what it can still name.
-    expect(joinSourcesGiven([over, { recordIds: ['a'], complete: true }])).to.deep.equal({ recordIds: ['a'], readCut: true, tooMany: true, complete: false });
+    const next = joinSourcesGiven([{ recordIds: [], readCut: true, tooMany: true, complete: false }, { recordIds: ['a'], complete: true }]);
+    expect(next).to.deep.equal({ recordIds: ['a'], readCut: true, tooMany: true, complete: false });
+    expect(joinSourcesGiven([over, { recordIds: ['a'], complete: true }])).to.include({ tooMany: true, complete: false });
     expect(parseSourcesGiven(JSON.parse(JSON.stringify(over)))).to.deep.equal(over);
-    expect(sourcesGivenToOthers(over)).to.deep.equal({ recordIds: [], complete: false });
+    const others = sourcesGivenToOthers(over)!;
+    expect(others).to.not.have.property('tooMany');
+    expect(others.complete).to.equal(false);
     for (const parts of [
       [over, { recordIds: [], complete: false }],
       [{ recordIds: ids(MAX_SOURCES_GIVEN + 1), complete: false }],
@@ -50,9 +59,47 @@ describe('the sources of the earlier answers an answer was given', () => {
   });
 
   it('too many that count for others only: unknown to others, still known to the asker', () => {
-    const cut = joinSourcesGiven([{ recordIds: ['a'], read: ids(MAX_READ_GIVEN + 1, 'read'), complete: true }]);
-    expect(cut).to.deep.equal({ recordIds: ['a'], readCut: true, complete: true });
-    expect(sourcesGivenToOthers(cut)).to.deep.include({ recordIds: ['a'], complete: false });
+    const read = ids(MAX_READ_GIVEN + 1, 'read');
+    const cut = joinSourcesGiven([{ recordIds: ['a'], read, complete: true }]);
+    expect(cut).to.deep.equal({ recordIds: ['a'], read: read.sort().slice(0, MAX_READ_GIVEN), readCut: true, complete: true });
+    expect(sourcesGivenToOthers(cut)).to.deep.equal({ recordIds: ['a', ...cut.read!].sort(), complete: false });
+    // What the asker could open is kept before what they may not.
+    const last = joinSourcesGiven([{ recordIds: [], read: [...read, 'zz'], mayLack: read, complete: true }]);
+    expect(last.read).to.include('zz').and.have.length(MAX_READ_GIVEN);
+    expect(last.mayLack).to.have.length(MAX_READ_GIVEN - 1);
+  });
+
+  it('something unnamed beside them drops none of what is named', () => {
+    const joined = joinSourcesGiven([{ recordIds: [], read: ['r'], complete: true }, { recordIds: [], readCut: true, complete: true }]);
+    expect(joined).to.deep.equal({ recordIds: [], read: ['r'], readCut: true, complete: true });
+    expect(sourcesGivenToRun(joined)).to.deep.equal({ recordIds: ['r'], complete: false });
+  });
+
+  it('what the asker may not have been able to open is told apart, unless another answer shows that they could', () => {
+    const agents = { recordIds: [], read: ['r'], mayLack: ['r'], complete: true };
+    expect(sourcesGivenToRun(joinSourcesGiven([agents]))).to.deep.equal({ recordIds: ['r'], mayLack: ['r'], complete: true });
+    for (const own of [{ recordIds: [], read: ['r'], complete: true }, { recordIds: ['r'], complete: true }])
+      expect(sourcesGivenToRun(joinSourcesGiven([agents, own]))).to.deep.equal({ recordIds: ['r'], complete: true });
+    expect(parseSourcesGiven(joinSourcesGiven([agents]))).to.deep.equal(agents);
+    // An answer a regeneration leaves may be one they have lost.
+    expect(sourcesGivenToRun(withSourcesLeft({ recordIds: ['a'], complete: true }, { recordIds: ['b'], complete: true }))).to.deep.equal({
+      recordIds: ['a', 'b'],
+      mayLack: ['b'],
+      complete: true,
+    });
+  });
+
+  it('a file is told that all is named where the AI backend said so, and only then; readers of the answer are not', () => {
+    const code = { recordIds: ['a'], readCut: true as const, namesAll: true as const, complete: true };
+    expect(sourcesGivenToRun(joinSourcesGiven([code]))).to.deep.equal({ recordIds: ['a'], complete: true });
+    expect(parseSourcesGiven(joinSourcesGiven([code]))).to.deep.equal(code);
+    expect(sourcesGivenToRun(joinSourcesGiven([code, { recordIds: [], readCut: true, complete: true }])).complete).to.equal(false);
+    // Another person's next turn: the answers stay unconfirmed for them, a file of what they were shown does not.
+    const others = sourcesGivenToOthers(code)!;
+    expect(others.complete).to.equal(false);
+    expect(sourcesGivenToRun(others).complete).to.equal(true);
+    const many = joinSourcesGiven([{ ...code, recordIds: ids(MAX_SOURCES_GIVEN + 1) }]);
+    expect(sourcesGivenToRun(many).complete).to.equal(false);
   });
 
   it('keeps what a service agent read by agent, for the chat; a copy for someone else asks nothing of the agent', () => {
@@ -78,6 +125,8 @@ describe('the sources of the earlier answers an answer was given', () => {
     const later = by({ sourcesGivenThrough: 0 });
     expect(later).to.deep.equal({ recordIds: ['a'], read: ['b'], readCut: true, tooMany: true, complete: false });
     expect(sourcesGivenToOthers(later)).to.deep.equal({ recordIds: ['a', 'b'], complete: false });
+    // Nor are all of them named for a file made from it.
+    expect(by({ sourcesGiven: { ...sourcesGiven, namesAll: true }, sourcesGivenThrough: 0 })).to.not.have.property('namesAll');
     // Unknown to its asker too where it was before.
     expect(by({ sourcesGiven: { recordIds: [], complete: false }, sourcesGivenThrough: 0 })).to.not.have.property('tooMany');
     // The pinned turns are what its run got; a command from before the check said how far it read is left as it is.
@@ -89,6 +138,15 @@ describe('the sources of the earlier answers an answer was given', () => {
   it('a copy for someone else is judged by all of it', () => {
     expect(sourcesGivenToOthers({ recordIds: ['a'], read: ['b'], complete: true })).to.deep.equal({ recordIds: ['a', 'b'], complete: true });
     expect(sourcesGivenToOthers(undefined)).to.equal(undefined);
+  });
+
+  it('a run is told every record of them, used or only read, and that not all are named', () => {
+    expect(sourcesGivenToRun({ recordIds: ['b'], urls: ['https://a.test'], picked: ['kb'], read: ['a', 'b'], complete: true })).to.deep.equal({
+      recordIds: ['b', 'a'],
+      complete: true,
+    });
+    expect(sourcesGivenToRun({ recordIds: ['a'], readCut: true, complete: true })).to.deep.equal({ recordIds: ['a'], complete: false });
+    expect(sourcesGivenToRun({ recordIds: ['a'], complete: false })).to.deep.equal({ recordIds: ['a'], complete: false });
   });
 
   it('a picked source closed to the asker as they asked: kept apart, and one like any other for everyone else', () => {

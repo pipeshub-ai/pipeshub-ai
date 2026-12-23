@@ -1,0 +1,95 @@
+"""A file made in a chat follows its reader's present access to what it was made from, on Neo4j and ArangoDB, through
+the real registry. The PostgreSQL twin is postgres/test_artifact_source_access_pg.py; the cases are in
+artifact_source_access_support.py.
+
+Runs in backend-matrix on both graph jobs. Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL,
+ARANGO_IT_PASSWORD; without them each case skips.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import uuid
+from functools import partial
+from typing import TYPE_CHECKING
+
+import pytest
+
+from tests.integration.graph_db import artifact_source_access_support as cases
+from tests.integration.graph_db.authenticator_link_support import failing
+from tests.integration.real_graph import (
+    backend_unavailable,
+    connect_arango,
+    connect_neo4j,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+
+ARANGO_DB = "artifact_source_access_it"
+
+logger = logging.getLogger("artifact-source-access-it")
+
+
+@pytest.fixture(params=["neo4j", "arango"])
+async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[cases.SourceWorld]:
+    async with contextlib.AsyncExitStack() as cleanup:
+        try:
+            graph = await (connect_neo4j(logger, monkeypatch) if request.param == "neo4j" else connect_arango(logger, ARANGO_DB))
+        except Exception as exc:
+            backend_unavailable(request.param, exc)
+        if (disconnect := getattr(graph, "disconnect", None)) is not None:
+            cleanup.push_async_callback(disconnect)
+        run = uuid.uuid4().hex[:10]
+        w = cases.SourceWorld(graph, f"org-artsrc-{run}", run, monkeypatch)
+
+        async def remove() -> None:
+            for collection, keys in w.seeded().items():
+                with contextlib.suppress(Exception):
+                    await graph.delete_nodes_and_edges(keys, collection)
+
+        cleanup.push_async_callback(remove)      # before seeding: a seed that fails partway is cleaned up too
+        await w.seed(with_foreign=True)
+        yield w
+
+
+def _owner_read_fails(w: cases.SourceWorld) -> contextlib.AbstractContextManager[None]:
+    """The single-edge read fails below the provider, where its own error handling runs."""
+    if hasattr(w.graph, "http_client"):
+        return failing(w.graph.http_client, "execute_aql", when=lambda query, *_a, **_k: "FILTER edge._from == @from_node" in query)
+    return failing(w.graph.client, "execute_query", when=lambda query, *_a, **_k: "properties(r) AS r" in query)
+
+
+async def test_the_maker_loses_the_file_with_its_source_and_gets_it_back(world: cases.SourceWorld) -> None:
+    await cases.the_maker_loses_the_file_with_its_source_and_gets_it_back(world)
+
+
+async def test_a_reader_is_judged_by_their_own_access(world: cases.SourceWorld) -> None:
+    await cases.a_reader_is_judged_by_their_own_access(world)
+
+
+async def test_a_file_of_unknown_sources_is_the_maker_s_while_the_named_ones_open(world: cases.SourceWorld) -> None:
+    await cases.a_file_of_unknown_sources_is_the_maker_s_while_the_named_ones_open(world)
+
+
+async def test_a_reader_is_given_what_is_known_to_have_no_source_and_not_what_is_unknown(world: cases.SourceWorld) -> None:
+    await cases.a_reader_is_given_what_is_known_to_have_no_source_and_not_what_is_unknown(world)
+
+
+async def test_a_record_of_another_organization_opens_nothing(world: cases.SourceWorld) -> None:
+    await cases.a_record_of_another_organization_opens_nothing(world)
+
+
+async def test_the_files_page_follows_the_same_rule(world: cases.SourceWorld) -> None:
+    await cases.the_files_page_follows_the_same_rule(world)
+
+
+async def test_a_source_lost_while_the_run_works_is_named_and_a_deleted_one_is_not(world: cases.SourceWorld) -> None:
+    await cases.a_source_lost_while_the_run_works_is_named_and_a_deleted_one_is_not(world)
+
+
+async def test_a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(world: cases.SourceWorld) -> None:
+    await cases.a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(world, partial(_owner_read_fails, world))

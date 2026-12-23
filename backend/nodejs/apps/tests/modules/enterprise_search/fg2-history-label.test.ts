@@ -54,6 +54,21 @@ describe('FG2: the history label today\'s loop decides from', () => {
     }
   });
 
+  it('the request says which records the answers in the history used, for agent and assistant turns alike', () => {
+    for (const target of [{ kind: 'assistant' as const }, { kind: 'agent' as const, agentKey: 'agent-1' }]) {
+      const context = { previousConversations: [{ role: 'user_query', content: 'q1' }], isNewConversation: false };
+      const told = buildAiChatRequest(target, { query: 'q' }, { ...context, sourcesGiven: { recordIds: ['r2'], read: ['r1'], complete: true } });
+      // What the answers used goes first: it is kept where there are too many.
+      expect(told.payload['sourcesGiven']).to.deep.equal({ recordIds: ['r2', 'r1'], complete: true });
+      // A connector action's result names no record: said, not left out.
+      const cut = buildAiChatRequest(target, { query: 'q' }, { ...context, sourcesGiven: { recordIds: [], readCut: true, complete: true } });
+      expect(cut.payload['sourcesGiven']).to.deep.equal({ recordIds: [], complete: false });
+      expect(buildAiChatRequest(target, { query: 'q', sourcesGiven: { recordIds: [], complete: true } }, context).payload).not.to.have.property(
+        'sourcesGiven',
+      );
+    }
+  });
+
   it('HL-9 a message written this request never sends its label to a client', () => {
     const doc = new ChatSessionMessage({ messageType: 'bot_response', content: 'a', label: PRIVATE, seq: 1 });
     expect(doc.get('label')).to.deep.equal(PRIVATE);

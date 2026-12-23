@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
+import { sourcesGivenToRun } from '../../agent-harness/domain/sources-given';
 import { outsideUnit } from '../../../libs/db/uow';
 import {
   CITED_RECORDS_MAX,
@@ -3389,6 +3390,9 @@ async function regenerateAnswersInternal(
         storedQuery(userQuery),
       previousConversations: previousConversations || [],
       historyLabel: historyLabel(regenHistory),
+      ...(turnRun.sourcesGiven !== undefined && {
+        sourcesGiven: sourcesGivenToRun(turnRun.sourcesGiven),
+      }),
       filters: req.body.filters || {},
       // The files of the question being asked: the edit's, else those stored with it.
       attachments:

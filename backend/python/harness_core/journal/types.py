@@ -230,6 +230,8 @@ class InputArtifactRef:
 APPROVAL_REASONS: Final = "approval_reasons"  # interaction.explained for the flow rule and an engine's default, hence conversation grants
 APPROVAL_RULE_LAYERS: Final = "approval_rule_layers"  # interaction.explained naming the rule's layer, and a layer's own rules (QA6-F6)
 CHILD_LABELS: Final = "child_labels"  # a child request carrying its parent's label
+# A label saying whether its sources may leave reads out (unnamedReads), in a child request or skillLabels; else no label
+LABEL_UNNAMED_READS: Final = "label_unnamed_reads"
 CHILD_GRANTS: Final = "child_grants"  # a child request carrying the conversation grants its parent holds (FLOWASK)
 CHILD_TASKS: Final = "child_tasks"  # a child request carrying its task's parts, kept for the job's brief (BGUI-10)
 CHILD_MCP_PINS: Final = "child_mcp_pins"  # a child request carrying its parent's first-use MCP pins (R31HOT2, D-LAZY-5)
@@ -479,6 +481,7 @@ __all__ = [
     "EXTERNAL_POLICY_ASKS",
     "KNOWLEDGE_EXPORTS",
     "SKILL_LABELS",
+    "LABEL_UNNAMED_READS",
     "APPROVAL_RULE_LAYERS",
     "COMMAND_ACTIVITY",
     "CONTEXT_COMPACTED",

@@ -1,5 +1,5 @@
 """`ArtifactViewerAccess` (SS0): a reader who does not own an artifact sees it only
-when its provenance is known and every source in it is readable by them."""
+while one of its versions is known to be made from records that are all readable by them."""
 
 from __future__ import annotations
 
@@ -13,33 +13,29 @@ from app.models.entities import RecordType
 from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.viewer_access import (
     ArtifactViewerAccess,
-    RecordedProvenance,
     artifact_viewer_access,
     is_artifact_record,
 )
 from app.services.graph_db.interface.record_access import RECORD_ACCESS_METHODS
 from tests.support.record_access import InMemoryRecordAccess
 
+from .fakes import stored_provenance
+
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Collection, Mapping
 
 VIEWER = Actor(org_id="org-1", user_id="u-viewer")
 OWNER = Actor(org_id="org-1", user_id="u-owner")
 
 
-class KnownProvenance:
-    def __init__(self, sources: Mapping[str, frozenset[str] | None]) -> None:
-        self.sources = dict(sources)
-        self.asked: list[list[str]] = []
-
-    async def sources_of(self, org_id: str, artifact_ids: Sequence[str]) -> Mapping[str, frozenset[str] | None]:
-        self.asked.append(list(artifact_ids))
-        return {aid: self.sources.get(aid) for aid in artifact_ids}
-
-
 class Graph:
-    def __init__(self, *, fail: bool = False) -> None:
+    """`sources`: what the one version of each artifact is known to be made from; an artifact it leaves out is as those
+    from before that was recorded."""
+
+    def __init__(self, sources: Mapping[str, Collection[str] | None] | None = None, *, fail: bool = False) -> None:
         self.fail = fail
+        self.sources = dict(sources or {})
+        self.artifacts_read: list[list[str]] = []
         self.records: dict[str, Any] = {
             "art-1": SimpleNamespace(id="art-1", org_id="org-1", record_type=RecordType.ARTIFACT),
             "art-2": SimpleNamespace(id="art-2", org_id="org-1", record_type=RecordType.ARTIFACT),
@@ -77,88 +73,65 @@ class Graph:
         # Every user here is org-1's; a lookup bound to another org finds none.
         return {"_key": f"key-{user_id}"} if org_id in (None, "org-1") else None
 
-    async def get_edge(self, **kw: str) -> dict[str, str] | None:
-        role = self.edges.get((kw["from_id"], kw["to_id"]))
+    async def get_edge(self, *, from_id: str, to_id: str, **_: object) -> dict[str, str] | None:
+        role = self.edges.get((from_id, to_id))
         return {"role": role} if role else None
 
-    async def get_document(self, doc_id: str, collection: str) -> dict | None:
-        """No artifact here has recorded provenance (the legacy paths record none)."""
-        return None
+    async def get_nodes_by_field_in(self, _collection: str, _field: str, ids: list[str], **_: object) -> list[dict]:
+        self.artifacts_read.append(list(ids))
+        return [
+            {"id": aid, "provenance": stored_provenance(None if made is None else sorted(made))}
+            for aid, made in self.sources.items() if aid in ids
+        ]
 
 
 @pytest.mark.asyncio
-async def test_unknown_provenance_is_unresolved_without_any_acl_check() -> None:
+@pytest.mark.parametrize("sources", [{}, {"art-1": None}], ids=["nothing-recorded", "recorded-as-unknown"])
+async def test_unknown_provenance_is_unresolved_without_any_acl_check(sources: dict[str, None]) -> None:
     """AV-1."""
-    graph = Graph()
-    access = ArtifactViewerAccess(graph, KnownProvenance({}))
-
-    assert await access.decide(VIEWER, ["art-1"]) == {"art-1": "unresolved"}
+    graph = Graph(sources)
+    assert await ArtifactViewerAccess(graph).decide(VIEWER, ["art-1"]) == {"art-1": "unresolved"}
     assert graph.acl_checks == []
 
 
 @pytest.mark.asyncio
 async def test_known_provenance_readable_denied_and_empty() -> None:
     """AV-2, AV-3, AV-4: one batch for every source."""
-    graph = Graph()
-    access = ArtifactViewerAccess(
-        graph,
-        KnownProvenance({
-            "art-1": frozenset({"kb-open"}),
-            "art-2": frozenset({"kb-open", "kb-closed"}),
-        }),
-    )
+    graph = Graph({"art-1": ["kb-open"], "art-2": ["kb-open", "kb-closed"]})
+    access = ArtifactViewerAccess(graph)
 
     assert await access.decide(VIEWER, ["art-1", "art-2"]) == {"art-1": "readable", "art-2": "denied"}
     assert sorted(graph.acl_checks) == ["kb-closed", "kb-open"]
 
-    empty = ArtifactViewerAccess(Graph(), KnownProvenance({"art-1": frozenset()}))
-    assert await empty.decide(VIEWER, ["art-1"]) == {"art-1": "readable"}
+    assert await ArtifactViewerAccess(Graph({"art-1": []})).decide(VIEWER, ["art-1"]) == {"art-1": "readable"}
 
 
 @pytest.mark.asyncio
 async def test_missing_other_org_and_non_artifact_ids_are_unresolved() -> None:
     """AV-5: a record that is not an artifact is not decided as one."""
-    provenance = KnownProvenance({"art-other-org": frozenset(), "kb-open": frozenset()})
-    access = ArtifactViewerAccess(Graph(), provenance)
+    graph = Graph({"art-other-org": [], "kb-open": []})
 
-    decided = await access.decide(VIEWER, ["nope", "art-other-org", "kb-open", "", "nope"])
+    decided = await ArtifactViewerAccess(graph).decide(VIEWER, ["nope", "art-other-org", "kb-open", "", "nope"])
 
     assert decided == {"nope": "unresolved", "art-other-org": "unresolved", "kb-open": "unresolved"}
-    assert provenance.asked == []
+    assert graph.artifacts_read == []
 
 
 @pytest.mark.asyncio
 async def test_graph_failure_propagates() -> None:
     """AV-6."""
     with pytest.raises(ConnectionError):
-        await ArtifactViewerAccess(Graph(fail=True), KnownProvenance({})).decide(VIEWER, ["art-1"])
+        await ArtifactViewerAccess(Graph(fail=True)).decide(VIEWER, ["art-1"])
 
 
 @pytest.mark.asyncio
-async def test_production_provenance_is_unknown_for_every_artifact(caplog: pytest.LogCaptureFixture) -> None:
-    """AV-7 (P3.5: production reads recorded provenance): an artifact without any stays hidden."""
-    assert await RecordedProvenance(Graph()).sources_of("org-1", ["a", "b"]) == {"a": None, "b": None}
+async def test_the_log_line_counts_and_names_no_artifact(caplog: pytest.LogCaptureFixture) -> None:
+    """AV-7."""
     caplog.set_level(logging.INFO, logger="app.services.artifact_registry.viewer_access")
-
-    assert await artifact_viewer_access(Graph()).decide(VIEWER, ["art-1", "art-2"]) == {
-        "art-1": "unresolved",
-        "art-2": "unresolved",
-    }
+    _ = await artifact_viewer_access(Graph()).decide(VIEWER, ["art-1", "art-2"])
     line = next(r.getMessage() for r in caplog.records if "artifacts.viewer_access_checked" in r.getMessage())
-    assert "requested=2" in line and "unknownProvenance=2" in line
+    assert "requested=2" in line and "unresolved=2" in line
     assert "art-1" not in line
-
-
-@pytest.mark.asyncio
-async def test_may_stream_owner_always_reader_only_by_provenance() -> None:
-    """AV-11, AV-12 at the authority: a READER edge alone never streams an artifact."""
-    graph = Graph()
-    unknown = artifact_viewer_access(graph)
-    assert await unknown.may_stream(OWNER, "art-1") is True
-    assert await unknown.may_stream(VIEWER, "art-1") is False
-
-    known = ArtifactViewerAccess(graph, KnownProvenance({"art-1": frozenset({"kb-open"})}))
-    assert await known.may_stream(VIEWER, "art-1") is True
 
 
 def test_is_artifact_record_reads_typed_and_raw_records() -> None:
@@ -169,10 +142,10 @@ def test_is_artifact_record_reads_typed_and_raw_records() -> None:
 
 
 @pytest.mark.asyncio
-async def test_decide_shows_the_owner_their_own_artifact_whatever_its_provenance() -> None:
-    """The batch check a conversation read makes (`/records/access`) agrees with `may_stream`: the artifact's owner
-    (whoever asked the run that made it) always sees it, even in a chat someone else owns and with provenance unknown
-    or a source they no longer read. Anyone else still goes by provenance, and a READER edge alone shows nothing."""
+async def test_decide_shows_the_owner_their_own_artifact_when_its_provenance_is_unknown() -> None:
+    """The batch check a conversation read makes (`/records/access`) answers as the file's own routes: the artifact's
+    owner (whoever asked the run that made it) sees one nothing is recorded of, even in a chat someone else owns, and
+    one made from a record they can't open is closed to them as to anyone. A READER edge alone shows nothing."""
     graph = Graph()
     graph.edges[("key-u-owner", "art-2")] = "OWNER"
     unknown = artifact_viewer_access(graph)
@@ -184,6 +157,8 @@ async def test_decide_shows_the_owner_their_own_artifact_whatever_its_provenance
     }
     assert await unknown.decide(VIEWER, ["art-1", "art-2"]) == {"art-1": "unresolved", "art-2": "unresolved"}
 
-    closed = ArtifactViewerAccess(graph, KnownProvenance({"art-1": frozenset({"kb-closed"})}))
-    assert await closed.decide(OWNER, ["art-1"]) == {"art-1": "readable"}
-    assert await closed.decide(VIEWER, ["art-1"]) == {"art-1": "denied"}
+    closed = Graph({"art-1": ["kb-closed"]})
+    assert await ArtifactViewerAccess(closed).decide(OWNER, ["art-1"]) == {"art-1": "denied"}
+    closed.acl.add(("u-owner", "kb-closed"))
+    assert await ArtifactViewerAccess(closed).decide(OWNER, ["art-1"]) == {"art-1": "readable"}
+    assert await ArtifactViewerAccess(closed).decide(VIEWER, ["art-1"]) == {"art-1": "denied"}

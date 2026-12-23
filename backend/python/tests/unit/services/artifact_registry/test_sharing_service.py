@@ -53,6 +53,10 @@ class FakeGraph:
             return next((u for u in self.users.values() if u["_key"] == key), None)
         return None
 
+    async def get_nodes_by_field_in(self, collection, field_name, field_values, **_) -> list[dict]:
+        found = collection == CollectionNames.ARTIFACTS.value and ARTIFACT_ID in field_values
+        return [{"_key": ARTIFACT_ID, **self.artifact}] if found else []
+
     async def get_user_by_user_id(self, user_id, org_id=None, *, raise_on_error=False) -> dict | None:
         return self.users.get(user_id)
 

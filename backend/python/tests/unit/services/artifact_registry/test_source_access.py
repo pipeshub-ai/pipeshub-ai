@@ -1,0 +1,1060 @@
+"""A version of an artifact is given only to someone who can open what it was made from now, its owner included.
+
+Each path that gives an artifact's bytes, name or existence is asked before and after the reader loses a source, with
+the same world: the real registry, gallery, sharing, copier, viewer access and record routes over the in-memory graph.
+"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import HTTPException
+from fastapi.responses import Response
+
+from app.agents.actions.artifacts.artifacts import ArtifactManager
+from app.config.constants.arangodb import CollectionNames, Connectors
+from app.models.entities import ArtifactType, LifecycleStatus, RecordType
+from app.modules.agents.privacy.sources_read import sources_read_of_state
+from app.modules.authz.chat_content_access import (
+    SERVED_VERSION,
+    NoChatContentAccess,
+    resolve_read_access,
+)
+from app.services.artifact_registry.access import AccessPolicy, ArtifactNotFoundError
+from app.services.artifact_registry.copies import ArtifactCopier, CopyRequest
+from app.services.artifact_registry.gallery import (
+    ArtifactGalleryService,
+    ArtifactListQuery,
+)
+from app.services.artifact_registry.models import (
+    Actor,
+    ArtifactProvenance,
+    ArtifactVersionPin,
+)
+from app.services.artifact_registry.registry import ArtifactRegistryService
+from app.services.artifact_registry.sharing import ArtifactSharingService
+from app.services.artifact_registry.source_access import withheld_versions
+from app.services.artifact_registry.viewer_access import artifact_viewer_access
+from app.services.record_content.authorizer import TieredRecordAuthorizer
+from app.services.record_content.models import RecordAccessDeniedError
+from tests.support.knowledge_publications import (
+    DISCLOSED_READS,
+    NOW,
+    FailingReads,
+    publications_over,
+    publish,
+)
+
+from .fakes import FakeBlobStore, FakeGraphProvider
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Awaitable, Iterator
+
+    from app.harness.knowledge.service import KnowledgePublications
+
+ORG = "org-1"
+MAKER = Actor(org_id=ORG, user_id="maker")
+READER = Actor(org_id=ORG, user_id="reader")
+ADMIN = Actor(org_id=ORG, user_id="admin")
+CHAT = "conv-1"
+RECORDS = CollectionNames.RECORDS.value
+ARTIFACTS = CollectionNames.ARTIFACTS.value
+PERMISSION = CollectionNames.PERMISSION.value
+
+
+class _Graph(FakeGraphProvider):
+    """The fake with the gallery's two queries, answered from its own nodes and edges."""
+
+    def _row(self, user_key: str, org_id: str, artifact_id: str) -> dict | None:
+        record = self.nodes[RECORDS].get(artifact_id)
+        edge = next((e for e in self.edges[PERMISSION] if (e["from_id"], e["to_id"]) == (user_key, artifact_id)), None)
+        if not record or record.get("orgId") != org_id or record.get("isDeleted") or not edge:
+            return None
+        return {
+            **record, "id": artifact_id, "artifactDoc": self.nodes[ARTIFACTS].get(artifact_id) or {},
+            "permission": {"role": edge.get("role"), "type": "USER"},
+        }
+
+    async def get_artifact_detail(self, user_key: str, org_id: str, artifact_id: str) -> dict | None:
+        return self._row(user_key, org_id, artifact_id)
+
+    async def list_accessible_artifacts(
+        self, user_id: str, org_id: str, *, search: str | None = None, **_: object,
+    ) -> tuple[list[dict], dict[str, int]]:
+        rows = [row for aid in list(self.nodes[ARTIFACTS]) if (row := self._row(user_id, org_id, aid))]
+        rows = [row for row in rows if (search or "").lower() in str(row["artifactDoc"].get("name") or row["recordName"]).lower()]
+        mine = sum(row["permission"]["role"] == "OWNER" for row in rows)
+        return rows, {"mine": mine, "shared": len(rows) - mine}
+
+
+class World:
+    def __init__(self) -> None:
+        self.graph = _Graph()
+        self.blob = FakeBlobStore()
+        for user in ("maker", "reader"):
+            self.graph.add_user(user)
+            self.graph.access.user(user, ORG)
+        self.graph.add_record("src", org_id=ORG, readers=("maker", "reader"))
+        self.graph.add_record("other", org_id=ORG, readers=("maker", "reader"))
+        self.registry = ArtifactRegistryService(self.graph, self.blob)
+        self.gallery = ArtifactGalleryService(self.graph, NoChatContentAccess())
+        self.sharing = ArtifactSharingService(self.graph, None)
+        self.copier = ArtifactCopier(self.registry, self.graph)
+        self.viewer = artifact_viewer_access(self.graph)
+
+    async def make(
+        self, sources: list[str] | None, *, name: str = "report.md", content: bytes = b"v1", recorded: bool = True,
+        **provenance: Any,  # noqa: ANN401
+    ) -> str:
+        """`name` registered as the maker's (a new version when it is there already), made from `sources`."""
+        made, _ = await self.registry.register_output(
+            actor=MAKER, name=name, artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown",
+            content=content, conversation_id=CHAT,
+        )
+        self.graph.access.grant(made.artifact_id, user="maker", role="OWNER")
+        if recorded:
+            await self.record(made.artifact_id, made.version, sources, **provenance)
+        return made.artifact_id
+
+    async def record(self, artifact_id: str, version: int, sources: list[str] | None, **more: Any) -> None:  # noqa: ANN401
+        await self.registry.record_derivation(
+            output_artifact_id=artifact_id, output_version=version,
+            provenance=ArtifactProvenance(version=0, run_id="run-1", task_id="t", source_record_ids=sources, **more),
+        )
+
+    async def give(self, artifact_id: str, user_id: str = "reader") -> None:
+        """A READER edge on the artifact, as a share writes it."""
+        await self.graph.batch_create_edges([{
+            "from_id": user_id, "from_collection": "users", "to_id": artifact_id, "to_collection": RECORDS,
+            "role": "READER", "type": "USER",
+        }], PERMISSION)
+        self.graph.access.grant(artifact_id, user=user_id)
+
+    def lose(self, record_id: str = "src", user_id: str = "maker") -> None:
+        self.graph.access.revoke(record_id, user=user_id)
+
+    def restore(self, record_id: str = "src", user_id: str = "maker") -> None:
+        self.graph.access.grant(record_id, user=user_id)
+
+    async def content(self, artifact_id: str, actor: Actor = MAKER, version: int | None = None) -> bytes:
+        return await self.registry.get_content(actor=actor, artifact_id=artifact_id, version=version)
+
+    async def opens(self, artifact_id: str, actor: Actor = MAKER, version: int | None = None) -> bool:
+        try:
+            _ = await self.content(artifact_id, actor, version)
+        except ArtifactNotFoundError:
+            return False
+        return True
+
+
+@pytest.fixture
+def world() -> Iterator[World]:
+    w = World()
+
+    async def fetch(*, org_id: str, storage_document_id: str, version: int | None = None, **_: object) -> bytes:
+        return await w.blob.get_buffer(org_id, storage_document_id, version)
+
+    with patch("app.agents.actions.util.blob_staging.fetch_blob_bytes", new=fetch):
+        yield w
+
+
+# ---- the record routes ----
+
+
+async def _stream(world: World, artifact_id: str, user_id: str = "maker", version: int | None = None) -> tuple[bytes, int | None]:
+    """The stream route's bytes, and the version it asked the content for."""
+    from app.connectors.api import router
+
+    doc = world.graph.nodes[RECORDS][artifact_id]
+    record = SimpleNamespace(
+        id=artifact_id, org_id=doc["orgId"], record_name=doc["recordName"], record_type=RecordType.ARTIFACT,
+        mime_type="text/markdown", connector_name=Connectors.CODING_SANDBOX, connector_id="c",
+        external_record_id=doc["externalRecordId"], version=doc.get("version"),
+    )
+    world.graph.get_record_by_id = AsyncMock(return_value=record)
+    world.graph.nodes[CollectionNames.ORGS.value][ORG] = {"_key": ORG}
+    request = MagicMock()
+    user = {"userId": user_id, "orgId": ORG, "role": "admin" if user_id == ADMIN.user_id else "member"}
+    request.state.user.get = lambda key, default=None: user.get(key, default)
+    served = AsyncMock(return_value=Response(content=b"bytes"))
+    with (
+        patch.object(router, "_resolve_record_content_response", served),
+        patch.object(router, "refuse_hidden_demo_record", AsyncMock()),
+        patch.object(router, "refuse_outside_connection", AsyncMock()),
+        patch.object(router, "_publication_raw_read", AsyncMock(side_effect=HTTPException(404, "Record not found"))),
+    ):
+        answer = await router.stream_record(
+            request, artifact_id, convertTo=None, version=version, graph_provider=world.graph, config_service=AsyncMock(),
+        )
+    return answer.body, served.await_args.kwargs.get("version")
+
+
+async def test_the_record_stream_answers_as_for_a_record_that_is_not_there(world: World) -> None:
+    report = await world.make(["src"])
+    assert (await _stream(world, report))[0] == b"bytes"
+    world.lose()
+    with pytest.raises(HTTPException) as refused:
+        await _stream(world, report)
+    assert (refused.value.status_code, refused.value.detail) == (404, "Record not found")
+    world.restore()
+    assert (await _stream(world, report))[0] == b"bytes"
+
+
+async def test_the_stream_serves_the_newest_version_still_open_and_refuses_the_closed_one(world: World) -> None:
+    report = await world.make(["other"])
+    _ = await world.make(["src"], content=b"v2")
+    world.lose()
+    assert (await _stream(world, report))[1] == 1
+    with pytest.raises(HTTPException):
+        await _stream(world, report, version=2)
+
+
+async def test_record_details_the_check_of_every_record_route(world: World) -> None:
+    """`resolve_read_access` is what the details, the download link, the signed link and the internal content ask."""
+    report = await world.make(["src"])
+
+    async def access(**asked: Any) -> dict | None:  # noqa: ANN401
+        return await resolve_read_access(
+            world.graph, NoChatContentAccess(), user_id="maker", org_id=ORG, record=report, **asked,
+        )
+
+    assert await access()
+    world.lose()
+    assert await access() is None
+    assert await access(newest_readable=True) is None
+    _ = await world.make(["other"], content=b"v2")
+    assert await access(version=1) is None
+    details = await access(newest_readable=True)
+    assert details is not None and SERVED_VERSION not in details
+
+
+# ---- the registry, which the model's tools and staged inputs read through ----
+
+
+async def test_content_links_and_metadata_are_refused_as_not_found(world: World) -> None:
+    report = await world.make(["src"])
+    assert await world.content(report) == b"v1"
+    world.lose()
+    with pytest.raises(ArtifactNotFoundError) as closed:
+        await world.registry.resolve(actor=MAKER, ref=report)
+    with pytest.raises(ArtifactNotFoundError) as absent:
+        await world.registry.resolve(actor=MAKER, ref="nope")
+    assert str(closed.value).replace(report, "nope") == str(absent.value)
+    assert not await world.opens(report)
+    with pytest.raises(ArtifactNotFoundError):
+        await world.registry.get_download_url(actor=MAKER, artifact_id=report)
+    assert await world.registry.resolve_by_logical_name(MAKER, "report.md", conversation_id=CHAT) is None
+
+
+async def test_the_model_is_neither_told_of_the_file_nor_given_its_text(world: World) -> None:
+    report = await world.make(["src"])
+    kept = await world.make(["other"], name="kept.md")
+    manager = ArtifactManager({"org_id": ORG, "user_id": "maker", "conversation_id": CHAT})  # type: ignore[arg-type]
+    manager._registry = lambda: world.registry  # type: ignore[method-assign]
+    ok, body = await manager.get_artifact_content("report.md")
+    assert ok and json.loads(body)["content"] == "v1"
+
+    world.lose()
+    for ref in (report, "report.md"):
+        ok, body = await manager.get_artifact_content(ref)
+        assert not ok and "No artifact found" in json.loads(body)["error"]
+    # What `list_artifacts` and the reminder at the start of a turn are built from.
+    listed = await world.registry.list_for_conversation(actor=MAKER, conversation_id=CHAT)
+    assert [m.artifact_id for m in listed] == [kept]
+
+
+async def _read_by_listing(world: World, **state: Any) -> dict[str, Any] | None:  # noqa: ANN401
+    """What an answer says it read when its run did nothing but list the chat's files."""
+    state = {"org_id": ORG, "user_id": "maker", "conversation_id": CHAT, **state}
+    manager = ArtifactManager(state)  # type: ignore[arg-type]
+    manager._registry = lambda: world.registry  # type: ignore[method-assign]
+    ok, _ = await manager.list_artifacts()
+    assert ok
+    return sources_read_of_state(state)
+
+
+async def test_an_answer_told_of_a_file_read_what_the_file_was_made_from(world: World) -> None:
+    """A name can say what the records said. An answer written again is given no answer that names them."""
+    _ = await world.make(["other"], name="budget-2027.md")
+    _ = await world.make(["src"], name="budget-2027.md", content=b"v2")
+    both = {"recordIds": ["src"], "complete": True}
+    assert await _read_by_listing(world) == both
+    assert await _read_by_listing(world, sources_given={"recordIds": ["other"], "complete": True}) == both
+    # What the turn was given of the answers before it counts already.
+    assert await _read_by_listing(world, sources_given={"recordIds": ["src"], "complete": True}) is None
+
+
+async def test_an_answer_told_of_a_file_of_unknown_sources_cannot_say_all_it_read(world: World) -> None:
+    _ = await world.make(None)
+    unknown = {"recordIds": [], "complete": False}
+    assert await _read_by_listing(world) == unknown
+    assert await _read_by_listing(world, sources_given={"recordIds": [], "complete": True}) == unknown
+    # The answers before it can't say it either, and that is kept with them.
+    assert await _read_by_listing(world, sources_given={"recordIds": [], "complete": False}) is None
+
+
+async def test_a_record_its_maker_need_not_open_is_not_named_as_theirs(world: World) -> None:
+    _ = await world.make(["src"], read_as_agent=True)
+    assert await _read_by_listing(world) == {"recordIds": [], "complete": False}
+    as_agent = await _read_by_listing(world, service_agent=True, knowledge_user_id="reader")
+    assert as_agent == {"recordIds": ["src"], "complete": True, "asAgent": True}
+
+
+async def test_a_list_asks_one_access_check_for_every_file_and_version(world: World) -> None:
+    for i in range(12):
+        _ = await world.make(["src" if i % 2 else "other"], name=f"r{i}.md")
+        _ = await world.make(["other"], name=f"r{i}.md", content=b"v2")
+    checks: list[list[str]] = []
+    real = world.graph.check_access
+
+    async def counted(user_key: str, org_id: str, **asked: Any) -> Any:  # noqa: ANN401
+        checks.append(sorted(asked["node_ids"]))
+        return await real(user_key, org_id, **asked)
+
+    world.graph.check_access = counted  # type: ignore[method-assign]
+    world.graph.batch_reads.clear()
+    assert len(await world.registry.list_for_conversation(actor=MAKER, conversation_id=CHAT)) == 12
+    assert checks == [["other", "src"]]
+    checks.clear()
+    page = await world.gallery.list(MAKER, ArtifactListQuery())
+    assert len(page.items) == 12 and checks == [["other", "src"]]
+    assert [c for c, _ in world.graph.batch_reads] == [ARTIFACTS]
+
+
+async def test_an_outage_is_not_an_answer(world: World) -> None:
+    report = await world.make(["src"])
+    world.graph.access.fail_with(ConnectionError("graph down"))
+    with pytest.raises(ConnectionError):
+        await world.content(report)
+    with pytest.raises(ConnectionError):
+        await world.gallery.list(MAKER, ArtifactListQuery())
+
+
+# ---- the gallery, shares, record content and the chat's files ----
+
+
+async def test_the_gallery_shows_only_what_is_open(world: World) -> None:
+    report = await world.make(["src"])
+    mixed = await world.make(["src"], name="mixed.md")
+    _ = await world.make(["other"], name="mixed.md", content=b"v2")
+    world.lose()
+    page = await world.gallery.list(MAKER, ArtifactListQuery())
+    assert [i.artifact_id for i in page.items] == [mixed]
+    with pytest.raises(ArtifactNotFoundError):
+        await world.gallery.get(MAKER, report)
+    assert (await world.gallery.get(MAKER, mixed)).version == 2
+
+
+@pytest.mark.parametrize("who", [MAKER, READER], ids=["maker", "reader"])
+async def test_a_closed_file_is_in_no_total_not_even_searched_by_its_name(world: World, who: Actor) -> None:
+    for name, source in (("budget-2027.md", "src"), ("notes.md", "other")):
+        await world.give(await world.make([source], name=name))
+    tab = "mine" if who is MAKER else "shared"
+
+    async def totals(**asked: Any) -> tuple[int, int, int, dict[str, int]]:  # noqa: ANN401
+        page = await world.gallery.list(who, ArtifactListQuery(**asked))
+        return len(page.items), page.total_count, page.total_pages, page.counts
+
+    def counted(n: int) -> dict[str, int]:
+        return {"mine": 0, "shared": 0, "all": n, tab: n}
+
+    for asked in ({"search": "budget-2027.md"}, {"search": "budget-2027.md", "ownership": tab}):
+        assert await totals(**asked) == (1, 1, 1, counted(1))
+        world.lose(user_id=who.user_id)
+        assert await totals(**asked) == (0, 0, 0, counted(0))
+        assert await totals() == (1, 1, 1, counted(1))
+        world.restore(user_id=who.user_id)
+    assert await totals(limit=1, page=2) == (1, 2, 2, counted(2))
+
+
+async def test_a_file_that_is_closed_to_its_owner_can_be_unshared_but_not_shared(world: World) -> None:
+    report = await world.make(["src"])
+    _ = await world.sharing.list_members(MAKER, report)
+    world.lose()
+    with pytest.raises(ArtifactNotFoundError):
+        await world.sharing.share(MAKER, report, ["reader"])
+    with pytest.raises(ArtifactNotFoundError):
+        await world.sharing.list_members(MAKER, report)
+    # Deleting it asks the same right as before.
+    assert await AccessPolicy(world.graph).authorize_write(MAKER, report)
+
+
+async def test_the_record_content_check_and_the_chat_s_files(world: World) -> None:
+    report = await world.make(["src"])
+    authorizer = TieredRecordAuthorizer(world.graph, NoChatContentAccess())
+    record = {**world.graph.nodes[RECORDS][report], "id": report}
+    assert await authorizer.authorize(MAKER, record) is None
+    assert await authorizer.readable(MAKER, [report]) == {report}
+    assert await world.viewer.decide(MAKER, [report]) == {report: "readable"}
+    world.lose()
+    with pytest.raises(RecordAccessDeniedError):
+        await authorizer.authorize(MAKER, record)
+    assert await authorizer.readable(MAKER, [report]) == set()
+    assert (await world.viewer.decide(MAKER, [report]))[report] != "readable"
+
+
+# ---- one answer on every way to a file ----
+
+
+async def _asked(route: Awaitable[Any]) -> bool:
+    """Whether an HTTP route gave the file; a refusal is the answer for a record that is not there."""
+    try:
+        _ = await route
+    except HTTPException as refused:
+        assert refused.status_code == 404, refused.detail
+        return False
+    return True
+
+
+def _route_request(who: Actor) -> MagicMock:
+    request = MagicMock()
+    request.state.user = {"userId": who.user_id, "orgId": who.org_id, "role": "admin" if who is ADMIN else "member"}
+    return request
+
+
+async def _record_routes(world: World, artifact_id: str, who: Actor) -> dict[str, bool]:
+    """The record page's details and text. The text is there to give: were the file indexed, only the check is left."""
+    from app.connectors.api import router
+
+    fetched = AsyncMock(return_value={"ok": True, "records": [{"content": "indexed text"}]})
+    published = AsyncMock(return_value=None)      # a publication that would disclose anything it is asked about
+    with (
+        patch.object(router, "_fetch_multiple_records_impl", fetched),
+        patch.object(router, "_publication_raw_read", published),
+        patch.object(router, "record_to_text", MagicMock(return_value="indexed text")),
+        patch.object(router, "optional_redis", AsyncMock(return_value=None)),
+        patch.object(router, "ParseNow", MagicMock()),
+        patch.object(router, "connection_limit", MagicMock(return_value=None)),
+        patch.object(router, "refuse_hidden_demo_record", AsyncMock()),
+        patch.object(router, "refuse_outside_connection", AsyncMock()),
+        patch.object(router, "hide_record_parents_outside_connection", AsyncMock()),
+        patch.object(router, "hide_source_paths", MagicMock()),
+    ):
+        details = await _asked(router.get_record_by_id(
+            artifact_id, _route_request(who), graph_provider=world.graph, x_record_content_open=None,
+        ))
+        text = await _asked(router.get_record_content(artifact_id, _route_request(who), graph_provider=world.graph))
+    assert fetched.await_count == int(text)
+    published.assert_not_awaited()
+    return {"record details": details, "record text": text}
+
+
+async def _ways(world: World, artifact_id: str, who: Actor) -> dict[str, bool]:
+    """Every way to the file, or to its name, and whether `who` is given it there."""
+    name = world.graph.nodes[ARTIFACTS][artifact_id]["name"]
+
+    async def found(ask: Awaitable[Any]) -> bool:
+        try:
+            return await ask is not None
+        except (ArtifactNotFoundError, RecordAccessDeniedError):
+            return False
+
+    async def authorized() -> bool:
+        return await TieredRecordAuthorizer(world.graph).authorize(
+            who, {**world.graph.nodes[RECORDS][artifact_id], "id": artifact_id},
+        ) or True
+
+    listed = await world.gallery.list(who, ArtifactListQuery())
+    searched = await world.gallery.list(who, ArtifactListQuery(search=name))
+    assert searched.total_count == searched.counts["all"] == len(searched.items)
+    in_chat = await world.registry.list_for_conversation(actor=who, conversation_id=CHAT)
+    return {
+        "preview and download": await _asked(_stream(world, artifact_id, who.user_id)),
+        **await _record_routes(world, artifact_id, who),
+        "all artifacts": artifact_id in {item.artifact_id for item in listed.items},
+        "search by name": artifact_id in {item.artifact_id for item in searched.items},
+        "artifact details": await found(world.gallery.get(who, artifact_id)),
+        "artifact versions": await found(world.gallery.list_versions(who, artifact_id)),
+        "content": await found(world.content(artifact_id, who)),
+        "link": await found(world.registry.get_download_url(actor=who, artifact_id=artifact_id)),
+        "metadata": await found(world.registry.resolve(actor=who, ref=artifact_id)),
+        "by name": await found(world.registry.resolve(actor=who, ref=name, conversation_id=CHAT)),
+        "the chat's files": artifact_id in {made.artifact_id for made in in_chat},
+        "a tool's record read": await found(authorized()),
+        "many records at once": artifact_id in await TieredRecordAuthorizer(world.graph).readable(who, [artifact_id]),
+        "a shared chat's files": (await world.viewer.decide(who, [artifact_id]))[artifact_id] == "readable",
+    }
+
+
+async def _given(world: World, artifact_id: str, who: Actor) -> bool:
+    """The one answer every way gives."""
+    ways = await _ways(world, artifact_id, who)
+    assert len(set(ways.values())) == 1, ways
+    return ways["preview and download"]
+
+
+@pytest.mark.parametrize("read_as_agent", [False, True], ids=["read-as-the-asker", "read-as-a-service-agent"])
+async def test_every_way_to_a_file_gives_one_answer(world: World, *, read_as_agent: bool) -> None:
+    """A reader by their own access to what it was made from, whoever read it; its maker too, unless an agent did."""
+    world.graph.add_user("stranger")
+    world.graph.access.user("stranger", ORG).grant("src", user="stranger")
+    report = await world.make(["src"], read_as_agent=read_as_agent)
+    await world.give(report)
+    assert await _given(world, report, MAKER)
+    assert await _given(world, report, READER)
+    assert not await _given(world, report, Actor(org_id=ORG, user_id="stranger"))      # opens the source, never given the file
+
+    world.lose(user_id="reader")
+    assert not await _given(world, report, READER)
+    world.restore(user_id="reader")
+    assert await _given(world, report, READER)
+
+    world.lose()
+    assert await _given(world, report, MAKER) is read_as_agent
+    assert await _given(world, report, READER)
+
+
+async def test_an_admin_is_given_a_file_as_any_other_reader(world: World) -> None:
+    world.graph.add_user("admin")
+    world.graph.access.user("admin", ORG).grant("src", user="admin")
+    report = await world.make(["src"])
+    assert not await _given(world, report, ADMIN)      # opens the source, never given the file
+    await world.give(report, "admin")
+    assert await _given(world, report, ADMIN)
+    world.lose(user_id="admin")
+    assert not await _given(world, report, ADMIN)
+
+
+async def test_not_known_is_the_maker_s_alone_and_known_to_have_none_is_everyone_s_it_is_shared_with(world: World) -> None:
+    before = await world.make(None, name="before.md", recorded=False)
+    unknown = await world.make(None, name="unknown.md")
+    named = await world.make(None, name="named.md", named_record_ids=["other"])
+    none = await world.make([], name="none.md")
+    for artifact_id in (before, unknown, named, none):
+        await world.give(artifact_id)
+        assert await _given(world, artifact_id, MAKER)
+    assert [await _given(world, a, READER) for a in (before, unknown, named, none)] == [False, False, False, True]
+
+
+async def test_an_older_version_still_open_is_shown_as_it_was(world: World) -> None:
+    report = await world.make(["other"], content=b"first")
+    _ = await world.make(None, content=b"a longer second version")
+    await world.give(report)
+    # The indexed text is the current version's, so it is not theirs; every other way gives the older one.
+    ways = await _ways(world, report, READER)
+    assert [way for way, given in ways.items() if not given] == ["record text"]
+    assert (await _stream(world, report, "reader"))[1] == 1
+    with pytest.raises(HTTPException) as closed:
+        await _stream(world, report, "reader", version=2)
+    assert closed.value.status_code == 404
+
+    [listed] = (await world.gallery.list(READER, ArtifactListQuery())).items
+    detail = await world.gallery.get(READER, report)
+    for shown in (listed, detail):
+        assert (shown.version, shown.size_in_bytes, shown.name) == (1, len(b"first"), "report.md")
+    assert [v.version for v in detail.versions] == [1]
+    assert await world.content(report, READER) == b"first"
+    assert await world.content(report) == b"a longer second version"
+
+
+async def test_a_version_written_while_a_list_is_read_is_closed_until_its_sources_are(world: World) -> None:
+    """The list has the file's row and asks for its sources after: a version made between has none yet."""
+    report = await world.make(["other"])
+    await world.give(report)
+    stale = {**world.graph.nodes[ARTIFACTS][report], "_key": report}
+    _ = await world.make(None, content=b"v2", recorded=False)
+    withheld = (await withheld_versions(world.graph, READER, [stale]))[report]
+    assert (1 in withheld, 2 in withheld) == (False, True)
+
+
+async def test_a_check_that_cannot_be_made_says_to_try_again_and_names_nothing(world: World) -> None:
+    from app.connectors.api import router
+
+    report = await world.make(["src"])
+    await world.give(report)
+    world.graph.nodes[CollectionNames.ORGS.value][ORG] = {"_key": ORG}
+    world.graph.access.fail_with(ConnectionError("graph down"))
+    for route in (
+        _stream(world, report, "reader"),
+        router.get_record_by_id(report, _route_request(READER), graph_provider=world.graph, x_record_content_open=None),
+        router.get_record_content(report, _route_request(READER), graph_provider=world.graph),
+    ):
+        with pytest.raises(HTTPException) as down:
+            _ = await route
+        assert down.value.status_code == 503
+        assert "report" not in str(down.value.detail)
+    for ask in (world.gallery.list(READER, ArtifactListQuery()), world.viewer.decide(READER, [report])):
+        with pytest.raises(ConnectionError):
+            _ = await ask
+
+
+async def test_a_member_of_another_org_is_given_nothing_whatever_it_was_made_from(world: World) -> None:
+    outsider = Actor(org_id="org-2", user_id="outsider")
+    world.graph.add_user("outsider")
+    world.graph.access.user("outsider", "org-2")
+    for sources, name in (([], "none.md"), (None, "unknown.md"), (["src"], "known.md")):
+        report = await world.make(sources, name=name)
+        await world.give(report, "outsider")
+        assert not await world.opens(report, outsider)
+        assert (await world.gallery.list(outsider, ArtifactListQuery())).total_count == 0
+        assert (await world.viewer.decide(outsider, [report]))[report] == "unresolved"
+        assert await _record_routes(world, report, outsider) == {"record details": False, "record text": False}
+
+
+# ---- nothing lost, nothing changed ----
+
+
+@pytest.mark.parametrize(
+    "sources", [["other"], [], None], ids=["open-source", "no-source", "not-known"],
+)
+async def test_a_file_with_nothing_lost_stays_open(world: World, sources: list[str] | None) -> None:
+    report = await world.make(sources)
+    world.lose()
+    assert await world.content(report) == b"v1"
+    assert (await _stream(world, report))[0] == b"bytes"
+    assert (await world.gallery.get(MAKER, report)).artifact_id == report
+    assert await world.viewer.decide(MAKER, [report]) == {report: "readable"}
+
+
+async def test_a_file_from_the_person_s_own_upload_stays_open(world: World) -> None:
+    world.graph.add_record("upload", org_id=ORG, readers=("maker",))
+    report = await world.make(["upload"])
+    world.lose()
+    assert await world.opens(report)
+
+
+async def test_a_listing_that_named_a_folder_does_not_close_the_file(world: World) -> None:
+    """A folder or an app is no record; the access check answers for its id all the same."""
+    report = await world.make(None, named_record_ids=["folder-1"])
+    real = world.graph.check_access
+
+    async def with_folder(user_key: str, org_id: str, **asked: Any) -> Any:  # noqa: ANN401
+        check = await real(user_key, org_id, **asked)
+        return SimpleNamespace(node_ids=check.node_ids | ({"folder-1"} & set(asked["node_ids"])))
+
+    world.graph.check_access = with_folder  # type: ignore[method-assign]
+    assert await world.opens(report)
+
+
+# ---- not known ----
+
+
+async def test_a_version_with_no_entry_is_not_known_and_stays_its_owner_s_alone(world: World) -> None:
+    """Files from before sources were recorded: nothing says what they were made from, so nothing is claimed."""
+    report = await world.make(None, recorded=False)
+    await world.give(report)
+    assert await world.opens(report)
+    assert not await world.opens(report, READER)
+    assert await world.viewer.decide(READER, [report]) == {report: "unresolved"}
+    assert world.graph.nodes[ARTIFACTS][report].get("provenance") is None
+
+
+async def test_not_known_is_stored_as_not_known_and_keeps_what_was_named(world: World) -> None:
+    """A tool whose content names no record hides the rest, not the source that is known."""
+    report = await world.make(None, named_record_ids=["src"])
+    [entry] = json.loads(world.graph.nodes[ARTIFACTS][report]["provenance"])
+    assert entry["sourceRecordIds"] is None and entry["namedRecordIds"] == ["src"]
+    assert await world.opens(report)
+    world.lose()
+    assert not await world.opens(report)
+
+
+async def test_a_second_write_of_the_version_never_drops_a_named_source(world: World) -> None:
+    report = await world.make(["src"])
+    await world.record(report, 1, None)
+    await world.record(report, 1, [])
+    world.lose()
+    assert not await world.opens(report)
+
+
+# ---- a report made from a report ----
+
+
+async def test_a_report_takes_over_the_sources_of_the_one_it_was_made_from_over_every_step(world: World) -> None:
+    first = await world.make(["src"], name="first.md")
+    second = await world.make(None, name="second.md", input_artifacts=[ArtifactVersionPin(artifact_id=first, version=1)])
+    third = await world.make(["other"], name="third.md", input_artifacts=[ArtifactVersionPin(artifact_id=second, version=1)])
+    assert await world.opens(third)
+    world.lose()
+    assert [await world.opens(a) for a in (first, second, third)] == [False, False, False]
+    world.restore()
+    assert [await world.opens(a) for a in (first, second, third)] == [True, True, True]
+
+
+async def test_sources_of_a_file_taken_in_that_cannot_be_read_are_not_known(world: World) -> None:
+    first = await world.make(["src"], name="first.md")
+    report = await world.make(["other"], recorded=False)
+    world.graph.failing.add("get_nodes_by_field_in")
+    await world.record(report, 1, ["other"], input_artifacts=[ArtifactVersionPin(artifact_id=first, version=1)])
+    world.graph.failing.clear()
+    await world.give(report)
+    [entry] = await world.registry.lineage.provenance_of(report)
+    assert (entry.source_record_ids, entry.named_record_ids) == (None, ["other"])
+    assert await world.opens(report, MAKER)
+    assert not await world.opens(report, READER)
+
+
+@pytest.mark.parametrize("read", ["get_document", "get_nodes_by_field_in", "get_edges_to_node"])
+async def test_one_read_that_fails_while_the_sources_are_stored_is_made_again(
+    world: World, monkeypatch: pytest.MonkeyPatch, read: str,
+) -> None:
+    first = await world.make(["src"], name="first.md")
+    report = await world.make(["other"], recorded=False)
+    real, failed = getattr(world.graph, read), []
+
+    async def once(*args: Any, **asked: Any) -> Any:  # noqa: ANN401
+        if not failed:
+            failed.append(read)
+            raise ConnectionError("graph down")
+        return await real(*args, **asked)
+
+    monkeypatch.setattr(world.graph, read, once)
+    await world.record(report, 1, ["other"], input_artifacts=[ArtifactVersionPin(artifact_id=first, version=1)])
+    [entry] = await world.registry.lineage.provenance_of(report)
+    assert failed == [read]
+    assert (entry.source_record_ids, entry.named_record_ids) == (["other"], ["other", "src"])
+
+
+async def test_the_sources_of_a_file_are_no_answer_while_the_store_is_down(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    report = await world.make(["src"])
+    assert await world.registry.lineage.sources_of(ORG, [report]) == {report: frozenset({"src"})}
+
+    async def down(*_: Any, raise_on_error: bool = False, **__: Any) -> dict | None:  # noqa: ANN401
+        if raise_on_error:
+            raise ConnectionError("graph down")
+        return None
+
+    monkeypatch.setattr(world.graph, "get_document", down)
+    with pytest.raises(ConnectionError):
+        _ = await world.registry.lineage.sources_of(ORG, [report])
+
+
+@pytest.mark.parametrize("who", [MAKER, READER], ids=["maker", "reader"])
+async def test_a_permission_that_cannot_be_read_is_not_a_missing_one(world: World, who: Actor) -> None:
+    report = await world.make(["src"])
+    await world.give(report)
+    real = world.graph.get_edge
+
+    async def down(**asked: Any) -> dict | None:  # noqa: ANN401
+        if asked.get("raise_on_error"):
+            raise ConnectionError("graph down")
+        return None
+
+    world.graph.get_edge = down  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        await world.content(report, who)
+    world.graph.get_edge = real  # type: ignore[method-assign]
+    assert await world.opens(report, who)
+
+
+async def test_only_the_version_that_was_read_counts(world: World) -> None:
+    first = await world.make(["src"], name="first.md")
+    _ = await world.make(["other"], name="first.md", content=b"v2")
+    second = await world.make([], name="second.md", input_artifacts=[ArtifactVersionPin(artifact_id=first, version=2)])
+    world.lose()
+    assert await world.opens(second)
+
+
+async def test_an_earlier_answer_s_source_already_closed_does_not_close_a_new_file(world: World) -> None:
+    """What the chat was handed counts as far as the owner could open it when the file was written."""
+    world.lose()
+    report = await world.make([], given_record_ids=["src", "other"])
+    assert await world.opens(report)
+    world.lose("other")
+    assert not await world.opens(report)
+
+
+async def test_one_lost_since_the_run_started_is_named_unless_the_record_is_gone(world: World) -> None:
+    world.graph.add_record("deleted", org_id=ORG)
+    world.graph.nodes[RECORDS]["deleted"]["isDeleted"] = True
+    world.graph.add_record("foreign", org_id="org-2")
+    world.lose()
+    report = await world.make(None, opened_record_ids=["src", "other", "deleted", "foreign", "no-record"])
+    [entry] = json.loads(world.graph.nodes[ARTIFACTS][report]["provenance"])
+    assert entry["namedRecordIds"] == ["other", "src"]
+    assert "openedRecordIds" not in entry
+    assert not await world.opens(report)
+    world.restore()
+    assert await world.opens(report)
+
+
+# ---- a shared report ----
+
+
+async def test_a_reader_is_judged_by_their_own_access(world: World) -> None:
+    report = await world.make(["src"])
+    await world.give(report)
+    assert await world.opens(report, READER)
+    world.lose(user_id="reader")
+    assert not await world.opens(report, READER)
+    assert await world.opens(report, MAKER)
+    with pytest.raises(HTTPException) as refused:
+        await _stream(world, report, "reader")
+    assert refused.value.status_code == 404
+
+
+async def test_the_maker_does_not_get_it_back_through_the_share(world: World) -> None:
+    report = await world.make(["src"])
+    await world.give(report)
+    world.lose()
+    await world.give(report, "maker")
+    assert await world.opens(report, READER)
+    assert not await world.opens(report, MAKER)
+    # Nor through a copy the reader makes and shares back.
+    [copied] = await world.copier.copy(
+        actor=READER, from_conversation_id=CHAT, to_conversation_id="conv-2", refs=[CopyRequest(report, 1)],
+    )
+    assert copied.copy_id is not None
+    await world.give(copied.copy_id, "maker")
+    assert await world.opens(copied.copy_id, READER)
+    assert not await world.opens(copied.copy_id, MAKER)
+    world.lose(user_id="reader")
+    assert not await world.opens(copied.copy_id, READER)
+
+
+async def test_a_copy_of_a_closed_file_is_refused_and_an_open_copy_closes_with_its_source(world: World) -> None:
+    report = await world.make(["src"])
+    [mine] = await world.copier.copy(
+        actor=MAKER, from_conversation_id=CHAT, to_conversation_id="conv-2", refs=[CopyRequest(report, 1)],
+    )
+    forked = await world.registry.copy_to_conversation(
+        actor=MAKER, artifact_id=report, up_to_version=1, conversation_id="conv-3",
+    )
+    world.lose()
+    assert not await world.opens(str(mine.copy_id))
+    assert not await world.opens(forked.artifact_id)
+    [refused] = await world.copier.copy(
+        actor=MAKER, from_conversation_id=CHAT, to_conversation_id="conv-4", refs=[CopyRequest(report, 1)],
+    )
+    assert refused.copy_id is None and refused.reason == "not_permitted"
+    with pytest.raises(ArtifactNotFoundError):
+        await world.registry.copy_to_conversation(
+            actor=MAKER, artifact_id=report, up_to_version=1, conversation_id="conv-5",
+        )
+
+
+async def test_a_failed_owner_read_is_not_an_answer_and_no_copy_is_made_on_it(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read as "not the owner's", a copy made then would keep the rules of someone else's file for good."""
+    report = await world.make(None, named_record_ids=["src"])
+    read = world.graph.get_edge
+
+    async def down(*, raise_on_error: bool = False, **_: Any) -> dict | None:  # noqa: ANN401
+        if raise_on_error:
+            raise ConnectionError("store unreachable")
+        return None
+
+    async def copy() -> Any:  # noqa: ANN401
+        return await world.registry.copy_to_conversation(
+            actor=MAKER, artifact_id=report, up_to_version=1, conversation_id="conv-2",
+        )
+
+    monkeypatch.setattr(world.graph, "get_edge", down)
+    with pytest.raises(ConnectionError):
+        await world.content(report)
+    with pytest.raises(ConnectionError):
+        await copy()
+    monkeypatch.setattr(world.graph, "get_edge", read)
+    assert await world.opens((await copy()).artifact_id)
+
+
+# ---- a source published to the maker ----
+
+
+@pytest.fixture
+async def published(world: World) -> AsyncIterator[KnowledgePublications]:
+    """`src` is closed to the maker and to the reader, and published to both of them for answers only."""
+    service = publications_over(world.graph, {"apps/kb-1": {"src"}})
+    await publish(service, "apps/kb-1", {"maker", "reader"}, "answer_only", pid="p1")
+    world.lose()
+    world.lose(user_id="reader")
+    with patch("app.harness.knowledge.service.KnowledgePublications", return_value=service):
+        yield service
+
+
+async def test_a_file_made_from_a_published_record_is_its_maker_s_while_the_publication_holds(
+    world: World, published: KnowledgePublications,
+) -> None:
+    report = await world.make(["src"])
+    assert await world.opens(report)
+    assert [i.artifact_id for i in (await world.gallery.list(MAKER, ArtifactListQuery())).items] == [report]
+    # The record itself stays closed.
+    assert await TieredRecordAuthorizer(world.graph).readable(MAKER, ["src"]) == set()
+    await published.directory.revoke(ORG, "p1", by="owner", now_ms=NOW)
+    assert not await world.opens(report)
+
+
+async def test_another_reader_it_is_published_to_as_well_does_not_get_the_file(
+    world: World, published: KnowledgePublications,
+) -> None:
+    report = await world.make(["src"])
+    await world.give(report)
+    assert not await world.opens(report, READER)
+    assert (await world.viewer.decide(READER, [report]))[report] == "denied"
+
+
+async def test_a_source_that_is_not_published_still_closes_it(world: World, published: KnowledgePublications) -> None:
+    report = await world.make(["src", "other"])
+    assert await world.opens(report)
+    world.lose("other")
+    assert not await world.opens(report)
+
+
+async def test_a_copy_of_another_person_s_file_takes_the_right_to_open_its_sources(
+    world: World, published: KnowledgePublications,
+) -> None:
+    world.restore()
+    world.restore(user_id="reader")
+    report = await world.make(["src"])
+    await world.give(report)
+    refs = [CopyRequest(report, 1)]
+    [theirs] = await world.copier.copy(actor=READER, from_conversation_id=CHAT, to_conversation_id="conv-2", refs=refs)
+    [own] = await world.copier.copy(actor=MAKER, from_conversation_id=CHAT, to_conversation_id="conv-3", refs=refs)
+    for copy, user in ((theirs, "reader"), (own, "maker")):
+        world.graph.access.grant(str(copy.copy_id), user=user, role="OWNER")
+    assert await world.opens(str(theirs.copy_id), READER)
+    world.lose()
+    world.lose(user_id="reader")
+    assert not await world.opens(str(theirs.copy_id), READER)
+    assert await world.opens(str(own.copy_id), MAKER)
+
+
+async def test_a_published_source_of_an_earlier_answer_is_named(world: World, published: KnowledgePublications) -> None:
+    world.graph.nodes[CollectionNames.USERS.value]["maker"] = {"_key": "maker", "userId": "maker"}
+    report = await world.make([], given_record_ids=["src"])
+    [entry] = await world.registry.lineage.provenance_of(report)
+    assert entry.named_record_ids == ["src"]
+    await published.directory.revoke(ORG, "p1", by="owner", now_ms=NOW)
+    assert not await world.opens(report)
+
+
+@pytest.mark.parametrize(
+    ("container", "read"),
+    [(container, read) for container, reads in DISCLOSED_READS.items() for read in reads],
+)
+async def test_a_failed_read_while_the_file_is_written_leaves_no_source_out(
+    world: World, container: str, read: str,
+) -> None:
+    """`shared` is closed to the maker and may be published to them: when that can't be read, the file needs it."""
+    world.graph.nodes[CollectionNames.USERS.value]["maker"] = {"_key": "maker", "userId": "maker"}
+    world.graph.add_record("shared", org_id=ORG)
+    service = FailingReads(container, read.replace("user:reader", "user:maker"), reader="maker").publications()
+    with patch("app.harness.knowledge.service.KnowledgePublications", return_value=service):
+        report = await world.make([], given_record_ids=["shared"])
+    [entry] = await world.registry.lineage.provenance_of(report)
+    assert entry.named_record_ids == ["shared"]
+    assert not await world.opens(report)
+
+
+async def test_publications_that_cannot_be_read_are_no_answer(world: World, published: KnowledgePublications) -> None:
+    report = await world.make(["src"])
+    published.principal = AsyncMock(side_effect=ConnectionError("down"))  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        await world.content(report)
+
+
+async def test_what_is_made_from_the_file_next_names_the_published_source(
+    world: World, published: KnowledgePublications,
+) -> None:
+    report = await world.make(["src"])
+    assert await world.registry.lineage.opened_sources(MAKER, [(report, 1)]) == {"src"}
+    await published.directory.revoke(ORG, "p1", by="owner", now_ms=NOW)
+    assert await world.registry.lineage.opened_sources(MAKER, [(report, 1)]) == set()
+
+
+# ---- deleted sources, and versions ----
+
+
+async def test_a_deleted_source_closes_the_file_and_a_tombstone_still_says_so(world: World) -> None:
+    report = await world.make(["src"])
+    world.graph.nodes[RECORDS]["src"]["isDeleted"] = True
+    assert not await world.opens(report)
+    # Once the delete has taken the file's bytes, what is left is the notice.
+    world.graph.nodes[ARTIFACTS][report]["lifecycleStatus"] = LifecycleStatus.SOURCE_REMOVED.value
+    assert (await world.gallery.get(MAKER, report)).artifact_id == report
+
+
+async def test_each_version_is_judged_by_its_own_sources(world: World) -> None:
+    report = await world.make(["src"])
+    _ = await world.make(["other"], content=b"v2")
+    world.lose()
+    assert await world.content(report) == b"v2"
+    assert not await world.opens(report, version=1)
+    # Written by hand, with nothing recorded: it opens, and version 1 stays closed.
+    _ = await world.registry.add_version(actor=MAKER, artifact_id=report, content=b"by hand")
+    assert await world.content(report) == b"by hand"
+    assert not await world.opens(report, version=1)
+    # Version 1 put back: the new version is as closed as the one it repeats.
+    put_back = await world.make([], content=b"v1", input_artifacts=[])
+    await world.record(put_back, 4, None, named_record_ids=["src"])
+    assert not await world.opens(report, version=4)
+    assert await world.content(report) == b"by hand"
+
+
+async def test_a_new_version_can_be_written_over_a_closed_one(world: World) -> None:
+    report = await world.make(["src"])
+    world.lose()
+    again = await world.make(["other"], content=b"v2")
+    assert again == report
+    assert await world.content(report) == b"v2"
+
+
+async def test_the_description_goes_with_the_first_version(world: World) -> None:
+    report = await world.make(["src"])
+    world.graph.nodes[ARTIFACTS][report]["description"] = "what the first version says"
+    _ = await world.make(["other"], content=b"v2")
+    [before] = await world.registry.list_for_conversation(actor=MAKER, conversation_id=CHAT)
+    assert before.description == "what the first version says"
+    world.lose()
+    [after] = await world.registry.list_for_conversation(actor=MAKER, conversation_id=CHAT)
+    assert (after.version, after.description) == (2, "")
+    assert (await world.gallery.get(MAKER, report)).description == ""
+
+
+# ---- a service agent ----
+
+
+async def test_a_file_an_agent_made_with_its_own_access_stays_its_asker_s(world: World) -> None:
+    """The agent read as itself: the asker needs no access to what it read, as for its answer. A reader does."""
+    world.lose()
+    report = await world.make(["src"], read_as_agent=True)
+    await world.give(report)
+    assert await world.opens(report, MAKER)
+    world.lose(user_id="reader")
+    assert not await world.opens(report, READER)
+
+
+async def test_an_agent_s_file_made_from_the_asker_s_own_report_closes_with_it(world: World) -> None:
+    first = await world.make(["src"], name="first.md")
+    second = await world.make(
+        ["agent-only"], name="second.md", read_as_agent=True,
+        input_artifacts=[ArtifactVersionPin(artifact_id=first, version=1)],
+    )
+    assert await world.opens(second)
+    world.lose()
+    assert not await world.opens(second)
+
+
+async def test_an_agent_s_file_from_before_is_known_by_its_mark(world: World) -> None:
+    report = await world.make(["src"])
+    world.graph.nodes[ARTIFACTS][report]["serviceAgentRun"] = True
+    world.lose()
+    assert await world.opens(report)
+
+
+# ---- another org ----
+
+
+async def test_another_org_s_record_opens_nothing(world: World) -> None:
+    """A source id of another org is one the reader can't open, whoever holds a grant on it there."""
+    world.graph.add_record("theirs", org_id="org-2", readers=("maker",))
+    report = await world.make(None, named_record_ids=["theirs"])
+    assert not await world.opens(report)
+    assert await withheld_versions(world.graph, Actor(org_id="org-2", user_id="maker"), [report]) == {
+        report: frozenset({1}),
+    }
+
+
+async def test_another_org_s_input_artifact_names_no_source(world: World) -> None:
+    foreign = await world.make(["src"], name="foreign.md")
+    world.graph.nodes[ARTIFACTS][foreign]["orgId"] = "org-2"
+    report = await world.make([], input_artifacts=[ArtifactVersionPin(artifact_id=foreign, version=1)])
+    [entry] = await world.registry.lineage.provenance_of(report)
+    assert entry.named_record_ids is None and entry.source_record_ids == []

@@ -58,6 +58,7 @@ from app.harness.labels import (
     call_provenance,
     inherited_grants,
     inherited_label,
+    inherited_unnamed_reads,
 )
 from app.harness.repositories import (
     REPOSITORY_FETCH,
@@ -588,6 +589,7 @@ def _worker_repositories(cfg: WorkerConfig, claim: NodeClaim) -> _WorkerReposito
     sessions = SessionSourceLedger(
         tool_names={repository_effect().tool_id: REPOSITORY_FETCH, rr.FETCH_URL_ID: rr.FETCH_URL, rr.WEB_SEARCH_ID: rr.WEB_SEARCH},
         inherited=inherited_label(claim.spec),
+        inherited_unnamed=inherited_unnamed_reads(claim.spec),
     )
     return _WorkerRepositories(claim, shelf, tools, GrantingLedger(sessions, inherited_grants(claim.spec)))
 

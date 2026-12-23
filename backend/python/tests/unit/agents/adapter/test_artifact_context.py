@@ -11,6 +11,7 @@ from app.agents.agent_loop.context import AgentContext
 from app.agents.agent_loop.hooks.artifact_context import artifact_context_reminder
 from app.models.entities import ArtifactType, LifecycleStatus
 from app.modules.agents.context.told_files import ToldFiles
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.services.artifact_registry import ArtifactMetadata
 
 
@@ -86,6 +87,22 @@ class TestArtifactContextReminder:
         ctx, _ = _make_turn_ctx()
         await artifact_context_reminder(context)(ctx, _noop_next)
         assert registry.list_for_conversation.await_args.kwargs["told"] is told
+
+    async def test_what_the_files_named_were_made_from_counts_as_read(self, monkeypatch) -> None:
+        context = _make_context(graph_provider=MagicMock(), blob_store=MagicMock())
+        made_from = frozenset({"rec-1"})
+        listed = _make_metadata(source_record_ids=made_from, owner_record_ids=made_from)
+        registry = MagicMock()
+        registry.list_for_conversation = AsyncMock(return_value=[listed])
+        monkeypatch.setattr(AgentContext, "artifact_registry", property(lambda self: registry))
+        ctx, goal = _make_turn_ctx()
+
+        await artifact_context_reminder(context)(ctx, _noop_next)
+
+        assert sources_read_of_state(context.tool_state) == {"recordIds": ["rec-1"], "complete": True}
+        # The model is told of the file, not of the records, and no copy of the metadata carries them.
+        assert "rec-1" not in goal.constraints[0]
+        assert "rec-1" not in listed.model_dump_json()
 
     async def test_includes_args_and_summary_from_conversation(self, monkeypatch) -> None:
         previous_conversations = [

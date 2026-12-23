@@ -195,6 +195,8 @@ describe('sourcesRead on the stored answer', () => {
     const build = (sourcesRead: unknown) =>
       buildAIResponseMessage({ data: { answer: 'a', citations: [], sourcesRead } as never, statusCode: 200 })
     expect(build({ recordIds: ['b', 'a'], complete: true }).sourcesRead).to.deep.equal({ recordIds: ['b', 'a'], complete: true })
+    const whole = { recordIds: ['a'], complete: true, namesAll: true }
+    expect(build({ ...whole, other: 1 }).sourcesRead).to.deep.equal(whole)
     expect(build({ recordIds: ['a', 7], complete: true }).sourcesRead).to.deep.equal({ recordIds: ['a'], complete: false })
     expect(build('nonsense').sourcesRead).to.deep.equal({ recordIds: [], complete: false })
     expect(build(undefined).sourcesRead).to.equal(undefined)

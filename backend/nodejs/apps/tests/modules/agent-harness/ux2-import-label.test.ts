@@ -11,11 +11,14 @@ import { validateJournalAppend } from '../../../src/modules/agent-harness/domain
 import { inlineContentRef } from '../../../src/modules/agent-harness/domain/run-content';
 import {
   HistoryMessage,
+  historyEvents,
   historyLabelledEvent,
   importLabel,
+  labelNaming,
   planSessionImport,
   sessionImportedEvent,
 } from '../../../src/modules/agent-harness/domain/session-import';
+import { openedByAsker } from '../../../src/modules/agent-harness/domain/sources-given';
 import { canonicalJsonBytes } from '../../../src/modules/agent-harness/contracts/canonical-json';
 import { messageProvenance } from '../../../src/libs/repositories/agent-harness/history-source/mongo';
 import type { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
@@ -49,6 +52,57 @@ describe('the label of imported history (UX2 VC-5)', () => {
     expect(importLabel([...durable, { seq: 3, turns: [], provenance: null }], 0)).to.deep.equal(PRIVATE);
     // Only what the plan imports: a delta after the ledger counts its own messages.
     expect(importLabel([message(1, 'bot_response', null), message(2, 'user_query', PUBLIC)], 1)).to.deep.equal(PUBLIC);
+  });
+
+  it('an unknown one names what the earlier answers used, as far as the asker could open it, and stays unknown', () => {
+    const indexed = (...ids: string[]) => ids.map((recordId) => ({ kind: 'indexed' as const, recordId }));
+    const given = openedByAsker({ recordIds: ['rec-b'], read: ['rec-a', 'rec-c'], mayLack: ['rec-c'], readCut: true, complete: true });
+    const named = labelNaming(UNKNOWN, given);
+    expect(named).to.deep.equal({ complete: false, sources: indexed('rec-b', 'rec-a') });
+    expect(labelNaming(UNKNOWN, undefined)).to.deep.equal(UNKNOWN);
+    // A known one says it all already.
+    expect(labelNaming(PRIVATE, given)).to.deep.equal(PRIVATE);
+    // The journal takes it, and at most what its schema allows.
+    const many = Array.from({ length: 2_001 }, (_, i) => `rec-${i}`);
+    const most = labelNaming(UNKNOWN, ['used', ...many]);
+    expect(most.sources).to.have.length(2_000);
+    expect(most.sources[0], 'those used are kept first').to.deep.equal({ kind: 'indexed', recordId: 'used' });
+    expect(labelNaming(UNKNOWN, ['x'.repeat(1_025)])).to.deep.equal(UNKNOWN);
+    const ref = inlineContentRef(canonicalJsonBytes([]));
+    for (const label of [named, most]) {
+      const append = admittedJournalAppend(
+        { orgId: 'org_1', sessionId: 'ses_1', runId: 'run_1', actorId: 'user_1' },
+        'session',
+        [historyLabelledEvent(ref, label)],
+      );
+      expect(() => validateJournalAppend(append)).to.not.throw();
+    }
+  });
+
+  it("names what a run was given on every such turn, unless the run's own import does", () => {
+    const dana = { historySources: ['rec-a'] };
+    const named = { complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] };
+    const labels = (...args: Parameters<typeof historyEvents>) => historyEvents(...args).map((e) => e.data?.['label'] ?? e.type);
+    expect(labels(dana)).to.deep.equal([named]);
+    expect(labels({})).to.deep.equal([]);
+    expect(labels({ historySources: [] })).to.deep.equal([]);
+    // Beside an import: its own label when that is not known, else an event before it.
+    const ref = inlineContentRef(canonicalJsonBytes([{ role: 'user_query', content: 'q' }]));
+    const beside = (label: typeof UNKNOWN | typeof PRIVATE) => ({
+      plan: { upToMessageSeq: 1, turns: [{ role: 'user_query', content: 'q' }], replacesHistory: false, label },
+      ref,
+    });
+    expect(labels(dana, beside(UNKNOWN))).to.deep.equal(['session.imported', named]);
+    expect(labels(dana, beside(PUBLIC))).to.deep.equal([named, 'session.imported', PUBLIC]);
+    expect(labels({ historySources: ['rec-1'] }, beside(PRIVATE)), 'a known label says nothing of who read it').to.deep.equal([
+      { complete: false, sources: [{ kind: 'indexed', recordId: 'rec-1' }] }, 'session.imported', PRIVATE,
+    ]);
+    const append = admittedJournalAppend(
+      { orgId: 'org_1', sessionId: 'ses_1', runId: 'run_1', actorId: 'dana' },
+      'session',
+      historyEvents(dana),
+    );
+    expect(() => validateJournalAppend(append)).to.not.throw();
   });
 
   it('the plan carries it, and the admission journals it beside its import, as Node', () => {

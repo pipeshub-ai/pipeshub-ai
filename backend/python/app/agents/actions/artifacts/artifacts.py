@@ -365,8 +365,7 @@ class ArtifactManager:
             logger.exception("[update_artifact] failed for %s", artifact_id)
             return _result(False, {"success": False, "error": "Failed to update artifact"})
 
-        # Viewers are checked against every version's sources, so this one's
-        # adds to the earlier versions' rather than replacing them.
+        # Each version is given by its own sources, so this one's are kept beside the earlier versions'.
         await self._record_provenance(registry, metadata.artifact_id, metadata.version, provenance)
         conversation_id = self.chat_state.get("conversation_id")
         if conversation_id:
@@ -504,7 +503,10 @@ class ArtifactManager:
                         "run_code's input_artifacts to process it inside the sandbox."
                     ),
                 })
-            raw = await registry.get_content(actor=actor, artifact_id=metadata.artifact_id)
+            # The version named below, whatever was written since: what the model makes next is judged by it.
+            raw = await registry.get_content(
+                actor=actor, artifact_id=metadata.artifact_id, version=metadata.version,
+            )
         except ArtifactNotFoundError:
             return _result(False, {"success": False, "error": f"No artifact found for {artifact_id!r}; it may have been deleted"})
         except AccessDeniedError:
@@ -530,11 +532,13 @@ class ArtifactManager:
                 ),
             })
 
-        from app.agents.agent_loop.artifact_provenance import note_read_artifact
+        from app.agents.agent_loop.artifact_provenance import note_artifact_inputs
 
-        # What this file was made from counts for whatever the model makes of it next.
-        await note_read_artifact(self.chat_state, registry, org_id=actor.org_id, artifact_id=metadata.artifact_id)
-
+        # What the model makes of this file next was made from the file's own sources too.
+        await note_artifact_inputs(
+            self.chat_state, registry, actor, [{"artifact_id": metadata.artifact_id, "version": metadata.version}],
+            read_back=True,
+        )
         total = len(text)
         start = max(0, offset)
         limit = max(1, min(max_chars, _MAX_ARTIFACT_CONTENT_CHARS))
@@ -715,6 +719,9 @@ class ArtifactManager:
         except Exception:
             logger.exception("[list_artifacts] failed for conversation=%s", conversation_id)
             return _result(False, {"success": False, "error": "Failed to list artifacts"})
+        from app.agents.agent_loop.artifact_provenance import note_listed_files
+
+        note_listed_files(self.chat_state, artifacts)
 
         return _result(True, {
             "success": True,

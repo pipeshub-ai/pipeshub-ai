@@ -33,6 +33,7 @@ from harness_core.journal.children import (
 )
 from harness_core.journal.commit_parts import commit_body, event_wire, transition_wire
 from harness_core.journal.types import (
+    LABEL_UNNAMED_READS,
     AttemptToken,
     Claim,
     CommandConflict,
@@ -433,6 +434,7 @@ class NodeJournal:
             await self._retire_v1(run, attempt)
             return None
         token = AttemptToken(run.run_id, run.attempt_id, run.fence)
+        accepts = node_accepts(body.get("nodeCapabilities"), attempt.log())
         return NodeClaim(
             run_id=run.run_id,
             org_id=run.org_id,
@@ -454,10 +456,10 @@ class NodeJournal:
             run=run,
             content=_AttemptContent(self, token),
             budget=self._budget(token),
-            memories=self._memories(token),
+            memories=self._memories(token, unnamed_reads=LABEL_UNNAMED_READS in accepts),
             followups=AttemptFollowups(self.attempt_route(token)),
             attempt_route=self.attempt_route(token),
-            accepts=node_accepts(body.get("nodeCapabilities"), attempt.log()),
+            accepts=accepts,
             compact=_compact_ask(run),
             trigger_context=_trigger_context(run),
             priority_class=parse_class(body.get("priorityClass")),
@@ -475,11 +477,11 @@ class NodeJournal:
 
         return AttemptBudgetAccounts(self.attempt_route(token))
 
-    def _memories(self, token: AttemptToken) -> MemorySource:
+    def _memories(self, token: AttemptToken, *, unnamed_reads: bool) -> MemorySource:
         # Imported here: the memory adapter is built on this module's attempt routes.
         from app.harness.memories import NodeMemorySource
 
-        return NodeMemorySource(self.attempt_route(token))
+        return NodeMemorySource(self.attempt_route(token), unnamed_reads=unnamed_reads)
 
     async def _retire_v1(self, run: HarnessRun, attempt: _Attempt) -> None:
         """Durable v1 execution was the synthetic HTTP path, removed in S5 (D-16)."""

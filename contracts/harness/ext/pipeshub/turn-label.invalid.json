@@ -23,5 +23,13 @@
       "sources": [],
       "readers": "org"
     }
+  },
+  {
+    "description": "unnamedReads is said as yes or no",
+    "instance": {
+      "complete": true,
+      "sources": [],
+      "unnamedReads": "no"
+    }
   }
 ]

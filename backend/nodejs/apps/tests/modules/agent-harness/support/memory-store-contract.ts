@@ -65,6 +65,16 @@ export function describeMemoryStoreContract(
       expect(await store.get(entry.orgId, entry.memoryId)).to.deep.equal(entry);
     });
 
+    it('keeps whether its label may leave reads out, once settled; before that it says nothing', async () => {
+      const entry = memoryFixture({ status: 'pending', label: null });
+      await store.propose(entry);
+      expect(await store.get(entry.orgId, entry.memoryId)).to.not.have.property('unnamedReads');
+      for (const unnamedReads of [true, false]) {
+        await store.update(entry.orgId, entry.memoryId, { unnamedReads, updatedAt: 9 });
+        expect((await store.get(entry.orgId, entry.memoryId))?.unnamedReads).to.equal(unnamedReads);
+      }
+    });
+
     it('MEM-PAGE-1: a list pages on from the last memory it answered, ties by id, never skipping or repeating one', async () => {
       const tied = [memoryFixture({ createdAt: 70 }), memoryFixture({ createdAt: 70 }), memoryFixture({ createdAt: 70 })];
       const older = memoryFixture({ createdAt: 60 });

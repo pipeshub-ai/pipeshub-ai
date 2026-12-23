@@ -120,6 +120,26 @@ describe("a turn whose sender can't open a source of an earlier answer now", () 
     expect(run.sourcesGiven).to.deep.equal(given);
   });
 
+  it("an agent's turn also names what its asker brought with the question, first, in a new chat and in a later one", async () => {
+    const { store, submit, end } = world(
+      async ({ sessionId }) => ({ given: sessionId === undefined ? { recordIds: [], complete: true } : GIVEN }),
+    );
+    const admitted = sinon.spy(store, 'admit');
+    const named = () => admitted.lastCall.args[0].historySources;
+    const input = {
+      query: 'q', recordIds: [], filters: {}, model: { chatMode: 'auto' },
+      appliedFilters: { records: [{ id: 'rec-at', mentioned: true }, { id: 'rec-agent', mentioned: false }] },
+      attachments: [{ recordId: 'upload-1' }],
+    } as SubmitDurableRun['input'];
+    const first = await submit('first', { agentKey: 'agent-1', input });
+    expect(named()).to.deep.equal(['rec-at', 'upload-1']);
+    await end(first.run);
+    await submit('second', { agentKey: 'agent-1', sessionId: first.sessionId, input });
+    expect(named()).to.deep.equal(['rec-at', 'upload-1', 'rec-2']);
+    await submit('no agent', { input });
+    expect(named()).to.deep.equal([]);
+  });
+
   it('a new chat whose host pinned earlier turns, and a `/run`, say nothing of what they were given', async () => {
     const { submit } = world(sinon.stub().resolves(null));
     const pinned = await submit('first', { pinnedHistory: TURNS });

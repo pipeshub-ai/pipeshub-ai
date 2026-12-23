@@ -69,13 +69,13 @@ import {
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { isValidId } from '../../../libs/repositories/ids';
+import { namedByAsker } from '../../../libs/utils/applied-filters';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
   cardStubsOf,
   holdsSteps,
   idOf as idOfValue,
   isWithheld,
-  namedByAsker,
   othersTextPart,
   readAsServiceAgent,
   readerView,
@@ -3302,13 +3302,17 @@ export const sourcesGivenBy = async (
       mayReadAsAgent(m, opts.agentKey) ? [] : (inherited?.unopened ?? []),
     );
     const part: Required<
-      Omit<SourcesGiven, 'readCut' | 'tooMany' | 'asAgents' | 'unopened'>
+      Omit<
+        SourcesGiven,
+        'readCut' | 'namesAll' | 'tooMany' | 'asAgents' | 'unopened'
+      >
     > &
-      Pick<SourcesGiven, 'readCut' | 'tooMany' | 'asAgents'> = {
+      Pick<SourcesGiven, 'readCut' | 'namesAll' | 'tooMany' | 'asAgents'> = {
       recordIds: [],
       urls: [],
       picked: [],
       read: [],
+      mayLack: [...(agentRead ?? [])],
       complete: true,
     };
     const add = (id: string): void => {
@@ -3376,13 +3380,25 @@ export const sourcesGivenBy = async (
         (id) => !id.startsWith(LIVE_RECORD_ID_PREFIX),
       );
       const whole = read.complete && ids.length === read.recordIds.length;
-      if (mine) part.read.push(...ids);
-      else {
+      if (mine) {
+        part.read.push(...ids);
+        // It may have been read as the agent itself: not known to be the asker's.
+        if (opts.agentChat === true && !saysWhoRead(m))
+          part.mayLack.push(...ids);
+      } else {
         // Another person's answer is read by what its run read too, cited or not.
         part.recordIds.push(...ids);
         if (!whole) part.complete = false;
       }
     }
+    // It counts what the answer was given among what it names, so it says nothing on a row that lost that list.
+    if (
+      part.readCut === true &&
+      part.complete &&
+      read?.namesAll === true &&
+      inherited !== undefined
+    )
+      part.namesAll = true;
     parts.push(part);
     if (inherited !== undefined)
       parts.push({

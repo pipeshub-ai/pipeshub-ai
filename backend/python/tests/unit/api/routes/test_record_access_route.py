@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -18,6 +19,7 @@ from app.api.middlewares.token_policy import AuthTokenType
 from app.api.routes.record_access import MAX_RECORD_IDS, router
 from tests.support.bound_org import bound_like_auth
 from tests.support.record_access import InMemoryRecordAccess
+from tests.unit.services.artifact_registry.fakes import stored_provenance
 
 if TYPE_CHECKING:
     from httpx import Response
@@ -259,11 +261,15 @@ def test_the_log_counts_kinds_and_never_names_a_source(caplog: pytest.LogCapture
         assert name not in caplog.text
 
 
-def _with_artifacts(graph: _Graph) -> _Graph:
+def _with_artifacts(graph: _Graph, sources: dict[str, list[str]] | None = None) -> _Graph:
+    """`sources`: what each artifact is known to be made from."""
     from app.models.entities import RecordType
 
     for rid in ("art-1", "art-2"):
         graph.records[rid] = SimpleNamespace(id=rid, org_id="org-1", record_type=RecordType.ARTIFACT)
+    graph.get_nodes_by_field_in = AsyncMock(  # type: ignore[attr-defined]
+        return_value=[{"id": rid, "provenance": stored_provenance(made)} for rid, made in (sources or {}).items()],
+    )
     return graph
 
 
@@ -283,18 +289,9 @@ def test_artifacts_are_decided_by_provenance_for_the_token_identity() -> None:
     assert graph.checked_as == []
 
 
-def test_artifact_provenance_is_checked_with_the_token_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_artifact_provenance_is_checked_with_the_token_identity() -> None:
     """AV-8: known provenance decides with the token's user; the body cannot name another."""
-    from app.api.routes import record_access
-    from app.services.artifact_registry.viewer_access import ArtifactViewerAccess
-
-    class Provenance:
-        async def sources_of(self, org_id: str, artifact_ids: list[str]) -> dict[str, frozenset[str]]:
-            known = {"art-1": frozenset({"kb-open"}), "art-2": frozenset({"kb-closed"})}
-            return {aid: known[aid] for aid in artifact_ids}
-
-    monkeypatch.setattr(record_access, "artifact_viewer_access", lambda g: ArtifactViewerAccess(g, Provenance()))
-    graph = _with_artifacts(_Graph())
+    graph = _with_artifacts(_Graph(), {"art-1": ["kb-open"], "art-2": ["kb-closed"]})
     client = _client(graph)
 
     response = _ask(client, "viewer", {"artifactIds": ["art-1", "art-2"], "recordIds": ["kb-open"]})

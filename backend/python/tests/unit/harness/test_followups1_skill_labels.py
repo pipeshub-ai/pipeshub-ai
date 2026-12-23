@@ -46,7 +46,11 @@ from app.agents.agent_loop.skills.labelled_manager import (
     SKILL_LABELS_STATE,
     LabelledSkillManager,
 )
-from app.agents.agent_loop.skills.provenance import RunSkillProvenance, content_label
+from app.agents.agent_loop.skills.provenance import (
+    RunSkillProvenance,
+    content_label,
+    join_wire,
+)
 from app.agents.run_definition import (
     AgentRunDefinition,
     RunDefinitionSkill,
@@ -59,6 +63,7 @@ from app.harness.citations import CitationJournal
 from app.harness.flow_destination import pipeshub_destination
 from app.harness.labels import (
     SessionSourceLedger,
+    brought_unnamed_reads,
     citation_sources,
     label_from_wire,
     own_work_label,
@@ -69,7 +74,7 @@ from app.utils.env_flags import HARNESS_FLOW_GUARD
 from harness_core.contracts.generated.sink import SinkDescriptor
 from harness_core.effects.flow import GrantingLedger
 from harness_core.effects.types import ToolEffect
-from harness_core.journal.types import SKILL_LABELS, NewEvent
+from harness_core.journal.types import LABEL_UNNAMED_READS, SKILL_LABELS, NewEvent
 from harness_core.kernel.durable import ToolExecution
 from harness_core.logs import HarnessLog
 from harness_core.skills import SkillPin
@@ -185,6 +190,43 @@ async def test_labels_only_rise_through_edits_resources_and_rollback() -> None:
     # Every version kept in the log carries the label its text was written under.
     versions = graph._col(CollectionNames.AGENT_SKILL_VERSIONS.value).values()
     assert all(content_label(parse_skill_md(v["content"]).metadata) is not None for v in versions)
+
+
+async def test_a_label_that_may_not_name_every_read_says_so_through_edits_and_loading() -> None:
+    graph = FakeGraphProvider()
+    free = {"complete": True, "sources": [], "unnamedReads": True}
+    await _learned(graph, free)
+    assert _label_of(graph) == free
+    # Another run adds a resource: its record, and still that not every read is named.
+    assert await _manager(graph, _provenance(PRIVATE, "conv-2")).write_resource("q3-summary", "references/a.md", "x")
+    assert _label_of(graph) == {**PRIVATE, "unnamedReads": True}
+    # One that names no source is noted all the same when it is loaded.
+    await _learned(graph, free, name="q4-summary")
+    context = _context()
+    _ = await LabelledSkillManager(_manager(graph), context.tool_state).activate_skill("q4-summary")
+    delta = CitationJournal(context).delta("c1")
+    assert delta is not None and delta["skillLabels"] == [{"skill": "q4-summary", "label": free}]
+
+
+async def test_a_skill_saved_before_labels_said_it_is_noted_as_not_known_until_every_label_says_no() -> None:
+    graph = FakeGraphProvider()
+    older, free = {"complete": True, "sources": []}, {"complete": True, "sources": [], "unnamedReads": False}
+    await _learned(graph, older)
+    assert _label_of(graph) == older
+    context = _context()
+    _ = await LabelledSkillManager(_manager(graph), context.tool_state).activate_skill("q3-summary")
+    delta = CitationJournal(context).delta("c1")
+    assert delta is not None and brought_unnamed_reads(delta)
+    # For the flow rule it still brings nothing.
+    assert citation_sources(delta) == label_from_wire(older)
+    # A later edit doesn't speak for the text that was there.
+    assert join_wire([older, free]) == older
+    # One that says no adds nothing to a run.
+    assert join_wire([free, free]) == free
+    await _learned(graph, free, name="q4-summary")
+    context = _context()
+    _ = await LabelledSkillManager(_manager(graph), context.tool_state).activate_skill("q4-summary")
+    assert CitationJournal(context).delta("c1") is None
 
 
 async def test_a_queued_candidate_keeps_the_learning_runs_label_and_approval_carries_it() -> None:
@@ -393,14 +435,15 @@ async def test_an_engine_mount_journals_the_learned_bundles_label_and_the_child_
     assert (human.pins, human.labels) == (pins[1:], None)
 
 
-async def test_an_engine_whose_journal_cannot_record_the_label_does_not_mount_the_learned_bundle() -> None:
+@pytest.mark.parametrize("accepts", [{"child_labels"}, {"child_labels", "skill_labels"}], ids=["no-label", "no-unnamed-reads"])
+async def test_an_engine_whose_journal_cannot_record_the_label_does_not_mount_the_learned_bundle(accepts: set[str]) -> None:
     graph = FakeGraphProvider()
     await _learned(graph)
     await _manager(graph).create("deploy", HUMAN_MD.format(name="deploy"))
     pins = (await _pin(graph, "q3-summary"), await _pin(graph, "deploy"))
-    mounted = await mounted_skills(pins, graph, _claim(frozenset({"child_labels"})), LOG)
+    mounted = await mounted_skills(pins, graph, _claim(frozenset(accepts)), LOG)
     assert (mounted.pins, mounted.labels) == (pins[1:], None)
-    assert SKILL_LABELS == "skill_labels"
+    assert (SKILL_LABELS, LABEL_UNNAMED_READS) == ("skill_labels", "label_unnamed_reads")
 
 
 async def test_an_unreadable_pinned_bundle_mounts_as_unknown() -> None:

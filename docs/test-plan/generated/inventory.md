@@ -2397,6 +2397,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/engines/test_live_claude_code.py` gate-slow `docker,integration,slow`
 - `backend/python/tests/unit/harness/engines/test_live_skill_packs.py` gate-slow `docker,integration,slow`
 - `backend/python/tests/unit/harness/engines/test_lz1_engine_disclosure.py` unit
+- `backend/python/tests/unit/harness/engines/test_named_records.py` unit
 - `backend/python/tests/unit/harness/engines/test_p9_audit_lane.py` gate-slow `docker,slow`
 - `backend/python/tests/unit/harness/engines/test_p9_backup_drill.py` gate-slow `docker,slow`
 - `backend/python/tests/unit/harness/engines/test_p9_fault_matrix.py` gate-slow `docker,slow`
@@ -3437,6 +3438,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/adapter/test_answer_finalizer_transcript.py` unit
 - `backend/python/tests/unit/agents/adapter/test_answer_streamer.py` unit
 - `backend/python/tests/unit/agents/adapter/test_artifact_context.py` unit
+- `backend/python/tests/unit/agents/adapter/test_artifact_input_sources.py` unit
 - `backend/python/tests/unit/agents/adapter/test_artifact_owner.py` unit
 - `backend/python/tests/unit/agents/adapter/test_artifact_pipeline_e2e.py` unit
 - `backend/python/tests/unit/agents/adapter/test_artifact_store.py` unit

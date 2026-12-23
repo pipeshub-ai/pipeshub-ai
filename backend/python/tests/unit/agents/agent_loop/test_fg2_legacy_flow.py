@@ -279,12 +279,16 @@ def test_lf6_the_agent_route_tells_todays_loop_which_agent_runs() -> None:
 
         patch.setattr("app.api.routes.agent.get_llm_for_chat", llm)
         client, _ = make_client(graph)
-        body = {"query": "hi", "previousConversations": HISTORY, "historyLabel": PUBLIC_HISTORY}
+        given = {"recordIds": ["rec-1"], "complete": True}
+        body = {"query": "hi", "previousConversations": HISTORY, "historyLabel": PUBLIC_HISTORY, "sourcesGiven": given}
+        body["askerSources"] = ["rec-2"]
         response = client.post("/api/v1/agent/shared/chat/stream", headers=as_user("bob"), json=body)
     assert response.status_code == 200
     (call,) = loop.calls
     assert call["query_info"]["agentKey"] == "shared"
     assert call["query_info"]["historyLabel"] == PUBLIC_HISTORY
+    assert call["query_info"]["sourcesGiven"] == given
+    assert call["query_info"]["askerSources"] == ["rec-2"]
 
 
 def test_lf6_the_agent_key_reaches_the_loops_context() -> None:

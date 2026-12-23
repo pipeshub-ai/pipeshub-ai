@@ -44,6 +44,9 @@ class RegistryWorld:
 def registry_world() -> RegistryWorld:
     graph = FakeGraphProvider()
     graph.add_user(USER, key="ukey-1")
+    # What the contracts say their files were made from: the actor read it, so they can open it.
+    for record in ("rec-1", "rec-a", "rec-b"):
+        graph.add_record(record, org_id=TENANT, readers=(USER,))
     blob = FakeBlobStore()
     registry = ArtifactRegistryService(graph, blob, max_bytes=MAX_BYTES)
     return RegistryWorld(RegistryArtifactStore(registry, Actor(org_id=TENANT, user_id=USER)), registry, graph, blob)

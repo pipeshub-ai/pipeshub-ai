@@ -267,6 +267,7 @@ from harness_core.sandbox.errors import (
     SandboxRefusal,
     SandboxReleaseIncomplete,
 )
+from harness_core.security.labels import named_records
 from harness_core.telemetry import genai
 from harness_core.telemetry.memory import NOOP_TRACER
 from harness_core.telemetry.ports import RunRef
@@ -1910,7 +1911,10 @@ class _EngineAttemptRun:
                 reason=reason,
                 calls=calls,
                 wrote_outputs=wrote_outputs,
-                derivation=Derivation(task_id=self.claim.run_id, source_records=None),
+                derivation=Derivation(
+                    task_id=self.claim.run_id, source_records=None,
+                    named_records=named_records(self.ledger, self.claim.run_id),
+                ),
                 deliverable=deliverable,
                 banner=PRESENTER.banner(reason, synthesized=synthesized),
             )

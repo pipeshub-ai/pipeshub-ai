@@ -471,25 +471,26 @@ async def test_grant_artifact_permissions_grants_nothing_without_provenance_and_
 async def test_grant_artifact_permissions_grants_what_provenance_allows_once() -> None:
     """AV-10: READER only on the artifact whose sources the viewer can read; a reopen writes nothing."""
     from app.api.routes import chatbot
-    from app.services.artifact_registry.viewer_access import ArtifactViewerAccess
+    from tests.unit.services.artifact_registry.fakes import stored_provenance
 
-    class Provenance:
-        async def sources_of(self, org_id, artifact_ids) -> dict[str, frozenset[str] | None]:
-            known = {"artifact-1": frozenset({"kb-1"}), "artifact-2": frozenset({"kb-secret"})}
-            return {aid: known.get(aid) for aid in artifact_ids}
+    def known(graph: AsyncMock) -> AsyncMock:
+        graph.get_nodes_by_field_in = AsyncMock(return_value=[
+            {"id": "artifact-1", "provenance": stored_provenance(["kb-1"])},
+            {"id": "artifact-2", "provenance": stored_provenance(["kb-secret"])},
+        ])
+        return graph
 
     edges = {("key-owner", "artifact-1"): "OWNER", ("key-owner", "artifact-2"): "OWNER"}
-    gp = _artifact_graph(edges)
+    gp = known(_artifact_graph(edges))
     body = {"conversationId": "conv-1", "userIds": ["viewer"]}
-    with patch.object(chatbot, "artifact_viewer_access", lambda graph: ArtifactViewerAccess(graph, Provenance())):
-        out = await chatbot.grant_artifact_permissions(_json_request(body), gp, _GRANTOR_CLAIMS)
+    out = await chatbot.grant_artifact_permissions(_json_request(body), gp, _GRANTOR_CLAIMS)
 
-        assert out == {"granted": 1, "revoked": 0}
-        assert _edge_pairs(gp.batch_create_edges.await_args) == [("key-viewer", "artifact-1")]
-        assert gp.batch_create_edges.await_args.args[0][0]["role"] == "READER"
+    assert out == {"granted": 1, "revoked": 0}
+    assert _edge_pairs(gp.batch_create_edges.await_args) == [("key-viewer", "artifact-1")]
+    assert gp.batch_create_edges.await_args.args[0][0]["role"] == "READER"
 
-        caught_up = _artifact_graph({**edges, ("key-viewer", "artifact-1"): "READER"})
-        again = await chatbot.grant_artifact_permissions(_json_request(body), caught_up, _GRANTOR_CLAIMS)
+    caught_up = known(_artifact_graph({**edges, ("key-viewer", "artifact-1"): "READER"}))
+    again = await chatbot.grant_artifact_permissions(_json_request(body), caught_up, _GRANTOR_CLAIMS)
 
     assert again == {"granted": 0, "revoked": 0}
     caught_up.batch_create_edges.assert_not_awaited()

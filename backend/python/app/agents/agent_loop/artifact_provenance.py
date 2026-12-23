@@ -10,18 +10,26 @@ sandbox, so its sources are:
 - every record the request's tools showed the model, labelled from the
   request's citation state exactly as a durable run's journal is
   (`labels.citation_sources` over `CitationJournal`'s view);
-- the sources of every registry artifact staged into a sandbox this request,
-  recorded per version;
-- the sources of every registry artifact the model read back as text
-  (`note_read_artifact`): changing an earlier file starts by reading the program
-  that made it, which has its own record (`_capture_code_artifact`).
+- the sources of every registry artifact staged into a sandbox or read back as
+  text this request, recorded per version (`note_artifact_inputs`): changing an
+  earlier file starts by reading the program that made it, which has its own
+  record (`_capture_code_artifact`).
 
 Anything nobody can name leaves them unknown, which hides the artifact from
 everyone but its owner: a tool whose results carry content from no record
 (`labels.tool_kind` "opaque": connector actions, MCP, web fetches), a live
-(unindexed) file, the run's workspace files, or a staged or read artifact whose
-own provenance is unknown. History from earlier turns is
-not a source: every participant already sees those answers.
+(unindexed) file, the run's workspace files, a staged or read artifact whose
+own provenance is unknown, or an earlier turn of the chat that read any of
+these.
+
+The records that are known are kept even then (`named_record_ids`), for the
+artifact's owner: it stays theirs while they can open those. What earlier
+answers of the chat used counts for the owner the same way: they could open it
+when the turn started, so one lost while the turn works is still named, unless
+the record is deleted by then (`opened_record_ids`). What they may never have
+been able to open (`mayLack`, artifacts read back) counts as far as they can
+open it (`given_record_ids`, `input_artifacts`). A service agent's run reads as
+itself: what it read is not asked of the owner, what they brought to the chat is.
 """
 
 from __future__ import annotations
@@ -31,23 +39,43 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 from app.harness.citations import CitationJournal
-from app.harness.labels import citation_sources, tool_kind
+from app.harness.labels import (
+    brought_unnamed_reads,
+    citation_sources,
+    label_from_wire,
+    label_wire,
+    own_record_ids,
+    tool_kind,
+    unknown_label,
+)
 from app.models.citation_source import LIVE_SOURCE_KIND
-from app.services.artifact_registry.models import ArtifactProvenance, ArtifactVersionPin
+from app.modules.agents.privacy.ledger import note_named, note_unnamed
+from app.services.artifact_registry.models import (
+    ArtifactProvenance,
+    ArtifactVersionPin,
+    artifact_owner_id,
+)
+from app.utils.record_access import knowledge_user_id_of, read_as_agent
 from harness_core.artifacts.types import union_sources
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
     from app.agents.agent_loop.context import AgentContext
+    from app.services.artifact_registry.models import Actor, ArtifactMetadata
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "SANDBOX_TOOL_NAMES",
-    "note_read_artifact",
+    "adds_no_content",
+    "answer_names_all",
+    "bind_session_records",
+    "note_artifact_inputs",
+    "note_listed_files",
     "note_staged_inputs",
     "note_unlabelled_workspace",
+    "noted_inputs",
     "record_output_provenance",
     "request_provenance",
     "request_sources",
@@ -79,17 +107,41 @@ _NO_NEW_CONTENT = frozenset(
 )
 _READ_ARTIFACT = frozenset(f"artifacts{sep}get_artifact_content" for sep in ("__", "_"))
 _PINS_KEY = "artifact_provenance_staged_inputs"
-# The sources of each artifact read back this request, one entry per read; `None`: unknown.
+# The recorded sources of each artifact this request took in, one entry per read; `None`: unknown.
 _READS_KEY = "artifact_provenance_reads"
+# How many calls of `get_artifact_content` were noted: `_READS_KEY` holds other tools' notes too.
+_READ_BACK_KEY = "artifact_provenance_read_back"
 _UNLABELLED_KEY = "artifact_provenance_unlabelled"
+_SESSION_KEY = "artifact_provenance_session_records"
+_SESSION_ALL_KEY = "artifact_provenance_session_all"
 
 
-def note_staged_inputs(context: AgentContext, resolved: Iterable[dict[str, Any]]) -> None:
-    """Remember the registry artifact versions staged into a sandbox on this request.
+def adds_no_content(tool_id: str) -> bool:
+    """Whether a journaled call (`source@toolset/tool`) is one of the platform's tools whose results `request_sources`
+    does not ask about."""
+    source, _, rest = tool_id.partition("@")
+    toolset, _, name = rest.partition("/")
+    return source == "pipeshub" and (
+        name in SANDBOX_TOOL_NAMES or name in _NO_NEW_CONTENT or f"{toolset}__{name}" in _NO_NEW_CONTENT
+    )
 
-    In-memory refs (version 0) are this request's own tool results, already
-    accounted for by the tool list."""
-    pins: set[tuple[str, int]] = context.tool_state.setdefault(_PINS_KEY, set())
+
+def bind_session_records(
+    tool_state: dict[str, Any], records: Callable[[], frozenset[str]], every_source: Callable[[], frozenset[str] | None],
+) -> None:
+    """How a durable run says what of the session its person could open when it was admitted and has read since
+    (`NamesRecords`), and all that reached the session, whoever read it and in whichever attempt (`None`: not known);
+    asked when an artifact is made."""
+    tool_state[_SESSION_KEY] = records
+    tool_state[_SESSION_ALL_KEY] = every_source
+
+
+def note_staged_inputs(holder: AgentContext | Mapping[str, Any], resolved: Iterable[dict[str, Any]]) -> None:
+    """Remember the registry artifact versions staged into a sandbox, or read back as text, on this request.
+
+    Version 0 is an in-memory ref: this request's own tool result, accounted for by the tool list, or
+    one the store read back from the registry and noted itself (`RegistryBackedStore.get`)."""
+    pins: set[tuple[str, int]] = cast("dict[str, Any]", _state_of(holder)).setdefault(_PINS_KEY, set())
     for entry in resolved:
         version = entry.get("version")
         artifact_id = entry.get("artifact_id")
@@ -97,17 +149,65 @@ def note_staged_inputs(context: AgentContext, resolved: Iterable[dict[str, Any]]
             pins.add((artifact_id, version))
 
 
-async def note_read_artifact(
-    holder: AgentContext | Mapping[str, Any], registry: Any, *, org_id: str, artifact_id: str,  # noqa: ANN401 - ArtifactRegistryService
+async def note_artifact_inputs(
+    holder: AgentContext | Mapping[str, Any], registry: Any, actor: Actor, resolved: Iterable[dict[str, Any]],  # noqa: ANN401 - ArtifactRegistryService
+    *, read_back: bool = False,
 ) -> None:
-    """Remember the recorded sources of an artifact whose text the model is about to be given."""
-    try:
-        sources = (await registry.lineage.sources_of(org_id, [artifact_id])).get(artifact_id)
-    except Exception:
-        logger.warning("artifacts.provenance_read_unreadable artifactId=%s", artifact_id, exc_info=True)
-        sources = None
+    """`note_staged_inputs`, with what those versions were made from, so that it counts for whatever the model makes or
+    says next. The records of it `actor` can open join those the request's tools surfaced: the answer names them, and a
+    run that goes on in another process, or a later one of the chat, still knows them. So do the uploads among
+    `resolved` (`record_id`). `read_back`: a call of `get_artifact_content` gave them (`_READ_ARTIFACT`)."""
+    resolved = list(resolved)
+    before = set(cast("dict[str, Any]", _state_of(holder)).get(_PINS_KEY) or ())
+    note_staged_inputs(holder, resolved)
     state = cast("dict[str, Any]", _state_of(holder))
-    state.setdefault(_READS_KEY, []).append(sources)
+    named = {str(entry["record_id"]) for entry in resolved if entry.get("record_id")}
+    if read_back and all((entry.get("artifact_id"), entry.get("version")) in state[_PINS_KEY] for entry in resolved):
+        state[_READ_BACK_KEY] = state.get(_READ_BACK_KEY, 0) + 1
+    pins = sorted(state[_PINS_KEY] - before)
+    if pins:
+        # At use: a worker that waits for a run doesn't load the skills stack.
+        from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
+
+        ids = list(dict.fromkeys(aid for aid, _ in pins))
+        found: Mapping[str, frozenset[str] | None] = {}
+        try:
+            found = await registry.lineage.sources_of(actor.org_id, ids)
+            named |= await registry.lineage.opened_sources(actor, pins)
+        except Exception:
+            logger.warning("artifacts.provenance_inputs_unreadable count=%d", len(ids), exc_info=True)
+        reads = [found.get(aid) for aid in ids]
+        state.setdefault(_READS_KEY, []).extend(reads)
+        labels = state.get(SKILL_LABELS_STATE)
+        if isinstance(labels, list) and any(read is None or not read <= named for read in reads):
+            # Where a run journals the labels of earlier-written content: what this process knows and the journal does
+            # not name (nobody knows it, or its reader can't open it) is not known to the session's later runs.
+            entry = {"skill": "artifact", "label": label_wire(unknown_label())}
+            if entry not in labels:
+                labels.append(entry)
+    if named:
+        known = state.get("known_record_ids")
+        state["known_record_ids"] = (known if isinstance(known, set) else set()) | named
+
+
+def note_listed_files(state: dict[str, Any], files: Iterable[ArtifactMetadata]) -> None:
+    """The model was told of these files of the chat, by name: the answer can repeat what a name or a description says,
+    so what they were made from counts as read. What the turn was given of the answers before it counts already. A file
+    can be one no such answer made: that of the answer being written again."""
+    used = _answers_used(state)
+    given = state.get("sources_given")
+    named: set[str] = set()
+    whole = True
+    for file in files:
+        every = file.source_record_ids
+        # A record the file's owner need not open is not named as one they read: the answer is then not known to be whole.
+        ids = (every or frozenset()) if read_as_agent(state) else file.owner_record_ids
+        named |= ids - used
+        whole = whole and every is not None and every <= ids | used
+    if named:
+        note_named(state, records=sorted(named))
+    if not whole and not (isinstance(given, dict) and given.get("complete") is not True):
+        note_unnamed(state)
 
 
 def note_unlabelled_workspace(context: AgentContext) -> None:
@@ -130,7 +230,8 @@ class _StateView:
 def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] | None:
     """The records this request showed the model; `None` when something it saw names no record."""
     state = _state_of(holder)
-    if state.get(_UNLABELLED_KEY):
+    earlier = None if state.get(_UNLABELLED_KEY) else _earlier_turns(state)
+    if earlier is None:
         return None
     calls = state.get("all_tool_results")
     if not isinstance(calls, list):
@@ -139,7 +240,7 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
     read_calls = 0
     for call in calls:
         name = str(call.get("tool_name") or "") if isinstance(call, dict) else ""
-        if name in SANDBOX_TOOL_NAMES or name in _DELEGATES or name in _NO_NEW_CONTENT:
+        if _accounted_here(name):
             continue
         if name in _READ_ARTIFACT:
             # A read that failed showed the model nothing.
@@ -147,29 +248,117 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
             continue
         if not name or tool_kind(name) == "opaque":
             return None
-    if read_calls > len(reads):
+    if read_calls > state.get(_READ_BACK_KEY, 0):
         # A read nobody noted (a run resumed in another process).
         return None
-    label = citation_sources(CitationJournal(_StateView(state)).delta() or {})
-    if not label.complete or any(source.kind == LIVE_SOURCE_KIND for source in label.sources):
+    cited = CitationJournal(_StateView(state)).delta() or {}
+    label = citation_sources(cited)
+    if brought_unnamed_reads(cited) or not label.complete or any(source.kind == LIVE_SOURCE_KIND for source in label.sources):
         return None
-    return union_sources(frozenset(source.record_id for source in label.sources), *reads)
+    # The answers before this turn may have been written with an agent's own access: what they used counts for everyone
+    # the file is shared with, and for its owner as far as they could open it (`_owner_view`).
+    return union_sources(frozenset(source.record_id for source in label.sources), earlier, *reads)
+
+
+def answer_names_all(state: Mapping[str, Any], read: Mapping[str, Any]) -> bool:
+    """Whether `read` (the answer's `sourcesRead`), with what the turn was given, names all that a file made of the
+    answer can repeat. Node can't tell from the answer's steps what code was given. Said only of a turn that used such a
+    tool, outside a durable run, whose session answers for itself."""
+    calls = state.get("all_tool_results")
+    if callable(state.get(_SESSION_ALL_KEY)) or not isinstance(calls, list) or read.get("complete") is not True:
+        return False
+    names = [str(call.get("tool_name") or "") for call in calls if isinstance(call, dict)]
+    if not any(_accounted_here(name) or name in _READ_ARTIFACT for name in names):
+        return False
+    try:
+        sources = request_sources(state)
+    except Exception:
+        # The answer goes out without it: not known.
+        logger.warning("artifacts.answer_sources_unreadable", exc_info=True)
+        return False
+    # An artifact read back can have been made from a record its reader can't open: it is known here and not named there.
+    return sources is not None and sources <= {*read.get("recordIds", ()), *_answers_used(state)}
+
+
+def _accounted_here(name: str) -> bool:
+    """Whether what the tool brings the model is accounted for by `request_sources`, not by its kind."""
+    return name in SANDBOX_TOOL_NAMES or name in _DELEGATES or name in _NO_NEW_CONTENT
+
+
+def _answers_used(state: Mapping[str, Any], field: str = "recordIds") -> frozenset[str]:
+    """The records the earlier answers sent with the turn used, as far as they are named; `mayLack`: those of them
+    the asker may never have been able to open."""
+    return frozenset(_ids_given(state, field))
+
+
+def _ids_given(state: Mapping[str, Any], field: str) -> list[str]:
+    """The ids of one field of what the turn was given, as sent: those the answers used go first."""
+    given = state.get("sources_given")
+    ids = given.get(field) if isinstance(given, dict) else None
+    return [rid for rid in ids if isinstance(rid, str) and rid] if isinstance(ids, list) else []
+
+
+def _earlier_turns(state: Mapping[str, Any]) -> frozenset[str] | None:
+    """The records everything the chat's earlier turns read came from: by the session of a durable run, else by what the
+    history was sent with (what its answers used, or without that its label). A turn can repeat what an earlier one
+    read, so what is not known there is not known here (`None`)."""
+    used = _answers_used(state)
+    session = state.get(_SESSION_ALL_KEY)
+    if callable(session):
+        return union_sources(used, session())
+    if not state.get("previous_conversations"):
+        return used
+    given = state.get("sources_given")
+    if isinstance(given, dict):
+        return used if given.get("complete") is True and isinstance(given.get("recordIds"), list) else None
+    label = label_from_wire(state.get("history_label"))
+    if label is None or not label.complete or any(s.kind == LIVE_SOURCE_KIND for s in label.sources):
+        return None
+    return used | {s.record_id for s in label.sources}
+
+
+def _owner_view(state: Mapping[str, Any]) -> dict[str, Any]:
+    """The fields of an entry that say what the artifact's owner must still be able to open."""
+    label = label_from_wire(state.get("history_label"))
+    given = {s.record_id for s in label.sources if s.record_id} if label is not None else set()
+    used, may_lack = _answers_used(state), _answers_used(state, "mayLack")
+    given |= used & may_lack
+    session = state.get(_SESSION_KEY)
+    as_agent = knowledge_user_id_of(state) != str(artifact_owner_id(state) or "")
+    opened = [rid for rid in _ids_given(state, "recordIds") if rid not in may_lack]
+    if as_agent:
+        # What came with this turn's question: any other run reads that as the person, and so names it itself.
+        opened += [rid for rid in state.get("asker_sources") or [] if isinstance(rid, str) and rid]
+        opened += [str(a["recordId"]) for a in state.get("attachments") or [] if isinstance(a, dict) and a.get("recordId")]
+    if callable(session):
+        opened += sorted(session())
+    return {
+        "named_record_ids": sorted(own_record_ids(CitationJournal(_StateView(state)).delta() or {})),
+        "opened_record_ids": list(dict.fromkeys(opened)),
+        "given_record_ids": sorted(given),
+        "read_as_agent": as_agent,
+    }
+
+
+def noted_inputs(state: Mapping[str, Any]) -> list[ArtifactVersionPin]:
+    """The artifact versions `note_staged_inputs` was told of."""
+    return [ArtifactVersionPin(artifact_id=aid, version=version) for aid, version in sorted(state.get(_PINS_KEY) or set())]
 
 
 async def run_code_provenance(
     context: AgentContext, registry: Any, *, task_id: str, command: str | None = None,  # noqa: ANN401 - ArtifactRegistryService
 ) -> ArtifactProvenance:
     """One entry for every version this call registers (`version` is set by `record_derivation`)."""
-    pins = sorted(context.tool_state.get(_PINS_KEY) or set())
+    pins = noted_inputs(context.tool_state)
     sources = request_sources(context)
     if sources is not None and pins:
         try:
-            found = await registry.lineage.sources_of(context.org_id, [aid for aid, _ in pins])
+            found = await registry.lineage.sources_of(context.org_id, [pin.artifact_id for pin in pins])
         except Exception:
             logger.warning("artifacts.provenance_inputs_unreadable count=%d", len(pins), exc_info=True)
             sources = None
         else:
-            sources = union_sources(sources, *(found.get(aid) for aid, _ in pins))
+            sources = union_sources(sources, *(found.get(pin.artifact_id) for pin in pins))
     logger.info(
         "artifacts.run_code_provenance taskId=%s inputs=%d sources=%s",
         task_id, len(pins), "unknown" if sources is None else len(sources),
@@ -179,15 +368,16 @@ async def run_code_provenance(
         run_id=context.durable_run_id or context.run_id or context.conversation_id or "",
         task_id=task_id,
         command=command,
-        input_artifacts=[ArtifactVersionPin(artifact_id=aid, version=version) for aid, version in pins],
+        input_artifacts=pins,
         source_record_ids=sorted(sources) if sources is not None else None,
+        **_owner_view(context.tool_state),
     )
 
 
 def request_provenance(
     holder: AgentContext | Mapping[str, Any], *, task_id: str, command: str | None = None,
 ) -> ArtifactProvenance:
-    """Provenance of an artifact a tool makes from the request alone (no staged inputs).
+    """Provenance of an artifact a tool makes from what the model holds.
 
     Taken when the tool is called, not when a background upload lands, so a later
     call of the same request neither widens nor narrows it."""
@@ -202,7 +392,9 @@ def request_provenance(
         run_id=str(state.get("harness_run_id") or state.get("conversation_id") or ""),
         task_id=task_id,
         command=command,
+        input_artifacts=noted_inputs(state),
         source_record_ids=sorted(sources) if sources is not None else None,
+        **_owner_view(state),
     )
 
 
@@ -213,7 +405,7 @@ async def record_output_provenance(
     provenance: ArtifactProvenance | None,
 ) -> None:
     """Store `provenance` for one version. A failure leaves that version without an
-    entry, which reads as unknown (hidden from viewers), never as readable."""
+    entry, which reads as unknown (hidden from everyone but its owner), never as readable."""
     if provenance is None or not artifact_id or not version:
         return
     try:

@@ -11720,6 +11720,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/engines/test_named_records.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/engines/test_p9_audit_lane.py",
      "level": "gate-slow",
      "markers": [
@@ -17026,6 +17031,11 @@
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_artifact_context.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/agents/adapter/test_artifact_input_sources.py",
      "level": "unit",
      "markers": []
     },

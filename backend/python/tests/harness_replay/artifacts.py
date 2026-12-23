@@ -67,6 +67,9 @@ class _Lineage:
     async def sources_of(self, org_id: str, artifact_ids: object) -> dict[str, frozenset[str] | None]:
         return {}
 
+    async def opened_sources(self, actor: Actor, pins: object) -> frozenset[str]:
+        return frozenset()
+
 
 class ParityArtifactRegistry:
     """One conversation's artifacts. Ids are sequential, so runs are reproducible."""
@@ -287,7 +290,7 @@ class ParityArtifactRegistry:
         return f"https://storage.test/artifacts/{artifact_id}"
 
     async def resolve(
-        self, *, actor: Actor, ref: str, conversation_id: str | None = None
+        self, *, actor: Actor, ref: str, conversation_id: str | None = None, writing: bool = False
     ) -> ArtifactMetadata:
         if ref in self._entries:
             return self._entries[ref].metadata
@@ -306,7 +309,7 @@ class ParityArtifactRegistry:
         return entry.metadata
 
     async def resolve_by_logical_name(
-        self, actor: Actor, name: str, *, conversation_id: str
+        self, actor: Actor, name: str, *, conversation_id: str, writing: bool = False
     ) -> ArtifactMetadata | None:
         entry = self._by_name(name)
         return entry.metadata if entry else None
@@ -328,6 +331,7 @@ class ParityArtifactRegistry:
         include_lineage: bool = True,
         limit: int = 100,
         visibility_filter: ArtifactVisibility | None = None,
+        told: object = None,
     ) -> list[ArtifactMetadata]:
         listed = [
             e.metadata

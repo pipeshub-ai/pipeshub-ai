@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, cast
 from app.harness.citations import EVENT as CITATIONS_EVENT
 from app.harness.contracts.generated.pipeshub.event_catalog import EVENT_MODELS
 from harness_core.contracts import validate_contract
-from harness_core.journal.types import SKILL_LABELS, NewEvent
+from harness_core.journal.types import LABEL_UNNAMED_READS, SKILL_LABELS, NewEvent
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -91,7 +91,7 @@ async def mounted_skills(
     for pin in pins:
         label, description = await _read(graph, claim.org_id, pin)
         if not is_source_free(label):
-            if not claim.journal_accepts(SKILL_LABELS):
+            if not (claim.journal_accepts(SKILL_LABELS) and claim.journal_accepts(LABEL_UNNAMED_READS)):
                 log.info("skill.withheld", skill=pin.name, reason="journal_lacks_feature")
                 continue
             entries.append({"skill": pin.name, "label": label})

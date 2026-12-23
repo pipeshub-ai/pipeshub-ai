@@ -171,6 +171,37 @@ export function readOutsideContent(
   });
 }
 
+const holds = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null;
+
+/**
+ * Whether what these events gave a model may rest on reads no label names: a skill or a memory whose label does not
+ * say `unnamedReads: false`, or turns taken over from another chat mode, which never say it. A child run's own reads
+ * are in its own journal, which the caller reads too.
+ */
+export function mayLackReads(
+  events: ReadonlyArray<Pick<JournalEvent, 'type' | 'data'>>,
+): boolean {
+  return events.some(({ type, data }) => {
+    if (type === 'session.imported') return true;
+    const given =
+      type === CITATIONS_EVENT
+        ? data?.['skillLabels']
+        : type === 'x.pipeshub.memory.recalled'
+          ? data?.['entries']
+          : undefined;
+    return (
+      Array.isArray(given) &&
+      given.some(
+        (entry: unknown) =>
+          !holds(entry) ||
+          !holds(entry.label) ||
+          entry.label.unnamedReads !== false,
+      )
+    );
+  });
+}
+
 /** The child runs `runId` spawned, in spawn order. */
 export function spawnedChildren(
   events: readonly RunEvent[],

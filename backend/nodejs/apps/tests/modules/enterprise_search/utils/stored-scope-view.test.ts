@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import {
   appliedScopeOf,
+  broughtWithQuestion,
   registerScopeFiltersView,
   storedScopeOf,
 } from '../../../../src/modules/enterprise_search/utils/stored-scope';
@@ -38,6 +39,26 @@ describe("storedScopeOf: the view of a turn's filters", () => {
     expect(
       appliedScopeOf({ filters: { recordsExact: [RECORD] } }),
     ).to.deep.equal({});
+  });
+
+  it('what a question brings: the sources named with @ and its files, not what only narrows the agent', () => {
+    const applied = {
+      apps: [{ id: 'app-1', mentioned: false }],
+      kb: [{ id: KB, mentioned: true }],
+      recordGroups: [{ id: 'folder-1', mentioned: true }],
+      records: [{ id: RECORD, mentioned: true }, { id: 'rec-agent' }],
+    } as never;
+    expect(
+      broughtWithQuestion({
+        appliedFilters: applied,
+        attachments: [{ recordId: 'upload-1' }, { recordId: RECORD }, null, {}],
+      }),
+    ).to.deep.equal([KB, 'folder-1', RECORD, 'upload-1']);
+    // An API caller says no @: its records and folders count, its apps and collections do not.
+    expect(
+      broughtWithQuestion({ filters: { kb: [KB], records: [RECORD] } }),
+    ).to.deep.equal([RECORD]);
+    expect(broughtWithQuestion({ filters: {} })).to.deep.equal([]);
   });
 
   it('never applies the view to a scope the caller sent as appliedFilters', () => {

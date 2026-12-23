@@ -8,6 +8,8 @@ import type {
   SenderHistoryCheck,
   SenderHistoryQuery,
 } from './sender-history';
+import { openedByAsker } from '../domain/sources-given';
+import { broughtWithQuestion } from '../../enterprise_search/utils/stored-scope';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'perf_hooks';
 import type { AdmissionCodingEngine } from './coding-engine-service';
@@ -225,6 +227,7 @@ type CheckedHistory = Pick<
   | 'historyWithheld'
   | 'withheldKey'
   | 'sourcesGiven'
+  | 'historySources'
   | 'sourcesGivenThrough'
 >;
 
@@ -238,6 +241,28 @@ const picksOf = ({
   )
     ? { ...(appliedFilters !== undefined && { appliedFilters }), filters }
     : undefined;
+
+/**
+ * `checked` with what the asker of an agent brings with this very question: it is in no earlier answer. First, so that
+ * the bound on the names a run journals never drops it.
+ */
+function withQuestionSources(
+  checked: CheckedHistory,
+  turn: Pick<AdmitRunCommand, 'input'> & { agentKey?: string },
+): CheckedHistory {
+  const brought =
+    turn.agentKey !== undefined && turn.agentKey !== ''
+      ? broughtWithQuestion(turn.input)
+      : [];
+  return brought.length === 0
+    ? checked
+    : {
+        ...checked,
+        historySources: [
+          ...new Set([...brought, ...(checked.historySources ?? [])]),
+        ],
+      };
+}
 
 /** What admission is built from; everything but the store and the rollout is optional. */
 export interface RunAdmissionServiceOptions {
@@ -531,7 +556,10 @@ export class RunAdmissionService {
       }
     }
     // Before the policy steps: a turn whose history leaves answers out is given no memory that could carry them.
-    const checked = await this.checkedHistory(request);
+    const checked = withQuestionSources(
+      await this.checkedHistory(request),
+      request,
+    );
     Object.assign(command, checked);
     if (checked.pinnedHistory !== undefined)
       request = { ...request, pinnedHistory: checked.pinnedHistory };
@@ -680,6 +708,8 @@ export class RunAdmissionService {
         sourcesGiven: given,
         ...(through !== undefined && { sourcesGivenThrough: through }),
       }),
+      // A file the turn makes closes with these, a `/run`'s too.
+      historySources: openedByAsker(given),
       ...(withheld !== undefined && turn.pinnedHistory === undefined
         ? {
             pinnedHistory: withheld.turns,
@@ -859,7 +889,10 @@ export class RunAdmissionService {
     } catch (error) {
       throw error instanceof AdmissionRefusal ? error.error : error;
     }
-    const readmitted = { ...structuredClone(command), ...checked };
+    const readmitted = {
+      ...structuredClone(command),
+      ...withQuestionSources(checked, command),
+    };
     recordDecisions(readmitted, decided);
     return readmitted;
   }

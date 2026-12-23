@@ -21,6 +21,7 @@ from app.connectors.api.artifacts_router import (
     get_sharing_service,
 )
 from app.services.artifact_registry.sharing import ArtifactSharingService
+from tests.unit.services.artifact_registry.fakes import stored_provenance
 
 ORG_A = "org-a"
 ORG_B = "org-b"
@@ -36,7 +37,8 @@ USERS = {
 }
 EDGES = {("k-owner", ARTIFACT): "OWNER", ("k-reader", ARTIFACT): "READER"}
 RECORD = {"_key": ARTIFACT, "id": ARTIFACT, "orgId": ORG_A, "recordName": "q3-plan.html", "version": 1}
-ARTIFACT_DOC = {"_key": ARTIFACT, "name": "q3-plan.html", "artifactType": "DOCUMENT", "visibility": "VISIBLE"}
+ARTIFACT_DOC = {"_key": ARTIFACT, "name": "q3-plan.html", "artifactType": "DOCUMENT", "visibility": "VISIBLE",
+                "provenance": stored_provenance([])}
 
 
 class FakeGraph:
@@ -53,6 +55,9 @@ class FakeGraph:
         if collection == CollectionNames.USERS.value:
             return next((u for u in USERS.values() if u["_key"] == key), None)
         return None
+
+    async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], **_: object) -> list[dict]:
+        return [ARTIFACT_DOC] if collection == CollectionNames.ARTIFACTS.value and ARTIFACT in values else []
 
     async def get_edge(self, *, from_id: str, to_id: str, **_: str) -> dict | None:
         role = EDGES.get((from_id, to_id))

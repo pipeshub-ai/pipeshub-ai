@@ -39,7 +39,7 @@ def content_label(metadata: SkillMetadata) -> dict[str, Any] | None:
         from app.harness.labels import label_from_wire, label_wire
 
         parsed = label_from_wire(metadata.label)
-        return dict(label_wire(parsed)) if parsed is not None else dict(UNKNOWN_LABEL)
+        return {**label_wire(parsed), **_statement([metadata.label])} if parsed is not None else dict(UNKNOWN_LABEL)
     return dict(UNKNOWN_LABEL) if metadata.source == SkillSource.AGENT_CREATED else None
 
 
@@ -51,12 +51,26 @@ def join_wire(labels: Iterable[dict[str, Any] | None]) -> dict[str, Any] | None:
     present = [label for label in labels if label is not None]
     if not present:
         return None
-    return dict(label_wire(join_labels(label_from_wire(label) or unknown_label() for label in present)))
+    joined = join_labels(label_from_wire(label) or unknown_label() for label in present)
+    return {**label_wire(joined), **_statement(present)}
+
+
+def _statement(labels: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """What `labels` together say of reads their sources may leave out: yes when one does, no when all do, else
+    nothing, which reads as not known: a skill saved before labels said it keeps that text, also through later edits."""
+    from app.harness.labels import UNNAMED_READS_KEY
+
+    said = [label.get(UNNAMED_READS_KEY) for label in labels]
+    if any(answer is True for answer in said):
+        return {UNNAMED_READS_KEY: True}
+    return {UNNAMED_READS_KEY: False} if all(answer is False for answer in said) else {}
 
 
 def is_source_free(label: dict[str, Any] | None) -> bool:
     """Whether a wire label adds nothing to a run that loads its content."""
-    return label is None or (label.get("complete") is True and label.get("sources") == [])
+    from app.harness.labels import unnamed_reads
+
+    return label is None or (label.get("complete") is True and label.get("sources") == [] and not unnamed_reads(label))
 
 
 class RunSkillProvenance:
@@ -73,4 +87,7 @@ class RunSkillProvenance:
 
     def __call__(self) -> SkillProvenance:
         label = self._labels.context_label(self._run_id) if self._labels is not None else None
+        if label is not None and label.get("complete") is not True:
+            # What it names beside "not known" is for the files a child run makes.
+            label = {**label, "sources": []}
         return SkillProvenance(label=dict(label) if label is not None else None, session_id=self._session_id)

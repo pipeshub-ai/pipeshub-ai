@@ -103,6 +103,8 @@ export interface RecalledMemory {
   kind: MemoryKind;
   content: string;
   label: TurnLabel;
+  /** `MemoryEntry.unnamedReads`, beside the label: an older worker refuses a label with a field it does not know. */
+  unnamedReads?: boolean;
 }
 
 export interface MemoryProposal {
@@ -201,6 +203,11 @@ export interface ForgetOutcome {
   reason?: 'gone';
 }
 
+const saidOf = (entry: MemoryEntry): Pick<RecalledMemory, 'unnamedReads'> =>
+  typeof entry.unnamedReads === 'boolean'
+    ? { unnamedReads: entry.unnamedReads }
+    : {};
+
 const memoryNotFound = (): HarnessMemoryRefusedError =>
   new HarnessMemoryRefusedError('MEMORY_NOT_FOUND', 'Memory not found');
 
@@ -227,10 +234,16 @@ export interface MemoryServiceOptions {
   actors?: Pick<ActorAuthority, 'authorize'>;
   /**
    * The run's journal (ADR-MEM-04 D3): a forget is made only from the person's own approval journaled there. Absent:
-   * runs cannot forget.
+   * runs cannot forget. `unnamedReads`: what a settled memory says of reads its label does not name; absent, it says
+   * nothing.
    */
   journal?: {
     runEvents(orgId: string, runId: string): Promise<JournalEvent[]>;
+    unnamedReads?(
+      orgId: string,
+      sessionId: string,
+      runId: string,
+    ): Promise<boolean | undefined>;
   };
   logger?: HarnessLogger;
   now?: () => number;
@@ -535,6 +548,7 @@ export class MemoryService {
               kind: entry.kind,
               content: entry.content,
               label: entry.label,
+              ...saidOf(entry),
             },
           ],
     );
@@ -582,6 +596,7 @@ export class MemoryService {
         kind: entry.kind,
         content: entry.content,
         label: entry.label,
+        ...saidOf(entry),
       });
     }
     this.logger.info(
@@ -870,6 +885,11 @@ export class MemoryService {
     const policy = await this.policy(run.orgId);
     const off = await this.personOff(run.orgId, run.actorId);
     const counts = { accepted: 0, proposed: 0, discarded: 0, buried: 0 };
+    // Only of a complete label: an incomplete one already says that something is not known.
+    const unnamedReads =
+      !off && label?.complete === true
+        ? await this.unnamedReads(run)
+        : undefined;
     const now = this.now();
     const accepted: MemoryEntry[] = [];
     const tombstoneIds = new Map(
@@ -900,7 +920,12 @@ export class MemoryService {
       const updated = await this.store.update(
         run.orgId,
         entry.memoryId,
-        { status: decided, label, updatedAt: now },
+        {
+          status: decided,
+          label,
+          ...(unnamedReads !== undefined ? { unnamedReads } : {}),
+          updatedAt: now,
+        },
         'pending',
       );
       if (updated !== null) counts[decided] += 1;
@@ -928,6 +953,29 @@ export class MemoryService {
         ...counts,
       }),
     );
+  }
+
+  /** What the run's memories say of reads their label does not name; undefined, not known, when it cannot be read. */
+  private async unnamedReads(run: HarnessRun): Promise<boolean | undefined> {
+    try {
+      return await this.journal?.unnamedReads?.(
+        run.orgId,
+        run.sessionId,
+        run.runId,
+      );
+    } catch (error) {
+      this.logger.warn(
+        'memory.reads_unknown',
+        harnessLogMeta('memory.reads_unknown', {
+          orgId: run.orgId,
+          sessionId: run.sessionId,
+          runId: run.runId,
+          errorType: error instanceof Error ? error.name : typeof error,
+          choice: 'not_known',
+        }),
+      );
+      return undefined;
+    }
   }
 
   /**

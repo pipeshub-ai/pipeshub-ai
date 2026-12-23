@@ -46,6 +46,7 @@ from app.harness.classification import classification_port
 from app.harness.knowledge.provenance import untrusted_in
 from app.harness.memories import RECALLED_EVENT as MEMORY_RECALLED_EVENT
 from app.models.citation_source import LIVE_SOURCE_KIND, is_live_record_id
+from harness_core.artifacts.types import MAX_PROVENANCE_SOURCES
 from harness_core.effects.flow import ConversationGrants, grants_from_wire
 from harness_core.engines.durable.ledger import HARNESS_OUTCOMES
 from harness_core.kernel.fold import FoldIncompatible, fold_run
@@ -79,6 +80,7 @@ REPOSITORY_FETCHED_EVENT = "x.pipeshub.repository.fetched"
 HISTORY_LABELLED_EVENT = "x.pipeshub.history.labelled"
 INHERITED_LABEL_KEY = "inheritedLabel"
 INHERITED_GRANTS_KEY = "inheritedGrants"
+UNNAMED_READS_KEY = "unnamedReads"
 SourceKind = Literal["indexed", "attachment", "generated", "live"]
 ToolKind = Literal["records", "none", "public", "opaque"]
 
@@ -179,6 +181,20 @@ def classify_record(record: Mapping[str, object]) -> LabelSource | Literal["web"
 def citation_sources(data: Mapping[str, JsonValue]) -> TurnLabel:
     """What one ``x.pipeshub.citations.recorded`` names; incomplete when a record names nothing checkable. A record
     named with attributes and again without them (a bare id) keeps them."""
+    found, complete = _found_sources(data)
+    own = label_of(_published_wins(found), complete=complete)
+    return join_labels([own, *skill_labels(data)])
+
+
+def own_record_ids(data: Mapping[str, JsonValue]) -> frozenset[str]:
+    """The records one ``x.pipeshub.citations.recorded`` names that the reader was given on their own access or
+    through a publication, whatever else it holds that names nothing: not a live item."""
+    found, _ = _found_sources(data)
+    return frozenset(s.record_id for s in found if s.record_id)
+
+
+def _found_sources(data: Mapping[str, JsonValue]) -> tuple[set[LabelSource], bool]:
+    """The sources a citation delta names, and whether every record in it named one."""
     found: dict[LabelSource, LabelSource] = {}
     complete = True
     items: list[object] = []
@@ -203,8 +219,7 @@ def citation_sources(data: Mapping[str, JsonValue]) -> TurnLabel:
             complete = False
         elif source != "web" and (source not in found or not found[source].attributes):
             found[source] = source
-    own = label_of(_published_wins(set(found.values())), complete=complete)
-    return join_labels([own, *skill_labels(data)])
+    return set(found.values()), complete
 
 
 def skill_labels(data: Mapping[str, JsonValue]) -> list[TurnLabel]:
@@ -219,6 +234,19 @@ def skill_labels(data: Mapping[str, JsonValue]) -> list[TurnLabel]:
         label = label_from_wire(entry.get("label")) if isinstance(entry, dict) else None
         labels.append(label if label is not None else unknown_label())
     return labels
+
+
+def unnamed_reads(label: object) -> bool:
+    """Whether what a child run read may be missing from a label's wire form: unless it says no. One that says nothing
+    is from a writer that did not know to (an older worker, a skill saved before)."""
+    return not (isinstance(label, dict) and label.get(UNNAMED_READS_KEY) is False)
+
+
+def brought_unnamed_reads(data: Mapping[str, JsonValue]) -> bool:
+    """As ``unnamed_reads``, of the earlier-written content one event brought: the skills and looked-up memories of a
+    ``x.pipeshub.citations.recorded``, the memories of a ``x.pipeshub.memory.recalled``."""
+    entries = data.get("skillLabels", data.get("entries"))
+    return isinstance(entries, list) and any(isinstance(e, dict) and unnamed_reads(e.get("label")) for e in entries)
 
 
 def _http(value: str | None) -> str | None:
@@ -636,8 +664,22 @@ def inherited_label(spec: RunSpec) -> TurnLabel | None:
     return label_from_wire(extension.get(INHERITED_LABEL_KEY)) if isinstance(extension, dict) else None
 
 
+def inherited_records(spec: RunSpec) -> frozenset[str]:
+    """The records the label a child's admission pinned of its parent names, also when it says that more is not known
+    (``context_label``)."""
+    extension = (spec.extensions or {}).get("x.pipeshub")
+    return _wire_records(extension.get(INHERITED_LABEL_KEY)) if isinstance(extension, dict) else frozenset()
+
+
+def inherited_unnamed_reads(spec: RunSpec) -> bool:
+    """Whether the label a child's admission pinned of its parent says that it may not name all it was given."""
+    extension = (spec.extensions or {}).get("x.pipeshub")
+    label = extension.get(INHERITED_LABEL_KEY) if isinstance(extension, dict) else None
+    return label is not None and unnamed_reads(label)
+
+
 # The turn label's own fields; any other is an edition's (``x-extensible``), carried for its ports.
-_LABEL_FIELDS: Final = frozenset({"complete", "sources", "integrity"})
+_LABEL_FIELDS: Final = frozenset({"complete", "sources", "integrity", UNNAMED_READS_KEY})
 _CARRIED = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,63}$")
 _CARRIED_VALUE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
@@ -678,6 +720,13 @@ def _pins_history(spec: object) -> bool:
     return isinstance(history, dict) and history.get("earlierTurns") == "pinned"
 
 
+def _wire_records(label: object) -> frozenset[str]:
+    """The records a label's wire form names, whether or not it is complete."""
+    listed = label.get("sources") if isinstance(label, dict) else None
+    sources = [LabelSource.from_wire(s) for s in listed if isinstance(s, dict)] if isinstance(listed, list) else []
+    return frozenset(s.record_id for s in sources if s is not None and s.record_id)
+
+
 def spec_pins_history(spec: RunSpec) -> bool:
     """Whether the claim's spec says its host pinned the run's earlier turns (``SessionSourceLedger``'s
     ``pinned_run``)."""
@@ -696,6 +745,8 @@ class SessionSourceLedger:
     in-progress ancestor's host did, was given turns no event of the stream names: its context is unknown, while the
     label its answer records still counts its own work only (``answer_label``). ``pinned_run``: the claim's run, when
     its spec says so (``spec_pins_history``), so the ledger knows before it reads the run's pinned spec.
+    ``reads_as_agent``: the claim's run reads as a service agent, so what the session's runs read is not its person's
+    (``named_records``).
     """
 
     def __init__(
@@ -704,11 +755,17 @@ class SessionSourceLedger:
         tool_names: Mapping[str, str] | None = None,
         inherited: TurnLabel | None = None,
         inherited_fields: Mapping[str, str] | None = None,
+        inherited_records: frozenset[str] = frozenset(),
+        inherited_unnamed: bool = True,
         pinned_run: str | None = None,
+        reads_as_agent: bool = False,
     ) -> None:
+        self._reads_as_agent = reads_as_agent
         self._tool_names = dict(tool_names or {})
         self._inherited = inherited
         self._inherited_fields = dict(inherited_fields or {})
+        self._inherited_records = inherited_records
+        self._inherited_unnamed = inherited is not None and inherited_unnamed
         # What an edition adds to the label a child this run asks for inherits (``bind_label_fields``).
         self._label_fields: Callable[[], Mapping[str, str]] | None = None
         self._seq = 0
@@ -784,8 +841,15 @@ class SessionSourceLedger:
 
     def context_label(self, run_id: str) -> dict[str, JsonValue]:
         """What a child this run asks for inherits (UX2): this run's label as it stands, in its wire form, with the
-        fields an edition adds to it when bound (``bind_label_fields``)."""
-        wire = label_wire(self.label_for(run_id))
+        fields an edition adds to it when bound (``bind_label_fields``). An unknown one still names what this run's
+        person read (``named_records``): a file the child makes can repeat what it was told, and closes with it. For the
+        same file it says whether a child asked for earlier may have read what it does not name (``unnamed_reads``)."""
+        label = self.label_for(run_id)
+        wire = label_wire(label)
+        if not label.complete:
+            named = sorted(self.named_records(run_id))[:MAX_PROVENANCE_SOURCES]
+            wire["sources"] = [LabelSource("indexed", record_id=r).to_wire() for r in named]
+        wire[UNNAMED_READS_KEY] = self.unnamed_reads(run_id)
         if self._label_fields is not None:
             wire.update({key: value for key, value in self._label_fields().items() if key not in _LABEL_FIELDS})
         return wire
@@ -824,6 +888,96 @@ class SessionSourceLedger:
             return None
         return frozenset(s.record_id for s in label.sources)
 
+    def unnamed_reads(self, run_id: str) -> bool:
+        """``MissesReads``: whether a run of this session asked for a child, whose reads are in its own stream, or the
+        run began with, or loaded, what such a session wrote. For the sources of a file alone: the flow rule goes by
+        ``label_for``, which counts a child as Node does."""
+        del run_id
+        return self._inherited_unnamed or any(
+            event.type == "child.spawned"
+            or (event.type in (CITATIONS_EVENT, MEMORY_RECALLED_EVENT) and brought_unnamed_reads(event.data))
+            for run in self.provenance.runs for event in self.provenance.events_of(run)
+        )
+
+    def named_records(self, run_id: str) -> frozenset[str]:
+        """``NamesRecords``: the records this run's person read with their own rights, in every run of theirs in the
+        session, those of the earlier answers Node says those runs were given, and those of the label a child
+        inherited. A run given turns of its own counts those and its own reads alone: it is given them because its
+        person has lost a source of the chat, which it holds nothing of. Known even when the context is not: an unknown
+        context says that something else reached it, not that these did not.
+
+        A service agent's run names only what Node, or its parent, says its person could open: the rest was read as
+        the agent, and a complete label doesn't tell the two apart."""
+        principal = None if run_id in self._pinned else self._principal(run_id)
+        as_agent = self._reads_as_agent
+        whole = self._inherited is not None and self._inherited.complete
+        named: set[str] = set() if as_agent and whole else set(self._inherited_records)
+        for run in self.provenance.runs:
+            if run != run_id and (principal is None or self._principal(run) != principal):
+                continue
+            if not as_agent:
+                named.update(s.record_id for s in self.provenance.sources(run) if isinstance(s, RecordRef))
+            for event in self.provenance.events_of(run):
+                if event.type == CITATIONS_EVENT and not as_agent:
+                    named |= own_record_ids(event.data)
+                elif event.type == HISTORY_LABELLED_EVENT and event.writer == "node":
+                    label = event.data.get("label")
+                    if as_agent and isinstance(label, dict) and label.get("complete") is True:
+                        continue
+                    # Read as sent: `label_from_wire` keeps no source of an unknown label.
+                    named |= _wire_records(label)
+        if self._inherited is not None and not as_agent:
+            named.update(s.record_id for s in self._inherited.sources if s.record_id)
+        return frozenset(named)
+
+    def every_source(self, run_id: str, *, accounted: Callable[[str], bool]) -> frozenset[str] | None:
+        """All the records that reached the session, in any run and attempt, whoever read them; ``None`` when something
+        reached it that it can't name. ``accounted`` says of a tool id that its results add nothing to what the run held
+        before the call. A session that asked for a child run can't name it all (``unnamed_reads``).
+        Read from the provenance record alone, which is fed when no rule reads the labels too; a session never fed
+        names nothing."""
+        runs = self.provenance.runs
+        if run_id not in runs or run_id in self._pinned or (self._inherited is not None and not self._inherited.complete):
+            return None
+        if self.unnamed_reads(run_id):
+            return None
+        named = set(self._inherited_records)
+        if self._inherited is not None:
+            if any(s.kind == LIVE_SOURCE_KIND for s in self._inherited.sources):
+                return None
+            named.update(s.record_id for s in self._inherited.sources)
+        for run in runs:
+            for fact in self.provenance.facts(run):
+                if fact.provenance.readers == "unknown" and not (fact.tool_id and accounted(fact.tool_id)):
+                    return None
+                if any(isinstance(s, ConnectorItem) for s in fact.provenance.sources):
+                    return None
+                named.update(s.record_id for s in fact.provenance.sources if isinstance(s, RecordRef))
+            for event in self.provenance.events_of(run):
+                if event.type == "run.spec_pinned" and _pins_history(event.data.get("spec")):
+                    return None
+                if (
+                    event.type == "run.admitted" and self._inherited is None
+                    and event.data.get("parentRunId") and event.data.get("parentRunId") not in runs
+                ):
+                    return None
+                if event.type == CITATIONS_EVENT:
+                    # An accounted call says what it took in here (an artifact whose own sources are not known).
+                    label = citation_sources(event.data)
+                    if not label.complete or any(s.kind == LIVE_SOURCE_KIND for s in label.sources):
+                        return None
+                    named.update(s.record_id for s in label.sources)
+                elif event.type == HISTORY_LABELLED_EVENT and event.writer == "node":
+                    named |= _wire_records(event.data.get("label"))
+        return frozenset(named)
+
+    def _principal(self, run_id: str) -> str | None:
+        for event in self.provenance.events_of(run_id):
+            if event.type == "run.admitted":
+                principal = event.data.get("principalRef")
+                return principal if isinstance(principal, str) and principal else None
+        return None
+
     def _parent_unseen(self, run_id: str) -> bool:
         """A child run's own stream holds none of its parent's work (the goal it wrote came from there)."""
         parent = self._parents.get(run_id)
@@ -850,6 +1004,8 @@ __all__ = [
     "inherited_fields",
     "inherited_grants",
     "inherited_label",
+    "inherited_records",
+    "inherited_unnamed_reads",
     "known_tools",
     "label_from_wire",
     "label_wire",
@@ -857,6 +1013,7 @@ __all__ = [
     "call_provenance",
     "citation_provenance",
     "label_provenance",
+    "own_record_ids",
     "own_work",
     "own_work_label",
     "spec_pins_history",
@@ -865,4 +1022,6 @@ __all__ = [
     "skill_labels",
     "tool_kind",
     "unknown_label",
+    "brought_unnamed_reads",
+    "unnamed_reads",
 ]

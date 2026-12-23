@@ -130,6 +130,28 @@ async def test_py3_a_proposal_reaches_node_pending_with_the_run_s_actor_and_sess
     assert stored["runId"] == "run-memory-1" and stored["content"] == "Likes tea."
 
 
+@pytest.mark.parametrize("accepted", [True, False], ids=["journal-accepts", "older-journal"])
+@pytest.mark.parametrize("said", [{"unnamedReads": True}, {"unnamedReads": False}, {}], ids=["yes", "no", "not-said"])
+async def test_what_node_says_of_a_memory_s_unnamed_reads_goes_with_its_label_where_the_journal_accepts_it(
+    said: dict[str, bool], accepted: bool,
+) -> None:
+    item = {"memoryId": "m", "scope": "user", "kind": "fact", "content": "x", "label": {"complete": True, "sources": []}, **said}
+    response = SimpleNamespace(status_code=200, json=lambda: {"memories": [item]})
+
+    async def get(*_: object, **__: object) -> SimpleNamespace:
+        return response
+
+    source = NodeMemorySource(cast("Any", SimpleNamespace(get=get, log=lambda _: LOG)), unnamed_reads=accepted)
+    label = {"complete": True, "sources": [], **(said if accepted else {})}
+    for found in (await source.recall(), await source.search("x")):
+        assert [dict(m.label) for m in found] == [label]
+    slot = await MemoryRecallStep(source, log=LOG).run("hi")
+    data = recalled_data({MEMORY_SLOT: slot})
+    assert data is not None
+    _ = validate_contract(PipeshubMemoryRecalledData, data)
+    assert data["entries"][0]["label"] == label  # type: ignore[index, call-overload]
+
+
 async def test_b3_an_unreadable_policy_makes_memory_unavailable_for_the_run(node_server: _NodeServer) -> None:
     """Node cannot read the org's memory policy: nothing is injected, the tool says the check could not run, and a
     proposal is kept pending; once the policy reads again the run's memories are served."""
