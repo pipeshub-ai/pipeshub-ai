@@ -777,17 +777,18 @@ export const updateProviderRequestSchema = z
   body: z.object({
     provider: providerType,
     configuration: configurationSchema,
+      // Left out, the stored value stays: no default here, or "not sent" would read as "false".
       isMultimodal: z
         .boolean()
-        .default(false)
+        .optional()
         .describe('Whether the model supports multimodal input'),
       isReasoning: z
         .boolean()
-        .default(false)
+        .optional()
         .describe('Whether the model supports reasoning'),
       isDefault: z
         .boolean()
-        .default(false)
+        .optional()
         .describe('Whether this should be the default model'),
       locality: z
         .enum(['local'])

@@ -4640,6 +4640,34 @@ describe('ConfigurationManager Controller', () => {
       return { kvs, res }
     }
 
+    it('an edit keeps the flags and context length it does not send, and changes those it does', async () => {
+      stubAiService()
+      const edit = async (sent: Record<string, unknown>) => {
+        const kvs = storedModels([
+          { ...openai, isMultimodal: true, isReasoning: true, contextLength: 8000 } as StoredModel,
+          local,
+        ])
+        const res = createMockResponse()
+        await updateAIModelProvider(kvs, createMockEventService(), appConfig)(
+          createMockRequest({
+            params: { modelType: 'embedding', modelKey: 'k1' },
+            body: { provider: openai.provider, configuration: openai.configuration, ...sent },
+          }),
+          res,
+          createMockNext(),
+        )
+        expect(res.status.calledWith(200)).to.be.true
+        return JSON.parse(mockEncService.encrypt.lastCall.args[0] as string).embedding[0]
+      }
+      const kept = { isDefault: true, isMultimodal: true, isReasoning: true, contextLength: 8000 }
+      expect(await edit({})).to.deep.include(kept)
+      expect(await edit({ isReasoning: false, contextLength: null })).to.deep.include({
+        ...kept,
+        isReasoning: false,
+        contextLength: null,
+      })
+    })
+
     it('gives the plain refusal when the default model being added meets stored vectors', async () => {
       const { kvs, res } = await addAnswering(collectionRefusal)
 

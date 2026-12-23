@@ -646,6 +646,14 @@ describe('configuration_manager/validator/validators', () => {
     })
   })
 
+  it('update: a flag that was not sent is not filled in', () => {
+    const { body } = updateProviderRequestSchema.parse({
+      params: { modelType: 'llm', modelKey: 'k' },
+      body: { provider: 'openAI', configuration: { model: 'm' } },
+    })
+    expect(body).to.not.have.any.keys('isDefault', 'isMultimodal', 'isReasoning', 'contextLength')
+  })
+
   // Embedding models only: nothing is stored for another type that PipesHub does not act on.
   describe('rateLimit model type', () => {
     const limit = { requestsPerMinute: 5000 }
