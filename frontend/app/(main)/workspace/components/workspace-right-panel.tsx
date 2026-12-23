@@ -48,7 +48,8 @@ interface WorkspaceRightPanelProps {
 
   /** Footer button labels */
   primaryLabel?: string;
-  secondaryLabel?: string;
+  /** null: no secondary button, e.g. once the thing is created and only Done is left. */
+  secondaryLabel?: string | null;
   /** Material icon shown after the primary label, e.g. 'arrow_forward' for a Continue step. */
   primaryIconEnd?: string;
   /** Material icon shown before the secondary label, e.g. 'arrow_back' for a Back step. */
@@ -464,24 +465,26 @@ export function WorkspaceRightPanel({
               flexShrink: 0,
             }}
           >
-            <WhyDisabled reason={closeBlockedReason}>
-              <Button
-                variant={secondaryVariant}
-                color="gray"
-                size="2"
-                onClick={handleSecondaryClick}
-                disabled={secondaryDisabled}
-                style={{ cursor: secondaryDisabled ? 'not-allowed' : 'pointer' }}
-              >
-                {/* Decorative: MaterialIcon renders its name as text, which a screen reader would read out */}
-                {secondaryIcon && (
-                  <span aria-hidden style={{ display: 'inline-flex' }}>
-                    <MaterialIcon name={secondaryIcon} size={16} />
-                  </span>
-                )}
-                {secondaryLabel}
-              </Button>
-            </WhyDisabled>
+            {secondaryLabel !== null && (
+              <WhyDisabled reason={closeBlockedReason}>
+                <Button
+                  variant={secondaryVariant}
+                  color="gray"
+                  size="2"
+                  onClick={handleSecondaryClick}
+                  disabled={secondaryDisabled}
+                  style={{ cursor: secondaryDisabled ? 'not-allowed' : 'pointer' }}
+                >
+                  {/* Decorative: MaterialIcon renders its name as text, which a screen reader would read out */}
+                  {secondaryIcon && (
+                    <span aria-hidden style={{ display: 'inline-flex' }}>
+                      <MaterialIcon name={secondaryIcon} size={16} />
+                    </span>
+                  )}
+                  {secondaryLabel}
+                </Button>
+              </WhyDisabled>
+            )}
             {showPrimaryButtonTooltip && primaryButtonTooltipText ? (
               <Tooltip content={primaryButtonTooltipText}>
                 <span

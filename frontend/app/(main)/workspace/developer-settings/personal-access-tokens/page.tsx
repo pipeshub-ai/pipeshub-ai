@@ -242,6 +242,8 @@ function PersonalAccessTokensPageContent() {
               style={{
                 border: '1px solid var(--olive-3)',
                 borderRadius: 'var(--radius-3)',
+                // Keeps its full height, so the box around it scrolls instead of this one cutting rows off.
+                flexShrink: 0,
                 overflowX: 'auto',
                 overflowY: 'hidden',
               }}
