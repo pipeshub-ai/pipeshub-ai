@@ -6709,6 +6709,7 @@ class TestGraphFailuresNeverReachThePerson:
         req = _mock_request()
         gp = AsyncMock()
         InMemoryRecordAccess().readable("user-1", "org-1", "rec-1", origin="UPLOAD").serve(gp)
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
         gp.delete_record = AsyncMock(return_value={
             "success": False, "code": 500,
             "reason": "psycopg2.OperationalError: could not connect to server",
