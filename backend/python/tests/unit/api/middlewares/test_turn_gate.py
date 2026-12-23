@@ -76,16 +76,10 @@ def test_a_turn_is_let_in_while_its_signed_header_is_still_valid() -> None:
     assert turn_gate.MAX_WAIT_SECONDS < 60      # RESOLVED_TURN_TTL_S, resolved-turn.ts
 
 
-@pytest.mark.parametrize(("raw", "want"), [("", 40), ("0", 0), ("12", 12)])
+@pytest.mark.parametrize(("raw", "want"), [("", 40), ("0", 0), ("12", 12), ("many", 40), ("-1", 40)])
 def test_the_limit_is_the_setting(monkeypatch, raw, want) -> None:
     monkeypatch.setenv(turn_gate.TURNS_ENV, raw)
     assert turn_gate.turns_per_worker() == want
-
-
-def test_a_setting_that_is_no_number_is_refused(monkeypatch) -> None:
-    monkeypatch.setenv(turn_gate.TURNS_ENV, "many")
-    with pytest.raises(ValueError, match=turn_gate.TURNS_ENV):
-        turn_gate.turns_per_worker()
 
 
 async def test_the_connection_of_a_turn_is_closed_with_it_and_others_are_kept() -> None:
