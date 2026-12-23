@@ -50,6 +50,7 @@ from helper.admin_route_table import (
 )
 from helper.admin_routes import (
     NODE_SRC,
+    REPO,
     PYTHON_APP,
     admin_routes_in_file,
     discover_admin_routes,
@@ -478,6 +479,7 @@ def test_a_helper_outside_every_factory_body_is_not_pinned_to_the_factory_before
     assert not routes_serving("GET", "/api/v1/configurationManager/x", tmp_path)
 
 
+_APP_SOURCE = "backend/nodejs/apps/src/app.ts"
 _NO_SUCH_ROUTES = ("/api/v1/configurationManager/no-such-route", "/api/v1/definitely-not-a-route")
 # A parameter matches any one segment, so a route the reader could not pin to its mount and whose path ends in one
 # fixed segment (``<anything>/metricsCollection``) would read as serving this path.
@@ -491,7 +493,11 @@ def test_a_route_this_tree_does_not_serve_reads_as_not_served(method: str) -> No
     # the inventory check takes: a router behind a mount the reader does not follow may still match it for another.
     paths = _NO_SUCH_ROUTES + ((_NO_SUCH_PARAMETERIZED_ROUTE,) if method in PROVABLE_UNSERVED_METHODS else ())
     for path in paths:
-        assert routes_serving(method, path) == [], f"{method} {path}"
+        served = routes_serving(method, path)
+        if method == "GET":
+            # The app answers a GET no route takes with its single-page shell (``app.get('*', ...)``): that one is served.
+            served = [source for source in served if source != _APP_SOURCE]
+        assert served == [], f"{method} {path}"
     rows = tuple(AdminRoute(method, path) for path in paths)
     entries = tuple(NotServed(method, path, "replaced") for path in paths)
     problems = _unserved_problems(entries, rows)
@@ -500,7 +506,192 @@ def test_a_route_this_tree_does_not_serve_reads_as_not_served(method: str) -> No
     if method in PROVABLE_UNSERVED_METHODS:
         assert problems == []
     else:
-        assert problems and all("can be proven unserved until the generated route inventory" in p for p in problems), problems
+        # Each entry is refused for its method (a GET one also as served by the app's shell).
+        assert problems and all(
+            any(p.startswith(f"{entry.id}:") and "can be proven unserved until the generated route inventory" in p for p in problems)
+            for entry in entries
+        ), problems
+
+
+_SETTINGS = "this.app.use('/api/v1/settings', createSettingsRouter(container));\n"
+_SETTINGS_AND_A = _SETTINGS + "this.app.use('/api/v1/a', createARouter(container));\n"
+_ITEMS_HELPER = "export function addItems(router: Router) { router.patch('/items/:id', h); }\n"
+_A_CALLS_HELPER = """
+    import { addItems } from './helpers';
+    export function createARouter() { const router = Router(); addItems(router); return router; }
+"""
+# Each tree serves PATCH /api/v1/settings/items/:id in a form the reader does not pin to a mount. It must read as served,
+# never as gone: else a NOT_SERVED entry could take the row of a route that is still served.
+_UNFOLLOWED = {
+    "a router held in another name": {"app.ts": _SETTINGS, "s.routes.ts": """
+        export function createSettingsRouter() {
+          const router = Router();
+          const api = Router();
+          api.patch('/items/:id', h);
+          router.use(api);
+          return router;
+        }
+    """},
+    "a method named by a string": {"app.ts": _SETTINGS, "s.routes.ts": """
+        export function createSettingsRouter() { const router = Router(); router['patch']('/items/:id', h); return router; }
+    """},
+    "a method read from a table": {"app.ts": _SETTINGS, "s.routes.ts": """
+        const TABLE = [{ method: 'patch', path: '/items/:id' }];
+        export function createSettingsRouter() {
+          const router = Router();
+          for (const spec of TABLE) { router[spec.method](spec.path, h); }
+          return router;
+        }
+    """},
+    "router.route(path)": {"app.ts": _SETTINGS, "s.routes.ts": """
+        export function createSettingsRouter() { const router = Router(); router.route('/items/:id').patch(h); return router; }
+    """},
+    "a router held on this": {"app.ts": _SETTINGS, "s.routes.ts": """
+        class Routes { router = Router(); constructor() { this.router.patch('/items/:id', h); } }
+        export function createSettingsRouter() { return new Routes().router; }
+    """},
+    "a handler used on a path (a proxy)": {"app.ts": _SETTINGS, "s.routes.ts": """
+        export function createSettingsRouter() { const router = Router(); router.use('/items', proxyToBackend); return router; }
+    """},
+    "a route of the app itself": {"app.ts": _SETTINGS + "this.app.patch('/api/v1/settings/items/:id', h);\n", "s.routes.ts": """
+        export function createSettingsRouter() { const router = Router(); return router; }
+    """},
+    "a helper imported under another name": {"app.ts": _SETTINGS_AND_A, "helpers.ts": _ITEMS_HELPER, "a.routes.ts": _A_CALLS_HELPER,
+                                             "s.routes.ts": """
+        import { addItems as mountItems } from './helpers';
+        export function createSettingsRouter() { const router = Router(); mountItems(router); return router; }
+    """},
+    "a helper exported under another name": {"app.ts": _SETTINGS_AND_A, "helpers.ts": _ITEMS_HELPER + "export { addItems as mountItems };\n",
+                                             "a.routes.ts": _A_CALLS_HELPER, "s.routes.ts": """
+        import { mountItems } from './helpers';
+        export function createSettingsRouter() { const router = Router(); mountItems(router); return router; }
+    """},
+    "a helper destructured under another name": {"app.ts": _SETTINGS_AND_A, "helpers.ts": _ITEMS_HELPER, "a.routes.ts": _A_CALLS_HELPER,
+                                                 "s.routes.ts": """
+        import * as helpers from './helpers';
+        const { addItems: mountItems } = helpers;
+        export function createSettingsRouter() { const router = Router(); mountItems(router); return router; }
+    """},
+    "a default-exported helper imported under another name": {"app.ts": _SETTINGS_AND_A, "helpers.ts": """
+        export default function addItems(router: Router) { router.patch('/items/:id', h); }
+    """, "a.routes.ts": """
+        import addItems from './helpers';
+        export function createARouter() { const router = Router(); addItems(router); return router; }
+    """, "s.routes.ts": """
+        import mountItems from './helpers';
+        export function createSettingsRouter() { const router = Router(); mountItems(router); return router; }
+    """},
+    "a helper reached through a namespace import": {"app.ts": _SETTINGS_AND_A, "helpers.ts": _ITEMS_HELPER, "a.routes.ts": _A_CALLS_HELPER,
+                                                    "s.routes.ts": """
+        import * as helpers from './helpers';
+        export function createSettingsRouter() { const router = Router(); helpers.addItems(router); return router; }
+    """},
+    "a helper handed a router its factory mounts on a sub-path": {"app.ts": _SETTINGS.replace("'/api/v1/settings'", "'/api/v1'"),
+                                                                  "helpers.ts": _ITEMS_HELPER, "s.routes.ts": """
+        import { addItems } from './helpers';
+        export function createSettingsRouter() {
+          const outer = Router();
+          const router = Router();
+          addItems(router);
+          outer.use('/settings', router);
+          return outer;
+        }
+    """},
+}
+
+
+@pytest.mark.parametrize("form", sorted(_UNFOLLOWED))
+def test_a_served_route_the_reader_cannot_follow_reads_as_served(form: str, tmp_path: Path) -> None:
+    for name, body in _UNFOLLOWED[form].items():
+        _write(tmp_path, name, body)
+    assert routes_serving("PATCH", "/api/v1/settings/items/:id", tmp_path), form
+
+
+def test_middleware_that_hands_every_request_on_serves_nothing_itself(tmp_path: Path) -> None:
+    # Middleware on a path that always calls next() answers nothing; a NOT_SERVED entry under that path can still hold.
+    _write(tmp_path, "app.ts", _SETTINGS)
+    _write(tmp_path, "s.routes.ts", """
+        function noStore(_req: Request, res: Response, next: NextFunction): void {
+          res.setHeader('Cache-Control', 'no-store');
+          next();
+        }
+        export function createSettingsRouter() {
+          const router = Router();
+          router.use('/items', noStore);
+          router.use('/other', (_req: Request, _res: Response, next: NextFunction): void => next());
+          router.get('/items', h);
+          return router;
+        }
+    """)
+    assert not routes_serving("PATCH", "/api/v1/settings/items/:id", tmp_path)
+    assert not routes_serving("PATCH", "/api/v1/settings/other/x", tmp_path)
+
+
+def test_a_router_a_plug_in_mounts_at_a_constant_pins_the_helpers_handed_it(tmp_path: Path) -> None:
+    # ``const r = Router(); ctx.useRouter(MOUNT_PATH, r); mountX(r)``: the routes a helper adds to r are served at MOUNT_PATH
+    # only, so a root route there does not read as serving every path of its method.
+    _write(tmp_path, "index.ts", """
+        import { Router } from 'express';
+        export const REPORTS_MOUNT_PATH = '/api/v1/reports';
+        export const plugin = {
+          register: async (ctx) => {
+            const reports = Router();
+            ctx.useRouter(REPORTS_MOUNT_PATH, reports);
+            const { mountReports } = await import('./composition');
+            mountReports(reports, container);
+          },
+        };
+    """)
+    _write(tmp_path, "composition.ts", """
+        import { addReportRoutes } from './routes';
+        export function mountReports(router: Router, container: Container): void {
+          addReportRoutes(router, container);
+        }
+    """)
+    _write(tmp_path, "routes.ts", """
+        export function addReportRoutes(router: Router, container: Container): void {
+          router.post('/', h);
+          router.patch('/:id', h);
+        }
+    """)
+    assert routes_serving("POST", "/api/v1/reports", tmp_path) == [str(tmp_path / "routes.ts")]
+    assert not routes_serving("POST", "/api/v1/configurationManager/no-such-route", tmp_path)
+    assert not routes_serving("PATCH", "/api/v1/definitely-not-a-route/:id", tmp_path)
+
+
+def test_a_router_a_factory_returns_through_a_helper_or_an_arrow_is_pinned_to_its_mount(tmp_path: Path) -> None:
+    # ``return registerRoutes(Router(), ...)`` in a factory, and a factory that is an arrow returning another's router.
+    _write(tmp_path, "app.ts", "this.app.use('/api/v1/plane', createPlaneAdminRouter(container));\n")
+    _write(tmp_path, "admin.ts", """
+        export const createPlaneAdminRouter = (container: Container): Router => createPlaneRouter(container, TABLE);
+    """)
+    _write(tmp_path, "plane.ts", """
+        export function createPlaneRouter(container: Container, table: Spec[]): Router {
+          return registerPlaneRoutes(Router(), container, table);
+        }
+        export function registerPlaneRoutes(router: Router, container: Container, table: Spec[]): Router {
+          for (const spec of table) { router[spec.method](spec.path, h); }
+          return router;
+        }
+    """)
+    assert routes_serving("PATCH", "/api/v1/plane/x/y", tmp_path) == [str(tmp_path / "plane.ts")]
+    assert not routes_serving("PATCH", "/api/v1/configurationManager/no-such-route", tmp_path)
+
+
+def test_every_patch_route_on_a_router_held_in_another_name_reads_as_served_on_this_tree() -> None:
+    # On this tree: each ``name.patch('<path>', ...)`` on a router bound to another name than ``router`` is not pinned to a
+    # mount, so it must read as served under any prefix.
+    held = re.compile(r"\bconst\s+(\w+)\s*(?::\s*[\w.<>]+\s*)?=\s*(?:express\s*\.\s*)?Router\s*\(")
+    found = []
+    for source in sorted(NODE_SRC.rglob("*.ts")):
+        if ".test." in source.name or "/tests/" in str(source):
+            continue
+        text = source.read_text(encoding="utf-8", errors="replace")
+        for name in {m.group(1) for m in held.finditer(text)} - {"router"}:
+            for route in re.finditer(rf"(?<![\w.]){re.escape(name)}\s*\.\s*patch\s*\(\s*'([^']+)'", text):
+                found.append((str(source.relative_to(REPO)), route.group(1)))
+    missing = [(source, path) for source, path in found if source not in routes_serving("PATCH", "/api/v1/any" + path)]
+    assert missing == []
 
 
 def test_every_served_row_of_a_provable_method_reads_as_served_on_this_tree() -> None:
