@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { canonicalJsonBytes } from '../contracts/canonical-json';
 import type { JournalEventInput } from './journal';
-import { joinLabels, type TurnLabel } from './turn-labels';
+import { openedByAsker, type SourcesGiven } from './sources-given';
+import { joinLabels, MAX_LABEL_SOURCES, type TurnLabel } from './turn-labels';
 
 /**
  * Legacy session import (P1b T3, REPORT 6.1.2 `session.imported`).
@@ -211,6 +212,28 @@ export function sessionImportedEvent(
       messages: plan.turns.length,
       ...(plan.replacesHistory ? { replacesHistory: true } : {}),
     },
+  };
+}
+
+/** The longest id the label's schema takes; a longer one would refuse the turn. */
+const MAX_SOURCE_ID = 1024;
+
+/**
+ * An unknown label with the records the answers before the run used: it stays unknown, and a file the run makes still
+ * closes with those (`SessionSourceLedger.named_records` in the worker). What the asker may never have been able to
+ * open is left out: the file is theirs without it. The first ids that fit, those used first.
+ */
+export function labelNaming(
+  label: TurnLabel,
+  given: SourcesGiven | undefined,
+): TurnLabel {
+  if (label.complete || given === undefined) return label;
+  const ids = [...new Set(openedByAsker(given))]
+    .filter((id) => id.length <= MAX_SOURCE_ID)
+    .slice(0, MAX_LABEL_SOURCES);
+  return {
+    ...label,
+    sources: ids.map((recordId) => ({ kind: 'indexed' as const, recordId })),
   };
 }
 

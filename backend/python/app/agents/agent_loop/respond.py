@@ -72,6 +72,7 @@ from app.agent_loop_lib.transport.opik_tracing import (
     maybe_start_named_span,
     record_named_span_output,
 )
+from app.agents.agent_loop.artifact_provenance import answer_names_all
 from app.agents.agent_loop.error_classification import _USER_MESSAGES, classify_error, error_detail, model_failure_answer
 from app.agents.agent_loop import parked_turn
 from app.agents.agent_loop.hooks.ask_user_question import _ASK_USER_QUESTION_TOOL_NAMES
@@ -144,7 +145,8 @@ class AnswerFinalizer:
         answer to a reader only when each record is readable to them. An empty list says that they read none; an answer
         without the list is one nobody can say it of. Nothing here reaches the model."""
         read = sources_read_of_state(self._context.tool_state)
-        return {"sourcesRead": read if read is not None else {"recordIds": [], "complete": True}}
+        read = read if read is not None else {"recordIds": [], "complete": True}
+        return {"sourcesRead": {**read, "namesAll": True} if answer_names_all(self._context.tool_state, read) else read}
 
     def _attach_parts(self, completion_data: dict[str, Any], *, final_text: str | None = None, append: bool = False) -> None:
         """Fills `completion_data["parts"]` from `context.transcript_

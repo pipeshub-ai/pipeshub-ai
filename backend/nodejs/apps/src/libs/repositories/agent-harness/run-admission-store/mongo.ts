@@ -118,6 +118,7 @@ import {
   SessionImportSummary,
   sessionImportedEvent,
   historyLabelledEvent,
+  labelNaming,
 } from '../../../../modules/agent-harness/domain/session-import';
 import { SessionImportContent } from '../../../../modules/agent-harness/application/session-import-content';
 import { RunHistoryContent } from '../../../../modules/agent-harness/application/run-history-content';
@@ -677,7 +678,10 @@ export class MongoRunAdmissionStore
             );
             importEvent = [
               sessionImportedEvent(imported, stored.ref),
-              historyLabelledEvent(stored.ref, imported.label),
+              historyLabelledEvent(
+                stored.ref,
+                labelNaming(imported.label, run.sourcesGiven),
+              ),
             ];
             importSummary = {
               upToMessageSeq: imported.upToMessageSeq,

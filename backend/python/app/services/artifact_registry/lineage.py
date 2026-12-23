@@ -32,6 +32,7 @@ from pydantic import ValidationError
 
 from app.config.constants.arangodb import CollectionNames, RecordRelations
 from app.core.org_context import org_of
+from app.services.graph_db.common.record_visibility import is_live_record
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from harness_core.artifacts.types import MAX_PROVENANCE_SOURCES, union_sources
 
@@ -164,7 +165,8 @@ class LineageTracker:
     async def _given_sources(self, artifact_id: str, org_id: str, provenance: ArtifactProvenance) -> frozenset[str]:
         """What reached the run without it reading a record: the sources of the artifact versions it took in, over
         every step they were made in, and those of the chat's earlier answers. Of these only the ones the artifact's
-        owner can open now: they were handed what they could open, so any other is no access they had to lose. Of what a
+        owner can open now: they were handed what they could open, so any other is no access they had to lose; with
+        `given_opened` it is one they lost while the run worked, unless the record is gone. Of what a
         service agent's run took in, only what the owner of each artifact had to be able to open."""
         as_agent = provenance.read_as_agent
         given: set[str] = set() if as_agent else set(provenance.given_record_ids)
@@ -181,11 +183,23 @@ class LineageTracker:
             if owner is None:
                 return frozenset(given)
             check = await self._graph_provider.check_access(owner, org_id, node_ids=sorted(given))
+            opened = frozenset(check.node_ids) & given
+            if provenance.given_opened and not as_agent:
+                opened |= await self._live_records(org_id, frozenset(provenance.given_record_ids) - opened)
+            return opened
         except Exception:
             # The rest of the entry is still written: without it the version would say nothing of what it read.
             logger.warning("artifacts.provenance_given_unchecked artifactId=%s", artifact_id, exc_info=True)
             return frozenset(given)
-        return frozenset(check.node_ids) & given
+
+    async def _live_records(self, org_id: str, ids: frozenset[str]) -> frozenset[str]:
+        """Those of `ids` that are records of the org and not deleted. I/O errors propagate."""
+        if not ids:
+            return ids
+        docs = await self._graph_provider.get_nodes_by_field_in(_RECORDS, "id", sorted(ids), raise_on_error=True)
+        return ids & {
+            str(doc.get("_key") or doc.get("id") or "") for doc in docs if org_of(doc) == org_id and is_live_record(doc)
+        }
 
     async def _entries_of(self, org_id: str, pins: set[tuple[str, int]]) -> list[tuple[ArtifactProvenance, bool]]:
         """The entries of the artifact versions `pins` names in this org, each with whether a service agent made it."""

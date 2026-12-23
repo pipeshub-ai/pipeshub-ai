@@ -197,9 +197,11 @@ class ArtifactProvenance(BaseModel):
     recorded_at: int | None = None
     # For the write alone, never stored. `given_record_ids`: what the run was handed without reading it itself (the
     # chat's earlier answers); of these, as of the input artifacts' sources, only what the artifact's owner can open
-    # when it is written is named. `read_as_agent`: the run read as a service agent's own identity, so its owner need
+    # when it is written is named. `given_opened`: they could open every `given_record_ids` when the run started, so one
+    # they can't open now was lost since, and is named all the same. `read_as_agent`: the run read as a service agent's own identity, so its owner need
     # not be able to open what it read, as for the answer it came with.
     given_record_ids: list[str] = Field(default_factory=list, exclude=True)
+    given_opened: bool = Field(default=False, exclude=True)
     read_as_agent: bool = Field(default=False, exclude=True)
 
 

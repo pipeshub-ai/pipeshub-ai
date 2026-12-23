@@ -17,15 +17,25 @@ export interface SourcesGiven {
    */
   read?: string[];
   /**
+   * Those of `read` the asker may never have been able to open: what a service agent read as itself, and the sources
+   * of an answer a regeneration leaves. The asker could open every other id here when the turn started.
+   */
+  mayLack?: string[];
+  /**
    * Not all those runs read is named (a connector action, code, a live item, an incomplete list, or too many ids to
    * keep): the answer is unconfirmed for everyone but its asker.
    */
   readCut?: true;
+  /**
+   * Beside `readCut`: a file made of those answers names all it can repeat. The AI backend knows what code was given,
+   * which an answer's steps don't say (`SourcesRead.namesAll`).
+   */
+  namesAll?: true;
   /** False when the run was given a source these do not name: the answer is then unconfirmed for every reader. */
   complete: boolean;
 }
 
-/** Ids and addresses an answer keeps at most; past it none is kept and the answer is unconfirmed. */
+/** Ids and addresses an answer keeps at most; past it only the first ids are kept and the answer is unconfirmed. */
 export const MAX_SOURCES_GIVEN = 2000;
 /** Ids kept at most of what counts for everyone but the asker (`read`). */
 export const MAX_READ_GIVEN = 1000;
@@ -39,7 +49,14 @@ const texts = (value: unknown): string[] | undefined =>
 const sorted = (values: Iterable<string>): string[] =>
   [...new Set(values)].sort();
 
-/** The sources of every one of `parts`; incomplete when one of them is, or when there are too many to keep. */
+/** Whether a file made of what `part` stands for names all it can repeat. */
+const namesAllForFiles = (part: SourcesGiven): boolean =>
+  (part.complete && part.readCut !== true) || part.namesAll === true;
+
+/**
+ * The sources of every one of `parts`; incomplete when one of them is, or when there are too many to keep. What is
+ * known stays named even then: a file made of them closes with it.
+ */
 export function joinSourcesGiven(
   parts: Iterable<SourcesGiven | undefined>,
 ): SourcesGiven {
@@ -49,34 +66,67 @@ export function joinSourcesGiven(
   const recordIds = sorted(all.flatMap((part) => part.recordIds));
   const urls = sorted(all.flatMap((part) => part.urls ?? []));
   const picked = sorted(all.flatMap((part) => part.picked ?? []));
-  if (recordIds.length + urls.length + picked.length > MAX_SOURCES_GIVEN)
-    return { recordIds: [], readCut: true, complete: false };
+  const over =
+    recordIds.length + urls.length + picked.length > MAX_SOURCES_GIVEN;
   const used = new Set(recordIds);
   const read = sorted(
     all.flatMap((part) => part.read ?? []).filter((id) => !used.has(id)),
   );
-  const cut =
-    read.length > MAX_READ_GIVEN || all.some((part) => part.readCut === true);
+  // One part's word that the asker could open an id is enough.
+  const opened = new Set(
+    all.flatMap((part) => {
+      const lack = new Set(part.mayLack ?? []);
+      return (part.read ?? []).filter((id) => !lack.has(id));
+    }),
+  );
+  const overRead = read.length > MAX_READ_GIVEN;
+  // The ids the asker could open go first: those are the ones a file of theirs must name.
+  const kept = overRead
+    ? sorted(
+        [
+          ...read.filter((id) => opened.has(id)),
+          ...read.filter((id) => !opened.has(id)),
+        ].slice(0, MAX_READ_GIVEN),
+      )
+    : read;
+  const mayLack = kept.filter((id) => !opened.has(id));
+  const cut = over || overRead || all.some((part) => part.readCut === true);
+  const complete = !over && all.every((part) => part.complete);
+  const namesAll = !over && !overRead && all.every(namesAllForFiles);
   return {
-    recordIds,
-    ...(urls.length > 0 && { urls }),
-    ...(picked.length > 0 && { picked }),
-    ...(cut ? { readCut: true as const } : read.length > 0 && { read }),
-    complete: all.every((part) => part.complete),
+    recordIds: over ? recordIds.slice(0, MAX_SOURCES_GIVEN) : recordIds,
+    ...(!over && urls.length > 0 && { urls }),
+    ...(!over && picked.length > 0 && { picked }),
+    ...(kept.length > 0 && { read: kept }),
+    ...(mayLack.length > 0 && { mayLack }),
+    ...(cut && { readCut: true as const }),
+    ...(namesAll && (cut || !complete) && { namesAll: true as const }),
+    complete,
   };
 }
 
 /**
  * What a run is told of its history, for the files it makes: a file can repeat an earlier answer as an answer can, and
- * opens with these records. Whoever reads the file, what those runs read counts, used or not. Never shown.
+ * opens with these records. Whoever reads the file, what those runs read counts, used or not. `mayLack` are those the
+ * file's owner may never have been able to open. Never shown.
  */
 export function sourcesGivenToRun(
   given: SourcesGiven,
-): Pick<SourcesGiven, 'recordIds' | 'complete'> {
+): Pick<SourcesGiven, 'recordIds' | 'mayLack' | 'complete'> {
   return {
     recordIds: sorted([...given.recordIds, ...(given.read ?? [])]),
-    complete: given.complete && given.readCut !== true,
+    ...(given.mayLack !== undefined && { mayLack: given.mayLack }),
+    complete: namesAllForFiles(given),
   };
+}
+
+/** The records of `given` its asker could open when the turn started, those the answers used first. */
+export function openedByAsker(given: SourcesGiven): string[] {
+  const lack = new Set(given.mayLack ?? []);
+  return [
+    ...given.recordIds,
+    ...(given.read ?? []).filter((id) => !lack.has(id)),
+  ];
 }
 
 /** A stored `sourcesGiven`; undefined when the row has none (written before it was recorded), incomplete when malformed. */
@@ -87,11 +137,13 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
   const urls = texts(given.urls ?? []);
   const picked = texts(given.picked ?? []);
   const read = texts(given.read ?? []);
+  const mayLack = texts(given.mayLack ?? []);
   if (
     recordIds === undefined ||
     urls === undefined ||
     picked === undefined ||
-    read === undefined
+    read === undefined ||
+    mayLack === undefined
   )
     return { recordIds: [], readCut: true, complete: false };
   return {
@@ -99,7 +151,9 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
     ...(urls.length > 0 && { urls }),
     ...(picked.length > 0 && { picked }),
     ...(read.length > 0 && { read }),
+    ...(mayLack.length > 0 && { mayLack }),
     ...(given.readCut === true && { readCut: true as const }),
+    ...(given.namesAll === true && { namesAll: true as const }),
     complete: given.complete === true,
   };
 }
@@ -113,14 +167,17 @@ export function withSourcesLeft(
   given: SourcesGiven,
   left: SourcesGiven,
 ): SourcesGiven {
+  const read = [...left.recordIds, ...(left.read ?? [])];
   return joinSourcesGiven([
     given,
     {
       recordIds: [],
-      read: [...left.recordIds, ...(left.read ?? [])],
+      read,
+      mayLack: read,
       ...((left.readCut === true ||
         !left.complete ||
         (left.urls ?? []).length > 0) && { readCut: true as const }),
+      ...(left.namesAll === true && { namesAll: true as const }),
       complete: true,
     },
   ]);
@@ -130,9 +187,10 @@ export function withSourcesLeft(
 export function sourcesGivenToOthers(value: unknown): SourcesGiven | undefined {
   const given = parseSourcesGiven(value);
   if (given === undefined) return undefined;
-  const { read, readCut, ...rest } = given;
+  const { read, readCut, namesAll, mayLack: _mayLack, ...rest } = given;
+  const known = namesAll === true && { namesAll };
   return joinSourcesGiven([
-    rest,
-    { recordIds: read ?? [], complete: readCut !== true },
+    { ...rest, ...known },
+    { recordIds: read ?? [], complete: readCut !== true, ...known },
   ]);
 }

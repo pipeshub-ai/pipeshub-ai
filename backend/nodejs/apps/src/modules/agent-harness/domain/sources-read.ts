@@ -15,6 +15,12 @@ export interface SourcesRead {
   recordIds: string[];
   /** False when the run read something these ids do not name. */
   complete: boolean;
+  /**
+   * These ids, with what the answers before it used (`SourcesGiven`), are all a file made of the answer can repeat:
+   * the AI backend's own account of the run, which knows what its code was given. For files only: who may read the
+   * answer is decided without it.
+   */
+  namesAll?: true;
 }
 
 /** Ids kept at most; past it the list is incomplete. */
@@ -151,5 +157,6 @@ export function parseSourcesRead(value: unknown): SourcesRead | undefined {
   return {
     recordIds: recordIds.slice(0, MAX_SOURCES_READ),
     complete,
+    ...(complete && value.namesAll === true && { namesAll: true as const }),
   };
 }

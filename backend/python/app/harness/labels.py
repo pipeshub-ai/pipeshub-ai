@@ -693,6 +693,13 @@ def _pins_history(spec: object) -> bool:
     return isinstance(history, dict) and history.get("earlierTurns") == "pinned"
 
 
+def _wire_records(label: object) -> frozenset[str]:
+    """The records a label's wire form names, not through a publication, whether or not it is complete."""
+    listed = label.get("sources") if isinstance(label, dict) else None
+    sources = [LabelSource.from_wire(s) for s in listed if isinstance(s, dict)] if isinstance(listed, list) else []
+    return frozenset(s.record_id for s in sources if s is not None and s.record_id and not s.publication_id)
+
+
 def spec_pins_history(spec: RunSpec) -> bool:
     """Whether the claim's spec says its host pinned the run's earlier turns (``SessionSourceLedger``'s
     ``pinned_run``)."""
@@ -841,7 +848,7 @@ class SessionSourceLedger:
 
     def named_records(self, run_id: str) -> frozenset[str]:
         """``NamesRecords``: the records this run's person read on their own access, in every run of theirs in the
-        session, and those of the label a child inherited. Known even when the context is not: an unknown context says
+        session, those the answers imported into those runs used, and those of the label a child inherited. Known even when the context is not: an unknown context says
         that something else reached it, not that these did not."""
         principal = self._principal(run_id)
         named: set[str] = set()
@@ -854,6 +861,9 @@ class SessionSourceLedger:
             for event in self.provenance.events_of(run):
                 if event.type == CITATIONS_EVENT:
                     named |= own_record_ids(event.data)
+                elif event.type == HISTORY_LABELLED_EVENT and event.writer == "node":
+                    # Read as sent: `label_from_wire` keeps no source of an unknown label.
+                    named |= _wire_records(event.data.get("label"))
         if self._inherited is not None:
             named.update(s.record_id for s in self._inherited.sources if s.record_id and not s.publication_id)
         return frozenset(named)

@@ -2569,12 +2569,13 @@ export const sourcesGivenBy = async (
     const mine =
       (actorNamedBy(m) ?? opts.ownerId ?? viewer.userId) === viewer.userId;
     const agentRead = mine ? readAsAgentBy(m, brought) : undefined;
-    const part: Required<Omit<SourcesGiven, 'readCut'>> &
-      Pick<SourcesGiven, 'readCut'> = {
+    const part: Required<Omit<SourcesGiven, 'readCut' | 'namesAll'>> &
+      Pick<SourcesGiven, 'readCut' | 'namesAll'> = {
       recordIds: [],
       urls: [],
       picked: [],
       read: [],
+      mayLack: [...(agentRead ?? [])],
       complete: true,
     };
     const add = (id: string): void => {
@@ -2623,13 +2624,19 @@ export const sourcesGivenBy = async (
         if (!whole) part.complete = false;
       }
     }
-    const before = (m as { sourcesGiven?: unknown }).sourcesGiven;
-    parts.push(
-      part,
-      ...[
-        mine ? parseSourcesGiven(before) : sourcesGivenToOthers(before),
-      ].filter((inherited) => inherited !== undefined),
-    );
+    const stored = (m as { sourcesGiven?: unknown }).sourcesGiven;
+    const before = mine
+      ? parseSourcesGiven(stored)
+      : sourcesGivenToOthers(stored);
+    // It counts what the answer was given among what it names, so it says nothing on a row that lost that list.
+    if (
+      part.readCut === true &&
+      part.complete &&
+      read?.namesAll === true &&
+      before !== undefined
+    )
+      part.namesAll = true;
+    parts.push(part, ...(before === undefined ? [] : [before]));
   }
   return joinSourcesGiven(parts);
 };

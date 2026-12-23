@@ -786,6 +786,7 @@ class PipesHubRuntimeAssembler:
                 env.context.tool_state,
                 lambda: sessions.named_records(run.run_id),
                 lambda: sessions.names_every_source(run.run_id, accounted=adds_no_content),
+                pinned=run.history_pinned,
             )
             if fed is not None and claim.journal_accepts(OUTCOME_LEDGER):
                 pinned = run.history_pinned

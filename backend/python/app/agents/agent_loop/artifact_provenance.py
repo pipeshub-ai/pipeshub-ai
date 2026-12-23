@@ -22,8 +22,10 @@ read any of these.
 
 The records that are known are kept even then (`named_record_ids`), for the
 artifact's owner: it stays theirs while they can open those. What earlier
-answers of the chat and the artifacts read back were made from counts for the
-owner too (`given_record_ids`, `input_artifacts`).
+answers of the chat used counts for the owner the same way: they could open it
+when the turn started, so one lost while the turn works is still named. What
+they may never have been able to open (`mayLack`, artifacts read back) counts as
+far as they can open it (`given_record_ids`, `input_artifacts`).
 """
 
 from __future__ import annotations
@@ -62,6 +64,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "SANDBOX_TOOL_NAMES",
     "adds_no_content",
+    "answer_names_all",
     "bind_session_records",
     "note_artifact_inputs",
     "note_staged_inputs",
@@ -102,6 +105,7 @@ _READS_KEY = "artifact_provenance_reads"
 _UNLABELLED_KEY = "artifact_provenance_unlabelled"
 _SESSION_KEY = "artifact_provenance_session_records"
 _SESSION_NAMED_KEY = "artifact_provenance_session_named"
+_SESSION_PINNED_KEY = "artifact_provenance_session_pinned"
 
 
 def adds_no_content(tool_id: str) -> bool:
@@ -115,12 +119,16 @@ def adds_no_content(tool_id: str) -> bool:
 
 
 def bind_session_records(
-    tool_state: dict[str, Any], records: Callable[[], frozenset[str]], all_named: Callable[[], bool],
+    tool_state: dict[str, Any], records: Callable[[], frozenset[str]], all_named: Callable[[], bool], *,
+    pinned: bool = False,
 ) -> None:
     """How a durable run says what its person read in the session so far, and whether that is all that reached the
-    session, earlier attempts of the run included; asked when an artifact is made."""
+    session, earlier attempts of the run included; asked when an artifact is made. `pinned`: the run was given turns
+    of its own, which it is when its person has lost a source of the chat; else they could open them all when it was
+    admitted."""
     tool_state[_SESSION_KEY] = records
     tool_state[_SESSION_NAMED_KEY] = all_named
+    tool_state[_SESSION_PINNED_KEY] = pinned
 
 
 def note_staged_inputs(holder: AgentContext | Mapping[str, Any], resolved: Iterable[dict[str, Any]]) -> None:
@@ -197,7 +205,7 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
         return None
     for call in calls:
         name = str(call.get("tool_name") or "") if isinstance(call, dict) else ""
-        if name in SANDBOX_TOOL_NAMES or name in _DELEGATES or name in _NO_NEW_CONTENT:
+        if _accounted_here(name):
             continue
         if not name or tool_kind(name) == "opaque":
             return None
@@ -210,10 +218,35 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
     return union_sources(frozenset(source.record_id for source in label.sources), _answers_used(state), *reads)
 
 
-def _answers_used(state: Mapping[str, Any]) -> frozenset[str]:
-    """The records the earlier answers sent with the turn used, as far as they are named."""
+def answer_names_all(state: Mapping[str, Any], read: Mapping[str, Any]) -> bool:
+    """Whether `read` (the answer's `sourcesRead`), with what the turn was given, names all that a file made of the
+    answer can repeat. Node can't tell from the answer's steps what code was given. Said only of a turn that used such a
+    tool, outside a durable run, whose session answers for itself."""
+    calls = state.get("all_tool_results")
+    if callable(state.get(_SESSION_NAMED_KEY)) or not isinstance(calls, list) or read.get("complete") is not True:
+        return False
+    if not any(_accounted_here(str(call.get("tool_name") or "")) for call in calls if isinstance(call, dict)):
+        return False
+    try:
+        sources = request_sources(state)
+    except Exception:
+        # The answer goes out without it: not known.
+        logger.warning("artifacts.answer_sources_unreadable", exc_info=True)
+        return False
+    # An artifact read back can have been made from a record its reader can't open: it is known here and not named there.
+    return sources is not None and sources <= {*read.get("recordIds", ()), *_answers_used(state)}
+
+
+def _accounted_here(name: str) -> bool:
+    """Whether what the tool brings the model is accounted for by `request_sources`, not by its kind."""
+    return name in SANDBOX_TOOL_NAMES or name in _DELEGATES or name in _NO_NEW_CONTENT
+
+
+def _answers_used(state: Mapping[str, Any], field: str = "recordIds") -> frozenset[str]:
+    """The records the earlier answers sent with the turn used, as far as they are named; `mayLack`: those of them
+    the asker may never have been able to open."""
     given = state.get("sources_given")
-    ids = given.get("recordIds") if isinstance(given, dict) else None
+    ids = given.get(field) if isinstance(given, dict) else None
     return frozenset(rid for rid in ids if isinstance(rid, str) and rid) if isinstance(ids, list) else frozenset()
 
 
@@ -237,13 +270,15 @@ def _owner_view(state: Mapping[str, Any]) -> dict[str, Any]:
     """The fields of an entry that say what the artifact's owner must still be able to open."""
     label = label_from_wire(state.get("history_label"))
     given = {s.record_id for s in label.sources if s.record_id and not s.publication_id} if label is not None else set()
-    given |= _answers_used(state)
+    used, may_lack = _answers_used(state), _answers_used(state, "mayLack")
+    given |= used & may_lack
     session = state.get(_SESSION_KEY)
     if callable(session):
         given |= session()
     return {
-        "named_record_ids": sorted(own_record_ids(CitationJournal(_StateView(state)).delta() or {})),
+        "named_record_ids": sorted(own_record_ids(CitationJournal(_StateView(state)).delta() or {}) | (used - may_lack)),
         "given_record_ids": sorted(given),
+        "given_opened": callable(session) and state.get(_SESSION_PINNED_KEY) is not True,
         "read_as_agent": knowledge_user_id_of(state) != str(artifact_owner_id(state) or ""),
     }
 
