@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor, act, within } from '@testing-library/react';
-import { Theme } from '@radix-ui/themes';
+import { Dialog, Theme } from '@radix-ui/themes';
 
 import '@/lib/__tests__/test-i18n';
 import type { ConversationMessage } from '../types';
@@ -1314,6 +1314,28 @@ describe('Chat page — keyboard shortcuts and the address bar', () => {
     expect(screen.getByRole('dialog', { name: 'Search chats' })).toBeTruthy();
     ctrl('k');
     expect(screen.queryByRole('dialog', { name: 'Search chats' })).toBeNull();
+  });
+
+  it('leaves the shortcuts alone while another dialog is open', () => {
+    renderPage();
+    const dialog = render(
+      <Theme>
+        <Dialog.Root open>
+          <Dialog.Content aria-describedby={undefined}>
+            <Dialog.Title>Send feedback</Dialog.Title>
+          </Dialog.Content>
+        </Dialog.Root>
+      </Theme>,
+    );
+    ctrl('k');
+    expect(screen.queryByRole('dialog', { name: 'Search chats' })).toBeNull();
+    ctrl('K', true);
+    ctrl('n');
+    expect(routerReplace).not.toHaveBeenCalled();
+
+    dialog.unmount();
+    ctrl('k');
+    expect(screen.getByRole('dialog', { name: 'Search chats' })).toBeTruthy();
   });
 
   it('opens the chat search when another part of the app asks for it', () => {
