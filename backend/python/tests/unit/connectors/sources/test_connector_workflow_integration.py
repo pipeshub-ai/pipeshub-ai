@@ -35,6 +35,10 @@ from app.config.constants.arangodb import (
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.sources.azure_blob.connector import (
+    AzureBlobConnector,
+    get_folder_path_segments_from_blob_name,
+)
 from app.models.entities import (
     AppRole,
     AppUser,
@@ -291,6 +295,12 @@ class MockTransactionStore:
                 and doc.get("externalRecordId") == external_id
                 and matches_visibility(doc, visibility)
             ):
+                return self._doc_to_record(doc)
+        return None
+
+    async def get_record_by_external_revision_id(self, connector_id: str, external_revision_id: str) -> Record | None:
+        for doc in self._s.collections.get(CollectionNames.RECORDS.value, {}).values():
+            if doc.get("connectorId") == connector_id and doc.get("externalRevisionId") == external_revision_id and is_live_record(doc):
                 return self._doc_to_record(doc)
         return None
 
@@ -3191,3 +3201,95 @@ class TestObjectStoreMoveWorkflow:
 
         assert graph_store.get_node(CollectionNames.RECORDS.value, stored.id)["indexingStatus"] == ProgressStatus.QUEUED.value
         assert self._events(processor) == ["updateRecord"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("container", ["docs", "other"])
+    async def test_a_moved_azure_blob_is_in_its_new_folder_only(self, processor, graph_store, container) -> None:
+        """Saved as a new record, it stayed listed in the old folder too, and kept inheriting its access from it."""
+        connector = AzureBlobConnector(MagicMock(), processor, MagicMock(), AsyncMock(), "az-1", "team", "user-1")
+        connector.account_name = "acct"
+        connector._still_in_container = AsyncMock(return_value=False)
+
+        async def sync(container_name: str, blob_name: str) -> str:
+            blob = {"name": blob_name, "content_md5": "md5-1", "size": 5, "content_type": "text/plain"}
+            await connector._ensure_parent_folders_exist(container_name, get_folder_path_segments_from_blob_name(blob_name))
+            saved = await connector._process_azure_blob(blob, container_name)
+            await connector._save([saved])
+            return saved[0].id
+
+        def folders(edges: list[dict], end: str) -> list[str]:
+            ids = [e[end].split("/")[-1] for e in edges if e[end].startswith(CollectionNames.RECORDS.value)]
+            return [graph_store.get_node(CollectionNames.RECORDS.value, i)["externalRecordId"] for i in ids]
+
+        record_id = await sync("docs", "old/a.txt")
+        graph_store.get_node(CollectionNames.RECORDS.value, record_id)["indexingStatus"] = ProgressStatus.COMPLETED.value
+        processor.messaging_producer.reset_mock()
+        connector._reset_run_state()
+
+        assert await sync(container, "new/a.txt") == record_id, "the scenario did not happen: the move got a new record"
+
+        node = f"{CollectionNames.RECORDS.value}/{record_id}"
+        parents = graph_store.get_edges_to_node(node, CollectionNames.NODE_RELATIONS.value)
+        assert folders(parents, "_from") == [f"{container}/new"]
+        inherits = graph_store.get_edges_from_node(node, CollectionNames.INHERIT_PERMISSIONS.value)
+        assert folders(inherits, "_to") == [f"{container}/new"]
+        assert not {"newRecord", "updateRecord"} & set(self._events(processor)), "unchanged content was indexed again"
+
+    @staticmethod
+    def _azure(processor) -> AzureBlobConnector:
+        connector = AzureBlobConnector(MagicMock(), processor, MagicMock(), AsyncMock(), "az-1", "team", "user-1")
+        connector.account_name = "acct"
+        connector._still_in_container = AsyncMock(return_value=False)
+        return connector
+
+    @staticmethod
+    def _blob(name: str, md5: str = "md5-1", **more: str) -> dict:
+        return {"name": name, "content_md5": md5, "size": 5, "content_type": "text/plain", **more}
+
+    @pytest.mark.asyncio
+    async def test_a_batch_saved_again_leaves_the_folder_that_took_a_moved_blobs_old_name(self, processor, graph_store) -> None:
+        """z.txt became a.txt and a folder z.txt/ was made: the save after the move failed, so the batch is saved again."""
+        connector = self._azure(processor)
+        stored, permissions = await connector._process_azure_blob(self._blob("z.txt"), "docs")
+        await connector._save([(stored, permissions)])
+        connector._reset_run_state()
+        batch = [
+            await connector._process_azure_blob(self._blob("a.txt"), "docs"),
+            await connector._process_azure_blob(self._blob("b.txt", "md5-2"), "docs"),
+        ]
+        assert batch[0][0].id == stored.id, "the scenario did not happen: not taken for a move"
+
+        with patch.object(processor, "on_new_records", AsyncMock(side_effect=ConnectionError("database down"))), \
+                pytest.raises(ConnectionError):
+            await connector._save(batch)
+        await connector._ensure_parent_folders_exist("docs", ["z.txt"])
+        folder = await processor.get_record_by_external_id("az-1", "docs/z.txt")
+        assert folder is not None and folder.id != stored.id
+        await connector._save(batch)
+
+        moved = await processor.get_record_by_external_id("az-1", "docs/a.txt")
+        assert moved is not None and moved.id == stored.id, "the moved file lost its record"
+        still = await processor.get_record_by_external_id("az-1", "docs/z.txt")
+        assert still is not None and still.id == folder.id, "the folder's record was taken"
+        assert await processor.get_record_by_external_id("az-1", "docs/b.txt") is not None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tier", ["Hot", "Archive"])
+    async def test_a_blob_moved_after_it_left_the_archive_is_indexed(self, processor, graph_store, tier) -> None:
+        connector = self._azure(processor)
+        stored, permissions = await connector._process_azure_blob(self._blob("a.txt", blob_tier="Archive"), "docs")
+        await connector._save([(stored, permissions)])
+        doc = graph_store.get_node(CollectionNames.RECORDS.value, stored.id)
+        assert doc["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value, "the scenario did not happen"
+        processor.messaging_producer.reset_mock()
+        connector._reset_run_state()
+
+        moved, permissions = await connector._process_azure_blob(self._blob("b.txt", blob_tier=tier), "docs")
+        assert moved.id == stored.id, "the scenario did not happen: not taken for a move"
+        await connector._save([(moved, permissions)])
+
+        doc = graph_store.get_node(CollectionNames.RECORDS.value, stored.id)
+        assert doc["externalRecordId"] == "docs/b.txt"
+        off = doc["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value
+        published = bool({"newRecord", "updateRecord"} & set(self._events(processor)))
+        assert (off, published) == ((True, False) if tier == "Archive" else (False, True))
