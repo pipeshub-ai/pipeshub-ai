@@ -521,6 +521,19 @@ describe('Knowledge base page — collections list', () => {
       expect(toastTexts()).toContain('Failed to load Collections — Could not load collections. Please refresh the page.'),
     );
   });
+
+  it('offers to try again, and never says there are none, when the collections could not be loaded', async () => {
+    api.hub.getNavigationNodes.mockRejectedValue({ type: 'RATE_LIMITED', message: 'Too many requests.', statusCode: 429 });
+    openAt('/knowledge-base');
+
+    const retry = await screen.findByRole('button', { name: /Try again/ });
+    expect(screen.getByRole('alert').textContent).toContain("We couldn't load your collections.");
+    expect(screen.queryByText('No collections available')).toBeNull();
+
+    api.hub.getNavigationNodes.mockResolvedValue(hubResponse([ENGINEERING, SALES]));
+    fireEvent.click(retry);
+    expect(await screen.findByRole('row', { name: 'Engineering' })).toBeTruthy();
+  });
 });
 
 describe('Knowledge base page — the list to assistive tech (QAFINAL-FU-AXE)', () => {

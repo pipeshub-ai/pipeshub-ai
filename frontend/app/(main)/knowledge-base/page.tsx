@@ -342,6 +342,11 @@ function KnowledgeBasePageContent() {
     [categorizedNodes]
   );
   const hasCollections = collectionRootNodes.length > 0;
+  // The collections list could not be read: said as an error with a way to retry, never as "no collections".
+  // An open collection, or a list read since by a refresh, stands on its own.
+  const [collectionsListFailed, setCollectionsListFailed] = useState(false);
+  const showCollectionsListError =
+    collectionsListFailed && !isAllRecordsMode && !hasCollections && !isLoadingFlatCollections && !tableData && !tableDataError;
   const kbApp = useMemo(() => appNodes.find((node) => isKbCollectionsHubApp(node)) ?? null, [appNodes]);
 
   /**
@@ -643,6 +648,22 @@ function KnowledgeBasePageContent() {
     setCurrentFolderId(folderId);
   }, [folderId, isAllRecordsMode, setCurrentFolderId, searchParams]);
 
+  const fetchAppNodesCollections = useCallback(async () => {
+    try {
+      setCollectionsListFailed(false);
+      setLoadingFlatCollections(true);
+      await loadRootAppListFirstPage();
+    } catch (error) {
+      console.error('Error fetching KB app nodes:', error);
+      toastApiFailure(error, 'Failed to load Collections', 'Could not load collections. Please refresh the page.');
+      setAppNodes([]);
+      setAppRootListPagination(null);
+      setCollectionsListFailed(true);
+    } finally {
+      setLoadingFlatCollections(false);
+    }
+  }, [setAppNodes, setAppRootListPagination, setLoadingFlatCollections]);
+
   useEffect(() => {
     async function fetchAppNodesAllRecords() {
       try {
@@ -656,31 +677,12 @@ function KnowledgeBasePageContent() {
       }
     }
 
-    async function fetchAppNodesCollections() {
-      try {
-        setLoadingFlatCollections(true);
-        await loadRootAppListFirstPage();
-      } catch (error) {
-        console.error('Error fetching KB app nodes:', error);
-        toastApiFailure(error, 'Failed to load Collections', 'Could not load collections. Please refresh the page.');
-        setAppNodes([]);
-        setAppRootListPagination(null);
-      } finally {
-        setLoadingFlatCollections(false);
-      }
-    }
-
     if (isAllRecordsMode) {
       void fetchAppNodesAllRecords();
     } else {
       void fetchAppNodesCollections();
     }
-  }, [
-    isAllRecordsMode,
-    setAppNodes,
-    setAppRootListPagination,
-    setLoadingFlatCollections,
-  ]);
+  }, [isAllRecordsMode, fetchAppNodesCollections, setLoadingFlatCollections]);
 
   // Collections mode: use KB apps themselves as the collections in the sidebar tree.
   // Each KB is now a standalone root-level app (no hub/children model).
@@ -3503,7 +3505,11 @@ function KnowledgeBasePageContent() {
           items={isAllRecordsMode ? allRecordsItems : tableItems}
           isLoading={isAllRecordsMode ? isLoadingAllRecordsTable : isLoadingTableData}
           isRefreshing={isRefreshing}
-          error={isAllRecordsMode ? allRecordsTableError : tableDataError}
+          error={
+            isAllRecordsMode
+              ? allRecordsTableError
+              : (tableDataError ?? (showCollectionsListError ? t('kb.collectionsLoadFailed', { action: t('action.tryAgain') }) : null))
+          }
           errorRetryable={!(isAllRecordsMode && allRecordsRefused)}
           preparing={!!(isAllRecordsMode ? allRecordsTableData : tableData)?.preparing}
           pagination={isAllRecordsMode ? allRecordsTableData?.pagination : tableData?.pagination}
@@ -3518,7 +3524,7 @@ function KnowledgeBasePageContent() {
           onClearSearch={handleSearchClose}
           extrasRefreshKey={extrasRefreshKey}
           hasCollections={hasCollections}
-          onRefresh={() => { void handleRefresh(); }}
+          onRefresh={() => { void (showCollectionsListError ? fetchAppNodesCollections() : handleRefresh()); }}
           onCursorChange={(cursor, direction) => {
             if (!isAllRecordsMode) {
               setCollectionsCursor(cursor);

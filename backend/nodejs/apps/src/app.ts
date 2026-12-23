@@ -53,7 +53,10 @@ import {
 } from './modules/data_explorer/routes/data-explorer.routes';
 import { ErrorMiddleware } from './libs/middlewares/error.middleware';
 import { OAuthTokenService } from './modules/oauth_provider/services/oauth_token.service';
-import { registerOAuthTokenService } from './libs/services/oauth-token-service.provider';
+import {
+  registerOAuthTokenService,
+  resolveOAuthTokenService,
+} from './libs/services/oauth-token-service.provider';
 import { requestContextMiddleware } from './libs/middlewares/request.context';
 import { accessLog } from './libs/middlewares/access-log.middleware';
 import {
@@ -172,6 +175,7 @@ import { registerDesktopPresence } from './libs/services/desktop-presence.provid
 import { createInternalRouteGuardFromEnv } from './libs/middlewares/internal-route-guard.middleware';
 import {
   createGlobalRateLimiter,
+  useCallerKeys,
   createSlackEventsRateLimiter,
   slackEventsRateLimitPerMinute,
 } from './libs/middlewares/rate-limit.middleware';
@@ -923,7 +927,12 @@ export class Application {
       readinessHandler(createReadinessGate(localServices(appConfig))),
     );
 
-    // Global rate limiter - applies to all routes
+    // Global rate limiter - applies to all routes. It runs before any route signs the caller in, so it checks the
+    // token's signature itself to count each person apart.
+    useCallerKeys([
+      appConfig.jwtSecret,
+      resolveOAuthTokenService()?.getPublicKey(),
+    ]);
     this.app.use(
       createGlobalRateLimiter(
         this.logger,
