@@ -604,6 +604,16 @@ export const useConnectorsStore = create<ConnectorsState>()(
 
           s.selectedAuthType = authType;
           const formData = initializeFormData(merged, authType);
+          // The schedule offered at first setup is not for a connector that already syncs without a saved strategy:
+          // it runs by hand, as its Settings say, and saving another change must not start a schedule.
+          if (
+            config &&
+            !config.config?.sync?.selectedStrategy &&
+            s.panelConnector?.lastSyncFinishedAtTimestamp &&
+            schema.sync?.supportedStrategies?.includes('MANUAL')
+          ) {
+            formData.sync.selectedStrategy = 'MANUAL';
+          }
           s.formData = formData;
           // Which fields this instance shows and requires depends on what it has saved; decided
           // once here, so the form's rendering and validation read a plain schema.
