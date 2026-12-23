@@ -24,9 +24,9 @@ const EVERY_HOUR = {
   scheduleConfig: { intervalMinutes: 60, timezone: 'UTC' },
 } as unknown as ICrawlingSchedule
 
-const until = async (check: () => boolean, what: string): Promise<void> => {
+const until = async (check: () => boolean | Promise<boolean>, what: string): Promise<void> => {
   for (let i = 0; i < 100; i += 1) {
-    if (check()) return
+    if (await check()) return
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
   expect.fail(`timed out waiting until ${what}`)
@@ -76,7 +76,7 @@ describe('Deleting a connector clears its sync schedule', () => {
 
     expect((await call(h, 'DELETE', '/drive-1', sessionToken(h, ADMIN))).status).to.equal(200)
 
-    await until(() => scheduler.getPausedJobs().size === 0, 'the paused schedule is forgotten')
+    await until(async () => (await scheduler.getPausedJobs()).size === 0, 'the paused schedule is forgotten')
     let resumeError: unknown
     await scheduler.resumeJob(TYPE, 'drive-1', ORG_A).catch((e: unknown) => {
       resumeError = e
@@ -171,7 +171,7 @@ describe('Deleting a connector clears its sync schedule', () => {
 
       expect((await call(h, 'DELETE', '/personal-1', sessionToken(h, ADMIN))).status).to.equal(202)
 
-      await until(() => scheduler.getPausedJobs().size === 0, 'the paused schedule is forgotten')
+      await until(async () => (await scheduler.getPausedJobs()).size === 0, 'the paused schedule is forgotten')
       expect(schedulesFor('personal-1')).to.have.length(0)
     })
   })

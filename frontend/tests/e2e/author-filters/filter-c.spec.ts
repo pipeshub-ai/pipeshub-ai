@@ -60,12 +60,12 @@ test.describe('One Filters button @smoke', () => {
 
     // One letter: people wait for two.
     await field.fill('s');
-    await expect(panel.getByText('Type at least 2 letters to find people.')).toBeVisible();
+    await expect(panel.getByText('Type at least 3 letters to find people.')).toBeVisible();
     await field.fill('');
     // The rows of the empty query, by name: keys pressed before they land would act on the previous query's rows.
     await expect(panel.getByRole('option', { name: /Priya Shah \(you\)/ })).toBeVisible();
     await expect(panel.getByRole('option', { name: /Arjun Rao/ })).toBeVisible();
-    await expect(panel.getByText('Type at least 2 letters to find people.')).toHaveCount(0);
+    await expect(panel.getByText('Type at least 3 letters to find people.')).toHaveCount(0);
 
     // Tick two people with the keys; the menu stays open.
     await field.press('Enter');

@@ -134,6 +134,11 @@ export interface PlatformFeatureFlagDef {
   requiresAgentHarness?: boolean;
   /** Labs marks it **Beta**: a feature still in beta, whether or not it is the agent harness's. */
   beta?: boolean;
+  /**
+   * Why the feature cannot be used when the documents live in PostgreSQL
+   * (`DOC_STORE=postgres`), as shown in Labs; the flag is then off and locked.
+   */
+  unavailableOnPostgres?: string;
 }
 
 export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
@@ -199,6 +204,8 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
       'Let users send one question to two configured models at once and choose the better answer. Disable to hide Compare models in chat and reject its requests.',
     defaultEnabled: false,
     beta: true,
+    unavailableOnPostgres:
+      'Not available yet when PipesHub stores its data in PostgreSQL.',
   },
   {
     key: 'ENABLE_PROMPT_LIBRARY',

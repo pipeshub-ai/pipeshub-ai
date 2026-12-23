@@ -123,7 +123,7 @@ const nameField = () => screen.getByPlaceholderText('e.g. Support bot') as HTMLI
 
 async function renderNewAgent() {
   renderInTheme(<AgentBuilder agentKey={null} />);
-  await screen.findByRole('group', { name: 'Sub-agent models' });
+  await waitFor(() => section());
   fireEvent.change(nameField(), { target: { value: 'Sales helper' } });
 }
 
@@ -135,7 +135,12 @@ async function renderExistingAgent(roleModels?: RoleModels) {
   return agent;
 }
 
-const section = () => within(screen.getByRole('group', { name: 'Sub-agent models' }));
+/** The card's Sub-agent models section starts closed: opens it, then looks inside. */
+const section = () => {
+  const toggle = screen.queryByRole('button', { name: /Sub-agent models/, expanded: false });
+  if (toggle) fireEvent.click(toggle);
+  return within(screen.getByRole('group', { name: 'Sub-agent models' }));
+};
 const rows = () => section().queryAllByTestId('sub-agent-model-row');
 
 async function modelSelect(role: string) {
@@ -255,8 +260,8 @@ describe('QA37-X1: a model per sub-agent role', () => {
     expect(section().queryByRole('alert')).toBeNull();
 
     rename();
-    const payload = await save(agentsApi.updateAgent, 'publish');
-    expect(payload.roleModels).toEqual({ default: HAIKU, 'researcher-one': GPT });
+    // A rename leaves the stored choices as they are: a save sends only what was edited.
+    expect(await save(agentsApi.updateAgent, 'publish')).not.toHaveProperty('roleModels');
   });
 
   it('QA37-X1: removing every row of an agent that had some sends an empty map, so the server clears it', async () => {
@@ -276,24 +281,7 @@ describe('QA37-X1: a model per sub-agent role', () => {
     rename();
     const without = await save(agentsApi.updateAgent, 'publish');
 
-    expect(Object.keys(without)).toEqual([
-      'name',
-      'description',
-      'startMessage',
-      'systemPrompt',
-      'instructions',
-      'defaultReasoningEffort',
-      'sendUserContext',
-      'toolsets',
-      'knowledge',
-      'skills',
-      'mcpServers',
-      'models',
-      'webSearch',
-      'tags',
-      'shareWithOrg',
-      'isServiceAccount',
-    ]);
+    expect(Object.keys(without)).toEqual(['name']);
     expect(modelAccess.access).not.toHaveBeenCalled();
 
     cleanup();
@@ -301,9 +289,7 @@ describe('QA37-X1: a model per sub-agent role', () => {
     await renderExistingAgent({ default: HAIKU });
     await waitFor(() => expect(rows()).toHaveLength(1));
     rename();
-    const { roleModels, ...rest } = await save(agentsApi.updateAgent, 'publish');
-    expect(roleModels).toEqual({ default: HAIKU });
-    expect(JSON.stringify(rest)).toBe(JSON.stringify(without));
+    expect(await save(agentsApi.updateAgent, 'publish')).toEqual(without);
   });
 
   it('QA37-X1: a second row of the same role is flagged and only the first is saved', async () => {
@@ -396,7 +382,7 @@ describe('QA37-X2: only allowed choices', () => {
 
     rename();
     const kept = await save(agentsApi.updateAgent, 'publish');
-    expect(kept.roleModels).toEqual({ default: OPUS, writer: HAIKU });
+    expect(kept).not.toHaveProperty('roleModels');
     fireEvent.click(await screen.findByRole('button', { name: 'Continue editing' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 

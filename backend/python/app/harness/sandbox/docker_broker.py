@@ -245,7 +245,7 @@ class DockerCapabilities:
     unsafe_runsc: tuple[str, ...] = ()
     # Runtimes the daemon has that the operator withheld from the broker (``SANDBOX_WITHHOLD_RUNTIMES``).
     withheld: frozenset[str] = frozenset()
-    # Whether the daemon's runsc entry carries ``--oci-seccomp`` (``runsc_oci_seccomp``).
+    # Whether runsc runs with ``--oci-seccomp``, by its flag or its release's default (``runsc_oci_seccomp``).
     runsc_oci_seccomp: bool = False
 
     @property
@@ -552,7 +552,7 @@ class DockerSandboxBroker:
             provider=provider,
             clock=clock,
             ids=ids,
-            capabilities=await probe(provider, withheld=withheld_runtimes),
+            capabilities=await probe(provider, withheld=withheld_runtimes, runsc_release=runsc_release),
             withheld_runtimes=withheld_runtimes,
             allowed_images=allowed_images,
             egress_network=egress_network,
@@ -662,7 +662,7 @@ class DockerSandboxBroker:
         return self._endpoint
 
     async def health(self) -> BrokerHealth:
-        caps = await probe(self._provider, withheld=self._withheld)
+        caps = await probe(self._provider, withheld=self._withheld, runsc_release=self._runsc_release)
         if caps != self._caps:
             self._log.info("broker.capabilities_changed", **caps.detail(), modes=sorted(caps.modes()))
             if caps.gvisor_without_syscall_filter != self._caps.gvisor_without_syscall_filter:
@@ -2559,8 +2559,11 @@ def _runtime_args(entry: object) -> object:
     return cast("dict[str, object]", entry).get("runtimeArgs") if isinstance(entry, dict) else None
 
 
-async def probe(provider: DockerClientProvider, *, withheld: frozenset[str] = frozenset()) -> DockerCapabilities:
-    """What this daemon offers, less the runtimes the operator ``withheld``; unreachable is a result, not an error."""
+async def probe(
+    provider: DockerClientProvider, *, withheld: frozenset[str] = frozenset(), runsc_release: str | None = None
+) -> DockerCapabilities:
+    """What this daemon offers, less the runtimes the operator ``withheld``; unreachable is a result, not an error.
+    ``runsc_release``, the release the installer recorded, is what tells runsc's default syscall filter."""
     try:
         client = provider.client
         version = await provider.run_blocking(client.version)
@@ -2577,7 +2580,7 @@ async def probe(provider: DockerClientProvider, *, withheld: frozenset[str] = fr
         exec_transport="unix" if endpoint.unix_path else "tcp",
         withheld=frozenset(runtimes) & withheld,
         unsafe_runsc=unsafe_runsc_args(_runtime_args(runtimes.get("runsc"))),
-        runsc_oci_seccomp=runsc_oci_seccomp(_runtime_args(runtimes.get("runsc"))),
+        runsc_oci_seccomp=runsc_oci_seccomp(_runtime_args(runtimes.get("runsc")), runsc_release),
         memory_mb=memory // (1024 * 1024) if isinstance(memory, int) else 0,
     )
 

@@ -64,6 +64,19 @@ async def walk(p, org: str, limit: int, **kw) -> tuple[list[str], list[int], dic
     raise AssertionError("did not end")
 
 
+@pytest.mark.parametrize("sort_field", ["nodeType", "origin"])
+@pytest.mark.parametrize("flatten", [True, False], ids=["flat", "browse"])
+async def test_a_sort_by_type_or_origin_lists_every_row_by_name(pg_db, sort_field, flatten) -> None:
+    """The API offers both sorts: a page of one was refused, and an older link that names one opened an error."""
+    p, org = prov(pg_db), new_org()
+    kids = [f"c{i:04d}" for i in range(7)]
+    await seed_folder(p, pg_db, org, 7, readable_kids=kids)
+    kw = {"granted_ids": ["fold", *kids], "flatten": flatten, "sort_dir": "DESC", **({} if flatten else {"start_id": "fold", "start_type": "folder"})}
+    by_name, _, _ = await walk(p, org, 3, **kw)
+    assert [i for i in by_name if i in kids] == kids[::-1]
+    assert (await walk(p, org, 3, sort_field=sort_field, **kw))[0] == by_name
+
+
 async def test_a_connector_listed_while_kg_does_not_serve_it_lists_the_same_rows(pg_db) -> None:
     p, org = prov(pg_db), new_org()
     await seed(p, pg_db, org, 12, readable=7)
@@ -717,6 +730,8 @@ async def test_the_indexing_status_filter_probes_each_rows_node_and_never_joins_
         plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + kgl.page_sql("updatedAt", "DESC", "next", where, None, admit), *q.values))
         joined = _joined_reads(plan_gate.root(plan), "nodes")
         assert plan_gate.scans(plan, "nodes") and not joined, f"indexing status ({'after' if analyzed else 'before'} ANALYZE) joins the organisation's nodes: {joined}"
+        parts = {n["Relation Name"] for n in plan_gate.scans(plan, "nodes")}
+        assert len(parts) == 1, f"the probe plans every hash partition of graph.nodes, which takes longer than the page: {sorted(parts)}"
     finally:
         await con.close()
 
@@ -1318,6 +1333,39 @@ async def test_a_name_search_by_the_trigram_index_lists_what_the_walk_listed(pg_
     with ctx(org):
         page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=sorted(NAMED)), limit=50, filters={"search_query": "printer jam"})
     assert [r["id"] for r in page["rows"]] == ["n01", "n00", "n02"]      # the separators read as spaces, as before (" " sorts before "-")
+
+
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
+async def test_a_file_is_found_by_its_name_with_the_ending(pg_db, monkeypatch) -> None:
+    """A file's record is named without its ending, which its files node holds: its whole name finds it (and no file of the same name with another ending), by the
+    trigram index and by the walk alike, also a name too short or too common for the index, and a "%" or "_" in it stays a plain character."""
+    p, org = prov(pg_db), new_org()
+    names = {"f0": "Report", "f1": "report", "f2": "annual report", "f3": "report.txt", "f4": "50%_off", "f5": "50xx off", "f6": "cv"}
+    await _seed_named(p, pg_db, org, names)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": i, "orgId": org, "isFile": True, "extension": e} for i, e in
+                                    (("f0", "txt"), ("f1", "PDF"), ("f2", "txt"), ("f4", "txt"), ("f5", "txt"), ("f6", ".text"))], "files")
+
+    async def walked(self, *a, **kw) -> None:
+        return None
+    for q, want in (("report.txt", ["f0", "f3"]), ("Report.tx", ["f0", "f3"]), ("report.pdf", ["f1"]), ("report.docx", []), ("50%_off.txt", ["f4"]), ("cv.text", ["f6"]), ("report", ["f0", "f1", "f2", "f3"])):
+        for sort in ("name", "updatedAt"):
+            for by_index in (True, False):
+                with monkeypatch.context() as m, ctx(org):
+                    if not by_index:
+                        m.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
+                    page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=sorted(names)), limit=50, include_total=True, sort_field=sort, filters={"search_query": q})
+                assert sorted(r["id"] for r in page["rows"]) == want and page["total"] == len(want), (q, sort, by_index, page["rows"], page["total"])
+    with monkeypatch.context() as m, ctx(org):
+        m.setattr(kh_listing, "NAME_HITS_MAX", 2)      # "report.txt" is in one name, "report" in four
+        page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=sorted(names)), limit=50, include_total=True, filters={"search_query": "report.txt"})
+    assert sorted(r["id"] for r in page["rows"]) == ["f0", "f3"] and page["total"] == 2
+    # on a connector of 20,000 other names the page reads its candidates, never the connector
+    await _admin("INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, name, name_key, name_sort) SELECT $1, 9100000000 + i, 3, 'f' || i, 3, k.sk, n, n, "
+                 "decode(regexp_replace(encode(convert_to(n, 'UTF8'), 'hex'), '(..)', '00\\1', 'g'), 'hex') FROM kg.node_keys k, generate_series(100, 20100) i, LATERAL (SELECT 'a filler ' || i AS n) x WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'app1'", org)
+    await _admin("ANALYZE kg.records")
+    page, read = await _page_and_reads(p, org, granted_ids=sorted(names), limit=50, filters={"search_query": "report.txt"})
+    assert sorted(r["id"] for r in page["rows"]) == ["f0", "f3"] and read <= 1000, read
 
 
 async def test_a_common_name_search_walks_without_the_trigram_read_and_lists_what_the_walk_lists(pg_db, monkeypatch) -> None:
