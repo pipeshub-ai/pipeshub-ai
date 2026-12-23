@@ -6,7 +6,7 @@ second, different failure, a lifecycle error, a fallback that raises on its last
 each block is named by its function and what it logs first, so a new block fails with its file and line even
 where it replaces a listed one, and a removed one fails until its row is lowered: the list only shrinks. Log calls in these files carry no emoji.
 
-Out of the set until their own PR (P6b): blob_storage.py, the parsers and docling_processor.
+Out of the set until their own PR: the other parsers and docling_processor.
 """
 
 import ast
@@ -56,6 +56,25 @@ ALLOWED: dict[str, dict[str, int]] = {
     "app/services/messaging/postgres/consumer.py": {},
     "app/modules/pipeline/worker.py": {"_handle_job:stage.run_failed": 1},
     "app/services/docling/client.py": {},
+    # Each logs on the branch that carries on (a retry, a fallback, a None for a caller that can do without), and raises
+    # on the other: the block holds both, the failure is still written once.
+    "app/modules/transformers/blob_storage.py": {
+        "_record_from_signed_url:Parallel download failed: %s. Falling ba": 1,
+        "_download_chunk_with_retry:Chunk %d download failed (attempt %d/%d)": 1,
+        "_get_current_document_path:Could not fetch current document path fo": 1,
+        "_store_in_place:Stored document %s for vrid %s %s; uploa": 1,
+        "_with_storage_retry:%s failed (attempt %d/%d): %s; retrying": 1,
+        "get_document_ids_by_virtual_record_ids:Batch virtual-record lookup failed, its": 1,
+        "save_reconciliation_metadata:Retry also failed for metadata doc %s; c": 1,
+        "get_reconciliation_metadata:Error looking up metadata mapping: %s": 1,
+        "get_reconciliation_metadata:blob.metadata_read_failed": 1,
+    },
+    "app/modules/parsers/excel/excel_parser.py": {},
+    "app/modules/parsers/parse_pool.py": {"_run:Could not start a parse worker (%s); par": 1},
+    "app/modules/parsers/parse_pool_classes.py": {},
+    "app/modules/parsers/parse_pool_lanes.py": {},
+    "app/modules/parsers/parse_worker.py": {},
+    "app/modules/parsers/pdf/vlm_ocr_strategy.py": {},
     "app/services/docling/docling_service.py": {},
 }
 
@@ -71,6 +90,20 @@ def _own_nodes(body: list[ast.stmt]) -> list[ast.AST]:
             child for child in ast.iter_child_nodes(node)
             if not isinstance(child, (ast.ExceptHandler, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
         )
+    return found
+
+
+def _branch_nodes(body: list[ast.stmt]) -> list[ast.AST]:
+    """The nodes of an ``if`` branch, without nested branches, handlers or functions: each nested branch is checked on its own,
+    so a status check that logs and raises is found once, and a branch that only logs beside one that only raises is not."""
+    found: list[ast.AST] = []
+    pending: list[ast.AST] = list(body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.If, ast.ExceptHandler, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        found.append(node)
+        pending.extend(ast.iter_child_nodes(node))
     return found
 
 
@@ -119,11 +152,12 @@ def _what_it_logs(call: ast.Call) -> str:
 
 
 def log_and_reraise_blocks(source: str) -> list[tuple[int, str]]:
-    """(line, handler) of each ``except`` block that logs at WARNING+ and raises. The handler is named by its function and
-    what it logs first (``process_event:'index.status_write_failed'``): stable across edits elsewhere in the file."""
+    """(line, handler) of each ``except`` block, and each ``if`` branch outside one, that logs at WARNING+ and raises (a
+    status check that logs the answer and raises it is the same double line). Each is named by its function and what it
+    logs first (``process_event:'index.status_write_failed'``): stable across edits elsewhere in the file."""
     found: list[tuple[int, str]] = []
 
-    def visit(node: ast.AST, function: str) -> None:
+    def visit(node: ast.AST, function: str, inside_handler: bool = False) -> None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 visit(child, child.name)
@@ -133,7 +167,13 @@ def log_and_reraise_blocks(source: str) -> list[tuple[int, str]]:
                 loud = _loud_call(own)
                 if loud is not None and any(isinstance(n, ast.Raise) for n in own):
                     found.append((child.lineno, f"{function}:{_what_it_logs(loud)}"))
-            visit(child, function)
+            if isinstance(child, ast.If) and not inside_handler:
+                for branch in (child.body, child.orelse):
+                    own = _branch_nodes(branch)
+                    loud = _loud_call(own)
+                    if branch and loud is not None and any(isinstance(n, ast.Raise) for n in own):
+                        found.append((branch[0].lineno, f"{function}:{_what_it_logs(loud)}"))
+            visit(child, function, inside_handler or isinstance(child, ast.ExceptHandler))
 
     visit(ast.parse(source), "<module>")
     return found
@@ -233,7 +273,54 @@ def k():
         except Exception as e:
             log_failure(logger, "k.inner_failed", e)
             raise
+def m():
+    if status != 200:
+        try:
+            body = read()
+            logger.error("m.status_failed %s", body)
+        except ValueError:
+            body = None
+        raise StatusError(status)
+def n():
+    if status != 200:
+        if strict:
+            raise StatusError(status)
+        logger.warning("n.fallback")
+    elif status == 204:
+        logger.info("fine")
+        raise Empty()
 '''
     assert [handler for _, handler in log_and_reraise_blocks(source)] == [
         "a:x.failed", "b:x", "e:f", "f:f", "h:h.failed", "j:j.failed", "k:k.inner_failed",  # k's outer block is not counted again
+        "m:m.status_failed %s",  # a status check that logs the answer and raises it; n's branches each only log or only raise
     ]
+
+
+# A background pass's failure line, written for a graph, vector-store or storage outage: the driver's message can carry a
+# host, a query or record content, so the line keeps the error's type and class and drops its text (AGENTS.md).
+TEXT_FREE_EVENTS = {
+    "app/modules/indexing/named_entity_sweep.py": ["named_entity_sweep.pass_failed"],
+    "app/modules/indexing/named_entity_completion.py": ["named_entity_completion.pass_failed"],
+    "app/modules/indexing/entity_index_rebuild.py": ["entity_index_rebuild.tick_failed"],
+    "app/modules/indexing/vector_membership_backfill.py": ["vector_membership_backfill.tick_failed"],
+    "app/modules/indexing/property_projection_sweep.py": ["property_projection_sweep.pass_failed"],
+    "app/modules/code_graph/edge_build_reconciler.py": ["code_edge_reconcile.sweep_failed"],
+    "app/modules/indexing/connector_sweep.py": ["connector_sweep.org_failed", "connector_sweep.tick_failed"],
+    "app/services/janitor/runner.py": ["janitor.batch_failed", "janitor.tick_failed"],
+    "app/modules/indexing/record_title_consumer.py": ["record_title.flush_failed"],
+    "app/modules/parsers/excel/excel_parser.py": ["excel.header_generation_failed"],  # the prompt holds cell values
+}
+
+
+@pytest.mark.parametrize("relative", sorted(TEXT_FREE_EVENTS))
+def test_background_failure_lines_leave_the_error_text_out(relative: str) -> None:
+    found: dict[str, bool] = {}
+    for node in ast.walk(ast.parse((ROOT / relative).read_text())):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "log_failure" and len(node.args) >= 2:
+            event = node.args[1]
+            if isinstance(event, ast.Constant) and event.value in TEXT_FREE_EVENTS[relative]:
+                found[event.value] = any(
+                    k.arg == "include_error_text" and isinstance(k.value, ast.Constant) and k.value.value is False
+                    for k in node.keywords
+                )
+    assert found == dict.fromkeys(TEXT_FREE_EVENTS[relative], True)

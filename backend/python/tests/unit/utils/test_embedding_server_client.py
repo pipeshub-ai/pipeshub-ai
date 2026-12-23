@@ -275,6 +275,14 @@ class TestRetriableErrorsExtended:
             openai.APIStatusError("gateway timeout", response=response, body=None)
         )
 
+    def test_a_provider_request_timeout_is_retriable(self) -> None:
+        """A 408 is the provider's own timeout, raised as a plain status error rather than an APITimeoutError."""
+        response = MagicMock()
+        response.status_code = 408
+        assert is_retriable_embedding_error(
+            openai.APIStatusError("Error code: 408", response=response, body={"error": {"code": "Timeout"}})
+        )
+
     def test_non_openai_exception_is_not_retriable(self):
         assert not is_retriable_embedding_error(RuntimeError("boom"))
 

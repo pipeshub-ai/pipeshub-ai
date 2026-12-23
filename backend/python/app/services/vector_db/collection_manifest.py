@@ -35,6 +35,7 @@ import time
 from dataclasses import asdict, dataclass
 
 from app.config.configuration_service import delete_config_or_raise
+from app.core.org_context import spawn_in_request
 
 # The whole-map value of earlier releases: read, never written.
 MANIFEST_CONFIG_KEY = "/services/vectordb/collection_manifest"
@@ -90,6 +91,7 @@ class CollectionManifestStore:
         self._cache: dict[str, ManagedCollection] | None = None
         self._cached_at: float = 0.0
         self._lock = asyncio.Lock()
+        self._loading: asyncio.Future | None = None
         self._legacy_names: set[str] = set()
         # The collections' own keys as the last read found them (raw), and what it could not use, for the next write
         # to drop: a malformed entry's own value as read (None when only the whole-map value holds it); see _repair.
@@ -180,7 +182,7 @@ class CollectionManifestStore:
         # set_config answers False on any store failure rather than raising. Ignoring it made record()
         # succeed while nothing was stored, and left the cache claiming the new state: a collection in
         # use that the manifest does not list, which is what makes a delete miss its points.
-        if await self._config_service.set_config(key, value) is False:
+        if await self._config_service.update_config(key, lambda _current: value) is False:
             raise RuntimeError(
                 f"Could not save the collection manifest entry {key}; "
                 "the configuration store rejected the write. It will be retried."
@@ -218,6 +220,31 @@ class CollectionManifestStore:
 
     # ------------------------------------------------------------------
 
+    async def _load(self) -> tuple[object, dict[str, object]]:
+        """The whole-map value and the collections' own keys, as stored."""
+        raw = await self._config_service.get_config(MANIFEST_CONFIG_KEY, default={}, raise_on_error=True)
+        keys = await self._config_service.list_keys_in_directory(MANIFEST_ENTRY_PREFIX) or []
+        own = {
+            key[len(MANIFEST_ENTRY_PREFIX):]: await self._config_service.get_config(key, use_cache=False, raise_on_error=True)
+            for key in sorted(keys)
+            if key.startswith(MANIFEST_ENTRY_PREFIX) and "/" not in key[len(MANIFEST_ENTRY_PREFIX):]
+        }
+        return raw, own
+
+    async def _shared_load(self) -> tuple[object, dict[str, object]]:
+        """``_load``, shared by the readers that accept the TTL'd view.
+
+        When the cache expires under load every concurrent request misses at once, and a listing scans the
+        whole keyspace, so each would run its own. A fresh reader never joins: a read started before it asked
+        may miss a write it must see.
+        """
+        if self._loading is None or self._loading.done():
+            self._loading = spawn_in_request(self._load())
+            # Retrieved here too, so a failure every waiter stopped waiting for is not logged as unretrieved.
+            self._loading.add_done_callback(lambda task: task.cancelled() or task.exception())
+        # A waiter that is cancelled must not cancel the read the others wait on.
+        return await asyncio.shield(self._loading)
+
     async def _read(
         self, *, fresh: bool, strict: bool = False, raise_if_unreadable: bool = False
     ) -> dict[str, ManagedCollection]:
@@ -236,13 +263,7 @@ class CollectionManifestStore:
                 return dict(self._cache)
 
         try:
-            raw = await self._config_service.get_config(MANIFEST_CONFIG_KEY, default={}, raise_on_error=True)
-            keys = await self._config_service.list_keys_in_directory(MANIFEST_ENTRY_PREFIX) or []
-            own = {
-                key[len(MANIFEST_ENTRY_PREFIX):]: await self._config_service.get_config(key, use_cache=False, raise_on_error=True)
-                for key in sorted(keys)
-                if key.startswith(MANIFEST_ENTRY_PREFIX) and "/" not in key[len(MANIFEST_ENTRY_PREFIX):]
-            }
+            raw, own = await (self._load() if fresh else self._shared_load())
         except Exception:
             if strict or raise_if_unreadable:
                 raise

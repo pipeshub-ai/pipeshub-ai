@@ -34,6 +34,8 @@ import { OrgController } from '../controller/org.controller';
 import { UserController } from '../controller/users.controller';
 import { ConfigurationManagerConfig } from '../../configuration_manager/config/config';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
+import type { ICacheService } from '../../../libs/services/cache/cacheService.interface';
+import { getSharedRedisService } from '../../../libs/services/redis.service';
 import { createModelAccountVault } from '../../agent-harness/adapters/configuration/model-account-vault';
 import { createScheduleStore } from '../../../libs/repositories/agent-harness/schedules';
 import {
@@ -117,6 +119,13 @@ export class UserManagerContainer {
       container
         .bind<AuthService>('AuthService')
         .toDynamicValue(() => authService);
+
+      // The auth container's shared client, for the per-address limit on email changes. It is that container's to close.
+      container
+        .bind<ICacheService>('RedisService')
+        .toDynamicValue(() =>
+          getSharedRedisService(appConfig.redis, container.get('Logger')),
+        );
 
       const configurationService = new ConfigurationManagerService();
       container

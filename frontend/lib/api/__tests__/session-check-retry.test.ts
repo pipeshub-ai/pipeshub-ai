@@ -36,6 +36,7 @@ const { streamSSERequest } = await import('../streaming');
 const scheduler = await import('../token-refresh-scheduler');
 const { useToastStore } = await import('@/lib/store/toast-store');
 const { i18n } = await import('@/lib/i18n');
+const { peekReturnTo, forgetReturnTo } = await import('@/lib/auth/post-sign-in-return');
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -68,6 +69,8 @@ beforeEach(() => {
 
 afterEach(() => {
   scheduler.cancel();
+  // Ends the session, which drops a refresh that is still out: the next test must not join it.
+  useAuthStore.getState().logout();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -192,9 +195,9 @@ describe('a refresh the server cannot answer right now', () => {
 describe('a final answer still signs out', () => {
   it.each([
     ['401', jsonResponse(401, {})],
-    ['403', jsonResponse(403, {})],
-    ['400 (locked account)', jsonResponse(400, {})],
-    ['404 (no credentials)', jsonResponse(404, {})],
+    ['403', jsonResponse(403, { error: { code: 'HTTP_FORBIDDEN', message: 'x' } })],
+    ['400 (locked account)', jsonResponse(400, { error: { code: 'HTTP_BAD_REQUEST', message: 'x' } })],
+    ['404 (no credentials)', jsonResponse(404, { error: { code: 'HTTP_NOT_FOUND', message: 'x' } })],
     ['200 without a token', jsonResponse(200, {})],
   ])('%s, after one attempt', async (_label, reply) => {
     fetchMock.mockResolvedValueOnce(reply);
@@ -203,5 +206,137 @@ describe('a final answer still signs out', () => {
     expect(await outcome).toBe('signed-out');
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(logoutAndRedirect).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('an answer that is not this server’s verdict', () => {
+  it.each([
+    ['400 page', () => new Response('<html>Bad Request</html>', { status: 400 })],
+    ['403 page', () => new Response('<html>Forbidden</html>', { status: 403 })],
+    ['404 page', () => new Response('<html>Not Found</html>', { status: 404 })],
+    ['403 in another format', () => jsonResponse(403, { error: 'access_denied' })],
+    ['405', () => jsonResponse(405, {})],
+  ])('a proxy’s %s keeps the session and is asked again', async (_label, reply) => {
+    fetchMock.mockImplementationOnce(async () => reply());
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { accessToken: jwtExpiringIn(3600) }));
+    const outcome = refreshOrSignOut();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await outcome).toBe('refreshed');
+    expect(logoutAndRedirect).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The server replaces the refresh token on a yes and takes the replaced one for 60 s; after that the session is over.
+ * Here the first request gets through and its answer is lost.
+ */
+describe('a renewal whose answer was lost', () => {
+  const REUSE_WINDOW_MS = 60_000;
+
+  function serverLosingAnswersFor(lostMs: number, lose: () => Promise<Response>) {
+    const start = Date.now();
+    fetchMock.mockImplementation(async () => {
+      if (Date.now() - start < lostMs) return lose();
+      return Date.now() - start <= REUSE_WINDOW_MS
+        ? jsonResponse(200, { accessToken: jwtExpiringIn(3600) })
+        : jsonResponse(401, {});
+    });
+  }
+  const hangs = () => new Promise<Response>((_resolve, reject) => { setTimeout(() => reject(new TypeError('aborted')), 10_000); });
+
+  it.each([5_000, 20_000, 35_000, 45_000, 49_000])('is asked for again inside the window: answers lost for %s ms', async (lostMs) => {
+    for (const [random, lose] of [
+      [0, hangs],
+      [0.999, hangs],
+      [0, async () => jsonResponse(504, {})],
+      [0.999, async () => jsonResponse(504, { retry: true }, { 'Retry-After': '120' })],
+    ] as const) {
+      vi.spyOn(Math, 'random').mockReturnValue(random);
+      serverLosingAnswersFor(lostMs, lose);
+      const outcome = refreshOrSignOut();
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(await outcome).toBe('refreshed');
+    }
+    expect(logoutAndRedirect).not.toHaveBeenCalled();
+  });
+
+  it('keeps a cycle to a small number of requests, and the next one starts soon', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const at: number[] = [];
+    const start = Date.now();
+    fetchMock.mockImplementation(async () => {
+      at.push(Date.now() - start);
+      return jsonResponse(503, {});
+    });
+    scheduler.scheduleFromToken(jwtExpiringIn(30));
+    await vi.advanceTimersByTimeAsync(64_000);
+    expect(at.length).toBeLessThanOrEqual(11);
+    expect(at.at(-1)).toBe(50_000);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(at.at(-1)).toBeLessThanOrEqual(66_000);
+    expect(at.at(-1)).toBeGreaterThan(50_000);
+    scheduler.cancel();
+  });
+
+  it('a rate limit is waited out in full: the server never touched the session', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(429, {}, { 'Retry-After': '60' }));
+    scheduler.scheduleFromToken(jwtExpiringIn(30));
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    scheduler.cancel();
+  });
+});
+
+describe('the page a session ended on', () => {
+  afterEach(() => {
+    forgetReturnTo();
+    window.history.replaceState(null, '', '/');
+  });
+
+  const tokenOf = (userId: string) => jwtExpiringIn(3600, { userId, orgId: 'o1' });
+
+  async function expireOn(page: string) {
+    useAuthStore.setState({ accessToken: tokenOf('u1') });
+    window.history.replaceState(null, '', page);
+    fetchMock.mockResolvedValueOnce(jsonResponse(401, {}));
+    expect(await refreshOrSignOut()).toBe('signed-out');
+  }
+
+  it('is where the same person’s next sign-in comes back to', async () => {
+    await expireOn('/workspace/users?page=2#row-7');
+    useAuthStore.getState().setTokens(tokenOf('u1'));
+    expect(peekReturnTo()).toBe('/workspace/users?page=2#row-7');
+  });
+
+  it('is not where somebody else’s sign-in lands', async () => {
+    await expireOn('/chat/?conversationId=c1');
+    useAuthStore.getState().setTokens(tokenOf('u2'));
+    expect(peekReturnTo()).toBeNull();
+  });
+
+  it('is not remembered when another tab signed out or signed in as someone else meanwhile', async () => {
+    for (const mark of [null, 'u2:o1']) {
+      useAuthStore.setState({ accessToken: tokenOf('u1') });
+      storage.set(SESSION_HINT_KEY, 'u1:o1');
+      window.history.replaceState(null, '', '/chat/?conversationId=c1');
+      fetchMock.mockImplementationOnce(async () => {
+        if (mark === null) storage.delete(SESSION_HINT_KEY);
+        else storage.set(SESSION_HINT_KEY, mark);
+        return jsonResponse(401, {});
+      });
+      await refreshOrSignOut();
+      expect(peekReturnTo()).toBeNull();
+    }
+  });
+
+  it('is not remembered when the server gave no verdict', async () => {
+    window.history.replaceState(null, '', '/workspace/users');
+    fetchMock.mockResolvedValue(jsonResponse(503, {}));
+    const outcome = refreshOrSignOut();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await outcome).toBe('unreachable');
+    expect(peekReturnTo()).toBeNull();
   });
 });

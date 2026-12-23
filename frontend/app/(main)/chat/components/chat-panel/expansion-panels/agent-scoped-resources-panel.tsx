@@ -14,10 +14,11 @@ import {
   TextField,
 } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { useThemeAppearance } from '@/app/components/theme-provider';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
+import { Fold } from '@/app/components/ui/fold';
 import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
-import { useChatStore, type ScopedRowSource } from '@/chat/store';
+import { projectCapabilitiesKey, useChatStore, type ScopedRowSource } from '@/chat/store';
 import { bareToolFullName } from '@/chat/tool-groups';
 import { McpServerIcon } from '@/app/(main)/workspace/mcp-servers/components';
 import {
@@ -37,30 +38,15 @@ import { CollectionLeadingIcon } from './connectors-collections/collection-row';
 import { MAX_TOOLSETS_LIST_LIMIT, ToolsetsApi, type BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import { ToolsetConnectRows, actionName, actionsToConnect } from './toolset-connect-rows';
 import { hasAnyFilter, sameSelection } from '@/chat/utils/tree-selection';
-import { AgentPanelFooterExtras } from '@/config';
-import type { ChatKnowledgeFilters } from '@/chat/types';
+import { sourceDisplayName } from '@/chat/utils/source-display-name';
+import { AgentMcpTabNotice, AgentPanelFooterExtras } from '@/config';
+import type { AgentCapabilities, ChatKnowledgeFilters } from '@/chat/types';
 
 type ExpansionViewMode = 'inline' | 'overlay';
 
 const TAB_VALUES = ['connectors', 'collections', 'actions', 'mcp'] as const;
 type TabValue = (typeof TAB_VALUES)[number];
 
-/**
- * Figma segmented control track (`7523:16159` / Settings spec): 32px height, 4px radius.
- * Width was a fixed 246px sized for 3 tabs — scaled per-tab so a 4th ("MCP") entry doesn't
- * crush the longer "Connectors"/"Collections" labels. Computed from the actually-rendered
- * tab count (`visibleTabValues`) so hiding the MCP tab shrinks the tablist back down.
- */
-const FIGMA_TABLIST_WIDTH_PER_TAB = 82;
-const FIGMA_TABLIST_HEIGHT = 32;
-const FIGMA_TABLIST_RADIUS = 4;
-
-/**
- * Segmented tabs matching Figma (node `7523:16159` + dark CSS from spec):
- * — Track: layered gradients + base tint; light uses MCP tokens, dark uses spec rgba.
- * — Items: 12px type, 0.04px tracking, 16px line-height; inactive regular, selected medium.
- * — Selected: light = page surface + neutral hairline; dark = `#111113` + frosted border.
- */
 function AgentFilterTablist({
   value,
   onValueChange,
@@ -75,105 +61,19 @@ function AgentFilterTablist({
   /** Tabs excluded entirely (not just disabled) — e.g. 'mcp' when ENABLE_MCP is off. */
   hiddenTabs?: TabValue[];
 }) {
-  const { appearance } = useThemeAppearance();
-  const isDark = appearance === 'dark';
-
-  const visibleTabValues = useMemo(
-    () => TAB_VALUES.filter((v) => !hiddenTabs.includes(v)),
-    [hiddenTabs]
-  );
-
-  const trackStyle: React.CSSProperties = {
-    width: FIGMA_TABLIST_WIDTH_PER_TAB * visibleTabValues.length,
-    maxWidth: '100%',
-    height: FIGMA_TABLIST_HEIGHT,
-    borderRadius: FIGMA_TABLIST_RADIUS,
-    display: 'flex',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 0,
-    boxSizing: 'border-box',
-    flexShrink: 0,
-    ...(isDark
-      ? {
-          background:
-            'linear-gradient(90deg, rgba(221, 234, 248, 0.0784314) 0%, rgba(221, 234, 248, 0.0784314) 100%), rgba(0, 0, 0, 0.25)',
-        }
-      : {
-          background:
-            'linear-gradient(90deg, rgba(0, 0, 51, 0.059) 0%, rgba(0, 0, 51, 0.059) 100%), linear-gradient(90deg, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0.9) 100%)',
-        }),
-  };
-
-  const inactiveColor = isDark ? 'rgba(252, 253, 255, 0.937255)' : 'rgba(0, 5, 9, 0.89)';
-  const selectedBorder = isDark
-    ? '1px solid rgba(211, 237, 248, 0.113725)'
-    : '1px solid rgba(0, 0, 45, 0.09)';
-  const selectedBg = isDark ? '#111113' : 'var(--color-panel-solid, #ffffff)';
-
-  const onKeyDown = (e: React.KeyboardEvent) => {
-    const i = visibleTabValues.indexOf(value);
-    if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      const next = visibleTabValues[(i + 1) % visibleTabValues.length]!;
-      if (!disabledTabs.includes(next)) onValueChange(next);
-    } else if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      const next = visibleTabValues[(i - 1 + visibleTabValues.length) % visibleTabValues.length]!;
-      if (!disabledTabs.includes(next)) onValueChange(next);
-    }
-  };
-
   return (
-    <div
-      role="tablist"
+    <SegmentedTabs<TabValue>
+      kind="tabs"
+      size="1"
       aria-label="Chat filters"
-      onKeyDown={onKeyDown}
-      style={trackStyle}
-    >
-      {visibleTabValues.map((tabValue) => {
-        const selected = value === tabValue;
-        const isDisabled = disabledTabs.includes(tabValue);
-        return (
-          <button
-            key={tabValue}
-            type="button"
-            role="tab"
-            aria-selected={selected}
-            aria-disabled={isDisabled}
-            disabled={isDisabled}
-            onClick={() => { if (!isDisabled) onValueChange(tabValue); }}
-            style={{
-              boxSizing: 'border-box',
-              flex: '1 1 0',
-              minWidth: 0,
-              height: FIGMA_TABLIST_HEIGHT,
-              padding: '0 12px',
-              gap: 4,
-              display: 'flex',
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'center',
-              borderRadius: FIGMA_TABLIST_RADIUS,
-              border: selected ? selectedBorder : '1px solid transparent',
-              background: selected ? selectedBg : 'rgba(255, 255, 255, 0.00001)',
-              color: isDisabled ? 'var(--gray-7)' : inactiveColor,
-              fontSize: 12,
-              lineHeight: '16px',
-              letterSpacing: '0.04px',
-              fontWeight: selected ? 500 : 400,
-              fontFamily: 'inherit',
-              cursor: isDisabled ? 'not-allowed' : 'pointer',
-              opacity: isDisabled ? 0.5 : 1,
-              isolation: 'isolate',
-            }}
-          >
-            {labels[tabValue]}
-          </button>
-        );
-      })}
-    </div>
+      value={value}
+      onValueChange={onValueChange}
+      items={TAB_VALUES.filter((v) => !hiddenTabs.includes(v)).map((v) => ({
+        value: v,
+        label: labels[v],
+        disabled: disabledTabs.includes(v),
+      }))}
+    />
   );
 }
 
@@ -203,7 +103,7 @@ function connectorIconHint(row: { connectorKind?: string; label: string }): stri
 }
 
 /** Stable fallback so the Zustand selector always returns the same reference when no scoped caps exist. */
-const DEFAULT_AGENT_CAPS = { internalSearch: true, webSearch: true } as const;
+const DEFAULT_AGENT_CAPS: AgentCapabilities = { internalSearch: true, webSearch: true };
 const EMPTY_STRINGS: string[] = [];
 const EMPTY_ROWS: never[] = [];
 const EMPTY_KNOWLEDGE = { apps: EMPTY_STRINGS, kb: EMPTY_STRINGS };
@@ -240,6 +140,9 @@ function useScopedResourceSource(scope: ScopedResourcesSource) {
   );
 
   const projectScope = useChatStore((s) => s.projectScope);
+  const projectCaps = useChatStore((s) =>
+    s.projectScope ? s.scopedAgentCapabilities[projectCapabilitiesKey(s.projectScope.projectId)] : undefined
+  );
   const projectKnowledgeScope = useChatStore((s) => s.projectKnowledgeScope);
   const projectSelectedTools = useChatStore((s) => s.projectStreamTools);
   const setProjectKnowledgeScope = useChatStore((s) => s.setProjectKnowledgeScope);
@@ -265,6 +168,7 @@ function useScopedResourceSource(scope: ScopedResourcesSource) {
       setTools: setProjectStreamTools,
       getToolCatalog: getProjectToolCatalog,
       internalSearchEnabled: hasAnyFilter(defaults) || Boolean(projectScope?.linkedKnowledgeBaseId),
+      actionsOn: projectCaps?.actions !== false,
     };
   }
 
@@ -281,6 +185,7 @@ function useScopedResourceSource(scope: ScopedResourcesSource) {
     setTools: setAgentStreamTools,
     getToolCatalog: getAgentToolCatalog,
     internalSearchEnabled: agentHasInternalSearch ? scopedCaps.internalSearch : false,
+    actionsOn: scopedCaps.actions !== false,
   };
 }
 
@@ -414,6 +319,11 @@ export function AgentScopedResourcesPanel({
   const mcpEnabled = useFeatureFlagsStore(selectMcpEnabled);
   const actionsEnabled = useFeatureFlagsStore(selectActionsEnabled);
   const isProject = source === 'project';
+  // A project source saved without a name shows its name once its lookup learns it, never its id. One the person
+  // can't open says so, and is not found by a name known before.
+  const metaCache = useChatStore((s) => s.collectionMetaCache);
+  const labelOf = useCallback((id: string, saved: string) => sourceDisplayName(t, saved, metaCache[id]), [t, metaCache]);
+  const unusableMcpServers = useChatStore((s) => s.agentChatUnusableMcpServers);
   // Project chats run in plain chat mode too; tools only ship in agent mode, so hide those tabs.
   const projectToolsApplicable = useChatStore((s) => !isProject || s.settings.queryMode === 'agent');
 
@@ -429,6 +339,7 @@ export function AgentScopedResourcesPanel({
     setTools,
     getToolCatalog,
     internalSearchEnabled,
+    actionsOn,
   } = useScopedResourceSource(source);
 
   const copy = useMemo(
@@ -584,9 +495,13 @@ export function AgentScopedResourcesPanel({
     setTools(null);
   }, [setScope, setTools]);
 
+  // The "+" menu's Actions switch (toolsets and MCP servers) turns both tabs off the same way.
   const disabledTabs = useMemo<TabValue[]>(
-    () => (!internalSearchEnabled ? ['connectors', 'collections'] : []),
-    [internalSearchEnabled]
+    () => [
+      ...(!internalSearchEnabled ? (['connectors', 'collections'] as TabValue[]) : []),
+      ...(!actionsOn ? (['actions', 'mcp'] as TabValue[]) : []),
+    ],
+    [internalSearchEnabled, actionsOn]
   );
   const hiddenTabs = useMemo<TabValue[]>(
     () => [
@@ -603,6 +518,9 @@ export function AgentScopedResourcesPanel({
     }
   }, [disabledTabs, hiddenTabs, tab]);
 
+  // Every tab off (Internal search and Actions both switched off): say so instead of a disabled tab's body.
+  const allTabsOff = TAB_VALUES.every((v) => disabledTabs.includes(v) || hiddenTabs.includes(v));
+
   // A row matches on its own name or on the heading it is listed under.
   const collectionsLabel = t('nav.collections', { defaultValue: 'Collections' });
   const filteredConnectors = useMemo(() => {
@@ -612,11 +530,11 @@ export function AgentScopedResourcesPanel({
     const q = trimmed.toLowerCase();
     return connectors.filter(
       (c) =>
-        c.label.toLowerCase().includes(q) ||
+        labelOf(c.id, c.label).toLowerCase().includes(q) ||
         c.id.toLowerCase().includes(q) ||
         sourceSearchText(c.source, collectionsLabel).includes(q)
     );
-  }, [connectors, search, collectionsLabel]);
+  }, [connectors, search, collectionsLabel, labelOf]);
 
   const filteredCollections = useMemo(() => {
     const trimmed = search.trim();
@@ -625,11 +543,11 @@ export function AgentScopedResourcesPanel({
     const q = trimmed.toLowerCase();
     return collectionRows.filter(
       (r) =>
-        r.name.toLowerCase().includes(q) ||
+        labelOf(r.id, r.name).toLowerCase().includes(q) ||
         r.id.toLowerCase().includes(q) ||
         sourceSearchText(r.source, collectionsLabel).includes(q)
     );
-  }, [collectionRows, search, collectionsLabel]);
+  }, [collectionRows, search, collectionsLabel, labelOf]);
 
   // What lies under the listed sources is searched on the server.
   const serverQuery = useDebouncedSearch(search.trim(), 300);
@@ -893,8 +811,9 @@ export function AgentScopedResourcesPanel({
                 </Flex>
               </Flex>
 
-              {expanded &&
-                group.fullNames.map((fullName) => {
+              <Fold open={expanded}>
+                <Flex direction="column" gap="1">
+                {group.fullNames.map((fullName) => {
                   // Project keys carry an instance prefix; show the name the server knows.
                   const fn = bareToolFullName(fullName);
                   const shortRaw =
@@ -933,6 +852,8 @@ export function AgentScopedResourcesPanel({
                     </Flex>
                   );
                 })}
+                </Flex>
+              </Fold>
             </Flex>
           );
         })}
@@ -1010,7 +931,14 @@ export function AgentScopedResourcesPanel({
         </IconButton>
       </Flex>
 
-      <Flex align="center" gap="2" style={{ width: '100%', flexShrink: 0 }}>
+      {allTabsOff && (
+        <Text size="2" role="note" style={{ color: 'var(--slate-11)', padding: 'var(--space-2) var(--space-1)' }}>
+          {t('chat.agentResources.allTabsOff', {
+            defaultValue: 'Internal search and Actions are off. Turn one on in the + menu to choose what this chat uses.',
+          })}
+        </Text>
+      )}
+      <Flex align="center" gap="2" style={{ width: '100%', flexShrink: 0, display: allTabsOff ? 'none' : undefined }}>
         <TextField.Root
           size="2"
           placeholder={searchPlaceholder}
@@ -1024,7 +952,7 @@ export function AgentScopedResourcesPanel({
         </TextField.Root>
       </Flex>
 
-      {(tab === 'connectors' || tab === 'collections') && showKnowledgeClearedWarning && (
+      {!allTabsOff && (tab === 'connectors' || tab === 'collections') && showKnowledgeClearedWarning && (
         <Callout.Root color="amber" size="1" style={{ flexShrink: 0 }}>
           <Callout.Icon>
             <MaterialIcon name="warning" size={16} color="var(--amber-11)" />
@@ -1038,7 +966,7 @@ export function AgentScopedResourcesPanel({
       <Flex
         direction="column"
         gap="2"
-        style={{ flex: 1, minHeight: 0, overflowY: 'auto', width: '100%' }}
+        style={{ flex: 1, minHeight: 0, overflowY: 'auto', width: '100%', display: allTabsOff ? 'none' : undefined }}
       >
         {tab === 'connectors' && (
           <>
@@ -1055,7 +983,7 @@ export function AgentScopedResourcesPanel({
             ) : (
               renderSourceGroups(filteredConnectors, (c) => ({
                 id: c.id,
-                name: c.label,
+                name: labelOf(c.id, c.label),
                 nodeType: c.nodeType ?? 'app',
                 connector: connectorIconHint(c),
                 hasChildren: true,
@@ -1082,7 +1010,7 @@ export function AgentScopedResourcesPanel({
             ) : (
               renderSourceGroups(filteredCollections, (row) => ({
                 id: row.id,
-                name: row.name,
+                name: labelOf(row.id, row.name),
                 nodeType: row.nodeType ?? 'app',
                 connector: row.sourceType ?? 'KB',
                 hasChildren: true,
@@ -1154,11 +1082,13 @@ export function AgentScopedResourcesPanel({
               ) : undefined,
           })}
 
+        {tab === 'mcp' && !isProject && <AgentMcpTabNotice servers={unusableMcpServers} />}
         {tab === 'mcp' &&
           renderToolGroupList({
             groups: filteredMcpGroups,
             keyPrefix: 'mcp',
-            emptyText: copy.noMcpServers,
+            // A server left out with a reason is explained above the list, so the tab isn't "no servers".
+            emptyText: !isProject && unusableMcpServers.some((server) => server.reason) ? '' : copy.noMcpServers,
             footerCaption: t('chat.agentResources.configureMoreMcp', {
               defaultValue: 'Configure more MCP servers',
             }),

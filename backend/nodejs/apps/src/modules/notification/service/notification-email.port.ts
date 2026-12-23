@@ -18,8 +18,8 @@ export interface EmailDispatchInput {
 }
 
 export interface INotificationEmailDispatcher {
-  /** Never throws. Call only for a newly inserted notification (E11000 means it was already delivered). */
-  dispatch(input: EmailDispatchInput): Promise<void>;
+  /** Never throws; `false` when the mail queue refused it. Call only for a newly inserted notification. */
+  dispatch(input: EmailDispatchInput): Promise<boolean | undefined>;
 }
 
 export const NOTIFICATION_EMAIL_DISPATCHER = Symbol.for(
@@ -28,5 +28,5 @@ export const NOTIFICATION_EMAIL_DISPATCHER = Symbol.for(
 
 /** Notifications send no email. */
 export const noNotificationEmails: INotificationEmailDispatcher = {
-  dispatch: () => Promise.resolve(),
+  dispatch: () => Promise.resolve(true),
 };

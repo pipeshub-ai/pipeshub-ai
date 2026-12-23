@@ -311,6 +311,13 @@
   ],
   "type": "counter"
  },
+ "pipeshub_envelope_late_accepted": {
+  "labels": [
+   "topic",
+   "event_type"
+  ],
+  "type": "counter"
+ },
  "pipeshub_envelope_rejected": {
   "labels": [
    "topic",

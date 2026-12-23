@@ -51,6 +51,7 @@ async def connect_neo4j(logger: logging.Logger, monkeypatch: pytest.MonkeyPatch)
         raise ConnectionError("Neo4jProvider.connect returned False")
     if not await _neo4j_schema_present(provider):
         await provider.ensure_schema()
+        await provider._await_indexes_online()      # a start does not wait for its indexes; the cases that read a plan need them online
     return provider
 
 

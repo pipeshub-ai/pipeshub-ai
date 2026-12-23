@@ -1112,6 +1112,26 @@ def test_pg_kv_access_sets_the_mode_and_unset_keeps_it(db):
 KV_MATRIX = [
     *[("node", k, True, True) for k in ("/services/secretKeys", "/services/smtp", "/services/auth/google", "crawl:reconcile:c1",
                                          "/services/mcp/accessPolicy/o1", "/services/connectors/c1/config", "state:lock:x:leader")],
+    # the key fence and its leases (platform_0024): every service that writes a secret reads the fence; only connectors creates it
+    # (and node, which writes every key); each service writes only its own lease. The recover command's audit and quarantine records
+    # are node's only, so recover runs with the Node API's login.
+    *[("node", k, True, True) for k in ("/services/keyFence", "/services/keyFence/live/5f5342e2/query-h-1",
+                                        "/recovery/audit/20261117T000000Z", "/recovery/quarantine/20261117T000000Z/services/secretKeys")],
+    ("connectors", "/services/keyFence", True, True),
+    ("connectors", "/services/metricsCollection", True, True),       # its one-time re-encryption of the legacy plaintext key
+    ("query", "/services/metricsCollection", True, False),
+    *[(role, "/services/keyFence", True, False) for role in ("query", "indexing", "kv")],
+    *[(role, f"/services/keyFence/live/5f5342e2/{role}-h-1", True, True) for role in ("connectors", "query", "indexing")],
+    *[(role, f"/services/keyFence/live/5f5342e2/{other}-h-1", True, False)
+      for role, other in (("connectors", "query"), ("query", "connectors"), ("query", "indexing"))],
+    *[("indexing", f"/services/keyFence/live/5f5342e2/{other}-h-1", False, False) for other in ("connectors", "query")],
+    ("indexing", "/services/keyFence/live/5f5342e2/x/indexing-h-1", False, False),   # its own name, one segment too deep
+    *[(role, k, True, False) for role in ("connectors", "query")
+      for k in ("/recovery/audit/20261117T000000Z", "/recovery/quarantine/20261117T000000Z/services/secretKeys")],
+    *[("indexing", k, False, False) for k in ("/recovery/audit/20261117T000000Z", "/recovery/quarantine/20261117T000000Z/services/secretKeys")],
+    ("kv", "/services/keyFence/live/5f5342e2/x", False, False),
+    ("kv", "/recovery/audit/20261117T000000Z", False, False), ("kv", "/recovery/quarantine/20261117T000000Z/services/secretKeys", False, False),
+    ("indexing", "/services/keyFencex", False, False), ("indexing", "/recoveryx", False, False),
     ("connectors", "/services/secretKeys", True, False), ("connectors", "/services/endpoints", True, False),
     ("connectors", "/services/aiModels", True, False), ("connectors", "/services/redis", True, False),
     ("connectors", "/services/connectors/c1/config", True, True), ("connectors", "/services/oauth/jira", True, True),
@@ -1484,6 +1504,7 @@ def test_platform_0012_downgrades_to_the_matrix_of_platform_0011_and_the_guard_o
     with connect(cluster, name) as c:
         assert c.execute("SELECT platform.kv_admin_or_credential(%s)", (guarded,)).fetchone()[0] is True
 
+
 def test_platform_0014_turns_enforce_on_for_an_upgraded_install_unless_the_operator_keeps_shadow(kv_db):
     cluster, name = kv_db
     url = cluster.url(name, MIGRATE)
@@ -1584,6 +1605,53 @@ def test_platform_0023_downgrades_to_the_matrix_of_platform_0022_and_upgrades_ag
     with _as(cluster, name, "indexing") as c:
         c.execute(UPSERT, (intent,))
         c.rollback()
+
+
+def test_platform_0024_downgrades_to_the_matrix_of_platform_0023_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    fence = "/services/keyFence"
+    vault = "/services/agentHarness/credentials/o1/acct"
+    metrics = "/services/metricsCollection"
+    claim = "/services/vectorStorage/autotune/rebuildClaim"
+    assert run_migrate(url, "downgrade", "platform_0023", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "query") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (fence,))
+    with _as(cluster, name, "indexing") as c:                                   # platform_0023's redaction intents are kept
+        c.execute(UPSERT, ("/services/janitor/conversationRecordRedaction/pending/o1/c1/k2",))
+        c.rollback()
+    with _as(cluster, name, "query") as c:                                      # platform_0022's endpoint capacities are kept
+        c.execute(UPSERT, ("/services/aiEndpointCaps",))
+        c.rollback()
+    with _as(cluster, name, "connectors") as c:                                 # and platform_0021's record index catalog
+        c.execute(UPSERT, ("/services/recordIndex/catalog/o1/jira-1/00000",))
+        c.rollback()
+    with _as(cluster, name, "query") as c:                                      # and platform_0020's matrix (the harness vault)
+        c.execute(UPSERT, (vault,))
+        c.rollback()
+    with _as(cluster, name, "indexing") as c:                                   # and the autotuner's rebuild claim
+        c.execute(UPSERT, (claim,))
+        c.rollback()
+    with _as(cluster, name, "indexing") as c:                                   # and points repair's state (platform_0018)
+        c.execute(UPSERT, ("/services/indexing/pointsRepair/o1",))
+        c.rollback()
+    with _as(cluster, name, "connectors") as c:                                 # nor re-encrypts the legacy metrics settings
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (metrics,))
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "connectors") as c:                                 # only connectors creates the fence
+        c.execute(UPSERT, (fence,))
+        c.rollback()
+    with _as(cluster, name, "connectors") as c:                                 # and re-encrypts the legacy metrics settings
+        c.execute(UPSERT, (metrics,))
+        c.rollback()
+    with _as(cluster, name, "query") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (fence,))
 
 
 def test_a_service_role_cannot_create_anything_a_policy_function_could_resolve_to(kv_db):

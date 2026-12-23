@@ -15,9 +15,9 @@ const BASELINE = path.join(__dirname, 'typecheck-baseline.json');
 
 function count() {
   const tsc = require.resolve('typescript/bin/tsc');
+  // The whole test tree outgrows Node's default heap (about 4 GB): tsc died out of memory on the Node 22 runner.
   const run = spawnSync(
     process.execPath,
-    // The tree needs over 4 GB, which is Node's default heap on a CI runner.
     ['--max-old-space-size=8192', tsc, '--noEmit', '-p', 'tsconfig.test.json', '--pretty', 'false'],
     { cwd: path.join(__dirname, '..'), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 },
   );
