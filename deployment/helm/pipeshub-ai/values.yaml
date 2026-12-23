@@ -1653,6 +1653,13 @@ parsing:
   enabled: false
   replicas: 1
   port: 8092
+  # Where a record's paid model calls run. remoteLegacy (the default): in the parsing pod, as before. remotePaidCore: in
+  # the application pods' paid-call endpoint (port 8094, reached through the <fullname>-paid-calls Service), under
+  # a plan the application signs into the parse grant; a record the endpoint cannot take (no endpoints, an older
+  # application without the plan, a format that still makes its own calls) runs as before. Upgrade order: roll the
+  # application first (the endpoint and its Service selector ship in it), then set remotePaidCore. Rolling back is
+  # setting remoteLegacy; the cache keys are the same. Nothing else is accepted.
+  podMode: remoteLegacy
   # Where the parsing pods reach the Node app (storage routes, configuration). Empty = this release's application
   # Service on 3001 (http://<fullname>:3001). Set it only for a Node app outside the release; the chart then adds
   # no egress rule to this release's application pods, so with networkPolicy enabled allow the address yourself in

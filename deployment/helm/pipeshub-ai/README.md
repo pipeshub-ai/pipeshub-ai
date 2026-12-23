@@ -952,9 +952,27 @@ cluster's pod CIDR differs from the preset's: then set yours in `parsing.podCidr
 the parsing pods' calls are refused at run time. An EKS preset release needs one of
 the choices above, as described for EKS.
 
+### Paid calls in the application pods: `parsing.podMode`
+
+A parse makes paid model calls (page OCR for a scanned PDF). By default the parsing pod makes them itself
+(`parsing.podMode=remoteLegacy`), as before, and nothing changes. With `remotePaidCore` the application pods
+make them instead, in a small endpoint on port 8094 (`<fullname>-paid-calls` Service) that the parsing pods call: the
+application decides what a record may do (its AI mode and OCR route, signed into the parse grant), holds the model
+keys and counts the spend. A record the endpoint cannot take runs as before: no endpoints yet, an older application
+whose grant has no plan, or a format whose calls have not moved. A record that opened on the endpoint retries it
+(another pod if one refuses a connection) and, if it stays unavailable, is requeued, never failed.
+
+Upgrade in this order: roll the application first (it ships the endpoint, its Service and the pod label the Service
+selects, so a pod of the previous release never receives a call), then set `parsing.podMode=remotePaidCore`. To go back,
+set `remoteLegacy`; the stored results are the same. Azure Document Intelligence orgs: the endpoint serves the VLM route
+only in this release, so their scanned PDFs are handled as they are today.
+
+With network policy on, the chart adds one edge: the parsing pods to the application pods on 8094.
+
 | Value | Default | Meaning |
 | --- | --- | --- |
 | `parsing.enabled` | `false` | render the parsing Deployment, Service and PDB and wire the app to it |
+| `parsing.podMode` | `remoteLegacy` | `remoteLegacy`: the parsing pod makes its own paid calls. `remotePaidCore`: the application pods' endpoint does. Nothing else is accepted |
 | `parsing.replicas` | `1` | static replica count |
 | `parsing.port` | `8092` | Service and container port |
 | `parsing.podCidrs` | empty (set by the presets) | the pod network the parsing pods call from; trusted for the paid-result routes with `parsing.enabled` |

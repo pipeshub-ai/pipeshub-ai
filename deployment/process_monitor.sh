@@ -26,6 +26,7 @@ KH_READ_PID=""
 QUERY_PID=""
 AGENT_HARNESS_WORKER_PID=""
 MODEL_GATEWAY_PID=""
+PAID_CALLS_PID=""
 PARSING_PID=""
 EXTRACTION_PID=""
 # The monitoring loop's sleep, which cleanup stops so its final wait does not sit it out.
@@ -356,6 +357,21 @@ model_gateway_enabled() {
     env_flag MODEL_GATEWAY_ENABLED "$follows"
 }
 
+# The trusted core's paid-call endpoint (port 8094): the parsing pods' model calls run here when their
+# parsing.podMode is remotePaidCore. The chart sets PAID_CALLS_ENABLED=true on the application pods whenever
+# parsing.enabled; it is off everywhere else.
+paid_calls_enabled() {
+    env_flag PAID_CALLS_ENABLED false
+}
+
+spawn_paid_calls() {
+    log "Starting paid-call endpoint (port ${PAID_CALLS_PORT:-8094})..."
+    cd /app/python
+    (use_own_pg_login kv; PIPESHUB_SERVICE=paid_calls PAID_CALLS_PORT=${PAID_CALLS_PORT:-8094} exec python -m app.paid_calls_main) &
+    PAID_CALLS_PID=$!
+    log "Paid-call endpoint started with PID: $PAID_CALLS_PID"
+}
+
 start_model_gateway() {
     log "Starting model gateway (port ${MODEL_GATEWAY_PORT:-8096})..."
     cd /app/python
@@ -472,6 +488,7 @@ cleanup() {
     [ -n "$PARSING_PID" ] && kill "$PARSING_PID" 2>/dev/null || true
     [ -n "$EXTRACTION_PID" ] && kill "$EXTRACTION_PID" 2>/dev/null || true
     [ -n "$MODEL_GATEWAY_PID" ] && kill "$MODEL_GATEWAY_PID" 2>/dev/null || true
+    [ -n "$PAID_CALLS_PID" ] && kill "$PAID_CALLS_PID" 2>/dev/null || true
     
     wait
     log "All services stopped."
@@ -563,6 +580,11 @@ fi
 if model_gateway_enabled; then
     start_model_gateway
 fi
+# Both flags are parsed here, before anything is waited for, like the two above.
+paid_calls_enabled || true
+if paid_calls_enabled; then
+    spawn_paid_calls
+fi
 start_docling
 # Conditionally start the standalone Parsing and Extraction services.
 # Set USE_PARSING_SERVICE=true in the environment to enable them.
@@ -610,6 +632,12 @@ wait_url_ready() {
         sleep "${STARTUP_POLL_SECONDS:-2}"
     done
 }
+
+# The endpoint is waited for here, once, like the services above; it is not part of continuous readiness (a pod
+# whose endpoint restarts stays Ready, and the monitor restarts the endpoint below).
+if paid_calls_enabled; then
+    await_services "Paid-call endpoint" "$PAID_CALLS_PID" "http://localhost:${PAID_CALLS_PORT:-8094}/health" || exit 1
+fi
 
 # The first failed wait ends the monitor, as it did when the waits were serial.
 if [ "${USE_PARSING_SERVICE:-false}" = "true" ]; then
@@ -682,6 +710,10 @@ while true; do
 
     if model_gateway_enabled && ! check_process "$MODEL_GATEWAY_PID" "Model gateway"; then
         start_model_gateway
+    fi
+
+    if paid_calls_enabled && ! check_process "$PAID_CALLS_PID" "Paid-call endpoint"; then
+        spawn_paid_calls
     fi
 
     if [ "${USE_PARSING_SERVICE:-false}" = "true" ]; then
