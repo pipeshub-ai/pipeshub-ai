@@ -398,7 +398,7 @@ class TestSvgBase64ToPngBase64:
         expected = base64.b64encode(b"fake-png").decode()
         assert result == expected
 
-    def test_a_see_through_svg_gets_a_white_background(self, parser):
+    def test_a_see_through_svg_gets_a_white_background(self) -> None:
         """Black text on nothing became a black square for the model."""
         svg_b64 = base64.b64encode(b'<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><text>a</text></svg>').decode()
         with patch("app.modules.parsers.image_parser.image_parser.svg2png", return_value=b"p") as render:
