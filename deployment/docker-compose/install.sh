@@ -6696,7 +6696,7 @@ record_previous_image() {
   local label='{{ index .Config.Labels "org.opencontainers.image.version" }}'
   prev="$(env_unquoted IMAGE_TAG)"
   cid="$(docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-    --filter "label=com.docker.compose.service=pipeshub-ai" 2>/dev/null | head -1)" || cid=""
+    --filter "label=com.docker.compose.service=pipeshub-ai" 2>/dev/null | sed -n 1p)" || cid=""
   if [[ -n "$cid" ]]; then
     [[ "$(docker inspect "$cid" --format '{{.Image}}' 2>/dev/null)" != "$(docker image inspect "$_APP_IMAGE" --format '{{.Id}}' 2>/dev/null)" ]] || return 0
     version="$(docker inspect "$cid" --format "$label" 2>/dev/null)" || version=""
