@@ -838,9 +838,6 @@
   "list_accessible_artifacts": [
    "match + extra"
   ],
-  "list_user_knowledge_bases": [
-   "sort_direction"
-  ],
   "lock_external_app_memberships": [
    "holder",
    "match",
