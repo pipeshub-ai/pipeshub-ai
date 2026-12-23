@@ -1896,12 +1896,19 @@ function KnowledgeBasePageContent() {
   );
 
   // Handle upload - opens the upload sidebar
+  // A second press while the first is asked about must not open the panel again after a Cancel.
+  const uploadAsking = useRef(false);
   const handleUpload = useCallback(() => {
-    if (!canEditCollection) return;
+    if (!canEditCollection || uploadAsking.current) return;
+    uploadAsking.current = true;
     // Setup that is missing is asked for here, before any file is picked.
-    void checkUploadReady('files').then((ready) => {
-      if (ready) setIsUploadSidebarOpen(true);
-    });
+    void checkUploadReady('files')
+      .then((ready) => {
+        if (ready) setIsUploadSidebarOpen(true);
+      })
+      .finally(() => {
+        uploadAsking.current = false;
+      });
   }, [canEditCollection]);
 
   // Files dropped on the page go to the upload panel where the person may upload; anywhere else, only keep the browser from opening them.

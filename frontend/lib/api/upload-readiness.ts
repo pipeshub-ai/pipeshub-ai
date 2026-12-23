@@ -29,6 +29,9 @@ export async function checkUploadReady(kind: UploadKind): Promise<boolean> {
   } catch (error) {
     // Cancelled because the account changed: what was asked for belongs to the session that ended.
     if (isRequestCancelledError(error)) return false;
-    return missingSetupOf(error) === null;
+    // Any other failure lets the upload go, as the upload routes do; remembered too, so the next click opens the picker at once.
+    const ready = missingSetupOf(error) === null;
+    if (ready) readyAt.set(kind, Date.now());
+    return ready;
   }
 }

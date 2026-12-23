@@ -92,6 +92,8 @@ export function GettingStartedGuide() {
       // A menu trigger opens on pointerdown and its click never comes, so a press counts as soon as it starts.
       const press = e.type === 'click' || e.type === 'pointerdown';
       if (end && press && e.target.closest(end)) return setGuide(null);
+      // The last measure may be up to a tick old: a drawer that just opened has its button now.
+      if (press) measure();
       if (!current || !e.target.closest(current.on)) return;
       const done = current.on === COMPOSER ? e.type === 'input' : press && current.click === true;
       if (done) setGuide(null);

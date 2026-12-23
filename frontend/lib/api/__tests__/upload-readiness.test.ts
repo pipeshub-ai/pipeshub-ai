@@ -22,13 +22,9 @@ describe('checkUploadReady', () => {
 
     get.mockRejectedValueOnce(new Error('network'));
     expect(await checkUploadReady('attachment')).toBe(true);
-    expect(uploadKnownReady('attachment')).toBe(false);
-
-    get.mockResolvedValueOnce({ data: { ready: true } });
-    expect(await checkUploadReady('attachment')).toBe(true);
     expect(uploadKnownReady('attachment')).toBe(true);
     expect(await checkUploadReady('attachment')).toBe(true);
-    expect(get).toHaveBeenCalledTimes(3);
+    expect(get).toHaveBeenCalledTimes(2);
 
     // A new sign-in asks again; a request cancelled with the old one is not an answer.
     ends.forEach((reset) => reset());
