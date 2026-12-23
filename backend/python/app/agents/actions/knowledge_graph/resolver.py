@@ -375,7 +375,10 @@ class RecordResolver:
                     match.record_type = node.get("recordType")
                 if not match.connector_name:
                     match.connector_name = node.get("connector")
-                if not match.web_url:
+                if node.get("hideWeburl"):
+                    # The node read carries the hide flag on every store; a URL-index row standing in does not.
+                    match.web_url = None
+                elif not match.web_url:
                     match.web_url = answered_link(
                         node.get("webUrl"), node.get("hideWeburl"), node.get("connector"), match.id,
                         connector_id=node.get("connectorId"),

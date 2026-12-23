@@ -4122,7 +4122,10 @@ class TestFallbackMetadataKeepsAHiddenLinkHidden:
         def refuse(*_a: object, **_k: object) -> None:
             raise ValueError("will not build")
         monkeypatch.setattr(pattern_match, "create_record_instance_from_dict", refuse)
-        doc = {"id": "rec-1", "recordName": "item.pdf", "recordType": "FILE", "connectorName": "S3",
+        from app.models.entities import remember_app_types
+
+        remember_app_types({"s3-app": "S3"})       # the record's app, as the store holds it
+        doc = {"id": "rec-1", "recordName": "item.pdf", "recordType": "FILE", "connectorName": "S3", "connectorId": "s3-app",
                "webUrl": "https://console.example.com/bucket/item.pdf", "hideWeburl": setting}
 
         block = pattern_match._render_graph_record_metadata(doc)

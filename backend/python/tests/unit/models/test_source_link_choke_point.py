@@ -54,6 +54,10 @@ READER_DIRS = ("connectors/sources/localKB/",)
 #: ``(path under app/, function)`` -> (why it is not a reader path, every read expression there). A pin is exact: a new
 #: read in a listed function fails, and so does a pinned read that is gone.
 ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
+    ('utils/citations.py', '_source_words'): (
+        SHAPED,
+        ("metadata.get('webUrl')",),
+    ),
     ('agents/actions/code_graph/history.py', '_tickets'): (
         PROJECTION,
         ("'webUrl'",),

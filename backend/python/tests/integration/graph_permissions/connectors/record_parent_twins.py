@@ -539,7 +539,8 @@ async def case_hidden_link_is_not_listed(writer: Any, reader: Any, org_id: str, 
         assert _file_row(await knowledge_hub(reader, hidden, person)).get("webUrl") is None, (shape, person)
         node = await reader.get_knowledge_hub_node_access(
             hidden.file.id, hidden.users[person][0], org_id, list(FOLDER_MIME_TYPES))
-        assert node and node.get("hideWeburl") is True and node.get("webUrl") == hidden.file.weburl, node
+        # The store answers no link for a node that hides it, and the flag travels with the row.
+        assert node and node.get("hideWeburl") is True and node.get("webUrl") is None, node
         record = _record(await record_api(reader, hidden, person))     # the record API: one meaning for the flag
         assert (record.get("webUrl"), record.get("hideWeburl")) == (f"/record/{hidden.file.id}", True), record
         assert hidden.file.weburl not in json.dumps(record), record
