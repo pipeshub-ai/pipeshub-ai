@@ -1,98 +1,58 @@
-import { injectRequestHeaders } from '../../../libs/context/request-context';
+import { handleBackendError } from '../../../libs/errors/backend-error';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
 import { Logger } from '../../../libs/services/logger.service';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
+import { eraseConversationAttachments } from '../../agent-harness/application/conversation-attachments';
 import { deleteConversationArtifactsOwnedBy } from '../../artifacts/services/conversation-artifacts.service';
 import { AppConfig } from '../../tokens_manager/config/config';
+import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
 
 const logger = Logger.getInstance({ service: 'Temporary Chat Cleanup' });
-const CHAT_ATTACHMENT_CONNECTOR = 'ATTACHMENTS';
 const STAND_IN_TTL_SECONDS = 60;
-const ATTACHMENT_DELETE_TIMEOUT_MS = 15_000;
-
-type CitedMetadata = { recordId?: string; connector?: string };
-
-/** Chat-upload record ids on this conversation only — never KB/connector citations. */
-export function collectTemporaryChatAttachmentRecordIds(
-  messages: Array<{
-    attachments?: Array<{ recordId?: string } | null> | null;
-    citations?: Array<{
-      citationData?: { metadata?: CitedMetadata };
-      citationId?: string | { metadata?: CitedMetadata };
-    }> | null;
-  }>,
-): string[] {
-  const ids = new Set<string>();
-  for (const msg of messages) {
-    for (const att of msg.attachments ?? []) {
-      if (typeof att?.recordId === 'string' && att.recordId !== '') {
-        ids.add(att.recordId);
-      }
-    }
-    for (const cit of msg.citations ?? []) {
-      const citationId = cit.citationId;
-      const fromId =
-        typeof citationId === 'object' && citationId.metadata
-          ? citationId
-          : null;
-      const populated = cit.citationData ?? fromId;
-      const metadata = populated?.metadata;
-      const recordId = metadata?.recordId;
-      if (typeof recordId !== 'string' || recordId === '') continue;
-      const connector = metadata?.connector ?? '';
-      if (connector.toUpperCase() === CHAT_ATTACHMENT_CONNECTOR) {
-        ids.add(recordId);
-      }
-    }
-  }
-  return [...ids];
-}
+// The query service's erase route refuses a whole page for a longer id. A message may name one, but no upload has it.
+const MAX_UPLOAD_ID_LENGTH = 128;
 
 /**
- * Deletes chat-attachment records this temporary conversation uploaded.
- * Each upload has its own recordId, so a normal chat that uploaded the same
- * bytes keeps its own copy. Best-effort: a failed delete is logged and does
- * not block the chat hard-delete (leave uses keepalive).
+ * Erases the uploads this temporary chat's messages carry, the way a deleted chat's erasure does: as the chat's org and
+ * owner, leaving what another live chat carries. The person's own delete of an upload cannot serve here: it refuses
+ * one a stored message carries, and the messages must outlive the files so that a retry still finds them. Throws when
+ * the files could not be erased. A file the query service refuses (not this owner's upload) stays and is no failure.
  */
 export async function deleteTemporaryChatAttachments(
   appConfig: AppConfig,
   conversationId: string,
-  // A function is called after the lookup, so a short-lived token is not spent waiting on it.
-  authorization: string | (() => string),
+  owner: { orgId: string; userId: string },
 ): Promise<void> {
-  const rows =
-    await getConversationRepository().listAttachmentsAndCitedRecords(
-      conversationId,
+  const repo = getConversationRepository();
+  const refs = (
+    await repo.listSessionAttachmentRefs(owner.orgId, conversationId)
+  ).filter(({ recordId }) => recordId.length <= MAX_UPLOAD_ID_LENGTH);
+  if (refs.length === 0) return;
+  try {
+    const erased = await eraseConversationAttachments(
+      new HarnessArtifactEraser(() => appConfig),
+      owner.orgId,
+      refs.map(({ recordId }) => ({ recordId, ownerId: owner.userId })),
+      (ids) => repo.markAttachmentsRemoved(owner.orgId, conversationId, ids),
+      (ids) =>
+        repo.listCarriedAttachments(owner.orgId, ids, conversationId, {
+          liveOnly: true,
+        }),
     );
-  const recordIds = collectTemporaryChatAttachmentRecordIds(rows);
-  if (recordIds.length === 0) return;
-  const bearer =
-    typeof authorization === 'function' ? authorization() : authorization;
-  await Promise.all(
-    recordIds.map(async (recordId) => {
-      try {
-        const aiUrl = `${appConfig.aiBackend}/api/v1/chat/attachments/${encodeURIComponent(recordId)}`;
-        const aiRes = await fetch(aiUrl, {
-          method: 'DELETE',
-          headers: injectRequestHeaders({ Authorization: bearer }),
-          signal: AbortSignal.timeout(ATTACHMENT_DELETE_TIMEOUT_MS),
-        });
-        if (aiRes.status >= 400 && aiRes.status !== 404) {
-          logger.warn('Temporary chat attachment delete rejected', {
-            conversationId,
-            recordId,
-            status: aiRes.status,
-          });
-        }
-      } catch (error: unknown) {
-        logger.warn('Temporary chat attachment delete failed', {
+    if (erased.attachmentsRefused !== undefined) {
+      logger.warn(
+        'Temporary chat attachments kept: not uploaded by its owner',
+        {
           conversationId,
-          recordId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }),
-  );
+          refused: erased.attachmentsRefused,
+        },
+      );
+    }
+  } catch (error: unknown) {
+    throw handleBackendError(error, 'delete the files of this chat', {
+      credential: 'service',
+    });
+  }
 }
 
 export function mintTemporaryChatCleanupAuthorization(
@@ -113,15 +73,16 @@ export function mintTemporaryChatCleanupAuthorization(
   return `Bearer ${token}`;
 }
 
-/** Artifacts (strict) then chat attachments (best-effort) for a temporary chat. */
+/**
+ * Chat attachments, then artifacts. Throws when either could not be deleted, so the caller keeps the chat for a retry.
+ * Attachments go first: they need only the org's service token, while the artifact delete acts as the owner and is
+ * refused once their account is removed.
+ */
 export async function purgeTemporaryChatSideEffects(
   appConfig: AppConfig,
   conversationId: string,
   owner: { authorization: string; orgId: string; userId: string },
 ): Promise<void> {
+  await deleteTemporaryChatAttachments(appConfig, conversationId, owner);
   await deleteConversationArtifactsOwnedBy(appConfig, conversationId, owner);
-  // The chat-attachment delete asks a token for conversation:chat; the purge needs only conversation:write.
-  await deleteTemporaryChatAttachments(appConfig, conversationId, () =>
-    mintTemporaryChatCleanupAuthorization(appConfig, owner),
-  );
 }

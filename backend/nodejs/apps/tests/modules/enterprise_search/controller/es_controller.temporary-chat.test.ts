@@ -15,6 +15,7 @@ import * as conversationArtifacts from '../../../../src/modules/artifacts/servic
 import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { createTemporaryChatSweepTask } from '../../../../src/modules/enterprise_search/lifecycle/temporary-chat-task'
 import { buildSessionFilter } from '../../../../src/libs/repositories/conversation/mongo'
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { flows, startStream } from './streaming-flows'
 import { behind, behindGuard, realGuards } from '../helpers/guarded-chat'
 import { enterpriseSearchStreamCreateSchema } from '../../../../src/modules/enterprise_search/validators/es_validators'
@@ -413,27 +414,6 @@ describe('es_controller temporary chat', () => {
     })
   })
 
-  it('collectTemporaryChatAttachmentRecordIds keeps only this chat\'s attachment ids', () => {
-    const ids = temporaryChatCleanup.collectTemporaryChatAttachmentRecordIds([
-      {
-        attachments: [{ recordId: 'att-temp' }, { recordId: 'att-temp' }],
-        citations: [
-          {
-            citationData: {
-              metadata: { recordId: 'kb-1', connector: 'DRIVE' },
-            },
-          },
-          {
-            citationData: {
-              metadata: { recordId: 'att-cited', connector: 'ATTACHMENTS' },
-            },
-          },
-        ],
-      },
-    ])
-    expect(ids.sort()).to.deep.equal(['att-cited', 'att-temp'])
-  })
-
   it('mintTemporaryChatCleanupAuthorization returns a Bearer token for the owner', () => {
     const token = temporaryChatCleanup.mintTemporaryChatCleanupAuthorization(
       appConfig,
@@ -443,89 +423,189 @@ describe('es_controller temporary chat', () => {
     expect(token.length).to.be.greaterThan('Bearer '.length)
   })
 
-  it('deleteTemporaryChatAttachments deletes this chat\'s upload recordIds', async () => {
-    const repo = getConversationRepository()
-    sinon.stub(repo, 'listAttachmentsAndCitedRecords').resolves([
-      { attachments: [{ recordId: 'att-1' }], citations: [] },
-    ] as never)
-    const fetchStub = sinon.stub(globalThis, 'fetch').resolves({
-      status: 204,
-    } as Response)
-    await temporaryChatCleanup.deleteTemporaryChatAttachments(
-      appConfig,
-      'conv-1',
-      'Bearer t',
-    )
-    expect(fetchStub.calledOnce).to.equal(true)
-    expect(fetchStub.firstCall.args[0]).to.equal(
-      'http://ai.test/api/v1/chat/attachments/att-1',
-    )
-  })
+  describe('the files of a chat that ends', () => {
+    const actor = { orgId: String(ORG), userId: String(OWNER) }
+    const conversationId = String(oid())
 
-  it('deleteTemporaryChatAttachments keeps going after a rejected or failed delete', async () => {
-    const repo = getConversationRepository()
-    sinon.stub(repo, 'listAttachmentsAndCitedRecords').resolves([
-      {
-        attachments: [{ recordId: 'att-bad' }, { recordId: 'att-throw' }],
-        citations: [],
-      },
-    ] as never)
-    const fetchStub = sinon.stub(globalThis, 'fetch')
-    fetchStub.onFirstCall().resolves({ status: 500 } as Response)
-    fetchStub.onSecondCall().rejects(new Error('network down'))
-    await temporaryChatCleanup.deleteTemporaryChatAttachments(
-      appConfig,
-      'conv-1',
-      'Bearer t',
-    )
-    expect(fetchStub.callCount).to.equal(2)
-  })
+    beforeEach(() => registerUpstreams({ query: ['http://ai.test'] }))
+    afterEach(() => registerUpstreams({}))
 
-  it('deleteTemporaryChatAttachments mints the token only after the attachment lookup, and not at all with none', async () => {
-    const repo = getConversationRepository()
-    const lookup = sinon.stub(repo, 'listAttachmentsAndCitedRecords')
-    lookup.onFirstCall().resolves([{ attachments: [{ recordId: 'att-1' }], citations: [] }] as never)
-    lookup.onSecondCall().resolves([] as never)
-    sinon.stub(globalThis, 'fetch').resolves({ status: 204 } as Response)
-    const mint = sinon.stub().returns('Bearer minted')
-    await temporaryChatCleanup.deleteTemporaryChatAttachments(appConfig, 'conv-1', mint)
-    expect(mint.calledOnce).to.equal(true)
-    expect(lookup.firstCall.calledBefore(mint.firstCall)).to.equal(true)
-    await temporaryChatCleanup.deleteTemporaryChatAttachments(appConfig, 'conv-2', mint)
-    expect(mint.calledOnce).to.equal(true)
-  })
+    /**
+     * The query service: the public delete refuses a file a stored message carries; the erase route takes the files
+     * of the token's org that the named person uploaded.
+     */
+    class QueryService {
+      readonly files = new Map<string, { orgId: string; ownerId: string }>()
+      /** Status the erase route answers instead of erasing. */
+      failing: number | null = null
+      readonly erases: Array<{ claims: jwt.JwtPayload; ids: string[] }> = []
 
-  it('purgeTemporaryChatSideEffects deletes artifacts then attachments', async () => {
-    const artifacts = sinon
-      .stub(conversationArtifacts, 'deleteConversationArtifactsOwnedBy')
-      .resolves()
-    const repo = getConversationRepository()
-    sinon.stub(repo, 'listAttachmentsAndCitedRecords').resolves([
-      { attachments: [{ recordId: 'att-1' }], citations: [] },
-    ] as never)
-    const fetchStub = sinon.stub(globalThis, 'fetch').resolves({
-      status: 204,
-    } as Response)
-    await temporaryChatCleanup.purgeTemporaryChatSideEffects(
-      appConfig,
-      'conv-1',
-      {
-        authorization: 'Bearer t',
-        orgId: String(ORG),
-        userId: String(OWNER),
-      },
-    )
-    expect(artifacts.calledOnce).to.equal(true)
-    expect(artifacts.firstCall.args[2].authorization).to.equal('Bearer t')
-    expect(fetchStub.calledOnce).to.equal(true)
-    expect(artifacts.calledBefore(fetchStub)).to.equal(true)
-    // The attachment delete goes out as the owner's own short session, not the caller's (possibly OAuth) token.
-    const sent = (fetchStub.firstCall.args[1] as RequestInit).headers as Record<string, string>
-    expect(sent.Authorization).to.not.equal('Bearer t')
-    const claims = jwt.verify(sent.Authorization!.slice('Bearer '.length), 'test-jwt-secret') as jwt.JwtPayload
-    expect(claims).to.include({ userId: String(OWNER), orgId: String(ORG) })
-    expect(claims.tokenType).to.equal(undefined)
-    expect(claims.exp! - claims.iat!).to.equal(60)
+      constructor(readonly carried: Set<string>) {}
+
+      install(): void {
+        sinon.stub(globalThis, 'fetch').callsFake((async (input: string | URL, init: RequestInit = {}) => {
+          const url = new URL(String(input))
+          const json = (status: number, body: unknown) =>
+            new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+          if (init.method === 'DELETE') {
+            const id = decodeURIComponent(url.pathname.split('/').pop() ?? '')
+            if (this.carried.has(id)) return json(409, { detail: 'The attachment is part of a sent message' })
+            this.files.delete(id)
+            return new Response(null, { status: 204 })
+          }
+          expect(url.pathname).to.equal('/api/v1/chat/attachments/erase')
+          const bearer = new Headers(init.headers).get('authorization') ?? ''
+          const claims = jwt.verify(bearer.slice('Bearer '.length), 'test-scoped-secret') as jwt.JwtPayload
+          const asked = (JSON.parse(String(init.body)) as { attachments: Array<{ recordId: string; ownerId: string }> })
+            .attachments
+          this.erases.push({ claims, ids: asked.map((a) => a.recordId) })
+          if (asked.some((a) => a.recordId.length > 128)) return json(422, { detail: 'Invalid request payload' })
+          if (this.failing !== null) return json(this.failing, { detail: 'storage down' })
+          const removed: string[] = []
+          let attachments = 0
+          let refused = 0
+          for (const { recordId, ownerId } of asked) {
+            const file = this.files.get(recordId)
+            if (file && (file.orgId !== claims.orgId || file.ownerId !== ownerId)) {
+              refused += 1
+              continue
+            }
+            if (this.files.delete(recordId)) attachments += 1
+            removed.push(recordId)
+          }
+          return json(200, { attachments, blobs: attachments, refused, unrecorded: 0, removed })
+        }) as typeof fetch)
+      }
+    }
+
+    /** The owner's temporary chat whose messages carry `ids`; `elsewhere` are carried by another live chat too. */
+    const chatWith = (ids: string[], elsewhere: string[] = []) => {
+      const repo = getConversationRepository()
+      const rows = new Set([conversationId])
+      sinon.stub(repo, 'isConnected').returns(true)
+      sinon.stub(repo, 'findOwned').callsFake((async () =>
+        rows.has(conversationId) ? { _id: conversationId, isTemporary: true } : null) as never)
+      sinon.stub(repo, 'listExpiredTemporary').callsFake(async () =>
+        [...rows].map((id) => ({ id, ...actor })))
+      sinon.stub(repo, 'hardDeleteTemporary').callsFake((async (id: string) =>
+        rows.delete(id) ? { session: { _id: id }, citationIds: [] } : null) as never)
+      sinon.stub(repo, 'listAttachmentsAndCitedRecords').resolves([
+        {
+          attachments: ids.map((recordId) => ({ recordId })),
+          citations: [{ citationId: { metadata: { recordId: 'cited-only', connector: 'ATTACHMENTS' } } }],
+        },
+      ] as never)
+      sinon.stub(repo, 'listSessionAttachmentRefs').resolves(ids.map((recordId) => ({ recordId })))
+      const carried = sinon
+        .stub(repo, 'listCarriedAttachments')
+        .callsFake(async (_org, asked) => asked.filter((id) => elsewhere.includes(id)))
+      const marked = sinon.stub(repo, 'markAttachmentsRemoved').resolves(0)
+      const artifacts = sinon.stub(conversationArtifacts, 'deleteConversationArtifactsOwnedBy').resolves()
+      const service = new QueryService(new Set([...ids, ...elsewhere]))
+      for (const id of [...ids, 'cited-only']) service.files.set(id, { orgId: actor.orgId, ownerId: actor.userId })
+      service.install()
+      return { rows, service, carried, marked, artifacts }
+    }
+
+    const close = () =>
+      call(controller.purgeTemporaryConversation(appConfig) as JsonHandler, { params: { conversationId } })
+    const sweep = () =>
+      createTemporaryChatSweepTask(appConfig).runBatch({
+        now: new Date(),
+        task: { enabled: true, dryRun: false },
+        logger: { warn() {}, error() {}, info() {} },
+        settings: {},
+        cursor: {},
+        attempts: {},
+      } as never)
+
+    it('closing the chat deletes the files its messages carry, as this org and owner', async () => {
+      const { rows, service, carried, marked } = chatWith(['att-1', 'att-2'])
+
+      const out = await close()
+
+      expect(out.status).to.equal(204)
+      expect([...service.files.keys()]).to.deep.equal(['cited-only'])
+      expect(rows.size).to.equal(0)
+      expect(service.erases).to.have.length(1)
+      expect(service.erases[0]?.claims).to.deep.include({ orgId: actor.orgId, scopes: ['conversation:erase'] })
+      expect(carried.firstCall.args).to.deep.equal([
+        actor.orgId, ['att-1', 'att-2'], conversationId, { liveOnly: true },
+      ])
+      expect(marked.firstCall.args).to.deep.equal([actor.orgId, conversationId, ['att-1', 'att-2']])
+    })
+
+    it('the expiry sweep deletes them too, and a second pass finds nothing to do', async () => {
+      const { rows, service } = chatWith(['att-1'])
+
+      expect(await sweep()).to.include({ deleted: 1, failed: 0 })
+      expect(service.files.has('att-1')).to.equal(false)
+      expect(rows.size).to.equal(0)
+
+      const asked = service.erases.length
+      expect(await sweep()).to.include({ processed: 0, deleted: 0 })
+      expect(service.erases.length).to.equal(asked)
+    })
+
+    it('a failed deletion keeps the chat, and the sweep finishes it', async () => {
+      const { rows, service } = chatWith(['att-1'])
+      service.failing = 500
+
+      const out = await close()
+      expect(out.error?.statusCode).to.equal(502)
+      expect(out.error?.message).to.not.contain('storage down')
+      expect(await sweep()).to.include({ deleted: 0, failed: 1 })
+      expect(rows.size).to.equal(1)
+      expect(service.files.has('att-1')).to.equal(true)
+
+      service.failing = null
+      expect(await sweep()).to.include({ deleted: 1, failed: 0 })
+      expect(rows.size).to.equal(0)
+      expect(service.files.has('att-1')).to.equal(false)
+    })
+
+    it('the files of a removed person go at expiry although the artifact delete, made as them, is refused', async () => {
+      const { rows, service, artifacts } = chatWith(['att-1'])
+      artifacts.rejects(new Error('session ended'))
+
+      expect(await sweep()).to.include({ deleted: 0, failed: 1 })
+      expect(service.files.has('att-1')).to.equal(false)
+      expect(rows.size).to.equal(1)
+    })
+
+    it('a file another live chat carries stays', async () => {
+      const { service, marked } = chatWith(['att-1', 'shared'], ['shared'])
+
+      expect((await close()).status).to.equal(204)
+
+      expect(service.files.has('att-1')).to.equal(false)
+      expect(service.files.has('shared')).to.equal(true)
+      expect(service.erases.flatMap((e) => e.ids)).to.deep.equal(['att-1'])
+      expect(marked.firstCall.args[2]).to.deep.equal(['att-1'])
+    })
+
+    it('a named file of another org or person stays, and an id no upload has does not hold up the close', async () => {
+      const overlong = 'x'.repeat(200)
+      const { rows, service } = chatWith(['att-1', 'other-org', 'other-person', 'unknown', overlong])
+      service.files.set('other-org', { orgId: String(oid()), ownerId: actor.userId })
+      service.files.set('other-person', { orgId: actor.orgId, ownerId: String(OTHER) })
+      service.files.delete('unknown')
+      service.files.delete(overlong)
+
+      expect((await close()).status).to.equal(204)
+
+      expect([...service.files.keys()].sort()).to.deep.equal(['cited-only', 'other-org', 'other-person'])
+      expect(rows.size).to.equal(0)
+    })
+
+    it('a chat without files asks nothing of the query service', async () => {
+      const { service, artifacts } = chatWith([])
+      expect((await close()).status).to.equal(204)
+      expect(artifacts.firstCall.args.slice(1)).to.deep.equal([
+        conversationId, { authorization: 'Bearer token', ...actor },
+      ])
+      expect(service.erases).to.deep.equal([])
+    })
   })
 
   it('streamChat with temporary: true flags the session and does not use the query as the title', async () => {
