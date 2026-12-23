@@ -19,6 +19,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.sources.client.azure.azure_blob import AzureBlobClient
 from app.sources.external.azure.azure_blob import AzureBlobDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +130,7 @@ class AzureBlob:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"AzureBlob shutdown encountered an issue: {exc}")
+            logger.warning(f"AzureBlob shutdown encountered an issue: {error_text(exc)}")
 
     def _wrap(self, success: bool, data: object | None, error: Optional[str], message: str) -> Tuple[bool, str]:
         if success:
@@ -150,7 +151,7 @@ class AzureBlob:
             resp = self._run_async(self.client.create_container(container_name=container_name))
             return self._wrap(getattr(resp, "success", False), getattr(resp, "data", None), getattr(resp, "error", None), "Container created successfully")
         except Exception as e:
-            logger.error(f"create_container error: {e}")
+            logger.error(f"create_container error: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -167,7 +168,7 @@ class AzureBlob:
             resp = self._run_async(self.client.get_container_properties(container_name=container_name))
             return self._wrap(getattr(resp, "success", False), getattr(resp, "data", None), getattr(resp, "error", None), "Container fetched successfully")
         except Exception as e:
-            logger.error(f"get_container error: {e}")
+            logger.error(f"get_container error: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -184,7 +185,7 @@ class AzureBlob:
             resp = self._run_async(self.client.delete_container(container_name=container_name))
             return self._wrap(getattr(resp, "success", False), getattr(resp, "data", None), getattr(resp, "error", None), "Container deleted successfully")
         except Exception as e:
-            logger.error(f"delete_container error: {e}")
+            logger.error(f"delete_container error: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -211,7 +212,7 @@ class AzureBlob:
             )
             return self._wrap(getattr(resp, "success", False), getattr(resp, "data", None), getattr(resp, "error", None), "Blob uploaded successfully")
         except Exception as e:
-            logger.error(f"upload_blob error: {e}")
+            logger.error(f"upload_blob error: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -229,7 +230,7 @@ class AzureBlob:
             resp = self._run_async(self.client.get_blob_properties(container_name=container_name, blob_name=blob_name))
             return self._wrap(getattr(resp, "success", False), getattr(resp, "data", None), getattr(resp, "error", None), "Blob fetched successfully")
         except Exception as e:
-            logger.error(f"get_blob error: {e}")
+            logger.error(f"get_blob error: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -247,7 +248,7 @@ class AzureBlob:
             resp = self._run_async(self.client.delete_blob(container_name=container_name, blob_name=blob_name))
             return self._wrap(getattr(resp, "success", False), getattr(resp, "data", None), getattr(resp, "error", None), "Blob deleted successfully")
         except Exception as e:
-            logger.error(f"delete_blob error: {e}")
+            logger.error(f"delete_blob error: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -265,7 +266,7 @@ class AzureBlob:
             resp = self._run_async(self.client.find_blobs_by_tags(where=where, maxresults=maxresults))
             return self._wrap(getattr(resp, "success", False), getattr(resp, "data", None), getattr(resp, "error", None), "Search completed successfully")
         except Exception as e:
-            logger.error(f"search_blobs_by_tags error: {e}")
+            logger.error(f"search_blobs_by_tags error: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
 
