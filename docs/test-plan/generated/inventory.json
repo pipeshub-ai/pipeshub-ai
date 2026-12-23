@@ -23321,6 +23321,11 @@
      "markers": []
     },
     {
+     "path": "frontend/lib/hooks/__tests__/use-poll-while.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/lib/hooks/__tests__/use-reveal-scope.test.ts",
      "level": "unit",
      "markers": []
@@ -25019,6 +25024,11 @@
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/code-graph-status.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/last-run-summary.test.ts",
      "level": "unit",
      "markers": []
     },

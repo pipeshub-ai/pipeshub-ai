@@ -4694,6 +4694,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/lib/hooks/__tests__/use-lingering-value.test.ts` unit
 - `frontend/lib/hooks/__tests__/use-local-day.test.ts` unit
 - `frontend/lib/hooks/__tests__/use-newest-request.test.ts` unit
+- `frontend/lib/hooks/__tests__/use-poll-while.test.ts` unit
 - `frontend/lib/hooks/__tests__/use-reveal-scope.test.ts` unit
 - `frontend/lib/hooks/__tests__/use-scroll-edges.test.tsx` unit
 - `frontend/lib/hooks/__tests__/use-server-speech-refusal.test.ts` unit
@@ -5035,6 +5036,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/access-check-dialog.test.tsx` unit
 - `frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/action-items-callout.test.tsx` unit
 - `frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/code-graph-status.test.tsx` unit
+- `frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/last-run-summary.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/manage-configuration-lock.test.tsx` unit
 - `frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/overview-tab.test.tsx` unit
 - `frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/permission-freshness.test.tsx` unit
