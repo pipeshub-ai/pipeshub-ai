@@ -81,7 +81,7 @@ const read = (list: Part[]): string[] =>
   list.map((part) => `${String(part['type'])}${part['isFinal'] === true ? '*' : ''}:${String(part['content'] ?? '')}`);
 const words = (specs: Spec[]): string => {
   const transcript = runTranscript(journal(specs), RUN)!;
-  return transcript.kind === 'failure' ? transcript.message : String(transcript.completion['answer']);
+  return transcript.kind === 'failure' ? transcript.message : (transcript.completion['answer'] as string);
 };
 
 describe('a run that fails after it answered an added message', () => {
@@ -148,6 +148,32 @@ describe('a run that fails after it answered an added message', () => {
       expect(read(answerTextParts(kept) as Part[])).to.deep.equal([`text*:${words(specs)}`]);
     });
   }
+
+  it('an ending with no citations marks the answers before it, so that they are judged by what the run read', () => {
+    const failed = 'The AI model is not available right now.';
+    const finalized: Spec = [
+      'x.pipeshub.answer.finalized',
+      {
+        outcome: 'error',
+        answer: failed,
+        partTexts: ['An essay.', failed],
+        citations: [],
+        confidence: 'Low',
+        answerMatchType: 'Error',
+        errorCode: 'provider_unavailable',
+      },
+      'worker',
+    ];
+    const endings: Spec[][] = [
+      [finalized, ['run.failed', { errorType: 'provider_unavailable' }, 'node']],
+      [['run.cancelled', { reason: 'user' }, 'node']],
+      ...ENDINGS.map(([, end]) => [end]),
+    ];
+    for (const ending of endings) {
+      const kept = parts([...answeredOnce, ...ending]).filter((part) => part['keptAnswer'] === true);
+      expect(read(kept), ending[0]![0]).to.deep.equal(['text:An essay.']);
+    }
+  });
 
   it('a stop nobody finalized keeps the answer and the message', () => {
     const specs: Spec[] = [...answeredOnce, ['run.cancelled', { reason: 'user' }, 'node']];

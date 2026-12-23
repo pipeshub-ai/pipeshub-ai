@@ -382,6 +382,13 @@ export function buildParts(timeline: Timeline): MessagePart[] {
     textParts.push(text);
   }
   const answer = finalAnswer(timeline);
+  // An ending without citations (a failure, or a stop no worker answered) says nothing of what the answers before it
+  // used: they are marked, and judged by what the run read.
+  const markKept = (final: MessagePart | null): void => {
+    for (const kept of answersFollowed(timeline, parts))
+      if (kept !== final) kept['keptAnswer'] = true;
+  };
+  if (answer === null && timeline.end?.status === 'cancelled') markKept(null);
   if (answer !== null) {
     textParts.forEach((part, index) => {
       const normalized = answer.partTexts[index];
@@ -398,10 +405,11 @@ export function buildParts(timeline: Timeline): MessagePart[] {
     }
     const elapsed = between(timeline.startedAt, timeline.endedAt);
     if (elapsed !== undefined) final['elapsedMs'] = elapsed;
-    // No worker finalized the answer: it has no citations, so its row says which texts are judged by what the run read.
-    if (timeline.answer === null)
-      for (const kept of answersFollowed(timeline, parts))
-        if (kept !== final) kept['keptAnswer'] = true;
+    if (
+      timeline.answer === null ||
+      (answer.outcome === 'error' && answer.citations.length === 0)
+    )
+      markKept(final);
     // On the final part too: a viewer other than the owner keeps only that part (`sharedCompletion`).
     const cut = cutShortField(answer);
     if (cut.truncatedBy !== undefined) final['truncatedBy'] = cut.truncatedBy;

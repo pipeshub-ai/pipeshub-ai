@@ -764,6 +764,7 @@ interface PartEntry {
   content?: unknown;
   /** An answer a failed run gave before a message it then took (`IMessagePart.keptAnswer`). */
   keptAnswer?: boolean;
+  answerHidden?: HiddenMarker;
   notFound?: unknown;
   runId?: string;
   parentRunId?: string;
@@ -1108,11 +1109,11 @@ const withheldPart = (
   marker: HiddenMarker,
 ): PartEntry | null =>
   part !== null && isKeptAnswer(part)
-    ? ({
+    ? {
         ...part,
         content: hiddenText(marker),
         answerHidden: { ...marker },
-      } as PartEntry)
+      }
     : part;
 
 /** What the hidden answer keeps: who, when and which message, never what was said. */
