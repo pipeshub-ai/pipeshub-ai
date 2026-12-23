@@ -2007,7 +2007,12 @@
         "backend/nodejs/apps/src/modules/agent-harness/application/memory-parts/*.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-parts.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ports/part-registry.ts",
-        "backend/nodejs/apps/src/modules/agent-harness/adapters/in-memory-part-registry.ts"
+        "backend/nodejs/apps/src/modules/agent-harness/adapters/in-memory-part-registry.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/application/memory-index/*.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/memory-index.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/ports/memory-index-feed.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/adapters/in-memory-memory-index-feed.ts",
+        "backend/nodejs/apps/src/libs/repositories/agent-harness/memory-index-feed/**"
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/memory*.ts",
@@ -2030,7 +2035,8 @@
         "backend/python/tests/unit/services/vector_db/test_memory_collection_type.py",
         "backend/python/tests/integration/vector_db/test_pgvector_memory_columns.py",
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts",
-        "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts"
+        "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/memory-index-feed-contract.ts"
       ]
     },
     {

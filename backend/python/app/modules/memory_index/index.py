@@ -36,7 +36,7 @@ from app.services.vector_db.memory_fields import (
     MEMORY_SAID_AT_FIELD,
     MEMORY_SCOPE_FIELD,
 )
-from app.services.vector_db.models import HybridSearchRequest, VectorPoint
+from app.services.vector_db.models import HybridSearchRequest, SparseVector, VectorPoint
 from app.services.vector_db.strategy import RecordContext
 
 if TYPE_CHECKING:
@@ -137,6 +137,8 @@ class MemoryIndex:
         # A store with one embedding space per org (pgvector) ties the model to each org's space and refuses a write of another;
         # the shared collection's manifest then names no model, so one org's model change never relabels every org's memory.
         self._model_per_org = getattr(vector_db.get_capabilities(), "spaces_per_org", False) is True
+        # Qdrant and pgvector keep a BM25 sparse vector per point for the lexical leg; the others search the text itself.
+        self.keeps_sparse = getattr(vector_db.get_capabilities(), "supports_sparse_vectors", False) is True
 
     # -- generation ------------------------------------------------------------------------------------------
 
@@ -192,23 +194,25 @@ class MemoryIndex:
 
     async def upsert(
         self, org_id: str, items: Sequence[MemoryItem], vectors: Sequence[Sequence[float]], fence: Fence, model: str,
-        generation: int = 0,
+        generation: int = 0, sparse: Sequence[SparseVector] | None = None,
     ) -> None:
-        """Write every span of the items: ``vectors`` holds one per span, in ``item.point_spans()`` order item by item."""
+        """Write every span of the items: ``vectors`` (and ``sparse``, the lexical leg's BM25 vectors on a store that keeps
+        them) hold one per span, in ``item.point_spans()`` order item by item."""
         if not items:
             return
         # Read fresh right before the write: the collection may have been relabelled for another model since it was ensured.
         await self._registry.check_writer_model(self.collection, self._fenced_model(model), fence)
         spans = [(item, span) for item in items for span in item.point_spans()]
-        if len(spans) != len(vectors):
+        if len(spans) != len(vectors) or (sparse is not None and len(sparse) != len(vectors)):
             raise ValueError("one vector per span")
         points = [
             VectorPoint(
                 id=fence.point_id(base_point_id(org_id, item.partition, item.item_id, span)),
                 dense_vector=list(vector),
+                sparse_vector=sparse[n] if sparse is not None else None,
                 payload=payload_of(org_id, item, span, fence, model, self._exact, generation),
             )
-            for (item, span), vector in zip(spans, vectors, strict=True)
+            for n, ((item, span), vector) in enumerate(zip(spans, vectors, strict=True))
         ]
         await self._db.upsert_points(self.collection, points)
         # The items' points of another layout under this epoch (a span a new version or split dropped) go; other epochs are

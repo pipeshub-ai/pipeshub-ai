@@ -95,6 +95,7 @@ import {
   AgentMemoryPartHolderModel,
   AgentMemoryPartModel,
 } from '../memory-parts/schema/memory-parts.schema';
+import { AgentMemoryIndexFeedModel } from '../memory-index-feed/schema/memory-index-feed.schema';
 import {
   AgentMemoryTombstoneModel,
   TOMBSTONES_BY_OWNER_INDEX,
@@ -584,6 +585,15 @@ export const MEMORY_PARTS_MIGRATION = indexMigration('memory-parts', [
   },
 ]);
 
+/** MEM-V2 V1.3: the memory projector reads a partition's contents changed after a sequence. */
+export const MEMORY_INDEX_FEED_MIGRATION = indexMigration('memory-index-feed', [
+  {
+    collection: AgentMemoryIndexFeedModel.collection.collectionName,
+    name: 'org_partition_seq',
+    key: { orgId: 1, partitionKey: 1, seq: 1 },
+  },
+]);
+
 const nextRuns = AgentNextRunModel.collection.collectionName;
 
 /**
@@ -998,6 +1008,7 @@ export const HARNESS_MIGRATIONS: readonly HarnessMigration[] = [
   INBOX_MIGRATION,
   JOURNAL_RECORD_INDEX_MIGRATION,
   MEMORY_PARTS_MIGRATION,
+  MEMORY_INDEX_FEED_MIGRATION,
 ];
 
 export async function migrateHarnessIndexes(

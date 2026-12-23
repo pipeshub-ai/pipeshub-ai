@@ -483,6 +483,15 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
     residue:
       'a content row stays while another conversation (a fork) holds the same words; it has no conversation id',
   },
+  // MEM-V2 V1.3: the projector's change sequences name contents by hash only; the conversation's erasure marks its
+  // contents, so the projector removes their points.
+  {
+    store: 'agentMemoryIndexFeed',
+    kind: 'mongo',
+    coverage: {
+      kept: 'content hashes and change sequences only, no conversation id and no text',
+    },
+  },
   // ADR-MEM-03 D4: the memories step's eraseSession takes a conversation's tombstones with its memories.
   {
     store: 'agentMemoryTombstones',

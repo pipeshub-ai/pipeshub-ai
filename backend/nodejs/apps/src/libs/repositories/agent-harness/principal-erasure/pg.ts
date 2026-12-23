@@ -296,6 +296,8 @@ export const PG_ORG_TABLE_COVERAGE: Readonly<
   // MEM-V2 V1.1: the parts registry, erased with the org by its own principal eraser (`agentMemoryParts`).
   memory_part_holders: 'principals',
   memory_parts: 'principals',
+  // MEM-V2 V1.3: the projector's change sequences, erased with the org beside the parts registry (`withMemoryParts`).
+  memory_index_feed: 'principals',
   schedules: 'principals',
   engine_signins: 'principals',
   // ADR-INBOX-01: the inbox store's own user and org hooks erase them.

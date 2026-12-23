@@ -21,6 +21,9 @@ import {
   AGENT_HARNESS_WORKSPACES,
 } from '../composition';
 import { WorkspaceService } from '../application/workspace-service';
+import { AGENT_HARNESS_MEMORY_PARTS } from '../binders/tokens';
+import type { MemoryPartServices } from '../binders/memory-parts';
+import { AgentHarnessMemoryIndexController } from './memory-index-controller';
 import { AgentHarnessWorkspaceController } from './workspace-controller';
 import { RunContentService } from '../application/run-content-service';
 import {
@@ -79,6 +82,12 @@ import {
   releaseRunSchema,
   renewRunSchema,
   spawnChildRunSchema,
+  memoryIndexChangesSchema,
+  memoryIndexItemsSchema,
+  memoryIndexListingSchema,
+  memoryIndexOrgsSchema,
+  memoryIndexOwnersSchema,
+  memoryIndexPartitionsSchema,
 } from './schemas';
 
 /**
@@ -192,6 +201,48 @@ export function createAgentHarnessInternalRouter(container: Container): Router {
       worker,
       ValidationMiddleware.validate(readLiveLayerSchema),
       live.read,
+    );
+  }
+  if (container.isBound(AGENT_HARNESS_MEMORY_PARTS)) {
+    // MEM-V2 V1.3: the memory projector (in the worker) reads its authority with the worker credential.
+    const index = new AgentHarnessMemoryIndexController(
+      container.get<MemoryPartServices>(AGENT_HARNESS_MEMORY_PARTS).index,
+    );
+    router.get(
+      '/memory-index/orgs',
+      worker,
+      ValidationMiddleware.validate(memoryIndexOrgsSchema),
+      index.orgs,
+    );
+    router.get(
+      '/memory-index/orgs/:orgId/partitions',
+      worker,
+      ValidationMiddleware.validate(memoryIndexPartitionsSchema),
+      index.partitions,
+    );
+    router.post(
+      '/memory-index/orgs/:orgId/owners',
+      worker,
+      ValidationMiddleware.validate(memoryIndexOwnersSchema),
+      index.owners,
+    );
+    router.post(
+      '/memory-index/orgs/:orgId/items',
+      worker,
+      ValidationMiddleware.validate(memoryIndexItemsSchema),
+      index.items,
+    );
+    router.get(
+      '/memory-index/orgs/:orgId/changes',
+      worker,
+      ValidationMiddleware.validate(memoryIndexChangesSchema),
+      index.changes,
+    );
+    router.get(
+      '/memory-index/orgs/:orgId/listing',
+      worker,
+      ValidationMiddleware.validate(memoryIndexListingSchema),
+      index.listing,
     );
   }
   router.post(

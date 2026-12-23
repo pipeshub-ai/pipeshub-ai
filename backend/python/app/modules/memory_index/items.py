@@ -19,6 +19,11 @@ if TYPE_CHECKING:
 
 PARTITION_KINDS = frozenset({"person", "team"})
 ITEM_KINDS = frozenset({"part", "claim", "kept"})
+SPEAKERS = frozenset({"user", "assistant"})
+# ``passage``: a span of the part's own words. ``key``: derived text (a keyphrase, a fact) that leads to the part named by
+# ``part_id``; it is never served as text itself.
+KEY_KINDS = frozenset({"passage", "key"})
+ORIGINS = frozenset({"typed", "pasted", "attached", "unknown"})
 _POINT_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "pipeshub:memory-index-point")
 
 
@@ -60,6 +65,9 @@ class MemoryItem:
     not said in a chat). ``scope`` is rewritten by filter when the conversation moves; ``status`` is the one status enum.
     ``said_at_ms`` is when the part was said, epoch milliseconds UTC. ``spans`` are the ``[start, end)`` character ranges of
     ``canonical_line`` that get a point each (they may overlap); none means one span over the whole line.
+    ``speaker`` is who said it; ``origins`` the ``[start, end)`` ranges of the line with where their text came from (a
+    span's origin is theirs, or ``mixed``). ``key_kind`` and ``part_id`` say what the points lead to: a passage of the
+    item itself (``part_id`` is the item) or a derived key of another part.
     """
 
     item_id: str
@@ -73,6 +81,10 @@ class MemoryItem:
     block_id: str | None = None
     said_at_ms: int = field(kw_only=True)
     spans: tuple[tuple[int, int], ...] = field(default=(), kw_only=True)
+    speaker: str | None = field(default=None, kw_only=True)
+    origins: tuple[tuple[int, int, str], ...] = field(default=(), kw_only=True)
+    key_kind: str = field(default="passage", kw_only=True)
+    part_id: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if not self.item_id or not self.version:
@@ -86,6 +98,17 @@ class MemoryItem:
             len(s) == 2 and all(type(x) is int for x in s) and 0 <= s[0] < s[1] <= len(self.canonical_line) for s in spans
         ):
             raise ValueError("a span is a unique, non-empty [start, end) range of the canonical line")
+        if self.speaker is not None and self.speaker not in SPEAKERS:
+            raise ValueError("a speaker is user or assistant")
+        if self.key_kind not in KEY_KINDS or (self.key_kind == "key") == (self.part_id in (None, self.item_id)):
+            raise ValueError("a passage leads to its own item; a derived key names another part")
+        if not all(len(o) == 3 and o[2] in ORIGINS and 0 <= o[0] < o[1] <= len(self.canonical_line) for o in self.origins):
+            raise ValueError("an origin is a non-empty [start, end) range of the canonical line with a known origin")
+
+    def origin_of(self, span: tuple[int, int]) -> str | None:
+        """Where a span's text came from: the one origin of the ranges it overlaps, ``mixed`` for several, None for none."""
+        found = {origin for start, end, origin in self.origins if start < span[1] and span[0] < end}
+        return found.pop() if len(found) == 1 else ("mixed" if found else None)
 
     def point_spans(self) -> tuple[tuple[int, int], ...]:
         return tuple(tuple(s) for s in self.spans) or ((0, len(self.canonical_line)),)  # type: ignore[return-value]
@@ -112,8 +135,9 @@ def payload_of(
         "partitionKey": str(item.partition),
         "ownerId": item.partition.owner_id,
         "itemId": item.item_id,
-        # The part the point is a span of (for every kind, the item itself): readers group and dedupe hits by it.
-        "partId": item.item_id,
+        # The part the point leads to (a passage's own item; a derived key's part): readers group and dedupe hits by it.
+        "partId": item.part_id or item.item_id,
+        "keyKind": item.key_kind,
         "spanStart": start,
         "spanEnd": end,
         "spanCount": len(item.point_spans()),
@@ -135,4 +159,9 @@ def payload_of(
         metadata["recordId"] = item.record_id
     if item.block_id:
         metadata["blockId"] = item.block_id
+    if item.speaker:
+        metadata["speaker"] = item.speaker
+    origin = item.origin_of(span)
+    if origin:
+        metadata["origin"] = origin
     return {"page_content": text, "metadata": metadata}
