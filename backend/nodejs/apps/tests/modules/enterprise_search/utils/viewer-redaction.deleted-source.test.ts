@@ -1,0 +1,173 @@
+import { expect } from 'chai'
+import sinon from 'sinon'
+import {
+  historyForModel,
+  newReadable,
+  redactMessagesFor,
+  viewerOf,
+  type Readable,
+  type ViewerMessage,
+} from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
+
+/**
+ * A record that was deleted is no longer readable by anyone, but its redaction removed the answer that used it
+ * (`sourceRemoved: true`). Once that redaction finished, the answer is judged on its other sources only, so the reader
+ * is told the answer was removed instead of that they lost access. A redaction still pending still hides the answer.
+ */
+
+const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa'
+const ROOM = 'bbbbbbbbbbbbbbbbbbbbbbbb'
+const DANA = 'd00000000000000000000001'
+const CAROL = 'c00000000000000000000002'
+const appConfig: any = undefined
+
+/** The access service's answers, settled: the deleted record is unreadable, the kept one readable unless `lostKept`. */
+const known = (lostKept = false): Readable => {
+  const k = newReadable()
+  for (const id of ['r-gone', 'r-kept']) k.asked.add(`i:${id}`)
+  if (!lostKept) k.ids.add('r-kept')
+  return k
+}
+const MARKER: Record<string, number> = { 'r-gone': 1, 'r-kept': 2 }
+const cite = (recordId: string, recordDeleted = false) => ({
+  citationId: `c-${recordId}`,
+  citationData: {
+    _id: `c-${recordId}`,
+    chunkIndex: MARKER[recordId],
+    metadata: { recordId, ...(recordDeleted && { recordDeleted: true }) },
+  },
+})
+const question: ViewerMessage & Record<string, unknown> = {
+  _id: 'q1', sessionId: ROOM, seq: 1, messageType: 'user_query', content: 'What does Carol earn?', authorUserId: DANA,
+}
+const answer = (over: Record<string, unknown>): ViewerMessage & Record<string, unknown> => ({
+  _id: 'a2', sessionId: ROOM, seq: 2, messageType: 'bot_response', content: '', requestedBy: DANA, citations: [], ...over,
+})
+const ownerOf = (m: ViewerMessage): string | undefined =>
+  (m as { authorUserId?: string }).authorUserId ?? (m as { requestedBy?: string }).requestedBy
+const hiddenOf = (m: object | undefined) => (m as { answerHidden?: unknown } | undefined)?.answerHidden
+
+describe('an answer whose source was deleted and redacted is not hidden as lost access', () => {
+  let finished: sinon.SinonStub
+  beforeEach(() => {
+    finished = sinon.stub().resolves(['r-gone'])
+    setConversationRepository({ listRedactedRecordIds: finished } as never)
+  })
+  afterEach(() => {
+    setConversationRepository()
+    sinon.restore()
+  })
+
+  const view = (a: ViewerMessage, who = DANA, k = known()) =>
+    redactMessagesFor(appConfig, viewerOf(who, ORG), [question, a], ownerOf, { known: k })
+
+  it('removed: an answer that used only the deleted record is shown with its source-removed flag', async () => {
+    const out = await view(answer({ citations: [cite('r-gone', true)], sourceRemoved: true }))
+    expect(hiddenOf(out[1])).to.equal(undefined)
+    expect(out[1]).to.deep.include({ sourceRemoved: true })
+    expect(finished.calledOnceWith(ORG, ['r-gone'], { finished: true })).to.equal(true)
+  })
+
+  it("removed: a kept source the reader can't open still hides it, as any answer that used it", async () => {
+    const out = await view(answer({ citations: [cite('r-gone', true), cite('r-kept')], sourceRemoved: true }), DANA, known(true))
+    expect(hiddenOf(out[1])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+  })
+
+  it('an old object flag is not the removal mark: the deleted citation still hides the answer', async () => {
+    const out = await view(answer({ citations: [cite('r-gone', true)], sourceRemoved: { scope: 'whole' } }))
+    expect(hiddenOf(out[1])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+  })
+
+  it('a record read, not cited, by another person\'s answer counts once its redaction finished', async () => {
+    const out = await view(
+      answer({ sourcesRead: { recordIds: ['r-gone'], complete: true }, sourceRemoved: true }),
+      CAROL,
+    )
+    expect(hiddenOf(out[1])).to.equal(undefined)
+  })
+
+  it('pending: a redaction not yet finished still hides the answer', async () => {
+    finished.resolves([])
+    const out = await view(answer({ citations: [cite('r-gone', true)], sourceRemoved: true }))
+    expect(hiddenOf(out[1])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+  })
+
+  it('another row that still cites the record, unredacted, stays hidden though one row in the same read was redacted', async () => {
+    const redacted = answer({ citations: [cite('r-gone', true)], sourceRemoved: true })
+    const later = { ...answer({ content: 'Carol earns 185k [1].', citations: [cite('r-gone')] }), _id: 'a4', seq: 4 }
+    const out = await redactMessagesFor(
+      appConfig,
+      viewerOf(DANA, ORG),
+      [question, redacted, { ...question, _id: 'q3', seq: 3 }, later],
+      ownerOf,
+      { known: known() },
+    )
+    expect(hiddenOf(out[1])).to.equal(undefined)
+    expect(hiddenOf(out[3])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+  })
+
+  it("a read record on a row without sourceRemoved is judged as before, though another row's citation qualified it", async () => {
+    const redacted = answer({ citations: [cite('r-gone', true)], sourceRemoved: true })
+    const later = {
+      ...answer({ content: 'Carol earns 185k.', sourcesRead: { recordIds: ['r-gone'], complete: true } }),
+      _id: 'a4',
+      seq: 4,
+    }
+    const out = await redactMessagesFor(
+      appConfig,
+      viewerOf(CAROL, ORG),
+      [question, redacted, { ...question, _id: 'q3', seq: 3 }, later],
+      ownerOf,
+      { known: known() },
+    )
+    expect(hiddenOf(out[3])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+  })
+
+  it('a row read before its redaction rewrote it stays hidden though its citation already reads as deleted', async () => {
+    // The row as loaded still holds the record's sentence and no removal flag; its citation was resolved after.
+    const out = await view(answer({ content: 'Carol earns 185k [1].', citations: [cite('r-gone', true)] }))
+    expect(hiddenOf(out[1])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+  })
+
+  describe('a source the question was narrowed to, deleted since', () => {
+    const asked = { ...question, appliedFilters: { apps: [{ id: 'kb-gone', name: 'Old handbook', nodeType: 'app' }], kb: [] } }
+    const reply = answer({ content: '2 plus 2 is 4.' })
+    const settled = (deleted: boolean): Readable => {
+      const k = known()
+      k.asked.add('i:kb-gone')
+      if (deleted) k.deleted = new Set(['kb-gone', 'r-gone'])
+      return k
+    }
+    const read = async (deleted: boolean, who = DANA, a = reply) =>
+      hiddenOf((await redactMessagesFor(appConfig, viewerOf(who, ORG), [asked, a], ownerOf, { known: settled(deleted) }))[1])
+    const LOST = { redacted: true, reason: 'no_longer_accessible' }
+
+    it('does not hide the answer from the person who asked', async () => {
+      expect(await read(true)).to.equal(undefined)
+    })
+
+    it('hides it when the source is still there and they lost access to it', async () => {
+      expect(await read(false)).to.deep.equal(LOST)
+    })
+
+    it('hides it from another reader', async () => {
+      expect(await read(true, CAROL)).to.deep.equal(LOST)
+    })
+
+    it('hides an answer that cites a record of it', async () => {
+      expect(await read(true, DANA, answer({ content: 'Carol earns 185k [1].', citations: [cite('r-gone')] }))).to.deep.equal(LOST)
+    })
+
+    it('counts as a lost source for what a model is told', async () => {
+      const told = await historyForModel(appConfig, viewerOf(DANA, ORG), [asked, reply], settled(true))
+      expect(told[1]?.content).to.equal('')
+    })
+  })
+
+  it('a citation not marked deleted is judged as before, whatever the store says', async () => {
+    const out = await view(answer({ citations: [cite('r-gone')] }))
+    expect(hiddenOf(out[1])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+    expect(finished.called).to.equal(false)
+  })
+})

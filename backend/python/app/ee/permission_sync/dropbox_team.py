@@ -35,6 +35,7 @@ from app.models.entities import (
     AppUserGroup,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.error_class import error_text
 
 # Team-log sharing events after which an item's members are read again.
 SHARING_CHANGE_EVENTS = frozenset({
@@ -474,7 +475,7 @@ class DropboxPermissionsMixin:
                                 owed.append(e.group_id)
                             # No traceback: the cause chained to it can quote a member's email.
                             # Its message is built without the provider's text (group id and error type only).
-                            self.logger.error(f"{e}; it will be tried again on the next run")
+                            self.logger.error(f"{error_text(e)}; it will be tried again on the next run")
                             continue
                         except Exception as e:
                             log_unexpected(self.logger, f"Error processing group event: {type(e).__name__}", e)

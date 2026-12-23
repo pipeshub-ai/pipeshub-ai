@@ -48,6 +48,7 @@ from app.services.graph_db.common.record_visibility import (
     matches_visibility,
 )
 from tests.support.in_memory_config import InMemoryConfigService
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     import pytest
@@ -921,3 +922,6 @@ class FakeConfigService:
 
     async def delete_config(self, path: str) -> bool:
         return self.locks.pop(path, None) is not None
+
+
+bridge_cas_class(FakeConfigService)

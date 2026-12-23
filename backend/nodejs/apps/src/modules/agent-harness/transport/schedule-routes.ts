@@ -73,6 +73,7 @@ const template = z
         internalSearch: z.boolean(),
         webSearch: z.boolean(),
         deepSearch: z.boolean().optional(),
+        actions: z.boolean().optional(),
       })
       .strict()
       .optional(),

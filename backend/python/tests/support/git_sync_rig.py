@@ -41,6 +41,14 @@ class FakeProcessor:
         self.before_persist: Any = None  # async callable(record) run for every file record at persist time
         self.data_store_provider = SimpleNamespace(graph_provider=None)
         self.deleted: list[str] = []
+        self.kept: set[str] = set()  # ids noted kept for the full sync in progress
+        self.gaps = 0
+
+    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+        self.kept.update(record_ids)
+
+    def note_full_sync_gap(self, connector_id: str) -> None:
+        self.gaps += 1
 
     async def on_new_records(self, items: list[tuple[Any, Any]]) -> None:
         for record, _perms in items:
@@ -72,6 +80,10 @@ class FakeProcessor:
 
     async def get_record_by_external_id(self, connector_id: str, external_id: str) -> Any:  # noqa: ANN401
         return self.records.get(external_id)
+
+    async def get_records_by_external_ids(self, connector_id: str, external_ids: list[str]) -> dict[str, Any]:
+        self.batched_reads = getattr(self, "batched_reads", 0) + 1
+        return {e: self.records[e] for e in external_ids if e in self.records}
 
     async def get_records_by_parent(self, connector_id: str, external_id: str) -> list[Any]:
         return []
@@ -182,7 +194,7 @@ class SyncRig:
                                         compare_commits=self.rest, _budgets={}),
             external_client=SimpleNamespace(get_token=lambda: TOKEN),
             runtime=SimpleNamespace(ds_call=self.rest, forget_repo_lookup=self.rest, get_repo_by_id=self.repo_lookup),
-            display_name="GitHub", config_service=self.kv,
+            display_name="GitHub", config_service=self.kv, _github_login="rig-user",
         )
         repos = ReposSync(c)
         repos.timestamps.fetch_commit_dates = AsyncMock(return_value={})  # type: ignore[method-assign]

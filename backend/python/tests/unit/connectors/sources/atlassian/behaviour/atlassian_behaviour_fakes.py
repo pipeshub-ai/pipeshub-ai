@@ -27,6 +27,7 @@ from app.services.graph_db.common.record_visibility import (
     matches_visibility,
 )
 from tests.support.in_memory_config import InMemoryConfigService
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from app.connectors.core.base.connector.connector_service import BaseConnector
@@ -212,10 +213,6 @@ class FakeRecordsDb:
                 self, connector_id, InMemoryConfigService(), logging.getLogger("fake"))
         return self._accounts[connector_id]
 
-    async def get_app_user_links(self, connector_id: str) -> list[SimpleNamespace]:
-        return [SimpleNamespace(id=getattr(u, "id", None), source_user_id=u.source_user_id, email=u.email)
-                for u in self.app_users]
-
     async def get_user_by_user_id(self, user_id: str, *, org_id: str | None = None) -> Optional[SimpleNamespace]:
         if not self.creator_email:
             return None
@@ -256,6 +253,12 @@ class FakeRecordsDb:
 
     async def on_new_app_users(self, users: list[Any]) -> None:
         self.app_users.extend(users)
+
+    async def get_app_user_links(self, connector_id: str) -> list[Any]:
+        """The stored links as the store answers them: the linked users' ``get_all_app_users`` rows."""
+        users = await self.get_all_app_users(connector_id) if hasattr(self, "get_all_app_users") else []
+        return [SimpleNamespace(id=getattr(u, "id", None) or u.source_user_id, source_user_id=u.source_user_id,
+                                email=u.email) for u in users]
 
     async def withdraw_app_user_access(self, connector_id: str, users: list[Any], *, drop_grants: bool = False) -> None:
         self.withdrawn_users.extend(users)
@@ -470,6 +473,9 @@ class FakeConfigService:
 
     async def delete_config(self, path: str) -> bool:
         return self.saved.pop(path, None) is not None
+
+
+bridge_cas_class(FakeConfigService)
 
 
 async def run_full_sync(connector: Any, db: "FakeRecordsDb") -> AsyncMock:  # noqa: ANN401

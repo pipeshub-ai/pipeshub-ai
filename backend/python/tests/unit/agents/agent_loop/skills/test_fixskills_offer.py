@@ -57,6 +57,7 @@ from harness_core.workspace.memory import (
 )
 from tests.support.bound_org import bind_test_org
 from tests.support.config_service import FakeConfigurationService
+from tests.support.skill_stores import delete_keeping_history
 from tests.unit.agents.adapter.test_skills_graph_store import FakeGraphProvider
 
 if TYPE_CHECKING:
@@ -217,7 +218,7 @@ class TestTheOffer:
         store = GraphSkillStore(graph, ORG, COLLEAGUE.key)  # type: ignore[arg-type]
         skill = await store.get_skill("col-secret")
         assert skill is not None
-        assert await store.delete_skill("col-secret")
+        assert await delete_keeping_history(store, "col-secret")  # history left as by deletes before they took it
         assigned = RunDefinitionSkill(name="col-secret", version=skill.metadata.version)
         assert await GraphSkillSource(graph).content_digest(ORG, SkillRef("col-secret", assigned.version)), (
             "the version log still holds the deleted skill's content"

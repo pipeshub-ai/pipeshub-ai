@@ -151,6 +151,32 @@ describe('ResourcesTab', () => {
     await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("Couldn't download the file", expect.objectContaining({ description: expect.any(String) })));
   });
 
+  it('shows a file\'s stored warning and asks before downloading it, downloading nothing on cancel', async () => {
+    mocks.api.downloadResource.mockResolvedValue(new Blob(['x']));
+    URL.createObjectURL = vi.fn(() => 'blob:x') as never;
+    URL.revokeObjectURL = vi.fn() as never;
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const warning = 'contains macros; macros are removed from generated files';
+    renderTab({ fileWarnings: { 'assets/template.pptx': warning } });
+    expect(screen.getByText(`⚠ ${warning}`)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download assets/template.pptx' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain(warning);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(mocks.api.downloadResource).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download assets/template.pptx' }));
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+    await waitFor(() => expect(mocks.api.downloadResource).toHaveBeenCalledWith('deck', 'assets/template.pptx'));
+    // A file without a warning downloads at once.
+    fireEvent.click(screen.getByRole('button', { name: 'Download notes.md' }));
+    await waitFor(() => expect(mocks.api.downloadResource).toHaveBeenCalledWith('deck', 'notes.md'));
+    click.mockRestore();
+  });
+
   it('a read-only viewer can download but not change the files', () => {
     renderTab({ readOnly: true });
     expect(screen.getByRole('button', { name: 'Download assets/template.pptx' })).toBeTruthy();

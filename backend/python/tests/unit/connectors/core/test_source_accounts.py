@@ -1759,3 +1759,63 @@ async def test_a_group_member_added_by_an_event_is_written_only_for_the_account_
     tx.get_user_group_by_external_id.assert_not_awaited()
     await processor.on_user_group_member_added("g1", "ana@x.com", PermissionType.READ, CONNECTOR, "new")
     tx.get_user_group_by_external_id.assert_awaited_once()
+
+
+async def _settle_listing() -> None:
+    async with grant_fence().shared():  # a grant write settles what the listing left open
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full", [True, False])
+async def test_a_creator_stub_withdrawn_with_its_token_id_would_refuse_the_creators_own_account(world, full) -> None:
+    # Why a connector withdraws a user who may hold a stand-in on its token's account under a stand-in id, never
+    # the token id: the note below makes the creator's own account, listed later, look like the address changing hands.
+    directory, accounts, _ = world
+    await _pages(directory, accounts, "r1", [_user("owner@x.com", "token-account", Connectors.GITLAB)])
+    node = directory.nodes["owner@x.com"]
+    await accounts.note_withdrawn([SimpleNamespace(id=node, source_user_id="token-account", email="owner@x.com")])
+    _withdraw(directory, "token-account")
+
+    await _pages(directory, accounts, "r2", [_user("owner@x.com", "own-account", Connectors.GITLAB)], full=full)
+    await _settle_listing()
+    await accounts.ensure_loaded()
+
+    assert ("remove", "owner@x.com") in directory.calls
+    assert accounts.admits("owner@x.com", None) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full", [True, False])
+async def test_a_creator_stub_withdrawn_as_a_stand_in_admits_the_creators_own_account(world, full) -> None:
+    directory, accounts, _ = world
+    await _pages(directory, accounts, "r1", [_user("owner@x.com", "creator_auth", Connectors.GITLAB)])
+    node = directory.nodes["owner@x.com"]
+    await accounts.note_withdrawn([SimpleNamespace(id=node, source_user_id=f"creator_stale_{node}", email="owner@x.com")])
+    _withdraw(directory, "creator_auth")
+
+    await _pages(directory, accounts, "r2", [_user("owner@x.com", "own-account", Connectors.GITLAB)], full=full)
+    await _settle_listing()
+    await accounts.ensure_loaded()
+
+    assert ("remove", "owner@x.com") not in directory.calls
+    assert accounts.admits("owner@x.com", None)
+    assert directory.links[node] == "own-account"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full", [True, False])
+async def test_a_withdrawn_account_listed_again_under_its_id_is_admitted(world, full) -> None:
+    directory, accounts, _ = world
+    await _pages(directory, accounts, "r1", [_user("bob@x.com", "3", Connectors.GITLAB)])
+    node = directory.nodes["bob@x.com"]
+    await accounts.note_withdrawn([SimpleNamespace(id=node, source_user_id="3", email="bob@x.com")])
+    _withdraw(directory, "3")
+
+    await _pages(directory, accounts, "rejoin", [_user("bob@x.com", "3", Connectors.GITLAB)], full=full)
+    await _settle_listing()
+    await accounts.ensure_loaded()
+
+    assert ("remove", "bob@x.com") not in directory.calls
+    assert accounts.admits("bob@x.com", None)
+    assert directory.links[node] == "3"

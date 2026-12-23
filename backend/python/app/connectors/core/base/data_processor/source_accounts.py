@@ -28,6 +28,7 @@ from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
 from app.connectors.core.sync.run_context import get_run_sync_id
 from app.core.org_context import bound_org_id, for_org
+from app.utils.error_class import log_skipped_part
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -47,7 +48,7 @@ if TYPE_CHECKING:
 # Their source user ids may change without the address changing hands.
 NOT_SOURCE_ACCOUNTS = frozenset({
     Connectors.GOOGLE_DRIVE, Connectors.GOOGLE_MAIL, Connectors.OUTLOOK_INDIVIDUAL, Connectors.NOTION_PERSONAL,
-    Connectors.SLACK, Connectors.DROPBOX_PERSONAL, Connectors.GITHUB, Connectors.GITLAB_PERSONAL,
+    Connectors.SLACK, Connectors.DROPBOX_PERSONAL, Connectors.BOX_PERSONAL, Connectors.GITHUB, Connectors.GITLAB_PERSONAL,
     Connectors.JIRA_PERSONAL, Connectors.JIRA_CLOUD_PERSONAL, Connectors.JIRA_DATA_CENTER_PERSONAL,
     Connectors.CONFLUENCE_DATA_CENTER_PERSONAL, Connectors.NEXTCLOUD, Connectors.KNOWLEDGE_BASE,
     Connectors.S3, Connectors.MINIO, Connectors.GCS, Connectors.AZURE_BLOB, Connectors.AZURE_FILES, Connectors.SMB,
@@ -598,7 +599,7 @@ class SourceAccounts:
             links = await self.processor.get_app_user_links(self.connector_id)
         except Exception as e:
             self.admission_failed = True
-            self.logger.error(f"Could not read the stored users; no user is linked and no grant written this run: {e}")
+            log_skipped_part(self.logger, e, f"Could not read the stored users; no user is linked and no grant written this run: {e}")
             return False
         self.admission_failed = False
         by_address = {link.email.lower(): sid for link in links

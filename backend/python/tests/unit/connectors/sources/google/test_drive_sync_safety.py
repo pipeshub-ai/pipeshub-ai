@@ -46,6 +46,7 @@ from app.connectors.sources.google.drive.utils.native_revisions import (
     native_content_changed,
 )
 from app.models.entities import AppUser
+from tests.support.log_capture import warnings_of
 
 LOGGER = logging.getLogger("drive-sync-safety")
 
@@ -343,9 +344,13 @@ class TestRunReport:
 
         assert conn._create_personal_record_group.await_count == 4
         assert conn._run_report.refused_users == {"refused1@acme.example", "refused2@acme.example"}
-        errors = [c for c in conn.logger.error.call_args_list if "My Drive" in str(c.args[0])]
-        assert len(errors) == 1 and "broken@acme.example" in errors[0].args[0]
-        assert errors[0].kwargs.get("exc_info") is True
+        skipped = [c for c in warnings_of(conn.logger) if "My Drive" in str(c)]
+        assert len(skipped) == 1 and "broken@acme.example" in str(skipped[0])
+        assert not skipped[0].kwargs.get("exc_info")  # an upstream failure: no stack
+        assert not [c for c in conn.logger.log.call_args_list if c.args[0] >= logging.ERROR]
+        conn.logger.error.assert_not_called()
+        conn.logger.exception.assert_not_called()
+        conn.logger.critical.assert_not_called()
         assert len(sent) == 1 and "s1" in sent[0]["message"]
 
     async def test_syncing_users_reports_refused_users_once_and_keeps_the_others_errors(self, monkeypatch) -> None:
@@ -377,8 +382,12 @@ class TestRunReport:
 
         await conn._process_users_in_batches(users)
 
-        errors = conn.logger.error.call_args_list
-        assert len(errors) == 1 and "broken@acme.example" in errors[0].args[0]
+        skipped = [c for c in warnings_of(conn.logger) if "broken@acme.example" in str(c)]
+        assert len(skipped) == 1
+        assert not [c for c in conn.logger.log.call_args_list if c.args[0] >= logging.ERROR]
+        conn.logger.error.assert_not_called()
+        conn.logger.exception.assert_not_called()
+        conn.logger.critical.assert_not_called()
         conn._sync_ledger.note_incomplete.assert_called()
         assert [c.args[0] for c in conn.logger.warning.call_args_list if "batch failed" in c.args[0]] == [
             "1 user sync(s) in this batch failed"

@@ -195,33 +195,28 @@ export class PgJournalRecordIndex implements JournalRecordIndex<Tx> {
     orgId: string,
     streamId: string,
     runId: string,
+    tx?: Tx,
   ): Promise<void> {
-    await orgOrJobsUnit(
-      undefined,
-      orgId,
-      REASON,
-      { write: true },
-      async (k) => {
-        // The counter row's lock orders stamps of the stream: every stamp is a value no other stamp of the stream gets.
-        const { rows } = await k.query<{ rev: string }>(
-          `/* pipeshub:harness.stream_counters_rev */ UPDATE harness.stream_counters
+    await orgOrJobsUnit(tx, orgId, REASON, { write: true }, async (k) => {
+      // The counter row's lock orders stamps of the stream: every stamp is a value no other stamp of the stream gets.
+      const { rows } = await k.query<{ rev: string }>(
+        `/* pipeshub:harness.stream_counters_rev */ UPDATE harness.stream_counters
             SET rev = GREATEST(COALESCE(rev, 0), (
               SELECT COALESCE(MAX((e.doc->>'rev')::bigint), 0) FROM harness.session_events e
                WHERE e.org_id = $1 AND e.run_id = $3)) + 1
           WHERE org_id = $1 AND stream_id = $2
           RETURNING rev::text`,
-          [orgId, streamId, runId],
-        );
-        const rev = rows[0]?.rev;
-        if (rev === undefined) return;
-        await k.query(
-          `/* pipeshub:harness.session_events_mark_rewritten */ UPDATE harness.session_events
+        [orgId, streamId, runId],
+      );
+      const rev = rows[0]?.rev;
+      if (rev === undefined) return;
+      await k.query(
+        `/* pipeshub:harness.session_events_mark_rewritten */ UPDATE harness.session_events
             SET doc = doc || jsonb_build_object('rev', GREATEST(COALESCE((doc->>'rev')::bigint, 0), $3::bigint))
           WHERE org_id = $1 AND run_id = $2`,
-          [orgId, runId, rev],
-        );
-      },
-    );
+        [orgId, runId, rev],
+      );
+    });
   }
 
   async dropPayloads(

@@ -21,6 +21,7 @@ from app.connectors.sources.zoom.models import (
     ZoomParticipant,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.error_class import error_text
 
 
 class ZoomPermissionsMixin:
@@ -80,7 +81,7 @@ class ZoomPermissionsMixin:
         except Exception as exc:
             participants = read_so_far
             participants_read = False
-            self.logger.warning("Zoom: failed to fetch participants: %s", exc)
+            self.logger.warning("Zoom: failed to fetch participants: %s", error_text(exc))
         # A signed-in participant from another Zoom account is never listed; its participant_user_id names its account,
         # so its address passing to another account is caught before these grants are written.
         listed = set(self._user_emails.values())

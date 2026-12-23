@@ -468,6 +468,7 @@ class TestCreatorGrantFollowsTheAddressHolder:
         """The connector stays cached across a sign-in: the creator grant and member stub follow the account this run's
         token reads as, not the one read at init."""
         from app.connectors.sources.gitlab.connector import GitLabConnector
+        from app.connectors.sources.gitlab.users import token_user_id_of
 
         c = make_mock_connector()
         c.creator_email = "creator@example.com"
@@ -478,7 +479,8 @@ class TestCreatorGrantFollowsTheAddressHolder:
         await GitLabConnector._read_token_account(c)
 
         assert GitLabConnector.creator_user_permission(c).external_id == "42"
-        assert c._gitlab_user_id == 42
+        assert token_user_id_of(c) == 42
+        assert c._gitlab_user_id == 41  # the start-up id stays, so the token-id memory keeps it as a former one
 
     async def test_an_unread_token_account_gives_a_creator_grant_naming_no_account(self) -> None:
         from app.connectors.sources.gitlab.connector import GitLabConnector
