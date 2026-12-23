@@ -4,6 +4,7 @@
  * own row writes (`setMessageFields`) come through here.
  */
 import mongoose, { ClientSession, QueryFilter, UpdateQuery } from 'mongoose';
+import { PART_AUTHOR_FIELD } from '../../../../modules/agent-harness/domain/memory-parts';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
 import {
   ChatSessionMessage,
@@ -564,6 +565,8 @@ export async function rewriteQuestion(
     $unset: {
       senderId: 1,
       requestedBy: 1,
+      // Who said the words it had, kept for the memory parts registry: these are the writer's.
+      [`metadata.${PART_AUTHOR_FIELD}`]: 1,
       ...(!writer?.appliedFilters && { appliedFilters: 1 }),
     },
   };

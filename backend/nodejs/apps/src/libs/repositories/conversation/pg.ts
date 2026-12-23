@@ -3361,6 +3361,7 @@ export class PgConversationRepository
             requested_by = CASE WHEN $9::text IS NULL THEN m.requested_by END,
             sender_id = CASE WHEN $9::text IS NULL THEN m.sender_id END,
             applied_filters = CASE WHEN $9::text IS NULL THEN m.applied_filters ELSE $10::jsonb END,
+            metadata = CASE WHEN $9::text IS NULL THEN m.metadata ELSE m.metadata - $12::text END,
             reference_data = CASE WHEN $9::text IS NULL THEN m.reference_data ELSE $11::jsonb END
           WHERE m.org_id = $1 AND m.id = $2::text AND m.session_id = $3::text AND m.message_type = 'user_query'
             AND @{LIVE} RETURNING @{M}, m.content_rev AS content_rev_after`),
@@ -3388,6 +3389,7 @@ export class PgConversationRepository
           asks && writer ? writer.userId : null,
           asks?.appliedFilters ? JSON.stringify(asks.appliedFilters) : null,
           asks ? JSON.stringify(asks.referenceData) : null,
+          PART_AUTHOR_FIELD,
         ],
       );
       if (!rows[0]) return null;

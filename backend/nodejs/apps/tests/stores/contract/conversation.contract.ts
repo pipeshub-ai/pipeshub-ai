@@ -3135,6 +3135,9 @@ export function describeConversationContract(fx: ConversationFixture): void {
             const w = await setup(how === 'names its author' ? { authorUserId: writer } : named ? { senderId: writer, requestedBy: writer } : {});
             const bob = named ? writer : w.bob;
             await repo.transferOwners(w.org, [w.chat._id], w.bob, w.ann);
+            // Who said the words, kept for the memory parts registry: the hand-over writes it, the edit takes it off.
+            const partAuthor = async () => ((await w.read())[0] as { metadata?: { partAuthorId?: string } }).metadata?.partAuthorId;
+            expect(await partAuthor()).to.equal(named ? undefined : bob);
             const picks = { appliedFilters: { apps: [], kb: [{ name: 'Restricted source', redacted: true }] } };
             expect(await w.edit(w.ann, 'osprey question', picks, fx.newId()), 'another org').to.equal(null);
             expect((await w.read())[0]!.content).to.equal('heron question');
@@ -3145,6 +3148,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
             // As the next turn's history reads it: the owner's own words, with no other sender.
             expect(row).to.include({ _id: w.question._id, seq: w.question.seq, content: 'osprey question' });
             expect(names(row)).to.deep.equal({ authorUserId: w.ann });
+            expect(await partAuthor()).to.equal(undefined);
             expect(row.appliedFilters).to.deep.equal(picks.appliedFilters);
             expect((row as { referenceData?: unknown[] }).referenceData ?? []).to.deep.equal([]);
             expect(await w.finds(w.ann, 'osprey')).to.deep.equal([w.chat._id]);
