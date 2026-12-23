@@ -3134,7 +3134,7 @@ export class MongoConversationRepository implements ConversationRepository {
     // The owner's own turns only (`writerOf`), checked here: a name in the query would replace one the row filter holds.
     return rows
       .filter((row) => {
-        const writer = writerOf(row as RowAuthorship);
+        const writer = writerOf(row);
         return writer === null
           ? !others.some((p) => row.seq > p.after && row.seq <= p.upTo)
           : writer === String(session?.userId);
