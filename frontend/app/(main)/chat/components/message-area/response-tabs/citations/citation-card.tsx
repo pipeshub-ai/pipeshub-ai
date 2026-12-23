@@ -284,7 +284,7 @@ export function ReferenceCard({
                     color="gray"
                     style={{ fontWeight: 500, backgroundColor: 'var(--fill-ghost-hover)', color: 'var(--text-secondary)' }}
                   >
-                    {t('filePreview.page', { number: p })}
+                    {t(citation.slideNumber ? 'filePreview.slide' : 'filePreview.page', { number: p })}
                   </Badge>
                 ))}
                 {citation.blockNum?.map((b) => (

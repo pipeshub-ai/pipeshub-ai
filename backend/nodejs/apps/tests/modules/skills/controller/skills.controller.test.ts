@@ -919,7 +919,7 @@ describe('createSkillWithFiles', () => {
     expect(post.calledOnce).to.equal(true)
     expect(post.firstCall.args[0]).to.equal('http://ai:8000/api/v1/skills/with-files')
     expect(post.firstCall.args[2]?.timeout).to.equal(SKILL_SAVE_TIMEOUT_MS)
-    expect(post.firstCall.args[2]?.headers['content-type']).to.match(/^multipart\/form-data; boundary=/)
+    expect(post.firstCall.args[2]?.headers?.['content-type']).to.match(/^multipart\/form-data; boundary=/)
     const text = sent.toString('latin1')
     expect(text).to.include('name="payload"').and.include(payload)
     expect(text).to.include('name="paths"').and.include('["notes.md","assets/form.pdf"]')

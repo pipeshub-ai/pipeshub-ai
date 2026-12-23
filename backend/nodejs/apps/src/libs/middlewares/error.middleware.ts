@@ -1,7 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
 import multer from 'multer';
 import { Logger } from '../services/logger.service';
-import { BaseError, ErrorMetadata, withCause } from '../errors/base.error';
+import {
+  BaseError,
+  ErrorMetadata,
+  logMessageOf,
+  withCause,
+} from '../errors/base.error';
 import {
   REASON_CODE_PATTERN,
   unansweredCallError,
@@ -271,11 +276,14 @@ export class ErrorMiddleware {
     }
   }
 
-  /** Why, on the line itself: Slack's preview shows only the first characters, and the full error is further on. */
+  /**
+   * Why, on the line itself: Slack's preview shows only the first characters, and the full error is further on. A
+   * message written for the reader that names people (`withLogMessage`) gives its fixed log sentence instead.
+   */
   private static shortMessage(error: Error): string | undefined {
-    if (typeof error.message !== 'string' || error.message === '')
-      return undefined;
-    const text = redactSecretsInText(error.message).replace(/\s+/g, ' ').trim();
+    const message = logMessageOf(error) ?? error.message;
+    if (typeof message !== 'string' || message === '') return undefined;
+    const text = redactSecretsInText(message).replace(/\s+/g, ' ').trim();
     return text.length > SHORT_MESSAGE_MAX
       ? `${text.slice(0, SHORT_MESSAGE_MAX - 1)}…`
       : text;

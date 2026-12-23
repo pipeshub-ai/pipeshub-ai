@@ -28,6 +28,7 @@ from app.modules.parsers.html_parser.html_to_blocks import (
 )
 from app.modules.parsers.html_parser.url_utils import replace_relative_image_urls
 from app.modules.parsers.text_decoding import decode_text
+from app.utils.error_class import error_text
 
 
 class SelectolaxHtmlParser:
@@ -154,7 +155,7 @@ class SelectolaxHtmlParser:
                 element.decompose()
             return str(soup)
         except Exception as e:
-            self._logger.warning("Failed to clean HTML: %s", e)
+            self._logger.warning("Failed to clean HTML: %s", error_text(e))
             return html_content
 
     def extract_and_replace_images(

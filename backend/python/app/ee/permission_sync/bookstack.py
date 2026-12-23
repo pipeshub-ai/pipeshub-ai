@@ -25,6 +25,7 @@ from app.connectors.sources.bookstack.reads import (
 )
 from app.ee.permission_sync.bookstack_access import ItemAccess, ItemRows, item_access
 from app.models.entities import AppRole, AppUser
+from app.utils.error_class import error_text
 
 
 class BookStackPermissionsMixin:
@@ -223,7 +224,7 @@ class BookStackPermissionsMixin:
                     await self.data_entities_processor.on_new_app_roles(read_roles)
 
             except Exception as e:
-                self.logger.error(f"Error processing user upsert for user ID {user_id}: {e}", exc_info=True)
+                self.logger.error(f"Error processing user upsert for user ID {user_id}: {error_text(e)}", exc_info=True)
                 # Its role edges may already be deleted; the next sync applies the event again.
                 done = False
 
@@ -374,7 +375,7 @@ class BookStackPermissionsMixin:
                 raise_on_error=True,
             )
         except Exception as e:
-            self.logger.error(f"Could not list the stored BookStack roles: {e}")
+            self.logger.error(f"Could not list the stored BookStack roles: {error_text(e)}")
             self._kept_unnoted_access = True
             return False
         gone = sorted({str(node.get("externalRoleId")) for node in stored if node.get("externalRoleId")} - present)
@@ -409,7 +410,7 @@ class BookStackPermissionsMixin:
                 "role", self.connector_id, str(role_id), keep=True
             )
         except Exception as e:
-            self.logger.error(f"Could not read the stored members of refused role ID {role_id}: {e}")
+            self.logger.error(f"Could not read the stored members of refused role ID {role_id}: {error_text(e)}")
             self._kept_unnoted_access = True
             return False
         return True

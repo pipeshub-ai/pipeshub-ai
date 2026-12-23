@@ -189,7 +189,7 @@ from app.utils.chat_helpers import (
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.embedding_retry import await_with_retry, is_quota_exhausted
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.image_utils import get_extension_from_mimetype
 from app.utils.llm import (
     LLMUnavailableError,
@@ -580,6 +580,13 @@ EMBEDDING_RATE_LIMITED_MESSAGE = (
     "Search is busy right now because the embedding model's provider is limiting requests, so no results are shown. "
     "Please try again in a minute."
 )
+# The embedding provider refused the query: a rejected key, an unknown model, or input it does not take (a query over
+# the model's length limit is one). Allowlisted by the Node gateway like the messages above.
+EMBEDDING_REFUSED_MESSAGE = (
+    "Search can't run because the embedding model's provider refused the request. "
+    "If your search is very long, try a shorter one; otherwise, an admin can check the embedding model in "
+    "Workspace > AI Models."
+)
 # Some collections answered and some failed (timed out, or any other error):
 # the results stand, with this said.
 SEARCH_INCOMPLETE_MESSAGE = (
@@ -796,15 +803,27 @@ class QueryEmbeddingRateLimitedError(Exception):
         super().__init__("the embedding provider is rate limiting queries")
 
 
+class QueryEmbeddingRefusedError(Exception):
+    """The embedding provider refused the query (a 4xx that is neither a rate limit nor an empty balance)."""
+
+    def __init__(self) -> None:
+        super().__init__("the embedding provider refused the query")
+
+
 @contextmanager
-def _naming_rate_limits() -> Iterator[None]:
-    """Raise a provider's rate limit inside the block as ``QueryEmbeddingRateLimitedError``, anything else as it is."""
+def _naming_provider_failures() -> Iterator[None]:
+    """Raise a provider's rate limit inside the block as ``QueryEmbeddingRateLimitedError`` and its refusal as
+    ``QueryEmbeddingRefusedError``, anything else as it is."""
     try:
         yield
     except Exception as exc:
-        if EmbeddingGateway.retry_kind(exc) is not RetryKind.THROTTLE:
-            raise
-        raise QueryEmbeddingRateLimitedError from exc
+        if EmbeddingGateway.retry_kind(exc) is RetryKind.THROTTLE:
+            raise QueryEmbeddingRateLimitedError from exc
+        if EmbeddingGateway.is_refusal(exc):
+            raise QueryEmbeddingRefusedError from exc
+        raise
+
+
 def _result_count(result: object) -> int:
     """How many results a search returned: the list of a semantic search, the hits of every query of a lexical one."""
     if isinstance(result, dict):
@@ -1052,7 +1071,7 @@ class RetrievalService:
         except _STORE_FAILURES:
             raise
         except Exception as e:
-            self.logger.error(f"Error getting LLM: {str(e)}")
+            self.logger.error(f"Error getting LLM: {error_text(e)}")
             return None
 
     async def get_embedding_model_instance(self, use_cache: bool = False) -> Embeddings | None:
@@ -1139,7 +1158,7 @@ class RetrievalService:
             # Says why nothing was embedded; folded into ``None`` it would read as "no embedding model".
             raise
         except Exception as e:
-            self.logger.error(f"Error getting embedding model: {str(e)}")
+            self.logger.error(f"Error getting embedding model: {error_text(e)}")
             return None
 
     async def get_current_embedding_model_name(self, use_cache: bool = False) -> str | None:
@@ -1156,7 +1175,7 @@ class RetrievalService:
         except _STORE_FAILURES:
             raise
         except Exception as e:
-            self.logger.error(f"Error getting current embedding model name: {str(e)}")
+            self.logger.error(f"Error getting current embedding model name: {error_text(e)}")
             return fallback_embedding_model()
 
     def _query_embedding_model(self, dense: Embeddings | None = None) -> str | None:
@@ -2425,7 +2444,7 @@ class RetrievalService:
                             self.graph_provider, user_key or "", org_id, filter_groups,
                         )
                     except Exception as limit_exc:
-                        self.logger.warning("fetch_locations: limit unresolved — %s", limit_exc)
+                        self.logger.warning("fetch_locations: limit unresolved — %s", error_text(limit_exc))
                         return {}
 
                     result = await resolve_ancestor_locations(
@@ -2445,7 +2464,7 @@ class RetrievalService:
                     )
                     return result
                 except Exception as loc_exc:
-                    self.logger.warning("fetch_locations: skipped — %s", loc_exc, exc_info=True)
+                    self.logger.warning("fetch_locations: skipped — %s", error_text(loc_exc), exc_info=True)
                     return {}
 
             locations_map: dict[str, str] = {}
@@ -2664,7 +2683,7 @@ class RetrievalService:
         except _STORE_FAILURES:
             raise
         except VectorSearchUnavailableError as exc:
-            self.logger.error("Filtered search could not reach the vector store: %s", exc)
+            self.logger.error("Filtered search could not reach the vector store: %s", error_text(exc))
             return self._create_empty_response(
                 _SEARCH_INDEX_FAILURE_MESSAGES[exc.kind], Status.SEARCH_INDEX_UNAVAILABLE,
             )
@@ -2698,8 +2717,12 @@ class RetrievalService:
         except QueryEmbeddingRateLimitedError as e:
             log_failure(self.logger, "search.failed", e, include_error_text=False)
             return self._create_empty_response(EMBEDDING_RATE_LIMITED_MESSAGE, Status.EMBEDDING_RATE_LIMITED)
+        except QueryEmbeddingRefusedError as e:
+            # The provider's own error is logged, so the line keeps its type; its text is the provider's body.
+            log_failure(self.logger, "search.failed", e.__cause__ or e, include_error_text=False)
+            return self._create_empty_response(EMBEDDING_REFUSED_MESSAGE, Status.EMBEDDING_REFUSED)
         except Exception as e:
-            # A refused query embedding lands here too, its text the provider's body.
+            # A query embedding that failed another way lands here too, its text the provider's body.
             log_failure(self.logger, "search.failed", e, include_error_text=False)
             if is_quota_exhausted(e):
                 return self._create_empty_response(EMBEDDING_OUT_OF_CREDIT_MESSAGE, Status.EMBEDDING_OUT_OF_CREDIT)
@@ -3444,7 +3467,7 @@ class RetrievalService:
                 # A wider re-query that cannot run must not cost the answer the
                 # first attempt already has.
                 self.logger.warning(
-                    "container_search: re-query failed, keeping attempt 1: %s", exc,
+                    "container_search: re-query failed, keeping attempt 1: %s", error_text(exc),
                 )
                 break
             returned_vids = {
@@ -4170,7 +4193,7 @@ class RetrievalService:
 
         # The tasks gather() starts copy the context when they are created, so the
         # scope has to be open across the awaits, not just where the coroutines are built.
-        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"), _naming_rate_limits():
+        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"), _naming_provider_failures():
             if sparse_embedder is not None and supports_sparse:
                 # Parallelise dense and sparse embedding generation
                 sparse_tasks = [sparse_embedder.embed_query(query) for query in queries]
@@ -4415,6 +4438,7 @@ class RetrievalService:
             # passes the message through.
             Status.EMBEDDING_OUT_OF_CREDIT: 503,
             Status.EMBEDDING_RATE_LIMITED: 503,
+            Status.EMBEDDING_REFUSED: 503,
             Status.SELECTION_TOO_LARGE: 422,
             Status.SELECTION_NOT_READY: 422,
             Status.SELECTION_EMPTY: 404,

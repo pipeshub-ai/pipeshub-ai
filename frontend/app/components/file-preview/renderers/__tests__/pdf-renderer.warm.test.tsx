@@ -39,7 +39,11 @@ vi.mock('react-pdf-highlighter', () => ({
         off: (name: string, l: (e: { pageNumber: number }) => void) => viewer.listeners[name].delete(l),
       },
       getPageView: (i: number) => ({ renderingState: viewer.rendered.has(i + 1) ? 3 : 0 }),
+      setDocument() {},
     };
+    containerNodeRef = React.createRef<HTMLDivElement>();
+    highlightRoots = {};
+    componentWillUnmount() {}
     render() {
       highlighterProps.push(this.props);
       return null;

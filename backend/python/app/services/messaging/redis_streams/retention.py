@@ -26,6 +26,7 @@ Redis older than 6.2 has no ``MINID``: that is logged once and trimming stops.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 from dataclasses import dataclass, field
@@ -35,6 +36,7 @@ from redis.exceptions import ResponseError
 
 from app.services.messaging.config import MessageBrokerType, Topic
 from app.services.redis.lease_outcome import LeaseOutcome
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -224,7 +226,7 @@ class ExternalStreamAges:
         try:
             self._last = external_streams(await load_retention_settings(await self._settings_config()))
         except Exception as e:
-            logging.getLogger(__name__).debug("Stream age limits unchanged: settings unreadable: %s", e)
+            logging.getLogger(__name__).debug("Stream age limits unchanged: settings unreadable: %s", error_text(e))
         return self._last
 
 
@@ -450,7 +452,7 @@ class StreamRetention:
                     if not self._limit_unsupported:
                         self._logger.error(
                             "XTRIM ... LIMIT failed (%s). Trimming goes on one call per stream and pass, "
-                            "which keeps up with about %d entries per interval only.", e, TRIM_LIMIT,
+                            "which keeps up with about %d entries per interval only.", error_text(e), TRIM_LIMIT,
                         )
                     self._limit_unsupported = True
                     return _text(kind), int(removed), False
@@ -458,7 +460,7 @@ class StreamRetention:
             self._logger.error(
                 "XTRIM MINID failed (%s). Redis 6.2 or newer is required to trim streams behind "
                 "consumers; trimming is disabled until restart and streams will grow without bound.",
-                e,
+                error_text(e),
             )
             return "minid", 0, False
 
@@ -695,15 +697,21 @@ class StreamRetention:
 
 async def run_retention_loop(
     retention: StreamRetention,
-    streams: "Iterable[str]",
+    streams: "Iterable[str] | Callable[[], Iterable[str]]",
     interval: float = DEFAULT_INTERVAL_SECONDS,
     max_age_ms: "Mapping[str, int] | Callable[[], Awaitable[Mapping[str, int]]] | None" = None,
 ) -> None:
-    """``max_age_ms`` may be a callable: it is awaited before every pass, so a changed setting applies without a restart."""
-    streams = list(streams)
+    """``max_age_ms`` may be a callable: it is awaited before every pass, so a changed setting applies without a restart.
+    So may ``streams``, called (and awaited, if async) before every pass, for lanes added while the loop runs."""
+    fixed = None if callable(streams) else list(streams)
     while True:
         try:
-            await retention.trim_once(streams, await max_age_ms() if callable(max_age_ms) else max_age_ms)
+            if fixed is not None:
+                current = fixed
+            else:
+                listed = streams()  # type: ignore[operator]
+                current = list(await listed if inspect.isawaitable(listed) else listed)
+            await retention.trim_once(current, await max_age_ms() if callable(max_age_ms) else max_age_ms)
         except asyncio.CancelledError:
             raise
         except Exception as e:

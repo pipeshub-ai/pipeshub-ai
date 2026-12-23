@@ -18,6 +18,7 @@ import { useNotificationStore, getVisibleNotifications } from './store';
 import { NotificationRow, chatConversationIdFromHref, type NotificationRowAction } from './notification-row';
 import { CONNECT_DIALOG_ATTR } from '@/app/(main)/workspace/connectors/components/user-access/connect-account';
 import { useChatStore } from '@/chat/store';
+import { openAgainIfShown } from '@/chat/chat-open';
 import {
   NotificationFilterMenu,
   NOTIFICATIONS_PANEL_TOOLTIP_CLASS,
@@ -414,10 +415,12 @@ export function NotificationsPanel() {
   // A link to the page already open changes no route, so neither the route-change close
   // above nor the chat page's own loading runs: close here, and refetch the conversation
   // whether it is open now or cached from earlier, since the notification says it changed.
+  // The chat page counts it as opening that chat again (what it was told about its project is asked again).
   const onOpenLink = (href: string) => {
     closePanel();
     const conversationId = chatConversationIdFromHref(href);
     if (conversationId) useChatStore.getState().invalidateConversation(conversationId);
+    openAgainIfShown(href);
   };
 
   const onMarkRead = async (n: NotificationListItem) => {

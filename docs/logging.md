@@ -1060,11 +1060,11 @@ which every Postgres graph provider runs through) write one record per call that
 - **`caller` and `[file:line]`** are the first frame past the client and the provider forwarders (`db_query_log.FORWARDERS`: the
   app-lock head, the write-conflict retry loops, the knowledge hub's `_kh_query` and the wrappers under it, `execute_query`): a
   provider method such as `batch_create_edges`, never `_run_under_app_lock`, or the service code that called `execute_query`. A
-  knowledge-hub statement whose plan this process has not made yet runs in a task of its own, with `caller=unknown` unless its
+  knowledge-hub statement whose plan this process has not made yet is planned (`EXPLAIN`) in a task of its own, with `caller=unknown` unless its
   context carries a caller. The per-statement graph metrics use the same name, so a
   wait for the app lock has no name of its own: it shows in the server time of the method that took it. In a Postgres provider
   transaction the statement runs in another task, so `_Txn.run` finds the caller while its stack is live and hands it over; the
-  unit's own `begin` and `prologue` there have `caller=unknown`. The first run of a Knowledge Hub listing statement on Neo4j is
+  unit's own `begin` and `prologue` there have `caller=unknown`. The planning of a Knowledge Hub listing statement on Neo4j is
   a task too, and `_kh_run` hands its caller over the same way.
 
 ## Search access reads (Python)
@@ -1743,7 +1743,10 @@ none of them. A line about one user's result logged after `gather` passes the id
 
 If an exception's text can quote an email (a driver error, `Email already in use: <address>`), keep its class only: in Python
 pass `include_error_text=False` to `log_failure` (it logs the text by default, and the redactor masks secrets, not emails); in
-Node, drop the address from the thrown message.
+Node, drop the address from the thrown message. A Node refusal whose sentence must name people or things for the reader ("Carol
+isn't in Launch Plan") keeps that sentence as its message and gives the log a fixed one with `withLogMessage(error, text)`
+(`libs/errors/base.error.ts`): the logger prints that text as the error's message, in the stack's first line too, and the
+client is still answered with the message.
 
 **Finding a user's lines (support).** Get the PipesHub id from the admin console (Users, open the user: the profile URL has
 `userId=<id>`) or `GET /api/v1/users?search=<email>` (`_id`), then filter on `user_id=<id>` (requests made by that user) or
@@ -1799,4 +1802,11 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   `scripts/log_emoji.py`) fails a pull request that adds an emoji log call to a file under `backend/python/app`; ones already on
   main do not fail, and moving one to another file counts as new. It reads the direct arguments of any method named after a
   level, so `warnings.warn("✅")` counts too.
+- **No blank error text**: `str()` of a timeout and of many other errors is empty, so `f"Fetch failed: {e}"` ends in a colon.
+  A message built by hand writes `error_text(e)` (`app.utils.error_class`): `Type: message`, or the type alone where the
+  message is empty, masked and capped like `error_message`. It leaves the causes out, so it logs no text `{e}` did not. A
+  failure line still uses `log_failure`.
+- `scripts/log_readable.py <file or directory>...`, run from the repository root, removes emoji from log text and rewrites
+  `{e}`, `{str(e)}` and `%s`-argument `e` in log calls to `error_text(e)`; then run `ruff check --select I --fix` on the
+  files it changed.
 - Don't change behaviour to add logging.

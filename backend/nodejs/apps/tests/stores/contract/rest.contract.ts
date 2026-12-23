@@ -493,6 +493,20 @@ export function describeRemainingContract(
       expect(await projects.transferOwner(org, from, to)).to.deep.equal([]);
     });
 
+    it('transferOwner starts no write once its signal has aborted', async () => {
+      const org = fx.newId();
+      const [from, to] = [fx.newId(), fx.newId()];
+      const p = await projects.create(org, from, { ...base, name: 'Kept' });
+      const stopped = new AbortController();
+      stopped.abort(new Error('batch given up'));
+      let failed = false;
+      await projects.transferOwner(org, from, to, undefined, stopped.signal).catch(() => {
+        failed = true;
+      });
+      expect(failed).to.equal(true);
+      expect(await projects.getLive(p._id)).to.include({ userId: from });
+    });
+
     it('links a collection for only one of several racing callers', async () => {
       const p = await projects.create(fx.newId(), fx.newId(), { ...base, name: 'R' });
       const results = await Promise.all(['k1', 'k2', 'k3', 'k4'].map((k) => projects.claimLinkedKb(p._id, null, k)));

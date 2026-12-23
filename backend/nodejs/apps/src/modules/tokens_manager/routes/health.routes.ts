@@ -7,9 +7,10 @@ import { MongoService } from '../../../libs/services/mongo.service';
 import { defaultRedisMode } from '../../../libs/services/redis/connectionProviderFactory';
 import { ICacheService } from '../../../libs/services/cache/cacheService.interface';
 import { TokenEventProducer } from '../services/token-event.producer';
-import { Logger }  from '../../../libs/services/logger.service';
+import { Logger } from '../../../libs/services/logger.service';
 import { classifyError } from '../../../libs/utils/error-class';
 import { OutageLevel } from '../../../libs/utils/outage-level';
+import { detachedInterval } from '../../../libs/context/orgContext';
 import { probeServiceHealth } from './health-ready.route';
 import { safeCause } from '../../../libs/errors/backend-error';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
@@ -115,7 +116,7 @@ const probeFailure = (error: unknown): Record<string, unknown> =>
       };
 
 const logger = Logger.getInstance({
-  service: 'HealthStatus'
+  service: 'HealthStatus',
 });
 
 // The services the container's own health check requires. One down this long (as long as the container's start period,
@@ -170,29 +171,31 @@ export function watchServiceOutages(
     docling: `${doclingBackend !== undefined && doclingBackend !== '' ? doclingBackend : 'http://localhost:8081'}/health`,
   };
   let running = false;
-  const timer = setInterval(() => {
-    if (running) return; // a probe slower than the interval: never two at once
-    running = true;
-    void Promise.all(
-      Object.entries(urls).map(async ([service, url]) => {
-        // Readiness's probe: no proxy, no redirect, no retry, and serving includes a connector service answering 200
-        // `degraded` while it syncs.
-        const serving = await probeServiceHealth(
-          url,
-          SERVICE_HEALTH_TIMEOUT_MS,
-        );
-        return [service, serving ? 'healthy' : 'unhealthy'] as const;
-      }),
-    )
-      .then((states) => {
-        note(Object.fromEntries(states));
-      })
-      .finally(() => {
-        running = false;
-      });
-  }, intervalMs);
-  timer.unref();
-  return timer;
+  return detachedInterval(
+    () => {
+      if (running) return; // a probe slower than the interval: never two at once
+      running = true;
+      void Promise.all(
+        Object.entries(urls).map(async ([service, url]) => {
+          // Readiness's probe: no proxy, no redirect, no retry, and serving includes a connector service answering 200
+          // `degraded` while it syncs.
+          const serving = await probeServiceHealth(
+            url,
+            SERVICE_HEALTH_TIMEOUT_MS,
+          );
+          return [service, serving ? 'healthy' : 'unhealthy'] as const;
+        }),
+      )
+        .then((states) => {
+          note(Object.fromEntries(states));
+        })
+        .finally(() => {
+          running = false;
+        });
+    },
+    intervalMs,
+    { name: 'service-outage-watch' },
+  );
 }
 
 type CheckState = 'healthy' | 'unhealthy' | 'unknown';
@@ -408,18 +411,21 @@ const wantsDetail = (res: Response): boolean => {
 
 export function createHealthRouter(
   container: Container,
-  configurationManagerContainer: Container
+  configurationManagerContainer: Container,
 ): Router {
   const router = Router();
   const redis = container.get<ICacheService>(TYPES.RedisService);
-  const tokenEventProducer = container.get<TokenEventProducer>(TYPES.TokenEventProducer);
+  const tokenEventProducer = container.get<TokenEventProducer>(
+    TYPES.TokenEventProducer,
+  );
   // Not bound when the document store is PostgreSQL.
   const mongooseService = container.isBound(TYPES.MongoService)
     ? container.get<MongoService>(TYPES.MongoService)
     : null;
-  const keyValueStoreService = configurationManagerContainer.get<KeyValueStoreService>(
-    TYPES.KeyValueStoreService,
-  );
+  const keyValueStoreService =
+    configurationManagerContainer.get<KeyValueStoreService>(
+      TYPES.KeyValueStoreService,
+    );
 
   const appConfig = container.get<AppConfig>('AppConfig');
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
@@ -441,7 +447,8 @@ export function createHealthRouter(
       if (fresh && Object.keys(fresh).length > 0) {
         return {
           dataStoreType: fresh.dataStoreType || undefined,
-          messageBrokerType: fresh.messageBrokerType || appConfig.deployment.messageBrokerType,
+          messageBrokerType:
+            fresh.messageBrokerType || appConfig.deployment.messageBrokerType,
           kvStoreType: fresh.kvStoreType || appConfig.deployment.kvStoreType,
           vectorDbType: fresh.vectorDbType || undefined,
           readFailed,
@@ -559,14 +566,20 @@ export function createHealthRouter(
           : deployment.messageBrokerType === 'postgres'
             ? 'PostgreSQL queue'
             : 'Kafka';
-      const graphDbName = deployment.dataStoreType === 'arangodb' ? 'ArangoDB' : deployment.dataStoreType === 'postgres' ? 'PostgreSQL' : 'Neo4j';
+      const graphDbName =
+        deployment.dataStoreType === 'arangodb'
+          ? 'ArangoDB'
+          : deployment.dataStoreType === 'postgres'
+            ? 'PostgreSQL'
+            : 'Neo4j';
       const vectorDbNames: Record<string, string> = {
         qdrant: 'Qdrant',
         opensearch: 'OpenSearch',
         redis: 'Redis',
         pgvector: 'pgvector',
       };
-      const vectorDbName = vectorDbNames[deployment.vectorDbType || ''] || 'VectorDB';
+      const vectorDbName =
+        vectorDbNames[deployment.vectorDbType || ''] || 'VectorDB';
 
       // One value for the row name and the published mode the page draws its logo from.
       const redisMode = defaultRedisMode().toLowerCase();
@@ -844,13 +857,19 @@ export function createHealthRouter(
       const aiHealthUrl = `${appConfig.aiBackend}/health`;
       const connectorHealthUrl = `${appConfig.connectorBackend}/health`;
       const indexingHealthUrl = `${appConfig.indexingBackend}/health`;
-      const doclingBackend = process.env.DOCLING_BACKEND || 'http://localhost:8081';
+      const doclingBackend =
+        process.env.DOCLING_BACKEND || 'http://localhost:8081';
       const doclingHealthUrl = `${doclingBackend}/health`;
-      const embeddingBackend = (process.env.EMBEDDING_SERVER_URL || 'http://localhost:8002').replace(/\/v1\/?$/, '');
+      const embeddingBackend = (
+        process.env.EMBEDDING_SERVER_URL || 'http://localhost:8002'
+      ).replace(/\/v1\/?$/, '');
       const embeddingHealthUrl = `${embeddingBackend}/health`;
-      const parsingServicesEnabled = (process.env.USE_PARSING_SERVICE || '').toLowerCase() === 'true';
-      const parsingBackend = process.env.PARSING_SERVICE_URL || 'http://localhost:8092';
-      const extractionBackend = process.env.EXTRACTION_SERVICE_URL || 'http://localhost:8093';
+      const parsingServicesEnabled =
+        (process.env.USE_PARSING_SERVICE || '').toLowerCase() === 'true';
+      const parsingBackend =
+        process.env.PARSING_SERVICE_URL || 'http://localhost:8092';
+      const extractionBackend =
+        process.env.EXTRACTION_SERVICE_URL || 'http://localhost:8093';
 
       const probe = { timeout: SERVICE_HEALTH_TIMEOUT_MS };
       const baseSettled = Promise.allSettled([
@@ -867,7 +886,8 @@ export function createHealthRouter(
           ])
         : null;
 
-      const [aiResp, connectorResp, indexingResp, doclingResp, embeddingResp] = await baseSettled;
+      const [aiResp, connectorResp, indexingResp, doclingResp, embeddingResp] =
+        await baseSettled;
 
       const isServiceHealthy = (res: PromiseSettledResult<any>) =>
         res.status === 'fulfilled' &&
@@ -904,8 +924,12 @@ export function createHealthRouter(
       };
       if (parsingSettled) {
         const [parsingResp, extractionResp] = await parsingSettled;
-        services.parsing = isServiceHealthy(parsingResp) ? 'healthy' : 'unhealthy';
-        services.extraction = isServiceHealthy(extractionResp) ? 'healthy' : 'unhealthy';
+        services.parsing = isServiceHealthy(parsingResp)
+          ? 'healthy'
+          : 'unhealthy';
+        services.extraction = isServiceHealthy(extractionResp)
+          ? 'healthy'
+          : 'unhealthy';
       }
 
       const details: Record<string, string> = {};
