@@ -133,7 +133,8 @@ async def test_an_address_nobody_answers_at_is_told_before_the_caller_gives_up(h
 
     monkeypatch.setattr(type(gitlab.requests_adapter()), "send", nobody)
     connector = await harness.connector()
-    assert await connector.test_connection_and_access() is False
+    with pytest.raises(ConnectionError):  # an outage, which the API does not answer with "verify your credentials"
+        await connector.test_connection_and_access()
     assert len(sdk_sleeps) > 2, "a short failure is still retried"
     assert sum(sdk_sleeps) < 30, sdk_sleeps
     assert INIT_USER_TIMEOUT_S + CONNECTION_TEST_TIMEOUT_S < 60, "an address that never answers at all"

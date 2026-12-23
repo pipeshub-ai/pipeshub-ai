@@ -1,11 +1,13 @@
 """The spawn chain and hostile-repository settings of the content fetch."""
 
 import asyncio
+import os
 import re
 import subprocess
 import time
 from pathlib import Path
 
+import certifi
 import pytest
 
 from app.connectors.core.base.content_cache import content_fetch, git_spawn, size_budget
@@ -122,6 +124,26 @@ def test_a_fetch_trusts_the_certificate_file_the_server_is_set_up_with(tmp_path,
     monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path))
     assert f"http.sslCAPath={tmp_path}" in fetch_config(tmp_path, url, threads=1)
     assert not any("sslCAInfo" in a for a in fetch_config(tmp_path, url, threads=1)), "git reads a folder given there as a file"
+
+
+def test_a_certificate_file_of_the_server_does_not_take_the_public_roots_from_a_fetch(tmp_path, monkeypatch) -> None:
+    """``SSL_CERT_FILE`` can hold a private CA alone, and git trusts only the file it is given: github.com would be refused."""
+    url = "https://github.com/acme/widgets.git"
+    own = tmp_path / "company.pem"
+    own.write_text("-----COMPANY CA-----")
+    monkeypatch.setenv("SSL_CERT_FILE", str(own))
+
+    def given() -> str:
+        [arg] = [a for a in fetch_config(tmp_path, url, threads=1) if a.startswith("http.sslCAInfo=")]
+        return arg.removeprefix("http.sslCAInfo=")
+
+    first = given()
+    content = Path(first).read_text()
+    assert "-----COMPANY CA-----" in content and Path(certifi.where()).read_text() in content
+    assert given() == first, "written once, not for every fetch"
+    own.write_text("-----RENEWED CA-----")
+    os.utime(own, ns=(1, 1))
+    assert "-----RENEWED CA-----" in Path(given()).read_text()
 
 
 def test_the_fetch_config_and_env_keep_the_token_off_argv_and_the_url_on_argv_only(tmp_path) -> None:

@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from logging import WARNING, Logger
 from typing import TYPE_CHECKING, Any
 
+import requests
 from fastapi.responses import StreamingResponse
 
 from app.config.configuration_service import ConfigurationService
@@ -482,6 +483,9 @@ class GitLabConnector(BaseConnector):
             if response.success and response.data:
                 self.logger.info("GitLab connection test successful.")
                 return True
+            if isinstance(response.cause, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
+                # No answer at all, which is an outage. requests has a ConnectionError of its own, unknown to is_source_outage.
+                raise ConnectionError(response.error) from response.cause
             # GitLabResponse keeps GitLab's status: raised, so an outage escapes below and anything else answers False.
             raise ApiCallError(
                 response.error or "GitLab answered no user",
