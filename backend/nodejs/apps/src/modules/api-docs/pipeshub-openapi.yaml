@@ -15829,8 +15829,9 @@ components:
           type: boolean
           description: |
             Set on the single root-level `text` part carrying the answer. Every
-            other root `text` part is an abandoned preamble turn. Never set on
-            child parts nested under a `sub_agent`.
+            other root `text` part is an abandoned preamble turn, unless
+            `keptAnswer` marks it. Never set on child parts nested under a
+            `sub_agent`.
         keptAnswer:
           type: boolean
           description: |
