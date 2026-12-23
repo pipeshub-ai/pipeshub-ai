@@ -255,7 +255,7 @@ describe('the sources a running answer names to its asker', () => {
       await run.res.ended
       expect(run.res.eventsOf('STATE_SNAPSHOT')).to.deep.equal([])
       expect(run.res.events().at(-1)?.event).to.equal('RUN_FINISHED')
-      const { conversation } = run.res.eventsOf('RUN_FINISHED')[0].data.result as { conversation: { messages: Array<{ messageType: string; content: string }> } }
+      const { conversation } = run.res.eventsOf('RUN_FINISHED')[0]!.data.result as { conversation: { messages: Array<{ messageType: string; content: string }> } }
       expect(conversation.messages.filter((m) => m.messageType === 'bot_response').at(-1)?.content).to.equal('Both.')
     }).timeout(10000)
   }
