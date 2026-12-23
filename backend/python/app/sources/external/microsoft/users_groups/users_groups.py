@@ -25,6 +25,7 @@ from msgraph.generated.users.users_request_builder import (  # type: ignore
 )
 
 from app.sources.client.microsoft.microsoft import MSGraphClient
+from app.utils.error_class import error_text
 
 
 # Users Groups-specific response wrapper
@@ -142,7 +143,7 @@ class UsersGroupsDataSource:
                 error=error_msg,
             )
         except Exception as e:
-            logger.error(f"Error handling Users Groups response: {e}")
+            logger.error(f"Error handling Users Groups response: {error_text(e)}")
             return UsersGroupsResponse(success=False, error=str(e))
 
     def get_data_source(self) -> 'UsersGroupsDataSource':

@@ -74,12 +74,18 @@ const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
   // backend/python/app/api/routes/search.py (SEARCH_TIMED_OUT_MESSAGE) — the
   // 503 when a search runs past SEARCH_DEADLINE_SECONDS and is stopped.
   'This search took too long, so it was stopped and no results are shown. Try again, or narrow it with filters or a shorter date range.',
+  // backend/python/app/api/middlewares/turn_gate.py (BUSY) — the 503 when a
+  // question waited too long for its turn.
+  'PipesHub is answering a lot of questions right now. Please try again in a minute.',
   // backend/python/app/utils/user_messages.py (DATABASE_UNREACHABLE) — the 503
   // when a route cannot read the calling user's record.
   "We couldn't reach PipesHub's database just now. Please try again in a few seconds.",
   // backend/python/app/api/routes/chatbot.py (_begin_upload_marker) — the 503
   // when a chat upload cannot record that it started: action_failed("upload these files").
   "We couldn't upload these files. Please try again; if it keeps failing, contact your admin.",
+  // backend/python/app/connectors/api/router.py (reindex_single_record) — the
+  // 503 when the queue refuses the request: action_failed("start reindexing this file").
+  "We couldn't start reindexing this file. Please try again; if it keeps failing, contact your admin.",
   // backend/python/app/connectors/core/registry/connector_registry.py
   // (_CAP_CHECK_FAILED) — the 503 when a personal connector is not added
   // because the per-source limit could not be checked.
@@ -141,13 +147,15 @@ export const isReaderWritten = (text: string | undefined): boolean => {
  * What a reader is told when something failed on PipesHub's side. The failure's
  * own words describe the machine that broke, so they go to the log and this
  * goes to the person. ``operation`` finishes "tried to ..." — "create the
- * organisation", "send the sign-in code".
+ * organisation", "send the sign-in code" — or "was ..." when it says what was
+ * going on ("Getting records").
  */
 export const serverFailureMessage = (operation: string): string => {
   const what = /^[A-Z][a-z]/.test(operation)
     ? operation.charAt(0).toLowerCase() + operation.slice(1)
     : operation;
-  return `Something went wrong while PipesHub tried to ${what}. Please try again in a moment; if it keeps happening, ask your admin to check the services page.`;
+  const doing = /^[a-z]+ing\b/.test(what) ? `was ${what}` : `tried to ${what}`;
+  return `Something went wrong while PipesHub ${doing}. Please try again in a moment; if it keeps happening, ask your admin to check the services page.`;
 };
 
 /**

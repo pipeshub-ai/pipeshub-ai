@@ -11,6 +11,7 @@ import { DotSeparator } from '../instance-card/primitives';
 import { getSyncStrategyLabel, getSyncIntervalLabel } from '../instance-card/utils';
 import type { ConnectorInstance, ConnectorConfig } from '../../types';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { PermissionFilterSetting } from './permission-freshness';
 
 // ========================================
 // Props
@@ -110,7 +111,7 @@ export function SettingsTab({
                 </Flex>
                 <Flex align="center" gap="2" style={{ minWidth: 0, flex: 1 }}>
                   <Text size="2" style={{ color: 'var(--gray-12)' }}>
-                    {displayName ?? '-'}
+                    {displayName ?? '—'}
                   </Text>
                   {displayAppGroup ? (
                     <>
@@ -135,7 +136,7 @@ export function SettingsTab({
                   wordBreak: 'break-all',
                 }}
               >
-                {instance._key ?? '-'}
+                {instance._key ?? '—'}
               </Text>
             }
           />
@@ -161,7 +162,7 @@ export function SettingsTab({
                   </Text>
                 </Flex>
               ) : (
-                <Text size="2" style={{ color: 'var(--gray-11)' }}>-</Text>
+                <Text size="2" style={{ color: 'var(--gray-11)' }}>—</Text>
               )
             }
           />
@@ -175,7 +176,7 @@ export function SettingsTab({
                       month: 'short',
                       year: 'numeric',
                     })
-                  : '-'}
+                  : '—'}
               </Text>
             }
           />
@@ -220,6 +221,8 @@ export function SettingsTab({
               </Text>
             </Flex>
           )}
+
+          <PermissionFilterSetting key={instance._key} instance={instance} />
         </Flex>
       </SectionCard>
 

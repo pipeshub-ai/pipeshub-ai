@@ -23,6 +23,7 @@ from app.config.providers.etcd.etcd3_connection_manager import (
     ConnectionConfig,
     Etcd3ConnectionManager,
 )
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 logger = create_logger("etcd")
@@ -132,8 +133,8 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             username: Optional username for authentication, used only with password
             password: Optional password for authentication, used only with username
         """
-        logger.debug("🔧 Initializing ETCD3 store")
-        logger.debug("📋 Configuration:")
+        logger.debug("Initializing ETCD3 store")
+        logger.debug("Configuration:")
         logger.debug("   - Host: %s", host)
         logger.debug("   - Port: %s", port)
         logger.debug("   - Timeout: %s", timeout)
@@ -159,7 +160,7 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         self._handles = itertools.count(1)
         self._login_lock = asyncio.Lock()
         self._clock: Callable[[], float] = time.monotonic
-        logger.debug("✅ ETCD3 store initialized")
+        logger.debug("ETCD3 store initialized")
 
     @property
     def client(self) -> Optional[etcd3.client]:
@@ -168,9 +169,9 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
 
     async def _get_client(self) -> etcd3.client:
         """Get the ETCD client, ensuring connection is available."""
-        logger.debug("🔄 Getting ETCD client")
+        logger.debug("Getting ETCD client")
         client = await self.connection_manager.get_client()
-        logger.debug("✅ Got ETCD client: %s", client)
+        logger.debug("Got ETCD client: %s", client)
         self._client = client
         return client
 
@@ -258,7 +259,7 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 await self._register_locked(watch, client)
             except Exception as e:
                 if not watch.keep_alive:
-                    logger.error("❌ Could not watch %s on the new etcd client: %s", watch.key, str(e))
+                    logger.error("Could not watch %s on the new etcd client: %s", watch.key, error_text(e))
                     del self._watches[handle]
                     watch.on_response(e)
                     continue
@@ -270,8 +271,8 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 )
                 watch.retry_at = self._clock() + watch.retry_in
                 logger.error(
-                    "❌ Could not watch %s on etcd (%s); trying again in %.0f s",
-                    watch.key, str(e), watch.retry_in,
+                    "Could not watch %s on etcd (%s); trying again in %.0f s",
+                    watch.key, error_text(e), watch.retry_in,
                 )
                 # A dead watch reported its gap when it died; a moved one whose
                 # first registration fails reports it here, once.
@@ -299,7 +300,7 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         try:
             await asyncio.to_thread(watch.client.cancel_watch, watch.watch_id)
         except Exception as e:
-            logger.warning("⚠️ Could not cancel the etcd watch on %s: %s", watch.key, str(e))
+            logger.warning("Could not cancel the etcd watch on %s: %s", watch.key, error_text(e))
 
     async def _add_watch(
         self,
@@ -347,12 +348,12 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
 
     async def create_key(self, key: str, value: T, overwrite: bool = True, ttl: Optional[int] = None) -> bool:
         """Create a new key in etcd."""
-        logger.debug("🔄 Creating key in ETCD: %s", key)
-        logger.debug("📋 TTL: %s seconds", ttl if ttl else "None")
+        logger.debug("Creating key in ETCD: %s", key)
+        logger.debug("TTL: %s seconds", ttl if ttl else "None")
 
         try:
             value_bytes = self._encode(value)
-            logger.debug("📋 Serialized value (%d bytes)", len(value_bytes))
+            logger.debug("Serialized value (%d bytes)", len(value_bytes))
 
             if not overwrite:
                 # One transaction, not get-then-put: with a separate read, every
@@ -367,21 +368,21 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 return bool(created)
 
             # Check if key exists
-            logger.debug("🔍 Checking if key exists")
+            logger.debug("Checking if key exists")
             existing_value = await self._run(lambda c: c.get(key))
 
             if existing_value[0] is not None and not ttl:
-                logger.debug("📋 Key exists, updating value")
+                logger.debug("Key exists, updating value")
                 success = await self._run(lambda c: c.put(key, value_bytes))
             elif ttl:
                 # A plain put on an existing key would drop its expiry (it leaves the old lease).
-                logger.debug("🔄 Writing with a lease of %s seconds", ttl)
+                logger.debug("Writing with a lease of %s seconds", ttl)
                 lease = await self._run(lambda c: c.lease(ttl))
                 success = await self._run(lambda c: c.put(key, value_bytes, lease=lease))
             else:
-                logger.debug("📋 Key doesn't exist, creating new")
+                logger.debug("Key doesn't exist, creating new")
                 if ttl:
-                    logger.debug("🔄 Creating lease with TTL: %s seconds", ttl)
+                    logger.debug("Creating lease with TTL: %s seconds", ttl)
                     lease = await self._run(lambda c: c.lease(ttl))
                     success = await self._run(
                         lambda c: c.put(key, value_bytes, lease=lease)
@@ -389,7 +390,7 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 else:
                     success = await self._run(lambda c: c.put(key, value_bytes))
 
-            logger.debug("✅ Key operation successful: %s", success is not None)
+            logger.debug("Key operation successful: %s", success is not None)
             return success is not None
 
         except Exception as e:
@@ -420,18 +421,18 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
 
     async def get_key(self, key: str, *, raise_on_error: bool = False) -> Optional[T]:
         """Get value for key from etcd."""
-        logger.debug("🔍 Getting key from ETCD: %s", key)
+        logger.debug("Getting key from ETCD: %s", key)
         try:
-            logger.debug("🔄 Executing get operation")
+            logger.debug("Executing get operation")
             result = await self._run(lambda c: c.get(key))
 
             if result[0] is None:
-                logger.debug("⚠️ No value found for key")
+                logger.debug("No value found for key")
                 return None
 
             value_bytes = result[0]
             if not value_bytes:
-                logger.debug("⚠️ Empty value found for key")
+                logger.debug("Empty value found for key")
                 return None
 
             try:
@@ -450,7 +451,7 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 # failed read from this store does.
                 if raise_on_error:
                     raise StoredValueUnreadable("Failed to get key: stored value could not be decoded") from e
-                logger.error("Failed to deserialize value (%d bytes): %s", len(value_bytes), e)
+                logger.error("Failed to deserialize value (%d bytes): %s", len(value_bytes), error_text(e))
                 return None
 
         except StoredValueUnreadable:
@@ -500,9 +501,9 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
 
     async def get_all_keys(self) -> List[str]:
         """Get all keys from etcd."""
-        logger.debug("🔍 Getting all keys from ETCD")
+        logger.debug("Getting all keys from ETCD")
         try:
-            logger.debug("🔄 Executing get_all operation")
+            logger.debug("Executing get_all operation")
             keys = await self._run(lambda c: list(c.get_all()))
             decoded_keys = [key[1].key.decode("utf-8") for key in keys]
             return decoded_keys
@@ -515,10 +516,10 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         callback: Callable[[Optional[T]], None],
         error_callback: Optional[Callable[[Exception], None]] = None,
     ) -> None:
-        logger.debug("🔄 Setting up watch for key: %s", key)
+        logger.debug("Setting up watch for key: %s", key)
 
         def report(error: Exception) -> None:
-            logger.error("❌ Error in watch callback for key %s: %s", key, str(error))
+            logger.error("Error in watch callback for key %s: %s", key, str(error))
             if error_callback:
                 error_callback(error)
 
@@ -537,7 +538,7 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 report(response)
                 return
             for event in response.events:
-                logger.debug("📋 Watch event for key %s: %s", key, type(event).__name__)
+                logger.debug("Watch event for key %s: %s", key, type(event).__name__)
                 try:
                     if isinstance(event, PutEvent):
                         callback(self.deserializer(event.value))
@@ -547,9 +548,9 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                     report(e)
 
         try:
-            logger.debug("🔄 Adding watch callback")
+            logger.debug("Adding watch callback")
             watch_id = await self._add_watch("add_watch_callback", key, watch_callback)
-            logger.debug("✅ Watch setup complete. ID: %s", watch_id)
+            logger.debug("Watch setup complete. ID: %s", watch_id)
             return watch_id
         except Exception as e:
             raise ConnectionError(f"Failed to watch key: {e}") from e
@@ -595,7 +596,7 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 for evt in event.events:
                     callback(evt.key.decode("utf-8"))
             except Exception as e:
-                logger.error("Error in etcd prefix-watch adapter: %s", str(e))
+                logger.error("Error in etcd prefix-watch adapter: %s", error_text(e))
 
         if keys is None:
             return await self._add_watch(
@@ -646,18 +647,18 @@ class Etcd3DistributedKeyValueStore(KeyValueStore[T], Generic[T]):
 
     async def close(self) -> None:
         """Clean up resources and close connection."""
-        logger.debug("🔄 Closing ETCD3 store")
-        logger.debug("📋 Active watchers: %d", len(self._watches))
+        logger.debug("Closing ETCD3 store")
+        logger.debug("Active watchers: %d", len(self._watches))
 
         for handle in list(self._watches):
             try:
-                logger.debug("🔄 Canceling watch: %s", handle)
+                logger.debug("Canceling watch: %s", handle)
                 await self._cancel(handle)
-                logger.debug("✅ Watch canceled successfully")
+                logger.debug("Watch canceled successfully")
             except Exception as e:
-                logger.warning("⚠️ Failed to cancel watch %s: %s", handle, str(e))
+                logger.warning("Failed to cancel watch %s: %s", handle, error_text(e))
 
         self._watches.clear()
-        logger.debug("🔄 Closing connection manager")
+        logger.debug("Closing connection manager")
         await self.connection_manager.close()
-        logger.debug("✅ ETCD3 store closed successfully")
+        logger.debug("ETCD3 store closed successfully")

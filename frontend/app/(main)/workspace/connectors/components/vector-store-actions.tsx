@@ -254,7 +254,7 @@ export function VectorStoreActions() {
 
               <Flex gap="3" justify="end">
                 <Dialog.Close>
-                  <Button variant="soft" color="gray" disabled={isRunning}>
+                  <Button variant="outline" color="gray" disabled={isRunning}>
                     {t('common.cancel', 'Cancel')}
                   </Button>
                 </Dialog.Close>
