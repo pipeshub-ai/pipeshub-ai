@@ -5,6 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from msgraph.generated.models.o_data_errors.main_error import MainError
+from msgraph.generated.models.o_data_errors.o_data_error import ODataError
 
 from app.agents.actions.microsoft.teams.teams import Teams
 from app.agents.actions.microsoft.teams.teams import logger as toolset_logger
@@ -96,4 +98,19 @@ async def test_a_team_that_could_not_be_created_is_not_named(
         answer = await teams.teams_team_create_team({"displayName": TEXT})
     assert not answer.success
     logged_line(caplog.records, logging.ERROR, "Error in teams_team_create_team", "HTTP 409")
+    assert_text_free(caplog.records, *PRIVATE)
+
+
+@pytest.mark.asyncio
+async def test_a_graph_error_is_logged_with_its_code_and_status(
+    teams: TeamsDataSource, caplog: pytest.LogCaptureFixture,
+) -> None:
+    refused = ODataError(response_status_code=403, error=MainError(code="Authorization_RequestDenied", message=TEXT))
+    teams.client.users.get.side_effect = refused
+    with caplog.at_level(logging.DEBUG, logger=logger.name):
+        await teams.teams_get_conversation_with_user(MAIL, minutes=5)
+    logged_line(
+        caplog.records, logging.ERROR, "Error in teams_get_conversation_with_user",
+        "forbidden: Authorization_RequestDenied (ODataError, HTTP 403)",
+    )
     assert_text_free(caplog.records, *PRIVATE)
