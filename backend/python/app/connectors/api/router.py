@@ -3502,7 +3502,10 @@ async def delete_record(
             )
 
         # A collection delete is permanent: the trash only holds what a connector's source deleted.
-        await _schedule_upload_removal(graph_provider, kafka_service, logger, record_id, org_id)
+        # A refused delete schedules nothing: its record stays, so the removal would be retried for a day. The provider
+        # still answers the refusal, in its own words.
+        if await _may_delete_upload(graph_provider, record_id, user_id, org_id):
+            await _schedule_upload_removal(graph_provider, kafka_service, logger, record_id, org_id)
 
         result = await graph_provider.delete_record(
             record_id=record_id,
@@ -3646,6 +3649,27 @@ async def _publish_title_deletes(
             logger.warning("%d of %d record title delete(s) were not accepted by the broker", refused, len(events))
     except Exception as e:
         logger.warning("Record title deletes were not published (%s); the entity index sweep removes them", e)
+
+
+async def _may_delete_upload(
+    graph_provider: IGraphDBProvider, record_id: str, user_id: str, org_id: str
+) -> bool:
+    """Whether ``delete_record`` will let the user delete this upload: OWNER or WRITER of its knowledge base."""
+    kb = await await_or_503(graph_provider._get_kb_context_for_record(record_id))
+    if not kb:
+        # A failed read can also answer None. Going on could then delete the record with no removal scheduled for its
+        # file, so the provider's own refusal is given here.
+        raise HTTPException(
+            status_code=HttpStatusCode.NOT_FOUND.value,
+            detail=f"Knowledge base context not found for record {record_id}",
+        )
+    user = await get_user_or_503(graph_provider, user_id, org_id=org_id)
+    if not user:
+        return False
+    role = await await_or_503(
+        graph_provider.get_user_kb_permission(kb.get("kb_id"), user.get("id") or user.get("_key"), org_id=org_id)
+    )
+    return role in ("OWNER", "WRITER")
 
 
 async def _schedule_upload_removal(

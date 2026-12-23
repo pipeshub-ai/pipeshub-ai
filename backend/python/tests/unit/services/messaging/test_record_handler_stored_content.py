@@ -91,6 +91,7 @@ class TestDeleteStoredDocumentsEvent:
         assert payload["scheduledAt"] == scheduled
         assert payload["reschedules"] == 1
         assert "_retry_tracking_id" not in payload
+        assert sent["key"] == f"kb-1:{scheduled}"  # its own key: removals of one connector do not wait for each other
         assert before + 15 <= payload["_retry_not_before"] <= time.time() + 15
 
     @pytest.mark.asyncio
