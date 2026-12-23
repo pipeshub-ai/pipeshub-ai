@@ -12,6 +12,7 @@ import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { PAGE_PADDING_TOP, usePagePaddingTop } from '@/app/(main)/workspace/components/settings-page-container';
 import { HeaderOverflowMenu } from '@/app/(main)/workspace/components/header-overflow-menu';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import { WorkspaceDocsButton } from '@/app/(main)/workspace/components/workspace-docs-button';
 
 const DEFAULT_ASSISTANT_ID = '__default_assistant__';
@@ -26,6 +27,8 @@ interface BotPageLayoutProps {
   /** The agent list arrived whole, so an agent absent from it is a deleted one. */
   agentsComplete: boolean;
   isLoading: boolean;
+  /** Set when the bots could not be read. */
+  onRetry?: () => void;
   onCreateBot: () => void;
   onRefresh: () => void;
   onManage: (configId: string) => void;
@@ -40,6 +43,7 @@ export function BotPageLayout({
   agents,
   agentsComplete,
   isLoading,
+  onRetry,
   onCreateBot,
   onRefresh,
   onManage,
@@ -98,6 +102,8 @@ export function BotPageLayout({
       {/* ── Content ── */}
       {isLoading ? (
         <CardGridSkeleton columns={{ initial: '1', sm: '2', md: '3', lg: '4' }}  label={t('workspace.bots.loading')} />
+      ) : configs.length === 0 && onRetry ? (
+        <LoadFailed onRetry={onRetry} />
       ) : configs.length === 0 ? (
         <EmptyState onAdd={onCreateBot} />
       ) : (

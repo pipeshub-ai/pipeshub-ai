@@ -3532,6 +3532,7 @@ function KnowledgeBasePageContent() {
           items={isAllRecordsMode ? allRecordsItems : tableItems}
           isLoading={isAllRecordsMode ? isLoadingAllRecordsTable : isLoadingTableData}
           isRefreshing={isRefreshing}
+          keepRows={((isAllRecordsMode ? allRecordsTableData : tableData)?.currentNode?.id ?? null) === searchParams.get('nodeId')}
           error={
             isAllRecordsMode
               ? allRecordsTableError

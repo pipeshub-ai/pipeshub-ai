@@ -72,7 +72,7 @@ const ROW_CONTROLS = 'button, a, input, select, textarea, label, [role="menuitem
  * - Checkbox column for selection; shift-click selects a range, Escape clears
  * - Configurable columns via ColumnConfig[]
  * - Hover state on rows; row actions appear on hover with a mouse and always on touch
- * - A refetch keeps the rows on screen under a thin progress line; the skeleton is for the first load only
+ * - A refetch keeps the rows on screen, dimmed; the skeleton is for a load with no rows to keep
  * - A row click opens the row, but not when it ends a text selection or a drag
  * - At phone width (≤768 px) a list of cards: first column as the title, the rest as label/value lines
  */
@@ -126,11 +126,17 @@ export function EntityDataTable<T>({
   // Read before paint but after hydration, so server and client agree
   useLayoutEffect(() => setWidths(readWidths(storageKey)), [storageKey]);
   const headRef = useRef<HTMLDivElement>(null);
-  /** A column's size: the width a user dragged it to, else its configured width; a filling column keeps filling. */
+  /**
+   * A column's size: the width a user dragged it to, else its configured width; a filling column keeps filling.
+   * In a narrower window than the one it was dragged in, a column gives back what it gained, never more, and the
+   * header and the cells carry the same minimum, so they stay in line.
+   */
   const columnSize = (col: ColumnConfig<T>): { width?: string; minWidth?: string; flex?: string | number } => {
     const w = widths[col.key];
     if (w === undefined) return { width: col.width, minWidth: col.minWidth, flex: col.width ? undefined : 1 };
-    return col.width ? { width: `${w}px`, minWidth: col.minWidth } : { flex: `1 1 ${w}px`, minWidth: col.minWidth };
+    return col.width
+      ? { width: `${w}px`, minWidth: col.minWidth ?? `${Math.min(w, px(col.width) || w)}px` }
+      : { flex: `1 1 ${w}px`, minWidth: col.minWidth ?? `${RESIZE_FLOOR_PX}px` };
   };
   const startResize = (e: React.PointerEvent, index: number) => {
     if (e.button !== 0) return;
@@ -259,10 +265,12 @@ export function EntityDataTable<T>({
     },
   });
 
-  // Every load, first or refetch, shows the shimmer skeleton in place of the rows; no separate spinner.
-  // A refetch keeps the rows on screen while something is selected: bulk actions must not act on rows nobody can see.
-  const showSkeleton = Boolean(isLoading) && selectedIds.size === 0;
-  const rows = showSkeleton ? [] : data;
+  const showSkeleton = Boolean(isLoading) && data.length === 0;
+  // Rows a refetch is about to replace dim, but only once it takes long enough to notice.
+  const reloadingStyle: React.CSSProperties = {
+    opacity: isLoading ? 0.6 : 1,
+    transition: `opacity var(--motion-micro) var(--motion-ease) ${isLoading ? '200ms' : '0ms'}`,
+  };
 
   const bodyStyle: React.CSSProperties = {
     position: 'relative',
@@ -308,8 +316,8 @@ export function EntityDataTable<T>({
               <TableSkeleton rows={6} hasCheckbox={selectable} columns={[{ barWidth: 0.6 }]} hasRowActions={Boolean(renderRowActions)} />
             </Box>
           ) : null}
-          <Box role="list" aria-label={ariaLabel}>
-            {rows.map((item, index) => {
+          <Box role="list" aria-label={ariaLabel} style={reloadingStyle}>
+            {data.map((item, index) => {
               const id = getItemId(item);
               const isSelected = selectedIds.has(id);
               const titleId = `${baseId}-title-${index}`;
@@ -501,8 +509,8 @@ export function EntityDataTable<T>({
           </Box>
         ) : null}
 
-        <Box role="rowgroup">
-        {rows.map((item, index) => {
+        <Box role="rowgroup" style={reloadingStyle}>
+        {data.map((item, index) => {
           const id = getItemId(item);
           const isSelected = selectedIds.has(id);
           const isHovered = hoveredRowId === id;

@@ -52,6 +52,8 @@ function ArchivedChatsPageContent() {
   const isLoadingConversation = useArchivedChatsStore((s) => s.isLoadingConversation);
   const conversationError = useArchivedChatsStore((s) => s.conversationError);
 
+  const loadFailed = useArchivedChatsStore((s) => Boolean(s.listError || s.agentGroupsError));
+
   // Pagination state
   const assistantPagination = useArchivedChatsStore((s) => s.assistantPagination);
   const agentGroupsPagination = useArchivedChatsStore((s) => s.agentGroupsPagination);
@@ -65,10 +67,13 @@ function ArchivedChatsPageContent() {
   const removeConversation = useArchivedChatsStore((s) => s.removeConversation);
   const clearSelection = useArchivedChatsStore((s) => s.clearSelection);
 
+  const loadLists = () => {
+    void loadArchivedConversations();
+    void loadAgentArchivedConversations();
+  };
   // ── On mount: load both assistant and agent archived conversations ─────
   useEffect(() => {
-    loadArchivedConversations();
-    loadAgentArchivedConversations();
+    loadLists();
     return () => clearSelection();
   }, []);
 
@@ -198,6 +203,7 @@ function ArchivedChatsPageContent() {
         agentGroups={agentGroups}
         isLoading={isLoadingList}
         isLoadingAgentGroups={isLoadingAgentGroups}
+        onRetry={loadFailed ? loadLists : undefined}
         selectedConversationId={conversationId}
         selectedAgentKey={agentKey}
         onSelect={handleSelect}

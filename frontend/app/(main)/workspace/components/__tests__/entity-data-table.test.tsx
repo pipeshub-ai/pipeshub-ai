@@ -117,7 +117,7 @@ describe('EntityDataTable at phone width', () => {
 
 /**
  * TABLEBEHAV: desktop rows behave like a product table.
- * TB-1 shift-click selects a range; TB-2 Escape clears; TB-3 a reload shows the skeleton in place of the rows;
+ * TB-1 shift-click selects a range; TB-2 Escape clears; TB-3 a reload keeps the rows on screen;
  * TB-4 select-all is indeterminate when some rows are selected; TB-5 a click that ends a text selection
  * does not open the row.
  */
@@ -141,11 +141,15 @@ describe('EntityDataTable behaviours', () => {
     expect(onSelectionChange).toHaveBeenLastCalledWith(new Set());
   });
 
-  it('TB-3 a reload shows the skeleton in place of the rows, marked busy', () => {
+  it('TB-3 a reload keeps the rows on screen, marked busy; a load with no rows shows the skeleton', () => {
     mockWidth(false);
     renderTable({ isLoading: true });
-    expect(screen.queryByText('Ada Lovelace')).toBeNull();
+    expect(screen.getByText('Ada Lovelace')).toBeTruthy();
+    expect(document.querySelector('.skeleton-shimmer')).toBeNull();
     expect(screen.getByRole('table').getAttribute('aria-busy')).toBe('true');
+    cleanup();
+    renderTable({ isLoading: true, data: [] });
+    expect(document.querySelector('.skeleton-shimmer')).toBeTruthy();
   });
 
   it('TB-4 select-all shows "some" when part of the page is selected', () => {
@@ -197,6 +201,9 @@ describe('column resizing', () => {
     expect(cell('name').style.flex).toBe('1 1 450px');
     expect(cell('role').style.width).toBe('62px');
     expect(cell('joined').style.width).toBe('130px');
+    // In a narrower window a column shrinks no further than this, the header and the cells alike
+    expect(cell('role').style.minWidth).toBe('62px');
+    expect(screen.getAllByRole('row')[1].querySelectorAll<HTMLElement>('[role="cell"]')[2].style.minWidth).toBe('62px');
 
     // Role stops at the 56px floor, however far the pointer goes
     drag(500);

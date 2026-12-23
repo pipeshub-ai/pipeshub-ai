@@ -802,7 +802,8 @@
     "discard": "放弃",
     "showDetails": "查看详情",
     "clearAll": "全部清除",
-    "discardChanges": "放弃更改"
+    "discardChanges": "放弃更改",
+    "loadFailed": "无法加载此内容"
   },
   "units": {
     "bytes": "字节",
@@ -4196,7 +4197,7 @@
         }
       },
       "appliesNote": "更改会在几秒内应用于新的 MCP 请求。",
-      "loadError": "无法加载 MCP 访问设置。请重新加载页面后重试。",
+      "loadError": "无法加载 MCP 访问设置",
       "toasts": {
         "saveSuccess": "MCP 访问设置已保存",
         "saveError": "无法保存 MCP 访问设置"
@@ -6964,7 +6965,7 @@
     "license": {
       "title": "许可证",
       "subtitle": "为此安装安装 Business 许可证密钥，并查看其涵盖的内容。",
-      "loadFailed": "无法加载许可证状态。请刷新页面重试。",
+      "loadFailed": "无法加载许可证状态。",
       "upgradeGrace": "此安装实例会从数据源复制访问权限，这需要许可证密钥。权限同步将保持开启至 {{date}}。请安装包含权限同步、且在该日期仍然有效的密钥以保持开启。",
       "permissionSyncOff": "权限同步已关闭。从数据源复制访问权限的全公司连接器现在仅限其创建者使用。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。",
       "statusTitle": "状态",

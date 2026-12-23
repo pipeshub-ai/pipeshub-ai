@@ -221,7 +221,14 @@ export default function LicensePage() {
 
           {loadFailed && (
             <Callout.Root color="red">
-              <Callout.Text>{t('workspace.license.loadFailed')}</Callout.Text>
+              <Callout.Text>
+                <Flex as="span" align="center" justify="between" gap="3" wrap="wrap">
+                  {t('workspace.license.loadFailed')}
+                  <Button size="1" variant="soft" color="gray" onClick={() => void load()}>
+                    {t('action.tryAgain')}
+                  </Button>
+                </Flex>
+              </Callout.Text>
             </Callout.Root>
           )}
 
