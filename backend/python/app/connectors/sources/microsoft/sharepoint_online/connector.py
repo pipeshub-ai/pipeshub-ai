@@ -38,7 +38,7 @@ from msgraph.generated.models.site import Site
 from msgraph.generated.models.site_page import SitePage
 from msgraph.generated.models.subscription import Subscription
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import NO_CHANGE, ConfigurationService
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -114,11 +114,16 @@ from app.connectors.core.registry.types import (
     ValidationRuleType,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.sources.microsoft.common.account_check import (
+    GroupMemberGrace,
+    withdraw_unconfirmed_accounts,
+)
 from app.connectors.sources.microsoft.common.apps import SharePointOnlineApp
 from app.connectors.sources.microsoft.common.graph_people import source_person
 from app.connectors.sources.microsoft.common.msgraph_client import (
     MSGraphClient,
     RecordUpdate,
+    UserListing,
     list_deleted_users,
 )
 from app.connectors.sources.microsoft.common.sharepoint_permission_scope import (
@@ -196,6 +201,7 @@ from app.sources.client.microsoft.send_safe_middleware import credential_graph_a
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationOutcome, NotificationSeverity, NotificationType
 from app.utils import error_class
+from app.utils.error_class import log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.temp_sweep import (
@@ -830,6 +836,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
         self._reset_permission_caches()
         self._health = SyncHealth()
+        self._group_grace = GroupMemberGrace(self, self.user_sync_point)
         # Emails of accounts the tenant has disabled or deleted, from this run's user list.
         self._inactive_emails: set[str] = set()
         # Emails the user listing showed as active; the only users granted directly while no disabled set is known.
@@ -1243,12 +1250,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
                 # Don't retry on permission errors
                 if any(term in error_str for term in [str(HttpStatusCode.FORBIDDEN.value), "accessdenied", "forbidden"]):
-                    self.logger.error(f"Permission denied on API call (attempt {attempt + 1}): {e}")
+                    log_skipped_part(self.logger, e, f"Permission denied on API call (attempt {attempt + 1}): {e}")
                     return None
 
                 # Don't retry on 404 errors
                 if any(term in error_str for term in [str(HttpStatusCode.NOT_FOUND.value), "notfound"]):
-                    self.logger.error(f"Resource not found on API call (attempt {attempt + 1}): {e}")
+                    log_skipped_part(self.logger, e, f"Resource not found on API call (attempt {attempt + 1}): {e}")
                     return None
 
                 # Don't retry on 400 bad request errors (like invalid hostname)
@@ -1270,7 +1277,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     self.logger.warning(f"⚠️ API call failed (attempt {attempt + 1}/{max_retries + 1}): {e}. Retrying in {wait_time}s...")
                     await asyncio.sleep(wait_time)
                 else:
-                    self.logger.error(f"❌ API call failed after {max_retries + 1} attempts. Last error: {e}")
+                    log_skipped_part(self.logger, e, f"❌ API call failed after {max_retries + 1} attempts. Last error: {e}")
                     self.stats['errors_encountered'] += 1
                     return None
 
@@ -1803,7 +1810,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         if delta_url:
             parsed_url = urllib.parse.urlparse(delta_url)
             if not (parsed_url.scheme == 'https' and parsed_url.hostname == 'graph.microsoft.com'):
-                self.logger.error(f"❌ Invalid delta URL format for drive {drive_id}; starting a full listing")
+                self.logger.warning(f"❌ Invalid delta URL format for drive {drive_id}; starting a full listing")
                 delta_url = None
 
         if await self._drive_root_id(drive_id) is None:
@@ -1852,7 +1859,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     continue
                 # The run's summary names only the first few parts: the library gets its own line.
                 error_class.log_failure(self.logger, "sharepoint.library_changes_unread", e, level=logging.WARNING,
-                                        drive_id=drive_id)
+                                        include_error_text=False, drive_id=drive_id)
                 self._health.skipped(f"changes of library {drive_id}", e)
                 return
 
@@ -2227,7 +2234,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             )
             if outcome is not NotificationOutcome.SENT:
                 return
-        await self.config_service.set_config(path, {**state, "told": now}, keep_in_cache=False)
+
+        def remember(current: object) -> object:
+            # Another run told something else meanwhile: its record stays, and the next run compares against it.
+            return {**state, "told": now} if (current or {}) == state else NO_CHANGE
+
+        await self.config_service.update_config(path, remember, keep_in_cache=False)
 
     async def _keep_unwritten(
         self, external_id: str, found_outside: dict[str, tuple[Record, Ancestry]], below: _ListedBelow,
@@ -2510,7 +2522,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if outcome is not NotificationOutcome.SENT:
                 return False
             told = True
-        await self.config_service.set_config(path, {**state, "not_synced": now}, keep_in_cache=False)
+        await self.config_service.update_config(
+            path, lambda _current: {**state, "not_synced": now}, keep_in_cache=False,
+        )
         return told
 
     @override
@@ -2620,6 +2634,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         # Whether this run's user listing was complete, and the object IDs it named (``_sync_users``).
         self._users_complete = True
         self._listed_user_ids: frozenset[str] = frozenset()
+        # Disabled accounts this run's listing named: not stored as users (``_sync_users``).
+        self._disabled_listed: tuple[AppUser, ...] = ()
         # Under Not in, while a value names nobody and the user listing was cut: every key of the users known. A
         # creator outside them may be the person the value names.
         self._known_creators: frozenset[str] | None = None
@@ -2667,7 +2683,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         applied = await applied_key(self.config_service, self.connector_id)
         if not scope.is_everything:
             kept = await resolved_key(self.config_service, self.connector_id)
-            users = await self._creator_users()
+            users = [*await self._creator_users(), *self._disabled_listed]
             scope = scope.located(users, self._principal_names)
             # The applied mark stands in only where nothing was ever kept (a filter applied before what is resolved
             # was kept on its own); once the filter was cleared, nothing does.
@@ -2835,7 +2851,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if outcome is not NotificationOutcome.SENT:
                 return
         try:
-            await self.config_service.set_config(path, {"told": now, "not_in": scope.exclude}, keep_in_cache=False)
+            await self.config_service.update_config(
+                path, lambda _current: {"told": now, "not_in": scope.exclude}, keep_in_cache=False,
+            )
         except Exception as e:  # told again by the next run, which is the lesser harm
             error_class.log_failure(self.logger, "sharepoint.created_by.notice_unsaved", e, level=logging.WARNING,
                                     include_error_text=False, connector_id=self.connector_id)
@@ -3154,7 +3172,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Error creating file record: {e}")
+            log_skipped_part(self.logger, e, f"❌ Error creating file record: {e}")
             return None
 
     def _pass_drive_date_filters(self, item: DriveItem, filters: FilterCollection | None = None) -> bool:
@@ -3327,7 +3345,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     continue
 
         except Exception as e:
-            self.logger.error(f"❌ Error processing lists for site {site_id}: {e}")
+            log_skipped_part(self.logger, e, f"❌ Error processing lists for site {site_id}: {e}")
 
     def _should_skip_list(self, list_obj: dict, list_name: str) -> bool:
         """
@@ -3413,7 +3431,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Error creating list record: {e}")
+            log_skipped_part(self.logger, e, f"❌ Error creating list record: {e}")
             return None
 
     async def _process_list_items(self, site_id: str, list_id: str) -> AsyncGenerator[Tuple[Record, List[Permission], RecordUpdate], None]:
@@ -3469,7 +3487,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                                     new_permissions=permissions
                                 ))
                         except Exception as item_error:
-                            self.logger.error(f"❌ Error processing list item: {item_error}")
+                            log_skipped_part(self.logger, item_error, f"❌ Error processing list item: {item_error}")
                             continue
 
                     # Handle pagination
@@ -3497,11 +3515,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     page_count += 1
 
                 except Exception as page_error:
-                    self.logger.error(f"❌ Error processing page {page_count + 1} of list items: {page_error}")
+                    log_skipped_part(self.logger, page_error, f"❌ Error processing page {page_count + 1} of list items: {page_error}")
                     break
 
         except Exception as e:
-            self.logger.error(f"❌ Error processing list items for list {list_id}: {e}")
+            log_skipped_part(self.logger, e, f"❌ Error processing list items for list {list_id}: {e}")
 
     async def _create_list_item_record(self, item: ListItem, site_id: str, list_id: str) -> Optional[SharePointListItemRecord]:
         """
@@ -4157,58 +4175,25 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             return None
 
 
-    async def _withdraw_unlisted_app_users(self, listed: list[AppUser]) -> bool:
-        """Take the connector away from stored users (guest accounts included) the complete
-        user read lists disabled, or no longer lists and that Microsoft confirms are gone (a 404
-        on the user itself): a stale listing cannot withdraw anyone unlisted, nor can a failed or
-        throttled read of the user. Only called after a complete read; an empty list withdraws nobody (the
-        directory always has users), and so does a failed read of the stored users.
-        Restoring the account saves the user again.
-
-        Returns whether the listing can be trusted: every stored account it does not list was
-        confirmed gone. An empty listing, a failed read of the stored users, and an unlisted
-        account that was found or whose read failed make it untrusted."""
-        if not listed:
-            return False
+    async def _withdraw_unlisted_app_users(self, listed: UserListing) -> bool:
+        """Take the connector away from stored users (guest accounts included) that are disabled
+        or gone, by this listing or by a read of the account (``withdraw_unconfirmed_accounts``).
+        Enabling or restoring the account saves the user, and the access, again. Returns whether
+        the listing can be trusted."""
         try:
-            stored = await self.data_entities_processor.get_app_user_links(self.connector_id)
+            return await withdraw_unconfirmed_accounts(
+                self, self.user_sync_point, self.msgraph_client.get_user_status,
+                {u.source_user_id for u in listed if u.source_user_id},
+                {u.source_user_id for u in listed if u.source_user_id and u.is_active is False},
+                complete=getattr(listed, "complete", True),
+                health=self._health,
+            )
         except Exception as e:
-            self.logger.error(f"Could not read the stored users; no user loses access this run: {e}")
-            self._health.skipped("stored users", e)
+            # The run goes on to its group and grant rewrites; the listing is not trusted, so nothing else is
+            # taken as withdrawn, and the next sync tries again.
+            log_skipped_part(self.logger, e, f"Withdrawing deleted or disabled accounts failed; tried again next sync: {e}")
+            self._health.skipped("withdrawal of deleted or disabled accounts", e)
             return False
-        # A disabled account ("`true` if the account is enabled; otherwise, `false`", accountEnabled,
-        # https://learn.microsoft.com/en-us/graph/api/resources/user) is withdrawn as in OneDrive: the listing says so.
-        kept = {u.source_user_id for u in listed if u.is_active is not False}
-        disabled = {u.source_user_id for u in listed} - kept
-        gone = []
-        trusted = True
-        for u in stored:
-            if not u.source_user_id or u.source_user_id in kept:
-                continue
-            if u.source_user_id in disabled:
-                gone.append(u)
-                continue
-            try:
-                if await self.msgraph_client.get_user_status(u.source_user_id) != "gone":
-                    trusted = False
-                    continue
-            except Exception as e:
-                self.logger.error(f"Could not confirm user {u.source_user_id} is gone; keeping the access: {e}")
-                self._health.note(e)
-                trusted = False
-                continue
-            gone.append(u)
-        if gone:
-            try:
-                await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone)
-            except Exception as e:
-                # The run goes on to its group and grant rewrites; the listing is not trusted, so nothing else is
-                # taken as withdrawn, and the next sync tries again.
-                self.logger.error(f"Withdrawing deleted or disabled accounts failed; tried again next sync: {e}",
-                                  exc_info=True)
-                self._health.skipped("withdrawal of deleted or disabled accounts", e)
-                return False
-        return trusted
 
     async def _sync_users(self) -> None:
         """Sync the tenant's users, note who is disabled, and rewrite the tenant-wide claim groups.
@@ -4219,7 +4204,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         try:
             users = await self.msgraph_client.get_all_users()
         except Exception as user_error:
-            self.logger.error(f"❌ Error syncing users: {user_error}")
+            self.logger.debug(f"❌ Error syncing users: {user_error}")
             await self.notify(
                 type=NotificationType.CONNECTOR_USER_SYNC_ERROR,
                 severity=NotificationSeverity.ERROR,
@@ -4229,25 +4214,25 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 ),
                 recipient_user_ids=[self.created_by],
             )
+            # A listing that answered nothing vouches for nobody: the stored accounts are read one by one.
+            await self._withdraw_unlisted_app_users(UserListing())
             raise
         # A disabled account is not linked, as in OneDrive: Entra keeps the UPN and the proxy addresses each unique
         # ("These two attributes are required to be unique across all User, Group, or Contact objects",
         # https://learn.microsoft.com/en-us/entra/identity/hybrid/connect/how-to-connect-syncservice-duplicate-attribute-resiliency)
         # but says nothing of one account's mail against another's UPN, and the address here is either. Linked, a
         # disabled account sharing an enabled one's address reads as that address changing hands. Enabled again, it
-        # is linked on the next listing; one linked before is withdrawn after a complete listing.
+        # is linked on the next listing; one linked before is withdrawn by the listing that shows it disabled.
         enabled = [u for u in users if u.is_active is not False]
         if enabled:
             await self.data_entities_processor.on_new_app_users(enabled)
         self._principal_names = dict(getattr(users, "principal_names", None) or {})
         self._users_complete = bool(getattr(users, "complete", True))
         self._listed_user_ids = frozenset(u.source_user_id for u in users if getattr(u, "source_user_id", None))
+        # Not saved, yet still the creator of their files: the Created by filter resolves them too.
+        self._disabled_listed = tuple(u for u in users if u.is_active is False)
         self._confirmed_active_emails = {u.email.lower() for u in users if u.email and u.is_active is not False}
-        if not getattr(users, "complete", True):
-            # A cut listing takes nobody for gone, but an account it lists disabled is withdrawn.
-            await self.data_entities_processor.withdraw_reported_unusable(
-                self.connector_id, {u.source_user_id for u in users if u.is_active is False})
-        trusted = getattr(users, "complete", True) and await self._withdraw_unlisted_app_users(users)
+        trusted = await self._withdraw_unlisted_app_users(users)
         stored = await self.user_sync_point.read_sync_point(INACTIVE_USERS_SYNC_POINT_KEY)
         stored_emails = set((stored or {}).get("emails") or [])
         if trusted:
@@ -4261,7 +4246,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             )
         else:
             # Unknown is not empty: a listing that may be cut or stale replaces no membership and no disabled set.
-            self.logger.warning("User listing is not trusted; no user loses access and the claim groups keep their members this run")
+            self.logger.warning("User listing is not trusted; the claim groups keep their members this run")
             # The accounts a cut listing shows as disabled are disabled; the rest is the last good set. Used this run, never saved.
             self._inactive_emails = stored_emails | {user.email.lower() for user in users if user.email and user.is_active is False}
             self._refresh_all_groups = False
@@ -4382,6 +4367,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             'errors_encountered': 0
         }
         self._health = SyncHealth()
+        # Unloaded until _sync_user_groups: a run that reads no group counts nothing and closes nothing.
+        self._group_grace = GroupMemberGrace(self, self.user_sync_point)
         self._drive_roots = {}
         self._filtered_out_site_ids = set()
         self._unread_site_ids = set()
@@ -4550,11 +4537,14 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
         except SharePointSyncIncomplete:
             raise
-        except Exception as e:
+        except Exception:
             duration = datetime.now() - start_time
-            self.logger.error(f"💥 Critical error in SharePoint connector after {duration}: {e}")
             raise
         finally:
+            try:
+                await self._group_grace.finish()
+            except Exception as e:
+                self.logger.warning(f"Could not save the unread-group-member count or send its notice: {e}")
             if places is not None:
                 _FOLDER_PLACES.reset(places)
 
@@ -4940,7 +4930,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 except FilterSettingsUnavailableError:
                     raise
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             # Update DB only for records that changed at source
@@ -4988,7 +4978,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except FilterSettingsUnavailableError:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking SharePoint record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking SharePoint record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_file_record(
@@ -5076,7 +5066,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except FilterSettingsUnavailableError:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking SharePoint file record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking SharePoint file record {record.id} at source: {e}")
             return None
 
     async def _remove_reindexed_record(self, record: Record) -> tuple[str]:
@@ -5207,7 +5197,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except FilterSettingsUnavailableError:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking SharePoint page record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking SharePoint page record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_list_item_record(
@@ -5267,7 +5257,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             return (list_item_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error checking SharePoint list item record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking SharePoint list item record {record.id} at source: {e}")
             return None
 
     async def get_filter_options(

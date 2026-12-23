@@ -15,9 +15,9 @@ import { useFeatureFlagsStore, selectAgentHarnessOn } from '@/lib/store/feature-
 
 /** Format timestamp to "DD/MM/YYYY, HH:mm:ss" for profile display */
 function formatDateTime(timestampMs?: number): string {
-  if (!timestampMs) return '-';
+  if (!timestampMs) return '—';
   const date = new Date(timestampMs);
-  if (isNaN(date.getTime())) return '-';
+  if (isNaN(date.getTime())) return '—';
 
   const day = String(date.getDate()).padStart(2, '0');
   const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -85,7 +85,7 @@ export function UserProfileSidebar() {
   if (!profileUser) return null;
 
   const isSelf = currentUser?.id === profileUser.id || currentUser?.email === profileUser.email;
-  const displayName = profileUser.name || profileUser.email || '-';
+  const displayName = profileUser.name || profileUser.email || '—';
   const nameWithSuffix = isSelf ? `${displayName} (${t('common.you')})` : displayName;
 
   const status = userStatus(profileUser);
@@ -132,6 +132,7 @@ export function UserProfileSidebar() {
             <Avatar
               size="2"
               variant="soft"
+              src={profileUser.profilePicture}
               fallback={getInitials(displayName)}
               style={{ flexShrink: 0 }}
             />
@@ -140,19 +141,11 @@ export function UserProfileSidebar() {
 
         <ProfileField
           label={t('workspace.users.profile.email')}
-          value={profileUser.email || '-'}
+          value={profileUser.email || '—'}
         />
         <ProfileField
           label={t('workspace.users.profile.role')}
           value={profileUser.role || 'Member'}
-        />
-        <ProfileField
-          label={t('workspace.users.profile.companyDesignation')}
-          value="-"
-        />
-        <ProfileField
-          label={t('workspace.users.profile.teamsCount')}
-          value="-"
         />
         <ProfileField
           label={t('workspace.users.profile.status')}
@@ -162,15 +155,11 @@ export function UserProfileSidebar() {
         {/* An invitation nobody accepted has no activity or join date yet, as in the table. */}
         <ProfileField
           label={t('workspace.users.profile.lastActive')}
-          value={profileUser.hasLoggedIn ? formatDateTime(profileUser.updatedAtTimestamp) : '-'}
+          value={profileUser.lastActiveTimestamp ? formatDateTime(profileUser.lastActiveTimestamp) : '—'}
         />
         <ProfileField
           label={t('workspace.users.profile.dateJoined')}
-          value={profileUser.hasLoggedIn ? formatDateTime(profileUser.createdAtTimestamp) : '-'}
-        />
-        <ProfileField
-          label={t('workspace.users.profile.invitedBy')}
-          value="-"
+          value={profileUser.hasLoggedIn ? formatDateTime(profileUser.createdAtTimestamp) : '—'}
         />
 
         {profileUser.userId && harnessOn && (

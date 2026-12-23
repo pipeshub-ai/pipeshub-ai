@@ -371,6 +371,7 @@ export const bindRetention: HarnessBinder = ({
   dependencies,
   journal,
   logger,
+  runKeys,
 }) => {
   const erasure = dependencies.erasure;
   if (
@@ -428,6 +429,10 @@ export const bindRetention: HarnessBinder = ({
                 }
               : null,
           costLedger: costEraserOf(context.container),
+          erasedRunText: {
+            erasures: createErasureJobStore(),
+            stores: createSessionStoreEraser(journal.cipher, runKeys),
+          },
           principalErasures: principalErasureRunner(
             container,
             erasure,

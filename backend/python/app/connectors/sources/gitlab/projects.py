@@ -10,7 +10,6 @@ Responsibilities:
 
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING, Any
 
 from gitlab.v4.objects import Project
@@ -21,6 +20,7 @@ from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.ee.permission_sync.gitlab import GitLabProjectsPermissionsMixin
 from app.models.entities import RecordGroup, RecordGroupType
 from app.utils import error_class
+from app.utils.error_class import log_skipped_part
 
 from .features import ISSUES, MERGE_REQUESTS, REPOSITORY, ProjectFeatures
 
@@ -100,8 +100,7 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
             except ReconnectRequiredError:
                 raise
             except Exception as e:
-                error_class.log_failure(self.logger, "gitlab.feature_states_failed", e, level=logging.ERROR,
-                                        include_error_text=False, project_id=project_id)
+                error_class.log_skipped_failure(self.logger, "gitlab.feature_states_failed", e, include_error_text=False, project_id=project_id)
                 self.c.note_sync_problem(f"features of project {project_path}: {error_class.failure_reason(e)}")
                 off = set()
             steps = [
@@ -126,9 +125,9 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
                 except ReconnectRequiredError:
                     raise
                 except Exception as e:
-                    self.logger.error(
-                        "Unhandled error syncing %s for project %s (%s); continuing: %s",
-                        step_name, project_id, project_path, e, exc_info=True,
+                    log_skipped_part(
+                        self.logger, e, "Unhandled error syncing %s for project %s (%s); continuing: %s",
+                        step_name, project_id, project_path, e,
                     )
                     self.c.note_sync_problem(f"{step_name} of project {project_path}: {e}")
             if len(self.c.sync_problems) > problems_before:
@@ -186,7 +185,7 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
                 if not project and res.status_code == 404:
                     project = await c.removed_projects.moved_or_remove(pth)
                 if not project:
-                    self.logger.error("Repository not found or inaccessible: %s (%s)", pth, res.error)
+                    self.logger.warning("Repository not found or inaccessible: %s (%s)", pth, res.error)
                     if res.status_code in (403, 404):
                         unreadable.append(pth)
                     if res.status_code != 404:
@@ -202,7 +201,7 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
                     progress_label=f"list_group_projects({gp})",
                 )
                 if not gres.success:
-                    self.logger.error("Could not list projects for group %s: %s", gp, gres.error)
+                    self.logger.warning("Could not list projects for group %s: %s", gp, gres.error)
                     if gres.status_code in (403, 404):
                         unreadable.append(gp)
                     c.note_failed_read(f"projects of group {gp}", gres)
@@ -327,7 +326,7 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
             if not group_res.success or not group_res.data:
                 creator_permission = c.creator_token_view_permission()
                 if creator_permission is None:
-                    self.logger.error(
+                    self.logger.warning(
                         "GitLab group %s not found/inaccessible (%s) and no creator to grant it to "
                         "(no creator identity, or a creator with their own GitLab account); "
                         "child projects will be orphaned in the browse view.",

@@ -1,3 +1,5 @@
+import { bridgeCas } from '../../../helpers/mock-kv-store'
+import { LEGACY_REENCRYPT_FLAG } from '../../../../src/libs/secrets/updateConfig'
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -26,6 +28,7 @@ import {
   getSlackBotConfigs,
   getInternalSlackBotConfigs,
   createSlackBotConfig,
+  requireSlackBotAgent,
   updateSlackBotConfig,
   deleteSlackBotConfig,
   setPlatformSettings,
@@ -158,13 +161,23 @@ function createMockNext(): sinon.SinonStub {
 }
 
 function createMockKeyValueStore(overrides: Record<string, any> = {}): any {
-  return {
+  const kv = {
     get: sinon.stub().resolves(null),
     set: sinon.stub().resolves(),
     delete: sinon.stub().resolves(),
-    compareAndSet: sinon.stub().resolves(true),
     ...overrides,
   }
+  if (overrides.get) {
+    // The startup re-encryption has not run in these tests: its marker is absent, whatever else get() answers.
+    const answer = overrides.get
+    kv.get = sinon
+      .stub()
+      .callsFake((key: string, ...rest: unknown[]) =>
+        key === LEGACY_REENCRYPT_FLAG ? Promise.resolve(null) : answer(key, ...rest),
+      )
+  }
+  // Writes go through updateConfig (a compare-and-set); an override that models its own compareAndSet is kept.
+  return 'compareAndSet' in overrides ? kv : bridgeCas(kv)
 }
 
 function createMockEncryptionService(): any {
@@ -832,9 +845,9 @@ describe('ConfigurationManager Controller', () => {
       await handler(req, res, next)
 
       // UX2: a compare-and-set against what was read (nothing stored yet), never a blind set.
+      // (The double's compareAndSet records through its own set, so only that one call is expected of it.)
       expect(kvs.compareAndSet.calledOnce).to.be.true
       expect(kvs.compareAndSet.firstCall.args[1]).to.equal(null)
-      expect(kvs.set.called).to.be.false
       expect(res.status.calledWith(200)).to.be.true
       expect(res.json.firstCall.args[0].message).to.equal('Platform settings saved')
     })
@@ -983,6 +996,36 @@ describe('ConfigurationManager Controller', () => {
       for (const key of ['ENABLE_AGENT_HARNESS', 'ENABLE_KNOWLEDGE_PUBLICATIONS']) {
         expect(keys).to.not.include(key)
       }
+    })
+
+    it('on PostgreSQL, Compare models is listed with the reason, reported off and cannot be turned on', async () => {
+      const reason = 'Not available yet when PipesHub stores its data in PostgreSQL.'
+      const compareOf = async (env: NodeJS.ProcessEnv) => {
+        const res = createMockResponse()
+        await getAvailablePlatformFeatureFlags(env)(createMockRequest(), res, createMockNext())
+        return res.json.firstCall.args[0].flags.find((f: any) => f.key === 'ENABLE_CHAT_COMPARE')
+      }
+      expect(await compareOf({ DOC_STORE: 'postgres' })).to.include({ unavailableReason: reason })
+      expect(await compareOf({ DOC_STORE: 'mongo' })).to.not.have.any.keys('unavailableReason', 'unavailableOnPostgres')
+
+      const stored = `encrypted:${JSON.stringify({ featureFlags: { ENABLE_CHAT_COMPARE: true } })}`
+      const effectiveOn = async (store: string) => {
+        const res = createMockResponse()
+        await getEffectivePlatformFeatureFlags(
+          createMockKeyValueStore({ get: sinon.stub().resolves(stored) }),
+          undefined,
+          { ...HARNESS_OFF, DOC_STORE: store },
+        )(createMockRequest(), res, createMockNext())
+        return res.json.firstCall.args[0].featureFlags.ENABLE_CHAT_COMPARE
+      }
+      expect(await effectiveOn('mongo')).to.equal(true)
+      expect(await effectiveOn('postgres')).to.equal(false)
+
+      const next = createMockNext()
+      await inRequestOrg(
+        setPlatformSettings(createMockKeyValueStore(), testControlPlane(), { DOC_STORE: 'postgres' }),
+      )(createMockRequest({ body: { featureFlags: { ENABLE_CHAT_COMPARE: true } } }), createMockResponse(), next)
+      expect(next.firstCall.args[0]).to.include({ statusCode: 400, message: reason })
     })
 
     it('marks each harness flag for the Labs Beta badge, and every one defaults off (BETA)', async () => {
@@ -1784,7 +1827,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(kvs.set.calledOnce).to.be.true
+      expect(kvs.compareAndSet.calledOnce).to.be.true
       expect(res.status.calledWith(200)).to.be.true
     })
 
@@ -1799,7 +1842,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(kvs.set.called).to.be.false
+      expect(kvs.compareAndSet.called).to.be.false
       expect(res.status.calledWith(200)).to.be.true
     })
   })
@@ -2069,7 +2112,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(kvs.set.calledOnce).to.be.true
+      expect(kvs.compareAndSet.calledOnce).to.be.true
       expect(res.status.calledWith(200)).to.be.true
     })
   })
@@ -2086,7 +2129,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(kvs.set.calledOnce).to.be.true
+      expect(kvs.compareAndSet.calledOnce).to.be.true
       expect(res.status.calledWith(200)).to.be.true
     })
   })
@@ -2448,12 +2491,12 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(compareAndSetStub.calledOnce).to.be.true
+      // Every attempt compares against the bytes it just read, and every one loses: the save is a 409 (nothing written).
+      expect(compareAndSetStub.callCount).to.be.greaterThan(1)
       expect(compareAndSetStub.firstCall.args[1]).to.equal(encryptedInitial)
-      expect(res.status.calledWith(409)).to.be.true
-      const response = res.json.firstCall.args[0]
-      expect(response.status).to.equal('error')
-      expect(response.message).to.equal('Unable to save changes. Please retry.')
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0]).to.have.property('statusCode', 409)
+      expect(next.firstCall.args[0]).to.have.property('code', 'CONFIG_CONFLICT')
       // The concurrent writer's data must survive untouched -- this is the
       // lost-update bug the CAS check exists to prevent.
       expect(storeValue).to.equal(encryptedAfterConcurrentWrite)
@@ -4409,9 +4452,8 @@ describe('ConfigurationManager Controller', () => {
       return createMockKeyValueStore({ get: sinon.stub().resolves('encrypted:data') })
     }
 
-    // AI model writes go through compare-and-set; count both so a refusal proves nothing was saved.
-    const storeWrites = (kvs: ReturnType<typeof storedModels>): number =>
-      kvs.set.callCount + kvs.compareAndSet.callCount
+    // Every save is a compare-and-set (the double's set() only records what it wrote), so this counts saves.
+    const storeWrites = (kvs: ReturnType<typeof storedModels>): number => kvs.compareAndSet.callCount
 
     const openai: StoredModel = { modelKey: 'k1', isDefault: true, provider: 'openai', configuration: { model: 'text-embedding-3-small' } }
     const local: StoredModel = { modelKey: 'k2', isDefault: false, provider: 'sentenceTransformers', configuration: { model: 'BAAI/bge-small-en-v1.5' } }
@@ -4598,6 +4640,34 @@ describe('ConfigurationManager Controller', () => {
       )
       return { kvs, res }
     }
+
+    it('an edit keeps the flags and context length it does not send, and changes those it does', async () => {
+      stubAiService()
+      const edit = async (sent: Record<string, unknown>) => {
+        const kvs = storedModels([
+          { ...openai, isMultimodal: true, isReasoning: true, contextLength: 8000 } as StoredModel,
+          local,
+        ])
+        const res = createMockResponse()
+        await updateAIModelProvider(kvs, createMockEventService(), appConfig)(
+          createMockRequest({
+            params: { modelType: 'embedding', modelKey: 'k1' },
+            body: { provider: openai.provider, configuration: openai.configuration, ...sent },
+          }),
+          res,
+          createMockNext(),
+        )
+        expect(res.status.calledWith(200)).to.be.true
+        return JSON.parse(mockEncService.encrypt.lastCall.args[0] as string).embedding[0]
+      }
+      const kept = { isDefault: true, isMultimodal: true, isReasoning: true, contextLength: 8000 }
+      expect(await edit({})).to.deep.include(kept)
+      expect(await edit({ isReasoning: false, contextLength: null })).to.deep.include({
+        ...kept,
+        isReasoning: false,
+        contextLength: null,
+      })
+    })
 
     it('gives the plain refusal when the default model being added meets stored vectors', async () => {
       const { kvs, res } = await addAnswering(collectionRefusal)
@@ -5713,7 +5783,7 @@ describe('ConfigurationManager Controller', () => {
       })
     })
 
-    it('stores the body as sent when it has no placeholders', async () => {
+    it('reads the stored settings even with no placeholders (an unreadable value is never saved over), and merges nothing', async () => {
       const kvs = createMockKeyValueStore()
       nock('http://comm-backend:3002').post('/api/v1/mail/updateSmtpConfig').reply(200, {})
 
@@ -5726,6 +5796,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
+      expect(kvs.get.calledOnce).to.be.true
       expect(res.status.calledWith(200)).to.be.true
       const stored = JSON.parse(mockEncService.encrypt.firstCall.args[0])
       expect(stored).to.deep.equal({
@@ -5793,7 +5864,7 @@ describe('ConfigurationManager Controller', () => {
       expect(saved).to.include({ host: 'smtp.new.com', enabled: false })
     })
 
-    it('saves a complete new config even when the stored one cannot be read', async () => {
+    it('does not save over a stored config that cannot be read: 503, nothing written (the replacement is the explicit, audited recovery)', async () => {
       const kvs = createMockKeyValueStore({
         get: sinon.stub().resolves('encrypted:not-json'),
       })
@@ -5806,9 +5877,9 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(next.called).to.be.false
-      expect(res.status.calledWith(200)).to.be.true
-      expect(JSON.parse(mockEncService.encrypt.firstCall.args[0])).to.deep.equal(stored)
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0]?.code).to.equal('CONFIG_UNREADABLE')
+      expect(kvs.set.called).to.be.false
     })
 
     it('turns email off without dropping the settings, and reloads the mail service', async () => {
@@ -5928,6 +5999,39 @@ describe('ConfigurationManager Controller', () => {
       if (!next.called) {
         expect(res.status.calledWith(200)).to.be.true
       }
+    })
+  })
+
+  describe('requireSlackBotAgent', () => {
+    const check = async (body: object, params: object = {}) => {
+      const configs = [{ id: 'b', name: 'B', botToken: 't', signingSecret: 's', agentId: 'linked' }]
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(mockEncService.encrypt(JSON.stringify({ configs }))),
+      })
+      const next = createMockNext()
+      await requireSlackBotAgent(kvs, { aiBackend: 'http://ai' } as any)(
+        createMockRequest({ body, params, headers: { authorization: 'Bearer t' } }), createMockResponse(), next,
+      )
+      expect(next.calledOnce).to.be.true
+      return next.firstCall.args[0]
+    }
+
+    it('refuses an agent the caller cannot open, on its field', async () => {
+      const execute = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 404, data: {} } as any)
+      const error = await check({ agentId: 'gone' })
+      expect(error.statusCode).to.equal(400)
+      expect(error.errors[0].field).to.equal('body.agentId')
+      expect((await check({ agentId: 'gone' }, { configId: 'b' })).statusCode).to.equal(400)
+      execute.resolves({ statusCode: 200, data: {} } as any)
+      expect(await check({ agentId: 'there' })).to.equal(undefined)
+    })
+
+    it('asks nothing for no agent or the one already linked, and says so when it cannot ask', async () => {
+      const execute = sinon.stub(AIServiceCommand.prototype, 'execute').rejects(new Error('down'))
+      expect(await check({ agentId: '' })).to.equal(undefined)
+      expect(await check({ agentId: 'linked' }, { configId: 'b' })).to.equal(undefined)
+      expect(execute.called).to.be.false
+      expect((await check({ agentId: 'other' }, { configId: 'b' })).statusCode).to.equal(503)
     })
   })
 
@@ -9391,6 +9495,19 @@ describe('ConfigurationManager Controller', () => {
       const written = res.write.firstCall.args[0] as string
       expect(written).to.include('event: progress')
       expect(written).to.include('"status":"ready"')
+      expect(res.end.calledOnce).to.be.true
+    })
+
+    it('ends the stream after one event for a model nothing prepared', async () => {
+      nock('http://localhost:8002')
+        .get('/download-progress/BAAI%2Fbge-m3')
+        .reply(200, { model: 'BAAI/bge-m3', status: 'not_found', progress: 0 })
+      const res = createMockSSEResponse()
+
+      await streamEmbeddingDownloadProgress()(createMockSSERequest(), res, createMockNext())
+
+      expect(res.write.calledOnce).to.be.true
+      expect(res.write.firstCall.args[0]).to.include('"status":"not_found"')
       expect(res.end.calledOnce).to.be.true
     })
 

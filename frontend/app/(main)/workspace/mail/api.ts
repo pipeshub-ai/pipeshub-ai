@@ -20,13 +20,9 @@ export const SmtpApi = {
    * Returns the current SMTP configuration, or an empty object if not yet set.
    */
   async getSmtpConfig(): Promise<SmtpConfig | null> {
-    try {
-      const { data } = await apiClient.get<SmtpConfig>(SMTP_URL);
-      if (!data || (!data.host && !data.inherited)) return null;
-      return data;
-    } catch {
-      return null;
-    }
+    // A failed read throws: it is not "not configured", and the page must not offer a save over it.
+    const { data } = await apiClient.get<SmtpConfig>(SMTP_URL);
+    return data?.host || data?.inherited ? data : null;
   },
 
   /** Stored SMTP config with real values instead of placeholders. Only where the deployment allows it. */
@@ -37,10 +33,11 @@ export const SmtpApi = {
 
   /**
    * POST /api/v1/configurationManager/smtpConfig
-   * Creates or updates the SMTP configuration.
+   * Creates or updates the SMTP configuration. `replaceUnreadable` is the explicit recovery from stored settings that
+   * cannot be read: the server accepts it only from an admin session with every secret field supplied fresh.
    */
-  async saveSmtpConfig(payload: SmtpConfig): Promise<void> {
-    await apiClient.post(SMTP_URL, payload);
+  async saveSmtpConfig(payload: SmtpConfig, options: { replaceUnreadable?: boolean } = {}): Promise<void> {
+    await apiClient.post(SMTP_URL, options.replaceUnreadable ? { ...payload, replaceUnreadable: true } : payload);
   },
 
   /** DELETE /api/v1/configurationManager/smtpConfig — admin only. */

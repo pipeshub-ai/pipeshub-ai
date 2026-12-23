@@ -1,7 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
 import multer from 'multer';
 import { Logger } from '../services/logger.service';
-import { BaseError, ErrorMetadata, withCause } from '../errors/base.error';
+import {
+  BaseError,
+  ErrorMetadata,
+  logMessageOf,
+  withCause,
+} from '../errors/base.error';
 import {
   REASON_CODE_PATTERN,
   unansweredCallError,
@@ -28,6 +33,7 @@ import {
 import { INVALID_PATH_SEGMENT_MESSAGE } from './safe-path-params.middleware';
 import { refusalReason } from '../services/audit';
 import { isMultipartParseError, isUploadLimit } from '../utils/multer.utils';
+import { redactSecretsInText } from '../utils/log-redaction.utils';
 
 /**
  * What a reader is told when the failure is in PipesHub's own plumbing (a
@@ -130,6 +136,8 @@ const omitAccessNotices = (
 };
 
 const MAX_RELAYED_REASON_CHARS = 300;
+// About a sentence: what the Slack preview has room for after the fields before it.
+const SHORT_MESSAGE_MAX = 160;
 
 /**
  * The cookie that carries the one-time code of a browser SAML sign-in to its exchange route. Named here, not imported
@@ -268,6 +276,19 @@ export class ErrorMiddleware {
     }
   }
 
+  /**
+   * Why, on the line itself: Slack's preview shows only the first characters, and the full error is further on. A
+   * message written for the reader that names people (`withLogMessage`) gives its fixed log sentence instead.
+   */
+  private static shortMessage(error: Error): string | undefined {
+    const message = logMessageOf(error) ?? error.message;
+    if (typeof message !== 'string' || message === '') return undefined;
+    const text = redactSecretsInText(message).replace(/\s+/g, ' ').trim();
+    return text.length > SHORT_MESSAGE_MAX
+      ? `${text.slice(0, SHORT_MESSAGE_MAX - 1)}…`
+      : text;
+  }
+
   private static writeRequestError(
     error: Error,
     req: Request,
@@ -301,6 +322,7 @@ export class ErrorMiddleware {
       status,
       error_class: errorClass,
       error_type: error.name,
+      error_message: this.shortMessage(error),
       outcome: 'failure',
       event_name: 'http.request.error',
       error,

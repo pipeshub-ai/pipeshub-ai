@@ -48,10 +48,10 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.models.entities import Record
+from app.models.entities import Record, shown_weburl
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.not_indexed import is_not_indexed
 
 from .catalog import ConnectorCatalog, ConnectorInfo
@@ -209,7 +209,7 @@ def _record_to_match(
             name=record.get("recordName") or record.get("name") or "",
             record_type=record.get("recordType"),
             connector_name=record.get("connectorName"),
-            web_url=record.get("webUrl"),
+            web_url=shown_weburl(record),
             indexing_status=_lookup_status(
                 record.get("indexingStatus"), record.get("isFile"), record.get("mimeType"),
             ),
@@ -370,8 +370,8 @@ class RecordResolver:
                     match.record_type = node.get("recordType")
                 if not match.connector_name:
                     match.connector_name = node.get("connector")
-                if not match.web_url:
-                    match.web_url = node.get("webUrl")
+                if "webUrl" in node:  # the node's link honours the hide flag on every store; a URL-index row's does not
+                    match.web_url = node["webUrl"]
                 if not match.name:
                     match.name = node.get("name", "")
                 gated.append(match)
@@ -510,7 +510,7 @@ class RecordResolver:
         try:
             rec = await self._graph.get_record_by_id(record_id)
         except Exception as exc:
-            logger.debug("_by_record_id(%r): %s", record_id, exc)
+            logger.debug("_by_record_id(%r): %s", record_id, error_text(exc))
             return []
         # A provider answers a ``Record``; a dict row (its raw form) is held to the catalog the same way.
         connector_id = rec.connector_id if isinstance(rec, Record) else rec.get("connectorId") if isinstance(rec, dict) else None
@@ -568,7 +568,7 @@ class RecordResolver:
         try:
             typed = await self._graph.get_record_by_id(rec.id)
         except Exception as exc:
-            logger.debug("_typed(%r): %s", rec.id, exc)
+            logger.debug("_typed(%r): %s", rec.id, error_text(exc))
             return rec
         return typed if isinstance(typed, Record) and typed.id == rec.id else rec
 
@@ -623,7 +623,7 @@ class RecordResolver:
             try:
                 rows = await self._graph.get_records_by_weburls([url], self._org_id, per_address=_WEBURL_MATCH_LIMIT)
             except Exception as exc:
-                logger.debug("_by_weburl(%r): %s", url, exc)
+                logger.debug("_by_weburl(%r): %s", url, error_text(exc))
                 continue
             found = await gather_with_concurrency(
                 GRAPH_FANOUT_CONCURRENCY,
@@ -652,7 +652,7 @@ class RecordResolver:
             doc = await self._graph.get_document(record_id, CollectionNames.RECORDS.value)
             base = Record.from_arango_base_record(doc) if doc else None
         except Exception as exc:
-            logger.debug("_weburl_match(%r): %s", record_id, exc)
+            logger.debug("_weburl_match(%r): %s", record_id, error_text(exc))
         if base is not None and base.id == record_id:
             return _record_to_match(base, weburl, self._frontend_url)
         return _record_to_match(row, weburl, self._frontend_url)

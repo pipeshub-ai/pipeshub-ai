@@ -20,6 +20,7 @@ import type {
 import { getConversationRepository } from '../../conversation';
 import { getNotificationRepository } from '../../notification';
 import { getOutboxRepository } from '../../outbox';
+import { CONVERSATION_CHANGES_TOPIC } from '../../conversation/changes';
 import { inBoundOrgUnit } from '../durable-transaction/bound-org';
 import { PgPolicyStore } from '../../../../modules/control-plane';
 import { runFromDocument } from '../execution/document';
@@ -556,6 +557,16 @@ export class PgOrgData implements OrgDataStore<Tx> {
       for (;;) {
         const removed = await getOutboxRepository().eraseDeliveredForOrg(
           orgId,
+          ORG_BATCH,
+        );
+        if (removed === 0) break;
+        add('outbox', removed);
+      }
+      // The org's conversation change rows go too, delivered or not: they name only its own conversations.
+      for (;;) {
+        const removed = await getOutboxRepository().eraseTopicForOrg(
+          orgId,
+          CONVERSATION_CHANGES_TOPIC,
           ORG_BATCH,
         );
         if (removed === 0) break;

@@ -202,7 +202,9 @@ for (const bin of pgBins()) {
           JSON.stringify({ orgFilter: null, orgs: [{ orgId: mine }, { orgId: theirs }] }),
         ]);
         const counts = await boundStore(new PgOrgData()).eraseStores(mine);
-        expect(counts).to.deep.include({ session_events: 1, session_erasures: 1, chat_sessions: 1, chat_messages: 1, notifications: 1, outbox: 1 });
+        // outbox: the delivered dispatch, and the conversation's two change rows, still pending: its first message's, and its
+        // discard's (this erasure discards it before it erases the org's change rows).
+        expect(counts).to.deep.include({ session_events: 1, session_erasures: 1, chat_sessions: 1, chat_messages: 1, notifications: 1, outbox: 3 });
         for (const table of Object.keys(PG_ORG_TABLE_COVERAGE).filter((t) => PG_ORG_TABLE_COVERAGE[t] === 'org_stores')) {
           const [row] = await sql<{ n: number }>(`SELECT count(*)::int AS n FROM harness.${table} WHERE org_id = $1`, [mine]);
           expect(row!.n, table).to.equal(0);
@@ -213,9 +215,14 @@ for (const bin of pgBins()) {
         expect(await sql(`SELECT 1 FROM harness.session_erasures WHERE org_id = $1`, [theirs])).to.have.length(1);
         expect(await sql(`SELECT 1 FROM platform.notifications WHERE org_id = $1`, [mine])).to.deep.equal([]);
         expect(await sql(`SELECT 1 FROM platform.notifications WHERE org_id = $1`, [theirs])).to.have.length(1);
-        // WP114-FU-OUTBOX: the org's delivered events go; its own deletion event, still on its way, is left to go out.
+        // WP114-FU-OUTBOX: the org's delivered events go; its own deletion event, still on its way, is left to go out. Its
+        // conversation change rows go whatever their state: they name only the org's own conversations.
         expect(await sql(`SELECT msg_key FROM platform.outbox WHERE org_id = $1`, [mine])).to.deep.equal([{ msg_key: 'orgDeleted' }]);
-        expect(await sql(`SELECT 1 FROM platform.outbox WHERE org_id = $1`, [theirs])).to.have.length(2);
+        expect(await sql(`SELECT topic FROM platform.outbox WHERE org_id = $1 ORDER BY topic`, [theirs])).to.deep.equal([
+          { topic: 'agent-run-events' },
+          { topic: 'conversation-changes' },
+          { topic: 'entity-events' },
+        ]);
         const plans = await sql<{ digest: string; doc: { orgs: Array<{ orgId: string }> } }>(
           `SELECT digest, doc FROM harness.erasure_backfill_plans ORDER BY digest`,
         );

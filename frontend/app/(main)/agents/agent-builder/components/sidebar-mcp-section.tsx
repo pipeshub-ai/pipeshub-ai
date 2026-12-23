@@ -203,7 +203,7 @@ export function AgentBuilderMcpSection(props: {
             badge={grantable === null ? null : <CapabilityBadge item={grantable.get(entry._id)} />}
           >
             {shownTools.length === 0 ? (
-              <Text size="1" style={{ color: 'var(--slate-11)', fontStyle: 'italic', padding: '4px 8px' }}>
+              <Text size="1" style={{ color: 'var(--slate-11)', padding: '4px 8px' }}>
                 {t('agentBuilder.noToolsSelected')}
               </Text>
             ) : (

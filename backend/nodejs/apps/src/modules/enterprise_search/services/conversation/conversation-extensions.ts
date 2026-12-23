@@ -22,11 +22,13 @@ import {
 import { IConversationSharing } from './sharing/conversation-sharing';
 import { TurnExtension } from './turn/turn-extension';
 import { ProjectUpdateExtension } from '../../../projects/services/project.service';
+import type { IProject } from '../../../projects/types/project.interfaces';
 import { defaultTurnExtension } from './turn/default-turn-extension';
 import { schemaExtensions } from '../../../../edition-schemas';
 import { defaultListSelect } from '../../schema/schema-extensions';
 import type { EditionSessionUpdate } from '../../../../libs/repositories/conversation';
 import type { Tx } from '../../../../libs/repositories/uow';
+import { tellSharedUsersOnceDeleted } from './sharing/shared-chat-notices';
 
 /** What the AI backend is told about one earlier tool call. */
 export interface PreviousToolResult {
@@ -210,6 +212,27 @@ export interface ConversationForkEvent {
   artifacts: number;
 }
 
+/** A project delete that committed, with the chats it deleted. */
+export interface ProjectChatsDeletedEvent {
+  orgId: string;
+  projectId: string;
+  /** The project's name when it was deleted. */
+  projectName: string;
+  /** Who deleted it. */
+  deletedBy: string;
+  /**
+   * The chats the delete itself took (none deleted before it, none moved out of the project before it); never empty.
+   * On MongoDB without a transaction, two deletes of the same project by the same user in the same millisecond that each
+   * take some chats can both report the chats of both, so a consumer must be idempotent per chat id.
+   */
+  chatIds: readonly string[];
+  /**
+   * Who could open the project just before the delete, as `ProjectService.computeRole` reads it: its owner, its members
+   * and its visibility. Nobody can open it once it is deleted, so this is the only record of that.
+   */
+  access: Pick<IProject, 'userId' | 'members' | 'visibility'>;
+}
+
 /** Things that happened to a conversation, for an extension that reacts to them. */
 export interface ConversationEventsExtension {
   /** Fire and forget; never throws. */
@@ -231,6 +254,12 @@ export interface ConversationEventsExtension {
     req: AuthenticatedUserRequest,
     fork: ConversationForkEvent,
   ): Promise<void>;
+  /**
+   * After a project delete commits, once, with the chats it deleted; not when the delete fails, finds the project
+   * already deleted, or took no chat. The delete stands whether this fails or not. In the rare case `chatIds` describes,
+   * two calls can carry overlapping ids: handle each chat id idempotently.
+   */
+  chatsDeletedWithProject(event: ProjectChatsDeletedEvent): Promise<void>;
 }
 
 /** A chat's project and whether it is visible to that project's members, as stored. */
@@ -257,6 +286,18 @@ export interface ConversationAclExtension {
     after: ProjectPlacement,
     now: Date,
   ): ProjectPlacementFields;
+  /**
+   * Takes an agent chat out of its project for the start-up move-out, as an unlink (`projectId: null`) does: the project
+   * link and placement fields cleared, its `rev` and access version moved, only while it is still a live agent chat in
+   * `projectId`. True when it wrote. Without it the move-out writes `versionBump` and `projectPlacement` as
+   * document-store updates (`moveAgentSessionOutOfProject`).
+   */
+  moveAgentChatOutOfProject?(session: {
+    orgId: string;
+    id: string;
+    projectId: string;
+    projectVisibility?: 'private' | 'project';
+  }): Promise<boolean>;
 }
 
 /** What a project update needs besides the shared settings. */
@@ -413,6 +454,23 @@ export const ownersRunFailures = <T extends object>(
   return shown as T;
 };
 
+/** Who a chat is shared with, and at what level, is its owner's to see: anyone else's row carries no `sharedWith`. */
+export const ownersRecipients = <T extends object>(
+  row: T,
+  viewerId: string,
+): T => {
+  const fields = row as T & {
+    initiator?: unknown;
+    userId?: unknown;
+    sharedWith?: unknown;
+  };
+  const owner = idText(fields.userId) ?? idText(fields.initiator);
+  if (owner === viewerId || !('sharedWith' in fields)) return row;
+  const shown: Record<string, unknown> = { ...fields };
+  delete shown['sharedWith'];
+  return shown as T;
+};
+
 const defaults = (): ConversationExtensions => ({
   turns: defaultTurnExtension,
   views: {
@@ -429,7 +487,7 @@ const defaults = (): ConversationExtensions => ({
     select: () => defaultListSelect(schemaExtensions),
     accessViews: () => Promise.resolve(new Map()),
     rowDecorator: () => Promise.resolve((row) => row),
-    redactRecipients: (_ctx, row) => row,
+    redactRecipients: (ctx, row) => ownersRecipients(row, ctx.caller.userId),
     archivedStateFilter: () => undefined,
     ownArchivedClause: () => undefined,
   },
@@ -450,9 +508,13 @@ const defaults = (): ConversationExtensions => ({
   history: { toolResult: () => undefined },
   events: {
     turnCompleted: () => Promise.resolve(),
-    conversationDeleted: () => Promise.resolve(),
+    conversationDeleted: (req, grant) => {
+      tellSharedUsersOnceDeleted(req, grant.session);
+      return Promise.resolve();
+    },
     conversationRenamed: () => Promise.resolve(),
     conversationForked: () => Promise.resolve(),
+    chatsDeletedWithProject: () => Promise.resolve(),
   },
   acl: {
     versionBump: () => ({}),
@@ -489,6 +551,18 @@ let current: ConversationExtensions | undefined;
 export function conversationExtensions(): ConversationExtensions {
   current ??= defaults();
   return current;
+}
+
+/**
+ * Whether the stream relay forwards a custom AI-backend event the shared list does not name: one the turn extension
+ * stores as a card, or one its client acts on.
+ */
+export function extensionRelays(eventName: string): boolean {
+  const { turns } = conversationExtensions();
+  return (
+    turns.toolCardFor(eventName) !== undefined ||
+    turns.relayedCustomEvents.has(eventName)
+  );
 }
 
 /** Replaces the given areas; `undefined` restores every default. */

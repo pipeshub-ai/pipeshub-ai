@@ -22,6 +22,9 @@ export const VECTOR_STORE_REBUILD_AVAILABLE = true;
  */
 export const REMOVED_SIGN_IN_METHODS: readonly string[] = ['oauth'];
 
+/** Sign-in methods a saved policy may name but no sign-in flow of this edition implements; a new policy can't name one. */
+export const UNSUPPORTED_SIGN_IN_METHODS: readonly string[] = ['github'];
+
 /** Sign-in methods this edition offers under another name. */
 export const RENAMED_SIGN_IN_METHODS: Readonly<Record<string, string>> = {
   azureAd: 'microsoft',
@@ -144,6 +147,17 @@ export const EDITION_INTERNAL_ROUTE_NAMESPACES: readonly string[] = [];
 export function checkStartup(): void {
   return;
 }
+
+/**
+ * Platform feature flags this build defines beyond the shared registry's
+ * `featureFlags`, each with its safe value (what enforcement uses while the
+ * stored platform settings cannot be read). Merged by `flagSafeValue` in
+ * `libs/secrets/secretKeys`; a flag the shared registry lists is refused there.
+ * Here there are none.
+ */
+export const EXTRA_FEATURE_FLAG_SAFE_VALUES: Readonly<
+  Record<string, { safe: boolean | 'refuse' }>
+> = {};
 
 /**
  * The edition this build stamps on an empty store at start-up (`enforceDataEdition`, libs/config/data-edition.ts).
