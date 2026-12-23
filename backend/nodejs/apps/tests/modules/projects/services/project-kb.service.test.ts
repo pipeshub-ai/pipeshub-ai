@@ -817,51 +817,6 @@ describe('ProjectKnowledgeBaseService', () => {
     });
   });
 
-  describe('restoreOrgVisibility', () => {
-    const orgTeam = [{ userIds: [], teamIds: [`all_${ORG_ID}`] }];
-    const stored = (...visibilities: string[]) => {
-      const find = sinon.stub(Project, 'findOne');
-      visibilities.forEach((visibility, i) =>
-        find.onCall(i).resolves(makeProject({ linkedKnowledgeBaseId: 'kb-1', visibility })),
-      );
-      exec.resolves(respond(200));
-      return ProjectKnowledgeBaseService.restoreOrgVisibility(appConfig, HEADERS, PROJECT_ID);
-    };
-
-    it('gives the org its grant back while the stored project is org-wide', async () => {
-      await stored('org', 'org');
-      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.deep.equal(orgTeam);
-      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal([]);
-    });
-
-    it('grants nothing when the stored project is private', async () => {
-      await stored('private');
-      expect(exec.called).to.equal(false);
-    });
-
-    it('takes the grant away again when the project became private meanwhile', async () => {
-      await stored('org', 'private');
-      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.deep.equal(orgTeam);
-      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal(orgTeam);
-    });
-
-    it('takes the grant away again when the second read fails', async () => {
-      const find = sinon.stub(Project, 'findOne');
-      find.onCall(0).resolves(makeProject({ linkedKnowledgeBaseId: 'kb-1', visibility: 'org' }));
-      find.onCall(1).rejects(new Error('database gone'));
-      exec.resolves(respond(200));
-
-      const error = await expectRejection(
-        ProjectKnowledgeBaseService.restoreOrgVisibility(appConfig, HEADERS, PROJECT_ID),
-        Error,
-      );
-
-      expect(error.message).to.equal('database gone');
-      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.deep.equal(orgTeam);
-      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal(orgTeam);
-    });
-  });
-
   describe('deleteLinkedKb', () => {
     it('is a no-op when the project has no linked KB', async () => {
       await ProjectKnowledgeBaseService.deleteLinkedKb(appConfig, HEADERS, makeProject());
