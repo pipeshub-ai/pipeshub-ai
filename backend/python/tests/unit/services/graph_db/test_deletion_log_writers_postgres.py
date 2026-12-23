@@ -11,7 +11,7 @@ from pathlib import Path
 from app.services.graph_db.deletion_log import LOGGED_COLLECTIONS
 
 PY = Path(__file__).resolve().parents[4]
-MIGRATION = PY.parent / "db" / "versions" / "graph" / "0044_deletion_log.sql"
+MIGRATION = PY.parent / "db" / "versions" / "graph" / "0046_deletion_log.sql"
 POSTGRES = PY / "app" / "services" / "graph_db" / "postgres"
 
 
@@ -50,7 +50,7 @@ def test_every_purge_unit_writes_its_scope_row() -> None:
     assert "await _purge_scope(tx, org, SCOPE_ORG, None)" in org_page
 
 
-ATTR_REV_MIGRATION = PY.parent / "db" / "versions" / "graph" / "0043_record_attr_rev.sql"
+ATTR_REV_MIGRATION = PY.parent / "db" / "versions" / "graph" / "0045_record_attr_rev.sql"
 
 
 def test_the_trigger_writes_only_while_the_release_switch_is_on() -> None:

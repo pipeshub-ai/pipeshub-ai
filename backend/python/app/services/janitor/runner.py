@@ -19,6 +19,7 @@ from app.services.janitor.settings import (
 )
 from app.services.janitor.state import AttemptLedger, TaskState, load_state, save_state
 from app.services.janitor.task import BatchResult, JanitorContext
+from app.utils.error_class import error_text, log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -138,7 +139,7 @@ class JanitorRunner:
         try:
             lock = await self._lock(task)
         except Exception as exc:
-            self.logger.warning("Janitor %s skipped this tick; its lease is not available: %s", task.name, exc)
+            self.logger.warning("Janitor %s skipped this tick; its lease is not available: %s", task.name, error_text(exc))
             platform_events.emit("janitor.task.ran", task=task.name, outcome=Outcome.NOT_LEADER)
             return Outcome.NOT_LEADER
         if not await lock.try_acquire():
@@ -264,9 +265,10 @@ class JanitorRunner:
         state.last_counts = dict(counts)
         backoff_ms = min(interval_ms, BACKOFF_BASE_SECONDS * 1000 * 2 ** state.consecutive_failures)
         state.next_at = self._now_ms() + int(backoff_ms)
-        self.logger.error(
-            "Janitor %s batch failed (%d in a row); it resumes from its cursor: %s",
-            task.name, state.consecutive_failures, exc, exc_info=exc,
+        # It resumes from its cursor: an outage is a WARNING on each tick, our own bug an ERROR.
+        log_failure(
+            self.logger, "janitor.batch_failed", exc, include_error_text=False,
+            janitor_task=task.name, consecutive=state.consecutive_failures,
         )
         await self._save(task, state)
         return Outcome.FAILED
@@ -289,8 +291,8 @@ class JanitorRunner:
                         await self.tick(task)
                     except asyncio.CancelledError:
                         raise
-                    except Exception:
-                        self.logger.exception("Janitor %s tick failed", task.name)
+                    except Exception as e:
+                        log_failure(self.logger, "janitor.tick_failed", e, include_error_text=False, janitor_task=task.name)
                         platform_events.emit("janitor.task.ran", task=task.name, outcome=Outcome.FAILED)
                 await self.sleep(tick_seconds)
         finally:
@@ -299,7 +301,7 @@ class JanitorRunner:
                     await lock.release()
                     await lock.close()
                 except Exception as exc:
-                    self.logger.debug("Janitor lease close failed: %s", exc)
+                    self.logger.debug("Janitor lease close failed: %s", error_text(exc))
 
 
 def janitor_disabled() -> bool:

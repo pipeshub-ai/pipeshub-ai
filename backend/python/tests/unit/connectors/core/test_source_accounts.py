@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import json
 import logging
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -29,6 +30,7 @@ from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync
 from app.core.org_context import for_org
 from app.models.entities import AppUser
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.settle import settle
 
 CONNECTOR = "c1"
@@ -1492,3 +1494,328 @@ async def test_a_change_to_an_empty_marker_between_the_read_and_the_save_is_stil
     await _admit(directory, accounts, [_user("ana@x.com", "ana-oid")])
     assert answers[0] is False and answers[-1] is True
     assert config.saved[key]["version"] not in (None, "theirs")
+
+
+@pytest.mark.asyncio
+async def test_a_second_id_noted_for_the_new_holder_passes_its_grants_and_never_the_old_accounts(world) -> None:
+    """Google Drive names a grantee by its permissionId, not the Directory id users are listed with."""
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("ana@x.com", "old-oid"), _user("bo@x.com", "bo-oid")])
+    await _admit(directory, accounts, [_user("ana@x.com", "new-oid"), _user("bo@x.com", "bo-oid")])
+
+    await accounts.note_other_ids([
+        ("Ana@x.com", "new-oid", "perm-new"),
+        ("bo@x.com", "bo-oid", "perm-bo"),          # never re-used: nothing to keep
+        ("ana@x.com", "old-oid", "perm-old"),       # not the account holding it now: ignored
+    ])
+    await accounts.ensure_loaded()
+
+    assert accounts.holds("ana@x.com", "perm-new") and accounts.holds("ana@x.com", "new-oid")
+    assert not accounts.holds("ana@x.com", "perm-old") and not accounts.holds("ana@x.com", "old-oid")
+    assert not accounts.holds("ana@x.com", None)
+    assert _saved(config)["other"] == {"ana@x.com": {"new-oid": "perm-new"}}
+
+    restarted = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    await restarted.ensure_loaded(["ana@x.com"])
+    assert restarted.holds("ana@x.com", "perm-new")
+
+
+@pytest.mark.asyncio
+async def test_a_second_holders_id_is_noted_after_the_first_holders_was_saved() -> None:
+    """The read value is the compare-and-set's expected value, so noting one more holder's id at an address that already
+    has one must not change that value in place: a store that returns a fresh copy on each read would never match."""
+    directory = _Directory()
+    config = InMemoryConfigService()
+    accounts = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    await _admit(directory, accounts, [_user("dave@x.com", "gone")])
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-a"), _user("dave@x.com", "acc-b")])
+    await accounts.note_other_ids([("dave@x.com", "acc-a", "perm-a")])
+
+    await accounts.note_other_ids([("dave@x.com", "acc-b", "perm-b")])
+
+    assert config.values[source_accounts_key(CONNECTOR, _bucket("dave@x.com"))]["other"] == {
+        "dave@x.com": {"acc-a": "perm-a", "acc-b": "perm-b"}}
+
+
+@pytest.mark.asyncio
+async def test_with_several_holders_an_id_reaches_exactly_the_holder_it_names(world) -> None:
+    """Two live accounts took an address over together: a grant naming one of them, by its listed id or its noted second
+    id, reaches that account; a grant naming neither (or only the address) cannot be told apart and fails closed."""
+    directory, accounts, _ = world
+    await _admit(directory, accounts, [_user("dave@x.com", "gone")])
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-a"), _user("dave@x.com", "acc-b")])
+    await accounts.note_other_ids([("dave@x.com", "acc-a", "perm-a"), ("dave@x.com", "acc-b", "perm-b")])
+    await accounts.ensure_loaded()
+
+    assert accounts.holder_ids("dave@x.com") == {"acc-a", "acc-b"}
+    for granted in ("acc-a", "acc-b", "perm-a", "perm-b"):
+        assert accounts.holds("dave@x.com", granted), granted
+    for refused in ("gone", "perm-gone", None):
+        assert not accounts.holds("dave@x.com", refused), refused
+
+
+@pytest.mark.asyncio
+async def test_a_second_id_two_holders_were_noted_with_is_ambiguous_and_fails_closed(world) -> None:
+    directory, accounts, _ = world
+    await _admit(directory, accounts, [_user("dave@x.com", "gone")])
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-a"), _user("dave@x.com", "acc-b")])
+    await accounts.note_other_ids([("dave@x.com", "acc-a", "perm-x"), ("dave@x.com", "acc-b", "perm-x")])
+    await accounts.ensure_loaded()
+
+    assert not accounts.holds("dave@x.com", "perm-x")
+    assert accounts.holds("dave@x.com", "acc-a") and accounts.holds("dave@x.com", "acc-b")
+
+
+@pytest.mark.asyncio
+async def test_a_second_id_stops_passing_once_its_account_no_longer_holds_the_address(world) -> None:
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("ana@x.com", "a1")])
+    await _admit(directory, accounts, [_user("ana@x.com", "a2")])
+    await accounts.note_other_ids([("ana@x.com", "a2", "perm-a2")])
+
+    await _admit(directory, accounts, [_user("ana@x.com", "a3")])
+    await accounts.ensure_loaded()
+
+    assert not accounts.holds("ana@x.com", "perm-a2") and accounts.holds("ana@x.com", "a3")
+    assert _saved(config).get("other", {}) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_second_id_noted_while_another_process_saves_the_same_bucket_keeps_both(world) -> None:
+    """No shared lock across replicas: the note finds the bucket changed when it saves, reads it again and keeps the
+    other replica's entry."""
+    directory, accounts, config = world
+    other = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))     # another replica
+    ana = "a0@x.com"
+    bo = next(f"a{i}@x.com" for i in range(1, 10_000) if _bucket(f"a{i}@x.com") == _bucket(ana))
+    await _admit(directory, accounts, [_user(ana, "old-oid")])
+    await _admit(directory, accounts, [_user(ana, "new-oid")])
+    bucket_key = source_accounts_key(CONNECTOR, _bucket(ana))
+    real_cas = config.compare_and_set_config
+    saving, linked = asyncio.Event(), asyncio.Event()
+
+    async def slow_cas(key: str, expected: object, new: object) -> bool:
+        if key == bucket_key and not saving.is_set():
+            saving.set()       # the note read the bucket and is about to save it
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(linked.wait(), 0.2)
+        return await real_cas(key, expected, new)
+
+    async def other_replica() -> None:
+        await saving.wait()
+        await other.before_link([_user(bo, "bo-oid")])
+        linked.set()
+
+    config.compare_and_set_config = slow_cas
+    await asyncio.gather(accounts.note_other_ids([(ana, "new-oid", "perm-new")]), other_replica())
+
+    assert _saved(config)["linked"][bo] == "bo-oid"
+    assert _saved(config)["other"] == {ana: {"new-oid": "perm-new"}}
+
+
+@pytest.mark.asyncio
+async def test_another_process_reads_a_second_id_noted_after_it_loaded(world, monkeypatch) -> None:
+    """Noting an id is a change: a process that loaded before it reads it once its copy is old, as for a new link."""
+    from app.connectors.core.base.data_processor import source_accounts as module
+
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("ana@x.com", "old-oid")])
+    await _admit(directory, accounts, [_user("ana@x.com", "new-oid")])
+    replica = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    now = [1000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    await replica.ensure_loaded()
+    assert not replica.holds("ana@x.com", "perm-new")
+
+    await accounts.note_other_ids([("ana@x.com", "new-oid", "perm-new")])
+    now[0] += module.STATE_MAX_AGE_SECONDS + 1
+    await replica.ensure_loaded()
+
+    assert replica.holds("ana@x.com", "perm-new")
+
+
+@pytest.mark.asyncio
+async def test_an_unlisted_accounts_address_handed_to_another_account_is_caught_from_its_grants(world) -> None:
+    """A collaborator outside the directory is never listed; the grants that name it by address and id go through the
+    same check."""
+    directory, accounts, _ = world
+    directory.nodes["guest@else.com"] = "node-guest"
+    assert await accounts.before_grants([("Guest@else.com", "ext-1"), ("nobody@else.com", None), (None, "x")])
+    directory.calls.clear()
+    reads = directory.processor.get_app_user_links.await_count
+
+    assert await accounts.before_grants([("guest@else.com", "ext-1")])          # known as it is: nothing read
+    assert directory.processor.get_app_user_links.await_count == reads
+
+    assert await accounts.before_grants([("guest@else.com", "ext-2")])          # the address went to another account
+    assert directory.calls == [("remove", "guest@else.com")]
+    await accounts.ensure_loaded()
+    assert accounts.holds("guest@else.com", "ext-2") and not accounts.holds("guest@else.com", "ext-1")
+
+
+@pytest.mark.asyncio
+async def test_an_unlisted_accounts_handoff_is_judged_inside_an_incremental_run(world) -> None:
+    """Every sync run sets a run id, and an incremental run never settles a change of hands. A grant naming the address
+    with another account is the source saying who holds it now, so it is judged at once, not parked for a full sync."""
+    directory, accounts, _ = world
+    assert await accounts.before_grants([("guest@else.com", "ext-1")])
+    directory.calls.clear()
+    token = set_run_sync_id("incremental-1")
+    try:
+        assert await accounts.before_grants([("guest@else.com", "ext-2")])
+        await accounts.ensure_loaded()
+        assert directory.calls == [("remove", "guest@else.com")]
+        assert accounts.holds("guest@else.com", "ext-2") and not accounts.holds("guest@else.com", "ext-1")
+        directory.calls.clear()
+
+        # An older grant later in the same run still names the earlier account: it neither takes the address back
+        # nor joins the new account as a holder.
+        assert await accounts.before_grants([("guest@else.com", "ext-1")])
+        assert ("remove", "guest@else.com") not in directory.calls
+        await accounts.ensure_loaded()
+        assert accounts.holds("guest@else.com", "ext-2") and not accounts.holds("guest@else.com", "ext-1")
+    finally:
+        reset_run_sync_id(token)
+
+
+@pytest.mark.asyncio
+async def test_a_grant_page_naming_the_holder_earlier_in_the_run_does_not_make_a_new_account_a_holder(world) -> None:
+    """Grants are no listing: a page that named the current holder earlier in the run does not keep the address with it
+    when a later grant names a new account, and the earlier account's grants go."""
+    directory, accounts, _ = world
+    token = set_run_sync_id("incremental-1")
+    try:
+        assert await accounts.before_grants([("guest@else.com", "ext-1")])
+        directory.calls.clear()
+        assert await accounts.before_grants([("guest@else.com", "ext-1"), ("guest@else.com", "ext-2")])
+        await accounts.ensure_loaded()
+        assert directory.calls == [("remove", "guest@else.com")]
+        assert accounts.holds("guest@else.com", "ext-2") and not accounts.holds("guest@else.com", "ext-1")
+    finally:
+        reset_run_sync_id(token)
+
+
+@pytest.mark.asyncio
+async def test_a_retired_account_named_by_grants_in_later_runs_stays_retired_until_a_listing_shows_it(world) -> None:
+    directory, accounts, config = world
+    assert await accounts.before_grants([("guest@else.com", "ext-1")])
+    assert await accounts.before_grants([("guest@else.com", "ext-2")])
+    directory.calls.clear()
+
+    restarted = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    token = set_run_sync_id("incremental-2")
+    try:
+        assert await restarted.before_grants([("guest@else.com", "ext-1")])
+    finally:
+        reset_run_sync_id(token)
+    await restarted.ensure_loaded()
+    assert directory.calls == []
+    assert restarted.holds("guest@else.com", "ext-2") and not restarted.holds("guest@else.com", "ext-1")
+
+    # A listing that shows the earlier account with the address again gives it back.
+    await _admit(directory, restarted, [_user("guest@else.com", "ext-1")])
+    await restarted.ensure_loaded()
+    assert restarted.holds("guest@else.com", "ext-1") and not restarted.holds("guest@else.com", "ext-2")
+    assert _saved(config)["retired"] == {"guest@else.com": ["ext-2"]}
+
+
+@pytest.mark.asyncio
+async def test_an_unlisted_account_that_took_an_address_loses_nothing_on_later_pages_or_runs(world) -> None:
+    """The stored link can keep naming the earlier account (a deleted agent stays linked); once the address went to the
+    account a grant names, later pages and later runs must not remove that account's grants again."""
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("ana@x.com", "agent-5")])           # the staff listing linked her
+    assert await accounts.before_grants([("ana@x.com", "end-31")])               # a ticket page names the end user
+    assert directory.calls[-1] == ("remove", "ana@x.com")
+    directory.calls.clear()
+
+    assert await accounts.before_grants([("ana@x.com", "end-31"), ("bo@x.com", "end-32")])       # the next page
+    restarted = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))  # the next run
+    assert await restarted.before_grants([("ana@x.com", "end-31")])
+
+    assert ("remove", "ana@x.com") not in directory.calls
+    await restarted.ensure_loaded()
+    assert restarted.holds("ana@x.com", "end-31") and not restarted.holds("ana@x.com", "agent-5")
+
+
+@pytest.mark.asyncio
+async def test_a_group_member_added_by_an_event_is_written_only_for_the_account_the_event_names() -> None:
+    config = _Config()
+    config.saved[source_accounts_key(CONNECTOR, _bucket("ana@x.com"))] = {"linked": {}, "reused": {"ana@x.com": "new"}}
+    processor, _ = _processor(config)
+    tx = MagicMock()
+    tx.get_user_by_email = AsyncMock(return_value=SimpleNamespace(id="u-ana"))
+    tx.get_user_group_by_external_id = AsyncMock(return_value=None)     # past the address check, the group is next
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[MagicMock]:
+        yield tx
+
+    processor.data_store_provider.transaction = transaction
+    processor.skips_permission_writes = AsyncMock(return_value=False)
+
+    assert not await processor.on_user_group_member_added("g1", "ana@x.com", PermissionType.READ, CONNECTOR, "old")
+    assert not await processor.on_user_group_member_added("g1", "ana@x.com", PermissionType.READ, CONNECTOR)
+    tx.get_user_group_by_external_id.assert_not_awaited()
+    await processor.on_user_group_member_added("g1", "ana@x.com", PermissionType.READ, CONNECTOR, "new")
+    tx.get_user_group_by_external_id.assert_awaited_once()
+
+
+async def _settle_listing() -> None:
+    async with grant_fence().shared():  # a grant write settles what the listing left open
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full", [True, False])
+async def test_a_creator_stub_withdrawn_with_its_token_id_would_refuse_the_creators_own_account(world, full) -> None:
+    # Why a connector withdraws a user who may hold a stand-in on its token's account under a stand-in id, never
+    # the token id: the note below makes the creator's own account, listed later, look like the address changing hands.
+    directory, accounts, _ = world
+    await _pages(directory, accounts, "r1", [_user("owner@x.com", "token-account", Connectors.GITLAB)])
+    node = directory.nodes["owner@x.com"]
+    await accounts.note_withdrawn([SimpleNamespace(id=node, source_user_id="token-account", email="owner@x.com")])
+    _withdraw(directory, "token-account")
+
+    await _pages(directory, accounts, "r2", [_user("owner@x.com", "own-account", Connectors.GITLAB)], full=full)
+    await _settle_listing()
+    await accounts.ensure_loaded()
+
+    assert ("remove", "owner@x.com") in directory.calls
+    assert accounts.admits("owner@x.com", None) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full", [True, False])
+async def test_a_creator_stub_withdrawn_as_a_stand_in_admits_the_creators_own_account(world, full) -> None:
+    directory, accounts, _ = world
+    await _pages(directory, accounts, "r1", [_user("owner@x.com", "creator_auth", Connectors.GITLAB)])
+    node = directory.nodes["owner@x.com"]
+    await accounts.note_withdrawn([SimpleNamespace(id=node, source_user_id=f"creator_stale_{node}", email="owner@x.com")])
+    _withdraw(directory, "creator_auth")
+
+    await _pages(directory, accounts, "r2", [_user("owner@x.com", "own-account", Connectors.GITLAB)], full=full)
+    await _settle_listing()
+    await accounts.ensure_loaded()
+
+    assert ("remove", "owner@x.com") not in directory.calls
+    assert accounts.admits("owner@x.com", None)
+    assert directory.links[node] == "own-account"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full", [True, False])
+async def test_a_withdrawn_account_listed_again_under_its_id_is_admitted(world, full) -> None:
+    directory, accounts, _ = world
+    await _pages(directory, accounts, "r1", [_user("bob@x.com", "3", Connectors.GITLAB)])
+    node = directory.nodes["bob@x.com"]
+    await accounts.note_withdrawn([SimpleNamespace(id=node, source_user_id="3", email="bob@x.com")])
+    _withdraw(directory, "3")
+
+    await _pages(directory, accounts, "rejoin", [_user("bob@x.com", "3", Connectors.GITLAB)], full=full)
+    await _settle_listing()
+    await accounts.ensure_loaded()
+
+    assert ("remove", "bob@x.com") not in directory.calls
+    assert accounts.admits("bob@x.com", None)
+    assert directory.links[node] == "3"

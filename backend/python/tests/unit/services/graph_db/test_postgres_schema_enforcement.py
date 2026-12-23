@@ -253,7 +253,8 @@ CLASSIFICATION: dict[str, str] = {
                      "update_drive_sync_state", "stamp_external_org_parents", "transition_unsupported", "mark_waiting_records"], "targeted"),
     **dict.fromkeys(["batch_create_edges", "create_edges_if_absent", "batch_upsert_node_relations", "ensure_app_membership", "ensure_team_app_edge",
                      "upsert_authenticated_as", "set_directory_link", "link_record_to_group", "batch_update_team_member_roles", "update_edge", "update_user_sync_state",
-                     "batch_create_entity_relations", "replace_record_entity_relations"], "edge"),
+                     "batch_create_entity_relations", "replace_record_entity_relations",
+                     "replace_records_entity_relations"], "edge"),
     "create_named_entities_if_absent": "create", "replace_named_entity_values": "replace",
     **dict.fromkeys(["schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject"], "create"),
     **dict.fromkeys(["add_named_entity_aliases", "mark_orphan_named_entities"], "targeted"),
@@ -277,7 +278,7 @@ CLASSIFICATION: dict[str, str] = {
         "delete_connector_instance", "delete_record", "delete_records_and_relations", "delete_records_recursive", "delete_single_record", "delete_team_member_edges",
         "delete_record_entity_relations",
         "increment_node_field", "purge_trash_kept_record_groups", "purge_trashed_records", "remove_authenticated_as", "remove_listed_authenticator_links", "remove_nodes_by_field",
-        "remove_user_access_to_connector", "remove_unlinked_user_access_to_connector", "remove_grants_on_records_owned_by",
+        "remove_user_access_to_connector", "remove_grants_on_records_owned_by",
         "remove_sync_point", "delete_sync_points_by_connector_id", "stage_states_delete_for_virtual_records", "stage_states_delete_unheld_revisions", "sweep_deleted_connector_writes", "remove_orphan_owed_markers",
         "update_sync_point_if", "upsert_sync_point", "create_sync_point_if_absent",
     ], "none"),
@@ -381,6 +382,8 @@ INVALID: list[tuple[str, str, tuple, dict]] = [
      ([{"from_id": "a1", "from_collection": "records", "to_id": "b1", "to_collection": "users", "edgeType": "ASSIGNED_TO"}],), {}),
     ("replace_record_entity_relations bad type", "replace_record_entity_relations",
      ("a1", ["users"], "INFERRED", [{"_from": "records/a1", "_to": "users/b1", "edgeType": "NOT_A_TYPE", "createdAtTimestamp": 1}]), {}),
+    ("replace_records_entity_relations bad type", "replace_records_entity_relations",
+     ({"a1": [{"_from": "records/a1", "_to": "users/b1", "edgeType": "NOT_A_TYPE", "createdAtTimestamp": 1}]}, ["users"], "INFERRED"), {}),
 ]
 
 #: payloads the app legitimately writes: (id, method, args, kwargs)
@@ -446,6 +449,9 @@ VALID: list[tuple[str, str, tuple, dict]] = [
     ("replace_record_entity_relations", "replace_record_entity_relations",
      ("a1", ["users", "organizations"], "INFERRED",
       [{"_from": "records/a1", "_to": "users/b1", "edgeType": "ASSIGNED_TO", "origin": "INFERRED", "createdAtTimestamp": 1}]), {}),
+    ("replace_records_entity_relations", "replace_records_entity_relations",
+     ({"a1": [{"_from": "records/a1", "_to": "users/b1", "edgeType": "ASSIGNED_TO", "origin": "INFERRED", "createdAtTimestamp": 1}]},
+      ["users", "organizations"], "INFERRED"), {}),
     ("stamp_external_org_parents", "stamp_external_org_parents", (ORG,), {}),
 ]
 

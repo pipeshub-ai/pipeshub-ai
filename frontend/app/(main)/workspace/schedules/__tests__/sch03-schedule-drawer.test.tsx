@@ -33,7 +33,7 @@ vi.mock('@/lib/store/user-store', () => ({
   selectIsProfileInitialized: () => true,
 }));
 const mobile = vi.hoisted(() => ({ on: false }));
-vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => mobile.on }));
+vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => mobile.on, useIsBelowDesktop: () => mobile.on }));
 
 const get = vi.mocked(apiClient.get);
 const patch = vi.mocked(apiClient.patch);

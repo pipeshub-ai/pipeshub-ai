@@ -103,6 +103,12 @@ class TestDecisions(unittest.TestCase):
         self.assertIn("python_unit", checks)
         self.assertFalse(checks & {"frontend", "node_build"})
 
+    def test_a_deployment_shell_script_runs_the_pipe_reader_guard(self) -> None:
+        # tests/unit/deployment/test_pipe_readers_under_pipefail.py reads every deployment script.
+        for path in ("deployment/helm/aws/deploy.sh", "deployment/docker-compose/install.sh", "deployment/native/lib.sh"):
+            with self.subTest(path=path):
+                self.assertIn("python_unit", runs(path))
+
     def test_a_python_only_change_runs_no_node_or_frontend(self) -> None:
         checks = runs("backend/python/app/connectors/sources/jira/connector.py")
         self.assertTrue(PYTHON_CHECKS <= checks)

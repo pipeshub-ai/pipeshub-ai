@@ -1,4 +1,4 @@
-"""The capture's early exit (kg_0038): an update of graph.nodes that changes no key and no document returns before it marks the unit.
+"""The capture's early exit (kg_0039): an update of graph.nodes that changes no key and no document returns before it marks the unit.
 
 - The change log gets the same rows from the capture with the exit as from kg_0026's capture, over generated updates: a document change, a
   write of ``rv`` alone, both in one statement, a no-op, a change of connector, a change of key, a file's type document.
@@ -113,7 +113,7 @@ async def admin() -> Any:  # noqa: ANN401
 
 async def test_the_capture_with_the_early_exit_logs_what_kg_0026_logs(admin: asyncpg.Connection) -> None:
     installed = await admin.fetchval("SELECT prosrc FROM pg_proc WHERE oid = 'kg.log_graph_change()'::regprocedure")
-    assert "o.doc IS DISTINCT FROM n.doc" in installed, "kg_0038 is applied"
+    assert "o.doc IS DISTINCT FROM n.doc" in installed, "kg_0039 is applied"
     unmarked = 0
     for seed in range(CASES):
         org = new_org()

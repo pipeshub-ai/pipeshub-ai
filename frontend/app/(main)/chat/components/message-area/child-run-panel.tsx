@@ -1,10 +1,12 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { Box, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { ChatApi } from '../../api';
 import { approvalSendKey } from '../../approvals';
+import { recordStep } from '@/app/(main)/components/getting-started/store';
 import { cardSendRunning, sendCard } from '../../card-send';
 import { CardSendNotice } from './card-send-notice';
 import { runStillActive, withRunEnded } from '../../durable-run-ui';
@@ -162,6 +164,7 @@ export function ChildRunPanel({ session, runId, liveParts = [], ended, readTimel
       { again: () => void decide(interactionId, decision) },
     );
     if ('cancelled' in outcome) return;
+    if ('sent' in outcome && decision === 'approved') recordStep('approveAction');
     setDecisions((all) => ({
       ...all,
       [interactionId]:
@@ -220,9 +223,7 @@ export function ChildRunPanel({ session, runId, liveParts = [], ended, readTimel
           {t('durableRun.child.loadFailed')}
         </Text>
       ) : loading && steps.length === 0 ? (
-        <Text size="1" color="gray">
-          {t('durableRun.child.loading')}
-        </Text>
+        <ListSkeleton variant="text" count={3} statusLabel={t('durableRun.child.loading')} />
       ) : null}
       {signIn !== null && floated.has(signInKey(runId, signIn.attemptId)) ? (
         // BGUI-4: the card over the message box holds this sign-in; one card, so the two never disagree.

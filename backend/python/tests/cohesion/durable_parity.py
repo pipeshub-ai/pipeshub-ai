@@ -56,6 +56,10 @@ INVENTORY: tuple[Capability, ...] = (
     # durable run (Node keeps those turns on today's loop); the kernel's interaction resumes durable approvals.
     _hook("resume_parked_call", "build_hooks (inert: a durable run carries no toolApproval)"),
     _hook("result_accumulation"),
+    Capability(
+        "provider_failures", "hook", "not_ported",
+        reason="the admins' notice for a failing model provider counts failures on today's loop only",
+    ),
     _hook("seed_visible_tools_from_history"),
     # Main #3841 and #4401: the code-graph toolset's unlock, the visible-tool list the prompt reads, and the run's
     # selected nodes named in the prompt, all registered in build_hooks.
