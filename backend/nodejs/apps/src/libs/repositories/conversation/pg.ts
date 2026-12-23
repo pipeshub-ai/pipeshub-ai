@@ -2530,7 +2530,11 @@ export class PgConversationRepository
   ): Promise<string[]> {
     const project = oidOf(projectId);
     const by = oidOf(deletedBy);
-    if (!project || !by) return [];
+    if (!project) return [];
+    // Not "none taken": the caller would mark the project deleted and leave its chats live.
+    if (!by) {
+      throw new InternalServerError('A project delete needs the deleting user');
+    }
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const now = new Date();

@@ -156,11 +156,11 @@ describe('AgentChatsOutOfProjectsMigration', () => {
     expect(result.moved + result.skipped + result.errored).to.equal(result.found)
     const counts = logger.info.getCalls().find((c) => c.args[0] === 'project.agent_chats_moved_out')
     expect(counts?.args[1]).to.deep.equal({ found: 4, project_readable: 0, with_members: 0, moved: 1, skipped: 2, errored: 1 })
-    const skipped = logger.warn.getCalls().filter((c) => c.args[0] === 'project.agent_chat_move_out_skipped')
-    expect(skipped.map((c) => c.args[1])).to.deep.equal([
-      { conversation_id: hex(2), org_id: hex(1000), still_in_project: true },
-      { conversation_id: hex(3), org_id: hex(1000), still_in_project: false },
-    ])
+    const skippedAt = (level: sinon.SinonStub): unknown[] =>
+      level.getCalls().filter((c) => c.args[0] === 'project.agent_chat_move_out_skipped').map((c) => c.args[1])
+    expect(skippedAt(logger.warn as sinon.SinonStub)).to.deep.equal([{ conversation_id: hex(2), org_id: hex(1000), still_in_project: true }])
+    // Already out of its project (another server moved or deleted it): nothing is left to look at.
+    expect(skippedAt(logger.info as sinon.SinonStub)).to.deep.equal([{ conversation_id: hex(3), org_id: hex(1000), still_in_project: false }])
   })
 
   it('keeps going past a chat it cannot move, and reports it', async () => {

@@ -244,7 +244,10 @@ describe('ProjectService delete: the chats deleted with a project reach the exte
     expect(await ProjectService.markDeletedFor(ORG, p._id, OWNER)).to.equal(true);
 
     expect(told.calledOnce).to.equal(true);
-    expect(logged.calledWithMatch('Reacting to the chats deleted with a project failed')).to.equal(true);
+    expect(logged.firstCall.args).to.deep.equal([
+      'Reacting to the chats deleted with a project failed',
+      { project_id: p._id, chats: 1, error_type: 'Error' },
+    ]);
   });
 
   it('an extension that throws synchronously does not fail the committed delete', async () => {
@@ -267,7 +270,10 @@ describe('ProjectService delete: the chats deleted with a project reach the exte
     expect(await ProjectService.markDeletedFor(ORG, p._id, OWNER)).to.equal(true);
 
     expect(chats.bumpAclVersion.calledOnce).to.equal(true);
-    expect(logged.calledWithMatch('Moving access versions after a project delete failed')).to.equal(true);
+    expect(logged.firstCall.args).to.deep.equal([
+      'Moving access versions after a project delete failed',
+      { project_id: p._id, error_type: 'Error' },
+    ]);
     expect(told.calledOnce).to.equal(true);
   });
 

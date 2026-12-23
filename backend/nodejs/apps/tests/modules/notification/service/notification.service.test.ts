@@ -454,7 +454,8 @@ describe('NotificationService', () => {
       await settled()
 
       expect(emitStub.called).to.be.false
-      expect(warned.calledWithMatch('Held notifications dropped: the check failed')).to.be.true
+      const dropped = warned.args.find(([message]) => message === 'Held notifications dropped: the check failed')
+      expect(dropped?.[1]).to.deep.equal({ target_user_id: 'user-1', count: 1, error_type: 'Error' })
       expect((service as any).notificationQueue.has('user-1')).to.be.false
     })
 

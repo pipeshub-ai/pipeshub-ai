@@ -545,8 +545,8 @@ export class ProjectService {
     } catch (error) {
       // The delete committed: the extension still hears of it. A cached decision lasts at most until it expires.
       logger.error('Moving access versions after a project delete failed', {
-        projectId,
-        error: error instanceof Error ? error.message : String(error),
+        project_id: projectId,
+        error_type: error instanceof Error ? error.name : typeof error,
       });
     }
     // Without a transaction a concurrent delete may mark the project after this one took its chats: read what it wrote.
@@ -580,9 +580,9 @@ export class ProjectService {
       await conversationExtensions().events.chatsDeletedWithProject(event);
     } catch (error) {
       logger.error('Reacting to the chats deleted with a project failed', {
-        projectId: event.projectId,
+        project_id: event.projectId,
         chats: event.chatIds.length,
-        error: error instanceof Error ? error.message : String(error),
+        error_type: error instanceof Error ? error.name : typeof error,
       });
     }
   }

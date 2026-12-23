@@ -882,10 +882,11 @@ class ArtifactManager:
                 # its answer must still name the run that did, or the marker is not delivered.
                 try:
                     await registry.note_shown_version(metadata.artifact_id, metadata.version)
-                except Exception:
-                    logger.warning(
-                        "Could not note the read of artifact %s — dropping its marker",
-                        metadata.artifact_id, exc_info=True,
+                except Exception as e:
+                    # The marker is dropped: shown, it would pass for a file this answer wrote.
+                    log_failure(
+                        logger, "artifact.note_shown_version_failed", e, level=logging.WARNING,
+                        include_error_text=False, artifact_id=metadata.artifact_id,
                     )
                     return None
                 download_url = ""

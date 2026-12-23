@@ -2145,7 +2145,11 @@ export class MongoConversationRepository implements ConversationRepository {
     deletedBy: string,
     tx?: Tx,
   ): Promise<string[]> {
-    if (!validIds(orgId, projectId, deletedBy)) return [];
+    if (!validIds(orgId, projectId)) return [];
+    // Not "none taken": the caller would mark the project deleted and leave its chats live.
+    if (!validIds(deletedBy)) {
+      throw new InternalServerError('A project delete needs the deleting user');
+    }
     const scope = { orgId: oid(orgId), projectId: oid(projectId) };
     // The write's own stamp, read back: a session deleted before it, or moved out of the project before it, has another.
     const deletedAt = Date.now();

@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { Logger } from '../../../../src/libs/services/logger.service';
 import { setNotificationRepository, type NewNotification } from '../../../../src/libs/repositories/notification';
 import { setUserRepository } from '../../../../src/libs/repositories/user';
 import { NotificationContainer } from '../../../../src/modules/notification/container/notification.container';
@@ -84,7 +85,16 @@ describe('project added notice', () => {
 
   it('never throws: the members are already saved', async () => {
     insertNew.rejects(new Error('store down'));
+    const warned = sinon.stub(Logger.prototype, 'warn');
     await notifyAddedToProject(project(), project(member(BOB)), OWNER);
     expect(pushed).to.deep.equal([]);
+    expect(warned.args).to.deep.equal([['Telling people they were added to a project failed', { project_id: PROJECT, error_type: 'Error' }]]);
+  });
+
+  it('logs how many notices the store refused, never its error text', async () => {
+    insertNew.resolves({ inserted: [], duplicates: 0, refused: ['E11000 dup key: { value: "Q4 Launch" }'] });
+    const warned = sinon.stub(Logger.prototype, 'warn');
+    await notifyAddedToProject(project(), project(member(BOB)), OWNER);
+    expect(warned.args).to.deep.equal([['Some project notices were not stored', { project_id: PROJECT, refused_count: 1 }]]);
   });
 });

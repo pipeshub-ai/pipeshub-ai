@@ -8,6 +8,7 @@ wrote it, and is judged as if it had made it. If even the note fails, the marker
 """
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -18,6 +19,7 @@ from app.models.entities import ArtifactVisibility, serialize_artifact_versions
 from app.modules.agents.privacy.ledger import LabelLedger, bind_ledger
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from app.utils.conversation_tasks import await_and_collect_results
+from tests.support.log_capture import failure_line
 
 CONV = "conv-reshown-file"
 FILE = "art-report"
@@ -129,7 +131,7 @@ class TestAReshownFileNamesItsWriter:
         assert ledger.reads == [(FILE, None, None, None)]
 
     @pytest.mark.asyncio
-    async def test_the_marker_is_dropped_when_the_read_cannot_be_noted(self) -> None:
+    async def test_the_marker_is_dropped_when_the_read_cannot_be_noted(self, caplog: pytest.LogCaptureFixture) -> None:
         registry = SimpleNamespace(
             get_download_url=AsyncMock(side_effect=RuntimeError("graph unavailable")),
             note_shown_version=AsyncMock(side_effect=RuntimeError("ledger unavailable")),
@@ -138,3 +140,7 @@ class TestAReshownFileNamesItsWriter:
 
         registry.note_shown_version.assert_awaited_once_with(FILE, 2)
         assert markers == []
+        fields = failure_line(
+            caplog.records, "artifact.note_shown_version_failed", "internal", logging.WARNING, "ledger unavailable",
+        )
+        assert fields["artifact_id"] == FILE

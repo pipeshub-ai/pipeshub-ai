@@ -864,6 +864,15 @@ export function describeConversationContract(fx: ConversationFixture): void {
       for (const s of [moved, keep, elsewhere]) expect((await repo.findById(s._id))!.isDeleted).to.not.equal(true);
       expect(await repo.softDeleteProjectSessions(org, p1, u1)).to.deep.equal([]);
       expect(await repo.softDeleteProjectSessions(org, 'not-an-id', u1)).to.deep.equal([]);
+
+      // A deleter that is no id is refused: answering "none taken" would let the project go and leave its chats live.
+      const kept = await open(org, u1, { projectId: p2 });
+      const refused = await repo.softDeleteProjectSessions(org, p2, 'not-an-id').then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(refused, 'the delete is refused').to.be.instanceOf(Error);
+      expect(await repo.findById(kept._id)).to.include({ isDeleted: false });
     });
 
     it("softDeleteByOwner deletes the person's live chats dated as given, and nobody else's", async () => {

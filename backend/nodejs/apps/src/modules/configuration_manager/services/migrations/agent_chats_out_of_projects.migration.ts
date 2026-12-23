@@ -65,11 +65,15 @@ export class AgentChatsOutOfProjectsMigration {
           if (!('moved' in outcome)) {
             result.skipped++;
             // Left for the next start, which moves it if it is still in a project.
-            this.logger.warn('project.agent_chat_move_out_skipped', {
-              conversation_id: session.id,
-              org_id: session.orgId,
-              still_in_project: outcome.stillInProject,
-            });
+            // Gone from its project already (another server's move or delete) is nothing to act on.
+            this.logger[outcome.stillInProject ? 'warn' : 'info'](
+              'project.agent_chat_move_out_skipped',
+              {
+                conversation_id: session.id,
+                org_id: session.orgId,
+                still_in_project: outcome.stillInProject,
+              },
+            );
             continue;
           }
           result.moved++;

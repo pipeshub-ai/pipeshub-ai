@@ -533,7 +533,7 @@ export class NotificationService {
             this.logger.warn('Held notifications dropped: the check failed', {
               target_user_id: userId,
               count: queue.length,
-              error: error instanceof Error ? error.message : String(error),
+              error_type: error instanceof Error ? error.name : typeof error,
             });
           },
         );

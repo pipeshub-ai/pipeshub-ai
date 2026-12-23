@@ -65,8 +65,8 @@ export const notifyAddedToProject = async (
     );
     if (refused.length > 0) {
       logger.warn('Some project notices were not stored', {
-        projectId,
-        refused,
+        project_id: projectId,
+        refused_count: refused.length,
       });
     }
     const sockets = NotificationContainer.getNotificationService();
@@ -75,8 +75,8 @@ export const notifyAddedToProject = async (
     }
   } catch (error: unknown) {
     logger.warn('Telling people they were added to a project failed', {
-      projectId,
-      error: error instanceof Error ? error.message : String(error),
+      project_id: projectId,
+      error_type: error instanceof Error ? error.name : typeof error,
     });
   }
 };
