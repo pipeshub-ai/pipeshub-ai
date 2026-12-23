@@ -28,17 +28,33 @@ async def async_poll_until(
     timeout: float,
     interval: float,
     description: str = "condition",
+    *,
+    queue_progress: Callable[[], Awaitable[int]] | None = None,
 ) -> T:
-    """Poll async check_fn until it returns a truthy value or timeout seconds."""
-    deadline = time.time() + timeout
+    """Poll async check_fn until it returns a truthy value or timeout seconds.
+
+    ``queue_progress`` is for something queued behind other work (``indexing_wait.indexed_so_far``
+    counts a connector's): while its count rises, ``timeout`` counts only the time since it last
+    rose, up to ``5 * timeout`` in all.
+    """
+    start = time.time()
+    deadline, cap = start + timeout, start + 5 * timeout
+    progress = 0
     last: T | None = None
     while time.time() < deadline:
         last = await check_fn()
         if last:
             return last
+        if queue_progress is not None and (count := await queue_progress()) > progress:
+            progress, deadline = count, min(time.time() + timeout, cap)
         await asyncio.sleep(interval)
+    waited = f"{timeout}s"
+    if queue_progress is not None:
+        waited = f"{time.time() - start:.0f}s, with {progress} done ahead of it"
+        if time.time() < cap:
+            waited += f" and none in the last {timeout}s"
     raise TimeoutError(
-        f"Timed out waiting for {description} after {timeout}s. Last: {last!r}"
+        f"Timed out waiting for {description} after {waited}. Last: {last!r}"
     )
 
 

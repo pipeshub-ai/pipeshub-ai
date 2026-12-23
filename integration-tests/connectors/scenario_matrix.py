@@ -68,6 +68,7 @@ from helper.connector_visibility import search_connector_as, search_connector_as
 from helper.cross_store import RecordFootprint, assert_fully_deleted
 from helper.delete_footprint import envelope_location
 from helper.graph_provider_utils import async_poll_until, wait_for_sync_completion
+from helper.indexing_wait import indexed_so_far
 from helper.mongo_store import records_folder
 from helper.record_access import access_matches, record_access_status, wait_for_record_access
 from helper.second_user import NO_ACCESS_STATUSES
@@ -503,6 +504,9 @@ class MatrixRun:
         return RecordView.of(await self.graph.get_record_by_name(self.connector_id, item.record_name))
 
     async def wait_indexed(self, item: SourceItem, timeout: int = INDEX_TIMEOUT_SEC) -> RecordView:
+        """Wait for the item's turn. It can be queued behind the connector's whole first sync, so
+        ``timeout`` counts only the time in which indexing finishes no other record."""
+
         async def _indexed() -> RecordView | None:
             view = await self.record(item)
             if view and view.indexing_status == INDEXED and view.virtual_record_id:
@@ -513,13 +517,13 @@ class MatrixRun:
             return await async_poll_until(
                 _indexed, timeout=timeout, interval=POLL_INTERVAL_SEC,
                 description=f"{item.record_name!r} to be indexed",
+                queue_progress=indexed_so_far(self.graph, self.connector_id),
             )
         except TimeoutError as exc:
             view = await self.record(item)
             state = f"status {view.indexing_status}" if view else "not in the graph"
             raise AssertionError(
-                f"{self.adapter.source}: {item.record_name!r} was not indexed within {timeout}s "
-                f"({state})."
+                f"{self.adapter.source}: {item.record_name!r} was not indexed ({state}). {exc}"
             ) from exc
 
     async def footprint(self, item: SourceItem, view: RecordView) -> tuple[RecordFootprint, str]:
