@@ -847,11 +847,12 @@ async def search(
                     queries = _queries_for_search(body.query, None, None)
                 timer.mark("query_transform")
                 filter_groups = within_connection(body.filters, connection_limit(request.state.user))
+                org_id = request.state.user.get("orgId")
 
                 async def run_search(bounds: dict[str, int] | None, limit: int | None) -> dict[str, Any]:
                     return await retrieval_service.search_with_filters(
                         queries=queries,
-                        org_id=request.state.user.get("orgId"),
+                        org_id=org_id,
                         user_id=request.state.user.get("userId"),
                         limit=limit,
                         filter_groups=filter_groups,
@@ -867,7 +868,7 @@ async def search(
                         return matches, None
                     return matches, await _named_passages(lambda virtual_ids: retrieval_service.search_with_filters(
                         queries=_queries_for_search(body.query, None, None),
-                        org_id=request.state.user.get("orgId"),
+                        org_id=org_id,
                         user_id=request.state.user.get("userId"),
                         # Room for a passage of each record, however few the caller asked for.
                         limit=max(limit, DEFAULT_SEARCH_RESULT_LIMIT),
