@@ -682,9 +682,12 @@ const refuseRateLimitUnlessEmbedding = (
 };
 
 export const MODEL_FRIENDLY_NAME_MAX = 100;
-const modelFriendlyNameSchema = z.string().max(MODEL_FRIENDLY_NAME_MAX, {
-  message: `The display name can have at most ${MODEL_FRIENDLY_NAME_MAX} characters.`,
-});
+const modelFriendlyNameSchema = z
+  .string()
+  .max(
+    MODEL_FRIENDLY_NAME_MAX,
+    `The display name can have at most ${MODEL_FRIENDLY_NAME_MAX} characters.`,
+  );
 
 const PROVIDER_REGION_PATTERN = /^[^./\\@:#?%\s\p{Cc}]*$/u;
 export const configurationSchema = z.object({
@@ -1232,8 +1235,8 @@ const headerTemplateProblem = (
   if (/\p{Cc}/u.test(template))
     return `The template for ${name} cannot contain line breaks or control characters.`;
   const placeholder = /\{\{\s*([A-Za-z_]+)\s*\}\}/g;
-  for (const [text, key] of template.matchAll(placeholder)) {
-    if (!IDENTITY_PLACEHOLDERS.includes(key!))
+  for (const [text, key = ''] of template.matchAll(placeholder)) {
+    if (!IDENTITY_PLACEHOLDERS.includes(key))
       return `${text} in ${name} is not a known placeholder. Use ${IDENTITY_PLACEHOLDERS.map((p) => `{{${p}}}`).join(', ')}.`;
   }
   return template.replace(placeholder, '').includes('{{')
