@@ -52766,9 +52766,9 @@ paths:
 
         Include a new file in a multipart request to replace the existing content. The file
         extension must match the original: a file with another extension is answered `400`
-        with storage's sentence. When a file is sent, `recordName` is ignored and the record
-        is named after the file (without its extension). When storage refuses the new file,
-        the record is left as it was. A file within this route's limit but over storage's own is
+        with storage's sentence. The record keeps the `recordName` sent with the file; without
+        one it is named after the file (without its extension). When the name is taken or
+        storage refuses the new file, the record and its file are left as they were. A file within this route's limit but over storage's own is
         answered `413` by storage after the handler runs, with storage's sentence.
 
         A file whose leading bytes do not match its own type, or the type the record is
@@ -52818,7 +52818,7 @@ paths:
                 recordName:
                   type: string
                   description: |
-                    New name for the record. Ignored when `file` is sent. Must not contain
+                    New name for the record. Without it, a new `file` names the record. Must not contain
                     HTML, an inline event handler or a printf-style format specifier.
                 file:
                   type: string

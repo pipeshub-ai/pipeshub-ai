@@ -1595,6 +1595,21 @@ class TestUpdateRecord:
         assert result["code"] == 409
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("taken", [True, False])
+    async def test_check_only_answers_for_the_name_and_saves_nothing(self, service: KnowledgeBaseService, *, taken: bool) -> None:
+        _setup_writer(service)
+        service.graph_provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
+        service.graph_provider.get_document = AsyncMock(
+            side_effect=[{}, {"recordName": "old"}, {"isFile": True, "mimeType": "application/pdf"}]
+        )
+        service.graph_provider.find_file_by_name_in_parent = AsyncMock(return_value={"id": "other"} if taken else None)
+
+        result = await service.update_record("user1", "rec1", {"recordName": "new"}, check_only=True)
+
+        assert (result["success"], result.get("code")) == ((False, 409) if taken else (True, None))
+        service.processor_for_kb.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_kb_context_not_found(self, service):
         service.graph_provider._get_kb_context_for_record = AsyncMock(return_value=None)
         result = await service.update_record("user1", "rec1", {"recordName": "x"})
