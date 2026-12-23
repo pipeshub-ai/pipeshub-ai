@@ -82,6 +82,13 @@ describe('SS2 AU-1: a run audience', () => {
     expect(writtenByOthers([own], 'bob', 'alice')).to.equal(true);
   });
 
+  it("stays a collaborator's in a chat that was somebody else's first, also when only the chat's turns tell of others", () => {
+    for (const othersWrote of [true, false]) {
+      const audience = runAudience('alice', 'owner', { ...context, takenOver: true, othersWrote }, []);
+      expect(audience?.sessionRole, String(othersWrote)).to.equal('collaborator');
+    }
+  });
+
   it(`lists at most the newest ${String(MAX_OWN_RUNS)} own runs; an older one reads as someone else's`, () => {
     const runs = Array.from({ length: MAX_OWN_RUNS + 5 }, (_, i) => `r${String(i).padStart(5, '0')}`);
     const audience = runAudience('bob', 'collaborator', context, runs)!;
