@@ -4681,13 +4681,13 @@
         "title": "Konektor je momentálně povolen",
         "message": "{{name}} je momentálně povolen. Aby bylo možné {{action}}, bude nejprve automaticky zakázán. Chcete pokračovat?",
         "messageNoName": "Tento konektor je momentálně povolen. Aby bylo možné {{action}}, bude nejprve automaticky zakázán. Chcete pokračovat?",
+        "removeMessage": "{{name}} bude zakázán a smazán se všemi svými záznamy. Tuto akci nelze vrátit zpět.",
         "proceed": "Zakázat a pokračovat",
         "proceeding": "Zakazování...",
         "cancel": "Zrušit",
         "errorTitle": "Konektor se nepodařilo zakázat",
         "errorFallback": "Konektor se nepodařilo zakázat. Zkuste to prosím znovu.",
         "actions": {
-          "removeInstance": "odebrat tuto instanci konektoru",
           "saveConfig": "uložit změny konfigurace",
           "saveAuth": "uložit nové přihlašovací údaje"
         }
@@ -4948,6 +4948,8 @@
           "needsAuthTooltip": "Konfigurace je uložena, ale tuto instanci je ještě třeba ověřit.",
           "ready": "Dokončeno",
           "readyTooltip": "Konfigurace je dokončena a ověřena. Po povolení může synchronizace běžet.",
+          "notTried": "Uloženo, zatím nepoužito",
+          "notTriedTooltip": "Nastavení je uloženo, ale zatím ho nepoužila žádná synchronizace. Zapněte synchronizaci, aby se ověřilo.",
           "desktopOffline": "Desktop je offline",
           "desktopOfflineTooltip": "Desktopová aplikace, která tuto složku vlastní, není připojena. Pro synchronizaci ji otevřete na daném počítači.",
           "actionNeeded": "Vyžaduje akci",
@@ -5360,7 +5362,7 @@
         "refresh": {
           "label": "Oprávnění",
           "succeeded": "Naposledy aktualizováno {{when}}.",
-          "failed": "Poslední aktualizace oprávnění selhala, takže nedávné změny ve zdroji nemusí být ještě uplatněny. Zkuste to znovu volbou „Synchronizovat oprávnění nyní“.",
+          "failed": "Poslední aktualizace oprávnění selhala, takže nedávné změny ve zdroji nemusí být ještě uplatněny. Zkuste to znovu volbou „Sync now“.",
           "never": "Oprávnění zatím nebyla aktualizována. Obsah tohoto konektoru zůstane skrytý, dokud neskončí první synchronizace.",
           "running": "Oprávnění se právě aktualizují.",
           "incomplete": "Poslední aktualizace oprávnění nedoběhla do konce."

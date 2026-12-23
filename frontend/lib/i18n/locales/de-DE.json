@@ -4433,13 +4433,13 @@
         "title": "Konnektor ist derzeit aktiviert",
         "message": "{{name}} ist derzeit aktiviert. Um {{action}}, wird er zunächst automatisch deaktiviert. Möchten Sie fortfahren?",
         "messageNoName": "Dieser Konnektor ist derzeit aktiviert. Um {{action}}, wird er zunächst automatisch deaktiviert. Möchten Sie fortfahren?",
+        "removeMessage": "{{name}} wird deaktiviert und mit allen Datensätzen gelöscht. Dies kann nicht rückgängig gemacht werden.",
         "proceed": "Deaktivieren & Fortfahren",
         "proceeding": "Wird deaktiviert...",
         "cancel": "Abbrechen",
         "errorTitle": "Konnektor konnte nicht deaktiviert werden",
         "errorFallback": "Konnektor konnte nicht deaktiviert werden. Bitte versuchen Sie es erneut.",
         "actions": {
-          "removeInstance": "diese Konnektor-Instanz zu entfernen",
           "saveConfig": "Konfigurationsänderungen zu speichern",
           "saveAuth": "die neuen Anmeldedaten zu speichern"
         }
@@ -4698,6 +4698,8 @@
           "needsAuthTooltip": "Die Konfiguration ist gespeichert, aber diese Instanz muss noch authentifiziert werden.",
           "ready": "Abgeschlossen",
           "readyTooltip": "Die Konfiguration ist abgeschlossen und authentifiziert. Die Synchronisierung kann nach der Aktivierung starten.",
+          "notTried": "Gespeichert, noch nicht verwendet",
+          "notTriedTooltip": "Die Einstellungen sind gespeichert, aber noch von keiner Synchronisierung verwendet worden. Schalten Sie die Synchronisierung ein, um sie zu prüfen.",
           "desktopOffline": "Desktop offline",
           "desktopOfflineTooltip": "Die Desktop-App, der dieser Ordner gehört, ist nicht verbunden. Öffnen Sie sie auf diesem Rechner, um zu synchronisieren.",
           "actionNeeded": "Handlung erforderlich",
@@ -5110,7 +5112,7 @@
         "refresh": {
           "label": "Berechtigungen",
           "succeeded": "Zuletzt aktualisiert: {{when}}.",
-          "failed": "Die letzte Aktualisierung der Berechtigungen ist fehlgeschlagen, daher sind neue Änderungen in der Quelle möglicherweise noch nicht übernommen. Wählen Sie „Berechtigungen jetzt synchronisieren“, um es erneut zu versuchen.",
+          "failed": "Die letzte Aktualisierung der Berechtigungen ist fehlgeschlagen, daher sind neue Änderungen in der Quelle möglicherweise noch nicht übernommen. Wählen Sie „Sync now“, um es erneut zu versuchen.",
           "never": "Die Berechtigungen wurden noch nicht aktualisiert. Inhalte dieses Connectors bleiben verborgen, bis die erste Synchronisierung abgeschlossen ist.",
           "running": "Berechtigungen werden gerade aktualisiert.",
           "incomplete": "Die letzte Berechtigungsaktualisierung wurde nicht bis zum Ende ausgeführt."

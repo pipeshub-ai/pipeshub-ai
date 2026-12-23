@@ -4508,13 +4508,13 @@
         "title": "连接器目前已启用",
         "message": "{{name}} 目前已启用。若要{{action}}，系统会先自动将其禁用。是否继续？",
         "messageNoName": "此连接器目前已启用。若要{{action}}，系统会先自动将其禁用。是否继续？",
+        "removeMessage": "{{name}} 将被禁用，并连同其所有记录一起删除。此操作无法撤销。",
         "proceed": "禁用并继续",
         "proceeding": "正在禁用...",
         "cancel": "取消",
         "errorTitle": "禁用连接器失败",
         "errorFallback": "禁用连接器失败。请重试。",
         "actions": {
-          "removeInstance": "移除此连接器实例",
           "saveConfig": "保存配置更改",
           "saveAuth": "保存新的凭据"
         }
@@ -4773,6 +4773,8 @@
           "needsAuthTooltip": "配置已保存，但此实例仍需要认证。",
           "ready": "已完成",
           "readyTooltip": "配置已完成并通过认证。启用后即可运行同步。",
+          "notTried": "已保存，尚未使用",
+          "notTriedTooltip": "设置已保存，但还没有同步使用过。请开启同步以进行检查。",
           "desktopOffline": "桌面端离线",
           "desktopOfflineTooltip": "拥有此文件夹的桌面应用未连接。请在该电脑上打开它以进行同步。",
           "actionNeeded": "需要处理",
@@ -5185,7 +5187,7 @@
         "refresh": {
           "label": "权限",
           "succeeded": "上次刷新：{{when}}。",
-          "failed": "上次权限刷新失败，因此来源中的最新更改可能尚未生效。请选择“立即同步权限”重试。",
+          "failed": "上次权限刷新失败，因此来源中的最新更改可能尚未生效。请选择“Sync now”重试。",
           "never": "权限尚未刷新。在首次同步完成之前，此连接器的内容将保持隐藏。",
           "running": "正在刷新权限。",
           "incomplete": "上一次权限刷新没有运行到结束。"

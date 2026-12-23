@@ -86,7 +86,15 @@ describe('PermissionFreshness: only when permissions need someone', () => {
     expect(screen.queryByTestId('permission-freshness')).toBeNull();
   });
 
-  it.each(['running', 'failed', 'never'] as const)('a sync that is %s alone is not a notice: the card says so', async (state) => {
+  it('says that the last refresh failed, and what to do', async () => {
+    getStatus.mockResolvedValue(status({ state: 'failed', lastPermissionSync: { finishedAt: '2026-11-11T11:02:09+00:00', outcome: 'failed' } }));
+    renderCard();
+    const region = await screen.findByRole('region', { name: 'Permissions' });
+    expect(region.textContent).toContain('The last permission refresh failed');
+    expect(region.textContent).toContain('Choose Sync now to try again.');
+  });
+
+  it.each(['running', 'never'] as const)('a sync that is %s alone is not a notice: the card says so', async (state) => {
     getStatus.mockResolvedValue(status({ state }));
     renderCard();
     await vi.waitFor(() => expect(getStatus).toHaveBeenCalled());

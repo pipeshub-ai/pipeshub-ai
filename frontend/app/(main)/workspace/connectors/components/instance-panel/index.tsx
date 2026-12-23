@@ -365,7 +365,7 @@ export function InstanceManagementPanel() {
             }}
             connectorId={pendingDeleteId ?? selectedInstance._key ?? ''}
             connectorName={instancePendingDelete.name}
-            actionLabel={t('workspace.connectors.disableFirstDialog.actions.removeInstance')}
+            removes
             onProceed={confirmRemoveConnector}
             container={nestedModalHost}
           />

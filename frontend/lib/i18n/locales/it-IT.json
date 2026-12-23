@@ -4614,13 +4614,13 @@
         "title": "Il connettore è attualmente attivo",
         "message": "{{name}} è attualmente attivo. Per {{action}}, verrà prima disattivato automaticamente. Vuoi procedere?",
         "messageNoName": "Questo connettore è attualmente attivo. Per {{action}}, verrà prima disattivato automaticamente. Vuoi procedere?",
+        "removeMessage": "{{name}} verrà disattivato ed eliminato con tutti i suoi record. L'operazione non può essere annullata.",
         "proceed": "Disattiva e procedi",
         "proceeding": "Disattivazione...",
         "cancel": "Annulla",
         "errorTitle": "Impossibile disattivare il connettore",
         "errorFallback": "Impossibile disattivare il connettore. Riprova.",
         "actions": {
-          "removeInstance": "rimuovere questa istanza del connettore",
           "saveConfig": "salvare le modifiche alla configurazione",
           "saveAuth": "salvare le nuove credenziali"
         }
@@ -4880,6 +4880,8 @@
           "needsAuthTooltip": "La configurazione è salvata ma questa istanza deve ancora essere autenticata.",
           "ready": "Completa",
           "readyTooltip": "La configurazione è completa e autenticata. La sincronizzazione può essere eseguita quando è attiva.",
+          "notTried": "Salvata, non ancora usata",
+          "notTriedTooltip": "Le impostazioni sono salvate, ma nessuna sincronizzazione le ha ancora usate. Attiva la sincronizzazione per verificarle.",
           "desktopOffline": "Desktop offline",
           "desktopOfflineTooltip": "L'app desktop a cui appartiene questa cartella non è connessa. Aprila su quel computer per sincronizzare.",
           "actionNeeded": "Azione richiesta",
@@ -5292,7 +5294,7 @@
         "refresh": {
           "label": "Autorizzazioni",
           "succeeded": "Ultimo aggiornamento {{when}}.",
-          "failed": "L'ultimo aggiornamento delle autorizzazioni non è riuscito, quindi le modifiche recenti nell'origine potrebbero non essere ancora applicate. Scegli Sincronizza autorizzazioni ora per riprovare.",
+          "failed": "L'ultimo aggiornamento delle autorizzazioni non è riuscito, quindi le modifiche recenti nell'origine potrebbero non essere ancora applicate. Scegli “Sync now” per riprovare.",
           "never": "Le autorizzazioni non sono ancora state aggiornate. I contenuti di questo connettore restano nascosti finché non termina la prima sincronizzazione.",
           "running": "Aggiornamento delle autorizzazioni in corso.",
           "incomplete": "L'ultimo aggiornamento delle autorizzazioni non è stato completato."

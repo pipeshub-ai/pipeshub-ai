@@ -127,12 +127,13 @@ describe('Team connectors page: list', () => {
     expect(screen.getByText("People's own OAuth apps")).toBeTruthy();
   });
 
-  it('still lists the catalog when only the configured list fails', async () => {
-    api.getActiveConnectors.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down' });
+  it('says it could not load, instead of offering setup again, when only the configured list fails', async () => {
+    api.getActiveConnectors.mockRejectedValueOnce({ type: 'SERVER_ERROR', message: 'down' });
     renderInTheme(<TeamConnectorsPage />);
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
     expect(await screen.findByTestId('connector-card-Jira')).toBeTruthy();
-    expect(toasts()).toEqual([]);
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 
   it('reports a failure when neither list loads', async () => {
