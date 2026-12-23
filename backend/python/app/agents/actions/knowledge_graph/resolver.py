@@ -370,8 +370,8 @@ class RecordResolver:
                     match.record_type = node.get("recordType")
                 if not match.connector_name:
                     match.connector_name = node.get("connector")
-                if not match.web_url:
-                    match.web_url = node.get("webUrl")
+                if "webUrl" in node:  # the node's link honours the hide flag on every store; a URL-index row's does not
+                    match.web_url = node["webUrl"]
                 if not match.name:
                     match.name = node.get("name", "")
                 gated.append(match)
