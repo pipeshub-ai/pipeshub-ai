@@ -347,6 +347,7 @@ class TestRunReport:
         skipped = [c for c in warnings_of(conn.logger) if "My Drive" in str(c)]
         assert len(skipped) == 1 and "broken@acme.example" in str(skipped[0])
         assert not skipped[0].kwargs.get("exc_info")  # an upstream failure: no stack
+        assert not [c for c in conn.logger.log.call_args_list if c.args[0] >= logging.ERROR]
         conn.logger.error.assert_not_called()
         assert len(sent) == 1 and "s1" in sent[0]["message"]
 
@@ -381,6 +382,7 @@ class TestRunReport:
 
         skipped = [c for c in warnings_of(conn.logger) if "broken@acme.example" in str(c)]
         assert len(skipped) == 1
+        assert not [c for c in conn.logger.log.call_args_list if c.args[0] >= logging.ERROR]
         conn.logger.error.assert_not_called()
         conn._sync_ledger.note_incomplete.assert_called()
         assert [c.args[0] for c in conn.logger.warning.call_args_list if "batch failed" in c.args[0]] == [
