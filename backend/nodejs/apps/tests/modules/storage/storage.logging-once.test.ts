@@ -364,9 +364,27 @@ describe('Storage routes log each failure once, with the vendor code and never i
       expect(otherLinesAtInfoOrAbove(r.lines)).to.deep.equal([])
     })
 
-    it('a file gone from the disk is one WARN not_found whose cause is the OS code; no path on any line', async () => {
+    it('a storage root that is gone is an outage: one 500 logged as storage.local_folder_missing, never a 404; no path on any line', async () => {
       const id = await stored()
       fs.rmSync(mountRoot(), { recursive: true, force: true })
+
+      const r = await send('GET', `/internal/${id}/download`)
+
+      expect(r.status).to.equal(500)
+      const failure = failureLines(r.lines)
+      expect(failure).to.have.length(1)
+      expect(failure[0]!.status).to.equal(500)
+      expect(failure[0]!.error_message).to.equal('storage.local_folder_missing')
+      expect(causeOf(failure[0]!)).to.deep.equal({ code: 'ENOENT' })
+      expect(otherLinesAtInfoOrAbove(r.lines)).to.deep.equal([])
+      expect(written(r.lines)).to.not.contain(home)
+    })
+
+    it('a file gone from the disk, its folder still there, is one WARN not_found whose cause is the OS code; no path on any line', async () => {
+      const id = await stored()
+      const files = (fs.readdirSync(mountRoot(), { recursive: true }) as string[]).filter((f) => f.endsWith('.pdf'))
+      expect(files).to.not.be.empty
+      for (const file of files) fs.rmSync(path.join(mountRoot(), file))
 
       const r = await send('GET', `/internal/${id}/download`)
 
@@ -380,13 +398,43 @@ describe('Storage routes log each failure once, with the vendor code and never i
 
     // Only a file that is not there is a 404: a reader takes a 404 as "the document is gone". Any other failure to
     // open it is the disk failing, a 500 like a failed vendor read.
-    const failOpen = (code: string): void => {
+    const failOpen = (code?: string): void => {
       const open = fs.openSync
       sinon.stub(fs, 'openSync').callsFake(((file: fs.PathLike, ...rest: unknown[]) => {
-        if (String(file).endsWith('.pdf')) throw Object.assign(new Error(`${code}: ${String(file)}`), { code })
+        if (String(file).endsWith('.pdf')) throw Object.assign(new Error(`${code ?? 'no code'}: ${String(file)}`), code ? { code } : {})
         return (open as (...a: unknown[]) => number)(file, ...rest)
       }) as typeof fs.openSync)
     }
+
+    it('a stored file the open answers ENOTDIR for is never a 500 or a success: a missing file, or the refusal of an adapter that refuses links', async () => {
+      // An adapter that opens without following links reads ENOTDIR (a file where a folder should be) as a link on the
+      // way and refuses the path (403); otherwise the file is not there (404).
+      const refusesLinks = typeof (LocalStorageAdapter.prototype as { openStoredFile?: unknown }).openStoredFile === 'function'
+      const id = await stored()
+      failOpen('ENOTDIR')
+
+      const r = await send('GET', `/internal/${id}/download`)
+
+      expect(r.status).to.equal(refusesLinks ? 403 : 404)
+      const failure = failureLines(r.lines)
+      expect(failure).to.have.length(1)
+      if (!refusesLinks) {
+        expect(failure.map((x) => [level(x), x.error_class])).to.deep.equal([['warn', 'not_found']])
+        expect(causeOf(failure[0]!)).to.deep.equal({ code: 'ENOTDIR' })
+      }
+      expect(written(r.lines)).to.not.contain(home)
+    })
+
+    it('a stored file the open fails for with no OS code is a 500, never a 404; no path on any line', async () => {
+      const id = await stored()
+      failOpen()
+
+      const r = await send('GET', `/internal/${id}/download`)
+
+      expect(r.status).to.equal(500)
+      expect(failureLines(r.lines)).to.have.length(1)
+      expect(written(r.lines)).to.not.contain(home)
+    })
 
     it('a stored file the open answers ENOENT for is one WARN not_found; no path on any line', async () => {
       const id = await stored()
