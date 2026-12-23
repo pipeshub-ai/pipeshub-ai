@@ -5329,7 +5329,6 @@
           "found": "Nalezeno",
           "changed": "Nové nebo změněné",
           "unchanged": "Beze změny",
-          "removed": "Odebráno",
           "filtered": "Vyřazeno filtry",
           "containers": "Složky, disky a prostory",
           "waiting": "Čeká",
@@ -5397,7 +5396,7 @@
           "full": "Úplná synchronizace",
           "quick": "Synchronizace",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "nalezeno: {{found, number}} · nové nebo změněné: {{changed, number}} · odebráno: {{removed, number}}"
+          "counts": "nalezeno: {{found, number}} · nové nebo změněné: {{changed, number}}"
         },
         "trigger": {
           "manual": "spuštěno ručně",

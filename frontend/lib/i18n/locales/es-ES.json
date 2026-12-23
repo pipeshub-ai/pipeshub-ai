@@ -5135,7 +5135,6 @@
           "found": "Encontrados",
           "changed": "Nuevos o modificados",
           "unchanged": "Sin cambios",
-          "removed": "Eliminados",
           "filtered": "Excluidos por filtros",
           "containers": "Carpetas, unidades y espacios",
           "waiting": "En espera",
@@ -5203,7 +5202,7 @@
           "full": "Sincronización completa",
           "quick": "Sincronización",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "encontrados: {{found, number}} · nuevos o modificados: {{changed, number}} · eliminados: {{removed, number}}"
+          "counts": "encontrados: {{found, number}} · nuevos o modificados: {{changed, number}}"
         },
         "trigger": {
           "manual": "iniciada manualmente",

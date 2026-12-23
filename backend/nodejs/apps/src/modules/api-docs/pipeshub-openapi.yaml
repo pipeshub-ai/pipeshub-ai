@@ -12761,7 +12761,12 @@ components:
             new: { type: integer }
             changed: { type: integer }
             unchanged: { type: integer }
-            removed: { type: integer }
+            removed:
+              type: integer
+              description: >-
+                Every record this run removed or moved to the trash, with what went with it: folders, a
+                table's columns and other records `found` does not count. One dropped table with three
+                columns is 4 here, so it is not comparable with `found` and the product does not show it
             filtered: { type: integer }
             containers: { type: integer }
         filteredByReason:

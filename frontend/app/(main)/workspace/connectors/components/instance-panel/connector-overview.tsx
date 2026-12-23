@@ -179,7 +179,9 @@ function RunRow({ run, source, details = [] }: { run: SyncRun; source: string; d
             run.outcome ? t(`workspace.connectors.overview.lastRun.outcome.${run.outcome}`) : null,
             duration,
             // A run too large to count each record once keeps its line without numbers that may be doubled.
-            run.approximate ? null : t(`${K}.history.counts`, { found: run.counts.found, changed, removed: run.counts.removed }),
+            // No removed count, here or in the cells above: it takes in records "found" leaves out (folders, a
+            // table's columns), so one dropped table read "4 removed".
+            run.approximate ? null : t(`${K}.history.counts`, { found: run.counts.found, changed }),
             run.outcome === 'failed' ? errorTitle(t, run.error?.code, source) : null,
           ].filter(Boolean).join(' · ')}
         </Text>
@@ -326,7 +328,6 @@ export function ConnectorOverview({
               <Stat label={t(`${K}.count.found`)} value={view.run.counts.found} />
               <Stat label={t(`${K}.count.changed`)} value={view.run.counts.new + view.run.counts.changed} />
               <Stat label={t(`${K}.count.unchanged`)} value={view.run.counts.unchanged} />
-              <Stat label={t(`${K}.count.removed`)} value={view.run.counts.removed} />
               {view.run.unit ? (
                 <Stat
                   label={unitLabel(t, view.run.unit.kind)}
