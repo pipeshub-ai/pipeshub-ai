@@ -476,28 +476,35 @@ describe('project.controller', () => {
       expect(res.status.called).to.be.false
     })
 
-    it('gives the org its access back when the save is refused after it was taken', async () => {
+    it("keeps the files closed to the org, and says so, when the save fails after its access was taken", async () => {
       stubNoTeamMemberships()
       const current = makeProjectDoc({ visibility: 'org', linkedKnowledgeBaseId: 'kb-1' })
       sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'owner', project: current })
-      const refused = new ConflictError('The project was changed while you were saving. Reload it and try again.')
-      const updateStub = sinon.stub(ProjectService, 'update').rejects(refused)
-      sinon.stub(ProjectKnowledgeBaseService, 'revokeOrgVisibility').resolves()
-      const restoreStub = sinon.stub(ProjectKnowledgeBaseService, 'syncMemberPermissions').resolves()
+      const updateStub = sinon.stub(ProjectService, 'update')
+      const revokeStub = sinon.stub(ProjectKnowledgeBaseService, 'revokeOrgVisibility').resolves()
+      // Another save may have made the project private by now: nothing here may open its files.
+      const syncStub = sinon.stub(ProjectKnowledgeBaseService, 'syncMemberPermissions').resolves()
 
-      for (const restore of ['works', 'fails']) {
-        if (restore === 'fails') restoreStub.rejects(new Error('KB service unavailable'))
-        restoreStub.resetHistory()
+      for (const [failure, status, message] of [
+        [new ConflictError('The project was changed. Reload it.'), 409, 'The project was changed. Reload it.'],
+        [new Error('database gone'), 503, 'The sharing was not saved.'],
+      ] as const) {
+        updateStub.rejects(failure)
+        revokeStub.resetHistory()
         const next = createMockNext()
         await updateProject(createMockAppConfig())(
           createMockRequest({ params: { projectId: PROJECT_ID }, body: { visibility: 'private' } }),
           createMockResponse(),
           next,
         )
-        expect(restoreStub.calledOnceWith(sinon.match.any, sinon.match.any, current), restore).to.be.true
-        expect(restoreStub.calledAfter(updateStub), restore).to.be.true
-        expect(next.calledOnceWith(refused), restore).to.be.true
+        const error = next.firstCall.args[0]
+        expect(error).to.have.property('statusCode', status)
+        expect(error.message).to.equal(
+          `${message} Your organization can't open the project's files for now. Save the sharing again.`,
+        )
+        expect(revokeStub.calledOnce).to.be.true
       }
+      expect(syncStub.called).to.be.false
     })
 
     it("leaves the org's access alone when a list was changed since it was read", async () => {

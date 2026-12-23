@@ -286,6 +286,25 @@ export const getProjectById =
     }
   };
 
+/**
+ * The save to private failed after the organization's access to the files was taken away. It is not given back here:
+ * another save may have made the project private meanwhile, and a grant that lands after that one would open its files.
+ */
+function closedToOrg(error: unknown): unknown {
+  const files =
+    "Your organization can't open the project's files for now. Save the sharing again.";
+  if (error instanceof BaseError && error.statusCode < 500) {
+    error.message = `${error.message} ${files}`;
+    return error;
+  }
+  return withCause(
+    markClientSafe(
+      new ServiceUnavailableError(`The sharing was not saved. ${files}`),
+    ),
+    error,
+  );
+}
+
 export const updateProject =
   (
     appConfig: AppConfig,
@@ -306,7 +325,7 @@ export const updateProject =
         req.body as UpdateProjectInput,
       );
       const headers = req.headers as Record<string, string>;
-      let closed: ProjectDto | undefined;
+      let closed = false;
       // Narrower visibility is committed only after the org grant is gone.
       // Revoke first: a failed KB call must leave the project still org-wide.
       // Owner check here so a non-owner cannot drop the grant and then bounce
@@ -336,7 +355,7 @@ export const updateProject =
             headers,
             current,
           );
-          closed = current;
+          closed = true;
         }
       }
       let project: ProjectDto;
@@ -351,15 +370,7 @@ export const updateProject =
           expected,
         );
       } catch (error) {
-        if (closed) {
-          // Gives the org its access back; a failure is logged there.
-          await ProjectKnowledgeBaseService.syncMemberPermissions(
-            appConfig,
-            headers,
-            closed,
-          ).catch(() => undefined);
-        }
-        throw error;
+        throw closed ? closedToOrg(error) : error;
       }
       const role = ProjectService.computeRole(
         project,
