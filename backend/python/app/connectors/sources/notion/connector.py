@@ -1404,7 +1404,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     self._sync_incomplete = True
                     log_skipped_part(self.logger, e, "Re-saving data sources whose rows changed failed: %s", e)
                 try:
-                    await self._sweep_placeholder_records()
+                    await self._sweep_placeholder_records(for_user=True)
                 except Exception as e:
                     self._sync_incomplete = True
                     log_skipped_part(self.logger, e, "Placeholder sweep failed: %s", e)
@@ -1986,7 +1986,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             retired, len(leftovers),
         )
 
-    async def _sweep_placeholder_records(self) -> None:
+    async def _sweep_placeholder_records(self, *, for_user: bool = False) -> None:
         """Reconcile parent stubs left behind when a child synced but its parent did not.
 
         Notion lets a user share individual nested pages, so "child in scope, parent out of
@@ -2015,7 +2015,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if not frontier:
             return
 
-        self.logger.info(f"Placeholder sweep: {len(frontier)} stub(s) to reconcile")
+        # A per-user pass sweeps once for every connected user; only the workspace sweep is a step of the run.
+        log = self.logger.debug if for_user else self.logger.info
+        log(f"Placeholder sweep: {len(frontier)} stub(s) to reconcile")
         promoted = detached = untouched = 0
         total = 0
 
@@ -2103,7 +2105,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 break
             frontier = next_frontier
 
-        self.logger.info(
+        log(
             "Placeholder sweep done: %d promoted, %d removed, %d left for next sync",
             promoted, detached, untouched,
         )

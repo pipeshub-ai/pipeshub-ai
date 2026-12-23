@@ -391,8 +391,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             self.creator_email = creator_user.email
 
             self.logger.info(
-                f"Initializing Outlook Personal connector for creator: {self.creator_email} "
-                f"(user_id: {self.created_by})"
+                f"Initializing Outlook Personal connector for its creator (user_id: {self.created_by})"
             )
 
             # Load credentials (OAuth config with tenant_id, client_id, client_secret)
@@ -636,7 +635,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         """Run Outlook Personal sync - emails and attachments for creator only."""
         try:
             org_id = self.data_entities_processor.org_id
-            self.logger.info(f"Starting Outlook Personal sync for creator: {self.creator_email}...")
+            self.logger.info("Starting Outlook Personal sync...")
 
             # Load filters from config service (do this in run_sync to get latest filter values)
             self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -752,7 +751,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
     async def _sync_users(self) -> AppUser:
         """Get creator as AppUser for personal connector."""
         try:
-            self.logger.info(f"Setting up creator user: {self.creator_email}...")
+            self.logger.info("Setting up creator user...")
 
             if not self.creator_email or not self.created_by:
                 raise ValueError("Creator email and user ID are required")
@@ -771,7 +770,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             # Sync creator to database
             await self.data_entities_processor.on_new_app_users([creator_app_user])
 
-            self.logger.info(f"Creator user ready for sync: {self.creator_email}")
+            self.logger.info("Creator user ready for sync")
 
             return creator_app_user
 

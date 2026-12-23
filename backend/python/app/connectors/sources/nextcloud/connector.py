@@ -1167,7 +1167,7 @@ class NextcloudConnector(BaseConnector):
         Returns True only when the drive was listed, apart from ``unread``, and every change saved.
         """
         try:
-            self.logger.debug(f"Syncing files for user: {user_email}")
+            self.logger.debug("Syncing files for the connected user")
 
             try:
                 entries, unreadable = await self._list_tree(user_id, "")
@@ -1291,7 +1291,7 @@ class NextcloudConnector(BaseConnector):
             await flush()
 
             self.logger.info(
-                f"Sync complete for {user_email}: {new_count} new, {updated_count} updated"
+                f"Sync complete: {new_count} new, {updated_count} updated"
             )
             if failed_entries:
                 self.logger.warning(
@@ -1735,7 +1735,7 @@ class NextcloudConnector(BaseConnector):
         anchor = await self._newest_activity_id()
 
         # Sync files for the current user only
-        self.logger.info(f"Syncing files for user: {self.current_user_email}")
+        self.logger.debug("Syncing files for the connected user")
         unread: dict[str, str] = {}
         returned: set[str] = set()
         complete = await self._sync_user_files(

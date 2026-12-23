@@ -1614,7 +1614,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 self.logger.debug("User email is required to create record groups")
                 raise ValueError("User email is required to create record groups")
 
-            self.logger.info(f"Creating record groups (INBOX, SENT, OTHERS) for user: {user_email}")
+            self.logger.debug("Creating record groups (INBOX, SENT, OTHERS) for the mailbox")
             total_record_groups_processed = 0
 
             # Create record groups for INBOX, SENT, and OTHERS
@@ -1656,10 +1656,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     )
                     continue
 
-            self.logger.info(
-                f"✅ Successfully created {total_record_groups_processed} record groups "
-                f"for user {user_email}"
-            )
+            self.logger.debug(f"✅ Successfully created {total_record_groups_processed} record groups for the mailbox")
 
         except Exception as e:
             self.logger.debug(f"❌ Error creating personal record groups: {e}", exc_info=True)

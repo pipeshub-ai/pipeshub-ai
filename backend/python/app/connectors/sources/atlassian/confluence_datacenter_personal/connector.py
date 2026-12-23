@@ -485,9 +485,9 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
         else:
             self.logger.info(
-                "Confluence DC Personal connector %s: creator_email=%s",
+                "Confluence DC Personal connector %s: creator resolved (user_id: %s)",
                 self.connector_id,
-                self.creator_email,
+                self.created_by,
             )
 
         # Ensure ConnectorGroup permission

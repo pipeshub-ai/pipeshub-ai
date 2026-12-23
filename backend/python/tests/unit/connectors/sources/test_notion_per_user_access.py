@@ -1066,6 +1066,7 @@ class TestUserPassRefresh:
         assert connector._sync_incomplete is False
         # Each connected user repeats the walk, so its step lines are asked for at DEBUG.
         assert all(call.kwargs == {"for_user": True} for call in connector._sync_objects_by_type.await_args_list)
+        connector._sweep_placeholder_records.assert_awaited_with(for_user=True)
 
     async def test_a_sign_in_that_cannot_be_refreshed_is_revoked(self) -> None:
         connector = self._setup(False, [401])
