@@ -54,6 +54,7 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
 )
 from app.utils.kh_cursor import decode, derive_cursor_secret, encode
 from app.utils.request_deadline import knowledge_hub_deadline_seconds
+from tests.edition_overlay import edition_tree_present
 
 SECRET = derive_cursor_secret("test-secret")
 DIFFERENT_LISTING = "Invalid cursor: issued for a different listing"
@@ -163,6 +164,7 @@ class TestNoListingChangesNothing:
         assert NO_LISTING.deadline_seconds() is None
         assert isinstance(NO_LISTING, KnowledgeHubListing)
 
+    @pytest.mark.skipif(edition_tree_present(), reason="an overlay replaces this hook in this checkout")
     async def test_the_edition_factory_returns_it_without_reading_anything(self) -> None:
         config = MagicMock(get_config=AsyncMock(return_value={}))        # nothing saved
         listing = await edition_services.knowledge_hub_listing(MagicMock(), "u", "o", MagicMock(), config, cursor_ext="x")

@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 
 class WorkdayResponse(BaseModel):
@@ -123,7 +124,7 @@ class WorkdayClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build Workday client from services: {e}")
+            logger.error(f"Failed to build Workday client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -136,5 +137,5 @@ class WorkdayClient(IClient):
             config = await config_service.get_config("/services/connectors/workday/config")
             return config or {}
         except Exception as e:
-            logger.error(f"Failed to get Workday connector config: {e}")
+            logger.error(f"Failed to get Workday connector config: {error_text(e)}")
             raise

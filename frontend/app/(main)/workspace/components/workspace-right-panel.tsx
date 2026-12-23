@@ -1,6 +1,7 @@
 'use client';
 
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { resolveOpener } from '@/lib/hooks/use-focus-return';
 import { sidePanelFrame } from '@/app/components/ui/responsive';
 import React, {
   createContext,
@@ -48,7 +49,8 @@ interface WorkspaceRightPanelProps {
 
   /** Footer button labels */
   primaryLabel?: string;
-  secondaryLabel?: string;
+  /** null: no secondary button, e.g. once the thing is created and only Done is left. */
+  secondaryLabel?: string | null;
   /** Material icon shown after the primary label, e.g. 'arrow_forward' for a Continue step. */
   primaryIconEnd?: string;
   /** Material icon shown before the secondary label, e.g. 'arrow_back' for a Back step. */
@@ -78,17 +80,15 @@ interface WorkspaceRightPanelProps {
    * e.g. while a save runs whose result the panel shows. The close buttons are disabled and say this as a tooltip.
    */
   closeBlockedReason?: string;
-
-  /**
-   * Opt-in: Tab and Shift+Tab cycle inside the panel instead of leaving it.
-   */
-  trapFocus?: boolean;
 }
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
 
 const TOAST_REGION_SELECTOR = '[data-ph-toast-region]';
+
+/** What may hold the focus above an open panel: nested dialogs, menus and lists (portalled to the body) and toasts. */
+const ABOVE_PANEL = `[role="dialog"]:not([data-ph-workspace-drawer-panel]), [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], ${TOAST_REGION_SELECTOR}`;
 
 /**
  * Portalled `Select` / popper content should use this node as `container` (see Radix Themes
@@ -131,6 +131,9 @@ function isInsideToastRegion(node: EventTarget | null | undefined): boolean {
 }
 
 /** Above main app chrome; nested Radix modals (e.g. confirm) should use z-index > PANEL. */
+/** Open panels, newest last. */
+const openPanels: object[] = [];
+
 const Z_BACKDROP = 9200;
 const Z_PANEL = 9201;
 
@@ -201,7 +204,6 @@ export function WorkspaceRightPanel({
   style,
   secondaryVariant = 'outline',
   closeBlockedReason,
-  trapFocus = false,
 }: WorkspaceRightPanelProps) {
   const isMobile = useIsMobile();
   const { t } = useTranslation();
@@ -246,40 +248,67 @@ export function WorkspaceRightPanel({
     [requestBodyRefresh, bodyRefreshNonce]
   );
 
+  // Its own effect: the key listener below re-subscribes on every new callback, which would reorder the stack.
+  const panelId = useRef({});
+  useEffect(() => {
+    if (!open) return;
+    const me = panelId.current;
+    openPanels.push(me);
+    return () => {
+      openPanels.splice(openPanels.indexOf(me), 1);
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       // A menu or dialog open on top handles its own Escape (Radix marks it handled).
-      if (e.key === 'Escape' && !e.defaultPrevented && !closeBlocked) onOpenChange(false);
+      if (e.key !== 'Escape' || e.defaultPrevented || openPanels[openPanels.length - 1] !== panelId.current) return;
+      if (closeBlocked) return;
+      e.preventDefault();
+      onOpenChange(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onOpenChange, closeBlocked]);
 
-  // Tab from the last control goes to the first, Shift+Tab from the first (or the panel itself) to the last.
-  const keepTabInside = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!trapFocus || e.key !== 'Tab' || !panelRef.current) return;
-    const items = Array.from(panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-      (el) => el.tabIndex >= 0 && !el.closest('[hidden], [aria-hidden="true"]'),
-    );
-    if (items.length === 0) return;
-    const first = items[0];
-    const last = items[items.length - 1];
-    const active = document.activeElement;
-    if (e.shiftKey && (active === first || active === panelRef.current)) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && active === last) {
-      e.preventDefault();
-      first.focus();
-    }
-  };
+  // Tab from the last control goes to the first, Shift+Tab from the first (or the panel itself) to the last, and
+  // either brings back a focus that is behind the panel (a menu that opened it gives its button the focus late).
+  useEffect(() => {
+    if (!open) return;
+    const keepTabInside = (e: KeyboardEvent) => {
+      const panel = panelRef.current;
+      if (e.key !== 'Tab' || e.defaultPrevented || !panel || openPanels[openPanels.length - 1] !== panelId.current) return;
+      // A long text without a control in it is a stop of its own, so the arrow keys can scroll it.
+      if (bodyPortalEl && bodyPortalEl.scrollHeight > bodyPortalEl.clientHeight && !bodyPortalEl.querySelector(FOCUSABLE)) {
+        bodyPortalEl.tabIndex = 0;
+      }
+      const items = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+        (el) => el.tabIndex >= 0 && !el.closest('[hidden], [aria-hidden="true"]'),
+      );
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      const inside = panel.contains(active);
+      if (!inside && active?.closest(ABOVE_PANEL)) return;
+      if (e.shiftKey && (!inside || active === first || active === panel)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (!inside || active === last)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', keepTabInside);
+    return () => window.removeEventListener('keydown', keepTabInside);
+  }, [open, bodyPortalEl]);
 
   // Focus moves into the drawer when it opens and back to what opened it when it closes, unless the person has
   // already put it somewhere else (a field inside that focused itself, or a click outside).
   useEffect(() => {
     if (!open || typeof document === 'undefined') return;
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const opener = resolveOpener(document.activeElement);
     const panel = panelRef.current;
     if (panel && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true });
     return () => {
@@ -343,7 +372,6 @@ export function WorkspaceRightPanel({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        onKeyDown={keepTabInside}
         style={{
           ...sidePanelFrame(isMobile),
           padding: 0,
@@ -447,24 +475,26 @@ export function WorkspaceRightPanel({
               flexShrink: 0,
             }}
           >
-            <WhyDisabled reason={closeBlockedReason}>
-              <Button
-                variant={secondaryVariant}
-                color="gray"
-                size="2"
-                onClick={handleSecondaryClick}
-                disabled={secondaryDisabled}
-                style={{ cursor: secondaryDisabled ? 'not-allowed' : 'pointer' }}
-              >
-                {/* Decorative: MaterialIcon renders its name as text, which a screen reader would read out */}
-                {secondaryIcon && (
-                  <span aria-hidden style={{ display: 'inline-flex' }}>
-                    <MaterialIcon name={secondaryIcon} size={16} />
-                  </span>
-                )}
-                {secondaryLabel}
-              </Button>
-            </WhyDisabled>
+            {secondaryLabel !== null && (
+              <WhyDisabled reason={closeBlockedReason}>
+                <Button
+                  variant={secondaryVariant}
+                  color="gray"
+                  size="2"
+                  onClick={handleSecondaryClick}
+                  disabled={secondaryDisabled}
+                  style={{ cursor: secondaryDisabled ? 'not-allowed' : 'pointer' }}
+                >
+                  {/* Decorative: MaterialIcon renders its name as text, which a screen reader would read out */}
+                  {secondaryIcon && (
+                    <span aria-hidden style={{ display: 'inline-flex' }}>
+                      <MaterialIcon name={secondaryIcon} size={16} />
+                    </span>
+                  )}
+                  {secondaryLabel}
+                </Button>
+              </WhyDisabled>
+            )}
             {showPrimaryButtonTooltip && primaryButtonTooltipText ? (
               <Tooltip content={primaryButtonTooltipText}>
                 <span

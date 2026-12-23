@@ -21,6 +21,7 @@ from app.connectors.sources.zoom.models import (
     ZoomParticipant,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.error_class import error_text
 
 
 class ZoomPermissionsMixin:
@@ -94,7 +95,7 @@ class ZoomPermissionsMixin:
         except Exception as exc:
             participants = read_so_far
             participants_read = False
-            self.logger.warning("Zoom: failed to fetch participants: %s", exc)
+            self.logger.warning("Zoom: failed to fetch participants: %s", error_text(exc))
         self._add_participant_permissions(perms, participants, seen_emails)
 
         # 4 — invitees → READ

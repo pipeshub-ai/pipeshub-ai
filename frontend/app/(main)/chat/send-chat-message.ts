@@ -1,5 +1,5 @@
 import type { useAui } from '@assistant-ui/react';
-import { useChatStore } from './store';
+import { newProjectChatFields, useChatStore } from './store';
 import { useComposerFiltersStore } from './stores/composer-filters-store';
 import { showRemoteRunInProgressToast } from './utils/remote-run-toast';
 import type { MentionNode } from './utils/node-mentions';
@@ -65,7 +65,7 @@ export function sendChatMessage(
       const rawProjectId = urlParams?.get('projectId');
       const projectIdFromUrl = rawProjectId?.trim() ? rawProjectId : null;
       if (projectIdFromUrl) {
-        store.updateSlot(activeSlotId, { projectId: projectIdFromUrl });
+        store.updateSlot(activeSlotId, newProjectChatFields(projectIdFromUrl, store.onlyMeChatIn));
       }
     }
   }

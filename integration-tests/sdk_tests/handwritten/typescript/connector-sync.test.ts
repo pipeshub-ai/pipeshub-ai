@@ -72,11 +72,6 @@ test("Handwritten Connector Sync", async () => {
     });
     const feed = app.items.find((item) => item.nodeType === "recordGroup");
     expect(feed, "the sync made no record group").toBeDefined();
-    const reindexed = await pipeshub.knowledgeBase.reindexRecordGroup({
-      recordGroupId: feed!.id,
-      body: { depth: 0 },
-    });
-    expect(reindexed.recordGroupId).toEqual(feed!.id);
 
     const { result: group } = await pipeshub.knowledgeHub.getKnowledgeHubChildNodes({
       parentType: "recordGroup",
@@ -85,13 +80,20 @@ test("Handwritten Connector Sync", async () => {
     const article = group.items.find((item) => item.nodeType === "record" && item.webUrl);
     expect(article, "the sync made no record with a URL").toBeDefined();
 
+    // Read before the reindex: while it runs, the stored content can be missing for a moment.
+    const content = await pipeshub.connector.getRecordContent({ recordId: article!.id });
+    expect(content.content).toContain(article!.id);
+
+    const reindexed = await pipeshub.knowledgeBase.reindexRecordGroup({
+      recordGroupId: feed!.id,
+      body: { depth: 0 },
+    });
+    expect(reindexed.recordGroupId).toEqual(feed!.id);
+
     const lookup = await pipeshub.connector.lookupRecordByIdentifier({
       identifiers: [article!.webUrl!],
     });
     expect(lookup.matches.map((match) => match.id)).toContain(article!.id);
-
-    const content = await pipeshub.connector.getRecordContent({ recordId: article!.id });
-    expect(content.content).toContain(article!.id);
 
     const resynced = await pipeshub.connectorInstances.resyncConnector({
       connectorId,

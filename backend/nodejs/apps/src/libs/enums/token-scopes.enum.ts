@@ -52,6 +52,8 @@ export const TokenScopes = Object.freeze({
   // Connectors' project purge -> Node: remove the token's org's projects
   // deleted longer ago than the grace window. Never accepted by the Python services.
   PROJECT_PURGE: 'project:purge',
+  // A short-lived link to one record's file, held by the browser that asked for it (knowledge-base download).
+  RECORD_DOWNLOAD: 'record:download',
 } as const);
 
 // Create a type for the TokenScopes keys
@@ -66,6 +68,7 @@ export const USER_ACTION_TOKEN_SCOPES: ReadonlySet<TokenScopes> =
     TokenScopes.TOKEN_REFRESH,
     TokenScopes.ORG_EMAIL_VERIFY,
     TokenScopes.EMAIL_VERIFIED,
+    TokenScopes.RECORD_DOWNLOAD,
   ]);
 
 export const isUserActionScope = (scope: string): boolean =>

@@ -5,6 +5,8 @@ import copy
 import os
 from typing import Any
 
+from tests.support.config_double import bridge_cas_class
+
 # With PERM_SOURCE_ACCOUNTS=1 every connector keeps its accounts as SourceAccount nodes unless a test sets the key itself: the suites that
 # write through a processor then run with the source-account writers on, and must still read what they read with them off.
 _ACCOUNTS_KEY = "/sourceAccounts/graph"
@@ -40,3 +42,5 @@ class InMemoryConfigService:
 
     async def list_keys_in_directory(self, directory: str) -> list[str]:
         return [k for k in self.values if k.startswith(directory)]
+
+bridge_cas_class(InMemoryConfigService)

@@ -15,6 +15,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -28,6 +29,7 @@ __all__ = [
     "connector_instances_have_code",
     "has_code_connector_configured",
     "is_repo_doc_file",
+    "is_catalog_or_metrics",
     "is_repo_file_without_points",
     "normalize_connector_type",
 ]
@@ -75,12 +77,20 @@ _NO_POINT_SUFFIXES = (".po", ".mo", ".afm")
 
 
 def is_repo_file_without_points(connector: object, record_type: object, name: object, path: object) -> bool:
-    """A repo file kept as a record but given no vector points: a translation catalog, font metrics, anything under ``locale/``."""
+    """A repo file whose text gets no vector points: a translation catalog, font metrics, anything under ``locale/``. Only its
+    text blocks get none: a table under ``locale/`` keeps its points."""
     if not is_repo_doc_file(connector, record_type):
         return False
-    name = str(name or "").lower()
-    path = "/" + str(path or "").replace("\\", "/").lower()
-    return name.endswith(_NO_POINT_SUFFIXES) or path.endswith(_NO_POINT_SUFFIXES) or "/locale/" in path
+    return is_catalog_or_metrics(name, path) or "/locale/" in "/" + _lower_path(path)
+
+
+def is_catalog_or_metrics(name: object, path: object) -> bool:
+    """A translation catalog or font metrics by its extension: it holds nothing but text."""
+    return str(name or "").lower().endswith(_NO_POINT_SUFFIXES) or _lower_path(path).endswith(_NO_POINT_SUFFIXES)
+
+
+def _lower_path(path: object) -> str:
+    return str(path or "").replace("\\", "/").lower()
 
 
 def connector_instances_have_code(instances: list[dict[str, Any]] | None) -> bool:
@@ -122,7 +132,7 @@ async def has_code_connector_configured(
             )
         )
     except Exception as exc:
-        logger.warning("Code connector check failed: %s", exc)
+        logger.warning("Code connector check failed: %s", error_text(exc))
         return False
 
 

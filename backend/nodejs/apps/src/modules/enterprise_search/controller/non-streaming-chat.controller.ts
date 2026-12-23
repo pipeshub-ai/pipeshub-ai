@@ -3,6 +3,7 @@ import { requireUsableAgent } from '../utils/agent-turn-access';
 import { resolvedProxyHeaders } from '../../agent-harness/transport/resolved-turn-header';
 import { NextFunction, Response } from 'express';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
+import { logMessageOf } from '../../../libs/errors/base.error';
 import { BadRequestError } from '../../../libs/errors/http.errors';
 import {
   AuthenticatedServiceRequest,
@@ -165,6 +166,7 @@ const nonStreamingTurn =
       let run: TurnRun;
       if (mode === 'create') {
         const link = await resolveProjectLink(
+          target,
           String(orgId),
           String(userId),
           body,
@@ -330,7 +332,11 @@ const nonStreamingTurn =
         requestId,
         mode,
         conversationId: req.params.conversationId,
-        error: error instanceof Error ? error.message : String(error),
+        // A refusal written for the reader can name people: its log sentence names nobody.
+        error:
+          error instanceof Error
+            ? (logMessageOf(error) ?? error.message)
+            : String(error),
         duration: Date.now() - startTime,
       });
       const ended = outcomeForError(error);

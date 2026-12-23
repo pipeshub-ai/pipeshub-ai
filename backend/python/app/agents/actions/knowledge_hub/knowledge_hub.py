@@ -36,6 +36,7 @@ from app.modules.agents.qna.chat_state import (
     remember_record_ids,
 )
 from app.utils.record_access import knowledge_user_id_of
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.types import ToolResult
@@ -382,7 +383,7 @@ class KnowledgeHub:
 
         except Exception as e:
             logger_instance = self.state.get("logger", logger) if self.state else logger
-            logger_instance.error(f"Error in knowledge hub tool: {str(e)}", exc_info=True)
+            logger_instance.error(f"Error in knowledge hub tool: {error_text(e)}", exc_info=True)
             return False, json.dumps({
                 "status": "error",
                 "message": f"Knowledge hub error: {str(e)}",
