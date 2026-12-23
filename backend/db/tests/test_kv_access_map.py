@@ -462,7 +462,8 @@ def matrix(cluster):
                 return a.execute(f"SELECT {MATRIX}(%s, %s)", (key, write)).fetchone()[0]
             finally:
                 a.execute("RESET ROLE")
-        may.source = a.execute("SELECT prosrc FROM pg_proc WHERE oid = %s::regprocedure", (f"{MATRIX}(text,boolean)",)).fetchone()[0]
+        # Of kv_may itself: a matrix an overlay puts around it names none of kv_may's keys, and its own are in the overlay's READS.
+        may.source = a.execute("SELECT prosrc FROM pg_proc WHERE oid = 'platform.kv_may(text,boolean)'::regprocedure").fetchone()[0]
         yield may
     with cluster.admin() as a:
         a.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
@@ -545,7 +546,8 @@ def test_a_pattern_that_ends_in_a_star_is_probed_with_its_own_key(monkeypatch):
 def test_query_writes_exactly_the_listed_keys(matrix):
     probe = {e: _probe(e) for e in QUERY_WRITES}
     assert [e for e, k in probe.items() if not matrix("query", k, write=True)] == [], "grants the matrix lost"
-    named = _named_keys(matrix.source) | set(_reachable("query")) | {e.rstrip("*") for e in QUERY_WRITES if not e.startswith("re:")}
+    named = _named_keys(matrix.source) | set(_reachable("query")) | {_probe(k) for keys in READS.values() for k in keys}
+    named |= {e.rstrip("*") for e in QUERY_WRITES if not e.startswith("re:")}
     wrong = [(k, got) for k in sorted(named | {k + "x" for k in named} | {k.rstrip("/") + "x" for k in named})
              if (got := matrix("query", k, write=True)) != any(_entry_matches(e, k) for e in QUERY_WRITES)]
     assert wrong == [], f"the matrix and QUERY_WRITES disagree on (key, matrix grants): {wrong}"
