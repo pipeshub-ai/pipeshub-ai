@@ -248,7 +248,7 @@ export class SessionRunService {
 
   /**
    * "Deleted" is told only to who deleted the conversation or ran `runId` in it; to anyone else it reads as one that
-   * never existed. A conversation that expired has no deleter: without a run to go by, it reads as deleted.
+   * never existed.
    */
   private async notFound(
     scope: SessionExecutionScope,
@@ -259,10 +259,7 @@ export class SessionRunService {
       return new HarnessNotFoundError();
     if (erased.by === principalRefFor(scope.actorId))
       return new SessionErasedError();
-    if (runId === undefined)
-      return erased.by === null
-        ? new SessionErasedError()
-        : new HarnessNotFoundError();
+    if (runId === undefined) return new HarnessNotFoundError();
     const run = await this.executions.get(scope.orgId, runId);
     return run?.sessionId === scope.sessionId && run.actorId === scope.actorId
       ? new SessionErasedError()

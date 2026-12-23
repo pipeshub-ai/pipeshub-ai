@@ -634,6 +634,21 @@ describe('E7 typed answers after erasure (ER-13)', () => {
     );
     return next.firstCall.args[0] as { statusCode?: number; code?: string };
   };
+  it('a new message to an erased session answers 410 to who deleted it, and 404 to anyone else or when it expired', async () => {
+    const ask = async (actorId: string, by: string | null) => {
+      const jobs = new InMemoryErasureJobStore();
+      await jobs.enqueue({ ...request, by });
+      const service = new SessionRunService({} as never, { findStreamAccess: () => Promise.resolve(null) } as never, jobs);
+      const error: unknown = await service
+        .assertAccess({ orgId: 'org-1', actorId, sessionId: 'ses-1' })
+        .catch((e: unknown) => e);
+      return (transportError(error) as { statusCode?: number }).statusCode;
+    };
+    expect(await ask('user-1', principalRefFor('user-1'))).to.equal(410);
+    expect(await ask('user-2', principalRefFor('user-1'))).to.equal(404);
+    expect(await ask('user-1', null)).to.equal(404);
+  });
+
   const GONE = { statusCode: 410, code: 'HTTP_AGENT_HARNESS_SESSION_ERASED' };
 
   for (const route of ['get', 'stream'] as const) {
