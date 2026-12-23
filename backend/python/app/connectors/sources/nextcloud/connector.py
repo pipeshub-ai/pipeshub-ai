@@ -1875,7 +1875,7 @@ class NextcloudConnector(BaseConnector):
             )
             pages += 1
             if 'rel="next"' not in headers.get("link", ""):
-                self.logger.info(f"✅ [Incremental Sync] Completed: {pages} page(s) of activity applied")
+                self.logger.info(f"[Incremental Sync] Completed: {pages} page(s) of activity applied")
                 return
             if time.monotonic() > deadline:
                 self.logger.info("[Incremental Sync] Time budget spent; the next sync reads on from here")
