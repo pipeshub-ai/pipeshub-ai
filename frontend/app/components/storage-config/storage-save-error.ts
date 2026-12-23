@@ -1,3 +1,6 @@
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { apiErrorBody } from '@/lib/api/caught-api-error';
+
 interface ApiErrorBody {
   message?: string;
   error?: string | { message?: string };
@@ -48,4 +51,13 @@ export function extractStorageSaveErrorMessage(data: unknown): string | null {
   }
 
   return `S3 health check failed (${details})`;
+}
+
+/**
+ * The text to show inline for a failed save: the server's reason, with the S3 checks
+ * that failed when it names them, else `fallback`.
+ */
+export function storageSaveErrorText(err: unknown, fallback: string): string {
+  const detailed = extractStorageSaveErrorMessage(apiErrorBody(err));
+  return getUserFacingErrorMessage(detailed ? { message: detailed } : err, fallback);
 }
