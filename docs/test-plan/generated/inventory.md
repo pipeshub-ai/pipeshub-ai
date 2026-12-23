@@ -959,6 +959,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/assembly/test_r43mcp_carried_pins_at_the_claim.py` unit
 - `backend/python/tests/unit/harness/assembly/test_r49plan_default_chat_plan.py` unit
 - `backend/python/tests/unit/harness/assembly/test_record_query_retired_tools.py` unit
+- `backend/python/tests/unit/harness/assembly/test_response_language_agent_mode.py` unit
 - `backend/python/tests/unit/harness/assembly/test_room_withheld_skills.py` unit
 - `backend/python/tests/unit/harness/assembly/test_run_turns.py` unit
 - `backend/python/tests/unit/harness/assembly/test_run_usage.py` unit
@@ -4752,6 +4753,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/lib/store/__tests__/user-store-session.test.ts` unit
 - `frontend/lib/support/__tests__/recent-errors.test.ts` unit
 - `frontend/lib/utils/__tests__/contrast.test.ts` unit
+- `frontend/lib/utils/__tests__/format-app-language.test.ts` unit
 - `frontend/lib/utils/__tests__/format-chat-mode.test.ts` unit
 - `frontend/lib/utils/__tests__/format-relative-time.test.ts` unit
 - `frontend/lib/utils/__tests__/group-by-time.test.ts` unit
