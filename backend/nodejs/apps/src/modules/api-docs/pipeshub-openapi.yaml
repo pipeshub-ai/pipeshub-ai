@@ -61526,7 +61526,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: The question already has the most branches allowed (a concurrent duplicate request).
+          description: |
+            The question already has the most branches allowed (a concurrent duplicate
+            request), or more than 5,000 messages come before it: too long to copy.
           content:
             application/json:
               schema:
