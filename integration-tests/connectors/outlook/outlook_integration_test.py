@@ -32,6 +32,7 @@ import os
 import sys
 import uuid
 from datetime import datetime, timedelta
+from email.utils import parseaddr
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -94,6 +95,8 @@ if TYPE_CHECKING:
     from helper.assertions import ConnectorAssertions
     from helper.graph_provider import GraphProviderProtocol
     from pipeshub_client import PipeshubClient
+
+    from app.models.entities import RecordGroup
 
 logger = logging.getLogger("outlook-integration-test")
 
@@ -188,6 +191,25 @@ class Ctx:
         leaked = [f"{d} ({i})" for d, i in denied.items() if i in got]
         assert not missing, f"{user.email} cannot read what it owns: {missing}"
         assert not leaked, f"{user.email} can read what it must not: {leaked}"
+
+    async def assert_own_grants(self, folder: RecordGroup, parent: RecordGroup) -> None:
+        """A folder of P's carries the grants of P's mailbox itself and inherits none: whoever reads the
+        folder above it (``parent``) may not read this one."""
+        assert not await self.edges(_RECORD_GROUPS, folder.id, _RECORD_GROUPS, parent.id, _INHERIT), (
+            f"folder {folder.name} must not inherit from {parent.name}"
+        )
+        owner = await self.graph.get_user_by_source_id(self.p.source_id, self.cid)
+        await self.assertions.assert_permission_role(
+            from_collection=_USERS, from_key=owner.id, to_collection=_RECORD_GROUPS, to_key=folder.id,
+            expected_role=PermissionType.OWNER.value, expected_type=EntityType.USER.value,
+        )
+        on_folder, on_mailbox = [
+            await self.graph.count_permission_edges_to_record_groups(self.cid, ext)
+            for ext in (folder.external_group_id, mailbox_external_id(self.p.source_id))
+        ]
+        assert on_folder == on_mailbox, (
+            f"folder {folder.name} has {on_folder} grant(s), its mailbox {on_mailbox}: it must be granted to the same people"
+        )
 
     # -- sync -----------------------------------------------------------
 
@@ -361,10 +383,9 @@ class TestB0Baseline:
 
     @pytest.mark.order(6)
     async def test_tc_ol_fold_001_folder_hierarchy(self, ctx: Ctx) -> None:
-        """Top-level folder hangs under the mailbox, a child under its parent; no folder has its own grant."""
+        """Top-level folder hangs under the mailbox, a child under its parent; each carries the mailbox's grants itself."""
         f = ctx.world.folders
         mailbox = await ctx.mailbox(ctx.p.source_id)
-        user_node = await ctx.graph.get_user_by_source_id(ctx.p.source_id, ctx.cid)
         root_src = await ctx.helper.get_folder(ctx.p.source_id, f["root"])
         props_src = await ctx.helper.get_folder(ctx.p.source_id, f["props"])
         for label, src, top, parent_rg in (("root", root_src, True, mailbox), ("props", props_src, False, None)):
@@ -377,15 +398,10 @@ class TestB0Baseline:
                 rg, entity="record_group", skip_compare=RECORD_GROUP_SKIP_COMPARE,
             )
             parent = parent_rg or await ctx.must_group(f["root"], "root folder")
-            assert await ctx.edges(_RECORD_GROUPS, rg.id, _RECORD_GROUPS, parent.id, _INHERIT), (
-                f"folder {label} must inherit from its parent"
-            )
             assert await ctx.edges(_RECORD_GROUPS, rg.id, _RECORD_GROUPS, parent.id, _BELONGS_TO), (
                 f"folder {label} must belong to its parent"
             )
-            assert not await ctx.edges(_USERS, user_node.id, _RECORD_GROUPS, rg.id, _PERMISSION), (
-                f"folder {label} must not carry its own grant (the mailbox holds it)"
-            )
+            await ctx.assert_own_grants(rg, parent)
             assert not await ctx.edges(_RECORD_GROUPS, rg.id, _APPS, ctx.cid, _BELONGS_TO), (
                 f"nested folder {label} must not also hang off the app"
             )
@@ -552,7 +568,13 @@ class TestB0Baseline:
         assert rec.external_record_group_id == w.group_id
         typed = await ctx.graph.get_typed_record_by_external_id(ctx.cid, w.group_posts["group"])
         assert typed.thread_id == w.group_threads["group"]
-        assert typed.from_email.lower() == ctx.p.email.lower()
+        posts = await ctx.helper.list_thread_posts(w.group_id, w.group_threads["group"])
+        source = next(p for p in posts if p.id == w.group_posts["group"])
+        name, address = parseaddr(typed.from_email)
+        assert address.lower() == ctx.p.email.lower()
+        sent_as = (source.from_["emailAddress"]["name"] or "").strip()
+        # A name that only repeats the address is left out.
+        assert name == ("" if sent_as.casefold() == address.casefold() else sent_as), "the author must show the sender's name"
         gmbx = await ctx.must_group(w.group_id, "seed group mailbox")
         assert await ctx.edges(_RECORDS, rec.id, _RECORD_GROUPS, gmbx.id, _INHERIT), "post must inherit the group mailbox"
         att = await ctx.must_record(w.group_attachments["group"], "group post attachment")
@@ -1033,12 +1055,16 @@ class TestB1Incremental:
 
     @pytest.mark.order(47)
     async def test_tc_ol_incr_008_folder_moved(self, ctx: Ctx, phase_b1: dict[str, Any]) -> None:
-        """A folder moved under another hangs under the new parent; its mail stays readable by the owner."""
+        """A folder moved under another hangs under the new parent, keeps its own grants, and its mail stays
+        readable by the owner."""
         f = ctx.world.folders
         rg = await ctx.must_group(f["move_folder"], "moved folder")
         assert rg.parent_external_group_id == f["target"]
         target = await ctx.must_group(f["target"], "Target")
-        assert await ctx.edges(_RECORD_GROUPS, rg.id, _RECORD_GROUPS, target.id, _INHERIT)
+        assert await ctx.edges(_RECORD_GROUPS, rg.id, _RECORD_GROUPS, target.id, _BELONGS_TO), (
+            "moved folder does not hang under its new parent"
+        )
+        await ctx.assert_own_grants(rg, target)
         old_parent = await ctx.must_group(f["root"], "root")
         assert not await ctx.edges(_RECORD_GROUPS, rg.id, _RECORD_GROUPS, old_parent.id, _BELONGS_TO), (
             "moved folder still hangs under its old parent"
