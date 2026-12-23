@@ -126,6 +126,21 @@ describe('HarnessHistorySource', () => {
     expect(await senders(REF, { lastSeq: 6, ledger: null })).to.deep.equal([`p_${OWNER}`, `p_${OWNER}`, null, `p_${BOB}`, `p_${BOB}`, `p_${BOB}`]);
   });
 
+  it("takes the rows a chat was copied with for the copy's owner's, whoever asked in the original, and no row after them", async () => {
+    const OWNER = '507f1f77bcf86cd799439041';
+    const BOB = '507f1f77bcf86cd799439042';
+    const row = stubLedgerRow({ nextSeq: 5 })!;
+    repository({ ...row, session: { ...row.session, userId: OWNER } } as never, [
+      { seq: 1, messageType: 'user_query', content: 'a', copied: true },
+      { seq: 2, messageType: 'bot_response', content: 'b', requestedBy: BOB, copied: true },
+      { seq: 3, messageType: 'bot_response', content: 'c', requestedBy: BOB, senderId: BOB, copied: true },
+      { seq: 4, messageType: 'user_query', content: 'd', authorUserId: BOB },
+      { seq: 5, messageType: 'bot_response', content: 'e', requestedBy: BOB },
+    ]);
+    const { messages } = await new HarnessHistorySource().read(REF as never, {} as never);
+    expect(messages.map((m) => m.turns[0]!['sender'] ?? null)).to.deep.equal([null, null, `p_${BOB}`, `p_${BOB}`, `p_${BOB}`]);
+  });
+
   it('PERF-E3: with the counter and ledger its transaction holds, reads the messages only', async () => {
     const repo = repository(null, [{ seq: 1, messageType: 'user_query', content: 'hi' }]);
     const accounted = { lastSeq: 1, ledger: { seq: 1, digest: 'd1' } };

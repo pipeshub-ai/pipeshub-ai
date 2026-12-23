@@ -48,7 +48,8 @@ export const asHistory = (
  * A stored message as history, attributed as every reader of the chat attributes it: a row the chat loop wrote names
  * its asker or author, never a `senderId`, and one that names nobody is the owner's. Another person's turn says whose
  * it is; the owner's says nothing, so the ledger of a chat only its owner wrote in stays as it is. With no owner
- * known, every row that names someone says so.
+ * known, every row that names someone says so. A row its chat was copied with (`copied`) is part of the copy, so it is
+ * its owner's whoever asked for it in the original.
  */
 export const asStoredHistory = (
   message: IMessage & { seq: number },
@@ -56,7 +57,9 @@ export const asStoredHistory = (
 ): HistoryMessage => {
   const history = asHistory(message);
   const row = message as unknown as ReaderRow;
-  const writer = idOf(row.senderId) ?? rowAuthorOf(row, undefined);
+  const writer =
+    idOf(row.senderId) ??
+    (message.copied === true ? undefined : rowAuthorOf(row, undefined));
   if (writer === undefined || writer === ownerId) return history;
   const sender = historySender(writer);
   return {
