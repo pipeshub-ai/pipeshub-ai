@@ -131,10 +131,10 @@ describe("a turn whose sender can't open a source of an earlier answer now", () 
       appliedFilters: { records: [{ id: 'rec-at', mentioned: true }, { id: 'rec-agent', mentioned: false }] },
       attachments: [{ recordId: 'upload-1' }],
     } as SubmitDurableRun['input'];
-    const first = await submit('first', { agentKey: 'agent-1', input });
+    const first = await submit('first', { agentKey: 'agent-1', authorization: 'Bearer token', input });
     expect(named()).to.deep.equal(['rec-at', 'upload-1']);
     await end(first.run);
-    await submit('second', { agentKey: 'agent-1', sessionId: first.sessionId, input });
+    await submit('second', { agentKey: 'agent-1', authorization: 'Bearer token', sessionId: first.sessionId, input });
     expect(named()).to.deep.equal(['rec-at', 'upload-1', 'rec-2']);
     await submit('no agent', { input });
     expect(named()).to.deep.equal([]);
