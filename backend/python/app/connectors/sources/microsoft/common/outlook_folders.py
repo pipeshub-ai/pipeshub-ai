@@ -494,7 +494,7 @@ class OutlookFolderInventoryMixin:
             return True
         if await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, external_group_id) is None:
             return True
-        self.logger.error(f"Deleting record group {external_group_id} failed; it is retried on the next run")
+        self.logger.warning(f"Deleting record group {external_group_id} failed; it is retried on the next run")
         return False
 
     def _filter_fingerprint(self, *keys: SyncFilterKey) -> str:

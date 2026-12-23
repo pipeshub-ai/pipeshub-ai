@@ -433,7 +433,7 @@ class RuntimeHelper:
             # Data-source methods normally convert exceptions to success=False,
             # but anything raised outside that try (or by a non-data-source op)
             # would otherwise unwind past callers' `if not res.success` fallbacks.
-            error_class.log_failure(self.logger, "github.op_failed", e, op=label)
+            error_class.log_skipped_failure(self.logger, "github.op_failed", e, op=label)
             return GitHubResponse(
                 success=False,
                 data=None,

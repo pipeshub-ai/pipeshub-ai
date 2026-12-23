@@ -562,7 +562,7 @@ class RuntimeHelper:
         try:
             return await asyncio.wait_for(coro, timeout=budget)
         except asyncio.TimeoutError:
-            self.logger.error(
+            self.logger.warning(
                 "GitLab op %s exceeded %.0fs wall-clock budget; abandoning the "
                 "in-flight worker and returning success=False. "
                 "Increase the budget or narrow sync_filters if this fires under normal load.",
@@ -753,7 +753,7 @@ class RuntimeHelper:
                     timeout=_GITLAB_PAGE_BATCH_TIMEOUT_SECONDS,
                 )
             except asyncio.TimeoutError:
-                self.logger.error(
+                self.logger.warning(
                     "%s: page batch exceeded %.0fs wall-clock budget after %s items; "
                     "abandoning the worker thread. Increase the budget or narrow sync_filters.",
                     progress_label,

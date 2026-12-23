@@ -1432,7 +1432,7 @@ class WebConnector(BaseConnector):
         except BrowserUnavailableError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error crawling single page {url}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error crawling single page {url}: {e}")
 
 
     async def _create_ancestor_placeholder_records(self, start_url: str) -> None:
@@ -3750,8 +3750,8 @@ class WebConnector(BaseConnector):
             await self.data_entities_processor.on_records_attached_to_parent(folder.id, [c.id for c in children])
             self._relink_pending.discard(removed_external_id)
         except Exception as e:
-            self.logger.error(
-                "Removed %s, but the %d page(s) under it could not be linked to a folder in its place; "
+            log_skipped_part(
+                self.logger, e, "Removed %s, but the %d page(s) under it could not be linked to a folder in its place; "
                 "the next sync tries again: %s",
                 removed_external_id, len(children), e,
             )
@@ -4245,8 +4245,8 @@ class WebConnector(BaseConnector):
                 await self.data_entities_processor.on_records_attached_to_parent(parent.id, children)
         except Exception as e:
             # Only a full sync links them here, so the pending mark is what gets it done later.
-            self.logger.error(
-                "Could not link the pages under %s to it again; the next sync tries again: %s",
+            log_skipped_part(
+                self.logger, e, "Could not link the pages under %s to it again; the next sync tries again: %s",
                 parent.external_record_id, e,
             )
             self._relink_pending.add(parent.external_record_id)

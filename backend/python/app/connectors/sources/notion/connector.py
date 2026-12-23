@@ -906,12 +906,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         try:
             await self._sweep_placeholder_records()
         except Exception as e:
-            self.logger.error(f"Placeholder sweep failed: {e}", exc_info=True)
+            error_class.log_skipped_part(self.logger, e, f"Placeholder sweep failed: {e}")
 
         try:
             await self._retire_leftover_database_records()
         except Exception as e:
-            self.logger.error(f"Leftover database pass failed: {e}", exc_info=True)
+            error_class.log_skipped_part(self.logger, e, f"Leftover database pass failed: {e}")
 
         if self._failed_pages:
             await self.notify(
@@ -1113,7 +1113,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         try:
             connections = await list_connections(self.config_service, self.connector_id)
         except Exception as e:
-            self.logger.error("Notion per-user sync: could not list connections to withdraw stale ones: %s", e, exc_info=True)
+            error_class.log_skipped_part(self.logger, e, "Notion per-user sync: could not list connections to withdraw stale ones: %s", e)
             return
         for connection in connections:
             if not (connection.active and connection.stale(now)):
@@ -1125,7 +1125,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 if user is not None and user.id:
                     await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, user.id)
             except Exception as e:
-                self.logger.error("Notion per-user sync: could not withdraw user %s: %s", connection.user_id, e, exc_info=True)
+                error_class.log_skipped_part(self.logger, e, "Notion per-user sync: could not withdraw user %s: %s", connection.user_id, e)
 
     async def _connect_through_connector_sign_in(self, now: int) -> bool:
         """Whoever signed the connector in to Notion (OAuth) is connected through that sign-in, so they need
@@ -1997,7 +1997,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         try:
             seeds = await self.data_entities_processor.get_placeholder_records(self.connector_id)
         except Exception as e:
-            self.logger.error(f"Placeholder sweep: could not load placeholders: {e}", exc_info=True)
+            error_class.log_skipped_part(self.logger, e, f"Placeholder sweep: could not load placeholders: {e}")
             return
 
         visited: set = set()
@@ -2036,9 +2036,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         await self._retire_database_container_record(stub)
                         detached += 1
                     except Exception as e:
-                        self.logger.error(
-                            "Placeholder sweep: failed to retire database container %s: %s",
-                            stub.external_record_id, e, exc_info=True,
+                        error_class.log_skipped_part(
+                            self.logger, e, "Placeholder sweep: failed to retire database container %s: %s",
+                            stub.external_record_id, e,
                         )
                         untouched += 1
                     continue
@@ -2083,9 +2083,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         stub.external_record_id, moved,
                     )
                 except Exception as e:
-                    self.logger.error(
-                        "Placeholder sweep: failed to reconcile %s: %s",
-                        stub.external_record_id, e, exc_info=True,
+                    error_class.log_skipped_part(
+                        self.logger, e, "Placeholder sweep: failed to reconcile %s: %s",
+                        stub.external_record_id, e,
                     )
                     untouched += 1
 
@@ -3447,7 +3447,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             # to_stream_error replaces the text with a user-facing one: log what Notion (or our code) raised. Notion's
             # refusals and outages are WARNINGs; a bug of ours is an ERROR with its stack. Read again next sync.
             cause = error.__cause__ if isinstance(error, HTTPException) and error.__cause__ is not None else error
-            error_class.log_failure(self.logger, "notion.page_files_failed", cause, page_id=obj_id)
+            error_class.log_skipped_failure(self.logger, "notion.page_files_failed", cause, page_id=obj_id)
             self._failed_pages.add(obj_id)
             return []
 
@@ -5138,7 +5138,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return block_comment, file_records
 
         except Exception as e:
-            self.logger.error(f"Error creating BlockComment: {e}")
+            error_class.log_skipped_part(self.logger, e, f"Error creating BlockComment: {e}")
             return None, []
 
     async def _create_page_level_comment_groups(
@@ -5271,7 +5271,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     thread_group_indices.append(BlockContainerIndex(block_group_index=comment_group.index))
 
                 except Exception as e:
-                    self.logger.error(f"Failed to create COMMENT BlockGroup for page-level comment: {e}")
+                    error_class.log_skipped_part(self.logger, e, f"Failed to create COMMENT BlockGroup for page-level comment: {e}")
                     continue
 
             # Sync: Create COMMENT_THREAD BlockGroup (parser)

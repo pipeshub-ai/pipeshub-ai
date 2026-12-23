@@ -626,6 +626,14 @@ def log_skipped_part(logger: logging.Logger, exc: BaseException, message: str, /
     logger.log(level, message, *args, exc_info=exc if level >= logging.ERROR else None, stacklevel=2)
 
 
+def log_skipped_failure(logger: logging.Logger, event: str, exc: BaseException, /, **fields: object) -> None:
+    """:func:`log_skipped_part` for a part whose line is a :func:`log_failure` event: same level, also counted."""
+    from app.connectors.core.sync.run_context import note_skipped_part
+
+    note_skipped_part()
+    log_failure(logger, event, exc, level=skipped_part_level(exc), stacklevel=2, **fields)
+
+
 def log_unit_end(
     logger: logging.Logger, event: str, exc: BaseException | None, /, *,
     level: int, error_class: str | None = None, include_error_text: bool = True, **fields: object,

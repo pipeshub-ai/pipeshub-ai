@@ -123,13 +123,13 @@ async def withdraw_unconfirmed_accounts(
                 health.note(e)
             if not isinstance(e, (ODataError, EmptyGraphAnswer)):
                 # Not an answer from Microsoft (no client, a transport failure): kept, and not counted.
-                log.error(f"Could not read user {sid}; keeping the access: {e}")
+                log_skipped_part(log, e, f"Could not read user {sid}; keeping the access: {e}")
                 continue
             streaks[sid] = streaks.get(sid, 0) + 1
             if state is not None and streaks[sid] >= UNCONFIRMED_SYNCS_BEFORE_CLOSE:
                 closed.append(u)
             else:
-                log.error(f"Could not confirm user {sid} is gone; keeping the access ({streaks[sid]} of "
+                log_skipped_part(log, e, f"Could not confirm user {sid} is gone; keeping the access ({streaks[sid]} of "
                           f"{UNCONFIRMED_SYNCS_BEFORE_CLOSE} syncs): {e}")
             continue
         confirmed.add(sid)

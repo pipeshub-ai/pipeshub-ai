@@ -1682,7 +1682,8 @@ class TestChannelGroupMap:
 
         m = await c._channel_group_map(["CX"])
         assert "CX" not in m
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
 
 class TestWarmUserCacheForMessages:
@@ -7410,7 +7411,8 @@ class TestRefreshUserCachesBranches:
         c = _connector_pipeline_ready()
         c.data_entities_processor.get_all_app_users = AsyncMock(side_effect=RuntimeError("db"))
         await c._refresh_user_caches()
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
 
 class TestScanChannelThreadGrowthBranches:

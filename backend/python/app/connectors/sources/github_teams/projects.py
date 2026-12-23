@@ -127,7 +127,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
             except Exception as e:
                 failed_repos.append(str(getattr(repo, "full_name", "?")))
                 self.failures.append(f"{getattr(repo, 'full_name', '?')}: {e}")
-                error_class.log_failure(
+                error_class.log_skipped_failure(
                     self.logger, "github.repo_failed", e, repo=getattr(repo, "full_name", "?"), repo_id=getattr(repo, "id", "?"),
                 )
 
@@ -198,7 +198,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
                     ok = False
             except Exception as e:
                 ok = False
-                error_class.log_failure(
+                error_class.log_skipped_failure(
                     self.logger, "github.repo_step_failed", e, step=step_name, repo=repo.full_name, repo_id=repo.id,
                 )
         return ok

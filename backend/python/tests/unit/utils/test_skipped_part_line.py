@@ -9,7 +9,7 @@ from app.connectors.core.sync.run_context import (
     reset_run_stats,
 )
 from app.utils.api_call import ApiCallError
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import log_skipped_failure, log_skipped_part
 
 
 def _raised(exc: Exception, cause: Exception | None = None) -> Exception:
@@ -67,4 +67,21 @@ def test_a_run_counts_the_parts_it_failed_on(caplog: pytest.LogCaptureFixture) -
     before = len(caplog.records)
     log_skipped_part(logging.getLogger("test.skipped_part"), _raised(TimeoutError()), "outside a run")
     assert len(caplog.records) == before + 1
+    assert stats.end_fields()["parts_failed"] == 1
+
+
+@pytest.mark.parametrize(("exc", "level"), [(RuntimeError("SENTINEL"), logging.WARNING), (TypeError("SENTINEL"), logging.ERROR)])
+def test_the_typed_line_follows_the_same_rule_and_is_counted(
+    caplog: pytest.LogCaptureFixture, exc: Exception, level: int,
+) -> None:
+    stats, logger = SyncRunStats(), logging.getLogger("test.skipped_part")
+    token = bind_run_stats(stats)
+    try:
+        with caplog.at_level(logging.DEBUG, logger=logger.name):
+            log_skipped_failure(logger, "bucket.failed", _raised(exc), include_error_text=False, bucket="b1")
+    finally:
+        reset_run_stats(token)
+    (line,) = [r for r in caplog.records if r.name == logger.name]
+    assert (line.levelno, line.getMessage(), line.filename) == (level, "bucket.failed", "test_skipped_part_line.py")
+    assert "SENTINEL" not in str(vars(line))
     assert stats.end_fields()["parts_failed"] == 1

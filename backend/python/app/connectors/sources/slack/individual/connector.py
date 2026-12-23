@@ -1013,7 +1013,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 f"{len(self.user_id_to_email_cache)} emails"
             )
         except Exception as exc:
-            self.logger.error(f"❌ Failed to warm user caches: {exc}", exc_info=True)
+            log_skipped_part(self.logger, exc, f"❌ Failed to warm user caches: {exc}")
 
     async def _sync_deactivated_user_ids(self) -> None:
         """Refresh deactivated Slack user IDs used to hide stale DM filter options."""
@@ -3175,7 +3175,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                             u.source_user_id, u.full_name
                         )
         except Exception as exc:
-            self.logger.error(f"_refresh_user_caches: {exc}")
+            log_skipped_part(self.logger, exc, f"_refresh_user_caches: {exc}")
 
     async def _find_burst_record_by_message_ts(
         self, channel_id: str, ts: str
@@ -3696,7 +3696,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                         result[cid] = rg.id
                         self.channel_groups_cache[cid] = rg.id
             except Exception as exc:
-                self.logger.error(f"_channel_group_map DB fallback: {exc}")
+                log_skipped_part(self.logger, exc, f"_channel_group_map DB fallback: {exc}")
 
         return result
 

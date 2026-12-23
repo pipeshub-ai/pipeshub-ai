@@ -1506,7 +1506,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                     )
                 else:
                     failures.failing[ticket_key] = version
-                    self.logger.error(f"❌ Error processing ticket {ticket_key}: {e}", exc_info=True)
+                    log_skipped_part(self.logger, e, f"❌ Error processing ticket {ticket_key}: {e}")
                 continue
             if len(batch_records) >= batch_size:
                 yield batch_records

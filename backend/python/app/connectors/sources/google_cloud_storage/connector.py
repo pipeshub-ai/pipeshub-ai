@@ -109,7 +109,12 @@ from app.connectors.core.base.error.stream_errors import (
     to_stream_error,
 )
 from app.utils.api_call import ApiCallError
-from app.utils.error_class import log_failure, log_skipped_part, skipped_part_level
+from app.utils.error_class import (
+    log_failure,
+    log_skipped_failure,
+    log_skipped_part,
+    skipped_part_level,
+)
 from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
@@ -715,7 +720,7 @@ class GCSConnector(BaseConnector):
                 await self._sync_bucket(bucket_name)
             except Exception as e:
                 # The text of a Google or network error can name the project, the account or a URL.
-                log_failure(
+                log_skipped_failure(
                     self.logger, "connector.bucket_sync_failed", e, include_error_text=False,
                     connector_id=self.connector_id, bucket=bucket_name,
                 )
@@ -1071,7 +1076,7 @@ class GCSConnector(BaseConnector):
                 elif holder is not None:
                     listed.add(held_at)
             except Exception as e:
-                self.logger.error(f"Error giving {key} the record of its content: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error giving {key} the record of its content: {e}")
                 if holder is not None:
                     # Keep the record rather than delete content that is still listed.
                     listed.add(holder.external_record_id or "")
@@ -2052,7 +2057,7 @@ class GCSConnector(BaseConnector):
                 self.logger.info(f"Incremental sync for bucket: {bucket_name}")
                 await self._sync_bucket(bucket_name)
             except Exception as e:
-                log_failure(
+                log_skipped_failure(
                     self.logger, "connector.bucket_sync_failed", e, include_error_text=False,
                     connector_id=self.connector_id, bucket=bucket_name,
                 )

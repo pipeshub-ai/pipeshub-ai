@@ -1630,7 +1630,7 @@ class ReposSync:
             for node in gone:
                 await c.data_entities_processor.on_record_deleted(node.get("id") or node.get("_key"))
         except Exception as e:
-            self.logger.error("Could not remove the skipped folders of project %s: %s", project_id, e)
+            log_skipped_part(self.logger, e, "Could not remove the skipped folders of project %s: %s", project_id, e)
             return
         if gone:
             self.logger.info("Removed %s folder record(s) inside skipped trees of project %s", len(gone), project_id)
@@ -1687,7 +1687,7 @@ class ReposSync:
             nonlocal all_ok, folders_walked, blobs_walked
             if any(n.get("pathMissing") for n in page_trees + page_blobs):
                 # An entry that cannot be keyed is not known to be gone: nothing is removed this walk.
-                self.logger.error("Repository walk for project %s met an entry without a path", project_id)
+                self.logger.warning("Repository walk for project %s met an entry without a path", project_id)
                 all_ok = False
             # What this walk writes: a blob the path policy leaves out is not kept.
             # A folder inside a skipped tree gets no record, and one stored earlier is removed with the rest;
@@ -1954,7 +1954,7 @@ class ReposSync:
             gone.sort(key=lambda n: str(n.get("externalRecordId") or "").count("/"), reverse=True)
             await self._delete_records([n.get("id") or n.get("_key") for n in gone])
         except Exception as e:
-            self.logger.error("Could not remove files the walk of project %s did not find: %s", project_id, e)
+            log_skipped_part(self.logger, e, "Could not remove files the walk of project %s did not find: %s", project_id, e)
             return False
         if gone:
             self.logger.info("Removed %s file/folder record(s) no longer in project %s", len(gone), project_id)
@@ -2024,7 +2024,7 @@ class ReposSync:
         except Exception as e:
             # Not known which old ids are stored: every one stays claimed, so no other entry takes a record this walk could not move.
             claimed.update(moved_from.values())
-            self.logger.error("Could not read the stored code records to move: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Could not read the stored code records to move: %s", e)
             return False
         move = _moves_left({u.external_record_id: moved_from.get(u.external_record_id) for u in updates}, same)
         plain: list[RecordUpdate] = []
@@ -2050,7 +2050,7 @@ class ReposSync:
         try:
             await self._move(moves)
         except Exception as e:
-            self.logger.error("Error moving repo records to their raw ids: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error moving repo records to their raw ids: %s", e)
             return False
         return ok
 
@@ -2129,10 +2129,10 @@ class ReposSync:
                     return False
                 pending = still
         except Exception as e:
-            self.logger.error("Error moving repo records to their raw ids: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error moving repo records to their raw ids: %s", e)
             return False
         if pending:
-            self.logger.error("%s code record(s) could not be written: their id or their folder's is still held",
+            self.logger.warning("%s code record(s) could not be written: their id or their folder's is still held",
                               len(pending))
             return False
         return True
@@ -2224,7 +2224,7 @@ class ReposSync:
             if kind != "retry":
                 return kind, trees, blobs, page_info
 
-        self.logger.error(
+        self.logger.warning(
             "Repository entries page failed after %s attempts for project %s "
             "(cursor=%r): %s",
             _GITLAB_TREE_PAGE_MAX_ATTEMPTS, project_id, after_cursor, last_error,

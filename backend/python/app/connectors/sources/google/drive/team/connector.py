@@ -1320,9 +1320,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 "✅ Granted app membership to %d external collaborator(s)", len(emails)
             )
         except Exception as e:
-            self.logger.error(
-                f"❌ Failed to grant app membership to external collaborators: {e}",
-                exc_info=True,
+            log_skipped_part(
+                self.logger, e, f"❌ Failed to grant app membership to external collaborators: {e}",
             )
 
     async def _reap_external_app_users(self) -> None:
@@ -1335,8 +1334,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         try:
             await self.data_entities_processor.reap_external_app_users(self.connector_id)
         except Exception as e:
-            self.logger.error(
-                f"❌ Failed to reap stale external app relations: {e}", exc_info=True
+            log_skipped_part(
+                self.logger, e, f"❌ Failed to reap stale external app relations: {e}"
             )
 
     @staticmethod
@@ -2680,16 +2679,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     return True  # Break and continue to next drive
 
             # For other HttpErrors, log and break
-            self.logger.error(
-                f"Error fetching {error_type} page from drive '{drive_name}': {error}",
-                exc_info=True
+            log_skipped_part(
+                self.logger, error, f"Error fetching {error_type} page from drive '{drive_name}': {error}"
             )
             return True  # Break and continue to next drive
         else:
             # For other exceptions, log and break
-            self.logger.error(
-                f"Error fetching {error_type} page from drive '{drive_name}': {error}",
-                exc_info=True
+            log_skipped_part(
+                self.logger, error, f"Error fetching {error_type} page from drive '{drive_name}': {error}"
             )
             return True  # Break and continue to next drive
 
@@ -3909,10 +3906,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     break
                 excluded_folders = kept
         except Exception as e:
-            self.logger.error(
-                f"Could not finish removing files outside the sync filters: {e}. "
+            log_skipped_part(
+                self.logger, e, f"Could not finish removing files outside the sync filters: {e}. "
                 "This is tried again next run.",
-                exc_info=True,
             )
             return
 

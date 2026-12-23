@@ -99,6 +99,7 @@ from app.sources.client.bookstack.bookstack import (
 )
 from app.sources.external.bookstack.bookstack import BookStackDataSource
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.log_redaction import redact_error_for_log
 from app.utils.streaming import create_stream_record_response
 
@@ -819,7 +820,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
         try:
             stored = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
         except Exception as e:
-            self.logger.error(f"Could not list the stored BookStack users: {e}")
+            log_skipped_part(self.logger, e, f"Could not list the stored BookStack users: {e}")
             self._health.fail("the stored users")
             return
         gone = [u for u in stored if u.source_user_id and u.source_user_id not in listed]
@@ -836,7 +837,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
         try:
             stored = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
         except Exception as e:
-            self.logger.error(f"Could not list the stored BookStack users: {e}")
+            log_skipped_part(self.logger, e, f"Could not list the stored BookStack users: {e}")
             self._health.fail("the stored users")
             return
         gone = [u for u in stored if u.source_user_id in deleted]
@@ -976,7 +977,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
                 return_fields=["externalGroupId", "parentExternalGroupId"], raise_on_error=True,
             )
         except Exception as e:
-            self.logger.error(f"Could not list the stored BookStack groups, so none are removed: {e}")
+            log_skipped_part(self.logger, e, f"Could not list the stored BookStack groups, so none are removed: {e}")
             return False
         done = True
         # Each group's stored parent: a group kept this run keeps every group above it.
@@ -1036,7 +1037,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
         try:
             records = await self._stored_page_records(lambda r: r.external_record_group_id in groups)
         except Exception as e:
-            self.logger.error(f"Could not read the synced page records, so no book or chapter is removed: {e}")
+            log_skipped_part(self.logger, e, f"Could not read the synced page records, so no book or chapter is removed: {e}")
             return None
         book_ids, book_ids_operator = self._get_book_id_filter()
         date_filters = self._get_date_filters()
@@ -1309,7 +1310,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
         try:
             stale = await self._stored_page_records(lambda r: r.external_record_id not in listed)
         except Exception as e:
-            self.logger.error(f"Could not read the synced page records, so none are removed: {e}")
+            log_skipped_part(self.logger, e, f"Could not read the synced page records, so none are removed: {e}")
             return False
 
         if stale:

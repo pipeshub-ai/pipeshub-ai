@@ -1693,7 +1693,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
     def _fail(self, message: str) -> None:
         """Record a partial failure. The phase moves on; the run reports it at the end."""
         self._failures.append(message)
-        self.logger.error("Drupal Wiki: %s", message)
+        self.logger.warning("Drupal Wiki: %s", message)
 
     def _report_space_problem(self, problem: SpaceProblem, label: str) -> None:
         """``label`` names the space as the notification shows it, quoted."""

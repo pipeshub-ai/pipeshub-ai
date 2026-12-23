@@ -864,7 +864,7 @@ class BoxWalk:
                             self.c.connector_id, folder_id, raise_on_error=True,
                         )
                     except Exception as e:
-                        error_class.log_failure(self.c.logger, "box.walk.anchor_lookup_failed", e, include_error_text=False)
+                        error_class.log_skipped_failure(self.c.logger, "box.walk.anchor_lookup_failed", e, include_error_text=False)
                         return True
                     parents[folder_id] = stored.parent_external_record_id if stored is not None else None
                 folder_id = parents[folder_id]

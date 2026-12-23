@@ -94,7 +94,12 @@ from app.services.notification.types import (
     NotificationType,
 )
 from app.sources.client.s3.s3 import S3Response
-from app.utils.error_class import log_failure, log_skipped_part, skipped_part_level
+from app.utils.error_class import (
+    log_failure,
+    log_skipped_failure,
+    log_skipped_part,
+    skipped_part_level,
+)
 from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
@@ -765,7 +770,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                     self._skipped_part_of_a_bucket = True
                     self._failed_buckets[bucket_name] = _error_code(type(e).__name__)
                     # The text of a store or network error can name a host, an ARN or a key.
-                    log_failure(
+                    log_skipped_failure(
                         self.logger, "connector.bucket_sync_failed", e, include_error_text=False,
                         connector_id=self.connector_id, bucket=bucket_name,
                     )
@@ -1110,7 +1115,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                 elif holder is not None:
                     listed.add(held_at)
             except Exception as e:
-                self.logger.error(f"Error giving {key} the record of its content: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error giving {key} the record of its content: {e}")
                 if holder is not None:
                     # Keep the record rather than delete content that is still listed.
                     listed.add(holder.external_record_id or "")

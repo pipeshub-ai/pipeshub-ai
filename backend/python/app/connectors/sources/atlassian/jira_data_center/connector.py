@@ -4304,10 +4304,9 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         except Exception:
             updated = None
         self._held_issues[issue_id] = (attempts, updated)
-        self.logger.error(
-            f"❌ Failed to process issue {issue_key}; it is read again next sync "
+        error_class.log_skipped_part(
+            self.logger, error, f"❌ Failed to process issue {issue_key}; it is read again next sync "
             f"(attempt {attempts} of {MAX_FAILED_ISSUE_ATTEMPTS}): {error}",
-            exc_info=True,
         )
         return False
 

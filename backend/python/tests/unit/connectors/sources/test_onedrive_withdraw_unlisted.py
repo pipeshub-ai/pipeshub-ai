@@ -239,10 +239,10 @@ async def test_absent_account_found_disabled_is_withdrawn() -> None:
 @pytest.mark.parametrize("status_code", [429, 500])
 async def test_absent_account_that_cannot_be_confirmed_keeps_access(status_code: int, caplog: pytest.LogCaptureFixture) -> None:
     c, stored = _connector(["a", "x"], [_user("a")], status=RuntimeError(f"status {status_code}"))
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.WARNING):
         await c._sync_users()
     c.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
-    assert any("x" in r.message and r.levelno == logging.ERROR for r in caplog.records)
+    assert any("x" in r.message and r.levelno == logging.WARNING for r in caplog.records)
     assert set(stored) == {"a", "x"}
 
 

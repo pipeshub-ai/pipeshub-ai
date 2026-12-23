@@ -1345,7 +1345,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 # Raised, one ticket whose write or projection clear keeps failing would stop every
                 # later sync before its export: it stays pending, tried once a run, and the run
                 # records no model.
-                error_class.log_failure(
+                error_class.log_skipped_failure(
                     self.logger, "zendesk.pending_ticket.retry_failed", e,
                     include_error_text=False, connector_id=self.connector_id, ticket_id=ticket_id,
                 )
@@ -1572,7 +1572,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             ):
                 removed_ids.extend(await self._with_attachment_ids(record))
         if removed_ids and not await self._delete_records(removed_ids):
-            self.logger.error(
+            self.logger.warning(
                 "Zendesk: removing %d %s records outside the date filters failed",
                 len(removed_ids), record_type.value,
             )
@@ -1997,7 +1997,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         )
         if not complete:
             self._skip("deleted Help Center articles", left_unread=False)
-            self.logger.error(
+            self.logger.warning(
                 "Zendesk: article list truncated — skipping the deleted-article check"
             )
             return
@@ -3415,7 +3415,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 label=f"zendesk/{method_name}",
             )
         except httpx.HTTPStatusError as e:
-            self.logger.error(f"Zendesk {method_name} gave up after retries: {e}")
+            error_class.log_skipped_part(self.logger, e, f"Zendesk {method_name} gave up after retries: {e}")
             return None
 
     async def _fetch_paginated_list(self, api_method: Any, key: str, **kwargs: Any) -> list[dict[str, Any]]:

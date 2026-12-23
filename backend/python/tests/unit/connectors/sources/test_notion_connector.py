@@ -45,7 +45,7 @@ from app.sources.client.notion.notion import NotionRESTClientViaOAuth
 from app.utils.logger import log_record_fields
 from app.utils.public_http import PublicFetchResponse
 from tests.support.data_store import runs_in_its_transaction
-from tests.support.log_capture import logged_line
+from tests.support.log_capture import logged_line, warnings_of
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -6038,7 +6038,8 @@ class TestCreatePageLevelCommentGroups:
             ({"id": "c2", "discussion_id": "t1"}, "page-1"),
         ]
         await conn._create_page_level_comment_groups(groups, blocks, page_comments, "page-1", parser)
-        conn.logger.error.assert_called()
+        assert warnings_of(conn.logger)
+        conn.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_attachment_without_matching_file_record_skipped(self):
@@ -6396,9 +6397,9 @@ class TestSyncObjectsByTypeExtended:
         conn.data_entities_processor.on_new_records = AsyncMock()
 
         await conn._sync_objects_by_type("page")
-        # The sync goes on; the one line names the failure, an ERROR since nothing classes a bare RuntimeError as Notion's.
+        # The sync goes on; the one line names the failure, a WARNING since the page is read again next sync.
         assert [r.getMessage() for r in caplog.records].count("notion.page_files_failed") == 1
-        assert log_record_fields(logged_line(caplog.records, logging.ERROR, "notion.page_files_failed"))["page_id"] == "p1"
+        assert log_record_fields(logged_line(caplog.records, logging.WARNING, "notion.page_files_failed"))["page_id"] == "p1"
 
 
 class TestResolveUserAndPage:
@@ -7173,6 +7174,8 @@ class TestSweepIsWiredIntoSync:
         ):
             await conn.run_sync()  # must not raise
         conn._retire_leftover_database_records.assert_awaited_once()
+        assert any("sweep boom" in str(call) for call in warnings_of(conn.logger))
+        conn.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_leftover_pass_failure_does_not_fail_the_sync(self):

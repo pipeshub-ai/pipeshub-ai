@@ -1011,7 +1011,7 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
             except Exception as e:
                 self._profiled.discard(table.fqn)
                 self.sync_stats.errors += 1
-                self.logger.error(f"Error writing the columns of {table.fqn}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error writing the columns of {table.fqn}: {e}")
         return missing
 
     def _with_profile(

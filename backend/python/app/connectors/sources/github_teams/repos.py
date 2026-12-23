@@ -948,7 +948,7 @@ class ReposSync:
                 external_group_id, visibility=RecordVisibility.DELETED
             )
         except Exception as e:
-            self.logger.error("Could not list code records for pruning in %s: %s", repo.full_name, e, exc_info=True)
+            log_skipped_part(self.logger, e, "Could not list code records for pruning in %s: %s", repo.full_name, e)
             return False
 
         stale = {p: i for p, i in existing.items() if p not in walked_paths}
@@ -985,7 +985,7 @@ class ReposSync:
                 ordered_ids, c.connector_id, include_trashed_roots=True
             )
         except Exception as e:
-            self.logger.error("Failed to prune deleted code records in %s: %s", repo.full_name, e, exc_info=True)
+            log_skipped_part(self.logger, e, "Failed to prune deleted code records in %s: %s", repo.full_name, e)
             return False
         # With the trash on, a record already in it stays there for the purge.
         already_trashed = set(trashed_ids) if (result or {}).get("softDeleted") else set()
@@ -994,7 +994,7 @@ class ReposSync:
             if f.get("record_id") not in already_trashed
         ]
         if not (result or {}).get("success", False) or failed:
-            self.logger.error(
+            self.logger.warning(
                 "Could not prune %s of %s deleted code record(s) in %s: %s",
                 len(failed) or len(ordered_ids), len(ordered_ids), repo.full_name,
                 failed[:20] or (result or {}).get("reason"),
@@ -1303,7 +1303,7 @@ class ReposSync:
             # Caught here (rather than left to propagate) so a rename failure
             # is reported as all_ok=False, letting `run` fall back to a full
             # sync this cycle instead of raising past the checkpoint decision.
-            self.logger.error("Failed to apply GitHub code renames for %s: %s", repo.full_name, e, exc_info=True)
+            log_skipped_part(self.logger, e, "Failed to apply GitHub code renames for %s: %s", repo.full_name, e)
             return False
         return folders_ok
 

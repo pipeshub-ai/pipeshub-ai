@@ -1479,7 +1479,7 @@ class NextcloudConnector(BaseConnector):
                     break
                 after_key = page[-1].id
         except Exception as e:
-            self.logger.error(f"❌ [Full Sync] Could not read the synced records, so none are removed: {e}")
+            log_skipped_part(self.logger, e, f"❌ [Full Sync] Could not read the synced records, so none are removed: {e}")
             return False
 
         if returned is not None and stale:

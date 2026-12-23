@@ -1590,8 +1590,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             stored = await self.drive_delta_sync_point.read_sync_point(permission_key) or {}
             failures = int(stored.get("migrationFailures") or 0) + 1
             restart = failures >= MAX_PAGE_ATTEMPTS
-            self.logger.error(
-                f"❌ Rewriting the stored access of user {user_id}'s OneDrive stopped; it "
+            log_skipped_part(
+                self.logger, e, f"❌ Rewriting the stored access of user {user_id}'s OneDrive stopped; it "
                 f"{'starts over' if restart else 'resumes'} next run: {e}"
             )
             update: dict[str, Any] = (
@@ -2066,7 +2066,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             return True
         if await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, drive_id) is None:
             return True
-        self.logger.error(f"Deleting the records of OneDrive {drive_id} failed; it is retried on the next run")
+        self.logger.warning(f"Deleting the records of OneDrive {drive_id} failed; it is retried on the next run")
         return False
 
     async def _withdraw_unlisted_app_users(self, users: UserListing) -> None:

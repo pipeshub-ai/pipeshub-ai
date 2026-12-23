@@ -10,7 +10,6 @@ Responsibilities:
 
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING, Any
 
 from gitlab.v4.objects import Project
@@ -101,8 +100,7 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
             except ReconnectRequiredError:
                 raise
             except Exception as e:
-                error_class.log_failure(self.logger, "gitlab.feature_states_failed", e, level=logging.ERROR,
-                                        include_error_text=False, project_id=project_id)
+                error_class.log_skipped_failure(self.logger, "gitlab.feature_states_failed", e, include_error_text=False, project_id=project_id)
                 self.c.note_sync_problem(f"features of project {project_path}: {error_class.failure_reason(e)}")
                 off = set()
             steps = [

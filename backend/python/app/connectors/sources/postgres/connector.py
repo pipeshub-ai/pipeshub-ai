@@ -1049,7 +1049,7 @@ class PostgreSQLConnector(BaseConnector):
                 )
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Skipping table {schema_name}.{name}: {e}")
+                log_skipped_part(self.logger, e, f"Skipping table {schema_name}.{name}: {e}")
         return tables
 
     async def _profile_table(self, table: PostgresTable) -> None:
@@ -1366,7 +1366,7 @@ class PostgreSQLConnector(BaseConnector):
             except Exception as e:
                 self.sync_stats.errors += 1
                 unmoved.add(new_fqn)
-                self.logger.error(f"Error renaming table {old_fqn} to {new_fqn}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error renaming table {old_fqn} to {new_fqn}: {e}")
 
         hold_renames(renamed, moves, unmoved, blocked)
         for old_fqn in sorted(moves):
@@ -1379,7 +1379,7 @@ class PostgreSQLConnector(BaseConnector):
                 self.sync_stats.errors += 1
                 unmoved.add(new_fqn)
                 moves.pop(old_fqn)
-                self.logger.error(f"Error freeing {new_fqn} for table {old_fqn}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error freeing {new_fqn} for table {old_fqn}: {e}")
         hold_renames(renamed, moves, unmoved, blocked)
 
         updates = rename_updates(moves, renamed, self._column_fqn)
@@ -1390,7 +1390,7 @@ class PostgreSQLConnector(BaseConnector):
                 )
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Error renaming {len(moves)} table(s): {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error renaming {len(moves)} table(s): {e}")
                 return unmoved | {renamed[old_fqn] for old_fqn in moves}
         for old_fqn in sorted(moves):
             self.logger.info(f"Table {old_fqn} is now {renamed[old_fqn]}; kept its record")

@@ -81,6 +81,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
     name_passes_filter,
 )
+from app.connectors.core.sync.run_context import note_skipped_part
 from app.connectors.sources.azure_blob.common.apps import AzureBlobApp
 from app.models.entities import (
     AppUser,
@@ -554,9 +555,10 @@ class AzureBlobConnector(BaseConnector):
                     self._blob_auth_error = reason
                 else:
                     self._auth_error = reason
-            self.logger.error(f"{what}: {reason}")
+            note_skipped_part()
+            self.logger.warning(f"{what}: {reason}")
             return reason
-        self.logger.error(f"{what}: {error}", exc_info=True)
+        log_skipped_part(self.logger, error, f"{what}: {error}")
         return str(error)
 
     def get_app_users(self, users: list[User]) -> list[AppUser]:

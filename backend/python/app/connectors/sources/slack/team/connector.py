@@ -3760,7 +3760,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                             u.source_user_id, u.id
                         )
         except Exception as exc:
-            self.logger.error(f"_refresh_user_caches: {exc}")
+            log_skipped_part(self.logger, exc, f"_refresh_user_caches: {exc}")
 
     async def _find_burst_record_by_message_ts(
         self, channel_id: str, ts: str
@@ -4372,7 +4372,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                         result[cid] = rg.id
                         self.channel_groups_cache[cid] = rg.id
             except Exception as exc:
-                self.logger.error(f"_channel_group_map DB fallback: {exc}")
+                log_skipped_part(self.logger, exc, f"_channel_group_map DB fallback: {exc}")
 
         return result
 

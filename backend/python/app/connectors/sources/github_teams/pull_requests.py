@@ -284,7 +284,7 @@ class PullRequestsSync:
                 if res.status_code == HttpStatusCode.GONE.value:
                     return 0
                 # res.error carries GitHub's response text: only its status and type are logged.
-                log_event(self.logger, "github_teams.pr_reread.listing_failed", level=logging.ERROR,
+                log_event(self.logger, "github_teams.pr_reread.listing_failed", level=logging.WARNING,
                           repo_id=repo.id, status_code=res.status_code, error_type=res.exception_type)
                 return None
             listed = res.data or []
@@ -312,7 +312,7 @@ class PullRequestsSync:
                 continue
             got = await c.runtime.ds_call(c.data_source.get_pull, owner, name, number)
             if not got.success or got.data is None:
-                log_event(self.logger, "github_teams.pr_reread.get_pull_failed", level=logging.ERROR,
+                log_event(self.logger, "github_teams.pr_reread.get_pull_failed", level=logging.WARNING,
                           repo_id=repo.id, pr_number=number, status_code=got.status_code, error_type=got.exception_type)
                 return None
             # No record means its mapping failed: keep the checkpoint so the next run reads it again.
