@@ -1,0 +1,126 @@
+"""The start-up login check on a real server: a runtime refuses to start on a login that reaches around row security, for its main
+and its jobs DSN, whatever ``PG_STRICT`` says. Each planted login can SET its service role, so a start without the check succeeds."""
+
+from __future__ import annotations
+
+import contextlib
+from typing import TYPE_CHECKING
+
+import pytest
+
+from app.core.db import DbConfig, DbConfigError, KernelDB, login_check
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+    from .conftest import Env
+
+pytestmark = pytest.mark.integration
+
+PLANT = "t_login_plant"
+
+
+def _dsn(env: Env, user: str) -> str:
+    return f"postgresql://{user}@127.0.0.1:{env.cluster.port}/{env.db}"
+
+
+@contextlib.asynccontextmanager
+async def _login(env: Env, *setup: str, user: str = PLANT) -> AsyncIterator[str]:
+    """Run ``setup`` as the superuser (``{u}`` is the login), yield the login's DSN, then drop what it made (roles are cluster-wide)."""
+    admin = await env.admin()
+    try:
+        for stmt in setup:
+            await admin.execute(stmt.format(u=user, db=env.db))
+        yield _dsn(env, user)
+    finally:
+        await admin.execute(f"ALTER DATABASE {env.db} OWNER TO postgres")
+        for role in (user, f"{PLANT}_helper"):
+            if role != "postgres" and await admin.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", role):
+                await admin.execute(f"DROP OWNED BY {role}; DROP ROLE {role}")
+        await admin.close()
+
+
+async def _refused(cfg: DbConfig) -> str:
+    db = KernelDB(cfg)
+    with pytest.raises(DbConfigError) as e:
+        await db.start()
+    assert db._pool is None and db._jobs_pool is None, "a refused start keeps no pool open"
+    return str(e.value)
+
+
+async def test_a_plain_service_login_starts_and_reports_the_server(make, env) -> None:
+    db = await make("query", pooler="none")
+    assert db.login is not None and db.login.problems == ()
+    assert db.login.summary() == f"server_tls=off io_method={'worker' if env.cluster.major >= 18 else ''}"
+
+
+async def test_the_jobs_login_is_checked_and_a_plain_one_starts(env) -> None:
+    db = KernelDB(DbConfig(service="query", dsn=env.dsn("query"), jobs_dsn=env.dsn("jobs"), pooler="none"))
+    await db.start()
+    await db.close()
+
+
+@pytest.mark.parametrize(("setup", "problem"), [
+    (("CREATE ROLE {u} LOGIN BYPASSRLS IN ROLE pipeshub_query",), "login_bypassrls t_login_plant"),
+    # SET reaches an attribute that membership does not inherit
+    ((f"CREATE ROLE {PLANT}_helper NOLOGIN BYPASSRLS", "CREATE ROLE {u} LOGIN IN ROLE pipeshub_query",
+      f"GRANT {PLANT}_helper TO {{u}} WITH INHERIT FALSE, SET TRUE"), "login_bypassrls t_login_plant_helper"),
+    (("CREATE ROLE {u} LOGIN IN ROLE pipeshub_query, pg_read_all_data",), "login_reads_all pg_read_all_data"),
+    # a managed service's administrator: CREATEROLE and CREATEDB, the database's owner
+    (("CREATE ROLE {u} LOGIN CREATEROLE CREATEDB IN ROLE pipeshub_query", "ALTER DATABASE {db} OWNER TO {u}"), "login_createrole t_login_plant"),
+])
+async def test_a_login_that_reaches_around_row_security_refuses_to_start(env, setup, problem) -> None:
+    async with _login(env, *setup) as dsn:
+        cfg = DbConfig(service="query", dsn=dsn, pooler="none", strict=False)
+        msg = await _refused(cfg)
+        assert problem in msg and "main database login" in msg, msg
+
+
+async def test_a_member_of_a_platform_administrator_group_refuses_to_start(env) -> None:
+    admin = await env.admin()
+    made = not await admin.fetchval("SELECT 1 FROM pg_roles WHERE rolname = 'rds_superuser'")
+    if made:
+        await admin.execute("CREATE ROLE rds_superuser NOLOGIN")
+    await admin.close()
+    try:
+        async with _login(env, "CREATE ROLE {u} LOGIN IN ROLE pipeshub_query, rds_superuser") as dsn:
+            msg = await _refused(DbConfig(service="query", dsn=dsn, pooler="none"))
+            assert "login_admin_member rds_superuser" in msg, msg
+    finally:
+        if made:
+            admin = await env.admin()
+            await admin.execute("DROP ROLE rds_superuser")
+            await admin.close()
+
+
+async def test_the_superuser_as_a_service_login_refuses_to_start_and_is_the_only_problem(env) -> None:
+    msg = await _refused(DbConfig(service="query", dsn=_dsn(env, "postgres"), pooler="none"))
+    assert "login_superuser postgres" in msg and "login_bypassrls" not in msg, msg
+
+
+async def test_the_migration_login_as_a_service_login_refuses_to_start(env) -> None:
+    # it owns the tables (through pipeshub_owner) and can turn their row security off; given SET on the service role it would start
+    admin = await env.admin()
+    await admin.execute("GRANT pipeshub_query TO pipeshub_migrate WITH INHERIT FALSE, SET TRUE")
+    await admin.close()
+    try:
+        msg = await _refused(DbConfig(service="query", dsn=_dsn(env, "pipeshub_migrate"), pooler="none"))
+        assert "login_owns_rls_table pipeshub_owner" in msg, msg
+    finally:
+        admin = await env.admin()
+        await admin.execute("REVOKE pipeshub_query FROM pipeshub_migrate")
+        await admin.close()
+
+
+async def test_a_jobs_login_with_bypassrls_refuses_to_start(env) -> None:
+    async with _login(env, "CREATE ROLE {u} LOGIN BYPASSRLS IN ROLE pipeshub_jobs") as jobs:
+        msg = await _refused(DbConfig(service="query", dsn=env.dsn("query"), jobs_dsn=jobs, pooler="none"))
+        assert "the jobs database login" in msg and "login_bypassrls t_login_plant" in msg, msg
+
+
+async def test_a_check_that_cannot_run_refuses_to_start(env, monkeypatch) -> None:
+    monkeypatch.setattr(login_check, "CHECK_SQL", "/* pipeshub:kernel.login_check */ SELECT * FROM no_such_view")
+    db = KernelDB(DbConfig(service="query", dsn=env.dsn("query"), pooler="none"))
+    with pytest.raises(Exception, match="no_such_view"):
+        await db.start()
+    assert db._pool is None
