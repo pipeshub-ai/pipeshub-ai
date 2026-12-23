@@ -703,6 +703,7 @@ async def _agent_environment(
         ),
         "timezone": run.timezone,
         "currentTime": run.prompt_time,
+        "admittedOn": run.admitted_on,
         "locale": run.locale,
         "includeRetrievalContext": run.include_retrieval_context,
         "keywordSearchBudget": run.keyword_search_budget,

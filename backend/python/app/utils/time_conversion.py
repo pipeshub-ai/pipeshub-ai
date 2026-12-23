@@ -134,16 +134,18 @@ def build_llm_time_context(
     *,
     current_time: str | None = None,
     time_zone: str | None = None,
+    today: str | None = None,
 ) -> str:
     """Heading plus **Current time** / **Time zone** lines for LLM prompts.
 
     A request that gives neither gets today's date in UTC: told no date at all, a model answers with a made-up one.
-    The day only, in one short line, so such requests keep sharing one cached prompt.
+    The day only, in one short line, so such requests keep sharing one cached prompt. ``today`` (``YYYY-MM-DD``)
+    fixes that day for a caller whose prompt must not change when it is built again; else the clock's.
     """
     ct = _strip_or_none(current_time)
     tz = _strip_or_none(time_zone)
     if not ct and not tz:
-        return f"Today (UTC): {_utc_reference_now_iso()[:10]}"
+        return f"Today (UTC): {_strip_or_none(today) or _utc_reference_now_iso()[:10]}"
 
     ref = ct or _utc_reference_now_iso()
     tz_line = format_user_timezone_prompt_line(tz) if tz else ""

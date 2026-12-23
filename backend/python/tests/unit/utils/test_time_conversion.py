@@ -244,6 +244,9 @@ class TestBuildLlmTimeContext:
         # The day only, and no zone claimed for the person.
         assert result == "Today (UTC): 2026-10-06"
 
+    def test_a_day_the_caller_fixed_wins_over_the_clock(self) -> None:
+        assert build_llm_time_context(today="2026-10-05") == "Today (UTC): 2026-10-05"
+
     def test_only_current_time(self) -> None:
         result = build_llm_time_context(current_time="2024-06-15T12:00:00Z")
         assert "## Time context" in result
