@@ -408,9 +408,10 @@ services:
       # MongoDB. The bundled mongodb service is a single-node replica set, so
       # transactions are available. Pointing MONGO_URI at an external
       # standalone server requires REPLICA_SET_AVAILABLE=false as well.
-      # The app's own login (mongodb-users creates it: readWrite on MONGO_DB_NAME only) once MONGO_APP_USERNAME and
-      # MONGO_APP_PASSWORD are set, as install.sh sets them on a new install; until then the administrator's, as before.
-      - MONGO_URI=${MONGO_URI:-mongodb://${MONGO_APP_USERNAME:-${MONGO_USERNAME:-admin}}:${MONGO_APP_PASSWORD:-${MONGO_PASSWORD:-}}@mongodb:27017/?authSource=admin&replicaSet=rs0&w=majority}
+      # The app's own login (mongodb-users creates it: readWrite on MONGO_DB_NAME only) once MONGO_APP_PASSWORD is set, as
+      # install.sh sets it on a new install; MONGO_APP_USERNAME defaults to pipeshub_app, as docker-compose.mongo-app-user.yml's
+      # does. Until then the administrator's, as before. (With the password set, ":+" gives "<user>:" and ":-" the password.)
+      - MONGO_URI=${MONGO_URI:-mongodb://${MONGO_APP_PASSWORD:+${MONGO_APP_USERNAME:-pipeshub_app}:}${MONGO_APP_PASSWORD:-${MONGO_USERNAME:-admin}:${MONGO_PASSWORD:-}}@mongodb:27017/?authSource=admin&replicaSet=rs0&w=majority}
       - MONGO_DB_NAME=${MONGO_DB_NAME:-es}
       - REPLICA_SET_AVAILABLE=${REPLICA_SET_AVAILABLE:-true}
 
@@ -1078,11 +1079,15 @@ services:
   # The app's own MongoDB login, written on every start (rotating MONGO_APP_PASSWORD takes a restart): readWrite on MONGO_DB_NAME
   # and collMod there (to change a TTL index's expiry), nothing on admin or any other database. The administrator (MONGO_USERNAME)
   # stays the installer's and the document-store migration's. An existing user keeps its roles: a move to PostgreSQL takes its
-  # readWrite away, and a restart must not give it back. Without MONGO_APP_USERNAME and MONGO_APP_PASSWORD (an .env from before
-  # them; ./install.sh --upgrade --store-users adds them) it changes nothing and the app signs in as the administrator.
+  # readWrite away, and a restart must not give it back. Without MONGO_APP_PASSWORD (an .env from before it; ./install.sh --upgrade
+  # --store-users adds it) it changes nothing and the app signs in as the administrator. MONGO_APP_USERNAME defaults to pipeshub_app.
   mongodb-users:
     <<: *hardened
     image: mongo:${MONGO_IMAGE_TAG:-8.0.17}
+    ulimits:
+      nofile:
+        soft: 64000
+        hard: 64000
     restart: "no"
     depends_on:
       mongodb:
@@ -1090,7 +1095,7 @@ services:
     environment:
       - PXH_ROOT_USER=${MONGO_USERNAME:-admin}
       - PXH_ROOT_PW=${MONGO_PASSWORD:-}
-      - PXH_APP_USER=${MONGO_APP_USERNAME:-}
+      - PXH_APP_USER=${MONGO_APP_USERNAME:-${MONGO_APP_PASSWORD:+pipeshub_app}}
       - PXH_APP_PW=${MONGO_APP_PASSWORD:-}
       - PXH_DB=${MONGO_DB_NAME:-es}
     # Passwords are read from the environment, never put on a command line.
@@ -2098,6 +2103,10 @@ services:
     <<: *hardened
     profiles: ["graph-neo4j"]
     image: neo4j:5.26.0
+    ulimits:
+      nofile:
+        soft: 40000
+        hard: 40000
     restart: "no"
     depends_on:
       neo4j:
@@ -2138,6 +2147,10 @@ services:
     <<: *hardened
     profiles: ["graph-arango"]
     image: arangodb:3.12.4
+    ulimits:
+      nofile:
+        soft: 8192
+        hard: 8192
     restart: "no"
     depends_on:
       arango:
@@ -2158,7 +2171,7 @@ services:
         const app = e.PXH_APP_USER, pw = e.PXH_APP_PW, dbName = e.PXH_DB;
         const put = (u, p) => (users.exists(u) ? users.update(u, p, true) : users.save(u, p, true));
         if (!app !== !pw) throw new Error("set both ARANGO_APP_USERNAME and ARANGO_APP_PASSWORD in .env, or neither");
-        if (app === "root") throw new Error("ARANGO_APP_USERNAME must not be root");
+        if (app === "root" || app === "pipeshub_fencer") throw new Error("ARANGO_APP_USERNAME must not be root or pipeshub_fencer");
         if (app) {
           if (!db._databases().includes(dbName)) db._createDatabase(dbName);
           put(app, pw);

@@ -3515,15 +3515,13 @@ echo "== The stores' own logins: a new install has them, an upgrade only with --
   check_exact "--reconfigure keeps them" "$(val MONGO_APP_PASSWORD):$(val NEO4J_MIGRATOR_PASSWORD)" "$kept"
   # An ArangoDB install: the app's login and the fencer.
   rm -f "$work/.env"
-  (cd "$work" && DOCKER_SHIM_VOLUMES="" PIPESHUB_GRAPH_DB=arangodb bash ./install.sh --yes --print-env-only >"$work/out.txt" 2>&1)
-  if [[ "$(val DATA_STORE)" == arangodb ]]; then
-    check_exact "a new ArangoDB install gives the app a login of its own" "$(val ARANGO_APP_USERNAME)" "pipeshub_app"
-    hex32 "$(val ARANGO_APP_PASSWORD)" && hex32 "$(val ARANGO_FENCER_PASSWORD)" && pass "and a fencer, with random passwords" \
-      || fail "and a fencer, with random passwords"
-    check_exact "and no Neo4j migrator" "$(val NEO4J_MIGRATOR_PASSWORD)" ""
-  else
-    pass "an ArangoDB install (skipped: PIPESHUB_GRAPH_DB=arangodb was not taken)"
-  fi
+  (cd "$work" && DOCKER_SHIM_VOLUMES="" PIPESHUB_GRAPH_DB=arangodb bash ./install.sh --yes --print-env-only >"$work/out.txt" 2>&1) \
+    && pass "a new ArangoDB install exits 0" || fail "a new ArangoDB install exits 0"
+  check_exact "and is an ArangoDB install" "$(val DATA_STORE)" "arangodb"
+  check_exact "a new ArangoDB install gives the app a login of its own" "$(val ARANGO_APP_USERNAME)" "pipeshub_app"
+  hex32 "$(val ARANGO_APP_PASSWORD)" && hex32 "$(val ARANGO_FENCER_PASSWORD)" && pass "and a fencer, with random passwords" \
+    || fail "and a fencer, with random passwords"
+  check_exact "and no Neo4j migrator" "$(val NEO4J_MIGRATOR_PASSWORD)" ""
   # An install from before the logins: its volumes exist, its .env has none.
   base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n'
   printf "$base" >"$work/.env"
@@ -3544,6 +3542,19 @@ echo "== The stores' own logins: a new install has them, an upgrade only with --
   printf "${base}MONGO_APP_PASSWORD=handset\n" >"$work/.env"
   run "mongodb_data neo4j_data"
   check_exact "a saved app password gets the name pipeshub_app" "$(val MONGO_APP_USERNAME):$(val MONGO_APP_PASSWORD)" "pipeshub_app:handset"
+  # A saved value that needs quotes goes back into .env as it was, through the wizard's rewrite and an upgrade alike.
+  printf "${base}MONGO_APP_USERNAME=pipeshub_app\nMONGO_APP_PASSWORD='two words'\nNEO4J_MIGRATOR_PASSWORD='m two'\n" >"$work/.env"
+  run "mongodb_data neo4j_data" --reconfigure
+  check_exact "a quoted saved password survives --reconfigure" "$(val MONGO_APP_PASSWORD):$(val NEO4J_MIGRATOR_PASSWORD)" "'two words':'m two'"
+  check_exact "and .env still sources" "$(env -i bash -c 'set -a; . "$1" && echo "$MONGO_APP_PASSWORD"' _ "$work/.env" 2>/dev/null)" "two words"
+  run "mongodb_data neo4j_data" --store-users
+  check_exact "and --store-users" "$(val MONGO_APP_PASSWORD)" "'two words'"
+  # An .env from before DATA_STORE on an ArangoDB volume: the repair picks ArangoDB, and --store-users gives it its logins.
+  printf "${base/DATA_STORE=neo4j/ARANGO_PASSWORD=a}" >"$work/.env"
+  run "mongodb_data arango_data" --store-users
+  check_exact "an .env without DATA_STORE is repaired to ArangoDB" "$(val DATA_STORE)" "arangodb"
+  hex32 "$(val ARANGO_APP_PASSWORD)" && hex32 "$(val ARANGO_FENCER_PASSWORD)" && pass "and --store-users gives it the ArangoDB logins" \
+    || fail "and --store-users gives it the ArangoDB logins"
   # An install whose MongoDB has no administrator password yet checks no login: no app login until it has one.
   printf "${base/MONGO_PASSWORD=m/MONGO_PASSWORD=}" >"$work/.env"
   run "mongodb_data neo4j_data" --store-users
@@ -3554,6 +3565,8 @@ echo "== The stores' own logins: a new install has them, an upgrade only with --
     req='SECRET_KEY=x\nREDIS_PASSWORD=r\nQDRANT_API_KEY=q\nKAFKA_PASSWORD=k\n'
     check "without app logins the app signs in as the administrator" "$(uri "${req}MONGO_PASSWORD=m\n")" "mongodb://admin:m@mongodb"
     check "with them, as its own login" "$(uri "${req}MONGO_PASSWORD=m\nMONGO_APP_USERNAME=pipeshub_app\nMONGO_APP_PASSWORD=a\n")" "mongodb://pipeshub_app:a@mongodb"
+    check "a password alone signs in as pipeshub_app" "$(uri "${req}MONGO_PASSWORD=m\nMONGO_APP_PASSWORD=a\n")" "mongodb://pipeshub_app:a@mongodb"
+    check "a name alone keeps the administrator" "$(uri "${req}MONGO_PASSWORD=m\nMONGO_APP_USERNAME=u\n")" "mongodb://admin:m@mongodb"
     check "an external MONGO_URI still wins" "$(uri "${req}MONGO_URI=mongodb://ext\nMONGO_APP_USERNAME=pipeshub_app\nMONGO_APP_PASSWORD=a\n")" "mongodb://ext"
   else
     pass "the rendered MONGO_URI (skipped: no docker compose here)"

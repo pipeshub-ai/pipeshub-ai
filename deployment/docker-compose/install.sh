@@ -494,10 +494,10 @@ heal_regenerable_credentials() {
 # The stores' own logins (mongodb-users, arango-users and neo4j-users in docker-compose.yml): the app's, with no administrator
 # rights, and the ArangoDB fencer's and Neo4j migrator's that a move to PostgreSQL uses apart from it. A store whose volume is not
 # created yet gets them; an existing one only when asked (--store-users), so an upgrade keeps the app on the administrator's login
-# it ran with. A saved value is always kept. Sets the variables; prints nothing.
+# it ran with. A saved value is always kept, in the form .env holds it (quotes too). Sets the variables; prints nothing.
 store_user_password() { # args: key generate(true|false) -> the saved value; else a new one when asked; else nothing
   local v
-  v="$(_unquote "$(existing_or_new "$1" "")")"
+  v="$(existing_or_new "$1" "")"
   [[ -n "$v" || "$2" != true ]] || v="$(gen_secret 16)"
   printf '%s' "$v"
 }
@@ -515,9 +515,9 @@ store_user_credentials() { # args: asked(true|false) mongo_password; reads PROJE
   ARANGO_FENCER_PASSWORD="$(store_user_password ARANGO_FENCER_PASSWORD "$arango")"
   NEO4J_MIGRATOR_PASSWORD="$(store_user_password NEO4J_MIGRATOR_PASSWORD "$neo4j")"
   # A password saved without its name (the opt-in Compose file of an earlier release named the user pipeshub_app by default).
-  MONGO_APP_USERNAME="$(_unquote "$(get_existing_val MONGO_APP_USERNAME "")")"
+  MONGO_APP_USERNAME="$(existing_or_new MONGO_APP_USERNAME "")"
   [[ -z "$MONGO_APP_PASSWORD" || -n "$MONGO_APP_USERNAME" ]] || MONGO_APP_USERNAME=pipeshub_app
-  ARANGO_APP_USERNAME="$(_unquote "$(get_existing_val ARANGO_APP_USERNAME "")")"
+  ARANGO_APP_USERNAME="$(existing_or_new ARANGO_APP_USERNAME "")"
   [[ -z "$ARANGO_APP_PASSWORD" || -n "$ARANGO_APP_USERNAME" ]] || ARANGO_APP_USERNAME=pipeshub_app
 }
 STORE_USER_ENV_KEYS=(MONGO_APP_USERNAME MONGO_APP_PASSWORD ARANGO_APP_USERNAME ARANGO_APP_PASSWORD ARANGO_FENCER_PASSWORD
@@ -4880,16 +4880,6 @@ if ${SKIP_WIZARD:-false}; then
     info "Agent harness: AGENT_HARNESS_WORKER_ENABLED=${AGENT_HARNESS_WORKER_ENABLED} written to ${ENV_FILE}."
   fi
   heal_regenerable_credentials
-  store_user_credentials "$FLAG_STORE_USERS" "$(env_unquoted MONGO_PASSWORD)"
-  _added=""
-  for _k in "${STORE_USER_ENV_KEYS[@]}"; do
-    [[ -n "${!_k}" && "$(_unquote "$(get_existing_val "$_k" "")")" != "${!_k}" ]] || continue
-    persist_env_var "$_k" "${!_k}"
-    [[ "$_k" != *_PASSWORD ]] || _added+=" $_k"
-  done
-  [[ -z "$_added" ]] || info "Generated${_added} in ${ENV_FILE}: the stores' own logins are written at this start."
-  [[ -n "$MONGO_APP_PASSWORD" || -n "${MONGO_URI:-}" ]] || \
-    info "The app signs in to its stores as their administrator; ./install.sh --upgrade --store-users gives it logins of its own."
   # An .env from before SEC-D-08 has no bind address; that install published the port on every interface, and keeps
   # doing so under the compatibility profile (Compose reads unset as 0.0.0.0). A hardened install applies the rule a
   # fresh install follows, writes it down, and says what changed and how to open it again.
@@ -4974,6 +4964,20 @@ case "${DATA_STORE:-}" in
     success "Repaired graph DB configuration in .env (DATA_STORE=${DATA_STORE})."
     ;;
 esac
+
+# After the DATA_STORE repair above, which picks the graph store whose logins these are.
+if ${SKIP_WIZARD:-false}; then
+  store_user_credentials "$FLAG_STORE_USERS" "$(env_unquoted MONGO_PASSWORD)"
+  _added=""
+  for _k in "${STORE_USER_ENV_KEYS[@]}"; do
+    [[ -n "${!_k}" && "$(get_existing_val "$_k" "")" != "${!_k}" ]] || continue
+    persist_env_var "$_k" "${!_k}"
+    [[ "$_k" != *_PASSWORD ]] || _added+=" $_k"
+  done
+  [[ -z "$_added" ]] || info "Generated${_added} in ${ENV_FILE}: the stores' own logins are written at this start."
+  [[ -n "$MONGO_APP_PASSWORD" || -n "${MONGO_URI:-}" ]] || \
+    info "The app signs in to its stores as their administrator; ./install.sh --upgrade --store-users gives it logins of its own."
+fi
 
 # Code execution (D1): an .env from before the sandbox broker has no
 # SANDBOX_MODE, which then meant docker with the socket in the app container.

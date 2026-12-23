@@ -138,8 +138,9 @@ if start_stores; then
     out="$(run_users neo4j-users)"
     expect "neo4j-users exits 0 and changes nothing" '[[ "$out" == 0* && "$out" == *"no migrator login"* ]]'
   fi
-  # The explicit step: the logins in .env, then a restart.
-  printf '%s\n' "$APP_LINES" >>"$WORK/$PROJECT.env"
+  # The explicit step: the logins in .env, then a restart. MongoDB's without its name, as the opt-in
+  # docker-compose.mongo-app-user.yml of an earlier release let it be: the name is pipeshub_app.
+  grep -v '^MONGO_APP_USERNAME=' <<<"$APP_LINES" >>"$WORK/$PROJECT.env"
   expect "with them the app signs in to MongoDB as pipeshub_app" \
     '[[ "$(compose config pipeshub-ai 2>/dev/null | grep MONGO_URI)" == *"//pipeshub_app:"* ]]'
   expect "and to ArangoDB as pipeshub_app" '[[ "$(compose config pipeshub-ai 2>/dev/null | grep "ARANGO_USERNAME:")" == *pipeshub_app* ]]'
@@ -194,6 +195,13 @@ print("mkuser=" + r(() => conn.getDB("es").createUser({user: "x", pwd: "y", role
   if want arango; then
     out="$(run_users arango-users)"
     expect "arango-users creates the database, the app's login and the fencer" '[[ "$out" == 0* && "$out" == *"wrote pipeshub_app"* ]]'
+    cp "$WORK/$PROJECT.env" "$WORK/env.kept"
+    sed -i 's/^ARANGO_APP_USERNAME=.*/ARANGO_APP_USERNAME=pipeshub_fencer/' "$WORK/$PROJECT.env"
+    out="$(run_users arango-users)"
+    mv "$WORK/env.kept" "$WORK/$PROJECT.env"
+    expect "it refuses the fencer's name for the app" '[[ "$out" != 0* && "$out" == *"must not be root or pipeshub_fencer"* ]]'
+    expect "and leaves the fencer's password as it was" \
+      '[[ "$(arango_js pipeshub_fencer FENCER_PW _system "print(\"fencer=\" + db._name())")" == *fencer=_system* ]]'
     out="$(arango_js pipeshub_app ARANGO_APP_PW es '
 print("create=" + r(() => db._create("w")));
 print("write=" + r(() => db.w.save({a: 1})));
@@ -220,7 +228,10 @@ print("mode=" + arango.PUT_RAW("/_db/_system/_admin/server/mode", {mode: "readon
     compose exec -T -e NEO4J_USERNAME=neo4j -e "NEO4J_PASSWORD=$NEO_PW" neo4j cypher-shell \
       "UNWIND range(1, 400000000) AS i WITH i WHERE i < 0 RETURN count(i)" >"$WORK/neo-app.log" 2>&1 &
     app_pid=$!
-    sleep 4
+    for _ in $(seq 60); do   # until the app's connection is listed (bounded: 30 s)
+      [[ "$(neo pipeshub_migrator MIGRATOR_PW "CALL dbms.listConnections() YIELD username WHERE username = 'neo4j' RETURN count(*)")" =~ [1-9] ]] && break
+      sleep 0.5
+    done
     killed="$(neo pipeshub_migrator MIGRATOR_PW "CALL dbms.listConnections() YIELD connectionId, username WHERE username = 'neo4j'
       WITH collect(connectionId) AS ids CALL dbms.killConnections(ids) YIELD connectionId RETURN count(connectionId)")"
     wait "$app_pid"; app_rc=$?
