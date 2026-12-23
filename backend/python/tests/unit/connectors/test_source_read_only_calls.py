@@ -9,6 +9,7 @@ delete, a request built with a write method). A new call fails here until it is 
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -88,6 +89,8 @@ RAW_CLIENT_USES = frozenset({"create_client", "read_only", "get_access_token", "
 # Methods that call a data source read by its name (Box Personal's ``_call("users_get_user_me")``): the name must be a
 # string, or a module constant holding one, that the read list allows; inside them a getattr of that name is the call.
 DISPATCHERS = frozenset({"_call"})
+# Receivers whose attribute fetched by name may be a request: a client, a data source, a session, an adapter.
+CLIENT_LIKE = re.compile(r"client|data_source|\bds\b|session|adapter")
 
 
 def _public_methods(path: Path, class_name: str) -> dict[str, ast.AST]:
@@ -194,17 +197,24 @@ def source_writes(source: str, name: str, client_methods: frozenset[str], allowe
                 hit(parents[node])
         elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id in enums:
             hit(node)
+        elif isinstance(node, ast.Constant) and node.value in client_methods and node.value not in allowed:
+            # A write named in a string reaches the client by name: methodcaller, vars(type(ds))[...], a table.
+            hit(node)
         elif isinstance(node, ast.Call):
             func = ast.unparse(node.func)
             short = func.rsplit(".", 1)[-1]
             if short in DISPATCHERS and not isinstance(node.func, ast.Name):
                 name_arg = node.args[0] if node.args else None
-                if dispatched_name(name_arg) not in allowed and not isinstance(name_arg, ast.Attribute):
+                if dispatched_name(name_arg) not in allowed:
                     hit(node)
             if func == "getattr" and len(node.args) >= 2:
                 attr = node.args[1]
                 called = isinstance(parents.get(node), ast.Call) and parents[node].func is node
-                if (not isinstance(attr, ast.Constant) and called and not in_dispatcher(node)) or (
+                # Kept and called later (fn = getattr(ds, name); fn()) is as much a call as one made at once. A field
+                # read with a default on something that is not a client (getattr(obj, key, None)) is not.
+                if (not isinstance(attr, ast.Constant) and not in_dispatcher(node) and (
+                    called or len(node.args) == 2 or CLIENT_LIKE.search(ast.unparse(node.args[0]))
+                )) or (
                     isinstance(attr, ast.Constant) and (
                     attr.value in HTTP_WRITES | GRAPH_WRITE_SEGMENTS
                     or (attr.value in client_methods and attr.value not in allowed)
@@ -361,9 +371,14 @@ class TestPlantedWritesAreCaught:
         "NAME = 'files_delete_file_by_id'\nasync def f(self):\n    await self._call(NAME, '1')\n",
         "async def f(self, name):\n    await self._call(name, '1')\n",
         "async def f(self, ds, name):\n    await getattr(ds, name)('1')\n    await self._call('users_get_user_me')\n",
+        "async def f(self):\n    await self._call(self._PLANTED, '1')\n",
+        "async def f(self, ds, name):\n    fn = getattr(ds, name)\n    await fn('1')\n",
+        "async def f(ds):\n    await operator.methodcaller('files_delete_file_by_id', '1')(ds)\n",
+        "async def f(ds):\n    await vars(type(ds))['files_delete_file_by_id'](ds, '1')\n",
     ], ids=["getattr", "raw client in a variable", "raw shared link", "update sets a shared link",
             "listed name passed uncalled", "getattr of a name", "a session of its own", "dispatched write",
-            "dispatched write by constant", "dispatched unknown name", "getattr of a name outside the dispatcher"])
+            "dispatched write by constant", "dispatched unknown name", "getattr of a name outside the dispatcher",
+            "dispatched attribute", "getattr kept and called later", "methodcaller", "vars of the class"])
     def test_a_box_write_in_the_forms_qa_found(self, source: str) -> None:
         assert source_writes(source, "planted.py", _box_methods(), BOX_READS | BOX_HELPERS)
 

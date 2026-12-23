@@ -14,6 +14,7 @@ Widening ``READ_ONLY_POSTS`` lets a write through, so this file has a code owner
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
@@ -21,6 +22,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+import aiohttp
 import httpx  # type: ignore
 from httpx._utils import get_environment_proxies  # type: ignore
 from requests.adapters import HTTPAdapter
@@ -28,9 +30,11 @@ from requests.adapters import HTTPAdapter
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping
 
-    from aiohttp import ClientHandlerType, ClientRequest, ClientResponse
+    from aiohttp import ClientHandlerType, ClientRequest, ClientResponse, ClientTimeout
+    from aiohttp.connector import Connection
+    from aiohttp.tracing import Trace
     from requests import PreparedRequest, Response
 
 READ_METHODS = frozenset({"GET", "HEAD"})
@@ -86,7 +90,7 @@ def _batch_reads_only(body: bytes | None) -> bool:
     JSON with unique keys (case-folded), or holds a key a batch does not have, does not."""
     try:
         batch = json.loads((body or b"").decode("utf-8"), object_pairs_hook=_unique_keys)
-    except ValueError:
+    except (ValueError, RecursionError):  # nested past the parser's limit: refused and counted like any other
         return False
     if not isinstance(batch, dict) or not batch.keys() <= BATCH_KEYS:
         return False
@@ -175,6 +179,11 @@ class ReadOnlyGuard:
         included, before it is sent."""
         return ReadOnlyMiddleware(self)
 
+    def aiohttp_connector_class(self) -> Callable[..., ReadOnlyConnector]:
+        """An aiohttp connector class that checks each request before it connects. A request may replace a session's
+        middlewares (``middlewares=()``) but not its connector, so a read-only session carries both."""
+        return functools.partial(ReadOnlyConnector, read_only=self)
+
     def requests_adapter(self, inner: HTTPAdapter | None = None) -> HTTPAdapter:
         """A requests adapter that checks each request, then sends it through ``inner`` (a new pool by default)."""
         return _ReadOnlyAdapter(self, inner or HTTPAdapter())
@@ -211,6 +220,18 @@ class ReadOnlyMiddleware:
         return await handler(request)
 
 
+class ReadOnlyConnector(aiohttp.TCPConnector):
+    """An aiohttp connector that checks every request, redirects included, before it gets a connection."""
+
+    def __init__(self, *args: object, read_only: ReadOnlyGuard, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+        self.read_only = read_only
+
+    async def connect(self, req: ClientRequest, traces: list[Trace], timeout: ClientTimeout) -> Connection:
+        self.read_only.check(req.method, str(req.url), None, req.headers)
+        return await super().connect(req, traces, timeout)
+
+
 class _ReadOnlyAdapter(HTTPAdapter):
     """A requests adapter that checks each request, then sends it through ``inner`` (its pool and retries)."""
 
@@ -222,7 +243,10 @@ class _ReadOnlyAdapter(HTTPAdapter):
         body = request.body.encode() if isinstance(request.body, str) else request.body
         self._guard.check(request.method or "", request.url or "", body if isinstance(body, bytes) else None,
                           request.headers)
-        return self._inner.send(request, *args, **kwargs)  # type: ignore[arg-type]
+        response = self._inner.send(request, *args, **kwargs)  # type: ignore[arg-type]
+        # requests resends through ``response.connection`` (digest auth, response hooks): it must be this adapter.
+        response.connection = self
+        return response
 
     def close(self) -> None:
         self._inner.close()

@@ -234,7 +234,9 @@ async def stream_content(
             allow_private=not public_only and not private_addresses_blocked(),
             operator_hosts=not public_only,
             timeout=timeout,
-            **({} if read_only is None else {"middlewares": (read_only.aiohttp_middleware(),)}),
+            **({} if read_only is None else {
+                "middlewares": (read_only.aiohttp_middleware(),), "connector_class": read_only.aiohttp_connector_class(),
+            }),
         ) as session:
             # Make request - presigned URLs include all necessary authentication in the URL itself
             # We don't modify headers to avoid breaking the signature

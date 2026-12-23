@@ -444,7 +444,8 @@ async def test_refused_an_aiohttp_stream_session_built_on_the_guard(guard, monke
     from app.connectors.sources.web.address_guard import create_guarded_session
 
     census = ClientCensus().watch(monkeypatch)
-    async with create_guarded_session(middlewares=(guard.aiohttp_middleware(),)):
+    async with create_guarded_session(middlewares=(guard.aiohttp_middleware(),),
+                                      connector_class=guard.aiohttp_connector_class()):
         pass
     assert await assert_every_client_refuses_writes(census, monkeypatch) == 1
     census = ClientCensus().watch(monkeypatch)
