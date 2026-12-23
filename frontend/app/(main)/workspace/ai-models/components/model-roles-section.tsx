@@ -154,7 +154,9 @@ export function ModelRolesSection({
         {indexingCandidates.length > 0 && <Select.Separator />}
         {indexingCandidates.map((model) => (
           <Select.Item key={model.modelKey} value={model.modelKey}>
-            {modelLabel(model)}
+            <Text as="span" truncate title={modelLabel(model)} style={{ display: 'block', maxWidth: 'min(60vw, 360px)' }}>
+              {modelLabel(model)}
+            </Text>
           </Select.Item>
         ))}
       </Select.Content>

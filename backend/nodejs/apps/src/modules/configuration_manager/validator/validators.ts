@@ -681,6 +681,11 @@ const refuseRateLimitUnlessEmbedding = (
   }
 };
 
+export const MODEL_FRIENDLY_NAME_MAX = 100;
+const modelFriendlyNameSchema = z.string().max(MODEL_FRIENDLY_NAME_MAX, {
+  message: `The display name can have at most ${MODEL_FRIENDLY_NAME_MAX} characters.`,
+});
+
 const PROVIDER_REGION_PATTERN = /^[^./\\@:#?%\s\p{Cc}]*$/u;
 export const configurationSchema = z.object({
     model: z
@@ -689,8 +694,7 @@ export const configurationSchema = z.object({
       .describe(
         "Model name(s) - can be comma-separated for multiple models (e.g., 'gpt-5.6-luna, gpt-5.6-terra')",
       ),
-    modelFriendlyName: z
-      .string()
+    modelFriendlyName: modelFriendlyNameSchema
       .optional()
       .describe(
         'Friendly name for the model (only allowed when model contains a single model name, not comma-separated)',
@@ -825,7 +829,7 @@ export const discoverModelsRequestSchema = z.object({
 
 const batchModelSchema = z.object({
   model: z.string().min(1),
-  modelFriendlyName: z.string().optional(),
+  modelFriendlyName: modelFriendlyNameSchema.optional(),
   isMultimodal: z.boolean().default(false),
   isReasoning: z.boolean().default(false),
   contextLength: z.number().optional().nullable(),
