@@ -71,8 +71,8 @@ export function advanceFenceState(state: FenceState, line: string): FenceState {
 export function repairStreamingMarkdown(content: string): string {
   if (!content) return content;
 
-  // ── 1. Convert escaped newlines; leave out citations not numbered yet ─────
-  const result = withoutRawCitations(content.replace(/\\n/g, '\n'));
+  // ── 1. Leave out citations not numbered yet ──────────────────────────────
+  const result = withoutRawCitations(content);
 
   const lines = result.split('\n');
 

@@ -337,6 +337,7 @@ export function NotificationsPanel() {
       // to its trigger also marks Escape handled, and must not keep the panel open.
       const target = e.target instanceof Element ? e.target : null;
       if (target?.closest('[role="menu"], [role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]')) return;
+      e.preventDefault();
       closePanel();
     };
     window.addEventListener('keydown', handler);
@@ -572,10 +573,9 @@ export function NotificationsPanel() {
           top: 50%;
           transform: translateY(-50%);
           opacity: 0;
-          visibility: hidden;
           pointer-events: none;
         }
-        [data-ph-notification-row]:hover [data-ph-notification-row-actions] {
+        [data-ph-notification-row]:is(:hover, :focus-within) [data-ph-notification-row-actions] {
           opacity: 1;
           visibility: visible;
           pointer-events: auto;
@@ -594,7 +594,7 @@ export function NotificationsPanel() {
           visibility: visible;
           white-space: nowrap;
         }
-        [data-ph-notification-row]:hover [data-ph-notification-row-time] {
+        [data-ph-notification-row]:is(:hover, :focus-within) [data-ph-notification-row-time] {
           opacity: 0;
           visibility: hidden;
           pointer-events: none;

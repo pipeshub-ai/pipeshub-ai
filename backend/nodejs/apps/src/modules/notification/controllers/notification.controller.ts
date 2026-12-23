@@ -12,6 +12,7 @@ import {
   InvalidNotificationCursorError,
   paginateResults,
   resolveNotificationAuthContext,
+  rowForToken,
 } from '../utils/notification-api.utils';
 
 /** Container key of an `INotificationContextResolver`; unbound, rows are returned as stored. */
@@ -39,7 +40,7 @@ const shownRows = async (
 ): Promise<readonly NotificationRow[]> =>
   context?.shown ? context.shown(req, rows) : rows;
 
-/** Without a context resolver the response is exactly the stored rows. */
+/** Without a context resolver the response is the stored rows, as `rowForToken` gives them to this caller. */
 export const listNotifications =
   (context?: INotificationContextResolver) =>
   async (
@@ -81,10 +82,13 @@ export const listNotifications =
       });
 
       const page = paginateResults(rows, limit);
+      const rowsShown = page.notifications.map((row) =>
+        rowForToken(req.user, row),
+      );
       const contexts = context
-        ? await context.resolve(req, page.notifications)
+        ? await context.resolve(req, rowsShown)
         : new Map<number, object>();
-      const shown = await shownRows(req, page.notifications, context);
+      const shown = await shownRows(req, rowsShown, context);
       const notifications =
         contexts.size === 0
           ? shown
@@ -170,7 +174,11 @@ const changeNotification =
         res.status(404).json({ message: 'Notification not found' });
         return;
       }
-      const [notification] = await shownRows(req, [doc], context);
+      const [notification] = await shownRows(
+        req,
+        [rowForToken(req.user, doc)],
+        context,
+      );
       res.json({ notification });
     } catch (err) {
       next(err);

@@ -13,8 +13,9 @@ const LEGACY_COLLECTIONS_APP_PREFIX = 'knowledgeBase_';
 
 // Someone a chat was shared with gets a node they cannot read as
 // `{ redacted, reason, name }`, with no id: there is nothing to select again.
-const hasId = (node: AppliedFilterNode | null | undefined): node is AppliedFilterNode =>
-  typeof node?.id === 'string' && node.id !== '';
+// Nor is there in a source that was deleted since.
+const selectable = (node: AppliedFilterNode | null | undefined): node is AppliedFilterNode =>
+  typeof node?.id === 'string' && node.id !== '' && node.deleted !== true;
 
 // A source the question named with @ scoped that question only: it was never part of the chat's selection.
 const selected = (nodes: AppliedFilterNode[]): AppliedFilterNode[] =>
@@ -25,7 +26,7 @@ function restorable(applied: AppliedFilters): AppliedFilters {
   const kept = { ...applied };
   for (const bucket of BUCKETS) {
     const nodes = applied[bucket];
-    if (nodes) kept[bucket] = selected(nodes.filter(hasId));
+    if (nodes) kept[bucket] = selected(nodes.filter(selectable));
   }
   return {
     ...kept,

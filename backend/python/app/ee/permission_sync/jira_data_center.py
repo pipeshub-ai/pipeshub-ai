@@ -129,21 +129,34 @@ class JiraDataCenterPermissionsMixin:
         return await self.data_entities_processor.skips_permission_writes(self.connector_id)
 
     async def _without_stored_members(
-        self, entity: str, items: list[tuple[Any, list[AppUser]]]
+        self,
+        entity: str,
+        items: list[tuple[Any, list[AppUser]]],
+        only: set[str] | None = None,
+        reason: str = "the Jira user list could not be read in full",
     ) -> list[tuple[Any, list[AppUser]]]:
         """On an unfinished user read, leave out the groups or roles (``entity`` is
         ``user_group`` or ``role``) whose members are stored, so they keep them. One with
-        no members stored is saved with the members that were read."""
+        no members stored is saved with the members that were read. With ``only``, just
+        the groups or roles whose id is in it are held back this way."""
         kept: list[tuple[Any, list[AppUser]]] = []
         for item, members in items:
             external_id = item.source_user_group_id if entity == "user_group" else item.source_role_id
-            if await self._has_stored_access(entity, external_id):
-                self.logger.warning(
-                    "Keeping the stored members of %s: the Jira user list could not be read in full", item.name
-                )
+            if (only is None or external_id in only) and await self._has_stored_access(entity, external_id):
+                self.logger.warning("Keeping the stored members of %s: %s", item.name, reason)
                 continue
             kept.append((item, members))
         return kept
+
+    _UNPROVEN_HANDOVER = (
+        "it names an account at an address whose change of account this sync's user read cannot confirm"
+    )
+
+    def _names_unproven_handover(self, *keys: str | None) -> bool:
+        """Whether one of ``keys`` belongs to an address whose handover this run cannot prove
+        (``_without_unproven_handovers``). That address is missing from the synced user list
+        this run, so a write that replaces members from the list would drop its stored grants."""
+        return any(key in self._unproven_handover_keys for key in keys if key)
 
     async def _without_unresolved_stored_leads(
         self,
@@ -441,6 +454,9 @@ class JiraDataCenterPermissionsMixin:
                     if key is None and self._directory_read_complete():
                         key = holder_param
                     listed = (user_by_key or {}).get(key) if key else None
+                    if not listed and self._names_unproven_handover(key):
+                        # The address is left out of the list this run: its stored grant on the project is kept.
+                        self._projects_naming_unproven.add(project_key)
                     resolved_email = listed.email if listed else None
                     if resolved_email:
                         permissions.append(Permission(
@@ -541,6 +557,8 @@ class JiraDataCenterPermissionsMixin:
             user_by_key = {user.source_user_id: user for user in jira_users if user.source_user_id}
 
             user_groups_batch = []
+            # Ids of the groups naming an address whose handover is unproven: their stored members are kept.
+            unproven_groups: set[str] = set()
             # Group name -> members, for role actor lookup (``_normalize_jira_dc_group_row``: the name is the group's id)
             groups_members_map: dict[str, Optional[list[AppUser]]] = {}
 
@@ -574,6 +592,10 @@ class JiraDataCenterPermissionsMixin:
                         )
                         groups_members_map[group_name] = None
                         continue
+
+                    if member_keys and self._names_unproven_handover(*member_keys):
+                        unproven_groups.add(group_id)
+                        self._groups_naming_unproven.add(group_name)
 
                     # Map member keys to AppUser objects
                     app_users = []
@@ -613,6 +635,10 @@ class JiraDataCenterPermissionsMixin:
 
             if self._user_read_unfinished:
                 user_groups_batch = await self._without_stored_members("user_group", user_groups_batch)
+            elif unproven_groups:
+                user_groups_batch = await self._without_stored_members(
+                    "user_group", user_groups_batch, only=unproven_groups, reason=self._UNPROVEN_HANDOVER
+                )
 
             # One transaction per group: a large site's groups in one outlive the transaction timeout.
             if user_groups_batch:
@@ -772,6 +798,9 @@ class JiraDataCenterPermissionsMixin:
         }
 
         roles_to_sync: list[tuple[AppRole, list[AppUser]]] = []
+        # Ids of the roles naming an address whose handover is unproven, directly or by a group: their stored
+        # members are kept.
+        unproven_roles: set[str] = set()
         total_roles = 0
         total_members = 0
         failed_project_keys: list[str] = []
@@ -872,6 +901,16 @@ class JiraDataCenterPermissionsMixin:
                                 if user:
                                     member_users.append(user)
                                 else:
+                                    actor_user = actor.get("actorUser") or {}
+                                    if not isinstance(actor_user, dict):
+                                        actor_user = {}
+                                    actor_name = actor_user.get("name") or actor.get("name")
+                                    if self._names_unproven_handover(
+                                        actor_user.get("accountId"), actor_user.get("key"), actor.get("key"),
+                                        self._dc_name_to_source_id.get(actor_name.lower())
+                                        if isinstance(actor_name, str) else None,
+                                    ):
+                                        unproven_roles.add(app_role.source_role_id)
                                     self.logger.debug(
                                         f"  {project_key}/{role_name}: User not found"
                                     )
@@ -894,6 +933,8 @@ class JiraDataCenterPermissionsMixin:
                                 if group_members is None:
                                     unreadable_group = group_name
                                     break
+                                if group_name in self._groups_naming_unproven:
+                                    unproven_roles.add(app_role.source_role_id)
 
                                 self.logger.debug(
                                     f"  {project_key}/{role_name}: Group actor '{group_name}' "
@@ -968,6 +1009,10 @@ class JiraDataCenterPermissionsMixin:
 
         if self._user_read_unfinished:
             roles_to_sync = await self._without_stored_members("role", roles_to_sync)
+        elif unproven_roles:
+            roles_to_sync = await self._without_stored_members(
+                "role", roles_to_sync, only=unproven_roles, reason=self._UNPROVEN_HANDOVER
+            )
 
         # Step 4: Sync all roles in batch
         if roles_to_sync:
@@ -1039,7 +1084,9 @@ class JiraDataCenterPermissionsMixin:
                     if lead_identifier:
                         lead_user = self._synced_account(lead_data, user_by_account_id)
 
-                        if not lead_user and self._user_read_unfinished:
+                        if not lead_user and (
+                            self._user_read_unfinished or self._names_unproven_handover(self._account_key(lead_data))
+                        ):
                             unresolved_leads[app_role.source_role_id] = (project_key, project.get("id"))
                         if not lead_user:
                             self.logger.warning(f"Project lead not found in synced users for {project_key}")

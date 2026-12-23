@@ -42,6 +42,13 @@ const validateConnectorAccess = async (
   return connector;
 };
 
+// The type a connector's schedule is kept under: its own, whatever the address says. With the address's, a wrong one
+// answered "removed" and left the schedule running.
+const ownType = (
+  instance: ConnectorInstanceSummary,
+  inAddress: string,
+): string => instance.type || inAddress;
+
 export const scheduleCrawlingJob =
   (crawlingService: CrawlingSchedulerService, appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
@@ -103,10 +110,13 @@ export const getCrawlingJobStatus =
     const { orgId } = req.user as { orgId: string };
 
     try {
-
-      await validateConnectorAccess(req, connectorId, appConfig);
+      const instance = await validateConnectorAccess(
+        req,
+        connectorId,
+        appConfig,
+      );
       const jobStatus = await crawlingService.getJobStatus(
-        connector,
+        ownType(instance, connector),
         connectorId,
         orgId,
       );
@@ -137,8 +147,16 @@ export const removeCrawlingJob =
     const { orgId } = req.user as { orgId: string };
 
     try {
-      await validateConnectorAccess(req, connectorId, appConfig);
-      await crawlingService.removeJob(connector, connectorId, orgId);
+      const instance = await validateConnectorAccess(
+        req,
+        connectorId,
+        appConfig,
+      );
+      await crawlingService.removeJob(
+        ownType(instance, connector),
+        connectorId,
+        orgId,
+      );
 
       res.status(HTTP_STATUS.OK).json({
         success: true,
@@ -191,14 +209,19 @@ export const pauseCrawlingJob =
     const { orgId } = req.user as { orgId: string };
 
     try {
-      await validateConnectorAccess(req, connectorId, appConfig);
-      await crawlingService.pauseJob(connector, connectorId, orgId);
+      const instance = await validateConnectorAccess(
+        req,
+        connectorId,
+        appConfig,
+      );
+      const type = ownType(instance, connector);
+      await crawlingService.pauseJob(type, connectorId, orgId);
 
       res.status(HTTP_STATUS.OK).json({
         success: true,
         message: 'Crawling job paused successfully',
         data: {
-          connector,
+          connector: type,
           orgId,
           pausedAt: new Date(),
         },
@@ -215,14 +238,19 @@ export const resumeCrawlingJob =
     const { orgId } = req.user as { orgId: string };
 
     try {
-      await validateConnectorAccess(req, connectorId, appConfig);
-      await crawlingService.resumeJob(connector, connectorId, orgId);
+      const instance = await validateConnectorAccess(
+        req,
+        connectorId,
+        appConfig,
+      );
+      const type = ownType(instance, connector);
+      await crawlingService.resumeJob(type, connectorId, orgId);
 
       res.status(HTTP_STATUS.OK).json({
         success: true,
         message: 'Crawling job resumed successfully',
         data: {
-          connector,
+          connector: type,
           orgId,
           resumedAt: new Date(),
         },
