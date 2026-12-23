@@ -79,9 +79,7 @@ export function unverifiedClaims(
 ): Record<string, unknown> | null {
   try {
     const claims = jwt.decode(token);
-    return typeof claims === 'object'
-      ? (claims as Record<string, unknown> | null)
-      : null;
+    return typeof claims === 'object' ? claims : null;
   } catch {
     return null;
   }
