@@ -271,7 +271,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     })
 
     it('from before that was said, with a connector beside it, or on a row that lost its list: not known', async () => {
-      const { sourcesGiven: _given, ...lost } = CODE
+      const lost = { ...CODE, sourcesGiven: undefined }
       for (const over of [{ ...CODE, sourcesRead: FROM_1 }, { ...CODE, sourcesRead: { ...FROM_1, complete: false, namesAll: true } }, lost])
         expect(sourcesGivenToRun(await given(DANA, ask(1), answer(2, over)))).to.deep.equal({ ...FROM_1, complete: false })
       const jira = answer(4, { sourcesRead: NONE, sourcesGiven: NONE, parts: [step('jira__search')] })

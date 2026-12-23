@@ -283,9 +283,7 @@ export function historyEvents(
     label?.complete === false ||
     named.sources.every((s) => 'recordId' in s && held.has(s.recordId));
   return [
-    ...(isSaid
-      ? []
-      : [historyLabelledEvent(NO_TURNS, named)]),
+    ...(isSaid ? [] : [historyLabelledEvent(NO_TURNS, named)]),
     ...(imported === undefined
       ? []
       : [

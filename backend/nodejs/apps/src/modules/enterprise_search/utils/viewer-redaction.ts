@@ -2621,7 +2621,9 @@ export const sourcesGivenBy = async (
     const mine =
       (actorNamedBy(m) ?? opts.ownerId ?? viewer.userId) === viewer.userId;
     const agentRead = mine ? readAsAgentBy(m, brought) : undefined;
-    const part: Required<Omit<SourcesGiven, 'readCut' | 'namesAll' | 'tooMany'>> &
+    const part: Required<
+      Omit<SourcesGiven, 'readCut' | 'namesAll' | 'tooMany'>
+    > &
       Pick<SourcesGiven, 'readCut' | 'namesAll' | 'tooMany'> = {
       recordIds: [],
       urls: [],
