@@ -86,12 +86,16 @@ class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
         except Exception as exc:  # one unreadable chart never fails the deck
             logger.warning("pptx.chart_text_skipped", extra={"slide_number": slide_ind + 1, "error_type": type(exc).__name__})
             return
-        for text in texts:
-            # Added inside the walk, so a hidden chart's text is moved to the invisible layer with its picture.
-            doc.add_text(
-                label=DocItemLabel.TEXT, text=text, parent=parent_slide,
-                prov=self._generate_prov(shape, slide_ind, text, slide_size),
-            )
+        try:
+            # Every position is read before any item is added, so a malformed frame adds none of the chart's text.
+            provs = [self._generate_prov(shape, slide_ind, text, slide_size) for text in texts]
+            for text, prov in zip(texts, provs):
+                # Added inside the walk, so a hidden chart's text is moved to the invisible layer with its picture.
+                doc.add_text(label=DocItemLabel.TEXT, text=text, parent=parent_slide, prov=prov)
+        except MemoryError:
+            raise
+        except Exception as exc:  # a malformed frame (position, or an item Docling refuses) skips this chart only
+            logger.warning("pptx.chart_text_skipped", extra={"slide_number": slide_ind + 1, "error_type": type(exc).__name__})
 
     def convert(self) -> DoclingDocument:
         doc = super().convert()

@@ -428,6 +428,16 @@ def test_a_diagram_frame_with_a_malformed_position_is_skipped_and_the_deck_conve
     assert "SURVIVOR qzpos" in texts
 
 
+def test_a_chart_frame_with_a_malformed_position_is_skipped_and_the_deck_converts() -> None:
+    prs, slide = _deck()
+    slide.shapes.add_textbox(0, 0, 10, 10).text_frame.text = "SURVIVOR qzchartpos"
+    _chart(slide)
+    slide.shapes._spTree.xpath("./p:graphicFrame/p:xfrm/a:off")[-1].set("x", "bad")
+    texts = "\n".join(_texts(prs))
+    assert "SURVIVOR qzchartpos" in texts
+    assert "Ships qz3d" not in texts
+
+
 def _refuse_diagram_item(monkeypatch: pytest.MonkeyPatch, error: type[BaseException]) -> None:
     from docling_core.types.doc.document import DoclingDocument
 

@@ -74,6 +74,9 @@ def _sections(code: str) -> list[str]:
 def _format(value: Decimal, code: str, *, date1904: bool) -> str | None:
     """The shown text, or None to show the value as General."""
     sections = _sections(code)
+    # A condition changes which section a value takes, so one in any section makes sign-based selection wrong.
+    if any(_condition(section) for section in sections):
+        return None
     sign = ""
     if value < 0 and len(sections) > 1:
         section, value = sections[1], -value
@@ -131,13 +134,13 @@ def _format(value: Decimal, code: str, *, date1904: bool) -> str | None:
     return (sign + prefix + _digits(value, pattern) + suffix).strip() or None
 
 
+def _condition(section: str) -> bool:
+    return any(tag[:1] in ("<", ">", "=") for _, _, tag, _, _ in _TOKEN.findall(section) if tag)
+
+
 def _unrendered_tag(section: str) -> bool:
     for _, _, tag, _, _ in _TOKEN.findall(section):
-        if not tag:
-            continue
-        if tag[0] in "<>=":
-            return True  # a condition picks the section by value: not rendered
-        if not tag.lower().strip("hms"):
+        if tag and not tag.lower().strip("hms"):
             return True  # elapsed time ([h], [mm], [ss]) is a duration, never a date: not rendered
     return False
 
