@@ -356,7 +356,7 @@ class TestDeleteRecordGaps:
 
 class TestReindexSingleRecordGaps:
     @pytest.mark.asyncio
-    async def test_event_publish_failure_still_returns_success(self):
+    async def test_a_refused_publish_is_a_503_and_not_a_success(self):
         req = _mock_request(body={"depth": 0})
         gp = AsyncMock()
         gp.reindex_single_record = AsyncMock(return_value={
@@ -370,9 +370,13 @@ class TestReindexSingleRecordGaps:
         kafka = AsyncMock()
         kafka.publish_event = AsyncMock(side_effect=RuntimeError("kafka down"))
 
-        result = await reindex_single_record("rec-1", req, graph_provider=gp, kafka_service=kafka)
-        assert result["success"] is True
-        assert result["eventPublished"] is False
+        with pytest.raises(HTTPException) as refused:
+            await reindex_single_record("rec-1", req, graph_provider=gp, kafka_service=kafka)
+        assert refused.value.status_code == 503
+        # Node shows a 503's words only when reader-friendly.ts lists this very sentence.
+        assert refused.value.detail == (
+            "We couldn't start reindexing this file. Please try again; if it keeps failing, contact your admin."
+        )
 
     @pytest.mark.asyncio
     async def test_generic_exception_raises_500(self):

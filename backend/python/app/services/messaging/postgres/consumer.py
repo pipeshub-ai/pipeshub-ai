@@ -88,6 +88,7 @@ from app.services.pg_runtime import QUEUE_CHANNEL, PgListener, listen_dsn
 from app.services.resource_governor.signals import LeaseWaitMeter
 from app.utils import error_class
 from app.utils import indexing_timing as timing
+from app.utils.error_class import error_text
 from app.utils.logging_fields import log_fields, log_once
 from app.utils.request_context import bind_context, context_from_envelope, reset_context
 
@@ -353,7 +354,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                         "Could not drop consumer group %s on %s: %s",
                         self.config.group_id,
                         topic,
-                        e,
+                        error_text(e),
                     )
 
     @override
@@ -506,7 +507,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                     floor = poll_s if (due <= 0 and self._ordered) else 0.05
                     wait = min(max(due, floor) + 0.05, _SAFETY_NET_S)
             except Exception as e:
-                self.logger.warning("Could not read the next due time: %s", e)
+                self.logger.warning("Could not read the next due time: %s", error_text(e))
                 wait = poll_s
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self._wake.wait(), timeout=wait)
@@ -549,7 +550,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                         self._handback_log.clear()
             except Exception as e:
                 self.logger.warning(
-                    "Queue heartbeat failed (%d claims held): %s", len(held), e
+                    "Queue heartbeat failed (%d claims held): %s", len(held), error_text(e)
                 )
 
     # -- one delivery --------------------------------------------------------------------------------------------
@@ -566,7 +567,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             self.logger.error(
                 "Unexpected error settling message %s: %s",
                 d.message_id,
-                e,
+                error_text(e),
                 exc_info=True,
             )
         finally:
@@ -652,7 +653,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             reason = type(e).__name__
             timing.note(code=reason, pool=getattr(e, "pool", None), end_level=e.log_level)
             self._handback_log[reason] = self._handback_log.get(reason, 0) + 1
-            self.logger.debug("%s handed back without counting an attempt (%d so far, retry in %.1fs): %s", d.message_id, n, delay, e)
+            self.logger.debug("%s handed back without counting an attempt (%d so far, retry in %.1fs): %s", d.message_id, n, delay, error_text(e))
             if self.stage_admission is not None and e.pauses_consumer and not isinstance(e, ProgressRequeue):
                 self._paused_until = max(self._paused_until, time.monotonic() + delay)     # stop claiming until the stage can run
             # A hand-back that bounds itself by a start carried in the message cannot here (the row's value is not rewritten): this broker's
@@ -931,7 +932,7 @@ class PgMessagingConsumer(IMessagingConsumer):
         except ClaimLost:
             raise
         except Exception as e:
-            self.logger.warning("Could not read the exhausted message %s for its record: %s", d.message_id, e)
+            self.logger.warning("Could not read the exhausted message %s for its record: %s", d.message_id, error_text(e))
             return None
 
     async def _read_stale_for_sink(self, d: Delivery, raw: dict) -> StreamMessage | None:

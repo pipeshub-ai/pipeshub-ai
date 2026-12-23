@@ -288,37 +288,33 @@ class GitLabPersonalConnector(GitLabConnector):
     @reports_failed_sync("GitLab")
     async def run_sync(self) -> None:
         """Sync GitLab content visible to the configured user. Groups inherit the app."""
-        try:
-            self.sync_problems = []
-            await self.runtime.refresh_token_if_needed()
-            self.logger.info("Starting GitLab Personal sync")
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "gitlabpersonal", self.connector_id, self.logger
+        self.sync_problems = []
+        await self.runtime.refresh_token_if_needed()
+        self.logger.info("Starting GitLab Personal sync")
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, "gitlabpersonal", self.connector_id, self.logger
+        )
+        self._gitlab_included_group_paths = None
+        # The personal project path does not read this cache. Clear it so a
+        # stray creator_user_permission call cannot reuse the previous run.
+        self._connector_group_permission = None
+
+        if not self.creator_email and self.created_by:
+            await self._resolve_creator_identity()
+
+        if not self.creator_email:
+            self.logger.warning(
+                "GitLab Personal connector %s: no creator email — "
+                "record groups will sync without user permissions",
+                self.connector_id,
             )
-            self._gitlab_included_group_paths = None
-            # The personal project path does not read this cache. Clear it so a
-            # stray creator_user_permission call cannot reuse the previous run.
-            self._connector_group_permission = None
+        else:
+            # The creator's user-to-app edge is what inherited groups resolve.
+            await self.ensure_creator_user_app_relation()
 
-            if not self.creator_email and self.created_by:
-                await self._resolve_creator_identity()
-
-            if not self.creator_email:
-                self.logger.warning(
-                    "GitLab Personal connector %s: no creator email — "
-                    "record groups will sync without user permissions",
-                    self.connector_id,
-                )
-            else:
-                # The creator's user-to-app edge is what inherited groups resolve.
-                await self.ensure_creator_user_app_relation()
-
-            self.logger.info("Starting sync of projects")
-            await self.projects.sync_all_projects()
-            self.raise_if_sync_incomplete()
-        except Exception as e:
-            self.logger.error(f"Error in GitLab Personal sync: {e}", exc_info=True)
-            raise
+        self.logger.info("Starting sync of projects")
+        await self.projects.sync_all_projects()
+        self.raise_if_sync_incomplete()
 
     @classmethod
     async def create_connector(

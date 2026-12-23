@@ -81,8 +81,9 @@ def test_r23_pg_2_pgbouncer_runs_transaction_mode_with_the_targeted_reset_and_pr
     assert "server_reset_query_always = 1" in ini
     reset = next(line for line in ini.splitlines() if line.startswith("server_reset_query ="))
     for step in ("RESET ALL", "SET SESSION AUTHORIZATION DEFAULT", "DISCARD TEMP", "UNLISTEN *",
-                 "pg_advisory_unlock_all()", "DEALLOCATE ALL"):
+                 "pg_advisory_unlock_all()"):
         assert step in reset
+    assert "DEALLOCATE ALL" not in reset          # it would drop the tracked prepared statements and their plans
     assert int(re.search(r"max_prepared_statements = (\d+)", ini)[1]) > 0
     users = (tmp_path / "pgb" / "users.txt").read_text()
     assert users == '"pipeshub_node_login" "n-secret"\n"pipeshub_jobs" "j-secret"\n'

@@ -210,16 +210,7 @@ export default function ChangePassword({
             disabled={disabled || !newPassword || !confirmPassword}
             loading={loading}
             loadingLabel={t('action.saving')}
-            style={{
-              width: '100%',
-              backgroundColor:
-                !disabled && newPassword && confirmPassword
-                  ? 'var(--accent-9)'
-                  : undefined,
-              color:
-                !disabled && newPassword && confirmPassword ? 'white' : undefined,
-              fontWeight: 500,
-            }}
+            style={{ width: '100%', fontWeight: 500 }}
           >
             {t('action.save')}
           </LoadingButton>
