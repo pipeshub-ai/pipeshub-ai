@@ -18,11 +18,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, Connectors
 from app.migrations.bucket_group_link_migration import (
     MIGRATION_FLAG_KEY,
     run_bucket_group_link_migration,
 )
+from app.models.entities import RecordGroup, RecordGroupType
 from app.schema.arango.documents import record_group_schema
 from tests.integration.real_graph import backend_unavailable, connect_arango
 
@@ -93,5 +94,21 @@ async def test_the_migration_waits_for_the_widened_schema_and_then_sets_the_flag
         assert applied["success"] is True and applied["updated"] >= 1
         assert config.values[MIGRATION_FLAG_KEY]["done"] is True
         assert (await provider.get_document(key, collection))["hideWeburl"] is True
+    finally:
+        await client.execute_aql(f"FOR g IN {collection} FILTER g._key == @key REMOVE g IN {collection}", {"key": key})
+
+
+async def test_a_group_that_does_not_set_the_link_flag_is_written_under_the_previous_schema(provider: object) -> None:
+    """Until the widened schema is applied, the groups that do not hide their link are still written."""
+    key = f"team-{uuid.uuid4().hex[:12]}"
+    collection = CollectionNames.RECORD_GROUPS.value
+    client = provider.http_client
+    assert await client.update_collection_schema(collection, _previous_schema())
+    group = RecordGroup(id=key, org_id=ORG, name="team", external_group_id=key, group_type=RecordGroupType.DRIVE,
+                        connector_name=Connectors.S3, connector_id="c1", web_url="https://console.example.com/team")
+    try:
+        await provider.batch_upsert_record_groups([group])
+        stored = await provider.get_document(key, collection)
+        assert stored is not None and stored["webUrl"] == "https://console.example.com/team" and "hideWeburl" not in stored
     finally:
         await client.execute_aql(f"FOR g IN {collection} FILTER g._key == @key REMOVE g IN {collection}", {"key": key})

@@ -403,8 +403,10 @@ def _converter_literals() -> list[tuple[str, str, str, frozenset[str]]]:
         for fn in cls.body:
             if isinstance(fn, ast.FunctionDef) and (cls.name, fn.name) in collection_of:
                 returns = [n.value for n in ast.walk(fn) if isinstance(n, ast.Return) and isinstance(n.value, ast.Dict)]
-                if len(returns) == 1 and all(isinstance(k, ast.Constant) for k in returns[0].keys):
-                    keys = frozenset(k.value for k in returns[0].keys if isinstance(k, ast.Constant))
+                if len(returns) == 1 and all(k is None or isinstance(k, ast.Constant) for k in returns[0].keys):
+                    # A ``**`` spread (a None key) adds the keys of the dict literals it may write.
+                    spreads = [d for k, v in zip(returns[0].keys, returns[0].values) if k is None for d in ast.walk(v) if isinstance(d, ast.Dict)]
+                    keys = frozenset(k.value for d in (returns[0], *spreads) for k in d.keys if isinstance(k, ast.Constant))
                     out.append((cls.name, fn.name, collection_of[(cls.name, fn.name)], keys))
     return out
 
