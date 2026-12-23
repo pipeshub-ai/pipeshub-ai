@@ -331,7 +331,7 @@ from app.utils.egress_ips import get_egress_ips
 from app.utils.email_domain import domain_from_email
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import log_failure
-from app.utils.fetch_full_record import _fetch_multiple_records_impl
+from app.utils.fetch_full_record import _fetch_multiple_records_impl, storage_failed
 from app.utils.filename_utils import upload_extension
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
@@ -1421,7 +1421,6 @@ async def get_validated_connector_instance(
 
     # Validate authentication
     if not user_id or not org_id:
-        logger.error(f"User not authenticated: {user_id} {org_id}")
         raise HTTPException(
             status_code=HttpStatusCode.UNAUTHORIZED.value,
             detail="User not authenticated"
@@ -1448,21 +1447,18 @@ async def get_validated_connector_instance(
 
     # Validate permissions
     if instance.get("scope") == ConnectorScope.TEAM.value and not is_admin:
-        logger.error("Only administrators can update team connectors")
         raise HTTPException(
             status_code=HttpStatusCode.FORBIDDEN.value,
             detail="Only administrators can update team connectors"
         )
 
     if instance.get("createdBy") != user_id and not is_admin:
-        logger.error("Only the creator or an administrator can update this connector")
         raise HTTPException(
             status_code=HttpStatusCode.FORBIDDEN.value,
             detail="Only the creator or an administrator can update this connector"
         )
 
     if instance.get("scope") == ConnectorScope.PERSONAL.value and instance.get("createdBy") != user_id:
-        logger.error("Only the creator can update this connector")
         raise HTTPException(
             status_code=HttpStatusCode.FORBIDDEN.value,
             detail="Only the creator can update this connector"
@@ -3085,6 +3081,8 @@ async def get_record_content(
             preparing = unindexed.get("preparing")
             body = {"content": f"{unindexed['context']}\n\n{not_indexed_note(unindexed['status'], preparing=preparing, waited=unindexed.get('waited'))}"}
             return {**body, "preparing": True} if preparing == "waiting" else body
+        if storage_failed(result, record_id):
+            raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to fetch record content")
         return {"content": "No record found"}
 
     try:
@@ -4430,11 +4428,6 @@ def _validate_connector_deletion_permissions(
     if is_admin or created_by == user_id:
         return
 
-    logger.error(
-        "Only the creator or an administrator can delete this connector "
-        "(scope=%s)",
-        instance.get("scope"),
-    )
     raise HTTPException(
         status_code=HttpStatusCode.FORBIDDEN.value,
         detail="Only the creator or an administrator can delete this connector"
@@ -4606,7 +4599,6 @@ async def get_connector_registry(
     try:
         # Validate scope
         if scope and scope not in allowed_connector_list_scopes:
-            logger.error(f"Invalid scope: {scope}")
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=f"Invalid scope. Must be one of: {', '.join(sorted(allowed_connector_list_scopes))}"
@@ -4633,7 +4625,6 @@ async def get_connector_registry(
         )
 
         if not result:
-            logger.error("No connectors found in registry")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail="No connectors found in registry"
@@ -5028,7 +5019,6 @@ async def get_connector_instances(
     try:
         logger.info("Getting connector instances")
         if not user_id or not org_id:
-            logger.error(f"User not authenticated: {user_id} {org_id}")
             raise HTTPException(
                 status_code=HttpStatusCode.UNAUTHORIZED.value,
                 detail="User not authenticated"
@@ -5036,7 +5026,6 @@ async def get_connector_instances(
 
         # Validate scope
         if scope and scope not in allowed_connector_list_scopes:
-            logger.error(f"Invalid scope: {scope}")
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=f"Invalid scope. Must be one of: {', '.join(sorted(allowed_connector_list_scopes))}"
@@ -5090,7 +5079,6 @@ async def get_active_connector_instances(request: Request) -> dict[str, Any]:
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
         if not user_id or not org_id:
-            logger.error(f"User not authenticated: {user_id} {org_id}")
             raise HTTPException(
                 status_code=HttpStatusCode.UNAUTHORIZED.value,
                 detail="User not authenticated"
@@ -5133,7 +5121,6 @@ async def get_inactive_connector_instances(request: Request) -> dict[str, Any]:
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
         if not user_id or not org_id:
-            logger.error(f"User not authenticated: {user_id} {org_id}")
             raise HTTPException(
                 status_code=HttpStatusCode.UNAUTHORIZED.value,
                 detail="User not authenticated"
@@ -5183,14 +5170,12 @@ async def get_configured_connector_instances(
     try:
         logger.info("Getting configured connector instances")
         if not user_id or not org_id:
-            logger.error(f"User not authenticated: {user_id} {org_id}")
             raise HTTPException(
                 status_code=HttpStatusCode.UNAUTHORIZED.value,
                 detail="User not authenticated"
             )
 
         if scope and scope not in allowed_connector_list_scopes:
-            logger.error(f"Invalid scope: {scope}")
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=f"Invalid scope. Must be one of: {', '.join(sorted(allowed_connector_list_scopes))}"
@@ -5670,7 +5655,6 @@ async def _link_to_shared_oauth_app(
         annotate_oauth_inheritance(auth, shared_oauth_config, org_id)
         _mirror_shared_instance_url(auth, shared_oauth_config)
     elif named_in_request:
-        logger.error("The OAuth config this connector names was not found or access was denied")
         raise HTTPException(
             status_code=HttpStatusCode.NOT_FOUND.value,
             detail=f"OAuth config {oauth_config_id} not found or access denied"
@@ -6018,7 +6002,6 @@ async def _prepare_connector_config(
         )
 
         if not shared_oauth_config:
-            logger.error("The OAuth config this connector names was not found or access was denied")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail=f"OAuth config {oauth_config_id} not found or access denied"
@@ -6452,7 +6435,6 @@ async def get_connector_instance(
 
     try:
         if not user_id or not org_id:
-            logger.error(f"User not authenticated: {user_id} {org_id}")
             raise HTTPException(
                 status_code=HttpStatusCode.UNAUTHORIZED.value,
                 detail="User not authenticated"
@@ -6545,7 +6527,6 @@ async def get_connector_instance_config(
         org_id = request.state.user.get("orgId")
         is_admin = is_request_admin(request)
         if not user_id or not org_id:
-            logger.error(f"User not authenticated: {user_id} {org_id}")
             raise HTTPException(
                 status_code=HttpStatusCode.UNAUTHORIZED.value,
                 detail="User not authenticated"
@@ -6922,7 +6903,6 @@ async def update_connector_instance_auth_config(
 
         # Additional validation: Connector must be disabled for auth config updates
         if instance.get("isActive"):
-            logger.error("Cannot update authentication configuration while connector is active. Please disable the connector first.")
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail="Cannot update authentication configuration while connector is active. Please disable the connector first."
@@ -7215,7 +7195,6 @@ async def update_connector_instance_filters_sync_config(
 
         # Validation: Connector must be disabled
         if instance.get("isActive"):
-            logger.error("Cannot update filters and sync configuration while connector is active. Please disable the connector first.")
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail="Cannot update filters and sync configuration while connector is active. Please disable the connector first."
@@ -7399,7 +7378,6 @@ async def update_connector_instance_config(
         # Prevent saving configuration when connector is active
         # Only allow filter/sync updates when connector is active (these don't require re-initialization)
         if instance.get("isActive"):
-            logger.error("Cannot update configuration while connector is active. Please disable the connector first.")
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail="Cannot update configuration while connector is active. Please disable the connector first."
@@ -7518,7 +7496,6 @@ async def update_connector_instance_config(
             if new_auth_type is not None:
                 existing_auth_type = instance.get("authType", "").upper()
                 if new_auth_type != existing_auth_type:
-                    logger.error(f"Cannot change auth type from '{existing_auth_type}' to '{new_auth_type}'. Auth type cannot be changed after connector creation.")
                     raise HTTPException(
                         status_code=HttpStatusCode.BAD_REQUEST.value,
                         detail=f"Cannot change auth type from '{existing_auth_type}' to '{new_auth_type}'. Auth type is locked after connector creation."
@@ -7850,7 +7827,6 @@ async def update_connector_instance_name(
         org_id = request.state.user.get("orgId")
         is_admin = is_request_admin(request)
         if not user_id or not org_id:
-            logger.error(f"User not authenticated: {user_id} {org_id}")
             raise HTTPException(
                 status_code=HttpStatusCode.UNAUTHORIZED.value,
                 detail="User not authenticated"
@@ -7859,7 +7835,6 @@ async def update_connector_instance_name(
         instance_name = text_field(body, "instanceName")
 
         if not instance_name:
-            logger.error("instanceName is required")
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail="instanceName is required"
@@ -7882,19 +7857,16 @@ async def update_connector_instance_name(
         await check_beta_connector_access(connector_type, request)
 
         if instance.get("scope") == ConnectorScope.TEAM.value and not is_admin:
-            logger.error("Only administrators can update team connectors")
             raise HTTPException(
                 status_code=HttpStatusCode.FORBIDDEN.value,
                 detail="Only administrators can update team connectors"
             )
         if instance.get("createdBy") != user_id and not is_admin:
-            logger.error("Only the creator or an administrator can update this connector")
             raise HTTPException(
                 status_code=HttpStatusCode.FORBIDDEN.value,
                 detail="Only the creator or an administrator can update this connector"
             )
         if instance.get("scope") == ConnectorScope.PERSONAL.value and instance.get("createdBy") != user_id:
-            logger.error("Only the creator can update this connector")
             raise HTTPException(
                 status_code=HttpStatusCode.FORBIDDEN.value,
                 detail="Only the creator can update this connector"
@@ -7915,7 +7887,6 @@ async def update_connector_instance_name(
             )
         except ValueError as e:
             # Handle name uniqueness validation error
-            logger.error(f"Name uniqueness validation failed: {str(e)}")
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=NAME_TAKEN
@@ -8322,7 +8293,8 @@ async def _build_oauth_flow_config(
         linked_to_org_app = shared_oauth_config is not None and app_owner is None
 
         if not shared_oauth_config:
-            logger.error(f"Shared OAuth config for {connector_type} not found or access denied (org {org_id})")
+            # The answer names the config; this line names the connector type and org instead (never the id).
+            logger.warning(f"Shared OAuth config for {connector_type} not found or access denied (org {org_id})")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail=f"OAuth config {oauth_config_id} not found or access denied"
@@ -9249,7 +9221,6 @@ async def get_connector_instance_filters(
         # Get connector metadata
         connector_config = await connector_registry.get_connector_metadata(connector_type)
         if not connector_config:
-            logger.error(f"Connector type {connector_type} not found")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail=f"Connector type {connector_type} not found"
@@ -9265,7 +9236,6 @@ async def get_connector_instance_filters(
 
         if auth_type == AuthType.OAUTH:
             if not config or not config.get(OAuthConfigKeys.CREDENTIALS):
-                logger.error("OAuth credentials not found. Please authenticate first.")
                 raise HTTPException(
                     status_code=HttpStatusCode.BAD_REQUEST.value,
                     detail="OAuth credentials not found. Please authenticate first."
@@ -9276,7 +9246,6 @@ async def get_connector_instance_filters(
             # Every other auth type (API token, basic auth, access keys, ...) keeps its
             # settings in the instance's auth section.
             if not config or (auth_type != AuthType.NONE and not config.get(OAuthConfigKeys.AUTH)):
-                logger.error("Configuration not found. Please configure first.")
                 raise HTTPException(
                     status_code=HttpStatusCode.BAD_REQUEST.value,
                     detail="Configuration not found. Please configure first."
@@ -9922,7 +9891,6 @@ async def _build_and_store_connector(
         # Fetch scope and createdBy from database App node
         connector_doc = await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value)
         if not connector_doc:
-            logger.error(f"Connector {connector_id} not found in database")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail=not_found("This connector")
@@ -9969,7 +9937,8 @@ async def _build_and_store_connector(
 
         if not is_initialized:
             error_msg = "Failed to initialize connector. Please check your credentials and configuration."
-            logger.error(f"❌ {error_msg}")
+            # The connector logged why; a refused setup is the customer's to fix.
+            logger.warning(f"{error_msg} connector_id={connector_id}")
             # Cleanup on failure
             with contextlib.suppress(Exception):
                 await dispose_connector(connector)
@@ -9984,7 +9953,8 @@ async def _build_and_store_connector(
             connection_ok = await connector.test_connection_and_access()
             if not connection_ok:
                 error_msg = "Connection test failed. Please verify your credentials have proper access."
-                logger.error(f"❌ {error_msg}")
+                # The connector logged why; a refused setup is the customer's to fix.
+                logger.warning(f"{error_msg} connector_id={connector_id}")
                 # Cleanup on failure
                 with contextlib.suppress(Exception):
                     await dispose_connector(connector)
@@ -10079,7 +10049,6 @@ async def toggle_connector_instance(
         toggle_type = body.get("type")
         full_sync = body.get("fullSync", False)
         if not toggle_type or toggle_type not in ["sync", "agent"]:
-            logger.error(f"Toggle type is required and must be 'sync' or 'agent'. Got {toggle_type}")
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail="Choose whether to turn syncing or the agent on or off, then try again."
@@ -10090,7 +10059,6 @@ async def toggle_connector_instance(
         # Only an absent key flips: an explicit null is a malformed request, not an old client.
         requested_enabled = body.get("enabled")
         if "enabled" in body and not isinstance(requested_enabled, bool):
-            logger.error(f"Toggle 'enabled' must be a boolean. Got {type(requested_enabled).__name__}")
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail="Choose whether to turn syncing or the agent on or off, then try again."
@@ -10102,7 +10070,6 @@ async def toggle_connector_instance(
         # Get organization
         org = await get_org_or_503(graph_provider, user_info["orgId"])
         if not org:
-            logger.error("Organization not found")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail="Organization not found"
@@ -10111,7 +10078,6 @@ async def toggle_connector_instance(
         user_id = user_info["userId"]
         is_admin = is_request_admin(request)
         if not user_id or not org_id:
-            logger.error(f"User not authenticated: {user_id} {org_id}")
             raise HTTPException(
                 status_code=HttpStatusCode.UNAUTHORIZED.value,
                 detail="User not authenticated"
@@ -10137,19 +10103,16 @@ async def toggle_connector_instance(
         await check_beta_connector_access(connector_type, request)
 
         if instance.get("scope") == ConnectorScope.TEAM.value and not is_admin:
-            logger.error("Only administrators can toggle team connectors")
             raise HTTPException(
                 status_code=HttpStatusCode.FORBIDDEN.value,
                 detail="Only administrators can toggle team connectors"
             )
         if instance.get("createdBy") != user_id and not is_admin:
-            logger.error("Only the creator or an administrator can toggle this connector")
             raise HTTPException(
                 status_code=HttpStatusCode.FORBIDDEN.value,
                 detail="Only the creator or an administrator can toggle this connector"
             )
         if instance.get("scope") == ConnectorScope.PERSONAL.value and instance.get("createdBy") != user_id:
-            logger.error("Only the creator can toggle this connector")
             raise HTTPException(
                 status_code=HttpStatusCode.FORBIDDEN.value,
                 detail="Only the creator can toggle this connector"
@@ -10214,7 +10177,6 @@ async def toggle_connector_instance(
                         auth_creds.get(AuthFieldKeys.CLIENT_ID_ALT) and
                         auth_creds.get("adminEmail")
                     ):
-                        logger.error("Connector cannot be enabled until OAuth authentication is completed")
                         raise HTTPException(
                             status_code=HttpStatusCode.BAD_REQUEST.value,
                             detail="Connector cannot be enabled until OAuth authentication is completed"
@@ -10222,14 +10184,12 @@ async def toggle_connector_instance(
                 else:
                     creds = (config or {}).get(OAuthConfigKeys.CREDENTIALS) if config else None
                     if not creds or not creds.get(OAuthConfigKeys.ACCESS_TOKEN):
-                        logger.error("Connector cannot be enabled until OAuth authentication is completed")
                         raise HTTPException(
                             status_code=HttpStatusCode.BAD_REQUEST.value,
                             detail="Connector cannot be enabled until OAuth authentication is completed"
                         )
             else:
                 if not instance.get("isConfigured", False):
-                    logger.error("Connector must be configured before enabling")
                     raise HTTPException(
                         status_code=HttpStatusCode.BAD_REQUEST.value,
                         detail="Connector must be configured before enabling"
@@ -10270,14 +10230,12 @@ async def toggle_connector_instance(
         if toggle_type == "agent" and not current_agent_status:
             # Check if connector supports agent functionality
             if not instance.get("supportsAgent", False):
-                logger.error("This connector does not support agent functionality")
                 raise HTTPException(
                     status_code=HttpStatusCode.BAD_REQUEST.value,
                     detail="This connector does not support agent functionality"
                 )
 
             if not instance.get("isConfigured", False):
-                logger.error("Connector must be configured before enabling")
                 raise HTTPException(
                     status_code=HttpStatusCode.BAD_REQUEST.value,
                     detail="Connector must be configured before enabling"
@@ -10450,7 +10408,6 @@ async def delete_connector_instance(
         is_admin = is_request_admin(request)
 
         if not user_id or not org_id:
-            logger.error("User not authenticated for connector deletion")
             raise HTTPException(
                 status_code=HttpStatusCode.UNAUTHORIZED.value,
                 detail="User not authenticated"
@@ -10681,7 +10638,7 @@ async def get_connector_schema(
         await check_beta_connector_access(connector_type, request)
         metadata = await connector_registry.get_connector_metadata(connector_type)
         if not metadata:
-            logger.error("Connector type not found")
+            logger.warning("Connector type not found")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail="Connector type not found"
@@ -10923,14 +10880,12 @@ async def get_active_agent_instances(
         org_id = request.state.user.get("orgId")
         is_admin = is_request_admin(request)
         if not user_id or not org_id:
-            logger.error(f"User not authenticated: {user_id} {org_id}")
             raise HTTPException(
                 status_code=HttpStatusCode.UNAUTHORIZED.value,
                 detail="User not authenticated"
             )
 
         if scope and scope not in allowed_connector_list_scopes:
-            logger.error(f"Invalid scope: {scope}")
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=f"Invalid scope. Must be one of: {', '.join(sorted(allowed_connector_list_scopes))}"
@@ -11796,14 +11751,12 @@ async def create_oauth_config(
         )
 
         if not oauth_instance_name:
-            logger.error("oauthInstanceName is required")
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail="oauthInstanceName is required"
             )
 
         if not config:
-            logger.error("config is required")
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail="config is required"

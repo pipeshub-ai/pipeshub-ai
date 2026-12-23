@@ -1,0 +1,92 @@
+name: Memory Parts Performance
+
+# MEM-V2 V1.1 (QA-P3-3): the parts registry's latency budget, conversation write → registered p95 ≤ 2 s at 100
+# writes/s with a real Redis broker, the production outbox lanes and consumers. A shared runner's load moves latency,
+# so the budget is decided here, nightly and by hand; test:itest runs the same flow for correctness only
+# (memory-parts-e2e.redis.itest.ts). It never blocks a pull request.
+on:
+  schedule:
+    # 20:30 UTC: clear of harness-properties-nightly (19:00) and stress-nightly (20:15).
+    - cron: '30 20 * * *'
+  workflow_dispatch:
+    inputs:
+      budget_ms:
+        description: 'p95 budget in milliseconds'
+        required: true
+        default: '2000'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-memory-parts
+  cancel-in-progress: false
+
+env:
+  MONGO_IMAGE: mongo:8.0.17
+  REDIS_IMAGE: redis:7.4-bookworm
+  # Routed through env (never interpolated into the shell) so dispatch input cannot inject; validated before use.
+  BUDGET_INPUT: ${{ github.event.inputs.budget_ms || '2000' }}
+
+jobs:
+  lag:
+    name: Write → registered latency (MongoDB replica set, Redis)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend/nodejs/apps
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Validate inputs
+        run: |
+          if ! [[ "$BUDGET_INPUT" =~ ^[0-9]+$ ]] || [ "$BUDGET_INPUT" -lt 1 ]; then
+            echo "budget_ms must be a whole number above 0, got '$BUDGET_INPUT'"
+            exit 1
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/nodejs/apps/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Start a MongoDB replica set and Redis
+        run: |
+          docker run -d --name redis -p 6379:6379 "$REDIS_IMAGE"
+          docker run -d --name mongo --ulimit nofile=64000:64000 -p 27017:27017 "$MONGO_IMAGE" mongod --replSet rs0 --bind_ip_all
+          for _ in $(seq 1 30); do
+            docker exec mongo mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok' >/dev/null 2>&1 && break
+            sleep 2
+          done
+          docker exec mongo mongosh --quiet --eval 'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "localhost:27017" }] })'
+          for _ in $(seq 1 30); do
+            [ "$(docker exec mongo mongosh --quiet --eval 'db.hello().isWritablePrimary')" = "true" ] && exit 0
+            sleep 2
+          done
+          docker logs mongo
+          exit 1
+
+      - name: Run the latency budget
+        env:
+          TS_NODE_PROJECT: tsconfig.test.json
+          MONGO_IT_URI: mongodb://localhost:27017/?replicaSet=rs0&directConnection=true
+          REPLICA_SET_AVAILABLE: 'true'
+          REDIS_IT_URL: redis://127.0.0.1:6379
+          AGENT_HARNESS_WORKER_ENABLED: 'true'
+          PARTS_E2E_SECONDS: '30'
+          PARTS_E2E_BACKLOG: '3000'
+        run: |
+          set -o pipefail
+          PARTS_LAG_BUDGET_MS="$BUDGET_INPUT" npx mocha --no-config --require reflect-metadata --require ts-node/register \
+            --require ./tests/helpers/conversation-write-guard-global.ts --extension ts --exit --timeout 1800000 \
+            tests/modules/agent-harness/memory-parts-lag.perf.itest.ts 2>&1 | tee "$RUNNER_TEMP/memory-parts-lag.log"
+          grep -h '^PARTS-E2E ' "$RUNNER_TEMP/memory-parts-lag.log" >> "$GITHUB_STEP_SUMMARY" || true

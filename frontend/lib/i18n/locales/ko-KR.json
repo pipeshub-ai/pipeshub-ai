@@ -344,7 +344,7 @@
       "accessKeyPlaceholder": "액세스 키 입력",
       "secretKeyLabel": "시크릿 키 (선택 사항)",
       "secretKeyPlaceholder": "시크릿 키 입력",
-      "credentialsHint": "EC2/ECS 인스턴스 IAM 역할로 인증하려면 두 키를 모두 비워 두세요.",
+      "credentialsHint": "PipesHub가 실행되는 파드 또는 인스턴스(EKS, ECS 또는 EC2)의 IAM 역할을 사용하려면 두 키를 모두 비워 두세요.",
       "credentialsPartialError": "액세스 키와 시크릿 키를 함께 입력하거나, 인스턴스 IAM 역할을 사용하려면 두 값을 모두 비워 두세요.",
       "bucketLabel": "버킷*",
       "bucketPlaceholder": "버킷 입력",
@@ -361,7 +361,17 @@
       "baseUrlLabel": "기본 URL (선택 사항)",
       "baseUrlPlaceholder": "예: http://localhost:3000/files",
       "saveSuccessFallback": "스토리지 구성이 저장되었습니다.",
-      "saveErrorFallback": "스토리지 구성을 저장할 수 없습니다."
+      "saveErrorFallback": "스토리지 구성을 저장할 수 없습니다.",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "저장됨. 유지하려면 비워 두세요",
+      "credentialsLabel": "자격 증명",
+      "credentialsKeepStored": "저장된 액세스 키 쌍 유지",
+      "credentialsEnterNew": "새 액세스 키 쌍 입력",
+      "credentialsUseIamRole": "PipesHub가 실행되는 파드 또는 인스턴스(EKS, ECS 또는 EC2)의 IAM 역할 사용",
+      "credentialsNewPairPartialError": "액세스 키 ID와 비밀 액세스 키를 모두 입력하거나 위에서 IAM 역할을 선택하세요.",
+      "credentialsKeptOnlyForSameBucket": "저장된 키 쌍은 저장할 때의 버킷과 리전에서만 유지됩니다. 키를 다시 입력하거나 IAM 역할을 선택하세요.",
+      "regionPlaceholder": "예: us-east-1",
+      "reloadFailed": "저장한 뒤 저장된 설정을 읽지 못했습니다. 다시 저장하기 전에 페이지를 새로 고치세요."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -469,7 +479,8 @@
       "shared": "공유됨"
     },
     "share": {
-      "title": "아티팩트 공유"
+      "title": "아티팩트 공유",
+      "sharedHint": "이 파일을 만드는 데 사용된 모든 자료에 대한 접근 권한이 확인되는 경우에만 열 수 있습니다."
     },
     "emptyShared": "아직 공유받은 항목이 없습니다",
     "emptySharedHint": "팀원이 공유한 아티팩트가 여기에 표시됩니다.",
@@ -3047,6 +3058,9 @@
         "deleteTypedConfirmBodyLine1": "{{name}}을(를) 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.",
         "deleteTypedConfirmBodyLine2": "이 애플리케이션과 관련된 모든 데이터가 영구적으로 제거됩니다.",
         "deleteTypedConfirmBodyLine3": "여기에는 클라이언트 자격 증명, 토큰 및 모든 인증 기록이 포함됩니다.",
+        "regenerateTypedConfirmBodyLine1": "{{name}}의 새 클라이언트 시크릿을 생성하시겠습니까? 이 작업은 되돌릴 수 없습니다.",
+        "regenerateTypedConfirmBodyLine2": "현재 시크릿과 이 애플리케이션에 발급된 모든 액세스 토큰 및 리프레시 토큰이 즉시 작동을 멈춥니다. 애플리케이션에 새 시크릿을 적용하세요. 사용자가 다시 인증해야 할 수 있습니다.",
+        "regenerateConfirmAction": "새 시크릿 생성",
         "revokeTypedConfirmTitle": "모든 토큰 취소",
         "revokeTypedConfirmBodyLine1": "{{name}}의 모든 토큰을 취소하시겠습니까? 이 작업은 되돌릴 수 없습니다.",
         "revokeTypedConfirmBodyLine2": "이 애플리케이션에 발급된 모든 액세스 토큰과 리프레시 토큰이 즉시 무효화됩니다. 사용자는 새 토큰을 받으려면 다시 인증해야 합니다.",
@@ -3781,7 +3795,8 @@
         "memories": "메모리",
         "aiSettings": "AI 설정",
         "agentActivity": "에이전트 활동",
-        "license": "라이선스"
+        "license": "라이선스",
+        "storage": "스토리지"
       }
     },
     "actions": {
@@ -7107,6 +7122,39 @@
           "generic": "문제가 발생했습니다. 다시 시도하세요."
         }
       }
+    },
+    "storage": {
+      "title": "스토리지",
+      "subtitle": "PipesHub가 업로드된 파일과 그 버전을 보관하는 위치입니다.",
+      "loading": "스토리지 설정을 불러오는 중",
+      "loadFailed": "스토리지 설정을 불러오지 못했습니다.",
+      "retry": "다시 시도",
+      "currentTitle": "현재 스토리지",
+      "noneSaved": "아직 저장된 스토리지가 없습니다. 저장하기 전까지 파일은 로컬 스토리지에 저장됩니다.",
+      "notSet": "설정 안 됨",
+      "editTitle": "스토리지 변경",
+      "editDescription": "Amazon S3 설정은 저장하기 전에 버킷에 대해 확인됩니다. 비밀 키는 표시되지 않으며, 저장된 비밀을 유지하려면 비워 두세요.",
+      "save": "저장",
+      "saving": "저장 중…",
+      "saved": "스토리지 설정이 저장되었습니다",
+      "summary": {
+        "provider": "제공자",
+        "bucket": "버킷",
+        "region": "리전",
+        "credentials": "자격 증명",
+        "iamRole": "파드 또는 인스턴스의 IAM 역할",
+        "account": "계정",
+        "connectionString": "연결 문자열(저장됨)",
+        "container": "컨테이너",
+        "mountName": "마운트 이름",
+        "baseUrl": "기본 URL",
+        "accessKeyPair": "액세스 키 쌍(저장됨)"
+      },
+      "switchDialog": {
+        "title": "파일 저장 위치를 변경할까요?",
+        "message": "이미 업로드된 파일은 현재 위치에 그대로 남으며 이동하거나 복사되지 않습니다. 새 파일은 새 스토리지로 가고, 현재 스토리지의 파일은 다시 그 스토리지로 전환할 때까지 PipesHub에서 열거나 다운로드할 수 없습니다.",
+        "confirm": "스토리지 변경"
+      }
     }
   },
   "filePreview": {
@@ -9310,6 +9358,7 @@
       "title": "나에 대한 내용 기억하기",
       "description": "켜짐: 에이전트가 채팅에서 내 메모리를 사용하고 새 메모리를 저장합니다. 꺼짐: 둘 다 하지 않습니다. 아래 메모리는 삭제할 때까지 남아 있습니다.",
       "unavailable": "지금은 메모리 설정을 읽을 수 없습니다. 잠시 후 다시 시도하세요.",
+      "unknownState": "지금 확인할 수 없음",
       "failed": "메모리 설정이 저장되지 않았습니다. 잠시 후 다시 시도하세요."
     },
     "filterLabel": "보기",
@@ -9830,6 +9879,7 @@
       "credentialMissingMcp": "{{item}}이(가) 계정에 연결되어 있지 않아 이 답변에서 사용할 수 없었습니다. MCP 서버에서 연결한 후 다시 질문하세요.",
       "connectItem": "{{item}} 연결",
       "signinUnavailable": "이 서버에서는 아직 Claude 계정을 사용할 수 없어 이 작업은 조직 계정으로 실행되었습니다.",
+      "memoryUnavailable": "이 답변을 시작할 때 메모리를 확인할 수 없어, 이전에 알려 주신 내용이 빠졌을 수 있습니다.",
       "resumed": "이 작업은 중단되었다가(서버가 다시 시작됨) 멈춘 지점부터 이어서 진행되었습니다.",
       "dryRun": "시험 실행이었습니다. 이 답변의 어떤 것도 실제로 변경, 전송 또는 삭제되지 않았습니다.",
       "verified": "확인됨: 이 답변은 검사를 통과했습니다.",
@@ -12114,7 +12164,8 @@
       "createCollectionFirst": "먼저 +로 컬렉션을 만든 다음 파일을 올리세요.",
       "createSchedule": "새 스케줄을 눌러 스케줄을 만드세요.",
       "runSchedule": "지금 실행을 눌러 이 스케줄을 실행해 보세요.",
-      "createScheduleFirst": "먼저 새 스케줄로 스케줄을 만드세요."
+      "createScheduleFirst": "먼저 새 스케줄로 스케줄을 만드세요.",
+      "connectorPanel": "요청한 내용을 입력한 뒤 이 버튼을 눌러 계속하세요."
     },
     "back": "뒤로",
     "goals": {

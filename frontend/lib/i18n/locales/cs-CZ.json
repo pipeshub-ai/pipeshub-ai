@@ -362,7 +362,7 @@
       "accessKeyPlaceholder": "Zadejte přístupový klíč",
       "secretKeyLabel": "Tajný klíč (volitelné)",
       "secretKeyPlaceholder": "Zadejte tajný klíč",
-      "credentialsHint": "Ponechte obě pole prázdná, chcete-li se ověřovat pomocí IAM role instance EC2/ECS.",
+      "credentialsHint": "Ponechte oba klíče prázdné, chcete-li použít roli IAM podu nebo instance, na které PipesHub běží (EKS, ECS nebo EC2).",
       "credentialsPartialError": "Zadejte přístupový i tajný klíč, nebo ponechte obě pole prázdná a použijte IAM roli instance.",
       "bucketLabel": "Bucket*",
       "bucketPlaceholder": "Zadejte bucket",
@@ -379,7 +379,17 @@
       "baseUrlLabel": "Základní URL (volitelné)",
       "baseUrlPlaceholder": "např. http://localhost:3000/files",
       "saveSuccessFallback": "Konfigurace úložiště byla uložena.",
-      "saveErrorFallback": "Konfiguraci úložiště se nepodařilo uložit."
+      "saveErrorFallback": "Konfiguraci úložiště se nepodařilo uložit.",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "Uloženo. Ponechte prázdné, aby zůstal",
+      "credentialsLabel": "Přihlašovací údaje",
+      "credentialsKeepStored": "Ponechat uložený pár přístupových klíčů",
+      "credentialsEnterNew": "Zadat nový pár přístupových klíčů",
+      "credentialsUseIamRole": "Použít roli IAM podu nebo instance, na které PipesHub běží (EKS, ECS nebo EC2)",
+      "credentialsNewPairPartialError": "Zadejte ID přístupového klíče i tajný přístupový klíč, nebo výše zvolte roli IAM.",
+      "credentialsKeptOnlyForSameBucket": "Uložený pár klíčů zůstává jen pro bucket a oblast, se kterými byl uložen. Zadejte klíče znovu, nebo zvolte roli IAM.",
+      "regionPlaceholder": "např. us-east-1",
+      "reloadFailed": "Uložené nastavení se po uložení nepodařilo načíst. Před dalším uložením stránku znovu načtěte."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -490,7 +500,8 @@
       "shared": "Sdílené"
     },
     "share": {
-      "title": "Sdílet artefakt"
+      "title": "Sdílet artefakt",
+      "sharedHint": "Soubor otevřou jen tehdy, když můžeme potvrdit, že mají přístup ke všemu, z čeho byl vytvořen."
     },
     "emptyShared": "Zatím s vámi nikdo nic nesdílel",
     "emptySharedHint": "Artefakty, které s vámi sdílejí vaši kolegové, se zobrazí zde.",
@@ -3206,6 +3217,9 @@
         "deleteTypedConfirmBodyLine1": "Opravdu chcete smazat {{name}}? Tuto akci nelze vrátit zpět.",
         "deleteTypedConfirmBodyLine2": "Všechna data spojená s touto aplikací budou trvale odstraněna.",
         "deleteTypedConfirmBodyLine3": "To zahrnuje přihlašovací údaje klienta, tokeny a všechny záznamy o autorizaci.",
+        "regenerateTypedConfirmBodyLine1": "Opravdu chcete vygenerovat nový tajný klíč klienta pro {{name}}? Tuto akci nelze vrátit zpět.",
+        "regenerateTypedConfirmBodyLine2": "Současný tajný klíč a všechny přístupové a obnovovací tokeny vydané pro tuto aplikaci okamžitě přestanou fungovat. Nastavte ve své aplikaci nový tajný klíč. Uživatelé ji možná budou muset znovu autorizovat.",
+        "regenerateConfirmAction": "Vygenerovat nový klíč",
         "revokeTypedConfirmTitle": "Odvolat všechny tokeny",
         "revokeTypedConfirmBodyLine1": "Opravdu chcete odvolat všechny tokeny pro {{name}}? Tuto akci nelze vrátit zpět.",
         "revokeTypedConfirmBodyLine2": "Všechny přístupové a obnovovací tokeny vydané pro tuto aplikaci budou okamžitě zneplatněny. Uživatelé se budou muset znovu autorizovat, aby získali nové tokeny.",
@@ -3951,7 +3965,8 @@
         "memories": "Vzpomínky",
         "aiSettings": "Nastavení AI",
         "agentActivity": "Aktivita agentů",
-        "license": "Licence"
+        "license": "Licence",
+        "storage": "Úložiště"
       }
     },
     "actions": {
@@ -7339,6 +7354,39 @@
           "generic": "Něco se pokazilo. Zkuste to znovu."
         }
       }
+    },
+    "storage": {
+      "title": "Úložiště",
+      "subtitle": "Kde PipesHub uchovává nahrané soubory a jejich verze.",
+      "loading": "Načítání nastavení úložiště",
+      "loadFailed": "Nastavení úložiště se nepodařilo načíst.",
+      "retry": "Zkusit znovu",
+      "currentTitle": "Aktuální úložiště",
+      "noneSaved": "Zatím není uloženo žádné úložiště. Soubory jdou do místního úložiště, dokud nějaké neuložíte.",
+      "notSet": "Nenastaveno",
+      "editTitle": "Změnit úložiště",
+      "editDescription": "Nastavení Amazon S3 se před uložením ověří proti bucketu. Tajné klíče se nikdy nezobrazují; ponechte tajný údaj prázdný, aby zůstal uložený.",
+      "save": "Uložit",
+      "saving": "Ukládání…",
+      "saved": "Nastavení úložiště uloženo",
+      "summary": {
+        "provider": "Poskytovatel",
+        "bucket": "Bucket",
+        "region": "Oblast",
+        "credentials": "Přihlašovací údaje",
+        "iamRole": "Role IAM podu nebo instance",
+        "account": "Účet",
+        "connectionString": "Připojovací řetězec (uložen)",
+        "container": "Kontejner",
+        "mountName": "Název připojení",
+        "baseUrl": "Základní URL",
+        "accessKeyPair": "Pár přístupových klíčů (uložen)"
+      },
+      "switchDialog": {
+        "title": "Změnit, kam se ukládají soubory?",
+        "message": "Již nahrané soubory zůstanou, kde jsou: nepřesouvají se ani nekopírují. Nové soubory půjdou do nového úložiště a soubory v aktuálním úložišti nebude možné v PipesHub otevřít ani stáhnout, dokud se k němu nevrátíte.",
+        "confirm": "Změnit úložiště"
+      }
     }
   },
   "filePreview": {
@@ -9591,6 +9639,7 @@
       "title": "Pamatovat si věci o mně",
       "description": "Zapnuto: agenti ve vašich chatech používají vaše vzpomínky a ukládají nové. Vypnuto: nedělají ani jedno. Vzpomínky níže zůstanou, dokud je nesmažete.",
       "unavailable": "Vaše nastavení paměti teď nelze načíst. Zkuste to za chvíli znovu.",
+      "unknownState": "Teď nelze ověřit",
       "failed": "Vaše nastavení paměti se neuložilo. Zkuste to za chvíli znovu."
     },
     "filterLabel": "Zobrazit",
@@ -10131,6 +10180,7 @@
       "credentialMissingMcp": "{{item}} není pro váš účet připojen, takže ho tato odpověď nemohla použít. Připojte ho v části MCP servery a zeptejte se znovu.",
       "connectItem": "Připojit {{item}}",
       "signinUnavailable": "Váš účet Claude zatím na tomto serveru nelze použít, proto tato úloha běžela na účtu vaší organizace.",
+      "memoryUnavailable": "Na začátku této odpovědi se nepodařilo ověřit vaši paměť, takže mohla vynechat, co jste jí dříve řekli.",
       "resumed": "Tato úloha byla přerušena (restartoval se server) a pokračovala tam, kde skončila.",
       "dryRun": "Šlo o zkušební běh: nic v této odpovědi nebylo skutečně změněno, odesláno ani smazáno.",
       "verified": "Zkontrolováno: tato odpověď prošla kontrolami.",
@@ -12658,7 +12708,8 @@
       "createCollectionFirst": "Nejdřív přes + vytvořte kolekci, pak do ní nahrajte soubory.",
       "createSchedule": "Klikněte na Nový plán a nastavte ho.",
       "runSchedule": "Klikněte na Spustit nyní a plán vyzkoušejte.",
-      "createScheduleFirst": "Nejdřív vytvořte plán přes Nový plán."
+      "createScheduleFirst": "Nejdřív vytvořte plán přes Nový plán.",
+      "connectorPanel": "Vyplňte, co se žádá, a pokračujte tímto tlačítkem."
     },
     "back": "Zpět",
     "goals": {

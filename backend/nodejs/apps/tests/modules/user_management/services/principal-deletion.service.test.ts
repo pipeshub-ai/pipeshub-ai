@@ -17,6 +17,7 @@ import { Users } from '../../../../src/modules/user_management/schema/users.sche
 import type { UserDto } from '../../../../src/libs/repositories/user';
 import { MongoUserRepository } from '../../../../src/libs/repositories/user/mongo';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
+import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import type { PrincipalErasureJob } from '../../../../src/modules/agent-harness/domain/principal-erasure';
 
 const ORG = new Types.ObjectId().toHexString();
@@ -84,6 +85,7 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       const find = sinon.stub(ChatSession, 'find').returns(query([mine, sharedOne, sharedFlagOnly]));
       const findAdmin = sinon.stub(Users, 'findOne').returns(query({ _id: new Types.ObjectId(ADMIN) }));
       const updates = sinon.stub(ChatSession, 'updateMany').resolves({} as never);
+      const stamped = sinon.stub(ChatSessionMessage.collection, 'updateMany').resolves({} as never);
       const jobs = jobsStub();
       const { svc, sessions } = service(jobs);
 
@@ -93,6 +95,14 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       expect(find.firstCall.args[2]).to.deep.equal({ session: TX });
       expect(findAdmin.firstCall.args[2]).to.deep.equal({ session: TX });
       expect(remove.calledBefore(updates), 'the account first').to.equal(true);
+      // The moved conversation's turns that name no author keep the user as their author, for the memory parts registry.
+      expect(stamped.callCount).to.equal(1);
+      expect(remove.calledBefore(stamped), 'the account first').to.equal(true);
+      const [which, stamp, stampOptions] = stamped.firstCall.args as unknown as [Record<string, unknown>, unknown, unknown];
+      // (the stubbed `find` answers every query with all three, so the moved one is among them)
+      expect((which['sessionId'] as { $in: unknown[] }).$in.map(String)).to.include(String(sharedOne._id));
+      expect(JSON.stringify(stamp)).to.contain(`"partAuthorId":"${USER}"`);
+      expect(stampOptions).to.deep.equal({ session: TX });
 
       const [adminFilter] = findAdmin.firstCall.args as unknown as [Record<string, unknown>];
       expect(adminFilter).to.deep.include({ role: 'admin', isDeleted: false, isDisabled: { $ne: true }, kind: { $ne: 'service' } });
@@ -101,6 +111,7 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       const idsOf = (call: sinon.SinonSpyCall) => (call.args[0] as unknown as { _id: { $in: unknown[] } })._id.$in.map(String);
       const moved = updates.getCalls().find((call) => idsOf(call).includes(String(sharedOne._id)))!;
       expect(idsOf(moved)).to.deep.equal([String(sharedOne._id)]);
+      expect(stamped.firstCall.calledBefore(moved), 'stamped before the owner changes').to.equal(true);
       const [, change, options] = moved.args as unknown as [unknown, { $set: Record<string, unknown>; $pull: unknown }, unknown];
       expect(String(change.$set['userId'])).to.equal(ADMIN);
       expect(String(change.$set['initiator'])).to.equal(ADMIN);
