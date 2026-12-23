@@ -651,6 +651,13 @@ class TestRecordDownloadLinksAreRemembered:
         assert (out.error_code, dict(out.end_fields)) == ("invalid_call", {"reason": "not_a_file", "error_class": "bad_request"})
         assert "folder" in json.loads(out.error)["error"]
 
+    async def test_a_file_the_record_page_cannot_show_gets_no_download_link(self) -> None:
+        """A web crawl's placeholder page is a FILE the app does not preview, so its page has no Download."""
+        record = _upload_record(origin=OriginTypes.CONNECTOR, mime_type="text/html", is_file=True, preview_renderable=False)
+        out = await self._connector_refusal(record)
+        assert (out.error_code, dict(out.end_fields)) == ("invalid_call", {"reason": "not_a_file", "error_class": "bad_request"})
+        assert json.loads(out.error)["source_url"] == "https://drive.example/x"
+
     async def test_a_hidden_link_stays_out_of_a_refusal(self) -> None:
         record = _upload_record(origin=OriginTypes.CONNECTOR, record_type=RecordType.TICKET, hide_weburl=True)
         out = await self._connector_refusal(record)

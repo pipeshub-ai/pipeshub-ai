@@ -87,6 +87,15 @@ async def _not_downloadable(record: Any, graph_provider: Any, blob_store: Any) -
             "invalid_call", "not_a_file", "bad_request",
             **({"source_url": source_url} if source_url else {}),
         )
+    # The record page offers a download only for a record it can preview; a web crawl's placeholder page is not one.
+    if getattr(record, "preview_renderable", True) is False:
+        source_url = await _source_link(record, blob_store)
+        return _refused(
+            "This item has no file PipesHub can open or download."
+            + (" source_url opens it in its source system, for people with access there." if source_url else ""),
+            "invalid_call", "not_a_file", "bad_request",
+            **({"source_url": source_url} if source_url else {}),
+        )
     try:
         app = await graph_provider.get_document(record.connector_id, CollectionNames.APPS.value, raise_on_error=True)
     except Exception as exc:
