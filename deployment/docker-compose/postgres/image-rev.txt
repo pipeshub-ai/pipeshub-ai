@@ -2,4 +2,4 @@
 # (every file here but README.md and this one; tests/pg_image_rev_test.sh computes it). Compose reuses an image whose tag is already
 # present, so a change to anything the image is built from needs a new revision, or existing installs keep running the old image.
 # Bump the revision in every compose file and record the new hash here.
-5 d6b2e46a9f528107e7516f86ed7f9bfdead0189f57d1ae36e6e62974b64a3af7
+6 cc01fbf408af101bb48bb729237d8273695c4d18faa5829b873545ef8debb7af

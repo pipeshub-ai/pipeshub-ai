@@ -82,7 +82,7 @@ printf '#!/bin/sh\nexit 0\n' > "$work/bin/pg_isready"
 # run as root, the entrypoint goes through gosu postgres
 printf '#!/bin/sh\nshift\nexec "$@"\n' > "$work/bin/gosu"
 # shellcheck disable=SC2016 # the stand-ins expand at their own run
-printf '#!/bin/sh\nn=$(($(cat "%s/q" 2>/dev/null || echo 0) + 1)); echo $n > "%s/q"; [ "$n" -le "${RECOVERY_QUERIES:-3}" ] && echo t || echo f\n' \
+printf '#!/bin/sh\ncase "$*" in *pg_reload_conf*) echo "psql: RELOAD" >&2; exit 0 ;; esac\nn=$(($(cat "%s/q" 2>/dev/null || echo 0) + 1)); echo $n > "%s/q"; [ "$n" -le "${RECOVERY_QUERIES:-3}" ] && echo t || echo f\n' \
   "$work" "$work" > "$work/bin/psql"
 # shellcheck disable=SC2016
 printf '#!/bin/sh\necho "ROLES after $(cat "%s/q") queries"\n' "$work" > "$work/roles.sh"
@@ -95,6 +95,11 @@ roles_run() { rm -f "$work/q"; rm -rf "$work/vol"; mkdir -p "$work/vol/data"
 roles_run
 if [[ "$out" == *"ROLES after 4 queries"* && "$out" == *"role setup waits until it ends"* && "$out" != *"trying role setup anyway"* ]]; then
   echo "ok   role setup waits for the end of recovery"; else echo "FAIL role setup waits for the end of recovery: $out"; fail=1; fi
+if [[ "$out" != *RELOAD* ]]; then echo "ok   no reload without a stanza"; else echo "FAIL no reload without a stanza: $out"; fail=1; fi
+# with archiving on, one reload once recovery has ended wakes the checkpointer, which keeps archive_timeout
+EXTRA_ENV='PGBACKREST_STANZA=pipeshub' roles_run
+if [ "$(grep -c RELOAD <<<"$out")" = 1 ] && [[ "$out" == *RELOAD*"ROLES after 4 queries"* ]]; then
+  echo "ok   with a stanza the settings are reloaded once after recovery"; else echo "FAIL with a stanza the settings are reloaded once after recovery: $out"; fail=1; fi
 EXTRA_ENV="RECOVERY_QUERIES=1000 PG_ROLES_RECOVERY_WAIT_SECS=2" roles_run
 if [[ "$out" == *"still in recovery after 2s"* && "$out" == *"ROLES after"* ]]; then
   echo "ok   and only for PG_ROLES_RECOVERY_WAIT_SECS"; else echo "FAIL and only for PG_ROLES_RECOVERY_WAIT_SECS: $out"; fail=1; fi
