@@ -87,6 +87,8 @@ class ClassifyRequest(BaseModel):
     departments: list[str] = []
     record_name: str = ""
     record_type: str = ""
+    # The record's id: it picks the provider prompt-cache shard (a name would put every same-type copy on one).
+    record_id: str = Field(default="", max_length=256)
     # The caller's stage job (its state key). The model calls are admitted as that job, so the half-open trials of an
     # open breaker rotate over the waiting jobs instead of one job carrying them all.
     job_key: str | None = Field(default=None, max_length=256)
@@ -229,6 +231,7 @@ async def classify(
                             record_name=body.record_name,
                             record_type=body.record_type,
                             block_groups=body.block_container.block_groups,
+                            shard_key=body.record_id,
                         )
                 except (LLMUnavailableError, ExtractionLLMError) as exc:
                     # Logged here, while the call scope still binds the org; the handlers below answer. A refusal by
@@ -310,6 +313,8 @@ class ExtractEntitiesRequest(BaseModel):
     org_id: str | None = None
     record_name: str = ""
     record_type: str = ""
+    # The record's id: it picks the provider prompt-cache shard (a name would put every same-type copy on one).
+    record_id: str = Field(default="", max_length=256)
     reference_time_ms: int | None = None
     tz: str = "UTC"
     enabled_kinds: list[str] = []
@@ -386,7 +391,7 @@ async def extract_entities(
                     config_service,
                     enabled if enabled is not None else default_enabled_kinds(),
                     org_id=org_id,
-                    shard_key=body.record_name,
+                    shard_key=body.record_id,
                 )
                 extraction = await NamedEntityExtractor().extract(
                     NamedEntityRequest(

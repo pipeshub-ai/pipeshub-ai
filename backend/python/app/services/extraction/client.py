@@ -105,6 +105,7 @@ class ExtractionClient(BaseServiceClient):
         departments: list[str] | None = None,
         record_name: str = "",
         record_type: str = "",
+        record_id: str = "",
     ) -> SemanticMetadata | None:
         """Call ``POST /api/v1/extract/classify`` and return SemanticMetadata.
 
@@ -136,6 +137,7 @@ class ExtractionClient(BaseServiceClient):
             "departments": departments or [],
             "record_name": record_name,
             "record_type": record_type,
+            "record_id": record_id,
         }
         response = await self._post_for_job("/api/v1/extract/classify", payload, operation="classify", org_id=org_id)
 
@@ -261,6 +263,7 @@ class ExtractionClient(BaseServiceClient):
         tz: str = "UTC",
         enabled_kinds: list[str] | None = None,
         budgets: dict | None = None,
+        record_id: str = "",
     ):
         """Call ``POST /api/v1/extract/entities``. Read timeout covers the agent wall clock."""
         from app.modules.named_entities.domain.models import (
@@ -273,6 +276,7 @@ class ExtractionClient(BaseServiceClient):
             "org_id": org_id,
             "record_name": record_name,
             "record_type": record_type,
+            "record_id": record_id,
             "reference_time_ms": reference_time_ms,
             "tz": tz,
             "enabled_kinds": enabled_kinds or [],

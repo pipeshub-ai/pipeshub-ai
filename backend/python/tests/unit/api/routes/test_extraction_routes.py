@@ -171,6 +171,16 @@ def test_classify_forwards_record_name_and_type() -> None:
     assert call_kwargs["record_type"] == "FILE"
 
 
+def test_classify_shards_the_prompt_cache_by_the_record_id() -> None:
+    mock_extraction = MagicMock()
+    mock_extraction.classify = AsyncMock(return_value=None)
+    TestClient(_build_app(mock_extraction)).post(
+        "/api/v1/extract/classify",
+        json={"block_container": _empty_bc_dict(), "org_id": "org-123", "record_name": "file.pdf", "record_id": "rec-1"},
+    )
+    assert mock_extraction.classify.call_args[1]["shard_key"] == "rec-1"
+
+
 def test_classify_runs_its_model_calls_as_the_callers_stage_job() -> None:
     """The job key in the request is the job the gateway admits the calls as, so the half-open trial of an open breaker
     rotates over the waiting jobs and one job does not carry every trial of a long outage."""
@@ -447,6 +457,13 @@ def test_entities_success_releases_the_slot(entities_app) -> None:
     assert response.status_code == 200
     assert extract.await_args.args[0].budgets.max_turns == 3
     assert not app.state.entity_extraction_semaphore.locked()
+
+
+def test_entities_shard_the_prompt_cache_by_the_record_id(entities_app) -> None:
+    app, llm, _ = entities_app
+
+    assert _post_entities(app, record_name="file.pdf", record_id="rec-1").status_code == 200
+    assert llm.await_args.kwargs["shard_key"] == "rec-1"
 
 
 def test_entities_model_calls_run_as_the_caller_named_in_the_service_token(entities_app) -> None:

@@ -102,6 +102,7 @@ async def extract_named_entities(
             block_container=record.block_containers,
             org_id=record.org_id,
             record_name=_prompt_name(record),
+            record_id=record.id,
             record_type=getattr(record.record_type, "value", str(record.record_type)),
             reference_time_ms=_reference_ms(record),
             tz=config.tz,
@@ -109,7 +110,7 @@ async def extract_named_entities(
             budgets=budgets.model_dump(),
         )
     llm, transport, provider, model, kinds = await indexing_llm_or_none(
-        config_service, config.enabled(), org_id=record.org_id, shard_key=record.record_name or "",
+        config_service, config.enabled(), org_id=record.org_id, shard_key=record.id,
     )
     request = NamedEntityRequest(
         blocks=blocks,
