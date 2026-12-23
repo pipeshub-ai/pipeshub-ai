@@ -1,4 +1,4 @@
-import { writerOf, type RowAuthorship } from '../../conversation/chat-files';
+import { writerOf } from '../../conversation/chat-files';
 import { asMongoTx } from '../durable-transaction/mongo';
 import type { Tx } from '../../uow';
 import { ClientSession, Types } from 'mongoose';
@@ -176,7 +176,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
       tx,
       ref.sessionId,
     );
-    const askedBy = writerOf(question as RowAuthorship);
+    const askedBy = writerOf(question);
     return {
       questionId: String(question._id),
       ...(askedBy !== null ? { askedBy } : {}),

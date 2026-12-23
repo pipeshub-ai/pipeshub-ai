@@ -54,7 +54,7 @@ const sourcesOf = (filters: Filters): Source[] =>
  * edition added to the request for its own search stay (`chosenFiltersOf`).
  */
 function scopeOf(sent: Filters, stored: Filters, shown: Filters): Filters {
-  const scope = { ...sent };
+  let scope: Filters = { ...sent };
   if (sourcesOf(stored).length > 0) {
     if (!sourcesOf(shown).some((source) => openId(source) !== undefined))
       throw new UnprocessableEntityError(SELECTION_EMPTY_MESSAGE);
@@ -65,8 +65,10 @@ function scopeOf(sent: Filters, stored: Filters, shown: Filters): Filters {
         (id) => !picked.includes(id),
       );
       const asked = listOf(shown, key) as Source[] | undefined;
-      if (asked === undefined && added.length === 0) delete scope[key];
-      else
+      if (asked === undefined && added.length === 0) {
+        const { [key]: _left, ...rest } = scope;
+        scope = rest;
+      } else
         scope[key] = [
           ...(asked ?? []).flatMap((source) => openId(source) ?? []),
           ...added,
@@ -162,7 +164,7 @@ export const askedAgainFor: AskedAgainFor = async (
   // Only the owner asks another person's question again: anyone else is refused where the turn is admitted.
   if (
     ownerId !== asker.userId &&
-    compareAskerOf(row.dto as unknown as ReaderRow, ownerId) !== asker.userId
+    compareAskerOf(row.dto, ownerId) !== asker.userId
   )
     return undefined;
   return questionAskedAgain(asker, session, row.dto, filters, {

@@ -3097,8 +3097,7 @@ async function regenerateAnswersInternal(
       { userId: String(userId), orgId: String(orgId) },
       validationResult.conversation as unknown as ChatSessionDto,
       shownQuestion as unknown as MessageDto,
-      ((req.body as { filters?: Record<string, unknown> }).filters ??
-        {}) as Record<string, unknown>,
+      (req.body as { filters?: Record<string, unknown> }).filters ?? {},
       {
         identity: callerIdentityOf(req),
         ownWords: requestedQuery !== '' || replacementAnswers !== undefined,
@@ -3180,8 +3179,7 @@ async function regenerateAnswersInternal(
             ...storedQuestion,
             content: replacementAnswers ?? asked.query,
             attachments: shownFiles,
-            appliedFilters:
-              asked.appliedFilters as unknown as IMessage['appliedFilters'],
+            appliedFilters: asked.appliedFilters,
             // What it replies to, and refers to, was its author's pick.
             ...{ replyTo: undefined, referenceData: undefined },
           };

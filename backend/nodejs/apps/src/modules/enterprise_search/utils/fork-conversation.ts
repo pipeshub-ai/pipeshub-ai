@@ -1170,7 +1170,7 @@ export async function compareRowsFor(
   identity?: CallerIdentity,
 ): Promise<MessageRow[]> {
   const isTheirs = ({ dto }: MessageRow): boolean =>
-    compareAskerOf(dto as unknown as ReaderRow, ownerId) !== caller.userId;
+    compareAskerOf(dto, ownerId) !== caller.userId;
   if (!rows.some(isTheirs)) return rows;
   const { rows: views, verdicts } = await readerView(
     { ...caller, member: true, ...(identity && { identity }) },
