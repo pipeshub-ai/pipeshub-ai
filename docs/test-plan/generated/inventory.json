@@ -8198,6 +8198,11 @@
      "markers": []
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-agent-consent.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-controller.test.ts",
      "level": "unit",
      "markers": []
@@ -8291,6 +8296,11 @@
     },
     {
      "path": "backend/python/tests/unit/harness/test_mem04_forget_memory.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/harness/test_mem_v2_flow_fact.py",
      "level": "unit",
      "markers": []
     },

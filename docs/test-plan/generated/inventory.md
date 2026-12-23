@@ -1718,6 +1718,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 
 - `backend/nodejs/apps/tests/modules/agent-harness/mem04-forget-route-limits.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-admission.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/memory-agent-consent.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-controller.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-forget.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-personal-switch.test.ts` unit
@@ -1737,6 +1738,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/test_mem02_incidental_facts.py` unit `memory_extraction`
 - `backend/python/tests/unit/harness/test_mem03_recall_memories.py` unit
 - `backend/python/tests/unit/harness/test_mem04_forget_memory.py` unit
+- `backend/python/tests/unit/harness/test_mem_v2_flow_fact.py` unit
 - `backend/python/tests/unit/harness/test_memories.py` unit
 - `backend/python/tests/unit/harness_core/memories/test_compiler_band.py` unit
 - `backend/python/tests/unit/harness_core/memories/test_recall.py` unit
