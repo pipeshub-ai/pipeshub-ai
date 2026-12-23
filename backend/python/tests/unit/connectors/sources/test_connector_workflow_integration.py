@@ -3247,7 +3247,10 @@ class TestObjectStoreMoveWorkflow:
         return {"name": name, "content_md5": md5, "size": 5, "content_type": "text/plain", **more}
 
     @pytest.mark.asyncio
-    async def test_a_batch_saved_again_leaves_the_folder_that_took_a_moved_blobs_old_name(self, processor, graph_store) -> None:
+    @pytest.mark.parametrize("fails", ["the next save", "the move after its commit"])
+    async def test_a_batch_saved_again_leaves_the_folder_that_took_a_moved_blobs_old_name(
+        self, processor, graph_store, fails
+    ) -> None:
         """z.txt became a.txt and a folder z.txt/ was made: the save after the move failed, so the batch is saved again."""
         connector = self._azure(processor)
         stored, permissions = await connector._process_azure_blob(self._blob("z.txt"), "docs")
@@ -3259,8 +3262,17 @@ class TestObjectStoreMoveWorkflow:
         ]
         assert batch[0][0].id == stored.id, "the scenario did not happen: not taken for a move"
 
-        with patch.object(processor, "on_new_records", AsyncMock(side_effect=ConnectionError("database down"))), \
-                pytest.raises(ConnectionError):
+        move = processor.on_records_moved
+
+        async def moved_then_failed(moves: list) -> None:
+            await move(moves)
+            raise ConnectionError("broker down")
+
+        broken = (
+            patch.object(processor, "on_new_records", AsyncMock(side_effect=ConnectionError("database down")))
+            if fails == "the next save" else patch.object(processor, "on_records_moved", moved_then_failed)
+        )
+        with broken, pytest.raises(ConnectionError):
             await connector._save(batch)
         await connector._ensure_parent_folders_exist("docs", ["z.txt"])
         folder = await processor.get_record_by_external_id("az-1", "docs/z.txt")
@@ -3293,3 +3305,37 @@ class TestObjectStoreMoveWorkflow:
         off = doc["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value
         published = bool({"newRecord", "updateRecord"} & set(self._events(processor)))
         assert (off, published) == ((True, False) if tier == "Archive" else (False, True))
+
+    @pytest.mark.asyncio
+    async def test_a_failed_move_does_not_lose_that_the_blob_can_be_read_now(self, processor, graph_store) -> None:
+        connector = self._azure(processor)
+        await connector._save([await connector._process_azure_blob(self._blob("a.txt", blob_tier="Archive"), "docs")])
+        connector._reset_run_state()
+        batch = [await connector._process_azure_blob(self._blob("b.txt", blob_tier="Hot"), "docs")]
+
+        async def fails(moves: list) -> None:
+            moves[0][1].indexing_status = ProgressStatus.AUTO_INDEX_OFF.value  # as the processor does before it writes
+            raise ConnectionError("database down")
+
+        with patch.object(processor, "on_records_moved", fails), pytest.raises(ConnectionError):
+            await connector._save(batch)
+        processor.messaging_producer.reset_mock()
+        await connector._save(batch)
+
+        doc = graph_store.get_node(CollectionNames.RECORDS.value, batch[0][0].id)
+        assert doc["externalRecordId"] == "docs/b.txt" and doc["indexingStatus"] != ProgressStatus.AUTO_INDEX_OFF.value
+        assert {"newRecord", "updateRecord"} & set(self._events(processor))
+
+    @pytest.mark.asyncio
+    async def test_a_moved_blob_whose_index_event_was_never_sent_gets_one(self, processor, graph_store) -> None:
+        connector = self._azure(processor)
+        stored, permissions = await connector._process_azure_blob(self._blob("a.txt"), "docs")
+        await connector._save([(stored, permissions)])
+        graph_store.get_node(CollectionNames.RECORDS.value, stored.id)["indexingStatus"] = ProgressStatus.NOT_STARTED.value
+        processor.messaging_producer.reset_mock()
+        connector._reset_run_state()
+
+        await connector._save([await connector._process_azure_blob(self._blob("b.txt"), "docs")])
+
+        assert graph_store.get_node(CollectionNames.RECORDS.value, stored.id)["externalRecordId"] == "docs/b.txt"
+        assert {"newRecord", "updateRecord"} & set(self._events(processor))

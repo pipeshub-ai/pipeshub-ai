@@ -532,28 +532,37 @@ class AzureBlobConnector(BaseConnector):
         return FullSyncCoverage(complete=not self._sync_incomplete)
 
     async def _save(self, records: list[tuple[Record, list[Permission]]]) -> None:
-        new_or_changed, moves = [], []
+        new_or_changed, moves, unindexed = [], [], []
+        off = ProgressStatus.AUTO_INDEX_OFF.value
         for record, permissions in records:
             moved_from = self._moved_record_ids.get(record.id)
+            stored = None
             if moved_from and moved_from != record.external_record_id:
-                moves.append((moved_from, record, permissions))
-            else:
+                stored = await self.data_entities_processor.get_record_by_external_id(self.connector_id, moved_from)
+            if stored is None or stored.id != record.id:
+                # Not a move, or one already stored: a batch is saved again when a write fails, and a
+                # new folder can have the old name by then, which a second move would take.
                 new_or_changed.append((record, permissions))
+                continue
+            moves.append((moved_from, record, permissions))
+            # A move keeps the stored status and publishes nothing for unchanged content. A blob never
+            # indexed (it was in the Archive tier, or its event was not sent) is saved as usual after it.
+            if stored.indexing_status == ProgressStatus.NOT_STARTED.value or (
+                stored.indexing_status == off and record.indexing_status != off
+            ):
+                unindexed.append((record, permissions))
         # on_new_records finds no record at the new name, so it would leave the moved one in its
         # old folder too. Moves go first so a new blob at a moved record's old name is not
         # written onto that record.
         if moves:
-            wanted = {record.id: record.indexing_status for _, record, _ in moves}
-            await self.data_entities_processor.on_records_moved(moves)
-            for _, record, permissions in moves:
-                # This batch is saved again when the write below fails. The move is done, and its
-                # old name can belong to a new folder by then, which a second move would take.
-                self._moved_record_ids[record.id] = record.external_record_id
-                # A move keeps the stored status: a blob that left the Archive tier can be read now.
-                off = ProgressStatus.AUTO_INDEX_OFF.value
-                if record.indexing_status == off and wanted[record.id] != off:
-                    record.indexing_status = wanted[record.id]
-                    new_or_changed.append((record, permissions))
+            wanted = [record.indexing_status for _, record, _ in moves]
+            try:
+                await self.data_entities_processor.on_records_moved(moves)
+            finally:
+                # The move writes the stored status onto the record, also when it fails and is tried again.
+                for (_, record, _), status in zip(moves, wanted, strict=True):
+                    record.indexing_status = status
+            new_or_changed.extend(unindexed)
         if new_or_changed:
             await self.data_entities_processor.on_new_records(new_or_changed)
         # The processor gives a record the id it is stored under.

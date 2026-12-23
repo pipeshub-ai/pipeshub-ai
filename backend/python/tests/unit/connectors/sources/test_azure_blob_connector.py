@@ -1280,6 +1280,7 @@ class TestSave:
         moved = MagicMock(id="r1", external_record_id="docs/new/a.txt")
         new = MagicMock(id="r2", external_record_id="docs/b.txt")
         azure_connector._moved_record_ids = {"r1": "docs/old/a.txt"}
+        azure_connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=MagicMock(id="r1"))
 
         await azure_connector._save([(moved, ["p1"]), (new, [])])
 
@@ -1292,6 +1293,7 @@ class TestSave:
         azure_connector.data_entities_processor.on_records_moved = AsyncMock()
         moved = MagicMock(id="r1", external_record_id="docs/new/a.txt")
         azure_connector._moved_record_ids = {"r1": "docs/old/a.txt"}
+        azure_connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=MagicMock(id="r1"))
 
         await azure_connector._save([(moved, [])])
 
