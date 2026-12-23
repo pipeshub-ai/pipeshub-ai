@@ -321,6 +321,8 @@ export class MongoProjectRepository implements ProjectRepository {
         });
       }
     }
+    // A changed role alone would not move the version, and a removal that read the older members would undo it.
+    project.increment();
     return saveMembers(project);
   }
 
@@ -378,7 +380,8 @@ export class MongoProjectRepository implements ProjectRepository {
     for (;;) {
       const row = await Project.findOneAndUpdate(
         { orgId: new Types.ObjectId(orgId), members: { $elemMatch: member } },
-        { $pull: { members: member } },
+        // The version moves, so a save that read the older members is refused and can't bring the person back.
+        { $pull: { members: member }, $inc: { __v: 1 } },
         { projection: { _id: 1 } },
       ).lean();
       if (!row) return ids;
@@ -433,6 +436,7 @@ export class MongoProjectRepository implements ProjectRepository {
           $set: { userId: to },
           // The owner is implicit, never a member row.
           $pull: { members: { principalType: 'user', principalId: to } },
+          $inc: { __v: 1 },
         },
       );
       if (r.modifiedCount === 1) moved.push(String(_id));

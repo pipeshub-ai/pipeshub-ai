@@ -103,6 +103,8 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
       // Between the load and the save of the write.
       const real = Project.prototype.save as (...a: unknown[]) => Promise<unknown>;
       const stub = sinon.stub(Project.prototype, 'save').callsFake(async function (this: InstanceType<typeof Project>, ...args: unknown[]) {
+        // The other write may be a save too.
+        stub.restore();
         expect(await meanwhile(), 'the other write goes through').to.not.equal(null);
         return real.apply(this, args);
       } as never);

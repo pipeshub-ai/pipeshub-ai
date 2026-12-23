@@ -619,6 +619,43 @@ export function describeRemainingContract(
     const whileSaving =
       r.whileSaving ??
       (async <T>(save: () => Promise<T>, meanwhile: () => Promise<unknown>) => (await Promise.all([save(), meanwhile()]))[0]);
+    const undone: Array<[string, (id: string, org: string, owner: string, u: string) => Promise<unknown>, string | null]> = [
+      ['a role lowered', (id, _org, owner, u) => projects.upsertMembers(id, [{ principalId: u, principalType: 'user', role: 'viewer' }], owner), 'viewer'],
+      ['a deleted user taken out', (_id, org, _owner, u) => projects.removeUserFromAll(org, u), null],
+      ['the project given to one of its members', (_id, org, owner, u) => projects.transferOwner(org, owner, u), null],
+    ];
+    for (const [label, meanwhile, roleLeft] of undone) {
+      it(`removing a member at the same moment does not undo ${label}`, async () => {
+        const [org, owner, u, v] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+        const p = await projects.create(org, owner, { ...base, name: 'Older members' });
+        await projects.upsertMembers(
+          p._id,
+          [
+            { principalId: u, principalType: 'user', role: 'editor' },
+            { principalId: v, principalType: 'user', role: 'viewer' },
+          ],
+          owner,
+        );
+        const remove = () => projects.removeMember(p._id, v, 'user');
+        const removed = await whileSaving(
+          () =>
+            remove().then(
+              () => true,
+              (error) => {
+                expect(error).to.be.instanceOf(VersionConflictError);
+                return false;
+              },
+            ),
+          () => meanwhile(p._id, org, owner, u),
+        );
+        const roles = async () => new Map((await projects.getLive(p._id))!.members.map((m) => [m.principalId, m.role]));
+        expect((await roles()).get(u) ?? null).to.equal(roleLeft);
+        expect((await roles()).has(v)).to.equal(!removed);
+        await remove();
+        expect([...(await roles()).keys()]).to.deep.equal(roleLeft ? [u] : []);
+      });
+    }
+
     const overlaps: Array<[string, (id: string, u: string, owner: string) => ReturnType<ProjectRepository['update']>, string | null, boolean]> = [
       ['made private', (id) => projects.update(id, { visibility: 'private' }), 'WRITER', false],
       ['a member removed', (id, u) => projects.removeMember(id, u, 'user'), null, true],

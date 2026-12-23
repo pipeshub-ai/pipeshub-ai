@@ -75,6 +75,7 @@ function makeProjectDoc(overrides: Record<string, any> = {}): any {
     ...overrides,
   };
   doc.save = sinon.stub().resolvesThis();
+  doc.increment = sinon.stub().returnsThis();
   return doc;
 }
 
