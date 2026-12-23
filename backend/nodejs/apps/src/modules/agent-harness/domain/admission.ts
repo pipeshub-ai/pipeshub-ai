@@ -1,3 +1,4 @@
+import { conversationTitleFromQuery } from '../../../libs/utils/quoted-selection';
 import type { AskedAgain } from '../ports/asked-again';
 import type { TurnRowFields } from './execution';
 import type { ScheduleSessionOrigin } from './schedules';
@@ -302,7 +303,8 @@ export const durableSessionTitle = (
   command: Pick<AdmitRunCommand, 'input' | 'trigger'>,
 ): string =>
   // A schedule's run is titled with the schedule, as its classic turn is; a person's chat with its first ask.
-  (command.trigger?.scheduleName || command.input.query).slice(0, 100);
+  command.trigger?.scheduleName?.slice(0, 100) ||
+  conversationTitleFromQuery(command.input.query);
 
 /** The schedule a scheduled run's new conversation records as its origin (ADR-SCH-02 D3); none for a person's chat. */
 export const durableSessionOrigin = (

@@ -1005,8 +1005,8 @@ async function forkerMaySee<R extends object>(
         view: withoutOthersSteps(
           {
             ...((judged.cardWithheld === true || answersACard(r)
-              ? withheldCardAnswer(withoutQuote(row))
-              : withoutQuote(row)) as Record<string, unknown>),
+              ? withheldCardAnswer(withoutExcerpts(row))
+              : withoutExcerpts(row)) as Record<string, unknown>),
           },
           r.messageType as string | undefined,
           r,
@@ -1024,6 +1024,15 @@ async function forkerMaySee<R extends object>(
   const viewOf = new Map(theirs.map((row, i) => [row, views[i]]));
   return kept.map((row) => ({ ...row, view: viewOf.get(row) ?? row.view }));
 }
+
+/** Another person's row as a copy holds it: their own words alone, with nothing they quoted or replied to. */
+const withoutExcerpts = <R extends object>(row: R): R => {
+  const { replyTo: _reply, ...own } = withoutQuote(row) as Record<
+    string,
+    unknown
+  >;
+  return own as R;
+};
 
 /** A row a fork copies: as stored, and as it goes into the fork. */
 interface ForkRow<R extends object = object> {
@@ -1121,7 +1130,7 @@ export const compareAskerOf = (
 /**
  * A row of the caller's chat as its Compare branch copies it. The chat is theirs and shared with nobody now, but
  * others may have written in it while it was: another person's answer to a card goes as they read it, that it was
- * answered, never with what.
+ * answered, never with what. Their question goes without what it quotes or replies to.
  */
 const compareCopyOf =
   (ownerId: string | undefined, userId: string) =>
@@ -1135,7 +1144,9 @@ const compareCopyOf =
           ...row,
           dto: withoutOthersSteps(
             {
-              ...(answersACard(dto) ? withheldCardAnswer(row.dto) : row.dto),
+              ...(answersACard(dto)
+                ? withheldCardAnswer(row.dto)
+                : withoutExcerpts(row.dto)),
             },
             dto.messageType as string | undefined,
             dto,
