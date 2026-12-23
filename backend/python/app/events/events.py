@@ -3646,12 +3646,14 @@ class EventProcessor:
             # token and the refused mark are taken here, before the first write that names the vrid. A deferred run opens nothing.
             fresh_token = await membership_seq.open_first_index_token(virtual_record_id, deferred=defer_isolation) if first_index_vrid else None
             if swap_old_vrid and checkpoint is None and not rebuild_shared_vrid:
-                if virtual_record_id == swap_old_vrid and event_type in (
-                    EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value
+                # A Force reindex of a collection file is sent as newRecord, so the request decides, not only the event type.
+                forced = refresh_requested(event_data)
+                if virtual_record_id == swap_old_vrid and (
+                    forced or event_type in (EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value)
                 ):
                     # Kept in place for a diff: only a forced run (it re-embeds everything) and a first pass (no stored
                     # reconciliation metadata to diff against) replace the copy. Both used to purge the old points first.
-                    replace = refresh_requested(event_data)
+                    replace = forced
                     if not replace:
                         blob_storage = getattr(self.sink_orchestrator or getattr(self.processor, "sink_orchestrator", None), "blob_storage", None)
                         if blob_storage is not None:
