@@ -94,6 +94,10 @@ function CanvasControlsInner({ insetLeft }: { insetLeft: number }) {
 
 const edgeTypes = { default: CustomEdge, smoothstep: CustomEdge };
 
+const DELETE_KEYS = ['Backspace', 'Delete'];
+/** The cards every agent has: nothing removes them. */
+const FIXED_NODE_TYPES = new Set(['agent-core', 'user-input', 'chat-response']);
+
 export function AgentBuilderCanvas(props: {
   sidebarOpen: boolean;
   sidebarWidth: number;
@@ -102,13 +106,15 @@ export function AgentBuilderCanvas(props: {
   onNodesChange: (changes: unknown) => void;
   onEdgesChange: (changes: unknown) => void;
   onConnect: (c: Connection) => void;
-  onEdgeClick: (e: React.MouseEvent, edge: Edge) => void;
+  /** Asks before the connection is removed. */
+  onEdgeDelete: (id: string) => void;
   setNodes: React.Dispatch<React.SetStateAction<Node<FlowNodeData>[]>>;
   setEdges: React.Dispatch<React.SetStateAction<Edge[]>>;
   nodeTemplates: NodeTemplate[];
   configuredConnectors: Connector[];
   activeAgentConnectors: Connector[];
-  onNodeDelete: (id: string) => void;
+  /** Asks before the blocks are removed. */
+  onNodesDelete: (ids: string[]) => void;
   onError?: (msg: string) => void;
   readOnly?: boolean;
   mcpDropBlockedMessage?: string;
@@ -125,13 +131,13 @@ export function AgentBuilderCanvas(props: {
     onNodesChange,
     onEdgesChange,
     onConnect,
-    onEdgeClick,
+    onEdgeDelete,
     setNodes,
     setEdges,
     nodeTemplates,
     configuredConnectors,
     activeAgentConnectors,
-    onNodeDelete,
+    onNodesDelete,
     onError,
     readOnly,
     mcpDropBlockedMessage,
@@ -150,20 +156,20 @@ export function AgentBuilderCanvas(props: {
       ? Math.min(sidebarWidth, window.innerWidth * 0.85) + 16
       : 0;
 
-  const onDeleteRef = useRef(onNodeDelete);
+  const onDeleteRef = useRef(onNodesDelete);
   useEffect(() => {
-    onDeleteRef.current = onNodeDelete;
-  }, [onNodeDelete]);
+    onDeleteRef.current = onNodesDelete;
+  }, [onNodesDelete]);
 
   // nodeTypes must be stable — changing it causes React Flow to remount all nodes.
-  // Keep a stable identity for `onNodeDelete` via a ref; `readOnly` is included in deps
+  // Keep a stable identity for `onNodesDelete` via a ref; `readOnly` is included in deps
   // so toggling view mode updates without reading refs during render.
   const nodeTypes = useMemo<NodeTypes>(
     () => ({
       flowNode: (p) => (
         <FlowNode
           {...p}
-          onDelete={(id) => onDeleteRef.current?.(id)}
+          onDelete={(id) => onDeleteRef.current?.([id])}
           readOnly={readOnly}
         />
       ),
@@ -277,7 +283,15 @@ export function AgentBuilderCanvas(props: {
         onConnect={readOnly ? undefined : onConnect}
         onDrop={readOnly ? undefined : onDrop}
         onDragOver={readOnly ? undefined : onDragOver}
-        onEdgeClick={readOnly ? undefined : onEdgeClick}
+        onEdgeClick={readOnly ? undefined : (_, edge) => onEdgeDelete(edge.id)}
+        deleteKeyCode={readOnly ? null : DELETE_KEYS}
+        // A key press removes nothing by itself: it opens the question the X button and a click on a line open.
+        onBeforeDelete={async ({ nodes: picked, edges: links }) => {
+          const ids = picked.filter((n) => !FIXED_NODE_TYPES.has(n.data.type)).map((n) => n.id);
+          if (ids.length) onNodesDelete(ids);
+          else if (!picked.length && links.length) onEdgeDelete(links[0].id);
+          return false;
+        }}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         defaultViewport={{ x: 0, y: 0, zoom: 0.88 }}

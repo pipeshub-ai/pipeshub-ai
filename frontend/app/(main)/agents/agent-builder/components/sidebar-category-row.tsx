@@ -191,7 +191,7 @@ export function SidebarCategoryRow(props: {
           color="gray"
           className="touch-hit"
           aria-expanded={isExpanded}
-          aria-label={isExpanded ? t('agentBuilder.sidebarCollapseTools') : t('agentBuilder.sidebarExpandTools')}
+          aria-label={isExpanded ? t('agentBuilder.collapse') : t('agentBuilder.expand')}
           onClick={(e) => {
             e.stopPropagation();
             onToggle();

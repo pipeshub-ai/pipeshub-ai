@@ -338,7 +338,7 @@ describe('the Agents index', () => {
     agentsApi.getAgents.mockResolvedValue(page([agent('a1', ME, { updatedAtTimestamp: Date.now() })]));
     const wide = renderInTheme(<AgentsIndex />);
     const row = (await screen.findByText('Agent a1')).closest('[data-testid="agent-index-row"]') as HTMLElement;
-    const columns = 'minmax(160px, calc(var(--space-9) * 10)) 110px 96px minmax(var(--space-7), 1fr)';
+    const columns = 'minmax(160px, calc(var(--space-9) * 10)) 110px 120px minmax(var(--space-7), 1fr)';
     expect(row.style.gridTemplateColumns).toBe(columns);
     expect((screen.getByText('Updated').parentElement!.parentElement as HTMLElement).style.gridTemplateColumns).toBe(columns);
     // The ⋯ keeps to the row's end of its widened column.

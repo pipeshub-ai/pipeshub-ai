@@ -134,8 +134,8 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
   const {
     deleteDialogOpen,
     setDeleteDialogOpen,
-    nodeToDelete,
-    setNodeToDelete,
+    nodesToDelete,
+    setNodesToDelete,
     edgeDeleteDialogOpen,
     setEdgeDeleteDialogOpen,
     edgeToDelete,
@@ -604,10 +604,10 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     [isAgentStructureLocked, nodes, setEdges, t]
   );
 
-  const onEdgeClick = useCallback(
-    (_: React.MouseEvent, edge: Edge) => {
+  const onEdgeDelete = useCallback(
+    (id: string) => {
       if (isAgentStructureLocked) return;
-      setEdgeToDelete(edge.id);
+      setEdgeToDelete(id);
       setEdgeDeleteDialogOpen(true);
     },
     [isAgentStructureLocked, setEdgeDeleteDialogOpen, setEdgeToDelete]
@@ -687,7 +687,8 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
   const leaveUnsaved = () => {
     const to = leavingTo;
     setLeavingTo(null);
-    if (to === 'agents') {
+    // Only this page and the guard entry are in the tab: there is no page to step back to.
+    if (to === 'agents' || window.history.length <= 2) {
       router.push('/agents/');
       return;
     }
@@ -1080,16 +1081,16 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
   ]);
 
   const confirmDelete = useCallback(async () => {
-    if (!nodeToDelete || isAgentStructureLocked) return;
+    if (!nodesToDelete.length || isAgentStructureLocked) return;
     setDeleting(true);
-    setNodes((nds) => nds.filter((n) => n.id !== nodeToDelete));
-    setEdges((eds) => eds.filter((e) => e.source !== nodeToDelete && e.target !== nodeToDelete));
+    setNodes((nds) => nds.filter((n) => !nodesToDelete.includes(n.id)));
+    setEdges((eds) => eds.filter((e) => !nodesToDelete.includes(e.source) && !nodesToDelete.includes(e.target)));
     setDeleteDialogOpen(false);
-    setNodeToDelete(null);
+    setNodesToDelete([]);
     setDeleting(false);
   }, [
     isAgentStructureLocked,
-    nodeToDelete,
+    nodesToDelete,
     setDeleteDialogOpen,
     setEdges,
     setNodes,
@@ -1111,12 +1112,11 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     }
   }, [loadedAgent, router, setError, t]);
 
-  // Look up the label of the node pending deletion for the confirmation dialog.
+  // Look up the labels of the nodes pending deletion for the confirmation dialog.
   const nodeToDeleteLabel = useMemo(() => {
-    if (!nodeToDelete) return null;
-    const node = nodes.find((n) => n.id === nodeToDelete);
-    return (node?.data?.label as string) || null;
-  }, [nodeToDelete, nodes]);
+    const labels = nodes.filter((n) => nodesToDelete.includes(n.id)).map((n) => n.data.label);
+    return labels.join(', ') || null;
+  }, [nodesToDelete, nodes]);
 
   const tapAddRef = useRef<((data: Record<string, string>) => void) | null>(null);
   const handleTapAdd = useCallback(
@@ -1410,14 +1410,14 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
                 onNodesChange={onNodesChange}
                 onEdgesChange={onEdgesChange}
                 onConnect={onConnect}
-                onEdgeClick={onEdgeClick}
+                onEdgeDelete={onEdgeDelete}
                 setNodes={setNodes}
                 setEdges={setEdges}
                 nodeTemplates={nodeTemplates}
                 configuredConnectors={configuredConnectors}
                 activeAgentConnectors={activeAgentConnectors}
-                onNodeDelete={(id) => {
-                  setNodeToDelete(id);
+                onNodesDelete={(ids) => {
+                  setNodesToDelete(ids);
                   setDeleteDialogOpen(true);
                 }}
                 onError={(m) => setBanner(m)}

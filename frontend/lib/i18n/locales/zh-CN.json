@@ -7447,8 +7447,6 @@
     "toolsetStatusAuthenticated": "已通过身份验证，可以使用",
     "toolsetStatusNeedsAuth": "已配置——请登录以进行身份验证",
     "toolsetStatusRegistry": "注册表条目——尚未为您的工作区配置",
-    "sidebarCollapseTools": "收起工具",
-    "sidebarExpandTools": "展开工具",
     "configureShort": "配置",
     "authenticateShort": "验证",
     "coreNodeTemplateDescription": "协调工具、知识和模型",

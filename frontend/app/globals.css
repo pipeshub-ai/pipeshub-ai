@@ -2046,6 +2046,11 @@ html:not(.icons-filled-ready) .material-icons {
   color: var(--agent-flow-text);
 }
 
+.agent-builder-flow .react-flow__node:focus-visible {
+  outline: 2px solid var(--focus-8);
+  outline-offset: 2px;
+}
+
 .agent-builder-flow .flow-node-card,
 .agent-builder-flow .flow-node-surface {
   color: var(--agent-flow-text);

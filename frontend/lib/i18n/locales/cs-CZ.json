@@ -7679,8 +7679,6 @@
     "toolsetStatusAuthenticated": "Ověřeno a připraveno k použití",
     "toolsetStatusNeedsAuth": "Nakonfigurováno — přihlaste se pro ověření",
     "toolsetStatusRegistry": "Položka registru — není nakonfigurováno pro váš pracovní prostor",
-    "sidebarCollapseTools": "Sbalit nástroje",
-    "sidebarExpandTools": "Rozbalit nástroje",
     "configureShort": "Nastavit",
     "authenticateShort": "Ověřit",
     "coreNodeTemplateDescription": "Řídí nástroje, znalosti a modely",
