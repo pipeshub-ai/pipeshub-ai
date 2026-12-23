@@ -695,8 +695,8 @@ read half of Phase 0 (D1), as tests only (MEM-05a.1, #8017):
   correction, 20 paraphrase, 20 absent, 10 follow-up), with development and held-out splits registered by case id, at
   200 rows, 1,000 current, and 1,000 current plus 1,000 superseded.
 - **Same-harness baselines:** `support/memory-recall-arms.ts` compares no memory, every servable memory in context,
-  today's path through `MemoryService`, and BM25 over every servable memory, with a hook for candidate rankers. No arm
-  may serve a superseded memory on a next-turn case.
+  today's path through `MemoryService`, and BM25 over every servable memory, with a hook for candidate rankers. On the
+  held-out next-turn cases, no arm may serve an older version of the fact asked about (the ids the case lists).
 - **Generated worlds:** `memory-recall-worlds.test.ts` holds the read path to an independent reference over varied
   owners, scopes, labels and correction depths.
 - **Leakage cases:** `support/memory-admission-contract.ts` (A1-07 to A1-12) runs them on every store the admission
@@ -723,6 +723,8 @@ they are closed or amended:
   only: no paired bootstrap intervals, minimum detectable difference or pilot.
 - **Retrieval only.** The arms are compared on what they serve. No answer model reads it, so an absent fact is measured
   as unmatched memories served, not as an answer the assistant invented.
+- **The superseded check is per case.** It counts only the older versions a case lists, so a ranker that serves one of
+  the superseded filler memories at the largest scale still passes it.
 - **No case for a fact that depends on a changed one,** which D1 lists among the next-turn cases.
 - **Not found on `main`:** the memory-on against memory-off agreement probe and the opt-in labelling of lookups.
 
