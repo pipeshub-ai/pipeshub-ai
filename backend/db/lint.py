@@ -46,6 +46,11 @@ from db.locations import version_locations
 _DOLLAR = re.compile(r"\$([A-Za-z_]*)\$")
 
 
+def _dollar_at(sql: str, i: int) -> re.Match | None:
+    """The dollar-quote tag that starts at ``sql[i]``, unless ``$`` there is part of an identifier (``foo$tag$`` is a name)."""
+    return None if i and (sql[i - 1].isalnum() or sql[i - 1] in "_$") else _DOLLAR.match(sql, i)
+
+
 def _string_end(sql: str, i: int) -> int:
     """The index after the quoted string that starts at ``sql[i]``: ``''`` is a quote inside it, and in an ``E'...'`` string a backslash
     escapes the next character, so ``\\'`` does not end it."""
@@ -79,7 +84,7 @@ def statements(sql: str) -> list[str]:
             j = _string_end(sql, i)
             buf.append(sql[i:j])
             i = j
-        elif c == "$" and (m := _DOLLAR.match(sql, i)):
+        elif c == "$" and (m := _dollar_at(sql, i)):
             end = sql.find(m.group(0), m.end())
             end = n if end < 0 else end + len(m.group(0))
             buf.append(sql[i:end])
@@ -96,7 +101,7 @@ def statements(sql: str) -> list[str]:
 
 
 def _strip_bodies(stmt: str) -> str:
-    return re.sub(r"\$([A-Za-z_]*)\$.*?\$\1\$", "$$", stmt, flags=re.S)
+    return re.sub(r"(?<![\w$])\$([A-Za-z_]*)\$.*?\$\1\$", "$$", stmt, flags=re.S)
 
 
 def _strip_literals(stmt: str) -> str:
@@ -356,7 +361,7 @@ def _mask(stmt: str) -> tuple[str, list[str]]:
         if c == "'":
             out.append("''")
             i = _string_end(stmt, i)
-        elif c == "$" and (m := _DOLLAR.match(stmt, i)):
+        elif c == "$" and (m := _dollar_at(stmt, i)):
             end = stmt.find(m.group(0), m.end())
             end = n if end < 0 else end
             bodies.append(stmt[m.end():end])
@@ -677,7 +682,7 @@ _PORTABLE_ANYWHERE = {
 def _portable_text(stmt: str, *, values: bool) -> str:
     """``stmt`` as the portable rules read it: comments dropped, each quoted string ``''`` (with ``values``, a string that is one word,
     such as ``'0'`` or ``'lock_timeout'``, keeps its text: a setting's name or value, never a statement), each dollar-quoted string ``$$``
-    (a DO or routine body is read as statements of its own, see _portable_units), quoted identifiers unquoted, whitespace one space."""
+    (a DO or routine body, and what a dynamic EXECUTE is given, are read as statements of their own: _portable_units), quoted identifiers unquoted, whitespace one space."""
     out, i, n = [], 0, len(stmt)
     while i < n:
         c = stmt[i]
@@ -696,7 +701,7 @@ def _portable_text(stmt: str, *, values: bool) -> str:
                 j = stmt.find('"', j + 2)
             out.append(stmt[i + 1:j if j >= 0 else n].replace('""', '"'))
             i = n if j < 0 else j + 1
-        elif c == "$" and (m := _DOLLAR.match(stmt, i)):
+        elif c == "$" and (m := _dollar_at(stmt, i)):
             i = n if (j := stmt.find(m.group(0), m.end())) < 0 else j + len(m.group(0))
             out.append("$$")
         else:
@@ -705,19 +710,28 @@ def _portable_text(stmt: str, *, values: bool) -> str:
     return re.sub(r"\s+", " ", "".join(out)).strip()
 
 
+_QUOTED = re.compile(r"(?<![\w$])[Ee]'((?:[^'\\]|\\.|'')*)'|'((?:[^']|'')*)'", re.S)
+_DYNAMIC = re.compile(r"\bEXECUTE\b(?!\s+(?:ON|FUNCTION|PROCEDURE)\b)", re.I)     # not GRANT EXECUTE ON, nor a trigger's EXECUTE FUNCTION
+
+
+def _string_texts(stmt: str) -> list[str]:
+    """The text of every dollar-quoted and quoted string of ``stmt``."""
+    return _mask(stmt)[1] + [(a or b).replace("''", "'") for a, b in _QUOTED.findall(_strip_bodies(stmt))]
+
+
 def _portable_units(stmt: str) -> list[str]:
-    """The statement and, nested, every statement of its DO or routine body. A body that cannot be read exactly (_code_body) is read
-    as statements from every dollar-quoted string of the statement, and so are the strings of a dynamic EXECUTE: nothing they may run
-    goes unchecked."""
+    """The statement and, nested, every statement of its DO or routine body, both as written (control expressions such as an IF's
+    condition or a FOR's query included) and without its control words (for the statement rules). A body that is not exactly one
+    dollar-quoted string (a quoted one, or more than one candidate: _code_body) is read from every string of the statement, and so are
+    the strings of a dynamic EXECUTE: nothing they may run goes unchecked."""
     is_code, body = _code_body(stmt)
-    masked, dollars = _mask(stmt)
-    if not is_code and re.search(r"\bEXECUTE\b(?!\s+ON\b)", masked, re.I):       # dynamic SQL: the strings it is given may run
-        texts = dollars + [s[1:-1].replace("''", "'") for s in re.findall(r"'(?:[^']|'')*'", _strip_bodies(stmt))]
-        return [stmt, *(u for x in texts for q in statements(x) for u in _portable_units(q))]
-    if not is_code:
+    if is_code and body:
+        texts = [body]
+    elif is_code or _DYNAMIC.search(_mask(stmt)[0]):
+        texts = _string_texts(stmt)
+    else:
         return [stmt]
-    inner = _body_statements(body) if body else [q for b in dollars for q in _body_statements(b)]
-    return [stmt, *(u for q in inner for u in _portable_units(q))]
+    return [stmt, *(u for x in texts for q in {*_body_statements(x), *statements(x)} for u in _portable_units(q))]
 
 
 def _portable_statement(raw: str) -> dict[str, str]:

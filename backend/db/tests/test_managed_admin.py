@@ -257,6 +257,7 @@ def test_the_lint_knows_every_superuser_only_setting_of_the_server(cluster):
     ("LOGIN CREATEROLE CREATEDB SUPERUSER", "", "SUPERUSER"), ("LOGIN CREATEROLE CREATEDB BYPASSRLS", "", "BYPASSRLS"),
     ("LOGIN CREATEROLE CREATEDB REPLICATION", "", "REPLICATION"), ("LOGIN CREATEDB", "", "no CREATEROLE"),
     ("LOGIN CREATEROLE CREATEDB", "probe_actor", "member of probe_actor"),
+    ("LOGIN CREATEROLE CREATEDB", "pg_execute_server_program", "member of pg_execute_server_program"),   # predefined, and no service gives it
 ])
 def test_the_managed_profile_refuses_an_administrator_no_managed_service_hands_out(cluster, attrs, grant, problem):
     """The CI job's MIGRATE_TEST_MANAGED_ADMIN must be what a managed service gives: the check that guards it, on planted roles."""

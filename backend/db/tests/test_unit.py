@@ -201,6 +201,12 @@ _LP = "LEAKPROOF"
     # what a dynamic EXECUTE is given may run
     ("DO $$ BEGIN EXECUTE 'SET lock_timeout = 0'; END $$", "portable-timeout-off"),
     ("DO $$ BEGIN EXECUTE $q$SELECT pg_advisory_lock(1)$q$; END $$", "portable-session-advisory-lock"),
+    # '$' inside a name starts no dollar quote; an IF's condition and a FOR's query run; a quoted body runs as a dollar-quoted one does
+    ("SELECT foo$tag$, pg_advisory_lock(1), bar$tag$ FROM a.b", "portable-session-advisory-lock"),
+    ("DO $$ BEGIN IF pg_try_advisory_lock(1) THEN NULL; END IF; END $$", "portable-session-advisory-lock"),
+    ("DO $$ DECLARE r record; BEGIN FOR r IN SELECT pg_advisory_lock(1) LOOP NULL; END LOOP; END $$", "portable-session-advisory-lock"),
+    ("DO 'BEGIN SET LOCAL lock_timeout = 0; END'", "portable-timeout-off"),
+    ("CREATE FUNCTION a.f() RETURNS int AS 'SET lock_timeout = 0' LANGUAGE sql", "portable-timeout-off"),
 ])
 def test_portable_rules_reject(sql, rule):
     assert rule in [r for r, _ in lint.portable_findings(sql)], lint.portable_findings(sql)
@@ -221,6 +227,7 @@ def test_portable_rules_reject(sql, rule):
     "SELECT $$pg_advisory_lock(42)$$",
     "COMMENT ON TABLE a.b IS $$SET session_replication_role = replica$$",
     "DO $$ BEGIN -- PERFORM pg_advisory_lock(1)\n NULL; /* SET lock_timeout = 0 */ END $$",  # a comment in a body is no code
+    "CREATE TRIGGER t BEFORE INSERT ON a.b FOR EACH ROW EXECUTE FUNCTION a.f('SELECT pg_advisory_lock(1)')",   # a trigger's arguments are data
 ])
 def test_portable_rules_accept(sql):
     assert lint.portable_findings(sql) == []

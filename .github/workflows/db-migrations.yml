@@ -179,7 +179,7 @@ jobs:
             --allow='-retrieval.org_leaf_status]'
 
   # The managed-service profile: what Aurora/RDS, Cloud SQL, AlloyDB and Azure Flexible Server hand out instead of a superuser. The
-  # administrator is a login with CREATEROLE and CREATEDB that holds only predefined pg_* roles (no SUPERUSER, BYPASSRLS or REPLICATION); it
+  # administrator is a login with CREATEROLE and CREATEDB that holds only the predefined pg_monitor and pg_signal_backend (no SUPERUSER, BYPASSRLS or REPLICATION); it
   # creates the database and the roles, the server's superuser only installs the extensions (the service's step), and the migrations run as
   # pipeshub_migrate. The rls shard migrates an empty database through the command-line tools this way; each shard then runs its tests with
   # every fixture database made the same way (MIGRATE_TEST_MANAGED_ADMIN, tests/conftest.py). A statement that needs a superuser fails here.

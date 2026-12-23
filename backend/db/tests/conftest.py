@@ -32,6 +32,7 @@ EXTENSIONS = ["vector", "pg_trgm"]      # pgvector (the retrieval module) and th
 # a managed service installs btree_gin too, which the migrations would otherwise create (Cloud SQL and AlloyDB let only it create extensions)
 MANAGED_EXTENSIONS = [*EXTENSIONS, "btree_gin"]
 MANAGED_ADMIN = os.environ.get("MIGRATE_TEST_MANAGED_ADMIN", "")
+MANAGED_PREDEFINED = ("pg_monitor", "pg_signal_backend")       # the predefined roles the managed profile's administrator holds
 SURFACE_DIR = Path(__file__).parent
 UPDATE_SURFACE = os.environ.get("UPDATE_SURFACE") == "1"
 
@@ -72,7 +73,8 @@ class Cluster:
 
 def managed_admin_problems(conn: psycopg.Connection, role: str) -> list[str]:
     """What makes ``role`` more than a managed service's administrator: an attribute no service gives, or a membership of a role
-    that is not one of PostgreSQL's predefined pg_* roles. The ADMIN-only grant (no INHERIT, no SET) PostgreSQL 16+ gives a role's
+    other than MANAGED_PREDEFINED (a predefined role such as pg_execute_server_program or pg_write_server_files reaches the server's
+    programs and files, which no managed service hands out). The ADMIN-only grant (no INHERIT, no SET) PostgreSQL 16+ gives a role's
     creator is not one: a bootstrap that stopped before its clean-up leaves those, and they let it act as none of its roles."""
     row = conn.execute("SELECT rolsuper, rolbypassrls, rolreplication, rolcanlogin, rolcreaterole, rolcreatedb FROM pg_roles WHERE rolname = %s",
                        (role,)).fetchone()
@@ -82,8 +84,8 @@ def managed_admin_problems(conn: psycopg.Connection, role: str) -> list[str]:
     out += [f"no {a}" for a, v in zip(("LOGIN", "CREATEROLE", "CREATEDB"), row[3:]) if not v]
     out += [f"member of {r}" for (r,) in conn.execute(
         "SELECT g.rolname FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid JOIN pg_roles r ON r.oid = m.member "
-        "WHERE r.rolname = %s AND g.rolname !~ '^pg_' AND NOT (m.admin_option AND NOT m.inherit_option AND NOT m.set_option)",
-        (role,))]
+        "WHERE r.rolname = %s AND g.rolname <> ALL(%s) AND NOT (m.admin_option AND NOT m.inherit_option AND NOT m.set_option)",
+        (role, list(MANAGED_PREDEFINED)))]
     return out
 
 
@@ -93,7 +95,8 @@ def _managed_admin(cluster: "Cluster") -> None:
         if su.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (MANAGED_ADMIN,)).fetchone() is None:
             su.execute(sql.SQL("CREATE ROLE {} LOGIN CREATEROLE CREATEDB NOSUPERUSER NOBYPASSRLS NOREPLICATION").format(
                 sql.Identifier(MANAGED_ADMIN)))
-            su.execute(sql.SQL("GRANT pg_monitor, pg_signal_backend TO {}").format(sql.Identifier(MANAGED_ADMIN)))
+            su.execute(sql.SQL("GRANT {} TO {}").format(sql.SQL(", ").join(map(sql.Identifier, MANAGED_PREDEFINED)),
+                                                         sql.Identifier(MANAGED_ADMIN)))
         if problems := managed_admin_problems(su, MANAGED_ADMIN):
             pytest.fail(f"MIGRATE_TEST_MANAGED_ADMIN={MANAGED_ADMIN} is not a managed service's administrator: {problems}")
 
