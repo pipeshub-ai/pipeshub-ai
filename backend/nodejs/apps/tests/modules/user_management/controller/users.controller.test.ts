@@ -5377,6 +5377,47 @@ describe('UserController', () => {
       expect(update.called).to.be.false;
     });
 
+    it('turns a photo as the camera says, and puts a see-through one on white', async () => {
+      const sharp = require('sharp');
+      const clear = { r: 0, g: 0, b: 0, alpha: 0 };
+      const png = await sharp({
+        create: { width: 20, height: 10, channels: 4, background: clear },
+      })
+        .withMetadata({ orientation: 6 })
+        .png()
+        .toBuffer();
+      req.body = { fileBuffer: { buffer: png, mimetype: 'image/png' } };
+      sinon.stub(UserDisplayPicture, 'findOneAndUpdate').resolves({} as any);
+
+      await controller.updateUserDisplayPicture(req, res, next);
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      const { data, info } = await sharp(res.send.firstCall.args[0])
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      expect([info.width, info.height]).to.deep.equal([10, 20]);
+      expect([...data.subarray(0, 3)]).to.deep.equal([255, 255, 255]);
+    });
+
+    it('refuses a damaged photo with a 400 and stores nothing', async () => {
+      const sharp = require('sharp');
+      const png = await sharp({
+        create: { width: 8, height: 8, channels: 3, background: '#123456' },
+      })
+        .png()
+        .toBuffer();
+      req.body = {
+        fileBuffer: { buffer: png.subarray(0, 30), mimetype: 'image/png' },
+      };
+      const update = sinon.stub(UserDisplayPicture, 'findOneAndUpdate');
+
+      await controller.updateUserDisplayPicture(req, res, next);
+
+      expect(next.firstCall.args[0].statusCode).to.equal(400);
+      expect(next.firstCall.args[0].message).to.include("This image can't be read");
+      expect(update.called).to.be.false;
+    });
+
     it('stores a JPEG for a real PNG', async () => {
       const sharp = require('sharp');
       const png = await sharp({
