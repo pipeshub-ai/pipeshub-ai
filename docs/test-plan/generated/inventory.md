@@ -4285,6 +4285,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/__tests__/mention-menu.test.tsx` unit
 - `frontend/app/(main)/chat/components/__tests__/mobile-query-options-sheet-project.test.tsx` unit
 - `frontend/app/(main)/chat/components/__tests__/mobile-query-options-sheet.test.tsx` unit
+- `frontend/app/(main)/chat/components/__tests__/model-picker-harness-off.test.tsx` unit
 - `frontend/app/(main)/chat/components/__tests__/model-picker-unavailable.test.tsx` unit
 - `frontend/app/(main)/chat/components/__tests__/pasted-text-chip.test.tsx` unit
 - `frontend/app/(main)/chat/components/__tests__/qafix3-activity-wording.test.tsx` unit
@@ -4516,6 +4517,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/prompt-library/__tests__/prompt-library-dialog.test.tsx` unit
 - `frontend/app/(main)/chat/components/search-results/__tests__/hidden-source-link.test.tsx` unit
 - `frontend/app/(main)/chat/components/search-results/__tests__/narrowing.test.ts` unit
+- `frontend/app/(main)/chat/components/search-results/__tests__/phone-card-name.test.tsx` unit
 - `frontend/app/(main)/chat/components/search-results/__tests__/record-provenance.test.tsx` unit
 - `frontend/app/(main)/chat/components/search-results/__tests__/search-copy.test.ts` unit
 - `frontend/app/(main)/chat/components/search-results/__tests__/search-filter-row-extras.test.tsx` unit

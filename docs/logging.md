@@ -1802,4 +1802,11 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   `scripts/log_emoji.py`) fails a pull request that adds an emoji log call to a file under `backend/python/app`; ones already on
   main do not fail, and moving one to another file counts as new. It reads the direct arguments of any method named after a
   level, so `warnings.warn("✅")` counts too.
+- **No blank error text**: `str()` of a timeout and of many other errors is empty, so `f"Fetch failed: {e}"` ends in a colon.
+  A message built by hand writes `error_text(e)` (`app.utils.error_class`): `Type: message`, or the type alone where the
+  message is empty, masked and capped like `error_message`. It leaves the causes out, so it logs no text `{e}` did not. A
+  failure line still uses `log_failure`.
+- `scripts/log_readable.py <file or directory>...`, run from the repository root, removes emoji from log text and rewrites
+  `{e}`, `{str(e)}` and `%s`-argument `e` in log calls to `error_text(e)`; then run `ruff check --select I --fix` on the
+  files it changed.
 - Don't change behaviour to add logging.

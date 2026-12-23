@@ -170,5 +170,5 @@ async def test_query_shutdown_survives_a_failing_live_limit_and_ledger() -> None
     # The steps after them still ran.
     stop_consumers.assert_awaited_once()
     errors = [str(c.args[0]) for c in mock_container.logger.return_value.error.call_args_list]
-    assert any("Error stopping the sandbox live limit: stop failed" in e for e in errors), errors
-    assert any("Error flushing the sandbox load ledger: disk gone" in e for e in errors), errors
+    assert any("Error stopping the sandbox live limit: RuntimeError: stop failed" in e for e in errors), errors
+    assert any("Error flushing the sandbox load ledger: OSError: disk gone" in e for e in errors), errors
