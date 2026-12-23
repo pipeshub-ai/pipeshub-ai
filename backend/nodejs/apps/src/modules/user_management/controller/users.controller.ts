@@ -2196,6 +2196,8 @@ export class UserController {
           'not_member',
         );
       }
+      // Theirs to get back by a restore from here on.
+      undo = undefined;
       auditUserChange('user.delete', userId);
       emitPlatformEvent('user.removed', { orgId, userId });
       void notify(USER_REMOVED, {

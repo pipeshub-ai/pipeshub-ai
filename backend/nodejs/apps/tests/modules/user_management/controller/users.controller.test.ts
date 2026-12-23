@@ -3357,9 +3357,14 @@ describe('UserController', () => {
       req.user._id = req.user.userId = heir;
       const transferOwner = sinon.stub().resolves(['p1']);
       setProjectRepository({ transferOwner } as never);
-      mockEventService.publishEvent.onFirstCall().rejects(new Error('broker down'));
+      mockEventService.publishEvent.onFirstCall().callsFake(async () => {
+        expect(mockUser.isDeleted).to.be.true;
+        // Restored at this moment: what goes back is then the restore's to do.
+        mockUser.isDeleted = false;
+        throw new Error('broker down');
+      });
       await controller.deleteUser(req, res, next);
-      expect(mockUser.isDeleted).to.be.true;
+      expect((next.lastCall.args[0] as Error).message).to.equal('broker down');
       expect(transferOwner.calledOnce).to.be.true;
 
       mockUser.isDeleted = false;
