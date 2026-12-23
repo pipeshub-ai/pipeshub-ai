@@ -1270,6 +1270,36 @@ class TestEnsureParentFoldersExist:
 
 
 # ===========================================================================
+# _save
+# ===========================================================================
+class TestSave:
+    @pytest.mark.asyncio
+    async def test_a_moved_record_is_saved_as_a_move(self, azure_connector) -> None:
+        """on_new_records finds no record at the new name, so the moved one would stay in its old folder too."""
+        azure_connector.data_entities_processor.on_records_moved = AsyncMock()
+        moved = MagicMock(id="r1", external_record_id="docs/new/a.txt")
+        new = MagicMock(id="r2", external_record_id="docs/b.txt")
+        azure_connector._moved_record_ids = {"r1": "docs/old/a.txt"}
+
+        await azure_connector._save([(moved, ["p1"]), (new, [])])
+
+        azure_connector.data_entities_processor.on_records_moved.assert_awaited_once_with([("docs/old/a.txt", moved, ["p1"])])
+        azure_connector.data_entities_processor.on_new_records.assert_awaited_once_with([(new, [])])
+        assert azure_connector._written_ids == {"r1", "r2"}, "the removal pass must keep both"
+
+    @pytest.mark.asyncio
+    async def test_a_batch_of_moves_only_saves_no_new_records(self, azure_connector) -> None:
+        azure_connector.data_entities_processor.on_records_moved = AsyncMock()
+        moved = MagicMock(id="r1", external_record_id="docs/new/a.txt")
+        azure_connector._moved_record_ids = {"r1": "docs/old/a.txt"}
+
+        await azure_connector._save([(moved, [])])
+
+        azure_connector.data_entities_processor.on_records_moved.assert_awaited_once()
+        azure_connector.data_entities_processor.on_new_records.assert_not_awaited()
+
+
+# ===========================================================================
 # _generate_web_url / _generate_parent_web_url
 # ===========================================================================
 class TestGenerateUrls:

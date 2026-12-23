@@ -35,6 +35,10 @@ from app.config.constants.arangodb import (
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.sources.azure_blob.connector import (
+    AzureBlobConnector,
+    get_folder_path_segments_from_blob_name,
+)
 from app.models.entities import (
     AppRole,
     AppUser,
@@ -291,6 +295,12 @@ class MockTransactionStore:
                 and doc.get("externalRecordId") == external_id
                 and matches_visibility(doc, visibility)
             ):
+                return self._doc_to_record(doc)
+        return None
+
+    async def get_record_by_external_revision_id(self, connector_id: str, external_revision_id: str) -> Record | None:
+        for doc in self._s.collections.get(CollectionNames.RECORDS.value, {}).values():
+            if doc.get("connectorId") == connector_id and doc.get("externalRevisionId") == external_revision_id and is_live_record(doc):
                 return self._doc_to_record(doc)
         return None
 
@@ -3191,3 +3201,36 @@ class TestObjectStoreMoveWorkflow:
 
         assert graph_store.get_node(CollectionNames.RECORDS.value, stored.id)["indexingStatus"] == ProgressStatus.QUEUED.value
         assert self._events(processor) == ["updateRecord"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("container", ["docs", "other"])
+    async def test_a_moved_azure_blob_is_in_its_new_folder_only(self, processor, graph_store, container) -> None:
+        """Saved as a new record, it stayed listed in the old folder too, and kept inheriting its access from it."""
+        connector = AzureBlobConnector(MagicMock(), processor, MagicMock(), AsyncMock(), "az-1", "team", "user-1")
+        connector.account_name = "acct"
+        connector._still_in_container = AsyncMock(return_value=False)
+
+        async def sync(container_name: str, blob_name: str) -> str:
+            blob = {"name": blob_name, "content_md5": "md5-1", "size": 5, "content_type": "text/plain"}
+            await connector._ensure_parent_folders_exist(container_name, get_folder_path_segments_from_blob_name(blob_name))
+            saved = await connector._process_azure_blob(blob, container_name)
+            await connector._save([saved])
+            return saved[0].id
+
+        def folders(edges: list[dict], end: str) -> list[str]:
+            ids = [e[end].split("/")[-1] for e in edges if e[end].startswith(CollectionNames.RECORDS.value)]
+            return [graph_store.get_node(CollectionNames.RECORDS.value, i)["externalRecordId"] for i in ids]
+
+        record_id = await sync("docs", "old/a.txt")
+        graph_store.get_node(CollectionNames.RECORDS.value, record_id)["indexingStatus"] = ProgressStatus.COMPLETED.value
+        processor.messaging_producer.reset_mock()
+        connector._reset_run_state()
+
+        assert await sync(container, "new/a.txt") == record_id, "the scenario did not happen: the move got a new record"
+
+        node = f"{CollectionNames.RECORDS.value}/{record_id}"
+        parents = graph_store.get_edges_to_node(node, CollectionNames.NODE_RELATIONS.value)
+        assert folders(parents, "_from") == [f"{container}/new"]
+        inherits = graph_store.get_edges_from_node(node, CollectionNames.INHERIT_PERMISSIONS.value)
+        assert folders(inherits, "_to") == [f"{container}/new"]
+        assert not {"newRecord", "updateRecord"} & set(self._events(processor)), "unchanged content was indexed again"

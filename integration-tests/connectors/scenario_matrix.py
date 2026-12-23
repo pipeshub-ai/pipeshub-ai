@@ -835,6 +835,11 @@ class MatrixRun:
             f"{self.adapter.source}: the graph puts {item.record_name!r} at {path!r}, "
             f"not in folder {item.extra['folder']!r}"
         )
+        # None where the source's folder is a record group; two is a record still listed where it was.
+        parents = await self.graph.get_record_incoming_relations(self.connector_id, view.external_id, "PARENT_CHILD")
+        assert len(parents) <= 1, (
+            f"{self.adapter.source}: {item.record_name!r} is listed in {parents}, not only in the folder it moved to"
+        )
         assert view.virtual_record_id
         probe = self._probe()
         await probe.assert_stored_at(view.virtual_record_id, path)
