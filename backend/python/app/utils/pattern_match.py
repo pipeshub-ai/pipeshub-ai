@@ -24,6 +24,7 @@ from app.agents.actions.storage_search.storage_search import (
     StoragePatternMatch,
     _validate_command,
     is_local_storage,
+    no_records_dir_error,
 )
 from app.agents.chat_modes.private_mode import side_call_allowed, side_call_label
 from app.config.configuration_service import ConfigurationService
@@ -1471,10 +1472,13 @@ async def _run_pattern_match_with_llm_grep(
             scan_keyword = bool(await _match_through_index([keyword_cmd], searcher, **index_kwargs))
 
     if scan_cmds:
+        # What each unfinished command has found, kept if this is cancelled.
+        partial: dict[str, list[dict[str, Any]]] = {cmd: [] for cmd in scan_cmds}
+
         async def _pipeline(cmd: str) -> tuple[str, list[dict[str, Any]] | BaseException]:
             try:
                 return cmd, await execute_pattern_match_pipeline(
-                    **common, grep_command=cmd, skip_grep_validation=True,
+                    **common, grep_command=cmd, skip_grep_validation=True, on_found=partial[cmd].extend,
                 )
             except Exception as exc:
                 return cmd, exc
@@ -1483,16 +1487,21 @@ async def _run_pattern_match_with_llm_grep(
         try:
             for next_done in asyncio.as_completed(tasks):
                 cmd, result = await next_done
+                so_far = partial.pop(cmd, [])
                 if isinstance(result, BaseException):
                     logger_instance.warning(
                         "pattern_match: LLM grep pipeline failed (%s)", type(result).__name__,
                     )
                     if coverage is not None:
                         coverage.stop("one of its keyword searches failed")
+                    _merge_command_hits(found, so_far)
                     continue
                 llm_matched = llm_matched or bool(result)
                 _merge_command_hits(found, result)
         finally:
+            # Before the cleanup below: a caller with a wait budget reads *found* soon after it cancels this.
+            for records in partial.values():
+                _merge_command_hits(found, records)
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -1724,6 +1733,7 @@ async def execute_pattern_match_pipeline(
     coverage: PatternMatchCoverage | None = None,
     max_records_per_connector: int = _MAX_RECORDS_PER_CONNECTOR,
     readable_only: bool = False,
+    on_found: Callable[[list[dict]], None] | None = None,
 ) -> list[dict]:
     """Full pipeline: eligibility check → build grep → resolve connectors → run.
 
@@ -1784,6 +1794,7 @@ async def execute_pattern_match_pipeline(
         coverage=coverage,
         max_records_per_connector=max_records_per_connector,
         readable_only=readable_only,
+        on_found=on_found,
     )
 
 
@@ -1800,6 +1811,7 @@ async def run_pattern_match(
     coverage: PatternMatchCoverage | None = None,
     max_records_per_connector: int = _MAX_RECORDS_PER_CONNECTOR,
     readable_only: bool = False,
+    on_found: Callable[[list[dict]], None] | None = None,
 ) -> list[dict]:
     """Run grep pattern match across connectors. Returns raw, UNADJUDICATED records.
 
@@ -1818,6 +1830,9 @@ async def run_pattern_match(
     One run of the command searches every connector's directories
     (``find_records_batch``) whenever that gives what a run per connector
     would; otherwise each connector with a records directory gets its own run.
+    With *readable_only* a run covers a batch of connectors
+    (``find_readable_records``), and *on_found* is given each batch's records
+    as it finishes, for a caller that may stop this before the end.
     """
     if not connector_ids or not command:
         return []
@@ -1877,6 +1892,7 @@ async def run_pattern_match(
     # The coverage note counts only the sources the user may search: a hit anywhere else is dropped when the results
     # are merged, so a source they cannot reach is neither searched for them nor theirs to be told about.
     counted = connector_ids
+    reachable: frozenset[str] | None = None
     if coverage is not None:
         reachable = await _searchable_sources(graph_provider, containers, group_rows, logger_instance)
         counted = [cid for cid in connector_ids if reachable is None or cid in reachable]
@@ -2054,38 +2070,63 @@ async def run_pattern_match(
             outcomes[cid] = "capped" if cid in capped else "ok"
         return [{**rec, "connector_id": cid} for cid in dirs for rec in found.get(cid) or []]
 
+    async def _search_readable(dirs: dict[str, str]) -> None:
+        """Search the readable view of every connector, batch by batch, into ``all_records`` and *on_found*."""
+        # The user's own sources first: any other can only hold a copy of something they read elsewhere.
+        order = sorted(dirs, key=lambda cid: reachable is not None and cid not in reachable)
+        allowed = dict(zip(order, await asyncio.gather(*(_scoped_vrids(cid) for cid in order))))
+        capped: set[str] = set()
+        async for found in storage_tool.find_readable_records(
+            {cid: (dirs[cid], allowed[cid]) for cid in order},
+            command,
+            max_results=max_records_per_connector,
+            max_stdout_bytes=_MAX_GREP_STDOUT_BYTES,
+            max_output_chars=_MAX_GREP_OUTPUT_CHARS,
+            timeout=min(timeout, _BATCH_GREP_TIMEOUT),
+            capped=capped,
+        ):
+            rows = [{**rec, "connector_id": cid} for cid, recs in found.items() for rec in recs]
+            outcomes.update((cid, "capped" if cid in capped else "ok") for cid in found)
+            all_records.extend(rows)
+            if on_found is not None:
+                on_found(rows)
+
     # A connector without a records directory has nothing to grep.
     # A batch that gave up leaves the per-connector runs only the time that remains.
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     dirs: dict[str, str | None] = dict.fromkeys(connector_ids)
     batched: list[dict] | None = None
+    all_records: list[dict] = []
     try:
         try:
             # One after another: only the first reads the records root (the rest find it kept), and a task per
             # connector would cost more than the lookups.
             resolved = [await storage_tool._resolve_connector_path(cid) for cid in connector_ids]
             dirs = {cid: d for cid, (d, _err) in zip(connector_ids, resolved) if d}
-            for cid in connector_ids:
-                if cid not in dirs:
-                    outcomes[cid] = "failed"
-            # The batch greps stored files; the readable view is built per connector.
-            if dirs and not readable_only:
+            for cid, (d, err) in zip(connector_ids, resolved):
+                if not d:
+                    # A source with nothing stored was searched: there is nothing in it.
+                    outcomes[cid] = "ok" if err == no_records_dir_error(cid) else "failed"
+            if dirs and readable_only:
+                await asyncio.wait_for(_search_readable(dirs), timeout=timeout)
+            elif dirs:
                 batched = await asyncio.wait_for(_search_batched(dirs), timeout=timeout)
         except asyncio.TimeoutError:
             logger_instance.warning("Pattern match timed out after %ds", timeout)
-            return []
+            return all_records
         except Exception:
             logger_instance.debug("pattern_match: batched grep unavailable", exc_info=True)
 
+        # What no batch answered gets a run of its own.
+        dirs = {cid: d for cid, d in dirs.items() if cid not in outcomes}
         if batched is not None:
             all_records = batched
-        else:
+        elif dirs:
             results = await asyncio.gather(
                 *(_search_connector_bounded(cid, d, max(1.0, deadline - loop.time())) for cid, d in dirs.items()),
                 return_exceptions=True,
             )
-            all_records = []
             for cid, result in zip(dirs, results):
                 if isinstance(result, Exception):
                     logger_instance.info("Pattern match connector %s error: %s", cid, type(result).__name__)
