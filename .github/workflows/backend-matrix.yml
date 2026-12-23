@@ -268,6 +268,7 @@ on:
       - 'backend/python/tests/unit/modules/pipeline/fakes.py'
       - 'backend/python/tests/unit/modules/transformers/test_entity_vectorstore_delete.py'
       - 'backend/python/tests/unit/services/artifact_registry/fakes.py'
+      - 'backend/python/tests/unit/services/principal_lifecycle/support.py'
       - 'backend/python/tests/unit/services/messaging/governor_test_helpers.py'
       - 'backend/python/tests/unit/services/vector_db/test_strategy_contract.py'
       - 'backend/python/tests/unit/web/qa/lab.py'
