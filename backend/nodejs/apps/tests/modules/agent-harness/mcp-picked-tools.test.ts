@@ -203,6 +203,14 @@ describe('a turn that picks MCP tools runs with exactly those', () => {
       });
     });
 
+    it('or a server that names some tools and holds back one of that name may be the one', async () => {
+      const holding = (held: string[]): Server => ({ ...server('srv-ab', 'a_b', ['read']), name: 'A b', held });
+      const owner = server('srv-a', 'a', ['b_find']);
+      expect(granted(assistant(owner, holding(['find'])), ['mcp_a_b_find']).tools).to.deep.equal([]);
+      expect(granted(assistant(owner, holding(['find'])), ['mcp_a_b_read']).tools).to.deep.equal(['mcp@srv-ab/read']);
+      expect(granted(assistant(owner, holding(['other'])), ['mcp_a_b_find']).tools).to.deep.equal(['mcp@srv-a/b_find']);
+    });
+
     it('that answered with no tool cannot be the one', async () => {
       const definition = assistant(server('srv-a', 'a', ['b_find']), silent('srv-ab', 'a_b', 'A b', 'no_tools'));
       expect(await outcome(definition, 'mcp_a_b_find')).to.deep.equal({ tools: ['mcp@srv-a/b_find'], told: [] });

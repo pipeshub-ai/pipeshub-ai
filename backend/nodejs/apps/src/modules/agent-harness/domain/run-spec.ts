@@ -522,6 +522,15 @@ const MCP_SERVER_PART_MAX = 24;
 
 type DefinitionMcpServer = AgentRunDefinition['mcpServers'][number];
 
+/** The server's part of its tools' full names, before it is cut to length. */
+const serverPart = (
+  server: Pick<DefinitionMcpServer, 'typeId' | 'name' | 'namespace'>,
+): string =>
+  (server.namespace ?? (server.typeId || server.name))
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9_]/gu, '_');
+
 /**
  * Whether an MCP tool's full name starts with this server's part of it: its `namespace`, else (a server with none, an
  * older authority) what Python's `namespace_key` makes of the catalog type or the name, which two servers of one type
@@ -531,10 +540,7 @@ export const namedAfterMcpServer = (
   fullName: string,
   server: Pick<DefinitionMcpServer, 'typeId' | 'name' | 'namespace'>,
 ): boolean => {
-  const part = (server.namespace ?? (server.typeId || server.name))
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9_]/gu, '_');
+  const part = serverPart(server);
   return (
     fullName.startsWith(`${MCP_TOOL_PREFIX}${part}_`) ||
     (part.length > MCP_SERVER_PART_MAX &&
@@ -563,9 +569,17 @@ const mayAlsoHave = (
     )
   );
 
+/** Whether the description scanner held back a tool of `server` that would have this full name. */
+const holdsBack = (server: DefinitionMcpServer, fullName: string): boolean =>
+  (server.held ?? []).some(
+    (tool) =>
+      fullName ===
+      `${MCP_TOOL_PREFIX}${serverPart(server)}_${tool.replace(/[^a-zA-Z0-9_-]/gu, '_')}`,
+  );
+
 /**
  * The full names of the servers granted whole that do not say which server was meant: two of them have the tool, or
- * another server the name fits could not say what it has.
+ * another server the name fits could not say what it has, or holds back a tool of that name.
  */
 export const sharedMcpNames = (definition: AgentRunDefinition): Set<string> => {
   const silent = definition.mcpServers.filter(
@@ -581,7 +595,8 @@ export const sharedMcpNames = (definition: AgentRunDefinition): Set<string> => {
     for (const { fullName } of server.tools) {
       const unclear =
         seen.has(fullName) ||
-        silent.some((other) => mayAlsoHave(other, server, fullName));
+        silent.some((other) => mayAlsoHave(other, server, fullName)) ||
+        definition.mcpServers.some((other) => holdsBack(other, fullName));
       (unclear ? shared : seen).add(fullName);
     }
   }
