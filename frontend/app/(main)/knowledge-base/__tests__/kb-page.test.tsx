@@ -821,6 +821,25 @@ describe('Knowledge base page — inside a collection', () => {
     await waitFor(() => expect(toastTexts()).toContain('Renamed successfully — Renamed to "requirements.pdf"'));
   });
 
+  it('gives the focus back to the row after a rename, saved or left with Escape', async () => {
+    await openEngineering();
+    api.kb.renameRecord.mockImplementation(async () => {
+      api.hub.loadFolderData.mockResolvedValue(engineeringContents([DESIGNS, { ...SPEC, name: 'requirements.pdf' }, NOTES]));
+      return {};
+    });
+
+    fireEvent.click(within(row('spec.pdf')).getByText('spec.pdf'));
+    fireEvent.keyDown(within(row('spec.pdf')).getByRole('textbox'), { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement).toBe(row('spec.pdf')));
+
+    fireEvent.click(within(row('spec.pdf')).getByText('spec.pdf'));
+    const input = within(row('spec.pdf')).getByRole('textbox');
+    typeInto(input, 'requirements');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await screen.findByRole('row', { name: 'requirements.pdf' });
+    await waitFor(() => expect(document.activeElement).toBe(row('requirements.pdf')));
+  });
+
   it('renames the open collection from its breadcrumb', async () => {
     await openEngineering();
     api.kb.renameKnowledgeBase.mockResolvedValue({});
@@ -857,6 +876,8 @@ describe('Knowledge base page — inside a collection', () => {
       expect(api.kb.deleteNode).toHaveBeenCalledWith({ nodeId: 'rec-spec', nodeType: 'record', rootKbId: 'kb-eng' }),
     );
     await waitFor(() => expect(queryRow('spec.pdf')).toBeNull());
+    // The keyboard goes on at the row that took its place.
+    await waitFor(() => expect(document.activeElement).toBe(row('notes.txt')));
   });
 
   it('searches inside the collection and clears the search on close', async () => {

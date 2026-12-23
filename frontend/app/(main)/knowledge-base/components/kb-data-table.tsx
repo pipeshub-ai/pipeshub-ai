@@ -1,7 +1,7 @@
 'use client';
 
 import { useDemoDataActive } from '@/app/(main)/workspace/connectors/demo-data/use-demo-data';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Box, Flex, Text, Button, VisuallyHidden } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { TableSkeleton } from '@/app/components/data-display/table-skeleton';
@@ -234,6 +234,7 @@ function KbDataTableBody({
   const handleDeleteConfirm = async () => {
     if (!itemToDelete) return;
     const { kbId, nodeType } = resolveDeleteTarget(itemToDelete);
+    keepFocusAt(itemToDelete);
 
     try {
       await deleteNode(itemToDelete.id, nodeType, kbId || undefined, refreshData);
@@ -260,6 +261,39 @@ function KbDataTableBody({
   const busy = isRefreshing || isLoading;
   const showSkeleton = busy && !(keepRows && items.length > 0);
   const reloading = busy && !showSkeleton;
+
+  // A rename or a delete reloads the list, which removes the focused row. The focus then goes to the same row, or to the one
+  // that took its place, so the keyboard does not start again at the top of the page.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const focusTarget = useRef<{ id: string; index: number } | null>(null);
+  const keepFocusAt = (item: TableItem) => {
+    focusTarget.current = { id: item.id, index: items.findIndex((row) => row.id === item.id) };
+  };
+  useEffect(() => {
+    const target = focusTarget.current;
+    const root = rootRef.current;
+    if (!target || !root || showSkeleton || deleteTarget) return;
+    if (document.activeElement !== document.body) {
+      if (!root.contains(document.activeElement)) focusTarget.current = null;
+      return;
+    }
+    const rows = Array.from(root.querySelectorAll<HTMLElement>('[data-kb-item]'));
+    const next = rows.find((row) => row.dataset.kbItem === target.id) ?? rows[Math.min(target.index, rows.length - 1)];
+    if (next?.dataset.kbItem) target.id = next.dataset.kbItem;
+    (next ?? root).focus({ preventScroll: true });
+  }, [showSkeleton, deleteTarget, items]);
+  const forgetFocusTarget = (e: React.FocusEvent) => {
+    const focused = e.target as HTMLElement;
+    if (!rootRef.current?.contains(focused) || focused === rootRef.current) return; // the delete dialog, or the list itself
+    if (focused.closest<HTMLElement>('[data-kb-item]')?.dataset.kbItem !== focusTarget.current?.id) focusTarget.current = null;
+  };
+  const renameKeepingFocus = onRename
+    ? (item: TableItem, newName: string) => {
+        keepFocusAt(item);
+        return onRename(item, newName);
+      }
+    : undefined;
+
   // The list keeps its header and shimmers its own body; the grid shimmers placeholder cards.
   if (showSkeleton && viewMode === 'grid') {
     return (
@@ -374,11 +408,15 @@ function KbDataTableBody({
   const emptyPageMore = items.length === 0 && !showSkeleton && pagination?.hasNext === true;
   return (
     <Flex
+      ref={rootRef}
+      tabIndex={-1}
+      onFocusCapture={forgetFocusTarget}
       direction="column"
       aria-busy={reloading || undefined}
       style={{
         flex: 1,
         overflow: 'hidden',
+        outline: 'none',
         background: 'linear-gradient(to bottom, var(--olive-2), var(--olive-1))',
         // Dimmed only once the reload takes long enough to notice
         opacity: reloading ? 0.6 : 1,
@@ -509,7 +547,7 @@ function KbDataTableBody({
           onItemClick={onItemClick}
           onPreview={onPreview}
           onGoToParent={hasSearchQuery || hasActiveFilters ? onGoToParent : undefined}
-          onRename={onRename}
+          onRename={renameKeepingFocus}
           onReindex={onReindex}
           onReplace={onReplace}
           onMove={onMove}
@@ -538,7 +576,7 @@ function KbDataTableBody({
           onItemClick={onItemClick}
           onPreview={onPreview}
           onGoToParent={hasSearchQuery || hasActiveFilters ? onGoToParent : undefined}
-          onRename={onRename}
+          onRename={renameKeepingFocus}
           onReindex={onReindex}
           onReplace={onReplace}
           onMove={onMove}

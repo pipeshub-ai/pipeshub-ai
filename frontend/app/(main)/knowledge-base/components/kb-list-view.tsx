@@ -546,6 +546,15 @@ function TableRow({
     }
   }, [isEditing]);
 
+  // The rename field is gone once the edit ends: the row takes the focus back, unless it moved elsewhere.
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    if (wasEditing.current && !isEditing && document.activeElement === document.body) {
+      rowRef.current?.focus({ preventScroll: true });
+    }
+    wasEditing.current = isEditing;
+  }, [isEditing]);
+
   // Tooltip only when the name is actually cut off.
   useEffect(() => {
     if (isEditing) return;
@@ -617,7 +626,8 @@ function TableRow({
 
   // Keyboard event handler
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (isEditing) return;
+    // A key on a button inside the row presses that button only.
+    if (isEditing || e.target !== e.currentTarget) return;
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       onSelect();
@@ -627,6 +637,7 @@ function TableRow({
   return (
     <Flex
       ref={rowRef}
+      data-kb-item={item.id}
       // kb-table-row: background eases on hover and the focus ring shows for the keyboard only
       className="kb-row-in kb-table-row table-row"
       align="center"

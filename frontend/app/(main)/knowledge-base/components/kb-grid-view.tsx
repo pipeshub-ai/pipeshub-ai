@@ -149,6 +149,15 @@ function GridCard({
     }
   }, [isEditing]);
 
+  // The rename field is gone once the edit ends: the card takes the focus back, unless it moved elsewhere.
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    if (wasEditing.current && !isEditing && document.activeElement === document.body) {
+      cardRef.current?.focus({ preventScroll: true });
+    }
+    wasEditing.current = isEditing;
+  }, [isEditing]);
+
   const startEditing = () => {
     const { baseName } = getNameParts(item.name);
     setEditValue(baseName);
@@ -222,6 +231,7 @@ function GridCard({
   return (
     <Flex
       ref={cardRef}
+      data-kb-item={item.id}
       className="kb-row-in"
       direction="column"
       gap="2"
