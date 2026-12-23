@@ -75,6 +75,8 @@ const FROM_1 = { recordIds: ['rec-1'], complete: true }
 describe("the harness's checks of a person's own answers", () => {
   let rows: Row[]
   let readable: string[]
+  /** Not theirs to open, but published to them. */
+  let published: string[]
   let removed: string[]
   /** Deleted, whether it is in the trash or gone: the access service says them apart from what is closed. */
   let trashed: string[]
@@ -87,6 +89,7 @@ describe("the harness's checks of a person's own answers", () => {
     chat = {}
     chatId = CHAT
     readable = []
+    published = []
     removed = []
     trashed = []
     accessStatus = 200
@@ -99,6 +102,7 @@ describe("the harness's checks of a person's own answers", () => {
       body: {
         accessible: (body.recordIds as string[]).filter((id) => readable.includes(id)),
         deleted: (body.recordIds as string[]).filter((id) => trashed.includes(id)),
+        published: (body.recordIds as string[]).filter((id) => published.includes(id)),
         accessibleUrls: [],
         unmatchedUrls: [],
       },
@@ -533,6 +537,24 @@ describe("the harness's checks of a person's own answers", () => {
       new OwnRunViews({ get: async () => null }, () => ownAnswerCheck(() => appConfig)).hidden(
         { runId, orgId: ORG, sessionId: CHAT, actorId: DANA, status: 'completed' } as HarnessRun,
       )
+
+    it('one made from a record published to them, its repeat too, while the publication holds; their next turn is told both', async () => {
+      const read = { recordIds: ['rec-1'], complete: true }
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: read, sourcesGiven: NONE, label: label(['rec-1']) }),
+        ask(3, 'again'),
+        answer(4, `Again: ${FACT}`, { sourcesRead: NONE, sourcesGiven: read, label: label([]) }),
+      ]
+      const nextTurn = () => senderHistoryCheck(() => appConfig)({ orgId: ORG, actorId: DANA, sessionId: CHAT })
+      published = ['rec-1']
+      expect(await shown(['run-2', 'run-4'])).to.deep.equal(['run-2', 'run-4'])
+      expect([await viewsHidden('run-2'), await viewsHidden('run-4')]).to.deep.equal([false, false])
+      expect((await nextTurn())?.withheld).to.equal(undefined)
+      published = []
+      expect(await shown(['run-2', 'run-4'])).to.deep.equal([])
+      expect((await nextTurn())?.withheld?.turns.map((t) => t.content)).to.deep.equal(['budget?', '', 'again', ''])
+    })
 
     it('only the runs whose answer the chat shows', async () => {
       readable = ['rec-2']

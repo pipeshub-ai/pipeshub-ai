@@ -488,7 +488,8 @@ export const workspaceOfPrincipal = (
     // Its own, and the skills it runs with, where an ordinary turn reads them.
     return (
       (principal.withheldKey !== undefined &&
-        workspaceId === withheldWorkspaceId(principal, principal.withheldKey)) ||
+        workspaceId ===
+          withheldWorkspaceId(principal, principal.withheldKey)) ||
       (principal.sessionRole !== 'collaborator' &&
         isSkillBundle(principal.sessionId, workspaceId))
     );
