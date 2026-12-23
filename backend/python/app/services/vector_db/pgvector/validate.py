@@ -3,9 +3,11 @@
 Binary quantisation keeps the sign of each dimension; how much ranking survives depends on the model. A space that has data is checked: sampled stored vectors are used as queries (each one's own point
 left out of both answers, so the query does not find itself), and the vector-index tier (the real statement, at the real rerank depth and
 settings) is compared with an exact scan of the same org. The verdict is stored per org and space (``space_checks``), so a restart
-or another process does not repeat the scan; it is repeated after ``check_recheck_s``, and a check that could not finish (no
-slot in the background pool, a timeout) waits ``check_backoff_s`` times the failed attempts before the next try. Below the floor
-(0.95) the space is served by a bounded path and flagged ``quantization`` (see ``dense.choose``).
+or another process does not repeat the scan; it is repeated after ``check_recheck_s``. A process claims a due check in that row
+before it scans (``claim``): of the processes that find it due at once, one runs it, and the claim holds ``check_backoff_s`` times
+the attempts since the last finished check, so a check that could not finish (no slot in the background pool, a timeout, a process
+that stopped) is not retried before then. Below the floor (0.95) the space is served by a bounded path and flagged ``quantization``
+(see ``dense.choose``).
 """
 
 from __future__ import annotations
@@ -34,10 +36,13 @@ _LOAD = ("/* pipeshub:pgvector.space_check_load */ SELECT recall, checked_at, ne
 _SAVE = ("/* pipeshub:pgvector.space_check_save */ INSERT INTO retrieval.space_checks (org_id, space_id, recall, samples, checked_at, attempts, next_try_at) "
          "VALUES ($1, $2, $3, $4, now(), 0, NULL) ON CONFLICT (org_id, space_id) DO UPDATE SET recall = EXCLUDED.recall, "
          "samples = EXCLUDED.samples, checked_at = EXCLUDED.checked_at, attempts = 0, next_try_at = NULL")
-_FAIL = ("/* pipeshub:pgvector.space_check_fail */ INSERT INTO retrieval.space_checks (org_id, space_id, attempts, next_try_at) "
-         "VALUES ($1, $2, 1, now() + make_interval(secs => $3)) ON CONFLICT (org_id, space_id) DO UPDATE SET "
-         "attempts = retrieval.space_checks.attempts + 1, "
-         "next_try_at = now() + make_interval(secs => $3 * (retrieval.space_checks.attempts + 1))")
+# The row lock of ON CONFLICT DO UPDATE serialises processes that claim at once; its WHERE is the ``due`` of ``load`` re-read on the
+# latest row, so the loser gets no row back.
+_CLAIM = ("/* pipeshub:pgvector.space_check_claim */ INSERT INTO retrieval.space_checks AS c (org_id, space_id, attempts, next_try_at) "
+          "VALUES ($1, $2, 1, now() + make_interval(secs => $3)) ON CONFLICT (org_id, space_id) DO UPDATE SET "
+          "attempts = c.attempts + 1, next_try_at = now() + make_interval(secs => $3 * (c.attempts + 1)) "
+          "WHERE (c.checked_at IS NULL OR c.checked_at < now() - make_interval(secs => $4)) AND (c.next_try_at IS NULL OR c.next_try_at <= now()) "
+          "RETURNING true")
 
 
 @dataclass(frozen=True)
@@ -71,19 +76,20 @@ async def save(db: KernelDB, org: str, space_id: int, recall: float, samples: in
     await db.run(write, write=True, idempotent=True, custom_plan=True)
 
 
-async def failed(db: KernelDB, t: Tuning, org: str, space_id: int) -> None:
-    """A check that could not finish: try again after ``check_backoff_s`` times the number of failed attempts."""
-    async def write(tx: Tx) -> None:
-        await tx.execute(_FAIL, org, space_id, t.check_backoff_s)
+async def claim(db: KernelDB, t: Tuning, org: str, space_id: int) -> bool:
+    """Claim the space's due check for this process: True when it is this process's to run, False when it is not due (another
+    process claimed it or stored a verdict). Raises when the claim cannot be written (a read-only connection): then do not check."""
+    async def write(tx: Tx) -> bool:
+        return bool(await tx.fetchval(_CLAIM, org, space_id, t.check_backoff_s, t.check_recheck_s))
 
-    await db.run(write, write=True, idempotent=True, custom_plan=True)
+    return await db.run(write, write=True, custom_plan=True)
 
 
 async def bit_recall(db: KernelDB, t: Tuning, org: str, collection_id: int, space_id: int, dim: int, metric: str,
                      *, samples: int | None = None, seed: int | None = None) -> float | None:
     """Mean recall of the vector-index tier against exact search over ``samples`` stored vectors used as queries (default
     ``validate_sample``), or None when the space holds no points. Takes a slot of the background pool (``Rejected`` when none is
-    free: the caller backs off)."""
+    free: the claim holds the back-off)."""
     rng = random.Random(seed)
     depth = t.rerank_depth(LEG)
 

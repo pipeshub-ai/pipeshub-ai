@@ -828,3 +828,73 @@ async def test_validating_a_space_takes_only_the_samples_the_leaf_can_afford(sea
     monkeypatch.setattr(reads, "count", count)
     assert await svc.validate_space("records", ORG) == 0.99
     assert got["samples"] == got["saved"] == validate.samples_for(svc._cfg.search, 40_000_000) == 5      # a big leaf: the least, not the default 50
+
+
+class _ChecksDB:
+    """The database behind a search process, as far as the quantisation check sees it: no verdict is stored yet, and the writes whose
+    tags are in ``refused`` fail as they do on a read-only connection."""
+
+    cfg = SimpleNamespace(pool_max=10)
+
+    def __init__(self, refused: set[str]) -> None:
+        self.refused, self.writes = refused, []
+
+    async def run(self, fn, **opts) -> object:
+        db = self
+
+        class Tx:
+            async def fetchrow(self, sql, *args) -> object:
+                return None if "space_check_load" in sql else await self.write(sql, *args)
+
+            async def write(self, sql, *args) -> object:
+                tag = sql.split("pipeshub:pgvector.", 1)[1].split(" ", 1)[0]
+                db.writes.append(tag)
+                if tag in db.refused:
+                    import asyncpg
+                    raise asyncpg.exceptions.ReadOnlySQLTransactionError("cannot execute INSERT in a read-only transaction")
+                return {"claimed": True}
+
+            execute = fetchval = write
+
+        return await fn(Tx())
+
+
+@pytest.fixture
+def checker(searcher, monkeypatch) -> tuple[PgVectorService, list, object]:
+    import dataclasses
+
+    from app.services.vector_db.pgvector import dense, validate
+    from app.services.vector_db.pgvector.visibility import Scope
+
+    svc, _ = searcher
+    svc._cfg = dataclasses.replace(svc._cfg, search=dataclasses.replace(svc._cfg.search, check_backoff_s=1.0))
+    scans = []
+
+    async def bit_recall(db, t, org, coll, space, dim, metric, *, samples=None, seed=None) -> float:
+        scans.append(space)
+        return 0.5                                                                  # below the floor
+
+    monkeypatch.setattr(validate, "bit_recall", bit_recall)
+    return svc, scans, dense.Query(ORG, 7, 5, 4, "cosine", "[1,0,0,0]", Scope(), 20)
+
+
+@pytest.mark.asyncio
+async def test_a_process_that_cannot_record_the_check_never_scans_and_backs_off_its_write(checker) -> None:
+    svc, scans, q = checker
+    svc._db = db = _ChecksDB({"space_check_claim", "space_check_save", "space_check_fail"})
+    for _ in range(3):                                                              # every verdict_ttl_s of a long-lived process
+        await svc._check_space(q, 5, 1_000)
+    assert scans == [] and len(db.writes) == 1                                      # no exact scan, and one refused write, not one a minute
+    await asyncio.sleep(1.05)                                                       # past check_backoff_s
+    await svc._check_space(q, 5, 1_000)
+    assert scans == [] and len(db.writes) == 2                                      # it tries to record again, and still never scans unrecorded
+
+
+@pytest.mark.asyncio
+async def test_a_verdict_that_cannot_be_saved_is_kept_by_the_process_and_not_checked_again(checker) -> None:
+    svc, scans, q = checker
+    svc._db = _ChecksDB({"space_check_save", "space_check_fail"})
+    for _ in range(3):
+        await svc._check_space(q, 5, 1_000)
+    assert scans == [5]                                                             # one check within the back-off, not one per minute
+    assert svc._bq[(ORG, 5)] is False                                               # its verdict (0.5, below the floor) serves this process

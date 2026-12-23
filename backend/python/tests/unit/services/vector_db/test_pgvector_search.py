@@ -339,7 +339,7 @@ def test_every_statement_of_the_dense_path_pins_the_org_the_collection_and_the_s
     for sql in (validate._BOUNDS, validate._NEXT):
         assert "p.org_id = $1 AND p.collection_id = $2 AND p.space_id = $3" in sql
     assert "m.org_id = $1" in dense.exact_sql(query()) and "m.collection_id = $2" in dense.exact_sql(query())     # the membership probe too
-    for sql in (validate._LOAD, validate._SAVE, validate._FAIL):
+    for sql in (validate._LOAD, validate._SAVE, validate._CLAIM):
         assert "org_id" in sql and "$1" in sql
 
 

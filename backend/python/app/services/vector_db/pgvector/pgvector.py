@@ -86,6 +86,7 @@ from app.services.vector_db.pgvector.visibility import Scope, scope_of
 from app.services.vector_db.storage_layout import refuse_unsupported
 from app.utils.error_class import error_text
 from app.utils.logger import create_logger
+from app.utils.logging_fields import log_once
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -172,6 +173,9 @@ class PgVectorService(IVectorDBService):
         self._sampler: Sampler | None = None
         self._bq: dict[tuple[str, int], bool] = {}        # (org, space): does bit HNSW + rerank pass its recall check? Absent: not checked yet
         self._bq_at: dict[tuple[str, int], float] = {}    # when this process last read (or started reading) the stored verdict
+        # (org, space): until when (monotonic) this process does not claim a check, because it could not write the claim or the verdict,
+        # and the verdict it found but could not store (None: the stored one serves)
+        self._held: dict[tuple[str, int], tuple[float, float | None]] = {}
         self._checks: set[asyncio.Task] = set()
         self._own_placement = False                        # connect() made the policy (it holds this connection's database), so disconnect() drops it
         self._lifecycle = asyncio.Lock()                   # one connect or disconnect at a time: two connects must not both acquire the runtime
@@ -735,29 +739,48 @@ class PgVectorService(IVectorDBService):
     async def _check_space(self, q: dense.Query, space_id: int, rows: int) -> None:
         t = self._cfg.search
         key = (q.org, space_id)
+        until, own = self._held.get(key, (float("-inf"), None))
+        held = time.monotonic() < until
         try:
             with org_scope(q.org):
                 stored = await validate.load(self._db, t, q.org, space_id)
-                if stored.recall is not None:
-                    self._bq[key] = stored.recall >= t.validate_floor
-                if not stored.due:
+                recall = own if held and own is not None else stored.recall
+                if recall is not None:
+                    self._bq[key] = recall >= t.validate_floor
+                if held or not stored.due:
+                    return
+                try:
+                    if not await validate.claim(self._db, t, q.org, space_id):
+                        return                                             # another process runs it, or stored a verdict
+                except (DbError, asyncpg.PostgresError) as e:
+                    self._hold(key, None, e)                               # a scan nobody can record would be repeated by every process
                     return
                 try:
                     samples = validate.samples_for(t, rows)
                     mean = await validate.bit_recall(self._db, t, q.org, q.collection_id, space_id, q.dim, q.metric, samples=samples)
                 except (dense.Rejected, DbError):
-                    await validate.failed(self._db, t, q.org, space_id)       # no slot or no time: not again before the back-off
-                    return
+                    return                                                 # no slot or no time: the claim holds the back-off
                 if mean is None:
                     return
-                await validate.save(self._db, q.org, space_id, mean, samples)
+                self._bq[key] = mean >= t.validate_floor
+                if mean < t.validate_floor:
+                    logger.warning("bit HNSW + rerank finds %.3f of the exact neighbours in this embedding space (floor %.2f): "
+                                   "searches above the exact-scan size are served by a bounded path and flagged", mean, t.validate_floor)
+                try:
+                    await validate.save(self._db, q.org, space_id, mean, samples)
+                except (DbError, asyncpg.PostgresError) as e:
+                    self._hold(key, mean, e)
         except Exception:
             logger.exception("bit-quantisation check failed; the stored verdict, or the vector index, keeps serving this space")
-            return
-        self._bq[key] = mean >= t.validate_floor
-        if mean < t.validate_floor:
-            logger.warning("bit HNSW + rerank finds %.3f of the exact neighbours in this embedding space (floor %.2f): "
-                           "searches above the exact-scan size are served by a bounded path and flagged", mean, t.validate_floor)
+
+    def _hold(self, key: tuple[str, int], recall: float | None, error: BaseException) -> None:
+        """This process could not write the check's claim or verdict: it keeps ``recall`` (None: the stored verdict) and claims no
+        check for ``check_backoff_s``, instead of scanning again at every verdict read."""
+        backoff = self._cfg.search.check_backoff_s
+        self._held[key] = (time.monotonic() + backoff, recall)
+        if log_once("pgvector.space_check.unrecorded"):
+            logger.warning("pgvector: this process cannot record the quantisation check (%s); it runs no check for %.0f s and %s serves",
+                           type(error).__name__, backoff, "its own verdict" if recall is not None else "the stored verdict")
 
     async def _count_points(self, org: str, collection_id: int, space_id: int) -> int:
         """The org's live points of the collection and space (how many samples the check can afford)."""
