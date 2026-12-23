@@ -228,3 +228,59 @@ def test_running_out_of_memory_in_a_reader_fails_the_deck_instead_of_skipping_th
     _diagram(slide, _data(["<a:r><a:t>Node</a:t></a:r>"]))
     with pytest.raises(Exception, match="(?i)memory|failed"):
         _texts(prs)
+
+
+def test_a_chart_with_many_long_series_keeps_its_header_inside_one_block(caplog: pytest.LogCaptureFixture) -> None:
+    """Worst case for the header every block repeats: the longest title, axis titles and series names, and more series
+    than the cap. The series past the cap are dropped, with one counts-only line."""
+    import logging
+
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+
+    from app.modules.parsers.pptx import chart_smartart
+    from tests.support.log_capture import assert_not_logged, logged_line
+
+    prs, slide = _deck()
+    data = CategoryChartData(number_format="0")
+    data.categories = [f"c{i}" for i in range(50)]
+    for s in range(20):
+        data.add_series(f"SER{s:02d}" + "s" * 200, range(50))
+    chart = slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, 0, 0, 3000000, 2000000, data).chart
+    chart.has_title = True
+    chart.chart_title.text_frame.text = "TITLE" + "t" * 200
+    chart.category_axis.axis_title.text_frame.text = "CAT" + "a" * 200
+    chart.value_axis.axis_title.text_frame.text = "VAL" + "v" * 200
+    with caplog.at_level(logging.INFO, logger=chart_smartart.__name__):
+        blocks = chart_smartart.chart_text(chart, 7)
+    heads = {"\n".join(block.split("\n")[:4]) for block in blocks}
+    assert len(heads) == 1
+    [head] = heads
+    assert len(head) <= chart_smartart.CHART_BLOCK_CHARS, len(head)
+    header = head.split("\n")[2]
+    assert header.count(" | ") == chart_smartart.MAX_CHART_SERIES  # the category column and MAX_CHART_SERIES series
+    assert "| SER00" in header and f"| SER{chart_smartart.MAX_CHART_SERIES - 1:02d}" in header
+    assert f"SER{chart_smartart.MAX_CHART_SERIES:02d}" not in "\n".join(blocks)
+    line = logged_line(caplog.records, logging.INFO, "pptx.chart_series_capped")
+    assert (line.slide_number, line.series_count, line.kept_count) == (7, 20, chart_smartart.MAX_CHART_SERIES)
+    assert_not_logged(caplog.records, "SER0", "TITLE")
+
+
+def test_a_combo_of_many_plot_types_keeps_its_chart_line_short() -> None:
+    import copy
+
+    from app.modules.parsers.pptx.chart_smartart import CHART_BLOCK_CHARS, MAX_CHART_LABEL_CHARS, chart_text
+
+    prs, slide = _deck()
+    chart = _chart(slide)
+    chart.has_title = True
+    chart.chart_title.text_frame.text = "TITLE" + "t" * 200
+    plot = chart._chartSpace.chart.plotArea.xpath("./c:barChart")[0]
+    for tag in UNCLASSED:
+        clone = copy.deepcopy(plot)
+        clone.tag = f"{{{_C}}}{tag}"
+        plot.addnext(clone)
+    blocks = chart_text(chart, 1)
+    first = blocks[0].split("\n")[0]
+    assert len(first) == 2 * MAX_CHART_LABEL_CHARS and first.endswith("…"), first
+    assert all(len(block.split("\n| c")[0]) <= CHART_BLOCK_CHARS for block in blocks)

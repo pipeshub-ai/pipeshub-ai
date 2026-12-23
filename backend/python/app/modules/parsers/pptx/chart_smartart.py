@@ -45,6 +45,10 @@ MAX_CHART_ROWS = 2_000
 CHART_BLOCK_CHARS = 600
 # A title, axis title or series name past this is cut, so the header every block repeats stays well inside a block.
 MAX_CHART_LABEL_CHARS = 80
+# Series past this are dropped (one counts-only line says so), and header cells are cut to share what the chart's lines
+# leave of a block, so the header every block repeats always fits one block. shortcut: a wider chart loses series;
+# split it into column groups, each with its own header, if wide charts turn out to matter.
+MAX_CHART_SERIES = 8
 MAX_DIAGRAM_NODES = 2_000
 MAX_DIAGRAM_CHARS = 20_000
 MAX_DIAGRAM_NODE_CHARS = 1_000
@@ -155,9 +159,15 @@ def chart_text(chart: Any, slide_number: int) -> list[str]:  # noqa: ANN401 - a 
     date1904 = bool(chart.element.date_1904)
     kinds = " + ".join(dict.fromkeys(_kind(x_chart, plot) for x_chart, plot in plots))
     title = _cut(MsPowerpointDocumentBackend._chart_title_text(chart) or "", MAX_CHART_LABEL_CHARS)
-    first = f"Chart: {title} ({kinds})" if title else f"Chart ({kinds})"
+    first = _cut(f"Chart: {title} ({kinds})" if title else f"Chart ({kinds})", 2 * MAX_CHART_LABEL_CHARS)
     category_plots = [x for x, _ in plots if etree.QName(x).localname not in _XY_PLOTS]
     xy_plots = [x for x, _ in plots if etree.QName(x).localname in _XY_PLOTS]
+    series = sum(len(_xp(x, "./c:ser")) for x in category_plots)
+    if series > MAX_CHART_SERIES:
+        logger.info(
+            "pptx.chart_series_capped",
+            extra={"slide_number": slide_number, "series_count": series, "kept_count": MAX_CHART_SERIES},
+        )
     blocks: list[str] = []
     remaining, declared = MAX_CHART_ROWS, 0
     for kind_plots, table in ((category_plots, _category_table), (xy_plots, _xy_table)):
@@ -229,7 +239,7 @@ def _category_table(
     names, columns = [], []
     for x in plots:
         axis_format = next((f for f in map(_axis_format, _axes(chart, x, "c:valAx")) if f), None)
-        for ser in _xp(x, "./c:ser"):
+        for ser in _xp(x, "./c:ser")[:MAX_CHART_SERIES - len(names)]:
             names.append(_series_name(ser, len(names)))
             values, declared = _values(ser, "c:val", x, axis_format, date1904=date1904, limit=limit)
             columns.append(values)
@@ -358,14 +368,18 @@ def _xy_table(
     return _axis_line(("X", "Y"), titles), header, rows, total
 
 
-def _markdown_line(cells: list[str]) -> str:
-    return "| " + " | ".join(str(c).replace("|", "\\|").replace("\n", " ") for c in cells) + " |"
+def _markdown_line(cells: list[str], cell_chars: int | None = None) -> str:
+    escaped = (str(c).replace("|", "\\|").replace("\n", " ") for c in cells)
+    return "| " + " | ".join(_cut(c, cell_chars) if cell_chars else c for c in escaped) + " |"
 
 
 def _blocks(lead: list[str], header: list[str], rows: list[list[str]]) -> list[str]:
     """The table cut into blocks of at most ``CHART_BLOCK_CHARS`` (one row at least), each led by the chart's lines
     and the header row."""
-    head = "\n".join([*(line for line in lead if line), _markdown_line(header), _markdown_line(["---"] * len(header))])
+    lead_text = "\n".join(line for line in lead if line)
+    # The header row and separator take 9 characters a column and 4 more with their line breaks; cells share the rest.
+    cell_chars = max((CHART_BLOCK_CHARS - len(lead_text) - 9 * len(header) - 4) // len(header), 1)
+    head = "\n".join([lead_text, _markdown_line(header, cell_chars), _markdown_line(["---"] * len(header))])
     blocks, current, size = [], [], len(head)
     for row in rows:
         line = _markdown_line(row)
