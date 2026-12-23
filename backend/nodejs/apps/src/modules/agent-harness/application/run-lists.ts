@@ -24,6 +24,7 @@ import type { ChatTitleReader } from '../ports/chat-titles';
 import type { SessionExecutionScope } from '../ports/chat-session-repository';
 import type { ConversationSeenMarks, RunLists } from '../ports/run-lists';
 import type { ErasureJobStore } from '../ports/session-erasure';
+import type { OwnRunViews } from './own-answers';
 import type { RunInputSeal } from './run-input-seal';
 import type { SessionRunService } from './session-run-service';
 
@@ -83,6 +84,8 @@ export interface RunListServiceDeps {
   names?: { agents?: AgentNameReader | null; chats?: ChatTitleReader | null };
   /** Opens a job's sealed goal for its title (UI-B5, UIP2-FU-1); absent: jobs list without titles. */
   inputs?: Pick<RunInputSeal, 'open'>;
+  /** Whose jobs' titles are left out: a request whose answer its chat hides now; absent: none. */
+  ownRuns?: Pick<OwnRunViews, 'hiddenAmong'>;
   /**
    * The conversations deleted for erasure (E7): their runs stay stored until erased and would open only to a 410,
    * so the list leaves them out. Absent: nothing is left out.
@@ -213,9 +216,13 @@ export class RunListService {
     const inputs = this.deps.inputs;
     const titles = new Map<string, string>();
     if (inputs === undefined) return titles;
+    const jobs = runs.filter(
+      (run) => run.parent !== undefined && run.input != null,
+    );
+    const hidden = await this.deps.ownRuns?.hiddenAmong(jobs);
     await Promise.all(
-      runs
-        .filter((run) => run.parent !== undefined && run.input != null)
+      jobs
+        .filter((run) => hidden?.has(run.runId) !== true)
         .map(async (run) => {
           try {
             const title = jobTitle((await inputs.open(run)).input?.query);

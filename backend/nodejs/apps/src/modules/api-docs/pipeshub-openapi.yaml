@@ -94640,8 +94640,11 @@ paths:
         The run's saved parts (an engine's task, approvals and child runs among
         them), its engine progress lines, approvals with what became of them,
         its child runs with what their workspace merge did, and its spend from
-        the budget ledger. A child run is read from its own stream. Only the
-        session's owner; anyone else gets 404.
+        the budget ledger. A child run is read from its own stream. Once the
+        run has ended it shows no more than the conversation does: only how it
+        ended when the conversation hides its answer, and no result of a call
+        that read a source the caller can't open now. Only the session's
+        owner; anyone else gets 404.
       operationId: getChatHarnessRunTimeline
       security:
         - bearerAuth: []
@@ -95189,7 +95192,8 @@ paths:
         under a folder, with their sizes and modes; never their content. Engine
         plug-in paths are listed with `hidden`, since engines never see them. At
         most 5,000 entries; the rest are counted in `omitted`. Only the session's
-        owner; org and user come from the credential.
+        owner. A file written by a run whose answer the chat hides from them is
+        left out, as it is by the content, archive and diff routes; org and user come from the credential.
       operationId: getChatHarnessWorkspaceFiles
       security:
         - bearerAuth: []
@@ -96197,8 +96201,11 @@ paths:
         The run's saved parts (an engine's task, approvals and child runs among
         them), its engine progress lines, approvals with what became of them,
         its child runs with what their workspace merge did, and its spend from
-        the budget ledger. A child run is read from its own stream. Only the
-        session's owner; anyone else gets 404.
+        the budget ledger. A child run is read from its own stream. Once the
+        run has ended it shows no more than the conversation does: only how it
+        ended when the conversation hides its answer, and no result of a call
+        that read a source the caller can't open now. Only the session's
+        owner; anyone else gets 404.
       operationId: getAgentHarnessRunTimeline
       security:
         - bearerAuth: []
@@ -96594,7 +96601,8 @@ paths:
         under a folder, with their sizes and modes; never their content. Engine
         plug-in paths are listed with `hidden`, since engines never see them. At
         most 5,000 entries; the rest are counted in `omitted`. Only the session's
-        owner; org and user come from the credential.
+        owner. A file written by a run whose answer the chat hides from them is
+        left out, as it is by the content, archive and diff routes; org and user come from the credential.
       operationId: getAgentHarnessWorkspaceFiles
       security:
         - bearerAuth: []

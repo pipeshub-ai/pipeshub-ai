@@ -204,3 +204,5 @@ export const AGENT_HARNESS_ADMITTED_HISTORY_CHECK =
 /** The conversation module's check of what a turn's model may be given of the chat's earlier turns (`SenderHistoryCheck`). */
 export const AGENT_HARNESS_SENDER_HISTORY_CHECK =
   'AgentHarnessSenderHistoryCheck';
+/** The conversation module's check of which of a person's own answers their chat shows them now (`OwnAnswerCheck`). */
+export const AGENT_HARNESS_OWN_ANSWER_CHECK = 'AgentHarnessOwnAnswerCheck';

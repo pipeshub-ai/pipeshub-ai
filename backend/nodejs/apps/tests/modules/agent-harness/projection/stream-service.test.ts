@@ -96,6 +96,8 @@ class World {
   /** Events handed again to a Node that had them: at most its last one, a read (the reader's erasure check). */
   eventsReread = 0;
   storeReads = 0;
+  /** Whether the chat hides the run's answer from its actor now; asked once per stream of an ended run. */
+  readonly hidden = sinon.stub().resolves(false);
   /** The session was erased: every event of the run is a tombstone. */
   erased = false;
   /** A stream service over the same journal, tail and bus that has read nothing yet: another Node. */
@@ -161,6 +163,7 @@ class World {
         logger: this.log.logger,
         sharedCitations: new SharedCitationService(this.records, this.log.logger),
         sharedArtifacts: new SharedArtifactService(this.artifacts, this.log.logger),
+        ownRuns: { hidden: this.hidden },
       });
     };
     this.service = this.anotherNode();
@@ -664,6 +667,97 @@ describe('agent-harness projection: RunStreamService', () => {
     expect(sink.body).to.not.include('record:art-q3');
     expect(sink.body).to.include('::artifact_unavailable');
   });
+  describe('a finished run replayed to its actor shows no more than their chat does', () => {
+    const ANSWER = 'You get 25 days of paid leave a year.';
+    const open = (world: World, sink: Sink, status: string, lastEventId?: string) =>
+      world.service.open(
+        {
+          run: { ...world.run, status } as HarnessRun,
+          audience: 'owner',
+          title: world.journal.query,
+          authorization: 'Bearer owner',
+          ...(lastEventId !== undefined ? { lastEventId } : {}),
+        },
+        sink,
+      );
+
+    it('the chat hides its answer: the stream only says that it ran and ended', async () => {
+      const world = new World('agent_quick_tool_call');
+      for (const recorded of world.journal.live) world.bus.publish(recorded.frame);
+      world.commit(Number.MAX_SAFE_INTEGER);
+      world.hidden.resolves(true);
+      const sink = new Sink();
+
+      await open(world, sink, 'completed').done;
+
+      const types = sink.frames().map((f) => f.type);
+      expect(types[0]).to.equal('RUN_STARTED');
+      expect(types.at(-1)).to.equal('RUN_FINISHED');
+      expect(types.filter((type) => /^(TEXT_MESSAGE_CONTENT|TOOL_CALL|REASONING)/.test(type))).to.deep.equal([]);
+      expect(sink.body).to.not.include(ANSWER);
+      expect(sink.body).to.not.include('25 days');
+      expect(world.hidden.calledOnce).to.equal(true);
+    });
+
+    it('nor does a tab that reconnects after its answer was hidden', async () => {
+      const world = new World('agent_quick_tool_call', 4);
+      const first = new Sink();
+      const tab = open(world, first, 'running');
+      const cut = world.journal.live.findIndex((d) => d.frame.kind === 'text_delta') + 1;
+      world.commit(world.journal.live[cut - 1]!.afterSeq);
+      await settle();
+      for (const d of world.journal.live.slice(0, cut)) world.bus.publish(d.frame);
+      await settle();
+      tab.close();
+      const lastId = parseSse(first.body).at(-1)!.id!;
+      for (const d of world.journal.live.slice(cut)) world.bus.publish(d.frame);
+      world.commit(Number.MAX_SAFE_INTEGER);
+      world.hidden.resolves(true);
+      const second = new Sink();
+
+      await open(world, second, 'completed', lastId).done;
+
+      expect(text(second.frames())).to.equal('');
+      expect(second.body).to.not.include('paid leave a year');
+    });
+
+    it('the chat shows its answer: the replay is unchanged', async () => {
+      const world = new World('agent_quick_tool_call');
+      world.commit(Number.MAX_SAFE_INTEGER);
+      const sink = new Sink();
+      await open(world, sink, 'completed').done;
+      expect(sink.body).to.include('25 days');
+      expect(world.hidden.calledOnce).to.equal(true);
+    });
+
+    it('a run still going streams its answer; it is asked about once, when it has ended', async () => {
+      const world = new World('agent_quick_tool_call');
+      world.hidden.resolves(false);
+      const sink = new Sink();
+      const handle = open(world, sink, 'running');
+      await world.runWorker();
+      await handle.done;
+      expect(text(sink.frames())).to.equal(ANSWER);
+      expect(world.hidden.calledOnce).to.equal(true);
+      expect((world.hidden.firstCall.args[0] as HarnessRun).status).to.equal('completed');
+    });
+
+    it('a source lost while it ran: from its end on nothing of the answer is sent, nor replayed from what the bus kept', async () => {
+      const world = new World('agent_quick_tool_call');
+      world.hidden.resolves(true);
+      const sink = new Sink();
+      const handle = open(world, sink, 'running');
+      await settle();
+      world.commit(Number.MAX_SAFE_INTEGER);
+      await handle.done;
+      for (const d of world.journal.live) world.bus.publish(d.frame);
+      await settle();
+      expect(sink.frames().at(-1)!.type).to.equal('RUN_FINISHED');
+      expect(sink.body).to.not.include('25 days');
+      expect(world.hidden.calledOnce).to.equal(true);
+    });
+  });
+
   describe('C-6: one citation check per shared subscription, with the viewer\'s credential', () => {
     const cited = [recordCitation('rec-open', 1), recordCitation('rec-closed', 2), webCitation(3)];
     const shared = (world: World, extra: Record<string, unknown> = {}) => ({

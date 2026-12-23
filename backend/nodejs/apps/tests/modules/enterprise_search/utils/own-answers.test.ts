@@ -5,10 +5,15 @@ import { setConversationRepository } from '../../../../src/libs/repositories/con
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
-import { senderHistoryCheck } from '../../../../src/modules/enterprise_search/utils/own-answers'
+import { ownAnswerCheck, senderHistoryCheck } from '../../../../src/modules/enterprise_search/utils/own-answers'
+import { OwnRunViews } from '../../../../src/modules/agent-harness/application/own-answers'
+import type { HarnessRun } from '../../../../src/modules/agent-harness/domain/execution'
 import { FakeAIBackend } from '../controller/chat-test-harness'
 
-/** Which of a person's own earlier answers a new turn's model may be given, by the verdict the chat shows them. */
+/**
+ * The two checks the agent harness asks about a person's own answers: which earlier answers a new turn's model may be
+ * given, and whether a finished run's answer still shows. Both by the verdict the chat itself shows them.
+ */
 
 const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa'
 const OTHER_ORG = 'aaaaaaaaaaaaaaaaaaaaaaab'
@@ -44,7 +49,7 @@ const ask = (seq: number, content: string, over: Record<string, unknown> = {}) =
 const answer = (seq: number, content: string, over: Record<string, unknown> = {}) =>
   row(seq, 'bot_response', content, { runId: `run-${String(seq)}`, ...over })
 
-describe("the harness's check of a person's own answers", () => {
+describe("the harness's checks of a person's own answers", () => {
   let rows: Row[]
   let readable: string[]
   let removed: string[]
@@ -336,6 +341,108 @@ describe("the harness's check of a person's own answers", () => {
       rows = [ask(1, 'budget?'), answer(2, FACT, { citations: [cite('rec-1')] })]
       expect(await history({ orgId: OTHER_ORG })).to.equal(null)
       expect(await history({ actorId: CAROL })).to.equal(null)
+    })
+  })
+
+  describe("whether a finished run's answer still shows", () => {
+    const verdicts = (runIds: string[], over: Record<string, unknown> = {}) =>
+      ownAnswerCheck(() => appConfig)({
+        orgId: ORG,
+        userId: DANA,
+        answers: runIds.map((runId) => ({ sessionId: CHAT, runId, agentChat: false })),
+        ...over,
+      })
+    const shown = async (runIds: string[], over: Record<string, unknown> = {}) => [...(await verdicts(runIds, over)).shown]
+
+    /** What every view of the run asks before it shows it: its stream, a reloaded one too, timeline, activity and steps. */
+    const viewsHidden = (runId: string) =>
+      new OwnRunViews({ get: async () => null }, () => ownAnswerCheck(() => appConfig)).hidden(
+        { runId, orgId: ORG, sessionId: CHAT, actorId: DANA, status: 'completed' } as HarnessRun,
+      )
+
+    it('only the runs whose answer the chat shows', async () => {
+      readable = ['rec-2']
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, { citations: [cite('rec-1')] }),
+        ask(3, 'launch date?'),
+        answer(4, 'The launch is on 3 May.', { citations: [cite('rec-2')] }),
+      ]
+      expect(await shown(['run-2', 'run-4'])).to.deep.equal(['run-4'])
+    })
+
+    it('not a run with no answer in the chat, one removed from it, or one of another org', async () => {
+      rows = [ask(1, 'hello'), answer(2, 'Hello Dana.'), answer(4, 'Gone.', { removedAt: new Date(5) })]
+      expect(await shown(['run-2', 'run-4', 'run-9'])).to.deep.equal(['run-2'])
+      expect(await shown(['run-2'], { orgId: OTHER_ORG })).to.deep.equal([])
+      expect([...(await verdicts(['run-2', 'run-4', 'run-9'])).absent]).to.deep.equal(['run-4', 'run-9'])
+    })
+
+    it('a deleted source hides it as a lost one does, before its text is removed and after', async () => {
+      rows = [ask(1, 'budget?'), answer(2, FACT, { citations: [cite('rec-1')] })]
+      expect(await shown(['run-2'])).to.deep.equal([])
+      removed = ['rec-1']
+      rows = [ask(1, 'budget?'), answer(2, '', { sourceRemoved: true, sourcesRead: { recordIds: ['rec-1'], complete: true } })]
+      const after = await verdicts(['run-2'])
+      expect([[...after.shown], [...after.absent]]).to.deep.equal([[], []])
+      expect(await viewsHidden('run-2')).to.equal(true)
+    })
+
+    it('a source in the trash hides it, and what was made from it, as a lost one does; restored, both show', async () => {
+      const given = { recordIds: ['rec-1'], complete: true }
+      const none = { recordIds: [], complete: true }
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: given, sourcesGiven: none }),
+        ask(3, 'again'),
+        answer(4, `Again: ${FACT}`, { sourcesRead: none, sourcesGiven: given }),
+      ]
+      trashed = ['rec-1']
+      expect(await shown(['run-2', 'run-4'])).to.deep.equal([])
+      expect([await viewsHidden('run-2'), await viewsHidden('run-4')]).to.deep.equal([true, true])
+      trashed = []
+      readable = ['rec-1']
+      expect(await shown(['run-2', 'run-4'])).to.deep.equal(['run-2', 'run-4'])
+      expect([await viewsHidden('run-2'), await viewsHidden('run-4')]).to.deep.equal([false, false])
+    })
+
+    it('an answer made from an earlier one follows it, however many answers lie between', async () => {
+      const given = { recordIds: ['rec-1'], complete: true }
+      const none = { recordIds: [], complete: true }
+      rows = [
+        ask(1, 'budget?'),
+        answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: given, sourcesGiven: none }),
+        ask(3, 'again'),
+        answer(4, `Again: ${FACT}`, { sourcesRead: none, sourcesGiven: given }),
+        ask(5, 'and again'),
+        answer(6, `Once more: ${FACT}`, { sourcesRead: none, sourcesGiven: given }),
+        ask(7, 'hello'),
+        answer(8, 'Hello Dana.', { sourcesRead: none, sourcesGiven: none }),
+      ]
+      expect(await shown(['run-2', 'run-4', 'run-6', 'run-8'])).to.deep.equal(['run-8'])
+      readable = ['rec-1']
+      expect(await shown(['run-2', 'run-4', 'run-6', 'run-8'])).to.have.length(4)
+    })
+
+    it('an answer from before that was kept: hidden once one before it is, and only then', async () => {
+      rows = [
+        ask(1, 'hello'),
+        answer(2, 'Hello Dana.'),
+        ask(3, 'budget?'),
+        answer(4, FACT, { citations: [cite('rec-1')] }),
+        ask(5, 'again'),
+        answer(6, `Again: ${FACT}`),
+      ]
+      expect(await shown(['run-2', 'run-4', 'run-6'])).to.deep.equal(['run-2'])
+      readable = ['rec-1']
+      expect(await shown(['run-2', 'run-4', 'run-6'])).to.have.length(3)
+    })
+
+    it('none that a failed check could not confirm', async () => {
+      accessStatus = 500
+      readable = ['rec-1']
+      rows = [ask(1, 'budget?'), answer(2, FACT, { citations: [cite('rec-1')] })]
+      expect(await shown(['run-2'])).to.deep.equal([])
     })
   })
 })

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
+import type { OwnAnswerCheck } from '../../agent-harness/application/own-answers';
 import type { SenderHistoryCheck } from '../../agent-harness/application/sender-history';
 import { historySender } from '../../agent-harness/domain/session-audience';
 import {
@@ -16,14 +17,16 @@ import {
   leftOutOfHistory,
   newReadable,
   redactMessagesFor,
+  redactWithTurns,
   sourcesGivenBy,
   viewerOf,
   type ViewerMessage,
 } from './viewer-redaction';
 
 /**
- * What the agent harness asks of the conversation module about a person's own answers: which earlier ones a new turn's
- * model may be given, by the verdict their chat shows them.
+ * Two checks the agent harness asks of the conversation module about a person's own answers, both by the verdict their
+ * chat shows them: which earlier answers a new turn's model may be given, and whether a finished run's answer still
+ * shows, which its run views then follow.
  */
 
 type Row = IMessage & {
@@ -189,3 +192,69 @@ function beforeTurnOf(rows: Row[], leaving: string | undefined): Row[] {
   while (from > 0 && rows[from]?.messageType !== 'user_query') from -= 1;
   return rows.slice(0, from);
 }
+
+/**
+ * Which of a person's own finished runs' answers their chat shows them now (`OwnAnswerCheck`), each judged with its
+ * turn as a read of the chat judges it. An answer a removed source took its text from is not shown either: the chat has
+ * nothing of it left to show, while the run's live frames may still be kept.
+ */
+export const ownAnswerCheck =
+  (appConfig: () => AppConfig): OwnAnswerCheck =>
+  async ({ orgId, userId, answers }) => {
+    const repo = getConversationRepository();
+    const runIds = new Set(answers.map((answer) => answer.runId));
+    const labels = await repo.listMessagesOfRuns(
+      orgId,
+      [...new Set(answers.map((answer) => answer.sessionId))],
+      [...runIds],
+    );
+    const agentChats = new Set(
+      answers.filter((a) => a.agentChat).map((a) => a.sessionId),
+    );
+    const present = labels.filter(
+      (row) =>
+        row.runId !== undefined &&
+        runIds.has(row.runId) &&
+        row.removedAt == null &&
+        row.seq !== undefined,
+    );
+    const absent = new Set(runIds);
+    for (const { runId } of present)
+      if (runId !== undefined) absent.delete(runId);
+    const found = await Promise.all(
+      present.map(async (row) => {
+        const [read] = await repo.listMessages(row.sessionId, {
+          orgId,
+          maxSeq: row.seq,
+          order: 'desc',
+          limit: 1,
+          withCitations: true,
+        });
+        return read !== undefined && read.dto._id === String(row._id)
+          ? [read.dto]
+          : [];
+      }),
+    );
+    const rows = found
+      .flat()
+      .filter(
+        (row) => (row as { sourceRemoved?: unknown }).sourceRemoved !== true,
+      );
+    const known = newReadable();
+    const viewer = viewerOf(userId, orgId);
+    const shown = new Set<string>();
+    for (const agentChat of [false, true]) {
+      const seen = await redactWithTurns(
+        appConfig(),
+        viewer,
+        rows.filter((row) => agentChats.has(row.sessionId) === agentChat),
+        () => userId,
+        { known, ...(agentChat && { agentChat }) },
+      );
+      for (const row of seen) {
+        if (row.runId !== undefined && !isHidden(row as unknown as Row))
+          shown.add(row.runId);
+      }
+    }
+    return { shown, absent };
+  };

@@ -10,7 +10,7 @@ import type { SessionRunService } from '../application/session-run-service';
 import type { ExecutionStore } from '../ports/execution-store';
 import type { ErasureJobStore } from '../ports/session-erasure';
 import type { RunLists } from '../ports/run-lists';
-import type { HarnessBinder } from './context';
+import { ownRunViewsOf, type HarnessBinder } from './context';
 import {
   AGENT_HARNESS_CONVERSATION_GRANTS,
   AGENT_HARNESS_EXECUTION_SERVICE,
@@ -50,6 +50,7 @@ export const bindRunLists: HarnessBinder = ({
             seen: dependencies.seenMarks ?? conversationSeenMarks(),
             access: sessionRuns(),
             inputs: journal.runInput,
+            ownRuns: ownRunViewsOf(context.container),
             mayWatch: maySharedWatch,
             ...(names !== undefined
               ? { names: { chats: names.chats, agents: names.agents ?? null } }
@@ -82,6 +83,7 @@ export const bindRunLists: HarnessBinder = ({
               AGENT_HARNESS_EXECUTION_STORE,
             ),
             inputs: journal.runInput,
+            ownRuns: ownRunViewsOf(context.container),
             ...(context.container.isBound(AGENT_HARNESS_RUN_TIMELINES)
               ? {
                   timelines: context.container.get<RunTimelineService>(
