@@ -60,6 +60,55 @@ describe('the project Files card after an upload', () => {
   });
 });
 
+describe('a list that lags behind the upload', () => {
+  it('is read again until it has the new file, and then left alone', async () => {
+    vi.useFakeTimers();
+    try {
+      upload.uploadFiles.mockResolvedValue(true);
+      hubApi.getNodeChildren.mockResolvedValue({ items: [] });
+      const { container } = render(
+        <Theme>
+          <FilesCard projectId="p1" linkedKnowledgeBaseId="kb-1" canEdit onKbCreated={vi.fn()} />
+        </Theme>,
+      );
+      await act(async () => {});
+      chooseFile(container);
+      await act(async () => {});
+      hubApi.getNodeChildren.mockResolvedValue({ items: [{ id: 'rec-1', name: 'a.txt' }] });
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+
+      expect(screen.getByText('a.txt')).toBeTruthy();
+      const reads = hubApi.getNodeChildren.mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(hubApi.getNodeChildren).toHaveBeenCalledTimes(reads);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is not read again once the card is gone', async () => {
+    vi.useFakeTimers();
+    try {
+      upload.uploadFiles.mockResolvedValue(true);
+      hubApi.getNodeChildren.mockResolvedValue({ items: [] });
+      const { container, unmount } = render(
+        <Theme>
+          <FilesCard projectId="p1" linkedKnowledgeBaseId="kb-1" canEdit onKbCreated={vi.fn()} />
+        </Theme>,
+      );
+      await act(async () => {});
+      chooseFile(container);
+      await act(async () => {});
+      const reads = hubApi.getNodeChildren.mock.calls.length;
+      unmount();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(hubApi.getNodeChildren).toHaveBeenCalledTimes(reads);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('removing a file the server refuses to remove', () => {
   it("says the removal failed and why: the delete is quiet, so this toast is the only one", async () => {
     useToastStore.getState().clearAll();
