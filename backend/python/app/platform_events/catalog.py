@@ -756,6 +756,14 @@ _event(
 )
 
 _event(
+    "message.envelope.accepted_late",
+    "Validly signed broker messages older than the accepted signature age that were processed, because the broker took "
+    "them inside that age and they waited there (counted at each open of such a message; never counted as stale)",
+    "topic",
+    "event_type",
+)
+
+_event(
     "message.envelope.accepted_without_context",
     "Broker messages accepted without a signed ctx (upgrade window)",
     "topic",

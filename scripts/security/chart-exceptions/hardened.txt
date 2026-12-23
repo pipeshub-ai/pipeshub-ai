@@ -1,0 +1,7 @@
+# Reviewed HIGH/CRITICAL Trivy config findings in the 'hardened' profile render (chart_config_gate.py).
+# <check ID> <Kind>/<name>[/<container>] <justification>
+# A finding not listed fails the security gate; a line whose finding is gone fails it too.
+KSV-0109 ConfigMap/pipeshub-ai-mongodb-scripts not a secret: the MongoDB subchart's startup scripts only name the password variables ($MONGODB_ROOT_PASSWORD), whose values come from a Secret; keep while the subchart ships these scripts.
+KSV-0014 StatefulSet/pipeshub-ai-neo4j/neo4j writes to its root filesystem at run time (config, temp or cache files); to be fixed by readOnlyRootFilesystem with emptyDir mounts for the writable paths in the secure-by-default chart work.
+KSV-0014 StatefulSet/pipeshub-ai-qdrant/qdrant writes to its root filesystem at run time (config, temp or cache files); to be fixed by readOnlyRootFilesystem with emptyDir mounts for the writable paths in the secure-by-default chart work.
+KSV-0014 StatefulSet/pipeshub-ai-qdrant/qdrant-storage-guard writes to its root filesystem at run time (config, temp or cache files); to be fixed by readOnlyRootFilesystem with emptyDir mounts for the writable paths in the secure-by-default chart work.

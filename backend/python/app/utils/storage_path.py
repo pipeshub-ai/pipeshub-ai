@@ -10,6 +10,8 @@ import re
 from typing import Any
 from urllib.parse import urlparse
 
+from app.utils.error_class import error_text
+
 _UNSAFE_CHARS = re.compile(r'[/\\:*?"<>|\x00-\x1f\x7f]')
 
 # Filesystems cap one name at 255 bytes. Names that fit keep their old
@@ -181,7 +183,7 @@ async def build_hierarchical_storage_path(
             )
         except Exception as e:
             if logger:
-                logger.warning("get_record_group_path failed: %s", str(e))
+                logger.warning("get_record_group_path failed: %s", error_text(e))
             return f"records/{virtual_record_id}" if virtual_record_id else None
 
         if group_names:
@@ -193,7 +195,7 @@ async def build_hierarchical_storage_path(
                 )
             except Exception as e:
                 if logger:
-                    logger.warning("Could not fetch record group: %s", str(e))
+                    logger.warning("Could not fetch record group: %s", error_text(e))
                 return f"records/{virtual_record_id}" if virtual_record_id else None
             if group:
                 group_name = group.get("groupName") or group.get("name", "")
@@ -214,7 +216,7 @@ async def build_hierarchical_storage_path(
                     record_path_added = True
         except Exception as e:
             if logger:
-                logger.warning("Could not get record path hierarchy: %s", str(e))
+                logger.warning("Could not get record path hierarchy: %s", error_text(e))
             return f"records/{virtual_record_id}" if virtual_record_id else None
 
     if not record_path_added:

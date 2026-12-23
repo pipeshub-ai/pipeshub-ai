@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.connector.connector_service import connector_sync_lock
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync.sync_coordinator import LocalSyncCoordinator
 from app.connectors.core.sync.task_manager import reindex_task_manager
@@ -30,6 +31,7 @@ from app.connectors.services.event_service import EventService, evict_cached_con
 from app.exceptions.non_retryable import NonRetryableError
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.utils.logger import log_record_fields
+from tests.support.config_double import bridge_cas
 from tests.unit.connectors.services.coordinator_stub import (
     at_capacity,
     current,
@@ -74,7 +76,8 @@ def mock_graph_provider():
 @pytest.fixture
 def mock_container():
     container = MagicMock()
-    container.config_service.return_value = AsyncMock()
+    # update_config goes through the double's own set_config, so a test that makes set_config fail sees it.
+    container.config_service.return_value = bridge_cas(AsyncMock())
     container.messaging_producer = AsyncMock()
     container.messaging_producer.send_message = AsyncMock()
     return container
@@ -1741,6 +1744,7 @@ class TestHandleDelete:
             return {"success": True, "virtual_record_ids": []}
 
         config_svc.set_config = AsyncMock(side_effect=record)
+        bridge_cas(config_svc)
         service.graph_provider.delete_connector_instance = AsyncMock(side_effect=delete_graph)
         service.app_container.config_service.return_value = config_svc
         with current_coordinator() as mock_stm:
@@ -1760,6 +1764,7 @@ class TestHandleDelete:
         config_svc = AsyncMock()
         config_svc.get_config = AsyncMock(return_value=None)
         config_svc.set_config = AsyncMock(side_effect=lambda key, value: written.__setitem__(key, value) or True)
+        bridge_cas(config_svc)
         service.graph_provider.get_nodes_by_filters = AsyncMock(return_value=[{"_key": "rg-1"}, {"_key": "rg-2"}])
         service.graph_provider.delete_connector_instance = AsyncMock(return_value={"success": True, "virtual_record_ids": []})
         service.app_container.config_service.return_value = config_svc
@@ -1778,6 +1783,7 @@ class TestHandleDelete:
         config_svc = AsyncMock()
         config_svc.get_config = AsyncMock(return_value=None)
         config_svc.set_config = AsyncMock(side_effect=lambda key, value: written.__setitem__(key, value) or True)
+        bridge_cas(config_svc)
         service.graph_provider.get_nodes_by_filters = AsyncMock(side_effect=RuntimeError("timeout"))
         service.graph_provider.delete_connector_instance = AsyncMock()
         service.app_container.config_service.return_value = config_svc
@@ -1793,6 +1799,7 @@ class TestHandleDelete:
         service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": "DELETING"})
         config_svc = AsyncMock()
         config_svc.set_config = AsyncMock(return_value=False)
+        bridge_cas(config_svc)
         service.app_container.config_service.return_value = config_svc
         service.graph_provider.delete_connector_instance = AsyncMock()
         with current_coordinator() as mock_stm:
@@ -2296,6 +2303,25 @@ class TestConnectorCacheIsBounded:
             await service._store_connector("idle", self._connector())
 
         assert "busy" in mock_container.connectors_map
+
+    @pytest.mark.asyncio
+    async def test_a_connector_linking_a_new_user_is_not_evicted(
+        self, service, mock_container, monkeypatch
+    ) -> None:
+        """Linking a new user holds the connector's sync lock without being a sync."""
+        monkeypatch.setenv("CONNECTOR_CACHE_MAX", "1")
+        mock_container = self._with_cache(service)
+        linking = self._connector()
+
+        with current_coordinator() as stm:
+            stm.is_running_here.return_value = False
+            await service._store_connector("linking", linking)
+            async with connector_sync_lock("linking"):
+                await service._store_connector("other", self._connector())
+
+        await asyncio.sleep(0)
+        assert "linking" in mock_container.connectors_map
+        linking.cleanup.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_the_connector_just_stored_is_not_the_one_evicted(

@@ -494,12 +494,14 @@
      "rescore": true
     }
    },
-   "query": [
-    0.1,
-    0.2,
-    0.3,
-    0.4
-   ],
+   "query": {
+    "nearest": [
+     0.1,
+     0.2,
+     0.3,
+     0.4
+    ]
+   },
    "using": "dense",
    "with_payload": false
   }
@@ -546,12 +548,14 @@
      "rescore": true
     }
    },
-   "query": [
-    0.1,
-    0.2,
-    0.3,
-    0.4
-   ],
+   "query": {
+    "nearest": [
+     0.1,
+     0.2,
+     0.3,
+     0.4
+    ]
+   },
    "using": "dense",
    "with_payload": false
   }
@@ -579,12 +583,14 @@
      "rescore": true
     }
    },
-   "query": [
-    0.1,
-    0.2,
-    0.3,
-    0.4
-   ],
+   "query": {
+    "nearest": [
+     0.1,
+     0.2,
+     0.3,
+     0.4
+    ]
+   },
    "using": "dense",
    "with_payload": false
   }
@@ -605,12 +611,14 @@
      "rescore": true
     }
    },
-   "query": [
-    0.1,
-    0.2,
-    0.3,
-    0.4
-   ],
+   "query": {
+    "nearest": [
+     0.1,
+     0.2,
+     0.3,
+     0.4
+    ]
+   },
    "using": "dense",
    "with_payload": false
   }
@@ -628,12 +636,14 @@
      "rescore": true
     }
    },
-   "query": [
-    0.1,
-    0.2,
-    0.3,
-    0.4
-   ],
+   "query": {
+    "nearest": [
+     0.1,
+     0.2,
+     0.3,
+     0.4
+    ]
+   },
    "using": "dense",
    "with_payload": false
   }
@@ -680,12 +690,14 @@
      "rescore": true
     }
    },
-   "query": [
-    0.1,
-    0.2,
-    0.3,
-    0.4
-   ],
+   "query": {
+    "nearest": [
+     0.1,
+     0.2,
+     0.3,
+     0.4
+    ]
+   },
    "using": "dense",
    "with_payload": false
   },
@@ -721,14 +733,16 @@
    },
    "limit": 14,
    "query": {
-    "indices": [
-     3,
-     9
-    ],
-    "values": [
-     0.5,
-     0.25
-    ]
+    "nearest": {
+     "indices": [
+      3,
+      9
+     ],
+     "values": [
+      0.5,
+      0.25
+     ]
+    }
    },
    "using": "sparse",
    "with_payload": false
@@ -756,7 +770,9 @@
    "k",
    "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/dense_text_arms": [
@@ -780,7 +796,9 @@
    "k",
    "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
   ],
   [
    "FT.SEARCH",
@@ -792,7 +810,9 @@
    "NOCONTENT",
    "LIMIT",
    "0",
-   "22"
+   "22",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/dense_text_org": [
@@ -816,7 +836,9 @@
    "k",
    "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
   ],
   [
    "FT.SEARCH",
@@ -828,7 +850,9 @@
    "NOCONTENT",
    "LIMIT",
    "0",
-   "22"
+   "22",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/empty_filter": [
@@ -852,7 +876,9 @@
    "k",
    "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
   ],
   [
    "FT.SEARCH",
@@ -864,7 +890,9 @@
    "NOCONTENT",
    "LIMIT",
    "0",
-   "22"
+   "22",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/no_filter": [
@@ -888,7 +916,9 @@
    "k",
    "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
   ],
   [
    "FT.SEARCH",
@@ -900,7 +930,9 @@
    "NOCONTENT",
    "LIMIT",
    "0",
-   "22"
+   "22",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/sparse_dense": [
@@ -924,7 +956,9 @@
    "k",
    "22",
    "vec",
-   "<bytes:8:51b1b8aea6268264>"
+   "<bytes:8:51b1b8aea6268264>",
+   "TIMEOUT",
+   "20000"
   ]
  ],
  "redis/text_only": [
@@ -937,7 +971,9 @@
    "WITHSCORES",
    "LIMIT",
    "0",
-   "6"
+   "6",
+   "TIMEOUT",
+   "20000"
   ]
  ]
 }

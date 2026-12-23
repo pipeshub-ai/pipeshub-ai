@@ -374,6 +374,7 @@ export class MongoProjectRepository implements ProjectRepository {
     fromUserId: string,
     toUserId: string,
     onlyIds?: string[],
+    signal?: AbortSignal,
   ): Promise<string[]> {
     const filter = {
       orgId: new Types.ObjectId(orgId),
@@ -395,6 +396,7 @@ export class MongoProjectRepository implements ProjectRepository {
     const moved: string[] = [];
     // One conditional write per project: a concurrent transfer that moved it first is not reported twice.
     for (const { _id } of owned) {
+      signal?.throwIfAborted();
       const r = await Project.updateOne(
         { ...filter, _id },
         {

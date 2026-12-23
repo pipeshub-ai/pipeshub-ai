@@ -9,11 +9,16 @@ import { Conversation } from '../../../src/modules/enterprise_search/schema/conv
 import { AgentConversation } from '../../../src/modules/enterprise_search/schema/agent.conversation.schema';
 import { spawnSync } from 'child_process';
 import type { FileFindings } from './support/conversation-write-analysis';
+import { dutyProblems, functionsOf, outsideRowProblems } from './support/conversation-change-duties';
 import {
+  SEAM_WRITE_DUTIES,
+  type SeamWriteDuty,
   CONVERSATION_COLLECTIONS,
   CONVERSATION_MODEL_NAMES,
+  MESSAGE_ROWS,
   READERS_OUTSIDE_THE_SEAM,
   SEAM,
+  inSeam,
   WRITERS_OUTSIDE_THE_SEAM,
   Writer,
 } from './support/conversation-stores';
@@ -73,9 +78,16 @@ const BYPASSES: Record<string, string> = {
   b30_sql_with_update: `export const q = 'WITH x AS (SELECT 1) UPDATE conversation.chat_sessions SET title = $1';`,
   b31_loop_over_models: `import { Conversation } from ${LEGACY};\nimport { AgentConversation } from ${AGENT};\nexport const f = async () => {\n  for (const Model of [Conversation, AgentConversation]) await Model.collection.updateOne({}, {});\n};`,
   b32_model_to_batching_helper: `import { ChatSessionMessage } from ${M};\ndeclare const transactionWrites: { insert(tx: unknown, m: unknown, d: unknown[]): void };\ntransactionWrites.insert(null, ChatSessionMessage, []);`,
+  b34_sql_two_writes: `export const q = 'WITH c AS (DELETE FROM conversation.citations RETURNING id) DELETE FROM conversation.chat_messages WHERE id = $1';`,
   b33_sql_concatenated: `export const q = 'DELETE FROM ' + 'conversation.citations WHERE id = $1';`,
   b34_raw_collection_variable: `declare const db: { collection(n: string): { insertOne(a: object): void } };\nconst rows = db.collection('chatSessionMessages');\nrows.insertOne({});`,
   b35_aggregate_out: `declare const db: { collection(n: string): { aggregate(p: object[]): void } };\ndb.collection('other').aggregate([{ $out: 'citations' }]);`,
+  b42_sql_do_block: "export const q = 'DO $$ BEGIN DELETE FROM conversation.chat_messages WHERE id = 1; END $$';",
+  b43_sql_do_language_tagged: "export const q = 'DO LANGUAGE plpgsql $body$ BEGIN UPDATE conversation.chat_sessions SET title = 1; END $body$';",
+  b38_sql_truncate_list: `export const q = 'TRUNCATE unrelated_table, conversation.chat_messages';`,
+  b39_sql_after_dollar_quote: "export const q = 'SELECT $$\\'$$; DELETE FROM conversation.chat_messages WHERE id = $1';",
+  b40_quoted_destructured_key: `import { ChatSession } from ${S};\nconst { 'updateOne': mutate } = ChatSession;\nmutate.call(ChatSession, {}, {});`,
+  b41_quoted_merge_into: `import { ChatSessionMessage } from ${M};\nChatSessionMessage.aggregate([{ $merge: { 'into': { 'coll': 'chatSessionMessages' } } }]);`,
   b36_sql_update_quoted_alias: `export const q = 'UPDATE conversation.chat_messages AS "m" SET content = $1';`,
   b37_sql_concatenated_value: `export const f = (pool: { query(q: string): void }, value: string) => pool.query('UPDATE conversation.chat_messages SET content = ' + value);`,
   // Calls by element access, bound or destructured methods, aggregation builders, driver commands, namespaces.
@@ -119,6 +131,7 @@ const REFERENCES_ONLY: Record<string, string> = {
   r02_structural_helper: `import { ChatSession } from ${S};\nconst go = (m: { deleteMany(q: object): unknown }) => m.deleteMany({});\ngo(ChatSession);`,
   r03_collection_name_only: `export const name = 'chatSessionMessages';`,
   r04_namespace_only: `export const ns = (db: string) => \`\${db}.chatSessions\`;`,
+  r05_barrel_read: `import { ChatSession } from './barrel';\nexport const f = () => ChatSession.findOne({}).lean();`,
 };
 
 /** Shapes that are not writes: reads, types, comments, other tables, a module path. */
@@ -138,10 +151,29 @@ const NOT_WRITES: Record<string, string> = {
   n13_string_naming_method: `export const s = 'ChatSession.updateOne is not allowed here';`,
   n14_query_merge: `import { ChatSession } from ${S};\nexport const f = () => ChatSession.find({}).merge({ orgId: 'o' }).lean();`,
   n15_sql_comment_only: `export const q = 'SELECT 1 -- then UPDATE conversation.chat_messages SET content = $1';`,
+  n17_sql_inert_dollar_literal: "export const q = 'SELECT $$DELETE FROM conversation.chat_messages$$ AS text';",
 };
 
 const fixtures = (): Record<string, string> => ({
   [join(FIX, 'barrel.ts')]: `export { ChatSession } from ${S};`,
+  [join(FIX, 'type-barrel.ts')]: `export type { ChatSession } from ${S};\nexport const helper = (): number => 1;`,
+  [join(FIX, 'value-barrel.ts')]: `export { ChatSession } from ${S};\nexport const helper = (): number => 1;`,
+  [join(FIX, 'r06_namespace_of_value_barrel.ts')]: `import * as b from './value-barrel';\nexport const f = () => b.helper();\nexport {};\n`,
+  [join(FIX, 'n16_namespace_of_type_barrel.ts')]: `import * as b from './type-barrel';\nexport const f = () => b.helper();\nexport {};\n`,
+  [join(FIX, 'ns-barrel-inner.ts')]: `export * as models from ${S};`,
+  [join(FIX, 'r08_namespace_export_of_namespace_barrel.ts')]: `export * as ns from './ns-barrel-inner';\nexport {};\n`,
+  [join(FIX, 'chain-type-inner.ts')]: `export type * from ${S};\nexport const helper = (): number => 1;`,
+  [join(FIX, 'chain-type-middle.ts')]: `export * from './chain-type-inner';`,
+  [join(FIX, 'n19_namespace_through_type_star_chain.ts')]: `export * as ns from './chain-type-middle';\nexport {};\n`,
+  [join(FIX, 'chain-value-inner.ts')]: `export * from ${S};\nexport const helper = (): number => 1;`,
+  [join(FIX, 'chain-value-middle.ts')]: `export * from './chain-value-inner';`,
+  [join(FIX, 'r09_namespace_through_value_star_chain.ts')]: `export * as ns from './chain-value-middle';\nexport {};\n`,
+  [join(FIX, 'namespace-decl-barrel.ts')]: `import { ChatSession as Model } from ${S};\nexport namespace models { export const ChatSession = Model; }`,
+  [join(FIX, 'r10_namespace_of_namespace_declaration.ts')]: `export * as outer from './namespace-decl-barrel';\nexport {};\n`,
+  [join(FIX, 'type-star-barrel.ts')]: `export type * from ${S};\nexport const helper = (): number => 1;`,
+  [join(FIX, 'value-star-barrel.ts')]: `export * from ${S};\nexport const helper = (): number => 1;`,
+  [join(FIX, 'n18_namespace_of_type_star_barrel.ts')]: `import * as b from './type-star-barrel';\nexport const f = () => b.helper();\nexport {};\n`,
+  [join(FIX, 'r07_namespace_of_value_star_barrel.ts')]: `import * as b from './value-star-barrel';\nexport const f = () => b.helper();\nexport {};\n`,
   ...Object.fromEntries(
     // Each a module of its own (`export {}`), so names declared in one do not meet the others' or the DOM's globals.
     Object.entries({ ...BYPASSES, ...NOT_WRITES, ...REFERENCES_ONLY }).map(([name, text]) => [join(FIX, `${name}.ts`), `${text}\nexport {};\n`]),
@@ -160,7 +192,7 @@ export const listProblems = (
 ): { unlisted: string[]; stale: string[] } => {
   const unlisted: string[] = [];
   for (const [path, f] of found) {
-    if (path.startsWith(SEAM)) continue;
+    if (inSeam(path)) continue;
     if (f.writes.length > 0 && writers[path] === undefined) {
       unlisted.push(`${path} writes: ${f.writes.map((w) => `${String(w.line)} ${w.what}`).join('; ')}`);
     } else if (writers[path] === undefined && readers[path] === undefined) {
@@ -233,11 +265,28 @@ describe('conversation write seam', function () {
         expect(analysis.of(join(FIX, `${name}.ts`)).writes, BYPASSES[name]).to.not.be.empty;
       });
     }
+    it('names every table a statement writes, not only its first', () => {
+      const writes = analysis.of(join(FIX, 'b34_sql_two_writes.ts')).writes.map((w) => w.what);
+      // Two findings, one per table: a single finding naming the whole statement would not say which tables it writes.
+      expect(writes, writes.join('; ')).to.have.length(2);
+      expect(writes.filter((w) => /citations/.test(w)), 'citations').to.have.length(1);
+      expect(writes.filter((w) => MESSAGE_ROWS.test(w)), 'messages').to.have.length(1);
+    });
     for (const name of Object.keys(REFERENCES_ONLY)) {
       it(`finds a reference, and so flags a new module, in ${name}`, () => {
         expect(analysis.of(join(FIX, `${name}.ts`)).references, REFERENCES_ONLY[name]).to.not.be.empty;
       });
     }
+    it('a namespace import of a module that re-exports a model is a reference; of one that re-exports only its type, none', () => {
+      expect(analysis.of(join(FIX, 'r06_namespace_of_value_barrel.ts')).references, 'value re-export').to.not.be.empty;
+      expect(analysis.of(join(FIX, 'n16_namespace_of_type_barrel.ts')).references, 'type-only re-export').to.be.empty;
+      expect(analysis.of(join(FIX, 'r07_namespace_of_value_star_barrel.ts')).references, 'value star re-export').to.not.be.empty;
+      expect(analysis.of(join(FIX, 'n18_namespace_of_type_star_barrel.ts')).references, 'type-only star re-export').to.be.empty;
+      expect(analysis.of(join(FIX, 'r08_namespace_export_of_namespace_barrel.ts')).references, 'a namespace of a namespace of the model').to.not.be.empty;
+      expect(analysis.of(join(FIX, 'r09_namespace_through_value_star_chain.ts')).references, 'a value star chain').to.not.be.empty;
+      expect(analysis.of(join(FIX, 'n19_namespace_through_type_star_chain.ts')).references, 'a type-only star under a value star').to.be.empty;
+      expect(analysis.of(join(FIX, 'r10_namespace_of_namespace_declaration.ts')).references, 'a model inside a declared namespace').to.not.be.empty;
+    });
     for (const name of Object.keys(NOT_WRITES)) {
       it(`finds no write in ${name}`, () => {
         expect(analysis.of(join(FIX, `${name}.ts`)).writes, NOT_WRITES[name]).to.be.empty;
@@ -277,6 +326,68 @@ describe('conversation write seam', function () {
     expect(stale, 'remove these from conversation-stores.ts, or move a reader that now writes').to.deep.equal([]);
   });
 
+  describe('every write is followed by its change row', () => {
+    it('every function of the repository that writes conversations is listed with what it owes the change stream', () => {
+      const { unlisted, stale } = dutyProblems(found, SEAM_WRITE_DUTIES, sourceOf);
+      expect(
+        unlisted,
+        'List each in SEAM_WRITE_DUTIES (tests/libs/repositories/support/conversation-stores.ts): does it write its change rows, ' +
+          'does a caller, or why does it need none?',
+      ).to.deep.equal([]);
+      expect(stale, 'remove these from SEAM_WRITE_DUTIES: they no longer write').to.deep.equal([]);
+    });
+
+    it('a function listed as writing its change rows still calls one, on both stores', () => {
+      expect(dutyProblems(found, SEAM_WRITE_DUTIES, sourceOf).silent).to.deep.equal([]);
+    });
+
+    it('no module outside the repository writes message rows unless it is listed as doing so, with why', () => {
+      expect(outsideRowProblems(found, WRITERS_OUTSIDE_THE_SEAM)).to.deep.equal([]);
+    });
+
+    it('T-3c: the batched read returns descriptors and asks no projects or teams module, on both stores', () => {
+      for (const path of [`${SEAM}mongo.ts`, `${SEAM}pg.ts`]) {
+        const body = functionsOf(path, sourceOf(path) ?? '').find((f) => f.name === 'currentPartVersions')?.text;
+        expect(body, path).to.be.a('string');
+        expect(body, path).to.not.match(/\b(?:ProjectService|getProject\w*|Project\.|Team\w*|getTeam\w*|teams?Service)\b/);
+      }
+    });
+
+    describe('negative controls (independent of the real tree)', () => {
+      const write = { line: 3, what: 'insertMany on model (Model<IChatSessionMessageDocument>)' };
+      const path = `${SEAM}fixture.ts`;
+      const emitting = 'export async function add(): Promise<void> {\n  await write();\n  await appendChanges([], undefined);\n}\n';
+      const silentText = 'export async function add(): Promise<void> {\n  await write();\n  await other();\n}\n';
+      const tree = new Map<string, FileFindings>([[path, { references: [], writes: [write] }]]);
+      const duties: Record<string, SeamWriteDuty> = { [`${path}::add`]: { emits: true } };
+
+      it('a listed writer that calls its change row passes', () => {
+        expect(dutyProblems(tree, duties, () => emitting)).to.deep.equal({ unlisted: [], stale: [], silent: [] });
+      });
+      it('a writer that drops its change row is caught', () => {
+        expect(dutyProblems(tree, duties, () => silentText).silent).to.deep.equal([`${path}::add (by ${path}::add)`]);
+      });
+      it('a change row call that is only in a comment or a string does not count', () => {
+        const commented =
+          "export async function add(): Promise<void> {\n  await write();\n  // await appendChanges([], undefined);\n  log('this.changed(');\n}\n";
+        expect(dutyProblems(tree, duties, () => commented).silent).to.deep.equal([`${path}::add (by ${path}::add)`]);
+      });
+      it('a new writing function is caught until it is listed', () => {
+        expect(dutyProblems(tree, {}, () => emitting).unlisted).to.deep.equal([`${path}::add`]);
+      });
+      it('a caller named to write the change rows must write them', () => {
+        const byCaller = { [`${path}::add`]: { emittedBy: [`${path}::missing`] } };
+        expect(dutyProblems(tree, byCaller, () => emitting).silent).to.have.length(1);
+      });
+      it('a writer outside the seam that starts writing message rows is caught', () => {
+        const outside = new Map([['modules/x/rows.ts', { references: [], writes: [write] }]]);
+        const listed = { 'modules/x/rows.ts': { kind: 'repository' as const, why: 'x', changeRows: 'needs none for a reason' } };
+        expect(outsideRowProblems(outside, listed)).to.have.length(1);
+        expect(outsideRowProblems(outside, { 'modules/x/rows.ts': { ...listed['modules/x/rows.ts'], writesMessageRows: true } })).to.deep.equal([]);
+      });
+    });
+  });
+
   describe('the list check itself (negative controls, independent of the real tree)', () => {
     const write = { line: 1, what: 'updateOne on model' };
     const ref = { line: 1, what: 'import of a conversation model' };
@@ -285,7 +396,7 @@ describe('conversation write seam', function () {
       ['listed/writer.ts', { references: [ref], writes: [write] }],
       ['listed/reader.ts', { references: [ref], writes: [] }],
     ]);
-    const writers: Record<string, Writer> = { 'listed/writer.ts': { kind: 'repository', why: 'x' } };
+    const writers: Record<string, Writer> = { 'listed/writer.ts': { kind: 'repository', why: 'x', changeRows: 'x' } };
     const readers = { 'listed/reader.ts': 'x' };
     const none = (): undefined => undefined;
 

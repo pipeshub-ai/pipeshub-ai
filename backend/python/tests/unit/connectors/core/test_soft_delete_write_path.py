@@ -205,6 +205,31 @@ class TestFlagOff:
         assert graph.record is None, "the record stayed live, and searchable, after its parent edge was gone"
         assert graph.parent_edge is False
 
+    async def test_a_record_already_in_the_trash_stays_for_the_purge(self) -> None:
+        proc = _processor()
+        store = _with_store(proc, AsyncMock())
+        store.get_record_by_key = AsyncMock(return_value={"_key": "r1", "connectorId": "c1", "isDeleted": True})
+        with flag(False):
+            assert await proc.on_record_deleted("r1") is True, "its stored file must be kept too"
+        store.delete_single_record.assert_not_called()
+        store.delete_records_recursive.assert_not_called()
+
+    async def test_a_sync_removal_deletes_live_roots_and_leaves_trashed_ones_for_the_purge(self) -> None:
+        proc = _processor()
+        store = _with_store(proc, AsyncMock())
+        store.get_nodes_by_field_in = AsyncMock(return_value=[{"id": "live"}, {"id": "old", "isDeleted": True}])
+        store.soft_delete_records = AsyncMock(return_value=_soft_result([]))
+        store.delete_records_recursive = AsyncMock(return_value={
+            "success": True, "deleted_records": [{"record_id": "live"}], "successfully_deleted": 1,
+        })
+        with flag(False):
+            result = await proc.on_records_deleted_cascade(["live", "old"], "c1", include_trashed_roots=True)
+
+        assert store.soft_delete_records.await_args.args[0] == ["old"]
+        assert store.delete_records_recursive.await_args.args[0] == ["live"]
+        assert result["success"] is True
+        assert [r["record_id"] for r in result["deleted_records"]] == ["live"]
+
     async def test_a_cascade_removes_the_subtree(self) -> None:
         proc = _processor()
         store = _with_store(proc, AsyncMock())

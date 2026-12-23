@@ -2,11 +2,10 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { Box, Button, Callout, DropdownMenu, Flex, Text } from '@radix-ui/themes';
+import { Box, Button, Callout, DropdownMenu, Flex, IconButton, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { UserAvatar } from '@/app/components/ui/user-avatar';
 import { ShareSidebar } from '@/app/components/share';
@@ -14,6 +13,7 @@ import { ChatInput } from '@/chat/components/chat-input';
 import { ChatApi } from '@/chat/api';
 import type { AttachmentRef, AppliedFilters } from '@/chat/types';
 import { ProjectApi, projectDetailKey } from '@/chat/project-api';
+import { noteDetailWrite } from '@/chat/project-detail-writes';
 import { writeSwrKey } from '@/lib/api/swr-cache';
 import type { ComposerSendExtra } from '@/chat/chat-extension';
 import type { MentionNode } from '@/chat/utils/node-mentions';
@@ -26,8 +26,10 @@ import { chatContentColumnStyle } from '@/chat/constants';
 import { useProjectScopeHydration } from '@/chat/hooks/use-project-scope-hydration';
 import { useNewChatComposerScope } from '@/chat/hooks/use-new-chat-composer-scope';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
+import { chatSlots } from '@/config';
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
+import { isGoneError } from '@/lib/api/api-error';
 import { DeleteProjectDialog, EditProjectDialog, LeaveProjectDialog } from '@/chat/sidebar/dialogs';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useCanHover } from '@/lib/hooks/use-can-hover';
@@ -41,6 +43,7 @@ import { AboutCard } from './about-card';
 import { ProjectSharingSettings } from './project-sharing-settings';
 import { createSerialSaver } from '../utils/serial-saver';
 import { hasDirectMembership } from '../utils/membership';
+import { SettingsPageSkeleton } from '@/app/components/data-display/page-skeletons';
 
 interface ProjectWorkspaceRedesignedProps {
   projectId: string;
@@ -51,11 +54,10 @@ type SuggestionKey = 'summarise' | 'plan' | 'instructions';
 function SuggestionPill({ icon, label, onClick }: { icon: string; label: string; onClick: () => void }) {
   return (
     <Button
-      variant="soft"
+      variant="surface"
       color="gray"
       size="2"
       onClick={onClick}
-      style={{ border: '1px solid var(--olive-3)', borderRadius: 'var(--radius-2)', background: 'var(--olive-2)' }}
     >
       <Flex align="center" gap="2">
         <MaterialIcon name={icon} size={14} color="var(--slate-11)" />
@@ -106,7 +108,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
     [],
   );
   const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+  /** `gone`: 403/404, deleted or not this person's to open, shown calmly; `failed`: anything else. */
+  const [loadError, setLoadError] = useState<false | 'gone' | 'failed'>(false);
   const [conversationTotal, setConversationTotal] = useState(0);
 
   const [instructionsDraft, setInstructionsDraft] = useState('');
@@ -146,8 +149,9 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       // (`ProjectConversationsSidebar`); only the total is needed here, to keep
       // the projects-list "N chats" badge correct after pin/unpin.
       const [detail, conv] = await Promise.all([
-        ProjectApi.get(projectId),
-        ProjectApi.listConversations(projectId, { page: 1, limit: 1 }),
+        // A project the person can't open is this page's own calm state, not the client's error toast.
+        ProjectApi.get(projectId, { suppressErrorToast: isGoneError }),
+        ProjectApi.listConversations(projectId, { page: 1, limit: 1 }, { suppressErrorToast: isGoneError }),
       ]);
       toolsRef.current = detail.tools ?? [];
       confirmedToolsRef.current = detail.tools ?? [];
@@ -160,8 +164,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       setProject(detail);
       setInstructionsDraft(detail.instructions ?? '');
       setConversationTotal(conv.pagination.totalCount);
-    } catch {
-      setLoadError(true);
+    } catch (error) {
+      setLoadError(isGoneError(error) ? 'gone' : 'failed');
       setProject(null);
     } finally {
       setIsLoading(false);
@@ -180,7 +184,9 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   // The project chat and the project sidebar read this project from the shared
   // cache: keep it equal to what is on screen here, without asking again.
   useEffect(() => {
-    if (project) writeSwrKey(projectDetailKey(projectId), project);
+    if (!project) return;
+    noteDetailWrite(projectId);
+    writeSwrKey(projectDetailKey(projectId), project);
   }, [project, projectId]);
 
   // Preload org models so the composer's model pill (and the "Chat defaults"
@@ -438,6 +444,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   }, [projectId, applyServerProject, t]);
 
   // ── Composer: hands the message off to /chat via the pending-chat buffer ──
+  const projectComposer = chatSlots.useProjectComposer(projectId);
   const handleSend = useCallback(
     (message: string, attachments?: AttachmentRef[], nodes?: MentionNode[], extra?: ComposerSendExtra) => {
       if (!message.trim() && (!attachments || attachments.length === 0)) return;
@@ -446,17 +453,18 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
         toast.error(t('chat.projects.archivedNoNewChats'));
         return false;
       }
+      const composerExtra = projectComposer.sendExtra();
       usePendingChatStore.getState().setPending({
         message,
         attachments,
-        extra,
+        extra: composerExtra ? { ...extra, ...composerExtra } : extra,
         ...(nodes && nodes.length > 0 ? { mentions: nodes } : {}),
         pageContext: {},
         referrerPage: pathname,
       });
       router.push(buildChatHref({ projectId }));
     },
-    [projectId, pathname, router, isArchived, t],
+    [projectId, pathname, router, isArchived, t, projectComposer],
   );
 
   const handleUploadFile = useCallback(async (file: File, signal: AbortSignal): Promise<AttachmentRef> => {
@@ -499,8 +507,23 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
 
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ width: '100%', padding: 'var(--space-8) 0' }}>
-        <LottieLoader autoplay loop style={{ width: 48, height: 48 }} />
+      <SettingsPageSkeleton />
+    );
+  }
+
+  if (loadError === 'gone') {
+    return (
+      <Flex direction="column" align="center" gap="3" style={{ width: '100%', padding: 'var(--space-8) var(--space-4)', textAlign: 'center' }}>
+        <MaterialIcon name="folder_off" size={32} color="var(--slate-11)" />
+        <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
+          {t('chat.projects.unavailable')}
+        </Text>
+        <Text size="2" style={{ color: 'var(--slate-11)' }}>
+          {t('chat.projects.unavailableBody')}
+        </Text>
+        <Button asChild variant="soft" color="gray">
+          <Link href="/projects/">{t('chat.projects.backToProjects')}</Link>
+        </Button>
       </Flex>
     );
   }
@@ -508,7 +531,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   if (loadError || !project) {
     return (
       <Flex direction="column" align="center" style={{ width: '100%', padding: 'var(--space-6) 0' }}>
-        <Text size="2" style={{ color: '#ef4444' }}>
+        <Text size="2" style={{ color: 'var(--red-11)' }}>
           {t('chat.projects.workspace.failedToLoad')}
         </Text>
       </Flex>
@@ -563,25 +586,17 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
           )}
           <DropdownMenu.Root>
             <DropdownMenu.Trigger>
-              <button
+              <IconButton
                 type="button"
                 className="touch-hit"
+                variant="ghost"
+                color="gray"
+                size="2"
                 aria-label={t('projects.actionsLabel')}
-                style={{
-                  appearance: 'none',
-                  border: 'none',
-                  background: 'transparent',
-                  borderRadius: 'var(--radius-1)',
-                  padding: 4,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  ...touchTarget(!canHover),
-                }}
+                style={{ margin: 0, ...touchTarget(!canHover) }}
               >
                 <MaterialIcon name="more_horiz" size={20} color="var(--slate-11)" />
-              </button>
+              </IconButton>
             </DropdownMenu.Trigger>
             <DropdownMenu.Content align="end">
               {isOwner && isMobile && (
@@ -618,7 +633,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
               )}
             </DropdownMenu.Content>
           </DropdownMenu.Root>
-          <Link href="/workspace/profile/" aria-label={t('workspace.sidebar.nav.profile')} style={{ lineHeight: 0 }}>
+          <Link href="/workspace/profile/" aria-label={t('workspace.sidebar.nav.profile')} style={{ lineHeight: 0, textDecoration: 'none' }}>
             <UserAvatar
               fullName={profile?.fullName}
               firstName={profile?.firstName}
@@ -686,7 +701,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
               </Callout.Root>
             )}
             <Flex direction="column" gap="1" style={{ marginBottom: 'var(--space-5)' }}>
-              <Text size="6" weight="bold" style={{ color: 'var(--slate-12)' }}>
+              <Text as="p" size="6" weight="medium" style={{ color: 'var(--slate-12)' }}>
                 {t('chat.projects.workspace.heroTitle', { defaultValue: 'What should we work on?' })}
               </Text>
               <Text size="2" style={{ color: 'var(--slate-11)' }}>
@@ -714,7 +729,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
                     variant="ghost"
                     color="gray"
                     onClick={() => setEditOpen(true)}
-                    style={{ alignSelf: 'flex-start', margin: 'var(--space-2) 0 0' }}
+                    // Pulled out by its padding, so the icon starts under the heading's first letter
+                    style={{ alignSelf: 'flex-start', margin: 'var(--space-2) 0 0 calc(var(--space-2) * -1)' }}
                   >
                     <MaterialIcon name="add" size={14} />
                     {t('chat.projects.workspace.addDescription')}
@@ -727,6 +743,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
               aria-disabled={isArchived || undefined}
               style={isArchived ? { opacity: 0.5, pointerEvents: 'none' } : undefined}
             >
+              {projectComposer.accessories}
               <ChatInput
                 variant="full"
                 startsNewChat
@@ -780,28 +797,30 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
           }}
         >
           <Flex direction="column" gap="4">
-            <ProjectSettingsPanel
-              project={project}
-              canEdit={canEdit}
-              isOwner={isOwner}
-              expandedSection={expandedSetupSection}
-              onExpandedSectionChange={setExpandedSetupSection}
-              instructionsDraft={instructionsDraft}
-              isEditingInstructions={isEditingInstructions}
-              isSavingInstructions={isSavingInstructions}
-              onInstructionsDraftChange={setInstructionsDraft}
-              onStartEditInstructions={() => setIsEditingInstructions(true)}
-              onCancelEditInstructions={() => {
-                setInstructionsDraft(project.instructions ?? '');
-                setIsEditingInstructions(false);
-              }}
-              onSaveInstructions={() => void handleSaveInstructions()}
-              onKbCreated={handleKbCreated}
-              onConnectorsChange={(patch) => void handleConnectorsChange(patch)}
-              onCollectionsChange={(patch) => void handleCollectionsChange(patch)}
-              onToolsChange={handleToolsChange}
-              onOpenShare={() => setShareOpen(true)}
-            />
+            <Box data-tour="project-side">
+              <ProjectSettingsPanel
+                project={project}
+                canEdit={canEdit}
+                isOwner={isOwner}
+                expandedSection={expandedSetupSection}
+                onExpandedSectionChange={setExpandedSetupSection}
+                instructionsDraft={instructionsDraft}
+                isEditingInstructions={isEditingInstructions}
+                isSavingInstructions={isSavingInstructions}
+                onInstructionsDraftChange={setInstructionsDraft}
+                onStartEditInstructions={() => setIsEditingInstructions(true)}
+                onCancelEditInstructions={() => {
+                  setInstructionsDraft(project.instructions ?? '');
+                  setIsEditingInstructions(false);
+                }}
+                onSaveInstructions={() => void handleSaveInstructions()}
+                onKbCreated={handleKbCreated}
+                onConnectorsChange={(patch) => void handleConnectorsChange(patch)}
+                onCollectionsChange={(patch) => void handleCollectionsChange(patch)}
+                onToolsChange={handleToolsChange}
+                onOpenShare={() => setShareOpen(true)}
+              />
+            </Box>
             <ChatDefaultsCard />
             <AboutCard project={project} isOwner={isOwner} onOpenShare={() => setShareOpen(true)} />
           </Flex>

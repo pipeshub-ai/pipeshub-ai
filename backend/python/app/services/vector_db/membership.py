@@ -490,12 +490,13 @@ class VirtualRecordState:
     record_group_ids: list[str]
     records: list[Any]
     #: False when the graph did not return a document for every record key it
-    #: reported for this VRID. Both providers' ``get_document`` swallow every
-    #: exception and return ``None``, so a dropped connection is otherwise
-    #: indistinguishable from "this record does not exist" — and a shorter
-    #: ``records`` list makes a collection look abandoned when it is not.
-    #: Destructive callers must refuse to act on an incomplete read.
+    #: reported for this VRID: the read failed (see ``read_error``) or the record
+    #: was deleted meanwhile. A shorter ``records`` list makes a collection look
+    #: abandoned when it is not, so destructive callers must refuse to act on it.
     complete: bool = True
+    #: The first record read that failed, when one did; None when every missing
+    #: document is a record that is gone. A sync raises it so its caller retries.
+    read_error: Exception | None = None
     #: Root of each record's group chain; empty for connectors that don't set it.
     root_record_group_ids: list[str] = field(default_factory=list)
     #: False when a root had to be derived from the graph and that walk failed.
@@ -574,6 +575,7 @@ async def resolve_virtual_record_state(
     seen_roots: set[str] = set()
     root_cache: dict[str, Optional[str]] = {}
     roots_resolved = True
+    read_errors: list[Exception] = []
 
     record_keys: list[str] = []
     docs: list[Any] = []
@@ -598,11 +600,16 @@ async def resolve_virtual_record_state(
         # everything else — and the backfill repeats it for every VRID.
         semaphore = asyncio.Semaphore(MEMBERSHIP_RESOLVE_CONCURRENCY)
 
-        async def _get_document(key: str):
+        async def _get_document(key: str) -> dict[str, Any] | None:
             async with semaphore:
-                return await graph_provider.get_document(
-                    key, CollectionNames.RECORDS.value
-                )
+                try:
+                    return await graph_provider.get_document(
+                        key, CollectionNames.RECORDS.value, raise_on_error=True
+                    )
+                except Exception as exc:
+                    # Kept, not raised: the state is incomplete either way, and each caller decides what a failed read means to it.
+                    read_errors.append(exc)
+                    return None
 
         async def _get_edges(key: str):
             async with semaphore:
@@ -662,6 +669,7 @@ async def resolve_virtual_record_state(
         # record deleted mid-flight. Neither is safe to read as "no record
         # here" on a destructive path, so both count as incomplete.
         complete=len(resolved) == len(record_keys),
+        read_error=read_errors[0] if read_errors else None,
     )
 
 
@@ -743,7 +751,9 @@ _ORG_KEY = "orgId"  # the key inside a point's metadata; a constant so the direc
 async def orgs_holding_points(vector_db, collections: Sequence[str], virtual_record_id: str) -> set[str]:  # noqa: ANN001
     """The orgs that hold points of this virtual record, read from the points themselves (a read, one scroll per org found).
 
-    For a pass with no org bound that must still reach every owner of the record's points, and only those.
+    For a pass with no org bound that must still reach every owner of the record's points, and only those. A store that keeps each
+    org's points apart (pgvector) refuses a read that names no org: there the answer is about the bound org alone, and with none
+    bound the refusal is raised.
     """
     orgs: set[str] = set()
     while len(orgs) < _MAX_ORGS_PER_VIRTUAL_RECORD:
@@ -752,7 +762,12 @@ async def orgs_holding_points(vector_db, collections: Sequence[str], virtual_rec
         )
         found = None
         for name in collections:
-            page = await vector_db.scroll(collection_name=name, scroll_filter=filt, limit=1, with_payload=["metadata.orgId"])
+            try:
+                page = await vector_db.scroll(collection_name=name, scroll_filter=filt, limit=1, with_payload=["metadata.orgId"])
+            except OrgRequired:
+                bound = org_for_filter()
+                filt = await vector_db.filter_collection(must={"virtualRecordId": virtual_record_id, "orgId": bound})
+                return {bound} if [n for n in collections if await vector_db.count_points(n, filt)] else set()
             points = list(getattr(page, "points", None) or [])
             if points:
                 found = ((points[0].payload or {}).get("metadata") or {}).get(_ORG_KEY)
@@ -1057,6 +1072,9 @@ async def _resolve_and_write_membership(
         if logger is not None:
             logger.warning("Skipping vector membership write for %s: not every record of it could be read", virtual_record_id)
         await mark_scope_stale(vector_db, locator, virtual_record_id, logger)
+        if state.read_error is not None:
+            # Returning would report a sync that never happened as done; raised, the event is delivered again.
+            raise state.read_error
         return None
 
     # Every record carries a connectorId, so an empty result means the graph

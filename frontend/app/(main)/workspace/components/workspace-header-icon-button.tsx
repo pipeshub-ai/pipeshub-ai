@@ -33,7 +33,6 @@ export function WorkspaceHeaderIconButton({
         margin: 0,
         padding: 0,
         border: '1px solid var(--gray-a4)',
-        outline: 'none',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
