@@ -15,6 +15,12 @@ import { createMockRequest } from '../../../helpers/mock-request';
 
 const authenticate = sinon.stub();
 
+/** A log argument as it is, its fields without the error itself (two refusals are two errors). */
+const withoutError = (arg: unknown) =>
+  typeof arg === 'object' && arg !== null
+    ? Object.fromEntries(Object.entries(arg).filter(([key]) => key !== 'error'))
+    : arg;
+
 function routeOf(deps?: BuildInfoRouterDeps) {
   const container = new Container();
   container.bind('AuthMiddleware').toConstantValue({ authenticate });
@@ -139,8 +145,8 @@ describe('GET /api/v1/build-info', () => {
 
       expect(notOffered).to.deep.equal(plain);
       expect(notOffered.status).to.equal(404);
-      const [message, { error: _refusal, ...fields }] = log.info.firstCall.args;
-      const [plainMessage, { error: _plain, ...plainFields }] = log.warn.firstCall.args;
+      const [message, fields] = log.info.firstCall.args.map(withoutError);
+      const [plainMessage, plainFields] = log.warn.firstCall.args.map(withoutError);
       expect(message).to.equal('http.request.error');
       expect(message).to.equal(plainMessage);
       expect(fields).to.deep.equal(plainFields);
