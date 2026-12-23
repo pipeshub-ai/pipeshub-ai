@@ -590,6 +590,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         # refreshed by __refresh_queue_age and read, without blocking, by queue_age().
         # Tasks spawned and not yet admitted at the index gate: (stream, id) -> when the event first queued (ms).
         self._dispatched: dict[tuple[str, str], float] = {}
+        # Of those, the ones sleeping out a retry delay in their task: (stream, id) -> when it ends (epoch seconds).
+        self._dispatched_not_before: dict[tuple[str, str], float] = {}
         self._queue_age_bad_env_warned = False
         self._queue_age_by_lane: dict[str, float] = {}
         self._queue_age_read_at = 0.0
@@ -3942,12 +3944,12 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             ages: dict[str, float] = {}
             retrying: set[str] = set()  # lanes whose oldest event waits out a retry delay of its own
 
-            def note(lane: str, enqueued_ms: float, payload: Mapping[str, Any] | None = None) -> None:
+            def note(lane: str, enqueued_ms: float, not_before: object = None) -> None:
                 age = max(0.0, (wall_ms - enqueued_ms) / 1000.0)
                 if lane in ages and age <= ages[lane]:
                     return
                 ages[lane] = age
-                if _number((payload or {}).get("_retry_not_before"), 0.0) * 1000.0 > wall_ms:
+                if _number(not_before, 0.0) * 1000.0 > wall_ms:
                     retrying.add(lane)
                 else:
                     retrying.discard(lane)
@@ -3955,15 +3957,18 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             scheduler = self._scheduler
             if scheduler is not None and scheduler.pending_count:
                 def look(item: tuple[str, str, dict[str, str], StreamMessage, float]) -> bool:
-                    note(item[0], self._enqueued_ms(item[1], item[3].payload), item[3].payload)
+                    note(item[0], self._enqueued_ms(item[1], item[3].payload), item[3].payload.get("_retry_not_before"))
                     return False
 
                 scheduler.purge(look)  # removes nothing: it only visits each buffered entry
             for (stream, message_id), carried in tuple(self._dispatched.items()):
-                note(stream, carried if carried else self._enqueued_ms(message_id, {}))
+                note(
+                    stream, carried if carried else self._enqueued_ms(message_id, {}),
+                    self._dispatched_not_before.get((stream, message_id)),
+                )
             for parked in tuple(self._deferred_entries):  # delivered, not started: parked for want of room in its lane
                 payload = parked[3].payload if parked[3] is not None else {}
-                note(parked[0], self._enqueued_ms(parked[1], payload), payload)
+                note(parked[0], self._enqueued_ms(parked[1], payload), payload.get("_retry_not_before"))
             with self._in_flight_lock:  # delivered, not started: waiting for its record (its dispatch tracking ended with the refusal)
                 record_waits = [(stream, wait.enqueued_ms) for (stream, _id), wait in self._record_waits.items() if not wait.running]
             for stream, enqueued_ms in record_waits:
@@ -3978,7 +3983,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 last = _text(info.get("last-delivered-id", info.get(b"last-delivered-id")) or "0-0")
                 for entry_id, fields in await self.redis.xrange(stream, min=f"({last}", max="+", count=_QUEUE_AGE_UNREAD_SCAN):
                     payload = _payload_of(fields)
-                    note(stream, self._enqueued_ms(_text(entry_id), payload), payload)
+                    note(stream, self._enqueued_ms(_text(entry_id), payload), payload.get("_retry_not_before"))
             self._queue_age_by_lane = ages
         except asyncio.CancelledError:
             raise
@@ -4466,6 +4471,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             )
             self._heavy_free_dirty = True  # a task queued at the gate: one permit fewer to offer
             self._dispatched[(stream_name, message_id)] = self._enqueued_ms(message_id, parsed_message.payload if parsed_message else {})
+            not_before = self.__retry_not_before(parsed_message) if parsed_message is not None else None
+            if not_before is not None:
+                self._dispatched_not_before[(stream_name, message_id)] = not_before
             processing_coro = self._process_message_wrapper(
                 stream_name,
                 message_id,
@@ -4479,6 +4487,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             )
         except BaseException:
             self._dispatched.pop((stream_name, message_id), None)
+            self._dispatched_not_before.pop((stream_name, message_id), None)
             if processing_coro is not None:
                 processing_coro.close()
             self._unmark_in_flight(message_id, stream_name)
@@ -4493,6 +4502,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         def on_future_done(f: Future[bool]) -> None:
             self._heavy_free_dirty = True  # a permit is back
             self._dispatched.pop((stream_name, message_id), None)
+            self._dispatched_not_before.pop((stream_name, message_id), None)
             self._unmark_in_flight(message_id, stream_name)
             if slot_share is not None:
                 slot_share.finished((stream_name, message_id))
@@ -5003,6 +5013,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 waiter_token.admit()
             self._heavy_free_dirty = True  # the permit is taken
             self._dispatched.pop((stream_name, message_id), None)  # running now, no longer waiting to start
+            self._dispatched_not_before.pop((stream_name, message_id), None)
 
             if self.concurrency_manager is not None:
                 # Taken only once the local permit is held: stale-record
