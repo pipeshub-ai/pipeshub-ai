@@ -44,3 +44,48 @@ async def test_a_second_confirmation_replaces_the_first() -> None:
     assert stored is not None
     assert stored["confirmedBy"] == "admin-2"
     assert agent_tool_confirmation.covers(stored, _jira("search_issues", "list_users"))
+
+
+async def test_a_cleanup_keeps_a_confirmation_an_admin_saves_after_its_read() -> None:
+    """A sign-in's cleanup reads a confirmation of the old credential; before it deletes it, an admin confirms the
+    agent with the new one. The admin's confirmation survives: the delete applies only to the record it read."""
+    config = _service()
+    path = agent_tool_confirmation.confirmation_path("org-1", "agent-1")
+    stale = {"confirmedBy": "admin-1", "confirmedAt": 1, "credentials": {"inst-1": "v-old"}}
+    fresh = {"confirmedBy": "admin-2", "confirmedAt": 2, "credentials": {"inst-1": "v-new"}}
+    assert await config.update_config(path, lambda _stored: stale)
+    reads = {"get_config": config.get_config, "read_config_for_update": config.read_config_for_update}
+
+    def admin_confirms_after(name: str):  # noqa: ANN202
+        async def read(key: str, *args: object, **kwargs: object) -> object:
+            answer = await reads[name](key, *args, **kwargs)
+            if key == path and not admin_confirms_after.done:  # type: ignore[attr-defined]
+                admin_confirms_after.done = True  # type: ignore[attr-defined]
+                assert await config.update_config(path, lambda _stored: fresh)
+            return answer
+        return read
+
+    admin_confirms_after.done = False  # type: ignore[attr-defined]
+    with patch.object(config, "get_config", admin_confirms_after("get_config")), \
+         patch.object(config, "read_config_for_update", admin_confirms_after("read_config_for_update")):
+        from app.api.routes.toolsets import retire_stale_tool_confirmation
+
+        with patch("app.api.routes.toolsets.current_org_id", return_value="org-1"):
+            await retire_stale_tool_confirmation(config, "agent-1", "inst-1", "v-new", by_admin=False)
+
+    stored = await agent_tool_confirmation.read_confirmation(config, "org-1", "agent-1")
+    assert stored is not None and stored["confirmedBy"] == "admin-2"
+
+
+async def test_a_cleanup_drops_a_confirmation_of_another_credential() -> None:
+    config = _service()
+    path = agent_tool_confirmation.confirmation_path("org-1", "agent-1")
+    stale = {"confirmedBy": "admin-1", "confirmedAt": 1, "credentials": {"inst-1": "v-old"}}
+    assert await config.update_config(path, lambda _stored: stale)
+
+    dropped = await agent_tool_confirmation.forget_unless_it_admits(
+        config, "org-1", "agent-1", "inst-1", agent_tool_confirmation.CredentialAccount("v-new", False),
+    )
+
+    assert dropped is True
+    assert await agent_tool_confirmation.read_confirmation(config, "org-1", "agent-1") is None

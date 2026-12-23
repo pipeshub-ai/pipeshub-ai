@@ -407,6 +407,9 @@ class OAuthProvider:
         # Fields that describe the credential a sign-in stores (who set it, its version), written in the same write
         # as its tokens: a record whose tokens are new but whose fields describe the old ones must never be stored.
         self._sign_in_fields = dict(sign_in_fields or {})
+        # Set when a callback repeats one whose exchange was already saved: the sign-in fields stored then, which
+        # describe the tokens returned (this call's ``sign_in_fields`` were never written).
+        self.replayed_sign_in: Optional[dict[str, Any]] = None
         # Where the record at ``credentials_path`` keeps its refresh token, for a record that keeps it elsewhere than
         # ``credentials.refresh_token``: the refresh is stored only while the record still holds the token it used.
         self._refresh_token_of = refresh_token_of or stored_refresh_token
@@ -769,7 +772,11 @@ class OAuthProvider:
         with contextlib.suppress(Exception):
             await self._under_refresh_lock(write)
 
+    def _stored_sign_in(self, record: dict) -> dict[str, Any]:
+        return {name: record[name] for name in self._sign_in_fields if name in record}
+
     async def handle_callback(self, code: str, state: str) -> OAuthToken:
+        self.replayed_sign_in = None
         config = await read_oauth_config(self.configuration_service, self.credentials_path)
 
         oauth_data = config.get('oauth', {}) or {}
@@ -789,6 +796,7 @@ class OAuthProvider:
                 try:
                     token = OAuthToken.from_dict(existing_creds)
                     self.token = token
+                    self.replayed_sign_in = self._stored_sign_in(config)
                     return token
                 except (TypeError, ValueError, KeyError):
                     # Not an OAuthStateError: this code was used and the saved credentials no longer load, so
@@ -808,6 +816,7 @@ class OAuthProvider:
                 try:
                     token = OAuthToken.from_dict(existing_creds)
                     self.token = token
+                    self.replayed_sign_in = self._stored_sign_in(config)
                     return token
                 except (TypeError, ValueError, KeyError):
                     # Not an OAuthStateError: the saved credentials no longer load, so the connector is marked signed out.

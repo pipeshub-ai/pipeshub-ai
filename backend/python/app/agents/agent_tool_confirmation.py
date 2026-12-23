@@ -257,6 +257,33 @@ async def confirmed_agent_keys(config_service: ConfigurationService, org_id: str
     return found
 
 
+_FORGET_ATTEMPTS = 5
+
+
+async def forget_unless_it_admits(
+    config_service: ConfigurationService, org_id: str, agent_key: str, instance_id: str, account: CredentialAccount,
+) -> bool:
+    """Drop the agent's confirmation unless it covers ``account`` on ``instance_id``, judged on the stored record that
+    is deleted: one an admin saves between the read and the delete is kept, and judged again. Answers whether one was
+    dropped; raises when the store cannot answer or keeps losing to other writers (``ConfigConflict``)."""
+    from app.config.configuration_service import ConfigConflict
+
+    key = confirmation_path(org_id, agent_key)
+    for _ in range(_FORGET_ATTEMPTS):
+        snapshot = await config_service.read_config_for_update(key)
+        stored = snapshot.value
+        confirmation = stored if isinstance(stored, dict) and stored.get("confirmedAt") else None
+        if confirmation is None or admits_credential(confirmation, instance_id, account):
+            return False
+        try:
+            await config_service.delete_config_if_unchanged(key, snapshot)
+        except ConfigConflict:
+            continue
+        log_event(logger, "agent.tools_confirmation_retired", agent_key=agent_key)
+        return True
+    raise ConfigConflict(key)
+
+
 async def forget(config_service: ConfigurationService, org_id: str, agent_key: str) -> None:
     """Drop an agent's confirmation, so a later agent or credential can never inherit it. Raises when the
     store may still hold it (an absent mark counts as dropped): ``delete_config`` reports a failure as False."""

@@ -3094,6 +3094,12 @@ async def handle_toolset_oauth_callback(
         if not token or not token.access_token:
             failure_class = "upstream_5xx"  # the provider answered without an access token
             raise OAuthConfigError("Failed to exchange authorization code for access token")
+        replayed = oauth_provider.replayed_sign_in if is_agent_flow else None
+        if isinstance(replayed, dict):
+            # The same callback again (its route write failed after the tokens were saved): this one's fields were
+            # never stored, so it completes the sign-in that spent the code, under that sign-in's setter and version.
+            sign_in_fields = replayed
+            setter_is_admin = replayed.get("setByAdmin") is True
 
         # Optional setup validation: reject an unusable, just-authenticated setup (e.g.
         # a multi-site OAuth app) with an actionable error + notification, instead of a
@@ -3120,8 +3126,8 @@ async def handle_toolset_oauth_callback(
 
         def apply_callback(current: Any) -> Any:  # noqa: ANN401
             nonlocal superseded
-            if is_agent_flow and agent_tool_confirmation.credential_account(current).version != (sign_in_fields or {}).get(
-                agent_tool_confirmation.CREDENTIAL_VERSION
+            if is_agent_flow and agent_tool_confirmation.credential_account(current).version != str(
+                (sign_in_fields or {}).get(agent_tool_confirmation.CREDENTIAL_VERSION) or ""
             ):
                 # Another sign-in (or a disconnect) replaced the record since this one's tokens were written: its
                 # setter and version describe the tokens beside them, and this callback's must not be put over them.
@@ -3921,12 +3927,9 @@ async def retire_stale_tool_confirmation(
         return
     org_id = current_org_id()
     try:
-        confirmation = await agent_tool_confirmation.read_confirmation(config_service, org_id, agent_key)
-        if confirmation is None or agent_tool_confirmation.admits_credential(
-            confirmation, instance_id, agent_tool_confirmation.CredentialAccount(version, False),
-        ):
-            return
-        await agent_tool_confirmation.forget(config_service, org_id, agent_key)
+        await agent_tool_confirmation.forget_unless_it_admits(
+            config_service, org_id, agent_key, instance_id, agent_tool_confirmation.CredentialAccount(version, False),
+        )
     except Exception as e:
         error_class.log_failure(
             logger, "toolset.route.failed", e, op="retire_tool_confirmation", agent_key=agent_key,

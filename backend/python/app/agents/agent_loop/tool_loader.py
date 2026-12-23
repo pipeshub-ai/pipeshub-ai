@@ -396,14 +396,14 @@ class PeopleListGate:
         if selected is None:
             held, reason = {t.name for t in listing}, "not_selected"
         else:
-            from app.agents.agent_tool_confirmation import admits_credential
-
-            from app.agents.agent_tool_confirmation import confirmed_instance_tools
+            from app.agents.agent_tool_confirmation import admits_credential, confirmed_instance_tools
 
             confirmed = await self._confirmed_tools()
+            # Only what the agent names now: an entry with no tools loads them all, and a confirmation given when an
+            # earlier list named a listing tool must not bring it back.
             covered = {
                 tool for name, names in confirmed.items() if configured_name_matches(ts_name, name) for tool in names
-            }
+            } & selected
             # Confirmed for this instance's entry: a tool the admin saw picked on another instance of the type is not.
             covered &= confirmed_instance_tools(self._confirmation).get(str(instance_id or ""), frozenset())
             held, reason = {t.name for t in listing if _short_name(t) not in covered}, "not_confirmed"

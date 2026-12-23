@@ -356,6 +356,24 @@ async def test_an_entry_without_tools_does_not_hide_a_listing_tool_another_entry
     assert {LIST_USERS, SEARCH_ISSUES, SEARCH_USERS} <= offered
 
 
+async def test_an_entry_without_tools_does_not_offer_a_listing_tool_only_an_older_confirmation_names(
+    factory: _RecordingFactory, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The admin confirmed list_users when the agent named it; the list now names only search_issues, beside an entry
+    with no tools (all of them). list_users stays held: no entry names it now."""
+    monkeypatch.setenv("INSTANCE_TOOL_IDS", "false")
+    agent = w.agent_doc(
+        isServiceAccount=True, createdBy=CREATOR, mcpServers=[], knowledge=[],
+        toolsets=[_entry(w.JIRA, ["search_issues"]), _entry(w.JIRA, [])],
+    )
+    config = _config(confirmed=True, confirmed_tools=["list_users", "search_issues"])
+
+    offered = await _offered("classic", agent, config)
+
+    assert LIST_USERS not in offered
+    assert {SEARCH_ISSUES, SEARCH_USERS} <= offered
+
+
 async def test_an_enumerate_tool_is_never_offered_by_default(factory: _RecordingFactory) -> None:
     """On the chat path an entry saved without tools loads all of its toolset's tools: never those that list people.
 
