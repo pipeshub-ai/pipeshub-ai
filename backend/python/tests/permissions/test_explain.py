@@ -237,7 +237,6 @@ async def test_a_denial_under_a_pending_root_says_the_subtree_is_being_updated(g
         _, ns = await _load(layer)
         provider = layer._provider
         service = ExplainService(provider)  # type: ignore[arg-type]
-        view = provider.permission_hierarchy_view()  # type: ignore[attr-defined]
 
         roots = {ns.id("A"): frozenset({ns.id("hr")})}
 
@@ -250,7 +249,6 @@ async def test_a_denial_under_a_pending_root_says_the_subtree_is_being_updated(g
         other = await _explain(service, ns, ns.id("dana"), ns.id("openrec"), asker_key=ns.id("boss"))
         assert other.code == ex.GRANTED  # a pending root never turns an admit into a denial
         monkeypatch.undo()
-        assert view is not None
 
 
 @pytest.mark.integration
@@ -352,7 +350,8 @@ async def test_an_admin_who_cannot_read_a_record_learns_the_verdict_and_nothing_
         provider = layer._provider
         titles = []
         for key, collection in ((ns.id("vault"), "recordGroups"), (ns.id("salary-sheet"), "records")):
-            doc = await provider.get_document(key, collection)  # type: ignore[attr-defined]
+            with world_org(ns):
+                doc = await provider.get_document(key, collection)  # type: ignore[attr-defined]
             titles += [str(v) for k, v in doc.items() if k in ("groupName", "recordName", "name", "virtualRecordId", "externalRecordId")]
         assert {"vault", "salary-sheet"} <= set(titles)
         before = await layer.admitted(world, "admin", ["vault", "salary-sheet"])

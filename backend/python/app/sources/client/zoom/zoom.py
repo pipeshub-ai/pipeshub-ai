@@ -23,6 +23,7 @@ from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.iclient import IClient
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 
 # ---------------------------------------------------------------------------
 # Enums
@@ -567,7 +568,7 @@ class ZoomClient(IClient):
 
         except Exception as e:
             logger.error(
-                f"Failed to build Zoom client from services: {str(e)}"
+                f"Failed to build Zoom client from services: {error_text(e)}"
             )
             raise
 
@@ -633,7 +634,7 @@ class ZoomClient(IClient):
 
         except Exception as e:
             logger.error(
-                f"Failed to build Zoom client from toolset: {str(e)}"
+                f"Failed to build Zoom client from toolset: {error_text(e)}"
             )
             raise
 
@@ -665,7 +666,7 @@ class ZoomClient(IClient):
         except SecretUnavailable:
             raise
         except Exception as e:
-            logger.warning(f"Failed to fetch shared OAuth config: {e}")
+            logger.warning(f"Failed to fetch shared OAuth config: {error_text(e)}")
         return None
 
     @staticmethod
@@ -686,7 +687,7 @@ class ZoomClient(IClient):
                 )
             return cast(dict[str, Any], raw)
         except Exception as e:
-            logger.error(f"Failed to get Zoom connector config: {e}")
+            logger.error(f"Failed to get Zoom connector config: {error_text(e)}")
             raise ValueError(
                 f"Failed to get Zoom connector configuration "
                 f"for instance {connector_instance_id}"

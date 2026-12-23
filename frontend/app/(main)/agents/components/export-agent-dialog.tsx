@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { Callout, Flex, RadioGroup, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { isProcessedError } from '@/lib/api/api-error';
@@ -106,9 +107,7 @@ export function ExportAgentDialog({
             {t('agentTransfer.export.what')}
           </Text>
           {versions === null ? (
-            <Text size="2" color="gray">
-              {t('agentTransfer.export.loading')}
-            </Text>
+            <ListSkeleton variant="text" count={2} statusLabel={t('agentTransfer.export.loading')} />
           ) : (
             <RadioGroup.Root value={choice} onValueChange={setChoice} aria-label={t('agentTransfer.export.what')}>
               {choice === 'live' ? (

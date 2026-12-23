@@ -204,6 +204,11 @@ export function knowledgeLimitOf(
     : undefined;
 }
 
+/** The knowledge limit of the request in flight, whoever it is checked for. */
+export function requestKnowledgeLimit(): KnowledgeLimitClaim | undefined {
+  return storage.getStore()?.knowledgeLimit;
+}
+
 /** Whether the request in flight came with a token limited to some sources. */
 export function requestHasKnowledgeLimit(): boolean {
   return storage.getStore()?.knowledgeLimit !== undefined;
