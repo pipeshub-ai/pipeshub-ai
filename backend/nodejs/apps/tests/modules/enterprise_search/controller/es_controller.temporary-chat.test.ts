@@ -502,13 +502,13 @@ describe('es_controller temporary chat', () => {
             return new Response(null, { status: 204 })
           }
           if (url.pathname.endsWith('/attachments/sent')) {
-            this.sent.push(...(JSON.parse(String(init.body)) as { recordIds: string[] }).recordIds)
+            this.sent.push(...(JSON.parse(init.body as string) as { recordIds: string[] }).recordIds)
             return json(200, { marked: this.sent })
           }
           expect(url.pathname).to.equal('/api/v1/chat/attachments/erase')
           const bearer = new Headers(init.headers).get('authorization') ?? ''
           const claims = jwt.verify(bearer.slice('Bearer '.length), 'test-scoped-secret') as jwt.JwtPayload
-          const asked = (JSON.parse(String(init.body)) as { attachments: Array<{ recordId: string; ownerId: string }> })
+          const asked = (JSON.parse(init.body as string) as { attachments: Array<{ recordId: string; ownerId: string }> })
             .attachments
           this.erases.push({ claims, ids: asked.map((a) => a.recordId) })
           if (asked.some((a) => a.recordId.length > 128)) return json(422, { detail: 'Invalid request payload' })
