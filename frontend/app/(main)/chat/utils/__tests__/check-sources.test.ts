@@ -15,6 +15,7 @@ vi.mock('@/app/(main)/knowledge-base/api', () => ({ KnowledgeHubApi: hub }));
 import { useChatStore } from '@/chat/store';
 import { useToastStore } from '@/lib/store/toast-store';
 import type { AppliedFilterNode } from '@/chat/types';
+import { clearSessionCache } from '@/lib/api/session-cache';
 import { checkSources, sourceChecksDone } from '../check-sources';
 import { isPlainChat, nothingOpenIn, openTurnScope, picksAreClosed, withoutClosedSources } from '../open-scope';
 
@@ -59,6 +60,27 @@ describe('checkSources', () => {
     useChatStore.setState({ collectionMetaCache: { back: closed } });
     await checkSources({ apps: [node('back')] });
     expect(meta().back?.unavailable).toBe(false);
+    // No place in the answer: the lookup of places is left to ask for it.
+    expect(meta().back?.ancestorIds).toBeUndefined();
+  });
+
+  it('gives a source that opens again its name and place back, and keeps those it has', async () => {
+    const refused = { ...closed, nodeType: 'record', ancestorIds: [] };
+    useChatStore.setState({ collectionMetaCache: { back: refused, placed: { ...refused, name: 'Known', ancestorIds: ['kb-2'] } } });
+    hub.getNodeChildren.mockImplementation(async (_type: string, id: string) => ({
+      breadcrumbs: [{ id: 'kb-1', name: 'Specs', nodeType: 'app' }, { id, name: 'Plan', nodeType: 'record' }],
+    }));
+    await checkSources({ records: ['back', 'placed'] });
+    expect(meta().back).toMatchObject({ unavailable: false, name: 'Plan', ancestorIds: ['kb-1'] });
+    expect(meta().placed).toMatchObject({ unavailable: false, name: 'Known', ancestorIds: ['kb-2'] });
+  });
+
+  it('waits for no check of a session that ended, whose answer never comes', () => {
+    hub.getNodeChildren.mockReturnValue(new Promise(() => {}));
+    void checkSources({ apps: ['a1'] });
+    expect(sourceChecksDone()).not.toBeNull();
+    clearSessionCache();
+    expect(sourceChecksDone()).toBeNull();
   });
 
   it.each([{ userId: 'user-2' }, { orgId: 'org-2' }])('marks and lifts nothing once someone else is signed in (%o)', async (next) => {

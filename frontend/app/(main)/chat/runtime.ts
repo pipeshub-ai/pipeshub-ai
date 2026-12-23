@@ -1527,7 +1527,13 @@ export function buildExternalStoreConfig(
       }
 
       const request = buildStreamChatRequestForSlot(targetSlotId, apiQuery, message);
-      if (!request) return;
+      if (!request) {
+        // Refused after the wait, when the box is already empty: the words go back. A question tried again is still in the chat.
+        if (displayQuery && !message.metadata?.custom?.resendFilters) {
+          useChatStore.getState().updateSlot(targetSlotId, { composerRestore: displayQuery });
+        }
+        return;
+      }
 
       if (msgAttachments) {
         request.attachments = msgAttachments;

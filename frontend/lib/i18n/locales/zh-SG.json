@@ -2006,7 +2006,7 @@
     "mentionYourApps": "你的应用",
     "mentionCollections": "收藏集",
     "sourceUnavailable": "你无法打开的来源",
-    "notSentChatChanged": "你的问题未发送，因为聊天在此期间发生了变化。请在该问题所属的聊天中重新提问。",
+    "notSentChatChanged": "你的问题未发送，因为在此期间聊天发生了变化或另一个回答已开始。请在该问题所属的聊天中重新提问。",
     "nothingOpen": {
       "picked": "此聊天所限定的来源你都无法打开。请选择其他来源，或移除这些来源，以便在你可以打开的所有内容中提问。",
       "question": "提出此问题时所用的来源你都无法打开。请选择其他来源，然后重新提问。"

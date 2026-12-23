@@ -277,6 +277,19 @@ describe('Picker tree — a selection this session did not pick from the tree', 
     await waitFor(() => expect(useChatStore.getState().collectionMetaCache['gone-1']?.unavailable).toBe(true));
   });
 
+  it('asks again about a closed collection ticked while something under it is picked', async () => {
+    useChatStore.setState({
+      collectionMetaCache: { alpha: { name: 'GS-Alpha', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
+    });
+    render(<Host initial={{ apps: [], kb: [], records: ['restored-3'] }} />);
+    await screen.findByText('GS-Alpha');
+    await waitFor(() => expect(checkbox('GS-Alpha').getAttribute('aria-checked')).toBe('mixed'));
+
+    fireEvent.click(checkbox('GS-Alpha'));
+
+    await waitFor(() => expect(useChatStore.getState().collectionMetaCache.alpha?.unavailable).toBe(false));
+  });
+
   it('looks a record group up as a record group', async () => {
     render(<Host initial={{ apps: [], kb: [], recordGroups: ['restored-group'] }} />);
     await screen.findByText('GS-Alpha');

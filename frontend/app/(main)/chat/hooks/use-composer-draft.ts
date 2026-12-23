@@ -80,7 +80,8 @@ export function useComposerDraft({
   const sentRef = useRef(false);
   const sentFromRef = useRef<SentFrom | null>(null);
   // Text that came back while a question was being edited, for the box once the edit is over.
-  const heldRef = useRef<{ key: string; text: string } | null>(null);
+  // `since`: what was typed after it was sent, already joined to it in the stored draft.
+  const heldRef = useRef<{ key: string; text: string; since: string } | null>(null);
   const canSave = useCallback(() => !pausedRef.current && !sentRef.current, []);
   const lastRef = useRef<{ key: string | null; slotId: string | null } | null>(null);
   // The last user seen, kept across a signed-out gap so A -> signed out -> B is
@@ -139,7 +140,7 @@ export function useComposerDraft({
     if (held.key !== ownerKeyRef.current) return;
     const stored = loadDraftFields(held.key);
     const back = stored.text || held.text;
-    setMessage((current) => (!current || back.endsWith(current) ? back : `${held.text}\n${current}`));
+    setMessage((current) => (!current || (stored.text && current === held.since) ? back : `${held.text}\n${current}`));
     setQuotedExcerpt?.((current) => current ?? stored.quotedExcerpt);
     setQuotedExcerptTruncated?.((current) => current || stored.quotedExcerptTruncated);
   }, [paused, setMessage, setQuotedExcerpt, setQuotedExcerptTruncated]);
@@ -185,7 +186,12 @@ export function useComposerDraft({
           excerpt: quote?.excerpt || since.quotedExcerpt,
           truncated: quote?.excerpt ? quote.truncated : since.quotedExcerptTruncated,
         });
-        if (from.key === key) heldRef.current = { key, text };
+        if (from.key === key) {
+          const held = heldRef.current?.key === key ? heldRef.current : null;
+          heldRef.current = held
+            ? { key, text: `${text}\n${held.text}`, since: held.since }
+            : { key, text, since: since.text };
+        }
       }
       return false;
     }

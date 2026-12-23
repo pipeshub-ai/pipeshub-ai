@@ -56,7 +56,7 @@ import {
   selectAgentHarnessResumeEnabled,
 } from '@/lib/store/feature-flags-store';
 import { notifyAnswerFinishedInBackground } from './utils/background-finish';
-import { isPlainChat, looksInNoSource, nothingOpenIn, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
+import { isPlainChat, refusesToAskAgain, withoutClosedSources } from './utils/open-scope';
 import { hasAnyFilter } from './utils/tree-selection';
 import { hasComposerApplied } from './stores/composer-filters-store';
 import { noteDateRefusal } from './utils/date-refusal';
@@ -2450,15 +2450,11 @@ export async function streamRegenerateForSlot(
   const chatCaps = chatSwitches(store, slot);
 
   // A plain chat's question is not asked again in sources the person can't open any more, nor, with none left, in all.
-  if (isPlainChat(store, slotId)) {
-    const asked = originalFilters ?? store.settings.filters;
-    if (!looksInNoSource(store, slotId) && nothingOpenIn(asked, store.collectionMetaCache)) {
-      sayNothingOpen(originalFilters ? 'question' : 'picked');
-      if (edit) store.updateSlot(editBoxSlotId, { composerRestore: edit.query });
-      return;
-    }
-    originalFilters &&= withoutClosedSources(originalFilters, store.collectionMetaCache);
+  if (refusesToAskAgain(slotId, originalFilters)) {
+    if (edit) store.updateSlot(editBoxSlotId, { composerRestore: edit.query });
+    return;
   }
+  if (isPlainChat(store, slotId)) originalFilters &&= withoutClosedSources(originalFilters, store.collectionMetaCache);
 
   // Rebuilding the primary answer leaves nothing to compare against.
   discardCompare(slotId);

@@ -258,6 +258,23 @@ describe('SearchResultsView narrowing', () => {
     expect(screen.getByText('No results match these filters')).toBeTruthy();
   });
 
+  it('with none of the picked sources left to open, asks nothing and says so', async () => {
+    setResults(fifty());
+    const { settings, collectionMetaCache } = useChatStore.getState();
+    useChatStore.setState({
+      settings: { ...settings, filters: { apps: ['lost'], kb: [] } },
+      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', unavailable: true } },
+    });
+    renderView();
+    await pickAuthor('Priya Shah');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Search everything with these filters' }));
+    });
+    expect(search).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toContain("You can't open any of the sources this chat is limited to.");
+    useChatStore.setState({ settings, collectionMetaCache });
+  });
+
   it('when searching everything finds nothing, the count says 0 and the empty state no longer offers it', async () => {
     setResults(fifty());
     useChatStore.setState((s) => ({ settings: { ...s.settings, filters: { apps: [], kb: [] } } }));

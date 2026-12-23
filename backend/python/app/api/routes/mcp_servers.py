@@ -2401,7 +2401,8 @@ class _ListingDiscovery:
 
     def __init__(self, deadline_seconds: Optional[float] = None) -> None:
         self._slots = asyncio.Semaphore(LISTING_DISCOVERY_CONCURRENCY)
-        self._deadline = asyncio.get_running_loop().time() + (deadline_seconds or LISTING_DISCOVERY_DEADLINE_SECONDS)
+        self.limit_seconds = deadline_seconds or LISTING_DISCOVERY_DEADLINE_SECONDS
+        self._deadline = asyncio.get_running_loop().time() + self.limit_seconds
         # Half of a short wait is enough to start a server: at 1 s, the whole second would never be left.
         self._min_seconds = min(LISTING_DISCOVERY_MIN_SECONDS, deadline_seconds / 2) if deadline_seconds else LISTING_DISCOVERY_MIN_SECONDS
 
@@ -2439,11 +2440,11 @@ async def _listed_tools(config_service: ConfigurationService, instance_id: str, 
     return listed
 
 
-def _report_listing_timeout(entry: dict[str, Any], *, cut_by_deadline: bool) -> None:
+def _report_listing_timeout(entry: dict[str, Any], limit_seconds: float, *, cut_by_deadline: bool) -> None:
     entry["toolsTimedOut"] = True
     entry["toolsErrorCode"] = "timeout"
     entry["toolsError"] = (
-        f"Listing every server's tools is limited to {LISTING_DISCOVERY_DEADLINE_SECONDS:g} seconds, "
+        f"Listing every server's tools is limited to {limit_seconds:g} seconds, "
         "and this server's tools weren't listed in time. "
         if cut_by_deadline else
         f"The server took longer than {LISTING_DISCOVERY_BUDGET_SECONDS:g} seconds to list its tools. "
@@ -2485,7 +2486,7 @@ async def _discover_listing_tools(
         return
     async with discovery.slot() as budget:
         if budget <= 0:
-            _report_listing_timeout(entry, cut_by_deadline=True)
+            _report_listing_timeout(entry, discovery.limit_seconds, cut_by_deadline=True)
             log_discover_end(logger, instance["_id"], None, source="listing", reason="listing_deadline")
             return
         try:
@@ -2495,7 +2496,7 @@ async def _discover_listing_tools(
             )
             entry["tools"] = await _listed_tools(config_service, instance["_id"], tools)
         except asyncio.TimeoutError as e:
-            _report_listing_timeout(entry, cut_by_deadline=budget < LISTING_DISCOVERY_BUDGET_SECONDS)
+            _report_listing_timeout(entry, discovery.limit_seconds, cut_by_deadline=budget < LISTING_DISCOVERY_BUDGET_SECONDS)
             _log_listing_failure(instance, e, MCPFailureReason.TIMEOUT)
         except (MCPRunnerRefused, MCPHubRefused) as e:
             # The runner or the hub logged its typed refusal once; the entry names its reason code.

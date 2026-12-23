@@ -115,7 +115,7 @@ export function useNodeSelection(
   const toggle = useCallback(() => {
     if (locked) return;
     // Marked as one you can't open, yet listed: access may be back, so it is asked again.
-    if (state === 'unchecked' && useChatStore.getState().collectionMetaCache[node.id]?.unavailable) {
+    if (state !== 'checked' && useChatStore.getState().collectionMetaCache[node.id]?.unavailable) {
       void checkSources({ [bucketFor(node.nodeType)]: [node.id] });
     }
     remember();

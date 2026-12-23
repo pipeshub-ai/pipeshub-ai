@@ -37,7 +37,7 @@ import type { PreviewCitation } from '@/app/components/file-preview/types';
 import type { RecordRangeSource } from '@/lib/record-content/pdf-range-transport';
 import type { AgentSidebarRowMenuAccess } from './sidebar/agent-sidebar-row-access';
 import { isHiddenSource, type ProjectSummary } from './project-types';
-import { hasAnyFilter, openSources } from './utils/tree-selection';
+import { openSources } from './utils/tree-selection';
 import type { ProjectConversationSection } from './project-api';
 import type { AgentGates } from '@/app/(main)/agents/agent-gates';
 import type { AgentChatUnusableMcpServer } from '@/app/(main)/agents/api';
@@ -1933,9 +1933,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const standIns = new Set(standInsOf(defaults));
       if (restored && pick && openPick) {
         // The server bounds the nodes to the project; a scope equal to the project's own is no narrowing. A question
-        // is stored without stand-ins, so they say nothing; every source off stays off, also when all are closed.
-        const whole =
-          sameKnowledgeFilters(openPick, openSources(defaults)) && (hasAnyFilter(openPick) || !hasAnyFilter(defaults));
+        // is stored without stand-ins: while there are any, the selection is kept, as those may have been left out.
+        const whole = standIns.size === 0 && sameKnowledgeFilters(openPick, defaults);
         projectKnowledgeScope = whole ? null : pick;
       } else if (sameProject && pick) {
         const before = state.projectScope!.knowledgeDefaults;

@@ -5,6 +5,7 @@ import { isHiddenSource } from '@/chat/project-types';
 import { getCurrentUserId } from '@/chat/utils/current-user-id';
 import { SELECTION_KEYS } from '@/chat/utils/tree-selection';
 import { isGoneError } from '@/lib/api/api-error';
+import { onSessionEnd } from '@/lib/api/session-cache';
 import { getOrgIdFromToken } from '@/lib/utils/jwt';
 
 type SelectionKey = (typeof SELECTION_KEYS)[number];
@@ -22,6 +23,8 @@ const LOOKUP_TYPE: Record<SelectionKey, NodeType> = {
 };
 
 const running = new Set<Promise<void>>();
+// An answer that comes after its session never settles, so its check would be waited for from then on.
+onSessionEnd(() => running.clear());
 
 /** Who a check is made for: an answer that comes after another sign-in says nothing about that one. */
 const askerNow = (): string => `${getOrgIdFromToken() ?? ''}|${getCurrentUserId() ?? ''}`;
@@ -37,7 +40,7 @@ const atMost = (checks: Promise<unknown>): Promise<void> => {
 async function checkOne(id: string, nodeType: NodeType): Promise<void> {
   const asker = askerNow();
   try {
-    await KnowledgeHubApi.getNodeChildren(nodeType, id, {
+    const { breadcrumbs } = await KnowledgeHubApi.getNodeChildren(nodeType, id, {
       onlyContainers: false,
       limit: 1,
       include: 'breadcrumbs',
@@ -46,7 +49,19 @@ async function checkOne(id: string, nodeType: NodeType): Promise<void> {
     if (askerNow() !== asker) return;
     const { collectionMetaCache, setCollectionMetaCache } = useChatStore.getState();
     const known = collectionMetaCache[id];
-    if (known?.unavailable) setCollectionMetaCache({ [id]: { ...known, unavailable: false } });
+    if (!known?.unavailable) return;
+    // The refusal took its name and place away; without a place here, the lookup of places asks for it.
+    const path = breadcrumbs ?? [];
+    const self = path[path.length - 1];
+    const found = self?.id === id;
+    setCollectionMetaCache({
+      [id]: {
+        ...known,
+        name: known.name || (found ? self.name : ''),
+        ancestorIds: known.ancestorIds?.length ? known.ancestorIds : found ? path.slice(0, -1).map((crumb) => crumb.id) : undefined,
+        unavailable: false,
+      },
+    });
   } catch (error) {
     // Only a refusal says the source is closed; a check that failed leaves what was known.
     if (!isGoneError(error) || askerNow() !== asker) return;

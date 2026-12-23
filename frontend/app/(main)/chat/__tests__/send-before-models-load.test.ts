@@ -25,7 +25,7 @@ vi.mock('../utils/fetch-models-for-context', () => ({
 
 const toastWarning = vi.fn();
 vi.mock('@/lib/store/toast-store', () => ({
-  toast: { warning: (...args: unknown[]) => toastWarning(...args), error: vi.fn(), success: vi.fn() },
+  toast: { warning: (...args: unknown[]) => toastWarning(...args), info: vi.fn(), error: vi.fn(), success: vi.fn() },
   useToastStore: { getState: () => ({ toasts: [] }) },
 }));
 
@@ -35,9 +35,9 @@ const { buildExternalStoreConfig } = await import('../runtime');
 const MODEL = { modelKey: 'model-1', modelName: 'gpt-5', modelFriendlyName: 'GPT-5' };
 const initialSettings = useChatStore.getState().settings;
 
-function send(slotId: string) {
+function send(slotId: string, custom?: Record<string, unknown>) {
   const config = buildExternalStoreConfig(slotId);
-  return config.onNew!({ role: 'user', content: [{ type: 'text', text: 'hello' }] } as never);
+  return config.onNew!({ role: 'user', content: [{ type: 'text', text: 'hello' }], ...(custom && { metadata: { custom } }) } as never);
 }
 
 beforeEach(() => {
@@ -47,6 +47,7 @@ beforeEach(() => {
   useChatStore.setState({
     slots: {},
     activeSlotId: null,
+    collectionMetaCache: {},
     settings: { ...initialSettings, selectedModels: {}, defaultModels: {}, availableModels: {} },
   });
 });
@@ -66,6 +67,26 @@ describe('sending before the model list has loaded', () => {
     expect(toastWarning).not.toHaveBeenCalled();
     expect(streamMessageForSlot).toHaveBeenCalledTimes(1);
     expect(streamMessageForSlot.mock.calls[0][2]).toMatchObject(MODEL);
+  });
+
+  it.each([
+    [undefined, 'hello'],
+    // Tried again from its answer, where the question still is.
+    [{ resendFilters: { apps: [{ id: 'lost', name: '', nodeType: 'app', connector: 'KB' }], kb: [] } }, undefined],
+  ])('gives the words back when the only picked source closes during the wait (%o)', async (custom, back) => {
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.setState({ activeSlotId: slotId });
+    useChatStore.getState().setFilters({ apps: ['lost'], kb: [] });
+    fetchModelsForContext.mockImplementation(async (ctxKey: string) => {
+      useChatStore.getState().setDefaultModelForCtx(ctxKey, MODEL);
+      useChatStore.setState({ collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', unavailable: true } } });
+      return [];
+    });
+
+    await send(slotId, custom);
+
+    expect(streamMessageForSlot).not.toHaveBeenCalled();
+    expect(useChatStore.getState().slots[slotId].composerRestore ?? undefined).toBe(back);
   });
 
   it('does not refetch when a model is already known', async () => {

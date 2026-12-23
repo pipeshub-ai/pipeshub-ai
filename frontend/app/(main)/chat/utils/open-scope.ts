@@ -2,7 +2,7 @@ import { i18n } from '@/lib/i18n';
 import { toast } from '@/lib/store/toast-store';
 import { isHiddenSource } from '@/chat/project-types';
 import { chatSwitches, inNoProject, useChatStore } from '@/chat/store';
-import type { AppliedFilterNode, AppliedFilters, CollectionMeta } from '@/chat/types';
+import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters, CollectionMeta } from '@/chat/types';
 import { getCurrentUserId } from '@/chat/utils/current-user-id';
 import { hasAnyFilter, openSources, SELECTION_KEYS } from '@/chat/utils/tree-selection';
 
@@ -75,6 +75,18 @@ export const sayNothingOpen = (which: 'picked' | 'question'): void => {
   if (which === 'picked' && linesShown > 0) return;
   toast.info(nothingOpenText(which));
 };
+
+/**
+ * Whether a plain chat's answer can't be asked for again, and says so: no source of its question (`asked`, else what
+ * the composer has picked) can be opened any more, and without them it would look in everything.
+ */
+export function refusesToAskAgain(slotId: string, asked?: ChatKnowledgeFilters): boolean {
+  const state = useChatStore.getState();
+  if (!isPlainChat(state, slotId) || looksInNoSource(state, slotId)) return false;
+  if (!nothingOpenIn(asked ?? state.settings.filters, state.collectionMetaCache)) return false;
+  sayNothingOpen(asked ? 'question' : 'picked');
+  return true;
+}
 
 /**
  * The scope a stored question of a plain chat is asked again with: its own, without the sources the person can't open
