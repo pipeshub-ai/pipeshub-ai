@@ -107,6 +107,10 @@ async def test_the_reconcile_read_seeks_the_flag_and_finds_a_record_without_a_du
     graph: IGraphDBProvider, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The sweep reads every organisation about once a minute: it must cost the few flagged records, not every record."""
+    for statement in graph._generate_performance_indexes():
+        if "record_duplicate_reconcile_flag" in statement:
+            await graph.client.execute_query(statement)  # a store reused from before this index has the constraints, so its schema is not made again
+    await graph._await_indexes_online()
     key = f"rec-rf-{uuid.uuid4().hex[:10]}"
     await graph.batch_upsert_nodes([{
         "_key": key, "id": key, "orgId": f"org-{key}", "recordName": key, "connectorId": "c", "origin": "CONNECTOR", "recordType": "FILE",
