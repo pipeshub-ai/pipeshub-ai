@@ -2,8 +2,9 @@
 
 A unit of work switches to its service role for one transaction, but that switch is no boundary: any statement can ``RESET ROLE``
 back to the login, or ``SET ROLE`` into another role the login holds. A login that is a superuser, holds BYPASSRLS, REPLICATION or
-CREATEROLE, reaches a managed service's administrator group, ``pg_read_all_data`` or the server-file roles, or owns a table with row
-security, could therefore read around every org's row security. ``KernelDB.start`` runs :data:`CHECK_SQL` once per login (the main
+CREATEROLE, reaches a managed service's administrator group, ``pg_read_all_data`` or the server-file roles, a role whose policies
+are ``USING (true)`` (``pipeshub_backup``, ``pipeshub_import``, the ``pipeshub_vetted_*`` roles), an owner of a SECURITY DEFINER
+function, or owns a table with row security, could therefore read around every org's row security. ``KernelDB.start`` runs :data:`CHECK_SQL` once per login (the main
 and the jobs DSN) and refuses to start on any problem, whatever ``PG_STRICT`` says: this is security, not a capability.
 
 The SQL lives in ``backend/db/lib/login_check.sql`` (``python -m db.doctor`` reads it there). The service images do not carry
@@ -20,7 +21,7 @@ from app.core.db.errors import DbConfigError
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-CHECK_SQL = """/* pipeshub:kernel.login_check */
+CHECK_SQL = r"""/* pipeshub:kernel.login_check */
 -- The login a process connects as, checked when the process starts (app.core.db.login_check embeds this text byte for byte).
 -- The role switch of a unit of work is no boundary: any statement can RESET ROLE back to the login, or SET ROLE into a role the
 -- login holds. So every role the login reaches must be plain: pg_has_role MEMBER is direct or indirect membership, with or without
@@ -32,23 +33,33 @@ WITH denied (rolname, problem) AS (VALUES
   ('rds_superuser', 'login_admin_member'), ('cloudsqlsuperuser', 'login_admin_member'),
   ('alloydbsuperuser', 'login_admin_member'), ('azure_pg_admin', 'login_admin_member'),
   -- every table without row security, and the server's files and programs
-  ('pg_read_all_data', 'login_reads_all'), ('pg_write_all_data', 'login_reads_all'),
+  ('pg_read_all_data', 'login_reads_all'), ('pg_write_all_data', 'login_writes_all'),
   ('pg_read_server_files', 'login_server_files'), ('pg_write_server_files', 'login_server_files'),
-  ('pg_execute_server_program', 'login_server_files')),
+  ('pg_execute_server_program', 'login_server_files'),
+  -- policies USING (true) on every org's rows (as are the pipeshub_vetted_* roles'). pipeshub_jobs has them too, but it is the
+  -- jobs pool's own login: the migration catalog check (rule 18) keeps every other role out of it
+  ('pipeshub_backup', 'login_unscoped_role'), ('pipeshub_import', 'login_unscoped_role')),
 me AS MATERIALIZED (SELECT r.rolsuper FROM pg_roles r WHERE r.rolname = session_user),
 rls_owners AS MATERIALIZED (SELECT DISTINCT c.relowner FROM pg_class c WHERE c.relrowsecurity),
+definers AS MATERIALIZED (   -- a SECURITY DEFINER function runs as its owner, whatever the caller's row security
+  SELECT DISTINCT p.proowner FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE p.prosecdef AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'),
 reach AS MATERIALIZED (   -- a superuser is a member of every role: the login alone is reported
   SELECT g.* FROM pg_roles g, me
    WHERE CASE WHEN me.rolsuper THEN g.rolname = session_user ELSE pg_has_role(session_user, g.oid, 'MEMBER') END)
 SELECT ARRAY(
-         SELECT CASE WHEN g.rolsuper THEN 'login_superuser'
-                     WHEN g.rolbypassrls THEN 'login_bypassrls'
-                     WHEN g.rolreplication THEN 'login_replication'
-                     WHEN g.rolcreaterole THEN 'login_createrole'
-                     ELSE coalesce(d.problem, 'login_owns_rls_table') END || ' ' || quote_ident(g.rolname)
-           FROM reach g LEFT JOIN denied d ON d.rolname = g.rolname
-          WHERE g.rolsuper OR g.rolbypassrls OR g.rolreplication OR g.rolcreaterole OR d.problem IS NOT NULL
-             OR g.oid IN (SELECT relowner FROM rls_owners)
+         SELECT k.problem || ' ' || quote_ident(k.rolname)
+           FROM (SELECT g.rolname,
+                        CASE WHEN g.rolsuper THEN 'login_superuser'
+                             WHEN g.rolbypassrls THEN 'login_bypassrls'
+                             WHEN g.rolreplication THEN 'login_replication'
+                             WHEN g.rolcreaterole THEN 'login_createrole'
+                             WHEN d.problem IS NOT NULL THEN d.problem
+                             WHEN g.rolname LIKE 'pipeshub\_vetted\_%' THEN 'login_unscoped_role'
+                             WHEN g.oid IN (SELECT proowner FROM definers) THEN 'login_owns_definer'
+                             WHEN g.oid IN (SELECT relowner FROM rls_owners) THEN 'login_owns_rls_table' END AS problem
+                   FROM reach g LEFT JOIN denied d ON d.rolname = g.rolname) k
+          WHERE k.problem IS NOT NULL
           ORDER BY 1) AS problems,
        s.ssl AS server_tls, s.version AS tls_version, current_setting('io_method', true) AS io_method
   FROM (VALUES (1)) one (x) LEFT JOIN pg_stat_ssl s ON s.pid = pg_backend_pid()
@@ -72,11 +83,17 @@ def evaluate(row: Mapping[str, Any]) -> LoginCheck:
     return LoginCheck(tuple(row["problems"] or ()), row["server_tls"], row["tls_version"], row["io_method"])
 
 
-def refuse(check: LoginCheck, which: str) -> None:
-    """Raise when the ``which`` login (``main`` or ``jobs``) reaches a role that is not plain. The message names roles, never a DSN."""
+# The variables an operator sets for each pool (process_monitor.sh hands a service its PG_CORE_<SERVICE>_URL as PG_CORE_URL).
+VARIABLES = {"main": "PG_CORE_URL or PGVECTOR_DSN", "jobs": "PG_JOBS_URL or PGVECTOR_JOBS_DSN"}
+
+
+def refuse(check: LoginCheck, which: str, service: str) -> None:
+    """Raise when the ``which`` login (``main`` or ``jobs``) reaches a role that is not plain. The message names roles and the
+    variables to fix, never a DSN."""
     if check.problems:
         raise DbConfigError(
-            f"the {which} database login reaches roles that can bypass row security: {', '.join(check.problems)}. "
+            f"the {which} database login of service {service} ({VARIABLES[which]}) reaches roles that can read around row security: "
+            f"{', '.join(check.problems)}. "
             "Connect with a login made by python -m db.bootstrap_roles (pipeshub_<service>_login, pipeshub_jobs), "
             "never an administrator or the migration login"
         )

@@ -594,9 +594,14 @@ class KernelDB:
                 self._jobs_pool = await create_pool(cfg.jobs_dsn, max_size=cfg.jobs_pool_max, statement_cache_size=cfg.statement_cache_size,
                                                     application_name=name + "/jobs", idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min)
             table = caps_mod.load_table()
+            # on the login's own session, before any role switch: under the service role pg_stat_ssl hides this session's row
+            async with self._pool.acquire() as con:
+                self.login = login_check.evaluate(await con.fetchrow(login_check.CHECK_SQL))
+            login_check.refuse(self.login, "main", cfg.service)
+            if self._jobs_pool is not None:  # its own login: an administrator DSN is most likely pasted here
+                async with self._jobs_pool.acquire() as con:
+                    login_check.refuse(login_check.evaluate(await con.fetchrow(login_check.CHECK_SQL)), "jobs", cfg.service)
             async with self._open(self._pool, role=cfg.role, org_id="", request_id="boot", klass=cfg.timeout_class, write=False) as tx:
-                self.login = login_check.evaluate(await tx.fetchrow(login_check.CHECK_SQL))
-                login_check.refuse(self.login, "main")
                 sql, names = caps_mod.probe_sql(table)
                 row = await tx.fetchrow(sql, names)
                 self.capabilities = caps_mod.evaluate(row, table, strict=cfg.strict, want=cfg.want_extensions)
@@ -604,9 +609,6 @@ class KernelDB:
                     self.profile_epoch = await tx.fetchval("/* pipeshub:kernel.profile_epoch */ SELECT kernel.profile_epoch()")
                     if self.profile_epoch is None:
                         raise DbConfigError("the deployment profile has no row")
-            if self._jobs_pool is not None:  # its own login: an administrator DSN is most likely pasted here
-                async with self._open(self._jobs_pool, role=JOBS_ROLE, org_id="", request_id="boot", klass="jobs", write=False) as tx:
-                    login_check.refuse(login_check.evaluate(await tx.fetchrow(login_check.CHECK_SQL)), "jobs")
             logger.info("database ready service=%s %s %s epoch=%s", cfg.service, self.capabilities.summary(), self.login.summary(),
                         self.profile_epoch)
         except BaseException:

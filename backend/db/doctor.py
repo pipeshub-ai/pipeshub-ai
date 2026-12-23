@@ -26,7 +26,7 @@ def log(msg: str) -> None:
 def check(conn: psycopg.Connection) -> None:
     # reported, not refused: the doctor's own login is the migration login, which owns the tables by design; the services refuse
     # their own logins at start-up, and the catalog checks below refuse a role that reaches around row security
-    _, tls, version, io_method = conn.execute(LOGIN_CHECK.read_text(encoding="utf-8")).fetchone()
+    _problems, tls, version, io_method = conn.execute(LOGIN_CHECK.read_text(encoding="utf-8")).fetchone()
     log(f"server TLS {f'on ({version})' if tls else 'off'}, io_method {io_method or 'n/a'}")
     rows: dict[str, tuple[int, int]] = {}
     if conn.execute("SELECT to_regclass('kernel.schema_epoch') IS NOT NULL").fetchone()[0]:
