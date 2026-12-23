@@ -1,5 +1,5 @@
-"""A query embedding the provider keeps rate limiting, or refuses, end to end: a local server answers every call with a 429
-(or another 4xx), the real OpenAI client and the real retry run against it, and search answers a 503 that says what to do,
+"""A query embedding the provider keeps rate limiting, refuses or cannot serve, end to end: a local server answers every call
+with a 429 (another 4xx, or a 5xx), the real OpenAI client and the real retry run against it, and search answers a 503 that says what to do,
 not an unexplained 500."""
 
 from __future__ import annotations
@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,12 +24,14 @@ from app.api.routes.search import (
     retrieve,
     search,
 )
+from app.config.configuration_service import ConfigStoreUnavailable
 from app.core.org_context import OrgContext, bind
 from app.exceptions.fastapi_responses import Status
 from app.modules.retrieval import retrieval_service as retrieval
 from app.services.llm_gateway.embedding_gateway import EmbeddingGateway
 from app.utils.aimodels import get_embedding_model
 from app.utils.custom_embeddings import VoyageAPIError
+from harness_core.deadline import DependencyTimeout
 from tests.unit.modules.retrieval import test_source_diversity as search_world
 
 if TYPE_CHECKING:
@@ -235,13 +238,45 @@ async def test_out_of_credit_is_still_its_own_answer(provider: _Provider) -> Non
     assert (await _search(provider))["status"] == Status.EMBEDDING_OUT_OF_CREDIT.value
 
 
-async def test_a_provider_failure_that_is_neither_a_limit_nor_a_refusal_is_still_an_error(provider: _Provider) -> None:
-    provider.status = 500
-    provider.error = {"message": "x", "type": "server_error", "code": None}
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+async def test_an_embedding_model_that_cannot_serve_the_query_is_named(
+    provider: _Provider, caplog: pytest.LogCaptureFixture, status: int,
+) -> None:
+    """The local embedding server answers a 500 when its model is not installed and downloads are off."""
+    provider.status = status
+    provider.error = {"message": "gateway-key-team-7 is down", "type": "server_error", "code": None}
 
-    result = await _search(provider)
+    with caplog.at_level(logging.INFO):
+        result = await _search(provider)
 
-    assert (result["status"], result["status_code"]) == (Status.ERROR.value, 500)
+    assert (result["status"], result["status_code"]) == (Status.EMBEDDING_UNAVAILABLE.value, 503)
+    assert result["message"] == retrieval.EMBEDDING_UNAVAILABLE_MESSAGE
+    assert result["searchResults"] == []
+    assert "gateway-key" not in json.dumps(result)
+    assert "search.failed" in caplog.text
+    assert "gateway-key" not in caplog.text
+
+
+async def test_an_embedding_server_that_cannot_be_reached_is_named(provider: _Provider) -> None:
+    with socket.socket() as unlistened:  # bound and never listening, so a connection to it is refused
+        unlistened.bind(("127.0.0.1", 0))
+        provider.url = f"http://127.0.0.1:{unlistened.getsockname()[1]}/v1"
+        result = await _search(provider)
+
+    assert (result["status"], result["status_code"]) == (Status.EMBEDDING_UNAVAILABLE.value, 503)
+    assert result["message"] == retrieval.EMBEDDING_UNAVAILABLE_MESSAGE
+
+
+def test_a_run_s_bounded_embedding_read_that_times_out_is_an_unavailable_model() -> None:
+    with pytest.raises(retrieval.QueryEmbeddingUnavailableError), retrieval._naming_provider_failures():
+        raise DependencyTimeout("embedding", 60.0)
+
+
+@pytest.mark.parametrize("error", [ConfigStoreUnavailable("k", read=True), RuntimeError("a bug")])
+def test_a_failure_that_is_not_the_model_s_is_not_blamed_on_it(error: Exception) -> None:
+    with pytest.raises(type(error)) as raised, retrieval._naming_provider_failures():
+        raise error
+    assert raised.value is error
 
 
 @pytest.mark.parametrize("status", [400, 401, 403, 404, 422])
@@ -310,12 +345,16 @@ async def test_a_429_that_is_not_the_embedding_is_not_blamed_on_it() -> None:
     assert result["status"] == Status.ERROR.value
 
 
-@pytest.mark.parametrize("status", [Status.EMBEDDING_RATE_LIMITED, Status.EMBEDDING_REFUSED])
+@pytest.mark.parametrize(
+    "status", [Status.EMBEDDING_RATE_LIMITED, Status.EMBEDDING_REFUSED, Status.EMBEDDING_UNAVAILABLE],
+)
 def test_chat_treats_it_as_a_search_that_failed_not_one_that_found_nothing(status: Status) -> None:
     assert status.value in prefetch._SEARCH_FAILED_STATUSES
 
 
-@pytest.mark.parametrize("message", [retrieval.EMBEDDING_RATE_LIMITED_MESSAGE, retrieval.EMBEDDING_REFUSED_MESSAGE])
+@pytest.mark.parametrize("message", [
+    retrieval.EMBEDDING_RATE_LIMITED_MESSAGE, retrieval.EMBEDDING_REFUSED_MESSAGE, retrieval.EMBEDDING_UNAVAILABLE_MESSAGE,
+])
 def test_the_gateway_repeats_the_message_word_for_word(message: str) -> None:
     gateway = Path(__file__).resolve().parents[6] / "backend/nodejs/apps/src/libs/errors/reader-friendly.ts"
     if not gateway.exists():

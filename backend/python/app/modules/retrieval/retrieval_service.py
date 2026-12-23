@@ -205,6 +205,7 @@ from app.utils.logging_fields import log_event
 from app.utils.query_instruction import instruct_query
 from app.utils.stage_timer import nested_spans, span, spanned
 from app.utils.user_lookup import get_caller_user
+from harness_core.deadline import DependencyTimeout
 from harness_core.knowledge.publications import (
     Publication,
     ScopeInputs,
@@ -593,6 +594,13 @@ EMBEDDING_REFUSED_MESSAGE = (
     "If your search is very long, try a shorter one; otherwise, an admin can check the embedding model in "
     "Workspace > AI Models."
 )
+# The embedding model could not serve the query: a 5xx (a local model that is not installed is one), no connection, or no
+# answer in time. Some of these pass and some need an admin, so it says both. Allowlisted by the Node gateway like the
+# messages above.
+EMBEDDING_UNAVAILABLE_MESSAGE = (
+    "Search can't run because the embedding model isn't available right now. "
+    "Try again in a minute; if it keeps failing, an admin can check the embedding model in Workspace > AI Models."
+)
 # Some collections answered and some failed (timed out, or any other error):
 # the results stand, with this said.
 SEARCH_INCOMPLETE_MESSAGE = (
@@ -822,17 +830,31 @@ class QueryEmbeddingRefusedError(Exception):
         super().__init__("the embedding provider refused the query")
 
 
+class QueryEmbeddingUnavailableError(Exception):
+    """The embedding model could not serve the query (a 5xx, no connection, or no answer in time), after any retries."""
+
+    def __init__(self) -> None:
+        super().__init__("the embedding model is unavailable")
+
+
 @contextmanager
 def _naming_provider_failures() -> Iterator[None]:
-    """Raise a provider's rate limit inside the block as ``QueryEmbeddingRateLimitedError`` and its refusal as
-    ``QueryEmbeddingRefusedError``, anything else as it is."""
+    """Raise a provider's rate limit inside the block as ``QueryEmbeddingRateLimitedError``, its refusal as
+    ``QueryEmbeddingRefusedError`` and its outage as ``QueryEmbeddingUnavailableError``, anything else as it is."""
     try:
         yield
+    except _STORE_FAILURES:
+        # A 503 of the settings store, not of the model.
+        raise
     except Exception as exc:
-        if EmbeddingGateway.retry_kind(exc) is RetryKind.THROTTLE:
+        kind = EmbeddingGateway.retry_kind(exc)
+        if kind is RetryKind.THROTTLE:
             raise QueryEmbeddingRateLimitedError from exc
         if EmbeddingGateway.is_refusal(exc):
             raise QueryEmbeddingRefusedError from exc
+        # DependencyTimeout: the local client's own bound on a run's tool call, which carries no status.
+        if kind is RetryKind.TRANSIENT or isinstance(exc, DependencyTimeout):
+            raise QueryEmbeddingUnavailableError from exc
         raise
 
 
@@ -2741,6 +2763,9 @@ class RetrievalService:
             # The provider's own error is logged, so the line keeps its type; its text is the provider's body.
             log_failure(self.logger, "search.failed", e.__cause__ or e, include_error_text=False)
             return self._create_empty_response(EMBEDDING_REFUSED_MESSAGE, Status.EMBEDDING_REFUSED)
+        except QueryEmbeddingUnavailableError as e:
+            log_failure(self.logger, "search.failed", e.__cause__ or e, include_error_text=False)
+            return self._create_empty_response(EMBEDDING_UNAVAILABLE_MESSAGE, Status.EMBEDDING_UNAVAILABLE)
         except Exception as e:
             # A query embedding that failed another way lands here too, its text the provider's body.
             log_failure(self.logger, "search.failed", e, include_error_text=False)
@@ -4203,16 +4228,18 @@ class RetrievalService:
         async def embed(text: str) -> list[float]:
             if cache is not None and (cached := cache.get(org_id, config_hash, text)) is not None:
                 return cached
-            vector = await asyncio.wait_for(await_with_retry(
-                # A provider 429 pauses the key for the fleet; this search keeps retrying it for a bounded window.
-                lambda: reporting_throttles(
-                    dense_embeddings, asyncio.wait_for(dense_embeddings.aembed_query(text), timeout=attempt_timeout)
-                ),
-                max_retries=_RETRIEVAL_EMBED_MAX_RETRIES,
-                operation="aembed_query",
-                service_name="retrieval",
-                throttle_window_s=QUERY_EMBEDDING_THROTTLE_WINDOW_SECONDS,
-            ), timeout=deadline)
+            # Around the dense call only: a sparse embedder that fails beside it is not the configured model's failure.
+            with _naming_provider_failures():
+                vector = await asyncio.wait_for(await_with_retry(
+                    # A provider 429 pauses the key for the fleet; this search keeps retrying it for a bounded window.
+                    lambda: reporting_throttles(
+                        dense_embeddings, asyncio.wait_for(dense_embeddings.aembed_query(text), timeout=attempt_timeout)
+                    ),
+                    max_retries=_RETRIEVAL_EMBED_MAX_RETRIES,
+                    operation="aembed_query",
+                    service_name="retrieval",
+                    throttle_window_s=QUERY_EMBEDDING_THROTTLE_WINDOW_SECONDS,
+                ), timeout=deadline)
             if cache is not None and isinstance(vector, list):
                 cache.put(org_id, config_hash, text, vector)
             return vector
@@ -4222,7 +4249,7 @@ class RetrievalService:
 
         # The tasks gather() starts copy the context when they are created, so the
         # scope has to be open across the awaits, not just where the coroutines are built.
-        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"), _naming_provider_failures():
+        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"):
             if sparse_embedder is not None and supports_sparse:
                 # Parallelise dense and sparse embedding generation
                 sparse_tasks = [sparse_embedder.embed_query(query) for query in queries]
@@ -4468,6 +4495,7 @@ class RetrievalService:
             Status.EMBEDDING_OUT_OF_CREDIT: 503,
             Status.EMBEDDING_RATE_LIMITED: 503,
             Status.EMBEDDING_REFUSED: 503,
+            Status.EMBEDDING_UNAVAILABLE: 503,
             Status.SELECTION_TOO_LARGE: 422,
             Status.SELECTION_NOT_READY: 422,
             Status.SELECTION_EMPTY: 404,
