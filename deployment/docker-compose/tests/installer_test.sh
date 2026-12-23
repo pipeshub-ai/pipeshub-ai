@@ -952,12 +952,13 @@ check "uninstall also covers the postgres profiles" "$(grep '^ALL_COMPOSE_PROFIL
 check_exact "keeps the metrics profile when it is set" "$(COMPOSE_PROFILES=graph-neo4j,postgres,postgres-metrics AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-metrics"
 # Monitoring is on by default wherever PostgreSQL runs; PIPESHUB_PG_METRICS=off is the opt-out.
 check_exact "the document-store override adds the metrics profile" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-migrate,postgres-metrics"
-check_exact "the PostgreSQL-only override adds the metrics profile" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres-metrics"
-check_exact "the backup override turns on the profile its backup service has" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml:docker-compose.postgres-backup.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-metrics"
+check_exact "the PostgreSQL-only override adds the metrics profile" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "sandbox,postgres-metrics"
+check_exact "and none of the stores it removes" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml AGENT_HARNESS_WORKER_ENABLED=false dp arangodb etcd kafka docker)" "sandbox,postgres-metrics"
+check_exact "the backup override turns on the profile its backup service has" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml:docker-compose.postgres-backup.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "sandbox,postgres,postgres-metrics"
 check_exact "the postgres profile adds the metrics profile" "$(COMPOSE_PROFILES=graph-neo4j,postgres AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres,postgres-metrics"
 check_exact "no PostgreSQL, no metrics profile" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.secret-key-file.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox"
 check_exact "PIPESHUB_PG_METRICS=off drops a saved metrics profile" "$(PG_METRICS_CHOICE=off COMPOSE_PROFILES=graph-neo4j,postgres,postgres-metrics AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox,postgres"
-check_exact "PIPESHUB_PG_METRICS=off with an override" "$(PG_METRICS_CHOICE=off PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "graph-neo4j,sandbox"
+check_exact "PIPESHUB_PG_METRICS=off with an override" "$(PG_METRICS_CHOICE=off PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml AGENT_HARNESS_WORKER_ENABLED=false dp neo4j redis redis docker)" "sandbox"
 check "the sudo re-exec keeps PIPESHUB_PG_METRICS" "$(awk '/for _v in PIPESHUB_DEPLOY_TYPE/{g=1} g{print} g&&/; do$/{exit}' "$INNER_INSTALLER")" "PIPESHUB_PG_METRICS"
 check "uninstall asks before deleting the PostgreSQL volume" "$(awk '/if \$FLAG_UNINSTALL; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")" "Also delete the PostgreSQL data volume?"
 # The .env the wizard writes carries one random password per login; an existing value is kept across --reconfigure.
@@ -1239,8 +1240,15 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
     services="$(cd "$work" && docker compose --env-file .env -f docker-compose.yml -f docker-compose.postgres-only.yml config --services 2>&1)"
     check_exact "the project renders with no other store" "$(printf '%s\n' "$services" | grep -cE '^(mongodb|qdrant|redis|neo4j|arango|etcd|zookeeper|kafka-1)$')" "0"
     check "the project renders the PostgreSQL stack" "$services" "pipeshub-placement"
+    # An override after it that puts two of them back on Redis is what the app gets, so it is what the summary says.
+    printf 'services:\n  pipeshub-ai:\n    environment:\n      - KV_STORE_TYPE=redis\n      - MESSAGE_BROKER=redis\n' >"$work/redis.yml"
+    sed -i.bak 's/^PIPESHUB_COMPOSE_OVERRIDES=.*/&:redis.yml/' "$work/.env"
+    out="$(cd "$work" && bash ./install.sh --yes --print-env-only 2>&1)"
+    check_exact "a later override's KV store and broker are named" "$(printf '%s\n' "$out" | grep -E '^  (Graph DB|KV store|Broker):' | tr -s ' ')" \
+      "$(printf ' Graph DB: postgres (docker-compose.postgres-only.yml)\n KV store: redis\n Broker: redis')"
   else
     pass "the project renders with no other store (skipped: no docker compose here)"
+    pass "a later override's KV store and broker are named (skipped: no docker compose here)"
   fi
   # The variable given to a run that reuses a .env without it is saved: the next run without it plans the same stores.
   for mode in "" --upgrade; do
@@ -3569,6 +3577,23 @@ echo "== In-tree installer: the release that ran is noted for rollback.sh (real 
   check_exact "a rolling tag that does not say its release is not noted" "$(note pipeshubai/pipeshub-ai:latest "<no value>" 1.5.0 1.5.0)" "1.3.0-slim 1.4.0 "
   printf 'IMAGE_TAG=1.5.0\n' >"$ENV_FILE"
   check_exact "with no app running, the saved tag is" "$(note "" "" 1.6.0 1.6.0)" "1.3.0-slim 1.4.0 1.5.0 "
+)
+
+echo "== In-tree installer: PIPESHUB_PG_METRICS=off removes this project's exporters (real function, stubbed Docker) =="
+(
+  eval "$(extract_fn remove_metrics_exporters_if_off "$INNER_INSTALLER")"
+  info() { :; }; warn() { :; }; PROJECT_NAME=testproj; RM="$TMP_ROOT/rm.log"; : >"$RM"
+  docker() {
+    case "$1" in
+      ps) [[ "$*" == *"label=com.docker.compose.project=testproj "* ]] || { echo other; return; }
+          case "$*" in *service=postgres-exporter*) echo mine1 ;; *service=pgbouncer-exporter*) echo mine2 ;; *) echo other ;; esac ;;
+      rm) echo "$*" >>"$RM" ;;
+    esac
+  }
+  PG_METRICS_CHOICE=on; remove_metrics_exporters_if_off; PG_METRICS_CHOICE=""; remove_metrics_exporters_if_off
+  check_exact "nothing is removed while they are on" "$(cat "$RM")" ""
+  PG_METRICS_CHOICE=off; remove_metrics_exporters_if_off
+  check_exact "off removes both, and only those" "$(tr '\n' ' ' <"$RM")" "rm -f mine1 rm -f mine2 "
 )
 
 # A getent stand-in for the key-group check, in DIR/bin: group GID is NAME with MEMBERS (comma separated), and the
