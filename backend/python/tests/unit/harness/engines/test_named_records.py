@@ -40,6 +40,7 @@ from harness_core.memories import MEMORY_LABEL_PREFIX
 from harness_core.security.labels import SourceLabel, file_records, named_records
 from harness_core.testing.contracts.source_ledger import EARLIER, ENGINE, Stream
 from tests.unit.harness.engines.test_source_ledger import (
+    DIGEST,
     TOOL_NAMES,
     PipesHubLedgerWorld,
     _intent,
@@ -280,9 +281,14 @@ def test_what_code_took_in_is_known_only_where_the_call_says_it() -> None:
     assert _every(_took_in({"complete": True, "sources": [live], "unnamedReads": False})) is None
 
 
+def _spawned(child_run_id: str) -> dict[str, Any]:
+    """What Node writes of a child on its parent's stream. Without one of these fields the whole run is unreadable."""
+    return {"childRunId": child_run_id, "invocationId": "inv-1", "grantDigest": DIGEST}
+
+
 def test_what_a_child_run_read_is_not_in_the_session() -> None:
     def spawned(_: PipesHubLedgerWorld, stream: Stream) -> None:
-        _ = stream.add("child.spawned", {"childRunId": "run_child", "invocationId": "inv-1"}, run_id=ENGINE, writer="node")
+        _ = stream.add("child.spawned", _spawned("run_child"), run_id=ENGINE, writer="node")
 
     assert _every(spawned) is None
 
@@ -294,7 +300,7 @@ def _asked_for_a_child(run: str) -> SessionSourceLedger:
     if run == ENGINE:
         world.ended(stream, EARLIER)
         _admit(stream, ENGINE, "p_alice")
-    _ = stream.add("child.spawned", {"childRunId": "run_first", "invocationId": "inv-1"}, run_id=run, writer="node")
+    _ = stream.add("child.spawned", _spawned("run_first"), run_id=run, writer="node")
     world.recorded(stream, run, "inv-1", ["rec-1"])
     if run == EARLIER:
         world.ended(stream, EARLIER)
@@ -339,7 +345,7 @@ def test_what_an_approval_goes_by_is_the_same_after_a_child_ran(run: str) -> Non
     assert parent.source_records(ENGINE) == child.source_records("run_child") == {"rec-1"}
     stream = Stream()
     _admit(stream, ENGINE, "p_alice")
-    _ = stream.add("child.spawned", {"childRunId": "run_first", "invocationId": "inv-1"}, run_id=ENGINE, writer="node")
+    _ = stream.add("child.spawned", _spawned("run_first"), run_id=ENGINE, writer="node")
     nothing_read = SessionSourceLedger()
     nothing_read.apply(stream.events)
     assert sensitivity_of(nothing_read.source_records(ENGINE)) == "public"

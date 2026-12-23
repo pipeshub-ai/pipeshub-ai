@@ -43,7 +43,10 @@ class ArtifactViewerAccess:
         self._graph = graph_provider
 
     async def decide(self, actor: Actor, artifact_ids: Sequence[str]) -> dict[str, SourceStatus]:
-        """One status per distinct id. I/O errors propagate so a caller fails closed."""
+        """One status per distinct id. I/O errors propagate so a caller fails closed.
+
+        It asks about the sources alone, never whether the artifact was given to `actor`: only for a person the caller
+        has found to be in the chat that shows it, and never by itself a reason to give out a name or content."""
         wanted = list(dict.fromkeys(aid for aid in artifact_ids if aid))
         if not wanted:
             return {}
