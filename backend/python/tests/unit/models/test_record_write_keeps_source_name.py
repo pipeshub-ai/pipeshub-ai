@@ -199,3 +199,37 @@ async def test_learned_app_types_decide_and_are_read_once(monkeypatch: pytest.Mo
 async def test_learning_without_a_store_leaves_every_app_unknown() -> None:
     await learn_app_types(None, ["box-app"])
     assert app_type_of("box-app") is None
+
+
+# The same two rules on the other surfaces that carried the default -------------------------------------------------
+
+@pytest.mark.usefixtures("apps")
+def test_a_lookup_match_of_a_parsed_record_names_its_app_never_the_default() -> None:
+    from app.agents.actions.knowledge_graph.resolver import _record_to_match
+
+    match = _record_to_match(_parsed(None), "r1")
+    assert match.web_url == "/record/r1"
+    assert match.connector_name == "SHAREPOINT ONLINE"
+
+
+def _group_doc(**fields: object) -> dict:
+    return {"_key": "g1", "orgId": "o1", "groupName": "Ops", "externalGroupId": "x", "connectorId": "sp-app",
+            "groupType": "DRIVE", **fields}
+
+
+def test_a_parsed_record_group_written_back_leaves_a_missing_name_as_stored() -> None:
+    from app.models.entities import RecordGroup
+
+    group = RecordGroup.from_arango_base_record_group(_group_doc())
+    assert group.connector_name.value == "KB"
+    doc = group.model_copy(update={"name": "Ops renamed"}).to_arango_base_record_group()
+    assert "connectorName" not in doc and doc["groupName"] == "Ops renamed"
+
+
+def test_a_record_group_with_a_known_name_writes_that_name() -> None:
+    from app.models.entities import RecordGroup
+
+    assert RecordGroup.from_arango_base_record_group(
+        _group_doc(connectorName="SHAREPOINT ONLINE")).to_arango_base_record_group()["connectorName"] == "SHAREPOINT ONLINE"
+    built = RecordGroup(name="Ops", external_group_id="x", connector_name="BOX", connector_id="box-app", group_type="DRIVE")
+    assert built.to_arango_base_record_group()["connectorName"] == "BOX"

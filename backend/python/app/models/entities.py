@@ -3509,6 +3509,8 @@ class RecordGroup(StampedOnce):
     parent_external_group_id: str | None = Field(default=None, description="External identifier for the parent record group")
     parent_record_group_id: str | None = Field(default=None, description="Internal identifier for the parent record group")
     connector_name: Connectors = Field(description="Name of the connector used to create the record group")
+    # The name the stored document held, set by the parser (as on Record): a missing one reads as the knowledge base.
+    stored_connector_name: object = Field(default=None, exclude=True, repr=False)
     connector_id: str = Field(description="Unique identifier for the connector configuration instance")
     web_url: str | None = Field(default=None, description="Web URL of the record group")
     group_type: RecordGroupType | None = Field(description="Type of the record group")
@@ -3545,7 +3547,7 @@ class RecordGroup(StampedOnce):
     )
 
     def to_arango_base_record_group(self) -> dict:
-        return {
+        doc = {
             "_key": self.id,
             "orgId": self.org_id,
             "groupName": self.name,
@@ -3571,9 +3573,14 @@ class RecordGroup(StampedOnce):
             "isDeletedAtSource": False,
             "deletedAtSourceTimestamp": None,
         }
+        # A parser's default is never written back over what the document held; every store merges an update.
+        if "stored_connector_name" in self.model_fields_set and self.stored_connector_name != self.connector_name.value:
+            del doc["connectorName"]
+        return doc
 
     @staticmethod
     def from_arango_base_record_group(arango_base_record_group: dict) -> "RecordGroup":
+        stored = arango_base_record_group.get("connectorName")
         return RecordGroup(
             id=arango_base_record_group.get("id", arango_base_record_group.get("_key")),
             org_id=arango_base_record_group.get("orgId", ""),
@@ -3582,7 +3589,8 @@ class RecordGroup(StampedOnce):
             description=arango_base_record_group.get("description"),
             external_group_id=arango_base_record_group.get("externalGroupId"),
             parent_external_group_id=arango_base_record_group.get("parentExternalGroupId"),
-            connector_name=arango_base_record_group.get("connectorName", Connectors.KNOWLEDGE_BASE),
+            connector_name=stored if stored is not None else Connectors.KNOWLEDGE_BASE,
+            stored_connector_name=stored,
             connector_id=arango_base_record_group.get("connectorId"),
             is_internal=arango_base_record_group.get("isInternal", False),
             hide_children=arango_base_record_group.get("hideChildren", False),

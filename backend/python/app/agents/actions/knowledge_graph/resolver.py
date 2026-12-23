@@ -193,7 +193,8 @@ def _record_to_match(
             id=record.id or "",
             name=record.record_name or "",
             record_type=record.record_type.value if record.record_type else None,
-            connector_name=record.connector_name.value if record.connector_name else None,
+            # The record's app (else the name its document held), never a parser's default.
+            connector_name=record.source_label,
             web_url=answered_link(record.weburl, record.hide_weburl, record.link_source, record.id,
                                   connector_id=record.connector_id),
             indexing_status=_lookup_status(
