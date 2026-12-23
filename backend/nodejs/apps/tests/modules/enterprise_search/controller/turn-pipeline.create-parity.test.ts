@@ -67,7 +67,8 @@ describe('by default a first send behaves as before', () => {
       expect(String(reply!.requestedBy)).to.equal(String(ACTORS.A.userId))
       for (const row of [question!, reply!]) expect(Object.keys(row).filter((k) => flagOnly.includes(k))).to.deep.equal([])
       // The answer keeps the run the AI backend ran under (the body's), so a file that run wrote finds it.
-      expect(question).to.not.have.property('runId')
+      // The question names it too: until the answer is stored, it is what a reloaded page can stop the run by.
+      expect(question!.runId).to.equal('client-run-1')
       expect(reply!.runId).to.equal('client-run-1')
       expect(Object.keys(question!).filter((k) => inert.includes(k))).to.deep.equal(['authorUserId'])
     })
@@ -100,7 +101,8 @@ describe('by default a first send behaves as before', () => {
       expect(w.handles).to.have.length(0)
       const [question, reply] = w.rowsOf(fresh!._id)
       for (const row of [question!, reply!]) expect(Object.keys(row).filter((k) => flagOnly.includes(k))).to.deep.equal([])
-      expect(question).to.not.have.property('runId')
+      // The question names it too: until the answer is stored, it is what a reloaded page can stop the run by.
+      expect(question!.runId).to.equal('client-run-1')
       expect(reply!.runId).to.equal('client-run-1')
     })
   }

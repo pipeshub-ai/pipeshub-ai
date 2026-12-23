@@ -1338,14 +1338,18 @@ async def update_record(
         logger = container.logger()
         body = await read_json_object(request)
         user_id = request.state.user.get("userId")
+        check_only = body.get("checkOnly") is True
         result = await kb_service.update_record(
             user_id=user_id,
             record_id=record_id,
             updates=body.get("updates"),
             file_metadata=body.get("fileMetadata"),
+            **({"check_only": True} if check_only else {}),
         )
         if not result or result.get("success") is False:
             _raise_refusal(result)
+        if check_only:
+            return JSONResponse({"success": True})
 
         # Publish update event
         event_data = result.get("eventData")

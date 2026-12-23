@@ -126,7 +126,10 @@ from app.modules.retrieval.source_diversity import (
     active_source_diversity,
     record_source,
 )
-from app.modules.transformers.blob_storage import BlobStorage
+from app.modules.transformers.blob_storage import (
+    BlobStorage,
+    StorageDocumentNotFoundError,
+)
 from app.services.graph_db.common.record_filter_spec import PeopleSpec
 from app.services.graph_db.interface.graph_db_provider import (
     ALLOWED_FILTER_KEYS,
@@ -189,7 +192,7 @@ from app.utils.chat_helpers import (
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.embedding_retry import await_with_retry, is_quota_exhausted
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.image_utils import get_extension_from_mimetype
 from app.utils.llm import (
     LLMUnavailableError,
@@ -215,6 +218,9 @@ _STORE_FAILURES = (SecretUnavailable, ConfigStoreUnavailable)
 _user_cache: dict[tuple[str, str], tuple] = {}  # {(user_id, org_id): (user_data, timestamp)}
 USER_CACHE_TTL = 300  # 5 minutes
 MAX_USER_CACHE_SIZE = 1000  # Max number of users to keep in cache
+_STORE_CHUNKS_TTL_SECONDS = 60
+_EMBEDDING_CONFIG_MAX_AGE_SECONDS = 60      # how stale a cached model config may be when its change notification was lost
+_STORE_CHUNKS_MAX_ORGS = 1000
 
 
 if TYPE_CHECKING:
@@ -716,7 +722,12 @@ def _links_admission(
     """The request's people as a check over the ids a record's links name: the scope the search itself computed,
     folders, record groups and apps kept. That is ``Scope.accessible`` (the people the request names, read by the
     user, before any entity or id narrowing) and, when the request carries no people predicate, ``Scope.checked``. None for a request without people; a request with
-    people whose scope holds no check answers none of them (the caller names no link)."""
+    people whose scope holds no check answers none of them (the caller names no link).
+
+    A linked record of the org the scope misses (not indexed when it was read) is asked about directly with the
+    engine's own person refs (``Scope.people_refs``), as the knowledge tools ask about one; never for a search on a
+    caller's behalf (its scope was checked for the caller, a direct answer is not), where the scope alone decides.
+    The caller still shows only links its reader can open."""
     if not (filter_groups or {}).get(PEOPLE_FILTER_KEY):
         return None
 
@@ -729,7 +740,8 @@ def _links_admission(
         held = scope.accessible if scope.people_filtered else scope.checked
         if held is None:
             raise PermissionVerificationUnavailableError()
-        return await ids_by_people_scope(people_scope_of_checked(held), None, graph_provider, org_id, ids)
+        refs = scope.people_refs if scope.people_filtered and not scope.caller_checked else None
+        return await ids_by_people_scope(people_scope_of_checked(held), None, graph_provider, org_id, ids, refs=refs)
 
     return admit
 
@@ -950,6 +962,7 @@ class RetrievalService:
         self._cached_embedding_config_hash: str | None = None
         self._embedding_model_lock = asyncio.Lock()
         self._query_embeddings = QueryEmbeddingCache()
+        self._store_chunks: dict[tuple[str, ...], tuple[float, int]] = {}      # (org, collections) -> (when counted, chunks)
 
         self.logger.info(
             f"Retrieval service initialised: strategy='{collection_registry.strategy_name}', "
@@ -1071,20 +1084,22 @@ class RetrievalService:
         except _STORE_FAILURES:
             raise
         except Exception as e:
-            self.logger.error(f"Error getting LLM: {str(e)}")
+            self.logger.error(f"Error getting LLM: {error_text(e)}")
             return None
 
-    async def get_embedding_model_instance(self, use_cache: bool = False) -> Embeddings | None:
+    async def get_embedding_model_instance(self, use_cache: bool = True) -> Embeddings | None:
         """Return the dense embedding model, cached across calls while config is stable.
 
-        The config is re-read every call so a provider/model change in the admin
-        UI takes effect immediately; but when the config hash hasn't changed the
+        The config is read through the config cache, which a change invalidates in
+        every process; a caller acting on a change it was just told of passes
+        ``use_cache=False``. When the config hash hasn't changed the
         previously-built model instance is reused, avoiding the heavy
         construction cost on every query.
         """
         try:
             ai_models = await self.config_service.get_config(
-                config_node_constants.AI_MODELS.value, use_cache=use_cache, raise_on_error=True
+                config_node_constants.AI_MODELS.value, use_cache=use_cache, raise_on_error=True,
+                max_age_seconds=_EMBEDDING_CONFIG_MAX_AGE_SECONDS,
             )
             embedding_configs = (ai_models or {}).get("embedding")
             config_hash = embedding_client_key(embedding_configs)
@@ -1158,7 +1173,7 @@ class RetrievalService:
             # Says why nothing was embedded; folded into ``None`` it would read as "no embedding model".
             raise
         except Exception as e:
-            self.logger.error(f"Error getting embedding model: {str(e)}")
+            self.logger.error(f"Error getting embedding model: {error_text(e)}")
             return None
 
     async def get_current_embedding_model_name(self, use_cache: bool = False) -> str | None:
@@ -1175,7 +1190,7 @@ class RetrievalService:
         except _STORE_FAILURES:
             raise
         except Exception as e:
-            self.logger.error(f"Error getting current embedding model name: {str(e)}")
+            self.logger.error(f"Error getting current embedding model name: {error_text(e)}")
             return fallback_embedding_model()
 
     def _query_embedding_model(self, dense: Embeddings | None = None) -> str | None:
@@ -1619,7 +1634,7 @@ class RetrievalService:
             accessible=matched, user=user, published_via={}, publication_scope=None, notice_apps=notice_apps,
             record_level=True, entity_filtered=entity_filtered, people_filtered=True,
             narrowed_tool_vrids=virtual_record_ids_from_tool, memo_key=narrow_access_memo.key(org_id, user_id, filters),
-            trace_path=trace_path, checked=checked, caller_checked=caller_checked,
+            trace_path=trace_path, checked=checked, caller_checked=caller_checked, people_refs=tuple(refs or ()),
         )
 
     async def _reader_checked(
@@ -2338,8 +2353,13 @@ class RetrievalService:
                                 # a later hit left raw was neither expanded nor known
                                 # as a match, and could repeat a passage already shown.
                                 if virtual_id not in virtual_record_id_to_record:
-                                    with span("content"):
-                                        await get_record(virtual_id, virtual_record_id_to_record, self.blob_store, org_id, virtual_to_record_map)
+                                    try:
+                                        with span("content"):
+                                            await get_record(virtual_id, virtual_record_id_to_record, self.blob_store, org_id, virtual_to_record_map)
+                                    except StorageDocumentNotFoundError:
+                                        # Its stored text is gone (a restored database, a lost file): the other hits still answer.
+                                        self.logger.warning("Search left out record %s: its stored content is missing", record_id)
+                                        virtual_record_id_to_record[virtual_id] = None
                                 if virtual_record_id_to_record[virtual_id] is None:
                                     continue
                                 new_type_results.append(result)
@@ -2444,7 +2464,7 @@ class RetrievalService:
                             self.graph_provider, user_key or "", org_id, filter_groups,
                         )
                     except Exception as limit_exc:
-                        self.logger.warning("fetch_locations: limit unresolved — %s", limit_exc)
+                        self.logger.warning("fetch_locations: limit unresolved — %s", error_text(limit_exc))
                         return {}
 
                     result = await resolve_ancestor_locations(
@@ -2464,7 +2484,7 @@ class RetrievalService:
                     )
                     return result
                 except Exception as loc_exc:
-                    self.logger.warning("fetch_locations: skipped — %s", loc_exc, exc_info=True)
+                    self.logger.warning("fetch_locations: skipped — %s", error_text(loc_exc), exc_info=True)
                     return {}
 
             locations_map: dict[str, str] = {}
@@ -2683,7 +2703,7 @@ class RetrievalService:
         except _STORE_FAILURES:
             raise
         except VectorSearchUnavailableError as exc:
-            self.logger.error("Filtered search could not reach the vector store: %s", exc)
+            self.logger.error("Filtered search could not reach the vector store: %s", error_text(exc))
             return self._create_empty_response(
                 _SEARCH_INDEX_FAILURE_MESSAGES[exc.kind], Status.SEARCH_INDEX_UNAVAILABLE,
             )
@@ -3467,7 +3487,7 @@ class RetrievalService:
                 # A wider re-query that cannot run must not cost the answer the
                 # first attempt already has.
                 self.logger.warning(
-                    "container_search: re-query failed, keeping attempt 1: %s", exc,
+                    "container_search: re-query failed, keeping attempt 1: %s", error_text(exc),
                 )
                 break
             returned_vids = {
@@ -3605,8 +3625,14 @@ class RetrievalService:
         """This org's chunks in the collections its search reads, or None when a
         store cannot count them. Only this org's points are counted: a collection
         shared with other orgs must not let their volume decide how this org's
-        search runs (and so what it says). A provider that cannot be asked raises."""
+        search runs (and so what it says). The count reads every chunk of the org
+        and only tells a small store from a large one, so it is kept
+        for a minute. A provider that cannot be asked raises."""
         collections = await self._resolve_search_collections(org_id, user_id)
+        key = (org_id, *sorted(collections))
+        kept = self._store_chunks.get(key)
+        if kept is not None and time.monotonic() - kept[0] < _STORE_CHUNKS_TTL_SECONDS:
+            return kept[1]
         org_filter = await self.vector_db_service.filter_collection(must={"orgId": org_id})
         try:
             counts = await asyncio.gather(
@@ -3616,7 +3642,10 @@ class RetrievalService:
             return None
         if not all(isinstance(count, int) for count in counts):
             return None
-        return sum(counts)
+        if len(self._store_chunks) >= _STORE_CHUNKS_MAX_ORGS:
+            self._store_chunks.clear()
+        self._store_chunks[key] = (time.monotonic(), sum(counts))
+        return self._store_chunks[key][1]
 
     @_announced("lexical")
     @search_trace.traced_call

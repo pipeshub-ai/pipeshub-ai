@@ -165,7 +165,11 @@ import { RunStreamService } from './projection/stream-service';
 import { createJournalTail } from '../../libs/repositories/agent-harness/journal-tail';
 import type { JournalTail } from './ports/journal-tail';
 import { CapabilityProbe } from './ports/capability-probe';
-import { activeRunIdMiddleware } from './transport/active-run';
+import { getConversationRepository } from '../../libs/repositories/conversation';
+import {
+  activeRunIdMiddleware,
+  setAsideWaitingRun,
+} from './transport/active-run';
 import { ChatTurnService, WaitingOnReader } from './application/chat-turns';
 import type { RunTimelineService } from './application/run-timeline-service';
 import {
@@ -1783,6 +1787,10 @@ export function createChatTurnMiddleware(
   return chatTurnMiddleware(service, {
     ...options,
     enabled: () => isAgentHarnessInfrastructureReady(),
+    setAsideWaiting: setAsideWaitingRun(
+      container.get<SessionRunService>(AGENT_HARNESS_SESSION_RUN_SERVICE),
+      getConversationRepository,
+    ),
     ...(modelGroups !== undefined ? { modelGroups } : {}),
     ...(container.isBound(AGENT_HARNESS_RUN_WATCHERS)
       ? {

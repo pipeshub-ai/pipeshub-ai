@@ -22,7 +22,7 @@ from app.core.org_context import for_org, system
 from app.services.messaging.config import RedisConfig, messaging_env
 from app.services.messaging.utils import MessagingUtils
 from app.services.redis.lease_outcome import LeaseOutcome
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -140,7 +140,7 @@ class VectorMembershipBackfillLeaderLock:
         except Exception as e:
             self.logger.warning(
                 "Leader lock %s skipped this tick; Redis unavailable: %s",
-                self.key, e,
+                self.key, error_text(e),
             )
             await client.aclose()
             return None
@@ -172,7 +172,7 @@ class VectorMembershipBackfillLeaderLock:
                 _memory_cap_logged_at[self.key] = now
                 self.logger.warning(
                     "Leader lock %s skipped this tick; Redis is at its memory limit: %s",
-                    self.key, e,
+                    self.key, error_text(e),
                 )
             return LeaseOutcome.MEMORY_CAPPED
         except Exception as e:
@@ -190,7 +190,7 @@ class VectorMembershipBackfillLeaderLock:
         try:
             return await fn()
         except Exception as e:
-            self.logger.warning("Leader lock %s skipped; the database lock failed: %s", self.key, e)
+            self.logger.warning("Leader lock %s skipped; the database lock failed: %s", self.key, error_text(e))
             return False
 
     async def refresh(self) -> bool:
@@ -205,7 +205,7 @@ class VectorMembershipBackfillLeaderLock:
             ))
         except Exception as e:
             self.logger.warning(
-                "Vector membership backfill leader refresh failed: %s", e
+                "Vector membership backfill leader refresh failed: %s", error_text(e)
             )
             return False
 
@@ -222,7 +222,7 @@ class VectorMembershipBackfillLeaderLock:
             await client.eval(_RELEASE_IF_OWNER_LUA, 1, self.key, self.owner)
         except Exception as e:
             self.logger.warning(
-                "Vector membership backfill leader release failed: %s", e
+                "Vector membership backfill leader release failed: %s", error_text(e)
             )
 
     async def close(self) -> None:
