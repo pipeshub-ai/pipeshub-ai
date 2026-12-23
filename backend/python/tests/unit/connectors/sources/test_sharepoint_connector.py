@@ -811,6 +811,7 @@ class TestStreamRecord:
                 file_name=record.record_name,
                 connector=connector.display_name,
                 public_only=public_only_for_scope(connector.scope),
+                read_only=connector._read_only,
             )
 
     @pytest.mark.asyncio
