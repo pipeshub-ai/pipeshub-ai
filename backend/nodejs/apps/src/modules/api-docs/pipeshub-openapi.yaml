@@ -32,7 +32,7 @@ info:
 
     **Relayed failures.** A route that calls another PipesHub service answers that service's failure with the service's status. A `4xx` keeps its status, the service's own message and, when the service sent one, `error.reasonCode`; a `4xx` about the gateway's own request or its hop to the service (`405`, `406`, `407`, `411`, `414`, `417`, `421`, `426`, `431`) is a `500`, and a `408` (the gateway's call timed out) is a `504`. A `5xx` is a `502 HTTP_BAD_GATEWAY` with a generic sentence, while the service's own words stay in its log under the same request id. A `501 HTTP_NOT_IMPLEMENTED` stays `501`, and a `503` or `504` (a `408` included) is transient and keeps the service's `Retry-After`. Of the `5xx` answered `502`, only a `502` from the service carries `error.reasonCode`; a `503` or `504` (and a `408`) carry it too. An error answer that is not JSON (a proxy's HTML page, a plain-text error) goes through the same status mapping; where the mapping keeps the service's words, the message is the status text, or the standard reason phrase. The local-repositories routes (`/local-repos`) are the exception: a `4xx` whose body is a JSON object is passed on with its status and body unchanged, so quota details reach the client. An operation lists these codes only where it is known to answer them (see `UpstreamFailure`). A service that does not answer at all is a `503 HTTP_SERVICE_UNAVAILABLE` when it could not be reached (connection refused or reset, host not found) and a `504 HTTP_GATEWAY_TIMEOUT` when the call timed out, on any route that calls one, whether or not the operation lists them. Nothing is wrong with the request; after a write, check whether it took effect before sending it again.
 
-    **Rate limits.** Every route except `/mcp` (which counts per account, see `POST /mcp`) and calls between PipesHub services is counted by the app-wide limiter: `MAX_REQUESTS_PER_MINUTE` a minute per address, since it runs before authentication. Past it, any operation answers `429` with a `Retry-After` header and the `RateLimitErrorResponse` body (`error.code` `HTTP_TOO_MANY_REQUESTS`, `error.retryAfter` in seconds), whether or not the operation lists a `429` (see `RateLimited`). A route's own stricter limiter answers the same body. An operation that can also refuse with a `429` of its own, such as a quota or a limit another service or source reported, lists both bodies: that refusal is an `ErrorResponse`.
+    **Rate limits.** Every route except `/mcp` (which counts per account, see `POST /mcp`) and calls between PipesHub services is counted by the app-wide limiter: `MAX_REQUESTS_PER_MINUTE` a minute for each account a genuine access token names, and per address for a request without one. Past it, any operation answers `429` with a `Retry-After` header and the `RateLimitErrorResponse` body (`error.code` `HTTP_TOO_MANY_REQUESTS`, `error.retryAfter` in seconds), whether or not the operation lists a `429` (see `RateLimited`). A route's own stricter limiter answers the same body. An operation that can also refuse with a `429` of its own, such as a quota or a limit another service or source reported, lists both bodies: that refusal is an `ErrorResponse`.
 
     ## Base URLs
     All endpoints use the `/api/v1` prefix unless otherwise noted.
@@ -32924,7 +32924,7 @@ components:
     RateLimited:
       description: >-
         Too many requests in the current window (`HTTP_TOO_MANY_REQUESTS`): the app-wide limiter
-        (`MAX_REQUESTS_PER_MINUTE`, counted per address because it runs before authentication) or the route's own
+        (`MAX_REQUESTS_PER_MINUTE`, counted for the account a genuine access token names, else per address) or the route's own
         stricter limiter, where it has one (counted per signed-in user, else per address). Nothing was done. Retry
         after `Retry-After` seconds, also sent as `error.retryAfter`. See Rate limits in the introduction.
       headers:
@@ -39619,8 +39619,8 @@ paths:
         - The app-wide body parsers refuse a body that is not valid JSON (`400`), a body past
           the size limits (`413`), and an unsupported content encoding or character set (`415`).
         - The markup filter refuses a body field or query value that looks like markup (`400`).
-        - The global rate limiter, which counts per IP at this point, answers `429` once its
-          limit is exceeded.
+        - The global rate limiter, which counts for the account a genuine access token names and
+          else per IP, answers `429` once its limit is exceeded.
         - The query guard refuses a query parameter whose name starts with `$` or contains `.`,
           such as `?a.b=1` (`400`, `VALIDATION_ERROR`).
 
@@ -39743,8 +39743,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
           description: |
-            Rate limit exceeded — the global rate limiter (MAX_REQUESTS_PER_MINUTE, counted per IP
-            before authentication), or the auth limiter (MAX_AUTH_REQUESTS_PER_MINUTE per
+            Rate limit exceeded — the global rate limiter (MAX_REQUESTS_PER_MINUTE, counted for the
+            account a genuine access token names, else per IP), or the auth limiter (MAX_AUTH_REQUESTS_PER_MINUTE per
             signed-in user) after it.
           content:
             application/json:
