@@ -79,6 +79,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/core/base/token_service/token_refresh_service.py', 'keyword', "'access_token_rejected'"): 1,
     ('connectors/core/base/token_service/toolset_token_refresh_service.py', 'attribute', "'adopted'"): 1,
     ('connectors/core/base/token_service/toolset_token_refresh_service.py', 'attribute', "'superseded'"): 1,
+    ('connectors/sources/gitlab/repos.py', 'attribute', 'too_large_reason()'): 1,  # a file over the size limit: metadata only, never queued (AUTO_INDEX_OFF)
+    ('connectors/sources/gitlab/repos.py', 'attribute', 'refused'): 1,  # the indexer's own "file type not supported" text, stored at sync: an outcome, not a wait
     ('connectors/services/event_service.py', 'keyword', 'admission.value'): 1,
     ('connectors/services/vector_cleanup_events.py', 'subscript', 'reason'): 1,
     ('connectors/sources/box/connector.py', 'dict', 'e.code'): 1,
@@ -413,6 +415,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/resource_governor/explain.py', 'dict', 'brake_reason(reason).value if isinstance(reason, str) else None'): 1,  # the same explanation, for the index pools
     ('services/resource_governor/explain.py', 'dict', "widest['reason']"): 1,  # the same explanation, for the widest wait
     ('services/sandbox_alerts/event.py', 'dict', 'reason'): 1,
+    ('services/vector_db/redis/redis_vector.py', 'dict', 'reason'): 1,  # a log field: why a search leg's reply was cut short (timeout, partial); never a record's
     ('sources/external/databricks/databricks.py', 'subscript', 'reason'): 1,
     ('sources/external/lumos/lumos.py', 'subscript', 'reason'): 1,
     ('sources/external/workday/workday.py', 'subscript', 'reason'): 1,

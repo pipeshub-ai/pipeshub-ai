@@ -5813,13 +5813,17 @@ class TestFieldsOnlyRecordSkip:
     @pytest.mark.parametrize("event_type", [
         EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value,
     ])
-    async def test_it_is_marked_done_without_running_the_pipeline(self, record_type: str, event_type: str) -> None:
+    # AUTO_INDEX_OFF: the connector's filter left it out and a user chose to index it.
+    @pytest.mark.parametrize("stored_status", [ProgressStatus.NOT_STARTED.value, ProgressStatus.AUTO_INDEX_OFF.value])
+    async def test_it_is_marked_done_without_running_the_pipeline(
+        self, record_type: str, event_type: str, stored_status: str,
+    ) -> None:
         handler = _make_handler()
         gp = handler.event_processor.graph_provider
         record = {
             "_key": "r1",
             "virtualRecordId": "vr1",
-            "indexingStatus": ProgressStatus.NOT_STARTED.value,
+            "indexingStatus": stored_status,
             "recordType": record_type,
             "mimeType": MimeTypes.BLOCKS.value,
         }

@@ -213,8 +213,9 @@ class RedisStreamsConsumer(IMessagingConsumer):
             message_log.note(attempt=failure_count + 1)
             if failure_count >= max_attempts:
                 await self.redis.xack(topic, self.config.group_id, message_id)  # type: ignore
-                await self._clear_retry_tracking(message_id)
+                # Right after the ack, as below: a cancellation during the cleanup must not drop the message silently.
                 message_log.end("dead_letter", reason="attempts_exhausted")
+                await self._clear_retry_tracking(message_id)
                 return True
             return False
 
@@ -269,8 +270,10 @@ class RedisStreamsConsumer(IMessagingConsumer):
                 failure_count, should_dead_letter = await self._increment_retry_and_check(message_id)
                 if should_dead_letter:
                     await self.redis.xack(stream_name, self.config.group_id, message_id)  # type: ignore
-                    await self._clear_retry_tracking(message_id)
+                    # Written once the ack took the message, before the cleanup: the retried attempts were WARNINGs, so
+                    # a cancellation during it must not leave the dropped message without its ERROR.
                     message_log.end("dead_letter", attempt=failure_count)
+                    await self._clear_retry_tracking(message_id)
                 else:
                     message_log.end("retry", attempt=failure_count)
             else:

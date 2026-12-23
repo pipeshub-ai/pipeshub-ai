@@ -32,6 +32,22 @@ import {
 import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
 import { updateChecker } from '../../../libs/utils/update-check.utils';
 import {
+  oneClickUpgrade,
+  requestUpgrade,
+} from '../../../libs/utils/update-helper.utils';
+import {
+  BadRequestError,
+  ConflictError,
+} from '../../../libs/errors/http.errors';
+import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
+import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware';
+import { z } from 'zod';
+
+// "Upgrade now" names a release, nothing else; the handler then checks it is the one on offer.
+const upgradeRequestSchema = z.object({
+  body: z.object({ version: z.string().regex(/^\d+\.\d+\.\d+$/) }).strict(),
+});
+import {
   hardenedProfile,
   SecurityProfile,
   securityProfile,
@@ -379,7 +395,62 @@ export function createHealthRouter(
     async (_req, res, next) => {
       try {
         res.set('Cache-Control', 'no-store');
-        res.status(200).json(await updateChecker.status(build.version));
+        const status = await updateChecker.status(build.version);
+        const oneClick = status.enabled
+          ? await oneClickUpgrade()
+          : { available: false, requested: false, report: null };
+        res.status(200).json({ ...status, oneClick });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // "Upgrade now": leaves the release for the host helper (scripts/pipeshub-updater.sh), which checks it again and
+  // runs ./install.sh --upgrade. Only the release the notice offers is accepted.
+  router.post(
+    '/updates/upgrade',
+    authMiddleware.authenticate.bind(authMiddleware),
+    // It runs install.sh on the host: a signed-in admin only, never a token.
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
+    platformAdminCheck,
+    ValidationMiddleware.validate(upgradeRequestSchema),
+    async (req, res, next) => {
+      try {
+        const body: unknown = req.body;
+        const version =
+          body !== null &&
+          typeof body === 'object' &&
+          'version' in body &&
+          typeof body.version === 'string'
+            ? body.version
+            : '';
+        const status = await updateChecker.status(build.version);
+        if (!status.updateAvailable || status.latest?.version !== version) {
+          throw new BadRequestError(
+            'Only the release the update notice offers can be installed.',
+          );
+        }
+        const oneClick = await oneClickUpgrade();
+        if (!oneClick.available) {
+          throw new ConflictError(
+            'One-click upgrades are not set up on this install. Run the upgrade command instead.',
+          );
+        }
+        if (oneClick.requested || oneClick.report?.state === 'running') {
+          throw new ConflictError('An upgrade is already under way.');
+        }
+        // Another admin's request landed between the check above and this exclusive create.
+        try {
+          await requestUpgrade(version);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+            throw new ConflictError('An upgrade is already under way.');
+          }
+          throw error;
+        }
+        res.status(202).json({ requested: version });
       } catch (error) {
         next(error);
       }

@@ -720,3 +720,14 @@ class TestPersonalCreateConnector:
         assert isinstance(connector, GitLabPersonalConnector)
         assert connector.connector_id == "conn-personal-1"
         assert connector.created_by == "creator-1"
+
+
+class TestPinAndIncludeFieldsAreOffered:
+    @pytest.mark.parametrize("name", ["GitLabConnector", "GitLabPersonalConnector"])
+    def test_both_gitlab_connectors_offer_pinned_revisions_and_include_paths(self, name) -> None:
+        from app.connectors.sources.gitlab.connector import GitLabConnector
+
+        cls = {"GitLabConnector": GitLabConnector, "GitLabPersonalConnector": GitLabPersonalConnector}[name]
+        fields = {f["name"]: f for f in cls._connector_metadata["config"]["filters"]["sync"]["schema"]["fields"]}
+        assert {"pinned_revisions", "include_paths"} <= set(fields)
+        assert "group/project" in str(fields["include_paths"]), "project paths with subgroups are the documented form"
