@@ -39,6 +39,7 @@ KEEPS_ERROR_TEXT = frozenset(os.path.abspath(os.path.join(PYTHON_ROOT, "app", *p
     "modules/parsers/pdf/table_detector.py",  # the same
 ))
 _NAMES_A_TYPE = re.compile(r"\b[A-Z][a-z]\w*(?:Error|Exception)\b")  # "failed with a ValueError: %s" already says what
+_CONVERSION = re.compile(r"%[-#0 +]*\d*(?:\.\d+)?([a-zA-Z])")
 _RUN = re.compile(f"( ?)((?:{EMOJI.pattern}[\\u200d\\ufe0f]*)+)( *)")
 
 
@@ -156,10 +157,18 @@ def _error_edits(call: ast.Call, names: frozenset[str], src: _Source, helper: st
                     take(v.value)
         else:
             take(part)
-    if not any(isinstance(p, ast.Constant) and "%r" in str(p.value) for p in _operands(args[0])):
-        for arg in args[1:]:
+    for arg, conversion in zip(args[1:], _conversions(args[0], len(args) - 1)):
+        if conversion == "s":
             take(arg)
     return edits
+
+
+def _conversions(fmt: ast.expr, count: int) -> list[str]:
+    """The conversion that prints each ``%`` argument. When they cannot be paired up (a format built at run time, a
+    ``*`` width), every argument counts as ``%s``, or as ``%r`` when the text has one."""
+    text = "".join(str(p.value) for p in _operands(fmt) if isinstance(p, ast.Constant))
+    found = _CONVERSION.findall(text.replace("%%", ""))
+    return found if len(found) == count and "*" not in text else ["r" if "%r" in text else "s"] * count
 
 
 def _handlers(tree: ast.AST, names: frozenset[str] = frozenset()):

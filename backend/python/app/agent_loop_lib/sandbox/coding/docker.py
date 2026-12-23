@@ -728,13 +728,13 @@ def create_bounded_container(client: Any, **kwargs: Any) -> Any:
                     if level == 0:
                         logger.info(
                             "sandbox container log rotation options were refused (%s); using the "
-                            "%r log driver with its own rotation", exc, _LOG_DRIVER,
+                            "%r log driver with its own rotation", error_text(exc), _LOG_DRIVER,
                         )
                     else:
                         logger.warning(
                             "the %r log driver was refused for sandbox containers (%s); their "
                             "output goes to the daemon's default log driver, which may not "
-                            "rotate", _LOG_DRIVER, exc,
+                            "rotate", _LOG_DRIVER, error_text(exc),
                         )
 
 

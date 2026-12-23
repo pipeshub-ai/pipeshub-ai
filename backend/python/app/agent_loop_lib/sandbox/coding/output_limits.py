@@ -548,7 +548,7 @@ def extract_tar_stream(
                         except Exception as exc:
                             logger.warning(
                                 "Skipping tar member %r from %s: comparing it failed: %s",
-                                member.name, container_path, exc,  # log-pii: ok tar member path, not a person
+                                member.name, container_path, error_text(exc),  # log-pii: ok tar member path, not a person
                             )
                             continue
                         if spooled is None:
@@ -617,7 +617,7 @@ def extract_tar_stream(
                 except Exception as exc:
                     logger.warning(
                         "Skipping unsafe tar member %r from %s: %s",
-                        member.name, container_path, exc,  # log-pii: ok tar member path, not a person
+                        member.name, container_path, error_text(exc),  # log-pii: ok tar member path, not a person
                     )
                     continue
                 budget.extracted_bytes += size

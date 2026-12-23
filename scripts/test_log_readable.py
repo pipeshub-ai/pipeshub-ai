@@ -81,6 +81,14 @@ class TestRewrite(unittest.TestCase):
         source = "def error_text(x):\n    return x\ntry:\n    pass\nexcept Exception as e:\n    log.error(f'x {e}')\n"
         self.assertEqual(log_readable.rewrite(source)[0], source)
 
+    def test_only_the_conversion_that_prints_the_exception_decides(self) -> None:
+        source = ("import logging\ntry:\n    pass\nexcept Exception as e:\n"
+                  "    log.warning('member %r of %s at 5%%: %s', m, t, e)\n    log.warning('%s failed: %r', m, e)\n")
+        new, _, errors = log_readable.rewrite(source)
+        self.assertEqual(errors, 1)
+        self.assertIn("m, t, error_text(e))", new)
+        self.assertIn("'%s failed: %r', m, e)", new)
+
     def test_a_module_that_assigns_error_text_imports_the_helper_under_another_name(self) -> None:
         source = 'import logging\nerror_text = "body"\ntry:\n    pass\nexcept Exception as e:\n    logger.warning("Failed: %s", e)\n'
         new, _, errors = log_readable.rewrite(source)
