@@ -17,11 +17,8 @@ describe('AuthTokenService', () => {
   const jwtSecret = 'test-jwt-secret-for-authtoken-tests!';
   const scopedJwtSecret = 'test-scoped-jwt-secret-for-tests!';
 
-  before(() => {
-    // Ensure Logger singleton exists
-    Logger.getInstance({ service: 'test', level: 'error' });
-  });
-
+  // No logger set-up: `Logger.getInstance({ level })` would set the level of the root that every module shares for the
+  // rest of the mocha worker, and later files would miss their warning lines.
   beforeEach(() => {
     service = new AuthTokenService(jwtSecret, scopedJwtSecret);
   });
