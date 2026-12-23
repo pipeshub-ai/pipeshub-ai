@@ -20,6 +20,8 @@ tools resolve as in an uninterrupted run.
 from __future__ import annotations
 
 import json
+import traceback
+from copy import copy
 from typing import TYPE_CHECKING, Any, cast
 
 from app.models.citation_source import is_live_record_id
@@ -70,6 +72,8 @@ TRIMMED_KEY = "trimmed"
 # The tool-state key that holds the trimmed entries a run restored or adopted, apart from the content the tools read,
 # so the run's later citation data (a child's export to its parent among it) names them too.
 STUBS_STATE_KEY = "citation_stubs"
+# What a ``CitationJournal`` holds besides its place in the state: a delta that fails puts only that place back.
+_NOT_COUNTED = frozenset({"_context", "_registry", "_log"})
 
 
 def _stub(entry: dict[str, Any], *, mark: bool = True) -> dict[str, Any]:
@@ -329,8 +333,21 @@ class CitationJournal:
     # ---- recording ----
 
     def delta(self, call_id: str | None = None) -> dict[str, JsonValue] | None:
-        """What changed since the last delta, held to ``DELTA_MAX_BYTES``; ``None`` when nothing did."""
-        return self._delta(call_id, bounded=True)
+        """What changed since the last delta, held to ``DELTA_MAX_BYTES``; ``None`` when nothing did.
+
+        One that cannot be built names a source nobody can check, so the run's label and the sources its answer read
+        are incomplete rather than empty; what it would have carried goes with the next delta that can be built."""
+        before = {name: copy(value) for name, value in vars(self).items() if name not in _NOT_COUNTED}
+        try:
+            return self._delta(call_id, bounded=True)
+        except Exception as exc:
+            vars(self).update(before)
+            at = traceback.extract_tb(exc.__traceback__)[-1]
+            self._log.warning(
+                "citations.delta_failed", callId=call_id, errorType=type(exc).__name__, at=f"{at.name}:{at.lineno}",
+            )
+            unnamed: dict[str, JsonValue] = {"toolRecords": [{TRIMMED_KEY: True}]}
+            return unnamed if call_id is None else {**unnamed, "callId": call_id}
 
     def cited(self, narrow: Callable[[dict[str, JsonValue]], dict[str, JsonValue]]) -> dict[str, JsonValue] | None:
         """The state since the last delta narrowed by ``narrow`` to what an answer cites, then bounded: narrowing comes
