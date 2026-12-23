@@ -14,6 +14,7 @@ import {
   ForkResult,
   foreignAnswers,
   forkTranscript,
+  shownAnswers,
   SESSION_FORK_ARTIFACT_PAGE,
   SESSION_FORK_MAX_MESSAGES,
 } from '../domain/session-forks';
@@ -25,6 +26,7 @@ import {
   ArtifactCopier,
   ForkAlreadyCommittedError,
   SessionForkStore,
+  ShownAnswers,
 } from '../ports/session-forks';
 import { SessionParticipantRecorder } from '../ports/session-participants';
 import {
@@ -70,6 +72,8 @@ export interface SessionForkServiceOptions<Tx> {
   journal: Pick<JournalStore<Tx>, 'lastSeq'>;
   recorder: SessionParticipantRecorder<Tx>;
   citations: SharedCitationService;
+  /** What the chat's page shows the forker. Absent: only the label decides (a harness bound with no chat module). */
+  shown?: ShownAnswers;
   artifacts: SharedArtifactService;
   /** Absent: a fork with artifacts to copy is refused (503). */
   copier: ArtifactCopier | null;
@@ -89,7 +93,8 @@ export interface SessionForkServiceOptions<Tx> {
  * new one of their own. Their own turns as they see them (an owner's
  * unchecked, anyone else's citations and artifacts re-checked with their
  * credential), another participant's turn whose label passes for them
- * (P2.5a, checked with their credential whoever owns the session), every
+ * (P2.5a, checked with their credential whoever owns the session) and which
+ * the chat's page shows them (a label names only its run's own work), every
  * other participant's turn a stub; citations, artifacts
  * and workspace objects copied, never shared; one transaction commits the
  * conversation and `session.forked` on both streams.
@@ -155,9 +160,19 @@ export class SessionForkService<Tx> {
         : {}),
       surface: 'conversation',
     };
+    // The page's own decision, never a second one: it knows what a turn was given by the turns before it.
+    const shownIds = await this.options.shown?.({
+      orgId: request.orgId,
+      sessionId: request.sessionId,
+      actorId: request.actorId,
+    });
+    const shown =
+      shownIds === undefined
+        ? undefined
+        : shownAnswers(source.messages, shownIds);
     // Another participant's turn is copied only when its label passes for the
     // forker, decided now with the forker's own credential (P2.5a).
-    const passing =
+    const labelled =
       request.stubOthers === true
         ? new Set<string>()
         : await this.options.citations.passingTurns(
@@ -168,11 +183,15 @@ export class SessionForkService<Tx> {
               source.participants.ownerId,
             ),
           );
+    const passing = new Set(
+      [...labelled].filter((index) => shown?.has(index) ?? true),
+    );
     const transcript = forkTranscript(
       source.messages,
       request.actorId,
       source.participants.ownerId,
       passing,
+      shown,
     );
     const viewer: CitationViewer | null = role === 'owner' ? null : forker;
     const own = transcript.filter(
@@ -202,9 +221,12 @@ export class SessionForkService<Tx> {
     let citationsHidden = 0;
     const messages: ForkedMessage[] = transcript.map((message) => {
       if (message.foreignTurn) return message;
-      const kept = message.citations.filter(
-        message.passed === true ? shownPassed : shownOwn,
-      );
+      const kept =
+        message.hidden === true
+          ? message.citations
+          : message.citations.filter(
+              message.passed === true ? shownPassed : shownOwn,
+            );
       citations += kept.length;
       citationsHidden += message.citations.length - kept.length;
       return {

@@ -5,10 +5,14 @@
  *
  * The AI backend sends it with the answer of a turn on today's loop (`sourcesRead` in `complete`); a durable run's is
  * read here from its journal, the records each tool call added to the citation state (`x.pipeshub.citations.recorded`).
+ * What it was told of earlier work counts too: a memory it was given or looked up, and text an earlier run wrote for the
+ * agent, each with the sources of the turn it was written in (`x.pipeshub.memory.recalled`, `skillLabels`).
  * Public web results name no record and are left out. An item that names no record, a list past `MAX_SOURCES_READ`, or
  * a child run too deep to read leaves it incomplete: another person's answer is then unconfirmed for them.
  */
 import type { JournalEvent } from './journal';
+import { MEMORY_RECALLED_EVENT } from './memory';
+import { parseTurnLabel } from './turn-labels';
 
 export interface SourcesRead {
   /** Record ids, sorted, each once; a live item's temporary id (`live:`) too, which no record check can decide. */
@@ -59,6 +63,8 @@ const firstText = (item: Json, keys: readonly string[]): string | undefined => {
 /** Collects record ids; `add` says false once the item named nothing a record check can decide. */
 class Collector {
   private readonly ids = new Set<string>();
+  /** What earlier turns had read, whoever read it: it doesn't change whom this run read as. */
+  private readonly told = new Set<string>();
   private complete = true;
   /** Whether every id so far was read as the agent, and whether the next ones are. */
   private asAgent = true;
@@ -95,6 +101,22 @@ class Collector {
     else this.complete = false;
   }
 
+  /** Text an earlier turn wrote, with that turn's label; `entries` are one journaled list of them. */
+  earlier(entries: unknown): void {
+    if (!Array.isArray(entries)) {
+      this.complete = false;
+      return;
+    }
+    for (const entry of entries as unknown[]) {
+      const label = isObject(entry) ? parseTurnLabel(entry.label) : null;
+      if (label?.complete !== true) this.complete = false;
+      for (const source of label?.sources ?? []) {
+        if (source.kind === 'live') this.complete = false;
+        else this.told.add(source.recordId);
+      }
+    }
+  }
+
   unknown(): void {
     this.complete = false;
   }
@@ -107,9 +129,9 @@ class Collector {
   }
 
   result(): SourcesRead | undefined {
-    if (this.ids.size === 0 && this.complete) return undefined;
-    const sorted = [...this.ids].sort();
-    const asAgent = this.asAgent && sorted.length > 0;
+    const sorted = [...new Set([...this.ids, ...this.told])].sort();
+    if (sorted.length === 0 && this.complete) return undefined;
+    const asAgent = this.asAgent && this.ids.size > 0;
     return {
       recordIds: sorted.slice(0, MAX_SOURCES_READ),
       complete: this.complete && sorted.length <= MAX_SOURCES_READ,
@@ -131,8 +153,10 @@ export function sourcesReadOfRun(
 ): SourcesRead | undefined {
   const out = new Collector();
   for (const event of events) {
-    if (event.type !== CITATIONS_EVENT || event.runId !== runId) continue;
+    if (event.runId !== runId) continue;
     const data = event.data;
+    if (event.type === MEMORY_RECALLED_EVENT) out.earlier(data?.['entries']);
+    if (event.type !== CITATIONS_EVENT) continue;
     if (!isObject(data)) continue;
     out.readBy(data.asAgent === true);
     if (isObject(data.records)) {
@@ -144,6 +168,7 @@ export function sourcesReadOfRun(
     }
     const known = data.knownRecordIds;
     if (Array.isArray(known)) for (const id of known) out.id(id);
+    if (data.skillLabels !== undefined) out.earlier(data.skillLabels);
   }
   for (const child of children) {
     // A child that could not be read read something nobody can name.
