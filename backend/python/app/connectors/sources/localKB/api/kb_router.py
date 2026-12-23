@@ -19,6 +19,7 @@ from app.api.connection_limit import (
     ids_outside_connection_on_restore,
     keep_path_inside_connection,
     page_inside_connection,
+    refuse_new_source_with_connection_limit,
     refuse_outside_connection,
 )
 from app.api.middlewares.auth import connection_limit, require_scopes
@@ -211,7 +212,10 @@ def _parse_string_id_list(value: object, field: str) -> list[str] | None:
         400: {"model": ErrorResponse},
         500: {"model": ErrorResponse},
     },
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
+    dependencies=[
+        Depends(require_scopes(OAuthScopes.KB_WRITE)),
+        Depends(refuse_new_source_with_connection_limit),
+    ],
 )
 @inject
 async def create_knowledge_base(

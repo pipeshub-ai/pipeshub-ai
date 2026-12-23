@@ -103,6 +103,11 @@ class AgentWriteHooks:
     # `keep_hidden_titles(incoming, stored_knowledge)` keeps, on an update, the stored titles of the sources the
     # editor was shown without them (a connector whose access limit does not admit them).
     keep_hidden_titles: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
+    # `knowledge_to_save(incoming, stored_knowledge)` answers the sources the save writes, or raises to refuse it, before
+    # they are checked: a caller limited to some knowledge adds only that and drops nothing else. Nothing is stored on a create.
+    knowledge_to_save: Callable[
+        [dict[str, dict[str, Any]], list[Any]], Awaitable[dict[str, dict[str, Any]]]
+    ] | None = None
 
 
 class AgentService:
@@ -224,6 +229,8 @@ class AgentService:
         mcp_servers_with_tools = _bind_mcp_attachments_to_instances(mcp_servers_with_tools, attached_mcp_instances)
         await self._check_mcp_tools(mcp_servers_with_tools)
         knowledge_sources = _parse_knowledge_sources(spec.knowledge)
+        if self._hooks.knowledge_to_save is not None:
+            knowledge_sources = await self._hooks.knowledge_to_save(knowledge_sources, [])
         await _refuse_limit_over_the_cap(knowledge_sources, graph_provider, org_key, logger)
         skill_names = _parse_skills(spec.skills)
         web_search_attachment = _parse_web_search(spec.web_search)
@@ -620,6 +627,10 @@ class AgentService:
             raise AgentNotFoundError(agent_id)
 
         agent.update(perm)
+        if "knowledge" in body and self._hooks.knowledge_to_save is not None:
+            body["knowledge"] = list((await self._hooks.knowledge_to_save(
+                _parse_knowledge_sources(body["knowledge"]), agent.get("knowledge") or [],
+            )).values())
         body.update(await self._document_fields(org_key, agent_id, agent))
 
         # Guard: once an agent is marked as a service account it cannot be downgraded.

@@ -46,6 +46,8 @@ _ROUTERS = {
     "artifacts": ("app.connectors.api.artifacts_router", "artifacts_router"),
     "parsing": ("app.api.routes.parsing", "router"),
     "extraction": ("app.api.routes.extraction", "router"),
+    "knowledge_publications": ("app.api.routes.knowledge_publications", "router"),
+    "demo_data": ("app.modules.demo_data.router", "demo_data_router"),
 }
 
 # Every route that admits a service token, with the scopes it admits.

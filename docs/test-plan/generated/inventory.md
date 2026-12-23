@@ -3772,6 +3772,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_agent_knowledge_gone_nodes.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_knowledge_names.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_knowledge_scope.py` unit
+- `backend/python/tests/unit/api/routes/test_agent_knowledge_token_limit.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_mcp_attachment_trust.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_mcp_tool_selection.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_names_route.py` unit

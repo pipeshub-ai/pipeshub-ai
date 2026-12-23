@@ -51843,6 +51843,7 @@ paths:
             Forbidden. Possible reasons:
 
             - OAuth token lacks the `kb:write` scope
+            - The caller is a connected app with a knowledge limit: such an app cannot add a source
             - Connector service denied the request
           content:
             application/json:
@@ -54468,7 +54469,8 @@ paths:
         its own and off once it has.
 
         Any signed-in member may call this; `hasDemo`, `realData`, `offForEveryone` and
-        `demoConnectorIds` are the same for everyone in the organization. The query string
+        `demoConnectorIds` are the same for everyone in the organization, except that a connected
+        app with a knowledge limit gets only the ids its limit names. The query string
         and any request body are not read.
       operationId: getDemoDataStatus
       security:
@@ -63203,6 +63205,7 @@ paths:
             Caller can see the project but has only viewer access; this action needs editor
             (`HTTP_FORBIDDEN`). Nothing is created. Also returned when the token is an OAuth
             access token without the `project:write` scope. Also when the OAuth token lacks `kb:write`, needed to create the knowledge base and grant the members on it.
+            Also when the project has no knowledge base yet and the caller is a connected app with a knowledge limit: such an app cannot add one.
           content:
             application/json:
               schema:
@@ -65211,6 +65214,8 @@ paths:
       summary: List agents
       description: |
         Retrieve a paginated list of agents available to the authenticated user.
+        A connected app with a knowledge limit is shown a knowledge source outside its limit by its id,
+        without its name or the titles of its folders and files.
 
         **Overview**
 
@@ -65403,6 +65408,9 @@ paths:
       description: |
         Create a new custom AI agent.
 
+        A connected app with a knowledge limit can attach only knowledge its limit covers; any other
+        source is a 400, as one that does not exist is.
+
         **Overview:**
         Agents are specialized AI assistants configured for specific tasks.
         They can have custom system prompts, access to specific tools, and
@@ -65498,6 +65506,8 @@ paths:
       summary: Get agent
       description: |
         Retrieve agent details by its unique key.
+        A connected app with a knowledge limit is shown a knowledge source outside its limit by its id,
+        without its name or the titles of its folders and files.
 
         **Gateway not-found behavior:**
         Unknown `agentKey`, lookup after soft-delete, and other AI-backend failures
@@ -65598,6 +65608,10 @@ paths:
         and changes nothing.
 
         **Update semantics**
+
+        A connected app with a knowledge limit can add only knowledge its limit covers; any other source is a
+        400. A source already on the agent that its limit does not cover whole stays as it is, whether
+        `knowledge` names it or not.
 
         Only fields present in the request body are updated. `models` may be
         omitted (the agent's existing models are kept), set to an empty array
@@ -65918,7 +65932,7 @@ paths:
       tags:
         - Agents
       summary: Read one published version
-      description: The version with the definition it froze (prompts, instructions, tools, knowledge, models). Anyone who may read the agent.
+      description: The version with the definition it froze (prompts, instructions, tools, knowledge, models). Anyone who may read the agent. A connected app with a knowledge limit is shown a knowledge source outside its limit by its id, without its name or the titles of its folders and files.
       operationId: getAgentVersion
       security:
         - bearerAuth: []
@@ -65955,7 +65969,8 @@ paths:
         the next version (OWD-14). History only grows, and a run that
         recorded a later version still names what it ran. Chats run it at once. The draft is
         written before anything is published: a failure part-way leaves the live version as it
-        was, and trying again finishes the rollback. Only the agent's editors.
+        was, and trying again finishes the rollback. Only the agent's editors. A connected app with a
+        knowledge limit gets a 403 when the rollback would change knowledge outside its limit.
       operationId: rollbackAgentVersion
       security:
         - bearerAuth: []
@@ -65999,7 +66014,8 @@ paths:
         The agent, its engine profile and its own policy layer as one versioned document
         (C4.08), for promotion to another environment. Secrets and bindings are never in it: each
         model, action, MCP server, source and skill is named, never identified. Anyone who may
-        read the agent; another org's agent answers 404.
+        read the agent; another org's agent answers 404. For a connected app with a knowledge limit,
+        a knowledge source outside its limit is left out.
       operationId: exportAgentConfig
       security:
         - bearerAuth: []
@@ -66038,6 +66054,7 @@ paths:
         org, shared with no one. Ids, owners and orgs are never read from the document; a
         document with any is refused. Each name is bound to the one model, action, MCP server or
         source of the caller's that carries it; anything else is left out and listed in `rebind`.
+        A connected app with a knowledge limit binds only the sources its limit names whole.
         The policy is checked against the org's ceilings before the agent is created and written
         as one audited change after; an import lands whole or not at all.
       operationId: importAgentConfig
@@ -100817,7 +100834,7 @@ paths:
         '400': { description: "Malformed body (an unknown field, an empty audience, an unknown mode or container kind)" }
         '401': { description: Not authenticated }
         '403': { description: "`HTTP_AGENT_HARNESS_PUBLICATION_FORBIDDEN`: neither an owner of the container nor an org admin; or the token lacks kb:write" }
-        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED`: the org's Labs flag is off; `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`: no such container in the caller's org" }
+        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED`: the org's Labs flag is off; `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`: no such container in the caller's org, or the caller is a connected app whose knowledge limit does not cover it" }
         '422': { description: "`HTTP_AGENT_HARNESS_PUBLICATION_INVALID`: an expiry not in the future, more than 500 users and teams" }
         '503': { description: "Knowledge publications are not configured on this deployment, or the knowledge service is unavailable" }
     get:
@@ -100853,7 +100870,7 @@ paths:
         '400': { description: Malformed query }
         '401': { description: Not authenticated }
         '403': { description: "`HTTP_AGENT_HARNESS_PUBLICATION_FORBIDDEN`, or the token lacks kb:read" }
-        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED` or `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`" }
+        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED` or `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`: no such container, or the caller is a connected app whose knowledge limit does not cover it" }
         '503': { description: "Knowledge publications are not configured on this deployment, or the knowledge service is unavailable" }
   /agent-harness/publications/{publicationId}:
     delete:
@@ -100877,7 +100894,7 @@ paths:
               schema: { $ref: '#/components/schemas/KnowledgePublication' }
         '401': { description: Not authenticated }
         '403': { description: "`HTTP_AGENT_HARNESS_PUBLICATION_FORBIDDEN`, or the token lacks kb:write" }
-        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED` or `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`" }
+        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED` or `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`: no such publication, or the caller is a connected app whose knowledge limit does not cover its container" }
         '503': { description: "Knowledge publications are not configured on this deployment, or the knowledge service is unavailable" }
   /agent-harness/schedules:
     post:

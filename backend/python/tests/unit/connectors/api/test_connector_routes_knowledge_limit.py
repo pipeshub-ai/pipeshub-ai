@@ -29,7 +29,10 @@ from app.config.constants.service import OAuthScopes
 from app.connectors.api import router as routes
 from app.connectors.api import user_access_router
 from app.connectors.api.permission_explain_router import permission_explain_router
-from app.connectors.sources.localKB.api.kb_router import list_user_knowledge_bases
+from app.connectors.sources.localKB.api.kb_router import (
+    get_kb_service,
+    list_user_knowledge_bases,
+)
 from app.core.org_context import OrgContext, bind
 from app.utils.user_messages import not_found
 from tests.unit.api.test_connection_limit_routes import ROWS as GRAPH_ROWS
@@ -392,3 +395,23 @@ async def test_a_limited_token_creates_no_connector(limit: dict[str, list[str]])
     reached, service = await create(None)
     assert reached.status_code == 404  # the handler's own answer for a type it does not have
     service.registry.get_connector_metadata.assert_awaited_once()
+
+
+@pytest.mark.parametrize("limit", [LIMIT, FOLDER_LIMIT], ids=["a collection", "a folder"])
+@pytest.mark.parametrize("body", [{"kbName": "Notes"}, {"kbName": "Notes", "isHidden": True}], ids=["listed", "hidden"])
+async def test_a_limited_token_creates_no_collection(limit: dict[str, list[str]], body: dict[str, Any]) -> None:
+    (route,) = [r for _, r in _mounted_routes() if r.path == "/api/v1/kb/" and "POST" in r.methods]
+
+    async def create(token_limit: dict[str, list[str]] | None) -> tuple[httpx.Response, AsyncMock]:
+        service, collections = Service(token_limit), AsyncMock()
+        collections.create_knowledge_base.return_value = {"success": False, "code": 418, "reason": "reached"}
+        service.app.dependency_overrides[get_kb_service] = lambda: collections
+        service.mount(route)
+        transport = httpx.ASGITransport(app=service.app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.post(route.path, json=body), collections
+
+    refused, collections = await create(limit)
+    assert (refused.status_code, refused.json()) == (403, {"detail": CANNOT_ADD_SOURCE_MESSAGE})
+    collections.create_knowledge_base.assert_not_awaited()
+    assert (await create(None))[0].status_code == 418
