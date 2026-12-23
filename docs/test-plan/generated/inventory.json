@@ -3683,6 +3683,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/test_ending_after_added_message.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/test_errux_presentation.py",
      "level": "unit",
      "markers": []

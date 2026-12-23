@@ -825,6 +825,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/cohesion/test_c14_transport_state.py` cohesion
 - `backend/python/tests/contracts/test_journal_folds.py` contract
 - `backend/python/tests/contracts/test_sse_golden.py` contract
+- `backend/python/tests/unit/harness/test_ending_after_added_message.py` unit
 - `backend/python/tests/unit/harness/test_errux_presentation.py` unit
 - `backend/python/tests/unit/harness/test_live_citations.py` unit
 - `backend/python/tests/unit/harness/test_livebus.py` integration `integration`

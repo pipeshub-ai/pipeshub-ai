@@ -1247,6 +1247,7 @@
         "backend/nodejs/apps/tests/contracts/regenerate-golden.test.ts",
         "backend/nodejs/apps/tests/contracts/transcript-golden.test.ts",
         "backend/python/tests/unit/harness/test_livebus.py",
+        "backend/python/tests/unit/harness/test_ending_after_added_message.py",
         "backend/python/tests/unit/harness/test_presentation*.py",
         "backend/python/tests/contracts/test_sse_golden.py",
         "backend/python/tests/cohesion/test_c14_transport_state.py",
