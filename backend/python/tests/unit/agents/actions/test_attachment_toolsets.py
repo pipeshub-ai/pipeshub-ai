@@ -80,7 +80,7 @@ def _make_state(**kwargs):
     ],
     ids=["made-from-a-record", "made-from-none", "not-known"],
 )
-async def test_an_uploaded_chat_file_counts_as_read_by_what_it_was_made_from(monkeypatch, sources, read):
+async def test_an_uploaded_chat_file_counts_as_read_by_what_it_was_made_from(monkeypatch, sources, read) -> None:
     """The answer of the tool names the file, whichever way it was asked for."""
     from app.agents.actions.salesforce.salesforce import Salesforce
     from app.agents.actions.util.attachment_upload import AttachmentUploadResult
@@ -90,7 +90,10 @@ async def test_an_uploaded_chat_file_counts_as_read_by_what_it_was_made_from(mon
     from app.services.artifact_registry.models import Actor, ArtifactProvenance
     from app.services.artifact_registry.registry import ArtifactRegistryService
     from app.services.record_content.strategies import BlobBackedContentStrategy
-    from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
+    from tests.unit.services.artifact_registry.fakes import (
+        FakeBlobStore,
+        FakeGraphProvider,
+    )
 
     graph, blob = FakeGraphProvider(), FakeBlobStore()
     graph.add_user("user1")
@@ -109,7 +112,7 @@ async def test_an_uploaded_chat_file_counts_as_read_by_what_it_was_made_from(mon
     graph.get_record_by_id = AsyncMock(side_effect=lambda ref, **_: record if ref == made.artifact_id else None)
     monkeypatch.setattr(BlobBackedContentStrategy, "fetch", AsyncMock(return_value=b"# x"))
 
-    async def uploaded(_self, _target, resolved):
+    async def uploaded(_self, _target, resolved) -> list[AttachmentUploadResult]:
         return [AttachmentUploadResult(record_id=r.record_id, filename=r.filename, success=True, platform_id="069") for r in resolved]
 
     monkeypatch.setattr("app.agents.actions.salesforce.attachments.SalesforceAttachmentUploader.upload", uploaded)
