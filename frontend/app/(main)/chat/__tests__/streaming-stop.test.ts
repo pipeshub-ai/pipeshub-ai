@@ -9,6 +9,7 @@ import type { ThreadMessageLike } from '@assistant-ui/react';
 import type { useChatStore as UseChatStoreType } from '../store';
 import type { ChatApi as ChatApiType } from '../api';
 import type { ChatSlot } from '../types';
+import { remoteRunIdOf } from '../utils/remote-run';
 
 // Node 22's experimental global `localStorage` (see the `--localstorage-file`
 // warning under vitest) shadows jsdom's own implementation and throws on
@@ -207,6 +208,8 @@ describe('cancelStreamForSlot — Stop before the conversation id is known (firs
     await vi.advanceTimersByTimeAsync(300);
 
     expect(mockedCancelStream).toHaveBeenCalledWith('conv-new', runId, undefined);
+    const unanswered = [{ _id: 'q1', messageType: 'user_query' }] as never;
+    expect(remoteRunIdOf(unanswered, 'conv-new'), 'Stop can still name the run after a reload').toBe(runId);
     streamSpy.mockRestore();
   });
 

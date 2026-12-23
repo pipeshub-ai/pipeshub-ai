@@ -1493,6 +1493,17 @@ describe('Chat page — agent chats', () => {
     expect(fetchModelsForContext).not.toHaveBeenCalled();
   });
 
+  it("greets with the agent's own starting message, line breaks kept", async () => {
+    const startMessage = 'Hi, I know our leave policy.\nAsk me about days off.';
+    getAgent.mockResolvedValue({ agent: { _key: 'agent-7', name: 'Leave helper', startMessage, toolsets: [] }, toolFullNames: [] });
+    renderPage('agentId=agent-7');
+
+    const greeting = await screen.findByText(/I know our leave policy/);
+    expect(greeting.textContent).toBe(startMessage);
+    expect(greeting.style.whiteSpace).toBe('pre-wrap');
+    expect(screen.queryByText('What do you want to explore today?')).toBeNull();
+  });
+
   it('reuses the loaded agent when the user comes back within 60 s', async () => {
     getAgent.mockResolvedValue({ agent: { _key: 'agent-7', name: 'Support Bot', toolsets: [] }, toolFullNames: [] });
     renderPage('agentId=agent-7');

@@ -59,6 +59,7 @@ import { notifyAnswerFinishedInBackground } from './utils/background-finish';
 import { hasAnyFilter } from './utils/tree-selection';
 import { hasComposerApplied } from './stores/composer-filters-store';
 import { noteDateRefusal } from './utils/date-refusal';
+import { rememberSentRun } from './utils/remote-run';
 import { noteQuestionsSentHere } from './utils/restore-applied-filters';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import { chatHarnessField, turnHarnessChoice } from './assistant-harness';
@@ -1614,11 +1615,10 @@ export async function streamMessageForSlot(
         // Before the slot guard: a Stop already settled the slot but still needs this id to cancel.
         adoptServerRunId(data?.runId);
         const stop = streamRunId ? pendingStops.get(streamRunId) : undefined;
-        if (stop && !stop.convId) {
-          const stopRaw = (data as SSEConnectedEvent | undefined)?.conversationId;
-          const stopId = typeof stopRaw === 'string' ? stopRaw.trim() : '';
-          if (stopId) stop.convId = stopId;
-        }
+        const connectedRaw = (data as SSEConnectedEvent | undefined)?.conversationId;
+        const connectedId = typeof connectedRaw === 'string' ? connectedRaw.trim() : '';
+        if (stop && !stop.convId && connectedId) stop.convId = connectedId;
+        if (streamRunId && connectedId) rememberSentRun(connectedId, streamRunId);
         if (!slotIsOnRun(slotId, streamRunId)) return;
         if (isNewConversation) {
           const raw = (data as SSEConnectedEvent | undefined)?.conversationId;
@@ -3055,7 +3055,7 @@ export async function streamRegenerateForSlot(
 
 /**
  * Stops a run this tab does not stream: one that kept going on the server after a reload, whose id came with the
- * loaded question. Exactly one cancel goes out per press; the remote-run poll reloads the turn once the server
+ * loaded question or was kept by this tab. Exactly one cancel goes out per press; the remote-run poll reloads the turn once the server
  * reports it settled, so the turn then reads as stopped from the server's own row. A refused or failed cancel
  * frees the button, since nothing was stopped.
  */

@@ -988,7 +988,7 @@ function ChatContent() {
         const { messages: formattedMessages, unansweredAskUserQuestion } = loadHistoricalMessages(messages, {
           runInProgress: detail.conversation.status === 'Inprogress',
         });
-        const remoteRunId = detail.conversation.status === 'Inprogress' && isOwner ? remoteRunIdOf(messages) : null;
+        const remoteRunId = detail.conversation.status === 'Inprogress' && isOwner ? remoteRunIdOf(messages, convId) : null;
         useChatStore.getState().updateSlot(activeSlotId, {
           messages: formattedMessages,
           rawMessages: messages,
@@ -1979,8 +1979,20 @@ function ChatContent() {
                       >
                         {t('chat.heyUser', { name: greetingName || t('chat.heyUserDefaultName') })}
                       </Text>
-                      <Text size="4" weight="medium" style={{ color: 'var(--text-primary)' }}>
-                        {t('chat.greeting')}
+                      <Text
+                        as="p"
+                        size="4"
+                        weight="medium"
+                        style={{
+                          color: 'var(--text-primary)',
+                          margin: 0,
+                          whiteSpace: 'pre-wrap',
+                          overflowWrap: 'anywhere',
+                          maxHeight: '40vh',
+                          overflowY: 'auto',
+                        }}
+                      >
+                        {agentDetail?.agent?.startMessage?.trim() || t('chat.greeting')}
                       </Text>
                       <MemberWelcome />
                     </Box>
