@@ -454,7 +454,8 @@ class TestClose:
             assert closed_on == [loop]
 
     @pytest.mark.asyncio
-    async def test_a_close_the_other_loop_cancels_does_not_end_the_callers_close(self):
+    @pytest.mark.parametrize("in_cleanup", [False, True])
+    async def test_a_close_the_other_loop_cancels_does_not_end_the_callers_close(self, in_cleanup):
         store = _make_store()
 
         async def close():
@@ -464,7 +465,16 @@ class TestClose:
         with self._loop_in_another_thread() as (loop, thread):
             store._clients[thread.ident] = (MagicMock(close=close), loop)
             own = _mock_client(store)
-            await store.close()
+
+            async def caller():
+                try:
+                    if in_cleanup:  # already cancelled once when it closes the store
+                        asyncio.current_task().cancel()
+                        await asyncio.sleep(0)
+                finally:
+                    await store.close()
+
+            await asyncio.gather(asyncio.create_task(caller()), return_exceptions=True)
         own.close.assert_awaited_once()
 
     @pytest.mark.asyncio

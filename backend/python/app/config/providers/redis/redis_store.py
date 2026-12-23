@@ -617,6 +617,8 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         if elsewhere and not owner.is_running():
             logger.debug("Dropped the Redis client of thread %s: its event loop has stopped", thread_id)
             return
+        task = asyncio.current_task()
+        cancels_before = task.cancelling() if task is not None else 0  # not 0 when closing is part of a cancelled caller's cleanup
         try:
             if elsewhere:
                 closing = client.close()
@@ -631,8 +633,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 await client.close()
             logger.debug("Closed Redis client for thread %s", thread_id)
         except asyncio.CancelledError:
-            task = asyncio.current_task()
-            if task is not None and task.cancelling():
+            if task is not None and task.cancelling() > cancels_before:
                 raise  # the caller is being cancelled
             # The other loop cancelled the close (it is shutting down): the remaining clients are still to be closed.
             logger.warning("Error closing Redis client for thread %s: its event loop cancelled the close", thread_id)
