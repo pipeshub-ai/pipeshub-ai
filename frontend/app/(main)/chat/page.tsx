@@ -647,9 +647,9 @@ function ChatContent() {
   // useRef flag prevents the store→URL effect from bouncing back.
   const urlSyncingRef = useRef(false);
   // The chat the address named the last time the effect below ran. It runs again for the same address when only the
-  // shown project changes, which happens as soon as the open chat is deleted, archived or left here: its slot goes, and
-  // the shown project with it, before Next draws the address that leaves the chat. That chat must not open again: its
-  // read would fail and show a "Not found" toast.
+  // shown project changes, and the store can be ahead of the address by then: the open chat deleted, archived, left or
+  // replaced by a new one here, before Next draws the address that leaves it. That chat must not open again (the read
+  // of a deleted one fails with a "Not found" toast).
   const syncedChatRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -658,6 +658,7 @@ function ChatContent() {
     urlSyncingRef.current = true;
     const store = useChatStore.getState();
     const addressChat = conversationId ? `${agentId ?? ''}/${conversationId}` : null;
+    const sameChat = syncedChatRef.current === addressChat;
 
     // Exit search mode on any navigation (sidebar click, new chat, etc.)
     if (store.settings.mode === 'search') {
@@ -732,7 +733,9 @@ function ChatContent() {
     } else {
       const urlAgentId = agentId;
       const existing = store.getSlotByConvId(conversationId, { forAgentId: urlAgentId });
-      if (existing) {
+      if (sameChat && store.activeSlotId !== (existing?.slotId ?? null)) {
+        // The store is ahead of the address: left as it is.
+      } else if (existing) {
         const toolsPatch = urlAgentId
           ? {
               agentStreamTools:
@@ -783,7 +786,7 @@ function ChatContent() {
             store.setFilters({ apps: [], kb: [] });
           }
         }
-      } else if (syncedChatRef.current !== addressChat) {
+      } else if (!sameChat) {
         if (urlAgentId) {
           store.setAgentKnowledgeScope(null);
         } else {

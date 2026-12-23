@@ -155,10 +155,11 @@ function ChatSidebarRoot() {
   // More stays open from page to page here; pages with a rail of their own never show it, so it closes with this one.
   useEffect(() => () => useChatStore.getState().closeMoreChatsPanel(), []);
   // A project's More lists that project's chats: it closes once the rail shows anything else (another project, an
-  // agent's chats or the main ones), so it never opens again under a rail it was not opened from.
+  // agent's chats or the main ones), so it never opens again under a rail it was not opened from. The neutral wait
+  // shows no other list yet, so it decides nothing.
   useEffect(() => {
-    if (moreChatsProjectId !== null && (agentId || moreChatsProjectId !== railProjectId)) closeMoreChatsPanel();
-  }, [moreChatsProjectId, agentId, railProjectId, closeMoreChatsPanel]);
+    if (moreChatsProjectId !== null && (agentId || (!opening && moreChatsProjectId !== railProjectId))) closeMoreChatsPanel();
+  }, [moreChatsProjectId, agentId, opening, railProjectId, closeMoreChatsPanel]);
 
   useEffect(() => {
     if (pathname === '/chat' || pathname === '/chat/' || pathname.startsWith('/chat/')) {

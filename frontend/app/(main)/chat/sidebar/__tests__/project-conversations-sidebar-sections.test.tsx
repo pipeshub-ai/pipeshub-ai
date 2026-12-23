@@ -91,6 +91,7 @@ vi.mock('@/lib/api', async (importActual) => ({
   apiClient: { post: h.post, get: vi.fn(), patch: vi.fn() },
 }));
 
+import { isGoneError } from '@/lib/api/api-error';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { chatSlots } from '@/config';
 import { useChatStore } from '@/chat/store';
@@ -563,7 +564,7 @@ describe('each section shows its first chats, then More, as the main rail does',
     });
     await waitFor(() => expect(titlesIn(panel())).toEqual(mine.map((r) => r.title)));
     // The panel's own request, of the project's own section: the rail reads nothing more.
-    expect(h.listConversations.mock.calls.slice(railLoads)).toEqual([[projectId, { page: 1, limit: 20, section: 'own' }, {}]]);
+    expect(h.listConversations.mock.calls.slice(railLoads)).toEqual([[projectId, { page: 1, limit: 20, section: 'own' }, { suppressErrorToast: isGoneError }]]);
     expect(titlesIn(yourSection())).toHaveLength(5);
     // Its rows are the project's rows, and the project's list has no search to offer.
     for (const el of within(panel()!).getAllByTestId('row')) expect(el.getAttribute('data-project')).toBe(projectId);
@@ -584,7 +585,7 @@ describe('each section shows its first chats, then More, as the main rail does',
     fireEvent.click(more(sharedSection())!);
 
     await waitFor(() => expect(titlesIn(panel())).toEqual(sharedChats(4).map((r) => r.title)));
-    expect(h.listConversations.mock.calls.at(-1)).toEqual([projectId, { page: 1, limit: 20, section: 'shared' }, {}]);
+    expect(h.listConversations.mock.calls.at(-1)).toEqual([projectId, { page: 1, limit: 20, section: 'shared' }, { suppressErrorToast: isGoneError }]);
     expect(useChatStore.getState().moreChatsSectionType).toBe('shared');
   });
 
@@ -661,7 +662,7 @@ describe('each section shows its first chats, then More, as the main rail does',
 
     // The server's shared section, as it stands: the panel lists what the route says, and the rail keeps its refiling.
     await waitFor(() => expect(titlesIn(panel())).toHaveLength(11));
-    expect(h.listConversations.mock.calls.at(-1)).toEqual([projectId, { page: 1, limit: 20, section: 'shared' }, {}]);
+    expect(h.listConversations.mock.calls.at(-1)).toEqual([projectId, { page: 1, limit: 20, section: 'shared' }, { suppressErrorToast: isGoneError }]);
   });
 });
 

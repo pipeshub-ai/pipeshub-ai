@@ -16,6 +16,7 @@ import { useFeatureFlagsStore, selectProjectsEnabled } from '@/lib/store/feature
 import { debugLog } from '@/chat/debug-logger';
 import { ChatApi } from '@/chat/api';
 import { ProjectApi } from '@/chat/project-api';
+import { isGoneError } from '@/lib/api/api-error';
 import { getCurrentUserId } from '@/chat/utils/current-user-id';
 import { ChatSectionElement } from './chat-section-element';
 import { projectRowToConversation } from './project-rail-rows';
@@ -45,7 +46,8 @@ interface MoreChatsPage {
 /**
  * One page of a section's chats: the main rail's (`GET /conversations`), or a project's (`GET /projects/:id/conversations`,
  * Your chats being its `own` section), with the titles renamed here since the read began kept. `quiet`: a failure shows
- * no toast. The project route has no search, so a project's list is never searched.
+ * no toast. A project's first page that is refused shows none either: the panel says it. The project route has no
+ * search, so a project's list is never searched.
  */
 async function fetchMoreChatsPage(
   page: number,
@@ -57,7 +59,7 @@ async function fetchMoreChatsPage(
     const result = await ProjectApi.listConversations(
       projectId,
       { page, limit: MORE_CHATS_PAGE_SIZE, section: o.sectionType === 'your' ? 'own' : 'shared' },
-      o.quiet ? { suppressErrorToast: true } : {},
+      { suppressErrorToast: o.quiet ? true : isGoneError },
     );
     const userId = getCurrentUserId();
     const at = result.pagination?.page ?? page;
@@ -153,6 +155,9 @@ export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({
   const sentinelRef = useRef<HTMLDivElement>(null);
   // After a failed page, wait for the next scroll before asking again, so a failing server is not polled.
   const pausedAfterFailure = useRef(false);
+  /** The list whose project answered 403/404: deleted, or no longer this person's to open. */
+  const [goneList, setGoneList] = useState<number | null>(null);
+  const gone = goneList !== null && goneList === moreChats.key;
   const [listHeight, setListHeight] = useState(0);
   const skeletonRows = skeletonRowsFor(listHeight);
 
@@ -193,10 +198,18 @@ export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({
           quiet: false,
         });
         setMoreChatsPage(key, first.rows, first.page, first.hasNextPage);
-      } catch {
-        // A refresh that fails keeps the rows on screen.
-        if (reuse) useChatStore.getState().endMoreChatsLoad(key);
-        else setMoreChatsPage(key, [], 1, false);
+      } catch (error) {
+        if (projectId && isGoneError(error)) {
+          // Forgotten, so the panel shown again asks again.
+          startedList.query = '';
+          setGoneList(key);
+          setMoreChatsPage(key, [], 1, false);
+        } else if (reuse) {
+          // A refresh that fails keeps the rows on screen.
+          useChatStore.getState().endMoreChatsLoad(key);
+        } else {
+          setMoreChatsPage(key, [], 1, false);
+        }
       }
     })();
   }, [search, projectsEnabled, sectionType, projectId, excludeProjectChats, startMoreChatsList, setMoreChatsPage]);
@@ -335,7 +348,7 @@ export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({
               style={{ padding: 'var(--space-4) var(--space-3)' }}
             >
               <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                {searching ? t('message.noResults') : t('chat.noChatsYet')}
+                {gone ? t('chat.projects.unavailable') : searching ? t('message.noResults') : t('chat.noChatsYet')}
               </Text>
             </Flex>
           )}

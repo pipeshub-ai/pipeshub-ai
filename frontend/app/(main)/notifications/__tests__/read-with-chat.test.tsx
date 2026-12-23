@@ -32,7 +32,7 @@ beforeEach(() => {
   list.mockReset().mockResolvedValue({ notifications: UNREAD, cursor: null, hasMore: false });
   markRead.mockReset().mockResolvedValue(UNREAD[0]);
   getStats.mockReset().mockReturnValue(new Promise(() => {}));
-  useNotificationStore.setState({ notifications: UNREAD, unreadCount: 4, readCount: 0, archivedCount: 0 });
+  useNotificationStore.setState({ notifications: UNREAD, unreadCount: 4, readCount: 0, archivedCount: 0, statsLoaded: false });
 });
 afterEach(() => {
   cleanup();
@@ -46,13 +46,16 @@ describe('opening a chat reads its notices', () => {
     expect(list).not.toHaveBeenCalled();
     show(true);
     await waitFor(() => expect(markRead.mock.calls.map(([id]) => id)).toEqual(['shared', 'extra']));
+    expect(list).toHaveBeenCalledWith({ status: 'unread', limit: 100 }, { suppressErrorToast: true });
+    for (const call of markRead.mock.calls) expect(call[1]).toEqual({ suppressErrorToast: true });
     const { unreadCount, notifications } = useNotificationStore.getState();
     expect(unreadCount).toBe(2);
     expect(notifications.filter((n) => n.status === 'unread').map((n) => n._id)).toEqual(['elsewhere', 'waits']);
   });
 
   it('asks nothing with nothing unread, or while another page shows', async () => {
-    useNotificationStore.setState({ unreadCount: 0, readCount: 3 });
+    useNotificationStore.getState().setStats({ unreadCount: 0, readCount: 3, archivedCount: 0 });
+    useNotificationStore.setState({ notifications: [] });
     const { rerender } = renderHook(() => useReadOpenedChatNotices());
     show(true);
     pathname = '/projects/';
@@ -60,6 +63,29 @@ describe('opening a chat reads its notices', () => {
     rerender();
     await Promise.resolve();
     expect(list).not.toHaveBeenCalled();
+  });
+
+  it('asks nothing once the counts are read and nothing is unread, for someone with no notices at all', async () => {
+    useNotificationStore.setState({ notifications: [] });
+    useNotificationStore.getState().setStats({ unreadCount: 0, readCount: 0, archivedCount: 0 });
+    renderHook(() => useReadOpenedChatNotices());
+    show(true);
+    await Promise.resolve();
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it('asks while the counts are not read yet', async () => {
+    useNotificationStore.setState({ notifications: [], unreadCount: 0, readCount: 0, archivedCount: 0, statsLoaded: false });
+    renderHook(() => useReadOpenedChatNotices());
+    show(true);
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+  });
+
+  it('asks when a notice has arrived unread since the counts were read', async () => {
+    useNotificationStore.getState().setStats({ unreadCount: 0, readCount: 0, archivedCount: 0 });
+    renderHook(() => useReadOpenedChatNotices());
+    show(true);
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
   });
 
   it('a mark the server refuses leaves the notice unread', async () => {

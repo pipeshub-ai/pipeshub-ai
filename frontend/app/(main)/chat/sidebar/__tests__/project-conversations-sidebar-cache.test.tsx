@@ -171,6 +171,29 @@ describe('the project rail shown again', () => {
     }
   });
 
+  it('back at the window after a first load that failed, asks again, at most once every 5 s', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['Date'] });
+    try {
+      h.listConversations.mockRejectedValue(new Error('server down'));
+      renderRail();
+      expect(await screen.findByText('chat.failedToLoad')).toBeTruthy();
+      expect(h.listConversations).toHaveBeenCalledTimes(1);
+
+      await act(async () => void window.dispatchEvent(new Event('focus')));
+      expect(h.listConversations).toHaveBeenCalledTimes(2);
+      await act(async () => void window.dispatchEvent(new Event('focus')));
+      expect(h.listConversations).toHaveBeenCalledTimes(2);
+
+      h.listConversations.mockResolvedValue(listed(['a']));
+      vi.setSystemTime(Date.now() + 5_001);
+      await act(async () => void window.dispatchEvent(new Event('focus')));
+      await waitFor(() => expect(titles()).toEqual(['Chat a']));
+      expect(h.listConversations).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a version bump loads again in place', async () => {
     renderRail();
     await waitFor(() => expect(titles()).toEqual(['Chat a', 'Chat b']));
@@ -240,6 +263,26 @@ describe('the project rail shown again', () => {
 
     expect(titles()).toEqual([]);
     expect(screen.getAllByTestId('skeleton').length).toBeGreaterThan(0);
+  });
+});
+
+describe('a More panel opened on the Projects page', () => {
+  it('closes when the page switches project in place, and is not back on return', async () => {
+    const view = renderRail('p1');
+    await waitFor(() => expect(titles()).toEqual(['Chat a', 'Chat b']));
+    act(() => useChatStore.getState().toggleMoreChatsPanel('your', 'p1'));
+    const show = (projectId: string) =>
+      view.rerender(
+        <Theme>
+          <ProjectConversationsSidebar projectId={projectId} />
+        </Theme>,
+      );
+
+    show('p2');
+
+    expect(useChatStore.getState().isMoreChatsPanelOpen).toBe(false);
+    show('p1');
+    expect(useChatStore.getState().isMoreChatsPanelOpen).toBe(false);
   });
 });
 

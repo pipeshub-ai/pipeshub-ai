@@ -55,14 +55,20 @@ export function useShownProject(
   addressProjectId: string | null,
 ): { projectId: string | null; waiting: boolean } {
   const open = useChatOpen();
-  const source = useChatStore((s) => {
+  const stored = useChatStore((s) => {
     if (!conversationId || !addressProjectId) return 'none';
+    const slot = s.activeSlotId ? s.slots[s.activeSlotId] : null;
+    if (slot?.convId !== conversationId) return 'away';
     const known = confirmedChatProject(s, conversationId, open.seq);
     if (known !== undefined) return known === addressProjectId ? 'confirmed' : 'elsewhere';
-    const slot = s.activeSlotId ? s.slots[s.activeSlotId] : null;
-    const failed = slot?.convId === conversationId && (slot.failedLoad || slot.conversationProjectFailedOpen === open.seq);
-    return failed ? 'failed' : 'unknown';
+    return slot.failedLoad || slot.conversationProjectFailedOpen === open.seq ? 'failed' : 'unknown';
   });
+  // The store moves before Next draws the address that leaves the chat (deleted, archived, New chat): until it does,
+  // what this open last learnt for this address stands. The project's own answer still gates it (below).
+  const key = `${open.seq}\n${conversationId}\n${addressProjectId}`;
+  const [last, setLast] = useState({ key, source: stored });
+  if (stored !== 'away' && (last.key !== key || last.source !== stored)) setLast({ key, source: stored });
+  const source = stored !== 'away' ? stored : last.key === key && last.source !== 'away' ? last.source : 'unknown';
   // The same read the page and the rail make for the address's project, in this open: one request.
   const { project, unavailable } = useOpenProjectDetail(addressProjectId);
   const onHome = !conversationId && Boolean(addressProjectId);
@@ -107,7 +113,7 @@ export function useConfirmChatProject({
     const slot = s.activeSlotId ? s.slots[s.activeSlotId] : null;
     if (!enabled || seq === 0 || !slot?.convId || slot.convId !== conversationId) return null;
     if (slot.isTemp || !slot.isInitialized || slot.failedLoad) return null;
-    if (slot.conversationProjectOpen === seq) return null;
+    if (slot.conversationProjectOpen === seq || slot.conversationProjectFailedOpen === seq) return null;
     if (!addressProjectId && !slot.conversationProjectId) return null;
     return slot.convId;
   });

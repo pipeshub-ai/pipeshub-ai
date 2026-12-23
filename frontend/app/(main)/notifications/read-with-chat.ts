@@ -4,15 +4,17 @@ import { useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import { notificationExtension } from '@/config';
 import { useChatStore } from '@/chat/store';
-import { NotificationsApi, type NotificationListItem } from './api';
+import { NotificationsApi, type NotificationListItem, type NotificationRequestOptions } from './api';
 import { CHAT_SHARED_TYPE } from './chat-shared';
 import { useNotificationStore } from './store';
 
 /** shortcut: the API's largest page. A chat's notice behind 100 newer unread ones stays unread; ask by chat if people get there. */
 const UNREAD_PAGE = 100;
+/** Read behind the chat the person opened: a failure is not theirs to hear about. */
+const QUIET = { suppressErrorToast: true };
 
 /** Notices the reader has now seen: read here and in the bell's count at once, then on the server, whose count stands. */
-export function markNoticesRead(ids: readonly string[]): void {
+export function markNoticesRead(ids: readonly string[], ...request: [NotificationRequestOptions?]): void {
   if (ids.length === 0) return;
   const seen = new Set(ids);
   useNotificationStore.setState((s) => {
@@ -25,9 +27,9 @@ export function markNoticesRead(ids: readonly string[]): void {
   });
   void Promise.all(
     // One that fails stays unread in the Inbox: an extra unread is the safe failure.
-    ids.map((id) => NotificationsApi.markRead(id).catch(() => useNotificationStore.getState().markUnread(id))),
+    ids.map((id) => NotificationsApi.markRead(id, ...request).catch(() => useNotificationStore.getState().markUnread(id))),
   )
-    .then(async () => useNotificationStore.getState().setStats(await NotificationsApi.getStats()))
+    .then(async () => useNotificationStore.getState().setStats(await NotificationsApi.getStats(...request)))
     .catch(() => {
       // The count stands until the next read.
     });
@@ -38,11 +40,12 @@ const readByOpening = (n: NotificationListItem): unknown =>
   n.type === CHAT_SHARED_TYPE ? n.payload?.conversationId : notificationExtension.chatReadBy(n);
 
 async function readNoticesOf(chatId: string): Promise<void> {
-  const { unreadCount, readCount, archivedCount } = useNotificationStore.getState();
-  // Nothing is unread. All three at 0 may only mean the counts are not read yet.
-  if (unreadCount === 0 && readCount + archivedCount > 0) return;
-  const { notifications } = await NotificationsApi.list({ status: 'unread', limit: UNREAD_PAGE });
-  markNoticesRead(notifications.filter((n) => readByOpening(n) === chatId).map((n) => n._id));
+  const { statsLoaded, unreadCount, notifications: listed } = useNotificationStore.getState();
+  // Nothing is unread. A notice that arrived since the counts were read is in the list before they are read again.
+  if (statsLoaded && unreadCount === 0 && !listed.some((n) => n.status === 'unread')) return;
+  const { notifications } = await NotificationsApi.list({ status: 'unread', limit: UNREAD_PAGE }, QUIET);
+  const ids = notifications.filter((n) => readByOpening(n) === chatId).map((n) => n._id);
+  markNoticesRead(ids, QUIET);
 }
 
 /**

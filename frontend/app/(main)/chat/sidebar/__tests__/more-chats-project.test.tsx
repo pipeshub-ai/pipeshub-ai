@@ -35,6 +35,7 @@ vi.mock('@/chat/project-api', async (importActual) => ({
 const { useChatStore } = await import('@/chat/store');
 const { useFeatureFlagsStore } = await import('@/lib/store/feature-flags-store');
 const { MoreChatsSidebar } = await import('../more-chats-sidebar');
+const { ErrorType, isGoneError } = await import('@/lib/api/api-error');
 
 const initialState = useChatStore.getState();
 const PROJECT = 'p-launch';
@@ -119,7 +120,7 @@ describe("a project's More chats", () => {
 
     await waitFor(() => expect(titles()).toEqual(['Chat a', 'Chat b']));
     expect(api.listConversations).toHaveBeenCalledTimes(1);
-    expect(api.listConversations).toHaveBeenCalledWith(PROJECT, { page: 1, limit: 20, section: 'own' }, {});
+    expect(api.listConversations).toHaveBeenCalledWith(PROJECT, { page: 1, limit: 20, section: 'own' }, { suppressErrorToast: isGoneError });
     expect(api.fetchConversations).not.toHaveBeenCalled();
     expect(links().map((a) => a.getAttribute('href'))).toEqual([
       `/chat?projectId=${PROJECT}&conversationId=a`,
@@ -136,7 +137,7 @@ describe("a project's More chats", () => {
     renderMore('shared', PROJECT);
 
     await waitFor(() => expect(titles()).toEqual(['Chat g', 'Chat ag']));
-    expect(api.listConversations).toHaveBeenCalledWith(PROJECT, { page: 1, limit: 20, section: 'shared' }, {});
+    expect(api.listConversations).toHaveBeenCalledWith(PROJECT, { page: 1, limit: 20, section: 'shared' }, { suppressErrorToast: isGoneError });
     expect(links().map((a) => a.getAttribute('href'))).toEqual([
       `/chat?projectId=${PROJECT}&conversationId=g`,
       '/chat?agentId=agent-1&conversationId=ag',
@@ -195,6 +196,51 @@ describe("a project's More chats", () => {
 
     expect(useChatStore.getState().conversations).toEqual([]);
     expect(useChatStore.getState().sharedConversations).toEqual([]);
+  });
+});
+
+describe("a project's More chats for a project that is gone or no longer the person's", () => {
+  const refusal = (statusCode: 403 | 404) => ({
+    type: statusCode === 404 ? ErrorType.NOT_FOUND : ErrorType.AUTHORIZATION_ERROR,
+    message: 'no',
+    statusCode,
+  });
+
+  it.each([403, 404] as const)('a first page answering %i is quiet and says the project is not available', async (status) => {
+    api.listConversations.mockRejectedValue(refusal(status));
+
+    renderMore('your', PROJECT);
+
+    expect(await screen.findByText("This project isn't available to you")).toBeTruthy();
+    expect(screen.queryByText('No chats yet')).toBeNull();
+    const [, , options] = api.listConversations.mock.calls[0];
+    expect(options.suppressErrorToast(refusal(status))).toBe(true);
+    expect(options.suppressErrorToast({ type: ErrorType.SERVER_ERROR, message: 'x', statusCode: 500 })).toBe(false);
+  });
+
+  it('is asked again when the panel is shown again, and lists the chats once it answers', async () => {
+    api.listConversations.mockRejectedValueOnce(refusal(403)).mockResolvedValue(projectPage([row('a')]));
+    const first = renderMore('your', PROJECT);
+    expect(await screen.findByText("This project isn't available to you")).toBeTruthy();
+    first.unmount();
+
+    renderInTheme(
+      <div data-testid="more">
+        <MoreChatsSidebar sectionType="your" projectId={PROJECT} onBack={onBack} />
+      </div>,
+    );
+
+    await waitFor(() => expect(titles()).toEqual(['Chat a']));
+    expect(screen.queryByText("This project isn't available to you")).toBeNull();
+  });
+
+  it('any other failure of the first page is not read as the project being gone', async () => {
+    api.listConversations.mockRejectedValue({ type: ErrorType.SERVER_ERROR, message: 'x', statusCode: 500 });
+
+    renderMore('your', PROJECT);
+
+    expect(await screen.findByText('No chats yet')).toBeTruthy();
+    expect(screen.queryByText("This project isn't available to you")).toBeNull();
   });
 });
 

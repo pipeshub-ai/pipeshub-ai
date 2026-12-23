@@ -362,8 +362,8 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
     const onFocus = () => {
       const now = Date.now();
       const cached = cachedProjectRail(projectId);
-      if (!cached || document.visibilityState !== 'visible') return;
-      if (now - cached.loadedAt < SIDEBAR_LISTS_STALE_MS || now < nextAskAt) return;
+      if (document.visibilityState !== 'visible') return;
+      if ((cached && now - cached.loadedAt < SIDEBAR_LISTS_STALE_MS) || now < nextAskAt) return;
       nextAskAt = now + 5_000;
       void load();
     };
@@ -619,7 +619,8 @@ export function ProjectConversationsSidebar({ projectId }: ProjectConversationsS
     s.isMoreChatsPanelOpen && s.moreChatsProjectId === projectId ? s.moreChatsSectionType : null,
   );
   const closeMoreChatsPanel = useChatStore((s) => s.closeMoreChatsPanel);
-  useEffect(() => () => useChatStore.getState().closeMoreChatsPanel(), []);
+  // Closed as the page moves to another project too, so it is not back on return.
+  useEffect(() => () => useChatStore.getState().closeMoreChatsPanel(), [projectId]);
   return (
     <SidebarBase
       header={<ChatSidebarHeader />}

@@ -2600,6 +2600,16 @@ describe('the open chat deleted or archived from its project’s rail', () => {
     rows.real = true;
   });
 
+  /** Next draws the address the row's `router.replace` wrote. */
+  function drawHeld() {
+    act(() => {
+      hold.on = false;
+      const last = hold.pending.at(-1);
+      hold.pending.length = 0;
+      if (last) nav.set(last);
+    });
+  }
+
   /** The person picks `item` in the open chat's row menu (and, for Delete, confirms it). */
   async function choose(item: 'Delete' | 'Archive') {
     const link = document.querySelector<HTMLAnchorElement>(`[data-testid="sidebar"] a[href*="conversationId=${OWN}"]`);
@@ -2632,17 +2642,19 @@ describe('the open chat deleted or archived from its project’s rail', () => {
       expect(frames.at(-1)!.messages).toBe(true);
       net.calls.length = 0;
       toasts.length = 0;
+      const railBefore = railElement();
+      const mark = frames.length;
       // Next draws the row's `router.replace` in a transition, after the store's change has drawn.
       hold.on = true;
       await choose(item);
       await settle(150);
-      act(() => {
-        hold.on = false;
-        const last = hold.pending.at(-1);
-        hold.pending.length = 0;
-        if (last) nav.set(last);
-      });
+      // The draw is still held: the chat has left the store and the address still names it.
+      expect(nav.params.get('conversationId')).toBe(OWN);
+      expect(useChatStore.getState().activeSlotId).toBeNull();
+      drawHeld();
       await settle(300);
+      expect(frames.slice(mark).filter((f) => f.mode !== `project:${P}`).map((f) => `${Math.round(f.t)}ms ${f.mode}`)).toEqual([]);
+      expect(railElement()).toBe(railBefore);
       expect(calls(item === 'Delete' ? 'deleteConversation' : 'archiveConversation')).toHaveLength(1);
       // Read again, the chat that just went answers 404, which the app shows as a "Not found" error toast.
       expect(conversationReads(OWN)).toEqual([]);
@@ -2651,4 +2663,131 @@ describe('the open chat deleted or archived from its project’s rail', () => {
       expect(frames.at(-1)!.mode).toBe(`project:${P}`);
     },
   );
+
+  it.each(['Delete', 'Archive'] as const)('%s with the project’s More panel open: the panel stays open', { timeout: 20000 }, async (item) => {
+    panel.real = true;
+    await open(`projectId=${P}&conversationId=${OWN}`, 300);
+    act(() => useChatStore.getState().toggleMoreChatsPanel('your', P));
+    await settle(150);
+    expect(document.querySelector('[data-testid="more-panel"]')).not.toBeNull();
+    hold.on = true;
+    await choose(item);
+    await settle(150);
+    expect(document.querySelector('[data-testid="more-panel"]')).not.toBeNull();
+    drawHeld();
+    await settle(300);
+    expect(window.location.search).toBe(`?projectId=${P}`);
+    expect(useChatStore.getState().isMoreChatsPanelOpen).toBe(true);
+    expect(document.querySelector('[data-testid="more-panel"]')).not.toBeNull();
+  });
+});
+
+// ── 10. New chat or the + pressed in a project's rail while a chat of the project is open ──
+describe('a new chat started from a project’s rail while one of its chats is open, before Next draws the new address', () => {
+  beforeEach(() => {
+    world.convProject = { 'conv-1': P };
+    world.convMs = {};
+    world.access = { [P]: 'ok' };
+    world.projMs = {};
+    world.lists = { [P]: ['conv-1'] };
+    wireWorld();
+    rows.real = true;
+  });
+
+  /** Every chat that becomes the open one from here on (`null` for none). */
+  function openChats() {
+    const seen: (string | null)[] = [];
+    const stop = useChatStore.subscribe((s, prev) => {
+      if (s.activeSlotId !== prev.activeSlotId) seen.push(s.activeSlotId ? (s.slots[s.activeSlotId]?.convId ?? 'new') : null);
+    });
+    return { seen, stop };
+  }
+  const press = (name: string) => {
+    const list = document.querySelector<HTMLElement>('[data-chat-rail-list]')!;
+    const el = name === 'New chat' ? within(list).getAllByText(name)[0] : within(list).getByRole('button', { name });
+    act(() => {
+      fireEvent.click(el);
+    });
+  };
+  /** Next draws the address the page wrote with `replaceState`. */
+  const draw = () => act(() => nav.set(window.location.pathname + window.location.search));
+
+  it.each([
+    ['New chat', 0],
+    ['New chat', 60],
+    ['New chat only you can see', 60],
+    ['New chat only you can see', 400],
+  ] as const)('%s, drawn %d ms late: the chat left is not opened again and the rail is kept', { timeout: 20000 }, async (control, lateMs) => {
+    await open(`projectId=${P}&conversationId=conv-1`, 400);
+    expect(frames.at(-1)!.mode).toBe(`project:${P}`);
+    const railBefore = railElement();
+    const mark = frames.length;
+    net.calls.length = 0;
+    const chats = openChats();
+    press(control);
+    if (lateMs > 0) await settle(lateMs);
+    expect(nav.params.get('conversationId')).toBe('conv-1');
+    draw();
+    await settle(300);
+    chats.stop();
+    expect(chats.seen).toEqual([null]);
+    expect(nav.params.get('conversationId')).toBeNull();
+    expect(frames.slice(mark).filter((f) => f.mode !== `project:${P}`).map((f) => `${Math.round(f.t)}ms ${f.mode}`)).toEqual([]);
+    expect(railElement()).toBe(railBefore);
+    expect(calls('project.listConversations')).toEqual([]);
+    expect(conversationReads('conv-1')).toEqual([]);
+    expect(useChatStore.getState().onlyMeChatIn).toBe(control === 'New chat' ? null : P);
+  });
+
+  it('the project is deleted or left while the draw is still out: the chat left is not opened again', { timeout: 20000 }, async () => {
+    await open(`projectId=${P}&conversationId=conv-1`, 400);
+    const chats = openChats();
+    press('New chat');
+    await settle(30);
+    await act(async () => {
+      writeSwrKey(projectDetailKey(P), null);
+    });
+    await settle(100);
+    // The view changed while the address still named the chat left.
+    expect(frames.at(-1)!.mode).toBe('main');
+    chats.stop();
+    expect(chats.seen).toEqual([null]);
+  });
+});
+
+// ── 11. A history refused for good, under a link that names a project ──
+describe('a link naming a project to a chat that is gone or refused', () => {
+  it.each([404, 403])('history answers %s: the chat is read once', { timeout: 20000 }, async (status) => {
+    fetchConversation.mockImplementation(() => later(10, () => { throw httpFailure(status); }));
+    answerProject('ok', 0);
+    await open(`projectId=${P}&conversationId=conv-gone`, 700);
+    expect(conversationReads('conv-gone')).toHaveLength(1);
+    expect(frames.at(-1)!.mode).toBe('main');
+  });
+});
+
+// ── 12. A project's More panel while the next chat of it waits for its answers ──
+describe('a project’s More panel while another chat of the project is opening', () => {
+  beforeEach(() => {
+    world.convProject = { 'conv-1': P, 'conv-2': P };
+    world.convMs = { 'conv-2': 400 };
+    world.access = { [P]: 'ok' };
+    world.projMs = {};
+    world.lists = { [P]: ['conv-1', 'conv-2'] };
+    wireWorld();
+    panel.real = true;
+  });
+
+  it('is not closed by the neutral wait, and is back with the project’s rail', { timeout: 20000 }, async () => {
+    await open(`projectId=${P}&conversationId=conv-1`, 400);
+    act(() => useChatStore.getState().toggleMoreChatsPanel('your', P));
+    await settle(150);
+    const mark = frames.length;
+    // Not a rail click: the open waits in the neutral state, where no panel of a project is drawn.
+    await go(`projectId=${P}&conversationId=conv-2`, 900);
+    expect(frames.slice(mark).some((f) => f.mode === 'opening')).toBe(true);
+    expect(frames.at(-1)!.mode).toBe(`project:${P}`);
+    expect(useChatStore.getState().isMoreChatsPanelOpen).toBe(true);
+    expect(document.querySelector('[data-testid="more-panel"]')).not.toBeNull();
+  });
 });
