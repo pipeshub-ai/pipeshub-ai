@@ -58,6 +58,7 @@ if TYPE_CHECKING:
 ORG = "org-1"
 MAKER = Actor(org_id=ORG, user_id="maker")
 READER = Actor(org_id=ORG, user_id="reader")
+ADMIN = Actor(org_id=ORG, user_id="admin")
 CHAT = "conv-1"
 RECORDS = CollectionNames.RECORDS.value
 ARTIFACTS = CollectionNames.ARTIFACTS.value
@@ -176,7 +177,7 @@ async def _stream(world: World, artifact_id: str, user_id: str = "maker", versio
     world.graph.get_record_by_id = AsyncMock(return_value=record)
     world.graph.nodes[CollectionNames.ORGS.value][ORG] = {"_key": ORG}
     request = MagicMock()
-    user = {"userId": user_id, "orgId": ORG, "role": "member"}
+    user = {"userId": user_id, "orgId": ORG, "role": "admin" if user_id == ADMIN.user_id else "member"}
     request.state.user.get = lambda key, default=None: user.get(key, default)
     served = AsyncMock(return_value=Response(content=b"bytes"))
     with (
@@ -373,7 +374,7 @@ async def _asked(route: Awaitable[Any]) -> bool:
 
 def _route_request(who: Actor) -> MagicMock:
     request = MagicMock()
-    request.state.user = {"userId": who.user_id, "orgId": who.org_id, "role": "member"}
+    request.state.user = {"userId": who.user_id, "orgId": who.org_id, "role": "admin" if who is ADMIN else "member"}
     return request
 
 
@@ -467,6 +468,17 @@ async def test_every_way_to_a_file_gives_one_answer(world: World, *, read_as_age
     world.lose()
     assert await _given(world, report, MAKER) is read_as_agent
     assert await _given(world, report, READER)
+
+
+async def test_an_admin_is_given_a_file_as_any_other_reader(world: World) -> None:
+    world.graph.add_user("admin")
+    world.graph.access.user("admin", ORG).grant("src", user="admin")
+    report = await world.make(["src"])
+    assert not await _given(world, report, ADMIN)      # opens the source, never given the file
+    await world.give(report, "admin")
+    assert await _given(world, report, ADMIN)
+    world.lose(user_id="admin")
+    assert not await _given(world, report, ADMIN)
 
 
 async def test_not_known_is_the_maker_s_alone_and_known_to_have_none_is_everyone_s_it_is_shared_with(world: World) -> None:
