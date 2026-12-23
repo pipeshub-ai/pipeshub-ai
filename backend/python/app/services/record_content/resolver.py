@@ -18,6 +18,7 @@ without monkey-patching.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
@@ -105,7 +106,7 @@ class RecordContentResolver:
 
         content, source = await self._fetch(record, actor=reader, version=version,
                                             max_bytes=max_bytes, session=session)
-        return build_resolved_content(record, content, version, source)
+        return replace(build_resolved_content(record, content, version, source), is_artifact=_is_artifact(record))
 
     # ------------------------------------------------------------------
     # Private helpers

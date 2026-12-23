@@ -3,13 +3,16 @@ they reach the files an engine publishes."""
 
 from __future__ import annotations
 
+import asyncio
 import itertools
+import json
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from app.agents.actions.artifacts.artifacts import ArtifactManager
 from app.agents.agent_loop.artifact_provenance import (
     adds_no_content,
     bind_session_records,
@@ -17,6 +20,7 @@ from app.agents.agent_loop.artifact_provenance import (
     noted_inputs,
     reads_chat_file,
     request_provenance,
+    request_sources,
 )
 from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
 from app.config.constants.arangodb import CollectionNames
@@ -331,6 +335,106 @@ async def test_a_file_made_after_one_was_read_back_names_what_that_one_was_made_
     # A worker that did not look, or the read of somebody else's tool, says nothing.
     assert every(None) is every(known, None) is None
     assert every(known, tool_id="mcp-1@artifacts/get_artifact_content") is None
+
+
+@pytest.mark.parametrize("how", ["cut-off-then-again", "side-by-side"])
+async def test_a_read_of_a_file_never_goes_by_a_look_up_that_did_not_end(
+    world: tuple[FakeGraphProvider, ArtifactRegistryService], monkeypatch: pytest.MonkeyPatch, how: str,
+) -> None:
+    graph, registry = world
+    graph.add_record("rec-file", org_id=ORG, readers=("owner",))
+    made = await _published(RegistryArtifactStore(registry, OWNER), sources=frozenset({"rec-file"}), named=None)
+    state: dict[str, Any] = {SKILL_LABELS_STATE: [], "all_tool_results": []}
+    asked, look = asyncio.Event(), registry.lineage.sources_of
+
+    async def never(*_: object) -> None:
+        asked.set()
+        await asyncio.Event().wait()
+
+    def read() -> Any:  # noqa: ANN401
+        return note_artifact_inputs(state, registry, OWNER, [{"artifact_id": made, "version": 1}], read_back=True)
+
+    monkeypatch.setattr(registry.lineage, "sources_of", never)
+    first = asyncio.create_task(read())
+    await asked.wait()
+    if how == "cut-off-then-again":
+        first.cancel()
+        _ = await asyncio.wait([first])
+    assert state[SKILL_LABELS_STATE] == []
+    monkeypatch.setattr(registry.lineage, "sources_of", look)
+    await read()
+    state["all_tool_results"].append({"tool_name": "artifacts__get_artifact_content", "status": "success"})
+    assert request_sources(state) == {"rec-file"}
+    said = CitationJournal(SimpleNamespace(tool_state=state)).delta("inv-r") or {}
+    assert said["knownRecordIds"] == ["rec-file"] and len(said["skillLabels"]) == 1
+    # A second read that no look-up stands for is not known, whatever the first one said.
+    state["all_tool_results"].append({"tool_name": "artifacts__get_artifact_content", "status": "success"})
+    assert request_sources(state) is None
+    _ = first.cancel()
+
+
+@pytest.mark.parametrize("later_turn", [False, True], ids=["the-same-turn", "a-later-turn"])
+@pytest.mark.parametrize("write", ["save_artifact", "update_artifact"])
+async def test_a_file_written_after_one_was_read_back_opens_with_that_one_s_sources(
+    world: tuple[FakeGraphProvider, ArtifactRegistryService], monkeypatch: pytest.MonkeyPatch, write: str, later_turn: bool,
+) -> None:
+    """Through the tools themselves, in a durable run: read back, then saved under the same name or updated."""
+    graph, registry = world
+    graph.add_record("rec-file", org_id=ORG, readers=("owner", "reader"))
+    for person in ("owner", "reader", "stranger"):
+        graph.add_user(person)
+        graph.access.user(person, ORG)
+    blob = registry._blob_store
+
+    async def fetch(*, org_id: str, storage_document_id: str, version: int | None = None, **_: object) -> bytes:
+        return await blob.get_buffer(org_id, storage_document_id, version)
+
+    monkeypatch.setattr("app.agents.actions.util.blob_staging.fetch_blob_bytes", fetch)
+    made = await _published(RegistryArtifactStore(registry, OWNER), sources=frozenset({"rec-file"}), named=None)
+    stream, ledger = Stream(), SessionSourceLedger(tool_names=TOOL_NAMES)
+
+    def turn(run_id: str) -> dict[str, Any]:
+        _admit(stream, run_id, "p_alice")
+        state: dict[str, Any] = {
+            "org_id": ORG, "user_id": "owner", "conversation_id": "conv-1", "graph_provider": graph, "blob_store": blob,
+            SKILL_LABELS_STATE: [], "all_tool_results": [],
+        }
+
+        def every() -> frozenset[str] | None:
+            ledger.apply(stream.events)
+            return ledger.every_source(run_id, accounted=adds_no_content, reads_file=reads_chat_file)
+
+        bind_session_records(state, lambda: ledger.named_records(run_id), every)
+        return state
+
+    state = turn(EARLIER)
+    ok, body = await ArtifactManager(state).get_artifact_content(made)  # type: ignore[arg-type]
+    assert ok, body
+    state["all_tool_results"].append({"tool_name": "artifacts__get_artifact_content", "status": "success"})
+    _intent(stream, EARLIER, "inv-r", "pipeshub@artifacts/get_artifact_content")
+    said = CitationJournal(SimpleNamespace(tool_state=state)).delta("inv-r")
+    _ = stream.add(CITATIONS_EVENT, dict(said or {}), run_id=EARLIER)
+    _outcome(stream, EARLIER, "inv-r")
+    if later_turn:
+        state = turn(ENGINE)
+    manager = ArtifactManager(state)  # type: ignore[arg-type]
+    if write == "save_artifact":
+        ok, body = await manager.save_artifact(name="a.md", content="# v2", mime_type="text/markdown")
+    else:
+        ok, body = await manager.update_artifact(made, "# v2")
+    assert ok, body
+    assert json.loads(body)["version"] == 2
+    entry = max(await registry.lineage.provenance_of(made), key=lambda e: e.version)
+    assert (entry.version, entry.source_record_ids) == (2, ["rec-file"])
+    await graph.batch_create_edges([{
+        "from_id": person, "from_collection": "users", "to_id": made, "to_collection": CollectionNames.RECORDS.value,
+        "role": "READER", "type": "USER",
+    } for person in ("reader", "stranger")], CollectionNames.PERMISSION.value)
+    for person in ("reader", "stranger"):
+        graph.access.grant(made, user=person)
+    assert await registry.get_content(actor=Actor(org_id=ORG, user_id="reader"), artifact_id=made) == b"# v2"
+    with pytest.raises(ArtifactNotFoundError):
+        _ = await registry.get_content(actor=Actor(org_id=ORG, user_id="stranger"), artifact_id=made)
 
 
 def test_what_code_took_in_is_known_only_where_the_call_says_it() -> None:
