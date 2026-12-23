@@ -66,7 +66,7 @@ describe('SS2 AU-1: a run audience', () => {
     });
     const bobs = { role: 'user_query', content: 'bob asked', sender: 'p_bob' };
     const own = { role: 'user_query', content: 'alice asked' };
-    expect(projectHistoryTurns([bobs, own], 'p_alice', 'p_alice')).to.deep.equal([STUBS[0], own]);
+    expect(projectHistoryTurns([bobs, own], 'p_alice', 'p_alice')).to.deep.equal([...STUBS, own]);
   });
 
   it('is present for a session someone else wrote in, though nobody else ever ran there', () => {

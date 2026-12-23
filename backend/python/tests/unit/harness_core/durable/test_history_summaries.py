@@ -64,15 +64,18 @@ def _of(principal: str, *own: str, owner: str = ALICE) -> HistoryAudience:
 
 
 async def _bob_summarises(world: World) -> None:
+    # The reply being answered is never summarised, so there is one before it.
     _ = await _turn(world, "run-b1", BOB, f"what of this: {SECRET}", _of(BOB))
-    given = await _turn(world, "run-b2", BOB, "go on", _of(BOB, "run-b1"), compact=True)
+    _ = await _turn(world, "run-b2", BOB, "and then?", _of(BOB, "run-b1"))
+    given = await _turn(world, "run-b3", BOB, "go on", _of(BOB, "run-b1", "run-b2"), compact=True)
     assert SUMMARY in given
     assert SECRET in given
 
 
 async def _alice_summarises(world: World) -> None:
     _ = await _turn(world, "run-a1", ALICE, f"what of this: {SECRET}")
-    given = await _turn(world, "run-a2", ALICE, "go on", compact=True)
+    _ = await _turn(world, "run-a2", ALICE, "and then?")
+    given = await _turn(world, "run-a3", ALICE, "go on", compact=True)
     assert SUMMARY in given
     assert SECRET in given
 
@@ -84,7 +87,7 @@ async def test_once_the_chat_is_unshared_its_owner_is_not_given_the_summary_a_pa
     assert SECRET not in given
     assert SUMMARY not in given
     # The turns it covered stand in its place, as this run may see them.
-    assert given.count(FOREIGN_TURN_STUB) == 4
+    assert given.count(FOREIGN_TURN_STUB) == 6
     assert "my turn" in given
 
 
@@ -101,7 +104,7 @@ async def test_the_actor_s_own_summary_over_their_own_turns_is_still_used() -> N
     world = World()
     await _alice_summarises(world)
     _ = await _turn(world, "run-b", BOB, "bob asks", _of(BOB))
-    given = await _turn(world, "run-a3", ALICE, "again", _of(ALICE, "run-a1", "run-a2"))
+    given = await _turn(world, "run-a4", ALICE, "again", _of(ALICE, "run-a1", "run-a2", "run-a3"))
     assert SUMMARY in given
     assert SECRET in given
     assert "bob asks" not in given
@@ -110,7 +113,7 @@ async def test_the_actor_s_own_summary_over_their_own_turns_is_still_used() -> N
 async def test_with_no_audience_an_earlier_run_s_summary_is_used_as_before() -> None:
     world = World()
     await _alice_summarises(world)
-    given = await _turn(world, "run-a3", ALICE, "again")
+    given = await _turn(world, "run-a4", ALICE, "again")
     assert SUMMARY in given
     assert SECRET in given
 
