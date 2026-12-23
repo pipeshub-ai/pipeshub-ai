@@ -389,6 +389,8 @@ async def test_the_chunk_size_is_what_bounds_the_calls(world, org, monkeypatch) 
 
 
 @pytest.mark.git
+# stress: backend-matrix deselects it (-m "not stress"), where a skip would fail the job; by hand: GITLAB_SIM_SCALE=1 pytest -m stress
+@pytest.mark.stress
 @pytest.mark.skipif(not os.environ.get("GITLAB_SIM_SCALE"), reason="manual 10,000-file timing run: set GITLAB_SIM_SCALE=1 (no CI job selects it)")
 async def test_ten_thousand_files_at_once_cost_no_more_than_ten_pushes_of_a_thousand(world, org) -> None:
     """Records the time of one 10,000-file push against ten of 1,000 (about 8 minutes on glsim). A run by hand, not a gate: the

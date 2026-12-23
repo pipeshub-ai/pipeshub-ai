@@ -86,8 +86,8 @@ fi
   destroy
 ) >"$TMP/confirm.out" 2>"$TMP/confirm.err"
 confirm_out="$(cat "$TMP/confirm.out")"
-bucket_line="$(grep -n "s3://${EXPECTED}" "$TMP/confirm.out" | head -1 | cut -d: -f1)"
-confirm_line="$(grep -n '^CONFIRM ' "$TMP/confirm.out" | head -1 | cut -d: -f1)"
+bucket_line="$(grep -n "s3://${EXPECTED}" "$TMP/confirm.out" | sed -n 1p | cut -d: -f1)"
+confirm_line="$(grep -n '^CONFIRM ' "$TMP/confirm.out" | sed -n 1p | cut -d: -f1)"
 if [[ -n "$bucket_line" && -n "$confirm_line" && "$bucket_line" -lt "$confirm_line" ]]; then
   pass "exact bucket name is printed before confirmation"
 else
@@ -263,8 +263,8 @@ else
     printf '         got: %s\n' "$counts"
   fi
 fi
-abort_line="$(grep -n 'abort-multipart-upload' "$AWS_LOG" | head -1 | cut -d: -f1 || true)"
-bucket_line="$(grep -n 'delete-bucket' "$AWS_LOG" | head -1 | cut -d: -f1 || true)"
+abort_line="$(grep -n 'abort-multipart-upload' "$AWS_LOG" | sed -n 1p | cut -d: -f1 || true)"
+bucket_line="$(grep -n 'delete-bucket' "$AWS_LOG" | sed -n 1p | cut -d: -f1 || true)"
 if [[ -n "$abort_line" && -n "$bucket_line" && "$abort_line" -lt "$bucket_line" ]] \
   && grep -q 'partial-object' "$AWS_LOG" && grep -q 'upload-1' "$AWS_LOG"; then
   pass "incomplete multipart upload is aborted before delete-bucket"
