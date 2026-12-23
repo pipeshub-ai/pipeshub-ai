@@ -128,6 +128,9 @@
  "graph.get_record_group_virtual_record_ids": {
   "graph.nodes": 1
  },
+ "graph.get_records_by_connector_external_ids": {
+  "graph.nodes": 1
+ },
  "graph.get_records_by_file_path": {
   "graph.nodes": 1
  },
@@ -225,6 +228,9 @@
   "graph.nodes": 1
  },
  "graph.stage_states_followers_due": {
+  "graph.nodes": 1
+ },
+ "graph.stamp_declared_long": {
   "graph.nodes": 1
  },
  "graph.upsert_person_source_find": {
