@@ -190,11 +190,12 @@ describe("a finished run's views follow the answer its actor's chat shows", () =
     },
     journals: { resolve: async (all: ActivityJournal['events']) => all } as never,
   });
-  const timeline = (hidden: boolean, readable: string[] = []) => {
+  const timeline = (hidden: boolean, readable: string[] = [], status = 'completed', failWith?: 'unavailable') => {
     const records = new InMemoryRecordReadAccess();
+    if (failWith !== undefined) records.failWith = failWith;
     for (const id of readable) records.grant('Bearer owner', id);
     return new RunTimelineService({
-      runs: access(run('run-1', { followups: [{ text: SECRET }] as never })),
+      runs: access(run('run-1', { status: status as never, followups: [{ text: SECRET }] as never })),
       ...reading(journal().events),
       workspaces: null,
       ledger: null,
@@ -209,15 +210,20 @@ describe("a finished run's views follow the answer its actor's chat shows", () =
     expect(JSON.stringify(view)).to.not.include(SECRET);
   });
 
-  it('its timeline, shown: without the results of a call that read what the caller cannot open now', async () => {
-    const shown = await timeline(false, ['rec-1']);
-    expect(shown.parts.find((p) => p['toolCallId'] === 'c-1')).to.have.property('resultPreview', SECRET);
-    const lost = await timeline(false);
-    const call = lost.parts.find((p) => p['toolCallId'] === 'c-1');
-    expect(call).to.include({ toolCallId: 'c-1' });
-    for (const field of ['resultPreview', 'resultSummary', 'resultView']) expect(call).to.not.have.property(field);
-    expect(JSON.stringify(lost.answer)).to.not.include(SECRET);
-  });
+  for (const status of ['completed', 'running', 'waiting_approval']) {
+    it(`its timeline, shown (${status}): without the results of a call that read what the caller cannot open now`, async () => {
+      const shown = await timeline(false, ['rec-1'], status);
+      expect(shown.parts.find((p) => p['toolCallId'] === 'c-1')).to.have.property('resultPreview', SECRET);
+      expect(JSON.stringify(shown.answer)).to.include(SECRET);
+      // Closed since, or the check can't be made: each read of the timeline asks again.
+      for (const lost of [await timeline(false, [], status), await timeline(false, ['rec-1'], status, 'unavailable')]) {
+        const call = lost.parts.find((p) => p['toolCallId'] === 'c-1');
+        expect(call).to.include({ toolCallId: 'c-1' });
+        for (const field of ['resultPreview', 'resultSummary', 'resultView']) expect(call).to.not.have.property(field);
+        expect(JSON.stringify(lost.answer)).to.not.include(SECRET);
+      }
+    });
+  }
 
   it('its steps and command logs are not found once hidden', async () => {
     const service = new RunActivityService({

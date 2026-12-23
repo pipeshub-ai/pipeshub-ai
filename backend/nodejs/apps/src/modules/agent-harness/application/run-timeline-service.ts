@@ -4,7 +4,7 @@ import {
   jobGoalChanges,
 } from '../projection/job-brief-history';
 import { HarnessNotFoundError } from '../domain/errors';
-import { HarnessRun, TERMINAL_RUN_STATUSES } from '../domain/execution';
+import { HarnessRun } from '../domain/execution';
 import { Followup } from '../domain/followups';
 import { RecalledMemoryView, recalledMemoryView } from '../domain/memory';
 import { JournalEvent } from '../domain/journal';
@@ -258,7 +258,8 @@ export class RunTimelineService {
 
   /**
    * `authorization`: the caller's own credential. A finished run shows no more than its chat does: only how it ended
-   * once the chat hides its answer, and no result of a call that read what the caller can't open now.
+   * once the chat hides its answer. No run, finished or not, shows the result of a call that read what the caller can't
+   * open now.
    */
   async timeline(
     scope: SessionExecutionScope,
@@ -367,16 +368,13 @@ export class RunTimelineService {
     };
   }
 
-  /** What the caller may still open of what a finished run read; a run still going just read it with their access. */
+  /** What the caller can open now of what the run read, whether it has ended or not. */
   private async ownerRecords(
     run: HarnessRun,
     events: readonly JournalEvent[],
     authorization: string | undefined,
   ): Promise<Pick<OwnerRecords, 'parts' | 'citations' | 'tool'>> {
-    if (
-      this.citations === undefined ||
-      !TERMINAL_RUN_STATUSES.has(run.status)
-    ) {
+    if (this.citations === undefined) {
       return {
         parts: (parts) => parts,
         citations: (citations) => citations,
