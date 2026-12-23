@@ -2076,6 +2076,7 @@ class TestFetchProjectPermissionScheme:
     @pytest.mark.asyncio
     async def test_user_permission(self):
         connector = _make_connector()
+        connector.data_entities_processor.source_accounts.return_value.before_grants = AsyncMock(return_value=True)  # checked in its own tests
         connector._user_read_unfinished = True  # no user map: the grant's own email is only used after a cut-short user read
         connector._licensed_account_ids = {"acc-1"}  # a licensed account the cut-short read did not show
         mock_ds = MagicMock()
@@ -2095,6 +2096,10 @@ class TestFetchProjectPermissionScheme:
         permissions = await connector._fetch_project_permission_scheme("PROJ")
         assert len(permissions) == 1
         assert permissions[0].entity_type == EntityType.USER
+
+        # An account the cut-short listing did not show goes through the address check before its grant is written.
+        accounts = connector.data_entities_processor.source_accounts.return_value
+        accounts.before_grants.assert_awaited_once_with([("user@test.com", "acc-1")])
 
     @pytest.mark.asyncio
     async def test_project_role_permission(self):
