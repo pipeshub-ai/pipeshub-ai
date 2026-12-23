@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+import app.agent_loop_lib.sandbox.capacity as capacity_module
 from app.agent_loop_lib.sandbox.capacity import DockerInfo, SandboxCapacity
 from app.agent_loop_lib.sandbox.host_reading import (
     HostReader,
@@ -15,6 +16,7 @@ from app.agent_loop_lib.sandbox.host_reading import (
     boot_id_hash,
     resolve_live_mode,
 )
+from app.agent_loop_lib.sandbox.live_limit import LiveLimit
 from app.agent_loop_lib.sandbox.live_settings import LiveSettings
 
 if TYPE_CHECKING:
@@ -117,6 +119,52 @@ class TestResolveLiveMode:
     def test_no_meminfo_is_off(self, tmp_path: Path) -> None:
         mode = _resolve(_capacity(), tmp_path / "missing", _boom)
         assert mode.mode == "off:no-meminfo"
+
+    @pytest.mark.parametrize("sandbox_mode", ["compose", "helm_dind"])
+    def test_without_docker_access_the_proxy_is_never_asked(self, proc: Path, sandbox_mode: str) -> None:
+        capacity = _capacity(sandbox_mode)
+        capacity.docker_access = False
+        get = _get(403, {"message": "no"})
+        mode = _resolve(capacity, proc, get)
+        assert (mode.mode, mode.reason) == ("off:broker", "the sandbox broker holds the Docker access")
+        assert not mode.on and not mode.retry
+        assert get.calls == []
+
+    def test_disabled_wins_without_docker_access(self, proc: Path) -> None:
+        capacity = _capacity()
+        capacity.docker_access = False
+        assert _resolve(capacity, proc, _boom, settings=LiveSettings(enabled=False)).mode == "off:disabled"
+
+
+class TestBrokerInstall:
+    """The process's own capacity and live limit under ``SANDBOX_MODE=broker``."""
+
+    @pytest.fixture(autouse=True)
+    def _process(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(capacity_module, "_capacity", None)
+        monkeypatch.setenv("SANDBOX_MODE", "broker")
+        monkeypatch.delenv("SANDBOX_DOCKER_TOPOLOGY", raising=False)
+
+    async def test_the_log_names_the_broker(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setenv("DOCKER_PROXY_TOKEN", " ")
+        live = LiveLimit(
+            capacity_module.get_sandbox_capacity(), None, settings=LiveSettings(), directory=tmp_path / "state",
+        )
+        with caplog.at_level(logging.INFO, logger="app.agent_loop_lib.sandbox.live_limit"):
+            await live.resolve()
+        assert live.mode.mode == "off:broker"
+        assert "sandbox live limit: off (the sandbox broker holds the Docker access)" in caplog.text
+        assert "cannot prove" not in caplog.text
+
+    def test_an_app_credential_left_in_place_still_reads_the_host(
+        self, monkeypatch: pytest.MonkeyPatch, proc: Path,
+    ) -> None:
+        monkeypatch.setenv("DOCKER_PROXY_TOKEN", "left-over")
+        capacity = capacity_module.get_sandbox_capacity()
+        mode = _resolve(capacity, proc, _get(200, {"v": 1, "bootIdHash": boot_id_hash(proc)}))
+        assert (mode.mode, mode.note) == ("on:host", "boot id")
 
 
 class TestSettings:

@@ -536,8 +536,12 @@ class SandboxCapacity:
         slot_files: int | None = None,
         machine_reader: Callable[[], Awaitable[tuple[MachineSize, DockerInfo | None]]] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        docker_access: bool = True,
     ) -> None:
         self.mode: Mode = mode
+        # False when only the sandbox broker may call the Docker proxy: the
+        # live limit then has nothing to ask it.
+        self.docker_access = docker_access
         self._settings = settings or CapacitySettings()
         self._slot_files = slot_files if slot_files is not None else slot_file_count()
         self._run = run_size(mode)
@@ -820,13 +824,25 @@ def get_sandbox_capacity() -> SandboxCapacity:
             if _capacity is None:
                 backend = _resolve_backend()
                 mode, settings = _mode_for(backend), CapacitySettings.from_env()
-                reader = None
+                reader, docker_access = None, True
                 if backend == "broker":
                     # Only the broker holds a Docker credential there; the app's
                     # own client would fail on every retry and never size.
                     reader = partial(read_machine_size, mode, settings, docker_access=False)
-                _capacity = SandboxCapacity(mode, settings, machine_reader=reader)
+                    docker_access = _holds_proxy_credential()
+                _capacity = SandboxCapacity(
+                    mode, settings, machine_reader=reader, docker_access=docker_access,
+                )
     return _capacity
+
+
+def _holds_proxy_credential() -> bool:
+    """Whether this process has its own credential for the Docker proxy. An
+    install moved to the broker by hand may still have one, and the proxy then
+    still answers the live limit's same-machine check."""
+    from app.sandbox.docker_proxy import ENV_CALLER_TOKEN
+
+    return bool((os.environ.get(ENV_CALLER_TOKEN) or "").strip())
 
 
 def reset_sandbox_capacity() -> None:
