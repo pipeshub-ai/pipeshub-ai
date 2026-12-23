@@ -182,7 +182,10 @@ class TestGrants:
             await release.wait()
             return {"grantee_ids": ["u1"], "gated_app_ids": [], "by_connector": {}}
 
-        provider.get_knowledge_hub_access_v3 = AsyncMock(side_effect=lambda **_: bounded_read("graph", answer()))
+        async def read(**_: object) -> dict:
+            return await bounded_read("graph", answer())
+
+        provider.get_knowledge_hub_access_v3 = AsyncMock(side_effect=read)
 
         async def tool_call(seconds: float) -> None:
             with call_deadline(seconds):
