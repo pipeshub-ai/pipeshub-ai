@@ -29,6 +29,17 @@ import type { SettledApproval } from './record-redaction';
 export type SessionScope =
   { kind: 'chat' } | { kind: 'agent'; agentKey?: string };
 
+/** The connector name of a file someone attached to a chat, as records and citations carry it. */
+export const CHAT_ATTACHMENT_CONNECTOR = 'ATTACHMENTS';
+
+/** A chat that holds some of the files asked about (`listOwnedChatsHolding`). */
+export interface ChatHoldingFiles {
+  sessionId: string;
+  /** Set for an agent's chat. */
+  agentKey?: string;
+  recordIds: string[];
+}
+
 export type AccessLevel = 'read' | 'write';
 
 export interface SessionShareDto {
@@ -1906,6 +1917,16 @@ export interface ConversationRepository {
     orgId: string,
     recordIds: readonly string[],
   ): Promise<Map<string, string>>;
+  /**
+   * The chats of `ownerId`, not deleted, that hold one of the files now: a message attaches one of `recordIds` or cites
+   * it as a chat attachment (a copy of a chat keeps the citation alone), or the chat is one of `sessionIds`. Each with
+   * the files among `recordIds` it holds.
+   */
+  listOwnedChatsHolding(
+    orgId: string,
+    ownerId: string,
+    files: { recordIds: readonly string[]; sessionIds: readonly string[] },
+  ): Promise<ChatHoldingFiles[]>;
   /** The titles of the org's chats among `ids` (plain and agent chats alike) that are not deleted, by id; for display only. */
   listTitles(
     orgId: string,

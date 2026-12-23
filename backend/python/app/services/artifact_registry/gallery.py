@@ -20,6 +20,7 @@ from app.models.entities import (
     deserialize_artifact_versions,
 )
 from app.modules.authz.chat_content_access import ChatContentAccess, get_chat_content_access
+from app.modules.authz.shared_chat_files import closed_chat_files
 from app.services.artifact_registry.access import ArtifactNotFoundError
 from app.services.artifact_registry.models import Actor
 from app.services.graph_db.common.record_visibility import is_live_record
@@ -176,12 +177,13 @@ class ArtifactGalleryService:
             sort_order=sort_order,
             ownership=ownership,
         )
+        rows = await self._still_open(user_key, actor, rows or [])
         mine = int(role_counts.get("mine") or 0)
         shared = int(role_counts.get("shared") or 0)
         counts = {"all": mine + shared, "mine": mine, "shared": shared}
         total = counts[ownership]
         items: list[ArtifactListItem] = []
-        for row in rows or []:
+        for row in rows:
             newest = await self._newest_readable(actor, row)
             if newest is None:
                 continue
@@ -199,6 +201,7 @@ class ArtifactGalleryService:
     async def get(self, actor: Actor, artifact_id: str) -> ArtifactDetail:
         user_key = await self._resolve_user_key(actor)
         row = await self._graph.get_artifact_detail(user_key, actor.org_id, artifact_id)
+        row = next(iter(await self._still_open(user_key, actor, [row] if row else [])), None)
         readable: list[int] | None
         if row:
             readable = await self._readable_versions(actor, row)
@@ -221,6 +224,14 @@ class ArtifactGalleryService:
     async def list_versions(self, actor: Actor, artifact_id: str) -> list[ArtifactGalleryVersion]:
         detail = await self.get(actor, artifact_id)
         return detail.versions
+
+    async def _still_open(self, user_key: str, actor: Actor, rows: list[dict]) -> list[dict]:
+        """`rows` without the files of chats the reader can no longer open."""
+        others = [str(row.get("id") or "") for row in rows if (row.get("permission") or {}).get("role") != "OWNER"]
+        if not others or not self._access().graph_grants_chat_content:
+            return rows
+        closed = await closed_chat_files(self._graph, user_key, actor.org_id, others)
+        return [row for row in rows if str(row.get("id") or "") not in closed]
 
     def _access(self) -> ChatContentAccess:
         return self._chat_access or get_chat_content_access()

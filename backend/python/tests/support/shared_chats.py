@@ -1,0 +1,31 @@
+"""What Node answers when the access check asks which files of shared chats a person may open."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from app.config.constants.service import TokenScopes
+from app.modules.authz.shared_chat_files import READABLE_FILES_PATH
+
+if TYPE_CHECKING:
+    import pytest
+
+
+class SharedChats:
+    """Stands in for Node's route: ``opens`` holds the (org, reader's user id, record id) a live chat opens now."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.opens: set[tuple[str, str, str]] = set()
+        self.asked: list[dict[str, Any]] = []
+        self.failure: BaseException | None = None
+        monkeypatch.setattr("app.services.janitor.node_call.post_to_node", self._answer)
+
+    async def _answer(
+        self, _config: object, org_id: str, scope: TokenScopes, path: str, body: dict[str, Any],
+    ) -> dict[str, list[str]]:
+        assert (scope, path) == (TokenScopes.CONVERSATION_FILE_READERS, READABLE_FILES_PATH)
+        self.asked.append({"orgId": org_id, **body})
+        if self.failure:
+            raise self.failure
+        asked = [file["recordId"] for file in body["files"]]
+        return {"readable": [rid for rid in asked if (org_id, body["readerId"], rid) in self.opens]}

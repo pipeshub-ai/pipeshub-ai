@@ -62,6 +62,7 @@ import type {
   AgentArchiveGroup,
   ArchivedSearchResult,
   AttachmentsAndCitedRecords,
+  ChatHoldingFiles,
   ChatSessionDto,
   CitationDto,
   ConversationRepository,
@@ -126,6 +127,7 @@ import type {
   ListScope,
 } from './types';
 import {
+  CHAT_ATTACHMENT_CONNECTOR,
   MAX_ANSWER_LOOKUP,
   MAX_CONVERSATION_ERRORS,
   SessionExistsError,
@@ -4857,6 +4859,65 @@ export class PgConversationRepository
         if (rows[0]) carried.set(recordId, rows[0].session_id);
       }
       return carried;
+    });
+  }
+
+  async listOwnedChatsHolding(
+    orgId: string,
+    ownerId: string,
+    files: { recordIds: readonly string[]; sessionIds: readonly string[] },
+  ): Promise<ChatHoldingFiles[]> {
+    const owner = oidOf(ownerId);
+    if (!oidOf(orgId) || !owner) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const held = new Map<string, Set<string>>(
+        oidsOf([...new Set(files.sessionIds)]).map(
+          (id): [string, Set<string>] => [id, new Set()],
+        ),
+      );
+      // One record at a time keeps each on the attachments index (a containment test per value).
+      for (const recordId of new Set(files.recordIds)) {
+        const { rows } = await k.query<{ session_id: string }>(
+          `/* pipeshub:conversation.chats_attaching */ SELECT DISTINCT m.session_id FROM conversation.chat_messages m
+            WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb
+              AND m.attachments @> jsonb_build_array(jsonb_build_object('recordId', $2::text))`,
+          [k.orgId, recordId],
+        );
+        const cited = (
+          await k.query<{ id: string }>(
+            `/* pipeshub:conversation.chat_file_citations */ SELECT c.id FROM conversation.citations c
+              WHERE c.org_id = $1 AND c.record_id = $2::text AND upper(c.metadata->>'connector') = $3`,
+            [k.orgId, recordId, CHAT_ATTACHMENT_CONNECTOR],
+          )
+        ).rows.map((r) => r.id);
+        for (const page of redactPages(cited)) {
+          const { rows: citing } = await k.query<{ session_id: string }>(
+            `/* pipeshub:conversation.chats_citing */ SELECT DISTINCT m.session_id
+              FROM unnest($2::text[]) AS x(id) JOIN conversation.chat_messages m
+                ON m.org_id = $1 AND m.citations <> '[]'::jsonb
+               AND m.citations @> jsonb_build_array(jsonb_build_object('citationId', x.id))`,
+            [k.orgId, page],
+          );
+          rows.push(...citing);
+        }
+        for (const { session_id: id } of rows)
+          held.set(id, (held.get(id) ?? new Set<string>()).add(recordId));
+      }
+      if (held.size === 0) return [];
+      const { rows: chats } = await k.query<{
+        id: string;
+        agent_key: string | null;
+      }>(
+        `/* pipeshub:conversation.owned_chats_among */ SELECT s.id, s.agent_key FROM conversation.chat_sessions s
+          WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND s.user_id = $3 AND NOT s.is_deleted`,
+        [k.orgId, [...held.keys()], owner],
+      );
+      return chats.map((chat) => ({
+        sessionId: chat.id,
+        ...(chat.agent_key ? { agentKey: chat.agent_key } : {}),
+        recordIds: [...(held.get(chat.id) ?? [])],
+      }));
     });
   }
 

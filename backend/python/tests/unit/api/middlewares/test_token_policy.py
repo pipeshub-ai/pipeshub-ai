@@ -60,6 +60,7 @@ class TestAcceptedServiceScopes:
             TokenScopes.CALLER_ROLE,
             TokenScopes.CAPABILITIES_SYNC,
             TokenScopes.CONVERSATION_ATTACHMENT_REFS,
+            TokenScopes.CONVERSATION_FILE_READERS,
             TokenScopes.CONVERSATION_PURGE,
             TokenScopes.PROJECT_PURGE,
         ],

@@ -72,6 +72,7 @@ import type {
   AnswerRowRef,
   ArchivedSearchResult,
   AttachmentsAndCitedRecords,
+  ChatHoldingFiles,
   ChatSessionDto,
   CitationDto,
   ClosedShareRequestState,
@@ -127,6 +128,7 @@ import type {
   ListScope,
 } from './types';
 import {
+  CHAT_ATTACHMENT_CONNECTOR,
   MAX_ANSWER_LOOKUP,
   MAX_CONVERSATION_ERRORS,
   SessionExistsError,
@@ -4204,6 +4206,97 @@ export class MongoConversationRepository implements ConversationRepository {
       }
     }
     return carried;
+  }
+
+  async listOwnedChatsHolding(
+    orgId: string,
+    ownerId: string,
+    files: { recordIds: readonly string[]; sessionIds: readonly string[] },
+  ): Promise<ChatHoldingFiles[]> {
+    if (!validIds(orgId, ownerId)) return [];
+    const wanted = new Set(files.recordIds);
+    const held = new Map<string, Set<string>>();
+    const hold = (sessionId: unknown, recordId?: string): void => {
+      const id = String(sessionId);
+      const records = held.get(id) ?? new Set<string>();
+      if (recordId !== undefined) records.add(recordId);
+      held.set(id, records);
+    };
+    for (const id of files.sessionIds) if (validIds(id)) hold(id);
+    if (wanted.size > 0) {
+      const attaching = await ChatSessionMessage.find(
+        { orgId: oid(orgId), 'attachments.recordId': { $in: [...wanted] } },
+        { sessionId: 1, 'attachments.recordId': 1 },
+      )
+        .read('primary')
+        .lean<
+          Array<{
+            sessionId: mongoose.Types.ObjectId;
+            attachments?: Array<{ recordId: string }>;
+          }>
+        >();
+      for (const message of attaching)
+        for (const { recordId } of message.attachments ?? [])
+          if (wanted.has(recordId)) hold(message.sessionId, recordId);
+      const cited = new Map(
+        (
+          await Citation.find(
+            {
+              'metadata.orgId': orgId,
+              'metadata.recordId': { $in: [...wanted] },
+            },
+            { 'metadata.recordId': 1, 'metadata.connector': 1 },
+          )
+            .read('primary')
+            .lean<
+              Array<{
+                _id: unknown;
+                metadata: { recordId: string; connector?: string };
+              }>
+            >()
+        )
+          .filter(
+            (c) =>
+              c.metadata.connector?.toUpperCase() === CHAT_ATTACHMENT_CONNECTOR,
+          )
+          .map((c) => [String(c._id), c.metadata.recordId]),
+      );
+      for (const page of redactPages([...cited.keys()])) {
+        const citing = await ChatSessionMessage.find(
+          { orgId: oid(orgId), 'citations.citationId': { $in: page } },
+          { sessionId: 1, 'citations.citationId': 1 },
+        )
+          .read('primary')
+          .lean<
+            Array<{
+              sessionId: mongoose.Types.ObjectId;
+              citations?: Array<{ citationId?: unknown }>;
+            }>
+          >();
+        for (const message of citing)
+          for (const { citationId } of message.citations ?? []) {
+            const recordId = cited.get(String(citationId));
+            if (recordId !== undefined) hold(message.sessionId, recordId);
+          }
+      }
+    }
+    if (held.size === 0) return [];
+    const chats = await ChatSession.find(
+      {
+        _id: { $in: [...held.keys()].map(oid) },
+        orgId: oid(orgId),
+        userId: oid(ownerId),
+        isDeleted: false,
+      },
+      { agentKey: 1 },
+    )
+      .read('primary')
+      .lean<Array<{ _id: unknown; agentKey?: string | null }>>();
+    return chats.map((chat) => ({
+      sessionId: String(chat._id),
+      ...(chat.agentKey ? { agentKey: chat.agentKey } : {}),
+      recordIds: [...(held.get(String(chat._id)) ?? [])],
+    }));
   }
 
   async listTitles(

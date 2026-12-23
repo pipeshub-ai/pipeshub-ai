@@ -2897,6 +2897,47 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.findAttachmentCarriers(org, ['up-1'])).has('up-1')).to.equal(true);
     });
 
+    it("finds an owner's live chats that hold a file: attached, cited as a chat file, or the chat it was made in", async () => {
+      const org = fx.newId(), user = fx.newId(), someone = fx.newId();
+      const att = (recordId: string) => ({ ...userMsg('with file'), attachments: [{ recordId, recordName: 'f' }] }) as NewMessage;
+      const cite = async (recordId: string, connector: string, orgId = org) =>
+        (await repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: { orgId, recordId, connector, mimeType: 'm', recordName: 'n', origin: 'UPLOAD' } }]))[0]!;
+      const cites = (c: { _id: string }) => botMsg('see', { citations: [{ citationId: c._id }] } as Partial<NewMessage>);
+      const attached = await open(org, user, {}, att('up-1'));
+      const again = await open(org, user, {}, att('up-1'));
+      // A copy of a chat keeps the citation, not the attachment.
+      const copy = await open(org, user);
+      await repo.appendMessages(copy._id, org, [cites(await cite('up-1', 'ATTACHMENTS'))]);
+      // A citation of a knowledge record is not a chat file's.
+      const knowledge = await open(org, user);
+      await repo.appendMessages(knowledge._id, org, [cites(await cite('up-1', 'KB'))]);
+      const made = await open(org, user);
+      const agents = await open(org, user, { sessionType: 'agent', agentKey: 'agent-1' } as Partial<NewSession>, att('up-2'));
+      const deleted = await open(org, user, {}, att('up-1'));
+      await repo.softDelete(deleted._id, actor(org, user));
+      const foreign = await open(org, someone, {}, att('up-1'));
+      const elsewhere = fx.newId();
+      const otherOrg = await open(elsewhere, user, {}, att('up-1'));
+      const ask = async (orgId: string, owner: string, recordIds: string[], sessionIds: string[] = []) =>
+        (await repo.listOwnedChatsHolding(orgId, owner, { recordIds, sessionIds }))
+          .map((c) => ({ ...c, recordIds: [...c.recordIds].sort() }))
+          .sort((x, y) => x.sessionId.localeCompare(y.sessionId));
+      const held = (...rows: Array<[{ _id: string }, string[], string?]>) =>
+        rows
+          .map(([s, recordIds, agentKey]) => ({ sessionId: s._id, ...(agentKey && { agentKey }), recordIds }))
+          .sort((x, y) => x.sessionId.localeCompare(y.sessionId));
+
+      expect(await ask(org, user, ['up-1', 'up-2', 'none'], [made._id, deleted._id, foreign._id, otherOrg._id])).to.deep.equal(
+        held([attached, ['up-1']], [again, ['up-1']], [copy, ['up-1']], [made, []], [agents, ['up-2'], 'agent-1']),
+      );
+      expect(await ask(org, someone, ['up-1'])).to.deep.equal(held([foreign, ['up-1']]));
+      expect(await ask(elsewhere, user, ['up-1'], [attached._id])).to.deep.equal(held([otherOrg, ['up-1']]));
+      expect(await ask(fx.newId(), user, ['up-1'], [attached._id])).to.deep.equal([]);
+      expect(await ask(org, fx.newId(), ['up-1'], [attached._id])).to.deep.equal([]);
+      expect(await ask(org, user, [], [])).to.deep.equal([]);
+      expect(await ask(org, user, ['none'], ['not-an-id'])).to.deep.equal([]);
+    });
+
     describe("a deleted record's text leaves the org's conversations", () => {
       const expect_rejects = async (work: () => Promise<unknown>): Promise<void> => {
         let failed = false;

@@ -9,6 +9,7 @@ import {
   serverFailureMessage,
 } from '../../../../../libs/errors/reader-friendly';
 import { getConversationRepository } from '../../../../../libs/repositories/conversation';
+import { CHAT_ATTACHMENT_CONNECTOR } from '../../../../../libs/repositories/conversation/types';
 import { AuthTokenService } from '../../../../../libs/services/authtoken.service';
 import { Logger } from '../../../../../libs/services/logger.service';
 import { AppConfig } from '../../../../tokens_manager/config/config';
@@ -25,8 +26,6 @@ const CONVERSATION_PERMISSION_SYNC_TIMEOUT_MS = 15_000;
 // Awaited on a shared viewer's conversation load, so a degraded AI service must
 // not stall the read.
 const CONVERSATION_VIEW_PERMISSION_SYNC_TIMEOUT_MS = 3_000;
-
-const CHAT_ATTACHMENT_CONNECTOR = 'ATTACHMENTS';
 
 const field = (value: unknown, key: string): unknown =>
   typeof value === 'object' && value !== null

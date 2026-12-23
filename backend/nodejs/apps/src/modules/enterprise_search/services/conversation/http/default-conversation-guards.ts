@@ -232,9 +232,13 @@ export class DefaultConversationGuards implements IConversationGuards {
   readersAmong(
     chat: StoredChatRef,
     userIds: readonly string[],
+    teamIds?: ReadonlyMap<string, readonly string[]>,
   ): Promise<string[]> {
-    return readersByDefaultRule(chat, userIds, (session) =>
-      this.projectOf(session),
+    return readersByDefaultRule(
+      chat,
+      userIds,
+      (session) => this.projectOf(session),
+      teamIds,
     );
   }
 
@@ -371,13 +375,14 @@ export function admittedByDefaultShare(
 /**
  * Of `userIds`, those the read routes of this policy let read the stored chat now: one read of the chat and at most
  * one of its project for all of them, through `projectOf` (none given, the project is not read). Teams are not
- * resolved here, so someone who reaches a project-readable chat only through a team or its project is left out: they
- * hear of it on their next list read, which is the safe side.
+ * resolved here: someone who reaches a project-readable chat only through a team of its project is left out unless
+ * `teamIds` names their teams, and hears of it on their next list read, which is the safe side.
  */
 export async function readersByDefaultRule(
   chat: StoredChatRef,
   userIds: readonly string[],
   projectOf?: (session: ScopedSession) => Promise<ProjectFacts | null>,
+  teamIds?: ReadonlyMap<string, readonly string[]>,
 ): Promise<string[]> {
   const wanted = [...new Set(userIds)].filter((id) => OBJECT_ID_HEX.test(id));
   const agentKey = chat.agentKey ?? '';
@@ -401,7 +406,11 @@ export async function readersByDefaultRule(
     legacyAllows(
       kind,
       'read',
-      accessPaths(session, project, { userId, orgId: chat.orgId, teamIds: [] }),
+      accessPaths(session, project, {
+        userId,
+        orgId: chat.orgId,
+        teamIds: teamIds?.get(userId) ?? [],
+      }),
     ),
   );
 }

@@ -166,6 +166,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listErasureRequests',
   'listForOrg',
   'listIdleSessions',
+  'listOwnedChatsHolding',
   'listOwnedForHandover',
   'listSessionIdsAfter',
   'listForksOf',

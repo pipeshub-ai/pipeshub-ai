@@ -130,6 +130,8 @@ const CHAT_OTHER: Record<string, Mark | null> = {
   'POST /internal/records/finish': null,
   // Service-to-service: a CONVERSATION_ATTACHMENT_REFS scoped token, no user to authorize.
   'POST /internal/attachments/carried': null,
+  // Service-to-service: a CONVERSATION_FILE_READERS scoped token; the handler asks the guards about the named reader.
+  'POST /internal/files/readable': null,
 }
 
 const AGENT_OTHER: Record<string, Mark | null> = {

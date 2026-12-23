@@ -25481,6 +25481,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                         hasIndexedCopy: coalesce(ok.hasIndexedCopy, false),
                         isInternal: coalesce(ok.isInternal, false),
                         isPlaceholder: coalesce(ok.isPlaceholder, false),
+                        chatFile: ok:Record AND (coalesce(ok.connectorName, '') = 'ATTACHMENTS' OR coalesce(ok.recordType, '') = 'ARTIFACT')
+                            AND NOT EXISTS { MATCH (kh_ca:App {id: ok.connectorId}) },
                         groupIds: [(ok)-[:BELONGS_TO]->(kh_og:RecordGroup) | kh_og.id]}) AS items"""
         query = f"""
         CALL () {{

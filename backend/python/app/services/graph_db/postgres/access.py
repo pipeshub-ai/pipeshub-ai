@@ -937,6 +937,7 @@ async def _decide_pending(tx: Tx, org: str, pending: list[tuple[str, str, dict[s
 async def _finish(tx: Tx, org: str, targets: list[tuple[str, str, dict[str, Any], str | None]], ok: set[str], access: dict[str, Any]) -> list[dict[str, Any]]:
     # a record outside every app (a chat attachment): only a grant on the record itself opens it
     orphan = [(c, i, d) for c, i, d, a in targets if i not in ok and c == "records" and d.get("origin") not in (None, "CONNECTOR")]
+    outside: set[str] = set()
     if orphan and access["grantee_ids"]:
         known = {r["id"] for r in await tx.fetch("/* pipeshub:graph.access_orphan_apps */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])",
                                                  org, sorted({d.get("connectorId") for _, _, d in orphan if d.get("connectorId")}))}
@@ -947,7 +948,9 @@ async def _finish(tx: Tx, org: str, targets: list[tuple[str, str, dict[str, Any]
                   AND e.from_coll = ANY($5::text[])      -- the grantees' collections: a SourceAccount sharing a grantee's id holds nothing
                   AND (e.from_coll <> 'organizations' OR e.doc->>'type' = ANY($4::text[]))""", org, cand, access["grantee_ids"], list(ORG_SHARE_PERMISSION_TYPES), PRINCIPALS):
                 ok.add(r["to_id"])
-    return await shape(tx, org, targets, ok)
+                outside.add(r["to_id"])
+    chat_files = {i for _, i, d in orphan if i in outside and (d.get("connectorName") == "ATTACHMENTS" or d.get("recordType") == "ARTIFACT")}
+    return [{**row, "chatFile": row["id"] in chat_files} for row in await shape(tx, org, targets, ok)]
 
 
 async def admitted_rows(tx: Tx, org: str, ids: list[str]) -> list[dict[str, Any]]:

@@ -145,7 +145,7 @@ class TestStages:
         rows = await provider._kh_v3_accessible_rows("u", "org", ["a"], [], access=ACCESS, transaction=None)
         # isPlaceholder: a stub asked for by id must not pass for a real record. name: a shared chat's sources.
         assert rows == [{"id": "a", "name": None, "vrid": "vr-a", "connectorId": "app", "indexingStatus": "COMPLETED",
-                         "isInternal": False, "hasIndexedCopy": False, "isPlaceholder": False, "groupIds": []}]
+                         "isInternal": False, "hasIndexedCopy": False, "isPlaceholder": False, "groupIds": [], "chatFile": False}]
 
     @pytest.mark.asyncio
     async def test_no_stage_asks_for_the_plan_cache(self) -> None:

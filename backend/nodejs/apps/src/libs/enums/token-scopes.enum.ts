@@ -45,6 +45,9 @@ export const TokenScopes = Object.freeze({
   // Connectors' abandoned-upload sweep -> Node: which of the org's chat
   // attachments a message carries. Never accepted by the Python services.
   CONVERSATION_ATTACHMENT_REFS: 'conversation:attachment-refs',
+  // The Python services -> Node: which chat files a person may open now through
+  // a chat that holds them. Never accepted by the Python services.
+  CONVERSATION_FILE_READERS: 'conversation:file-readers',
   // Connectors' janitor -> Node: mark or look up the org's conversations for
   // their lifecycle (an agent's chats on its purge). Never accepted by the
   // Python services.

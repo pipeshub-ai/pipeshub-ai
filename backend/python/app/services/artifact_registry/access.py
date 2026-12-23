@@ -20,6 +20,7 @@ from app.modules.authz.chat_content_access import (
     ChatContentAccess,
     get_chat_content_access,
 )
+from app.modules.authz.shared_chat_files import closed_chat_files
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.utils.user_lookup import get_caller_user
 
@@ -40,7 +41,8 @@ __all__ = [
 
 # A user's READER edge on an artifact can come from a shared conversation, from
 # the owner sharing the artifact itself, or both, and there is only one edge per
-# (user, record). An untagged READER edge is a conversation grant alone. A direct
+# (user, record). An untagged READER edge is a conversation grant alone, and grants
+# only while the reader may open the chat (`shared_chat_files`). A direct
 # share sets `grantedVia` to this value, and `chatGranted` when a conversation
 # grant covers the same pair too, so taking either grant away keeps the other.
 ARTIFACT_SHARE_GRANT = "ARTIFACT_SHARE"
@@ -130,9 +132,10 @@ class AccessPolicy:
     async def authorize_read(self, actor: Actor, artifact_id: str, *, version: int | None = None) -> dict:
         """Verify `actor` may read `artifact_id`'s base record, at `version`
         (its current version when None). Returns the base `records` document on
-        success. Any `USER -> RECORD` PERMISSION edge suffices (OWNER for the
-        creator, or a READER grant unless the installed `ChatContentAccess`
-        says graph edges do not grant chat content); without one, that
+        success. A `USER -> RECORD` PERMISSION edge suffices (OWNER for the
+        creator, or a READER grant that still counts (`_still_open`) unless the
+        installed `ChatContentAccess` says graph edges do not grant chat
+        content); without one, that
         `ChatContentAccess` decides. A discarded (trashed) artifact reads as
         not found."""
         record, _ = await self._authorize(actor, artifact_id, require_owner=False, version=version)
@@ -224,7 +227,15 @@ class AccessPolicy:
             collection=CollectionNames.PERMISSION.value,
         )
         access = self._chat_access or get_chat_content_access()
-        return bool(edge) and (edge.get("role") == "OWNER" or access.graph_grants_chat_content)
+        if edge and edge.get("role") != "OWNER":
+            return access.graph_grants_chat_content and await self._still_open(actor, user_key, artifact_id, edge)
+        return bool(edge)
+
+    async def _still_open(self, actor: Actor, user_key: str, artifact_id: str, edge: dict[str, Any]) -> bool:
+        """Whether a reader's edge grants now: a direct share does, a chat's while the reader may open the chat."""
+        return is_direct_share(edge) or not await closed_chat_files(
+            self._graph_provider, user_key, actor.org_id, [artifact_id],
+        )
 
     async def _authorize(
         self, actor: Actor, artifact_id: str, *, require_owner: bool,
@@ -246,6 +257,8 @@ class AccessPolicy:
         access = self._chat_access or get_chat_content_access()
         if not require_owner and edge and edge.get("role") != "OWNER" and not access.graph_grants_chat_content:
             edge = None  # only the creator's edge grants; `access` decides every other reader
+        elif not require_owner and edge and edge.get("role") != "OWNER":
+            edge = edge if await self._still_open(actor, user_key, artifact_id, edge) else None
         if not edge:
             if not require_owner:
                 lookup = {

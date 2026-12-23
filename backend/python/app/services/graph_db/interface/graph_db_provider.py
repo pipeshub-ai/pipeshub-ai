@@ -35,6 +35,7 @@ from app.exceptions.graph_db_exceptions import (
     listing_busy,
 )
 from app.models.entities import Person
+from app.modules.authz.shared_chat_files import without_closed_chat_files
 from app.services.graph_db.common.record_group_stamp import (
     stamp_generic_record_group_writes,
 )
@@ -9214,7 +9215,8 @@ class IGraphDBProvider(ABC):
                 # Passed only when set, so a backend written before the limit still answers the rest.
                 **({"timeout": timeout} if timeout is not None else {}),
             )
-            # Inside the same guard: an edition's ancestor read that fails is a check that could not answer.
+            # Inside the same guard: a chat that can't be asked, or an edition's ancestor read that fails, is a check that could not answer.
+            rows = await without_closed_chat_files(self, user_key, org_id, rows, transaction)
             rows = await with_ancestors(self, org_id, rows, scopes)
         except NotImplementedError:
             raise
@@ -9370,7 +9372,9 @@ class IGraphDBProvider(ABC):
         """The rows ``check_access`` decides from: one per accessible node among
         the asked ids and the records carrying the asked virtual record ids, as
         ``{id, name, vrid, connectorId, indexingStatus, isInternal, isPlaceholder, groupIds}``
-        (``groupIds``: the record groups a record belongs to). ``isPlaceholder``
+        (``groupIds``: the record groups a record belongs to), and ``chatFile``, true for a chat attachment or an artifact
+        outside every App: a grant on one may be a chat's, which only a caller that asks the chat
+        (``without_closed_chat_files``) may count. ``isPlaceholder``
         is true only for a stub the walk admitted because its id was asked.
         ``timeout`` is ``check_access``'s limit per statement, the grants read
         included when ``access`` is not given."""
@@ -10115,6 +10119,7 @@ class IGraphDBProvider(ABC):
             rows = await self._kh_v3_accessible_rows(
                 user_key, org_id, list(asked), [], access=None, transaction=transaction,
             )
+            rows = await without_closed_chat_files(self, user_key, org_id, rows, transaction)
         except NotImplementedError:
             raise
         except Exception as exc:
