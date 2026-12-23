@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import orjson
 
 from app.services.permissions.scope_fields import (
     ACL_SCOPE_FIELD,
@@ -86,9 +87,9 @@ def _text(v: object) -> str | None:
 
 
 def halfvec_text(vec: "list[float] | np.ndarray") -> str:
-    if isinstance(vec, np.ndarray):
-        vec = vec.tolist()
-    return "[" + ",".join(f"{x:.6g}" for x in vec) + "]"
+    # Rounded to half precision here, as the column stores it, and written by orjson in C: a Python loop over 1,536 floats took ~0.3 ms
+    # of the event loop per vector. One rounding (float64 -> half) instead of two (6 digits -> the server's float -> half).
+    return orjson.dumps(np.asarray(vec, dtype=np.float16), option=orjson.OPT_SERIALIZE_NUMPY).decode()
 
 
 def _ids(value: object) -> list[str]:

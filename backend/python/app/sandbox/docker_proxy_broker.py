@@ -229,6 +229,8 @@ class BrokerApiPolicy:
         if path == "/volumes/create" and method == "POST":
             return Route("volume_create", reads_body=True)
         m = re.fullmatch(r"/volumes/([^/]+)", path)
+        if m and method == "GET" and self.scope.data_volume and unquote(m.group(1)) == self.scope.data_volume:
+            return Route("volume_data_inspect", ident=unquote(m.group(1)))
         if m and method in ("GET", "DELETE"):
             return Route("volume_owned", ident=unquote(m.group(1)))
         if path == "/networks" and method == "GET":
@@ -269,6 +271,16 @@ class BrokerApiPolicy:
             return target, None
         if route.kind == "volume_create":
             return target, self._check_volume_create(payload)
+        if route.kind == "volume_data_inspect":
+            # Read only: the broker asks whether the data volume exists (an erasure on a fresh daemon has nothing
+            # to erase). Removing it stays refused under ``volume_owned``.
+            assert route.ident is not None
+            status, info = await daemon.json(f"/volumes/{quote(route.ident, safe='')}")
+            if status == 404:
+                raise Absent(f"get {route.ident}: no such volume")
+            if status != 200 or not isinstance(info, dict) or info.get("Name") != self.scope.data_volume:
+                raise PolicyDenied("the data volume could not be inspected")
+            return target, None
         if route.kind == "volume_owned":
             assert route.ident is not None
             await self._check_volume(daemon, route.ident)

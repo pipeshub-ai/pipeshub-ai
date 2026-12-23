@@ -110,10 +110,10 @@ async def test_a_401_renews_once_with_the_entry_token_and_keeps_the_cache(rig: S
     repos, repo, key, head = await _first_sync(rig, host)
     _refuse_token(rig, 401, accept_fresh=True)
     assert await repos.git.full_sync(repo, head) is True, "the renewed token should have served the listing"
-    # the fake's renewal does not change the token the connector hands out, so the listing and the content fetch each renew
-    # once; every renewal must be given the token its refused process ran with
+    # the fake's renewal does not change the token the connector hands out, so the listing, the content fetch and the
+    # background history fetch (when it starts before this line) each renew once, every one with the token its refused process ran with
     assert host.calls and set(host.calls) == {TOKEN}, f"renewals not given the entry token: {host.calls}"
-    assert len(host.calls) <= 2, host.calls
+    assert len(host.calls) <= 3, host.calls
     assert layout.repo_dir(repos.git.cache_root, key).exists(), "a cured 401 must keep the cache"
 
 

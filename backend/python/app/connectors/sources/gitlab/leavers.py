@@ -24,7 +24,7 @@ from app.services.notification.types import (
     NotificationSeverity,
     NotificationType,
 )
-from app.utils.error_class import log_failure
+from app.utils.error_class import log_failure, log_skipped_failure
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -68,7 +68,7 @@ class LeaverWithdrawal:
             stand_in_keys, authenticator_key = await self._possible_creator_users()
             links = await processor.get_app_user_links(c.connector_id)
         except Exception as e:
-            log_failure(self.logger, "gitlab.users.leavers_read_failed", e, include_error_text=False)
+            log_skipped_failure(self.logger, "gitlab.users.leavers_read_failed", e, include_error_text=False)
             c.note_sync_problem("members who left: the linked users could not be read")
             return
         tokens = c.current_token_ids()
@@ -137,7 +137,7 @@ class LeaverWithdrawal:
         try:
             done = await c.config_service.get_config(path, use_cache=False, raise_on_error=True)
         except Exception as e:
-            log_failure(self.logger, "gitlab.users.scope_marker_read_failed", e, include_error_text=False)
+            log_skipped_failure(self.logger, "gitlab.users.scope_marker_read_failed", e, include_error_text=False)
             c.note_sync_problem("members who left: could not read whether the user scope was narrowed")
             return None
         if done:
@@ -149,7 +149,7 @@ class LeaverWithdrawal:
                     c.connector_id, [stand_in(link) for link in outside[i:i + WITHDRAW_CHUNK]],
                 )
         except Exception as e:
-            log_failure(self.logger, "gitlab.users.scope_narrowing_failed", e, include_error_text=False)
+            log_skipped_failure(self.logger, "gitlab.users.scope_narrowing_failed", e, include_error_text=False)
             c.note_sync_problem("members who left: users linked through other GitLab groups could not be unlinked")
             return None
         if outside:
@@ -180,7 +180,7 @@ class LeaverWithdrawal:
         try:
             prev = await point.read_sync_point(ABSENCE_KEY) or {}
         except Exception as e:
-            log_failure(self.logger, "gitlab.users.absence_record_read_failed", e, include_error_text=False)
+            log_skipped_failure(self.logger, "gitlab.users.absence_record_read_failed", e, include_error_text=False)
             c.note_sync_problem("members who left: the previous member read could not be loaded")
             return
         if prev and int(prev.get("readStarted") or 0) >= started:

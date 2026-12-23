@@ -27,6 +27,7 @@ from app.agent_loop_lib.modules.providers.skills.validator import (
     SkillFormatError,
     SkillValidator,
 )
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -122,7 +123,7 @@ class FilesystemSkillStore(SkillStore):
         try:
             return load_skill_file(path, category=category, subcategory=subcategory, validator=self._validator)
         except (SkillFormatError, OSError) as e:
-            logger.warning("Skipping unreadable skill at %s: %s", skill_dir, e)
+            logger.warning("Skipping unreadable skill at %s: %s", skill_dir, error_text(e))
             return None
 
     def _write_raw(self, skill_dir: str, content: str) -> None:

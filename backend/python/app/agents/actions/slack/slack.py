@@ -42,6 +42,7 @@ from app.sources.client.slack.slack import SlackClient
 from app.sources.external.slack.slack import SlackDataSource
 from app.utils.oauth_errors import RATE_LIMITED_ERROR_CODES, TEMPORARY_ERROR_CODES
 from harness_core.effects.reconcile import current_effect_tag
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -840,7 +841,7 @@ class Slack:
             # Fallback: wrap arbitrary payload
             return SlackResponse(success=True, data={"raw_response": str(response)})
         except Exception as e:
-            logger.error(f"Error handling Slack response: {e}")
+            logger.error(f"Error handling Slack response: {error_text(e)}")
             return SlackResponse(success=False, error=str(e))
 
     def _handle_slack_error(self, error: Exception) -> SlackResponse:
@@ -986,7 +987,7 @@ class Slack:
             logger.error("Could not retrieve authenticated user ID from auth.test")
             return None
         except Exception as e:
-            logger.error(f"Error getting authenticated user ID: {e}")
+            logger.error(f"Error getting authenticated user ID: {error_text(e)}")
             return None
 
     async def _collect_pages(
@@ -1014,7 +1015,7 @@ class Slack:
                 response = self._handle_slack_response(await fetch(cursor=cursor, limit=want))
             except Exception as e:
                 # Keep the pages already read; a raise is one more failed page, not a lost listing.
-                logger.warning(f"Slack page request failed: {e}")
+                logger.warning(f"Slack page request failed: {error_text(e)}")
                 code = str(e) if str(e) in _SLACK_ERROR_EXPLANATIONS else "slack_request_failed"
                 response = self._handle_slack_response(SlackResponse(success=False, error=code))
             if not response.success:
@@ -1050,7 +1051,7 @@ class Slack:
         try:
             data['resolved_members'] = await self._resolve_user_id_list(member_ids)
         except Exception as enrichment_err:
-            logger.debug(f"Member enrichment failed: {enrichment_err}")
+            logger.debug(f"Member enrichment failed: {error_text(enrichment_err)}")
         message = None if complete else _partial_list_message(failed)
         return (True, SlackResponse(success=True, data=data, message=message).to_json())
 
@@ -1190,14 +1191,14 @@ class Slack:
                 if isinstance(c, dict) and c.get('name') == name:
                     channel_id = c.get('id')
                     if channel_id:
-                        logger.info(f"✅ Resolved channel '{name}' → {channel_id}")
+                        logger.info(f"Resolved channel '{name}' → {channel_id}")
                         return channel_id
                     break
 
             logger.warning(f"Could not resolve channel name '{name}' - not found in {len(all_channels)} accessible conversations")
         except Exception as e:
             # Log but don't fail - return original channel value
-            logger.warning(f"Error resolving channel '{channel}': {e}")
+            logger.warning(f"Error resolving channel '{channel}': {error_text(e)}")
 
         # Return original value if resolution fails
         logger.debug(f"Returning original channel value: '{channel}'")
@@ -1296,7 +1297,7 @@ class Slack:
             if "not_in_channel" in str(e):
                 err = SlackResponse(success=False, error="not_in_channel")
                 return (err.success, err.to_json())
-            logger.error(f"Error in send_message: {e}")
+            logger.error(f"Error in send_message: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1419,7 +1420,7 @@ class Slack:
             if "not_in_channel" in str(e):
                 err = SlackResponse(success=False, error="not_in_channel")
                 return (err.success, err.to_json())
-            logger.error(f"Error in get_channel_history: {e}")
+            logger.error(f"Error in get_channel_history: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1455,7 +1456,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in get_channel_info: {e}")
+            logger.error(f"Error in get_channel_info: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1529,7 +1530,7 @@ class Slack:
         except AmbiguousUserError:
             raise
         except Exception as e:
-            logger.error(f"Error in get_user_info: {e}")
+            logger.error(f"Error in get_user_info: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
     @tool(
@@ -1580,19 +1581,19 @@ class Slack:
             if failed is not None and not all_conversations:
                 return (failed.success, failed.to_json())
 
-            logger.info(f"✅ Fetched total {len(all_conversations)} conversations (all types)")
+            logger.info(f"Fetched total {len(all_conversations)} conversations (all types)")
 
             # IM entries carry only `id` + `user` (partner ID, no `name`); channels
             # carry `creator`. Resolve both so the LLM never sees a bare U…/W… ID.
             try:
                 all_conversations = await self._enrich_conversations(all_conversations)
             except Exception as enrichment_err:
-                logger.debug(f"fetch_channels enrichment failed: {enrichment_err}")
+                logger.debug(f"fetch_channels enrichment failed: {error_text(enrichment_err)}")
 
             return (True, _listing("channels", all_conversations, complete=complete, failed=failed))
 
         except Exception as e:
-            logger.error(f"Error in fetch_channels: {e}")
+            logger.error(f"Error in fetch_channels: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1639,7 +1640,7 @@ class Slack:
             try:
                 data = await self._enrich_search_response(data)
             except Exception as enrichment_err:
-                logger.debug(f"search_all enrichment failed: {enrichment_err}")
+                logger.debug(f"search_all enrichment failed: {error_text(enrichment_err)}")
 
             transformed_response = (
                 ResponseTransformer(data)
@@ -1657,7 +1658,7 @@ class Slack:
 
             return (True, SlackResponse(success=True, data=transformed_response).to_json())
         except Exception as e:
-            logger.error(f"Error in search_all: {e}")
+            logger.error(f"Error in search_all: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1691,7 +1692,7 @@ class Slack:
             if "not_in_channel" in str(e):
                 err = SlackResponse(success=False, error="not_in_channel")
                 return (err.success, err.to_json())
-            logger.error(f"Error in get_channel_members: {e}")
+            logger.error(f"Error in get_channel_members: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1719,7 +1720,7 @@ class Slack:
         try:
             return await self._channel_members(channel_id)
         except Exception as e:
-            logger.error(f"Error in get_channel_members_by_id: {e}")
+            logger.error(f"Error in get_channel_members_by_id: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1754,7 +1755,7 @@ class Slack:
             }
             return (True, SlackResponse(success=True, data=result).to_json())
         except Exception as e:
-            logger.error(f"Error in resolve_user: {e}")
+            logger.error(f"Error in resolve_user: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1844,7 +1845,7 @@ class Slack:
             ).to_json())
 
         except Exception as e:
-            logger.error(f"Error in search_users: {e}")
+            logger.error(f"Error in search_users: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1871,7 +1872,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in check_token_info: {e}")
+            logger.error(f"Error in check_token_info: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -1957,7 +1958,7 @@ class Slack:
         except AmbiguousUserError:
             raise
         except Exception as e:
-            logger.error(f"Error in send_direct_message: {e}")
+            logger.error(f"Error in send_direct_message: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2058,7 +2059,7 @@ class Slack:
         except AmbiguousUserError:
             raise
         except Exception as e:
-            logger.error(f"Error in get_dm_history: {e}")
+            logger.error(f"Error in get_dm_history: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2132,7 +2133,7 @@ class Slack:
             return (slack_response.success, slack_response.to_json())
 
         except Exception as e:
-            logger.error(f"Error in reply_to_message: {e}")
+            logger.error(f"Error in reply_to_message: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2203,7 +2204,7 @@ class Slack:
             return (all_success, SlackResponse(success=all_success, data={"results": results}).to_json())
 
         except Exception as e:
-            logger.error(f"Error in send_message_to_multiple_channels: {e}")
+            logger.error(f"Error in send_message_to_multiple_channels: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2245,7 +2246,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in add_reaction: {e}")
+            logger.error(f"Error in add_reaction: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2366,13 +2367,13 @@ class Slack:
                 enriched = await self._enrich_search_response(slack_response.data)
                 return (True, SlackResponse(success=True, data=enriched).to_json())
             except Exception as enrichment_err:
-                logger.debug(f"search_messages enrichment failed: {enrichment_err}")
+                logger.debug(f"search_messages enrichment failed: {error_text(enrichment_err)}")
                 return (slack_response.success, slack_response.to_json())
 
         except AmbiguousUserError:
             raise
         except Exception as e:
-            logger.error(f"Error in search_messages: {e}")
+            logger.error(f"Error in search_messages: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2470,7 +2471,7 @@ class Slack:
             return (slack_response.success, slack_response.to_json())
 
         except Exception as e:
-            logger.error(f"Error in set_user_status: {e}")
+            logger.error(f"Error in set_user_status: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2532,7 +2533,7 @@ class Slack:
             return (slack_response.success, slack_response.to_json())
 
         except Exception as e:
-            logger.error(f"Error in schedule_message: {e}")
+            logger.error(f"Error in schedule_message: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2569,7 +2570,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in pin_message: {e}")
+            logger.error(f"Error in pin_message: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2651,7 +2652,7 @@ class Slack:
             return (True, SlackResponse(success=True, data=transformed_result).to_json())
 
         except Exception as e:
-            logger.error(f"Error in get_unread_messages: {e}")
+            logger.error(f"Error in get_unread_messages: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2705,10 +2706,10 @@ class Slack:
                     data['scheduled_messages'] = new_items
                 return (True, SlackResponse(success=True, data=data).to_json())
             except Exception as enrichment_err:
-                logger.debug(f"Scheduled-message enrichment failed: {enrichment_err}")
+                logger.debug(f"Scheduled-message enrichment failed: {error_text(enrichment_err)}")
                 return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in get_scheduled_messages: {e}")
+            logger.error(f"Error in get_scheduled_messages: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2756,7 +2757,7 @@ class Slack:
                         logger.warning(f"Ambiguous mention '{mention}': {len(e.matches)} matches found")
                         # For mentions, we'll skip ambiguous ones rather than failing the whole message
                     except SlackLookupError as e:
-                        logger.warning(f"Could not look up mention '{mention}': {e}")
+                        logger.warning(f"Could not look up mention '{mention}': {error_text(e)}")
 
             # Convert standard markdown to Slack mrkdwn format
             slack_message = self._convert_markdown_to_slack_mrkdwn(processed_message)
@@ -2771,7 +2772,7 @@ class Slack:
             return (slack_response.success, slack_response.to_json())
 
         except Exception as e:
-            logger.error(f"Error in send_message_with_mentions: {e}")
+            logger.error(f"Error in send_message_with_mentions: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2811,11 +2812,11 @@ class Slack:
             if failed is not None and not all_users:
                 return (failed.success, failed.to_json())
 
-            logger.info(f"✅ Fetched total {len(all_users)} users")
+            logger.info(f"Fetched total {len(all_users)} users")
             return (True, _listing("members", all_users, complete=complete, failed=failed))
 
         except Exception as e:
-            logger.error(f"Error in get_users_list: {e}")
+            logger.error(f"Error in get_users_list: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2863,18 +2864,18 @@ class Slack:
             if failed is not None and not all_conversations:
                 return (failed.success, failed.to_json())
 
-            logger.info(f"✅ Fetched total {len(all_conversations)} conversations for authenticated user")
+            logger.info(f"Fetched total {len(all_conversations)} conversations for authenticated user")
 
             # Resolve DM partner (`user`) and channel `creator` for every entry
             try:
                 all_conversations = await self._enrich_conversations(all_conversations)
             except Exception as enrichment_err:
-                logger.debug(f"users_conversations enrichment failed: {enrichment_err}")
+                logger.debug(f"users_conversations enrichment failed: {error_text(enrichment_err)}")
 
             return (True, _listing("channels", all_conversations, complete=complete, failed=failed))
 
         except Exception as e:
-            logger.error(f"Error in get_user_conversations: {e}")
+            logger.error(f"Error in get_user_conversations: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2921,10 +2922,10 @@ class Slack:
                 enriched['usergroups'] = resolved_groups
                 return (True, SlackResponse(success=True, data=enriched).to_json())
             except Exception as enrichment_err:
-                logger.debug(f"Usergroup enrichment failed: {enrichment_err}")
+                logger.debug(f"Usergroup enrichment failed: {error_text(enrichment_err)}")
                 return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in get_user_groups: {e}")
+            logger.error(f"Error in get_user_groups: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -2978,10 +2979,10 @@ class Slack:
             try:
                 group = (await self._enrich_usergroups([group]) or [group])[0]
             except Exception as enrichment_err:
-                logger.debug(f"Usergroup-info enrichment failed: {enrichment_err}")
+                logger.debug(f"Usergroup-info enrichment failed: {error_text(enrichment_err)}")
             return (True, SlackResponse(success=True, data={"usergroup": group}).to_json())
         except Exception as e:
-            logger.error(f"Error in get_user_group_info: {e}")
+            logger.error(f"Error in get_user_group_info: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3025,18 +3026,18 @@ class Slack:
             if failed is not None and not all_channels:
                 return (failed.success, failed.to_json())
 
-            logger.info(f"✅ Fetched total {len(all_channels)} channels for authenticated user")
+            logger.info(f"Fetched total {len(all_channels)} channels for authenticated user")
 
             # Resolve DM partner (`user`) on IM entries and `creator` on channels
             try:
                 all_channels = await self._enrich_conversations(all_channels)
             except Exception as enrichment_err:
-                logger.debug(f"get_user_channels enrichment failed: {enrichment_err}")
+                logger.debug(f"get_user_channels enrichment failed: {error_text(enrichment_err)}")
 
             return (True, _listing("channels", all_channels, complete=complete, failed=failed))
 
         except Exception as e:
-            logger.error(f"Error in get_user_channels: {e}")
+            logger.error(f"Error in get_user_channels: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3079,7 +3080,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in delete_message: {e}")
+            logger.error(f"Error in delete_message: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3129,7 +3130,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in update_message: {e}")
+            logger.error(f"Error in update_message: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3163,7 +3164,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in get_message_permalink: {e}")
+            logger.error(f"Error in get_message_permalink: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3233,10 +3234,10 @@ class Slack:
                         enriched['comment'] = new_comment
                 return (True, SlackResponse(success=True, data=enriched).to_json())
             except Exception as enrichment_err:
-                logger.debug(f"Reactions enrichment failed: {enrichment_err}")
+                logger.debug(f"Reactions enrichment failed: {error_text(enrichment_err)}")
                 return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in get_reactions: {e}")
+            logger.error(f"Error in get_reactions: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3273,7 +3274,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in remove_reaction: {e}")
+            logger.error(f"Error in remove_reaction: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3315,10 +3316,10 @@ class Slack:
                 enriched['items'] = resolved_items
                 return (True, SlackResponse(success=True, data=enriched).to_json())
             except Exception as enrichment_err:
-                logger.debug(f"Pinned-message enrichment failed: {enrichment_err}")
+                logger.debug(f"Pinned-message enrichment failed: {error_text(enrichment_err)}")
                 return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in get_pinned_messages: {e}")
+            logger.error(f"Error in get_pinned_messages: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3352,7 +3353,7 @@ class Slack:
             slack_response = self._handle_slack_response(response)
             return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in unpin_message: {e}")
+            logger.error(f"Error in unpin_message: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3436,10 +3437,10 @@ class Slack:
                 enriched['messages'] = resolved_messages
                 return (True, SlackResponse(success=True, data=enriched).to_json())
             except Exception as enrichment_err:
-                logger.debug(f"Thread reply enrichment failed: {enrichment_err}")
+                logger.debug(f"Thread reply enrichment failed: {error_text(enrichment_err)}")
                 return (slack_response.success, slack_response.to_json())
         except Exception as e:
-            logger.error(f"Error in get_thread_replies: {e}")
+            logger.error(f"Error in get_thread_replies: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3529,7 +3530,7 @@ class Slack:
             if "not_in_channel" in str(e):
                 err = SlackResponse(success=False, error="not_in_channel")
                 return (err.success, err.to_json())
-            logger.error(f"Error in upload_file_to_channel: {e}")
+            logger.error(f"Error in upload_file_to_channel: {error_text(e)}")
             slack_response = self._handle_slack_error(e)
             return (slack_response.success, slack_response.to_json())
 
@@ -3574,7 +3575,7 @@ class Slack:
                 except SlackLookupError:
                     raise
                 except Exception as e:
-                    logger.warning(f"Email lookup failed for '{user_identifier}': {e}")
+                    logger.warning(f"Email lookup failed for '{user_identifier}': {error_text(e)}")
                     raise SlackLookupError(SlackResponse(success=False, error="user_lookup_failed")) from e
                 # An address nobody in the workspace has must not fall through to name matching,
                 # where "sam@partner.test" would pick whoever is called "Sam".
@@ -3697,7 +3698,7 @@ class Slack:
         except (AmbiguousUserError, SlackLookupError):
             raise
         except Exception as e:
-            logger.error(f"Error resolving user identifier '{user_identifier}': {e}")
+            logger.error(f"Error resolving user identifier '{user_identifier}': {error_text(e)}")
             return None
 
     async def _resolve_user_ids(
@@ -3740,7 +3741,7 @@ class Slack:
                                 'email': profile.get('email'),
                             }
                     except Exception as e:
-                        logger.debug(f"users_info failed for {uid}: {e}")
+                        logger.debug(f"users_info failed for {uid}: {error_text(e)}")
 
                 return uid, None
 
@@ -3782,7 +3783,7 @@ class Slack:
                                 name = f"DM:{partner}" if partner else cid
                             return cid, name or cid
                     except Exception as e:
-                        logger.debug(f"conversations_info failed for {cid}: {e}")
+                        logger.debug(f"conversations_info failed for {cid}: {error_text(e)}")
                 return cid, None
 
             results = await asyncio.gather(*(_fetch_one(cid) for cid in missing))
@@ -4401,7 +4402,7 @@ class Slack:
                 if isinstance(handle, str) and handle:
                     return handle
         except Exception as e:
-            logger.debug(f"Failed to fetch handle for '{user_identifier}' (id={user_id}): {e}")
+            logger.debug(f"Failed to fetch handle for '{user_identifier}' (id={user_id}): {error_text(e)}")
         return None
 
 

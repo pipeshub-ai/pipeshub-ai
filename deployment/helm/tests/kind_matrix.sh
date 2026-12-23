@@ -39,7 +39,7 @@ run_vars() {
   KUBECTL=(kubectl --context "$CONTEXT" -n "$NAMESPACE")
 }
 
-envv() { grep -E "^$1=" "$WORK/stack.env" | head -1 | cut -d= -f2-; }
+envv() { grep -E "^$1=" "$WORK/stack.env" | sed -n 1p | cut -d= -f2-; }
 
 # The profile's stores as chart values (04 §4.1; scripts/e2e_covering_array.py STACKS).
 profile_values() {
