@@ -78,16 +78,20 @@ def test_the_offline_path_has_no_capture_and_no_follow() -> None:
     assert not {S.CAPTURE_ARMED, S.FOLLOWING, S.VERIFIED_PRE, S.DRAINED, S.REVERSE_FOLLOWING} & set(OFFLINE_PATH)
 
 
-def test_flipped_needs_both_stores_switched() -> None:
-    p = Position(Mode.ONLINE, S.VERIFIED_FINAL)
-    for flags in ({}, {"docs_flipped": True}, {"graph_switched": True}):
-        with pytest.raises(IllegalTransition):
+@pytest.mark.parametrize("mode", list(Mode))
+def test_flipped_needs_the_docs_flip_recorded_first_and_then_the_graph_switch(mode) -> None:
+    p = _walk_to(mode, S.VERIFIED_FINAL)
+    for flags in ({}, {"docs_flipped": True}, {"graph_switched": True}, {"docs_flipped": True, "graph_switched": True}):
+        with pytest.raises(IllegalTransition):     # the one-step form never records the commit point
             move(p, S.FLIPPED, **flags)
-    assert move(p, S.FLIPPED, docs_flipped=True, graph_switched=True).state is S.FLIPPED
+    p = move(p, S.VERIFIED_FINAL, docs_flipped=True)
+    with pytest.raises(IllegalTransition):
+        move(p, S.FLIPPED)
+    assert move(p, S.FLIPPED, graph_switched=True).state is S.FLIPPED
 
 
 def test_a_flag_once_set_stays_set() -> None:
-    p = move(Position(Mode.ONLINE, S.VERIFIED_FINAL), S.FLIPPED, docs_flipped=True, graph_switched=True)
+    p = move(_docs_flipped(Mode.ONLINE), S.FLIPPED, graph_switched=True)
     with pytest.raises(IllegalTransition):
         move(p, S.REVERSE_FOLLOWING, docs_flipped=False)
 
@@ -175,8 +179,8 @@ def test_needs_operator_holds_until_resumed_to_the_recorded_state() -> None:
     assert move(p, S.DRAINED, resume=True) == Position(Mode.ONLINE, S.DRAINED)
     t = move(move(Position(Mode.ONLINE, S.FROZEN), S.THAWING), S.NEEDS_OPERATOR)
     assert move(t, S.THAWING, resume=True).state is S.THAWING          # a blocked thaw resumes as a thaw
-    for done in (S.RETIRED, S.CANCELLED):
-        assert not can_move(Position(Mode.ONLINE, done), S.NEEDS_OPERATOR)
+    for done in (Position(Mode.ONLINE, S.RETIRED, docs_flipped=True, graph_switched=True), Position(Mode.ONLINE, S.CANCELLED)):
+        assert not can_move(done, S.NEEDS_OPERATOR)
 
 
 def test_a_blocked_run_is_reset_only_where_reset_is_allowed() -> None:
@@ -209,7 +213,32 @@ _FORBIDDEN = {
     "planned -> capture_armed setting graph_switched": (lambda: _walk_to(Mode.ONLINE, S.PLANNED), S.CAPTURE_ARMED, {"graph_switched": True}),
     "planned -> cancelled setting docs_flipped": (lambda: _walk_to(Mode.ONLINE, S.PLANNED), S.CANCELLED, {"docs_flipped": True}),
     "offline fenced -> cancelled": (lambda: _walk_to(Mode.OFFLINE, S.FENCED), S.CANCELLED, {}),
+    "verified_final -> flipped setting both flags": (lambda: _walk_to(Mode.ONLINE, S.VERIFIED_FINAL), S.FLIPPED,
+                                                     {"docs_flipped": True, "graph_switched": True}),
 }
+
+
+# Positions no run can be in: a row rebuilt into one is refused at once, not left as a run with no way out.
+_INCONSISTENT = {
+    "blocked without the state it stopped in": {"mode": Mode.ONLINE, "state": S.NEEDS_OPERATOR},
+    "blocked_at outside needs_operator": {"mode": Mode.ONLINE, "state": S.BULK, "blocked_at": S.BULK},
+    "blocked at a terminal state": {"mode": Mode.ONLINE, "state": S.NEEDS_OPERATOR, "blocked_at": S.CANCELLED},
+    "docs flipped before the window": {"mode": Mode.ONLINE, "state": S.BULK, "docs_flipped": True},
+    "blocked before the window with docs flipped": {"mode": Mode.ONLINE, "state": S.NEEDS_OPERATOR, "blocked_at": S.BULK, "docs_flipped": True},
+    "graph switched without the docs flip": {"mode": Mode.ONLINE, "state": S.FLIPPED, "graph_switched": True},
+    "flipped without the flags": {"mode": Mode.ONLINE, "state": S.FLIPPED},
+    "retired without the flags": {"mode": Mode.OFFLINE, "state": S.RETIRED},
+    "graph switched in the window": {"mode": Mode.ONLINE, "state": S.FENCED, "docs_flipped": True, "graph_switched": True},
+    "cancelled after the docs flip": {"mode": Mode.OFFLINE, "state": S.CANCELLED, "docs_flipped": True},
+    "a state of the other mode": {"mode": Mode.OFFLINE, "state": S.DRAINED},
+    "offline thawing": {"mode": Mode.OFFLINE, "state": S.THAWING},
+}
+
+
+@pytest.mark.parametrize("label", sorted(_INCONSISTENT))
+def test_a_position_no_run_can_be_in_is_refused_when_built(label) -> None:
+    with pytest.raises(ValueError, match="no run can be"):
+        Position(**_INCONSISTENT[label])
 
 
 @pytest.mark.parametrize("label", sorted(_FORBIDDEN))
@@ -224,7 +253,7 @@ _STEPS = {
     Mode.ONLINE: """
         planned => capture_armed;  capture_armed => bulk;  bulk => following;  following => verified_pre;  verified_pre => frozen
         frozen => fenced;  fenced => drained;  drained => verified_final
-        verified_final => verified_final/D;  verified_final => flipped/DG
+        verified_final => verified_final/D
         frozen => thawing;  fenced => thawing;  drained => thawing;  verified_final => thawing;  thawing => following
         planned => cancelled;  capture_armed => cancelled;  bulk => cancelled;  following => cancelled;  verified_pre => cancelled
         verified_final/D => fenced/D;  fenced/D => fenced/D;  drained/D => fenced/D
@@ -232,7 +261,7 @@ _STEPS = {
         flipped/DG => reverse_following/DG;  reverse_following/DG => retired/DG""",
     Mode.OFFLINE: """
         planned => frozen;  frozen => fenced;  fenced => bulk;  bulk => verified_final
-        verified_final => verified_final/D;  verified_final => flipped/DG
+        verified_final => verified_final/D
         planned => cancelled
         verified_final/D => fenced/D;  fenced/D => fenced/D;  bulk/D => fenced/D
         fenced/D => bulk/D;  bulk/D => verified_final/D;  verified_final/D => flipped/DG

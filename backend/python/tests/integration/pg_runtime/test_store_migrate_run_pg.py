@@ -95,10 +95,15 @@ async def test_without_a_running_run_attach_needs_a_plan(stores) -> None:
         await stores().attach("install")
 
 
-async def _alive(url: str, pid: int) -> bool:
+async def _alive(url: str, pid: int, wait: float = 2.0) -> bool:
+    """Whether backend ``pid`` is still there after up to ``wait`` seconds: a closed socket ends its backend a moment later."""
     con = await asyncpg.connect(asyncpg_url(url))
     try:
-        return await con.fetchval("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)", pid)
+        for _ in range(int(wait / 0.05)):
+            if not await con.fetchval("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)", pid):
+                return False
+            await asyncio.sleep(0.05)
+        return True
     finally:
         await con.close()
 
