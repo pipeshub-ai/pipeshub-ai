@@ -136,6 +136,7 @@ import {
 } from '../adapters/harness-record-access';
 import { controlPlaneEventBroker } from '../../agent-harness/adapters/messaging/control-plane-event-broker';
 import { harnessRedisProvider } from '../../agent-harness/adapters/redis/harness-redis';
+import { NoRedisProvider } from '../../../libs/services/redis/noRedisProvider';
 import { configurationCipher } from '../../agent-harness/adapters/configuration/encrypted-config-document-store';
 import { ProjectServiceAccessAdapter } from '../../projects/services/project-access.adapter';
 import { resolveCallerTeamIds } from '../../projects/utils/team-membership';
@@ -264,8 +265,11 @@ export class EnterpriseSearchAgentContainer {
               ACTIVITY_LIVE_CHANNEL,
             )
           : null;
+      // Without a Redis server there is nothing in it to erase, and asking it would fail the erasure for ever. A
+      // configured Redis that is down still fails the step, so the erasure is retried.
+      const redisToErase = redis instanceof NoRedisProvider ? null : redis;
       const liveStreams: LiveBusEraser | null =
-        liveBus !== null && activityBus !== null
+        redisToErase !== null && liveBus !== null && activityBus !== null
           ? {
               erase: async (runIds) =>
                 (await liveBus.erase(runIds)) +
@@ -522,7 +526,9 @@ export class EnterpriseSearchAgentContainer {
               ? { signInRelay: new RedisEngineSignInRelay(redis) }
               : {}),
           }),
-          ...(redis !== null ? { orgRedis: new RedisOrgEraser(redis) } : {}),
+          ...(redisToErase !== null
+            ? { orgRedis: new RedisOrgEraser(redisToErase) }
+            : {}),
           orgDeletedAnnouncer: createOrgDeletedAnnouncer(),
         },
       });

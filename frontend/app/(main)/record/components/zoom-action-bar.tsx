@@ -100,7 +100,7 @@ export function ZoomActionBar({
           weight="medium"
           style={{
             color: 'var(--gray-11)',
-            fontSize: '11px',
+            fontSize: '12px',
             lineHeight: 1,
             letterSpacing: '0.02em',
           }}

@@ -392,7 +392,7 @@ consumer's or the boot job's OrgContext. So every line of a run, the connector's
 | Event | Level | Fields |
 | --- | --- | --- |
 | `sync_run.start` | INFO | `sync_type` (`full`, `incremental`) |
-| `sync_run.end` | INFO; WARNING for `partial` or a lost lease; a failure at its class's level | `sync_type`, `duration_ms`, `outcome`, `reason`, `full_sync_cut_short=true` when the next sync runs in full, the run's counts and `backoff_wait_ms` (below); on failure the `log_failure` fields |
+| `sync_run.end` | INFO; WARNING for `partial`, for `parts_failed` or a lost lease; a failure at its class's level, except an incomplete sync (below) | `sync_type`, `duration_ms`, `outcome`, `reason`, `full_sync_cut_short=true` when the next sync runs in full, the run's counts and `backoff_wait_ms` (below); on failure the `log_failure` fields |
 | `sync_run.refused` | INFO | `reason` (the admission) |
 | `sync_run.superseded` | WARNING | `outcome=failure`: the run's heartbeat found the connector no longer its own (another run started, or another process marked this one failed after it showed no progress for the stale window). The run stops and writes no status |
 | `sync_run.start_failed` | the failure's level | the `log_failure` fields |
@@ -407,6 +407,14 @@ A run that went on past parts of the source it could not read fails with the cla
 when the call site passes it, and is `unavailable` when the call site says the source's answer failed or came back cut),
 or `internal` once a part failed in our own code or was given a reason with neither. Only
 `internal` is an ERROR. SharePoint's `SyncHealth` does this.
+The line for one skipped part (a folder, a user, an item) is written with `log_skipped_part` (`log_skipped_failure` for an event line): a WARNING, or an ERROR with
+its stack when the cause is a bug in our own code. The run's `sync_run.end` counts them in `parts_failed`, and is a WARNING
+when there are any, so a connector that skips the same part on every run shows it there.
+A connector's own "incomplete" error (a type whose name contains `Incomplete`, such as `IncompleteSyncError`), when it
+did not stamp a class and its class would otherwise be an ERROR, is a WARNING until the third failed run in a row
+(`MAIL_AFTER_FAILED_SYNCS`, when the owner is mailed), then an ERROR. If the count cannot be read, it is an ERROR. One
+whose class is already below ERROR (an unstamped timeout, say) keeps that level however many runs fail. `task.failed`
+for the same exception is DEBUG at either level.
 
 Counts on `sync_run.end`, each left out when 0. Unlike `agent_turn.end`, which prints its zero counts, a sync line stays
 short: a count that is absent is 0.
@@ -1103,8 +1111,8 @@ access line has `client_ip` and the same `request_id`.
 | `auth.sign_in` | `success`, `partial` (a step passed, more required), `failure` | `unknown_user`, `bad_password`, `no_password`, `bad_otp`, `no_otp`, `otp_expired`, `otp_already_used`, `locked`, `account_disabled`, `service_account`, `account_changed`, `method_not_allowed`, `captcha_failed`, `no_session`, `session_expired`, `sso_token_invalid`, `sso_token_expired`, `sso_wrong_tenant`, `sso_no_email`, `sso_email_mismatch`, `no_account`, `account_removed` | yes |
 | `auth.account.lock` | `success`, `reason=too_many_attempts` | | `password`, `otp` |
 | `auth.account.unlock` | `success`, `reason=block_expired` or `admin`; `target` = the account | | |
-| `auth.otp.send` | `success`, `failure` | `unknown_user`, `locked` | `otp` |
-| `auth.password_reset.request` | `success`, `failure` | `unknown_user`, `captcha_failed` | |
+| `auth.otp.send` | `success`, `failure` | `unknown_user`, `locked`, `account_disabled` | `otp` |
+| `auth.password_reset.request` | `success`, `failure` | `unknown_user`, `captcha_failed`, `account_disabled` | |
 | `auth.password_setup.request` | `success` | | |
 | `auth.password_reset.complete` | `success`, `failure` | `no_token`, `token_invalid`, `token_expired`, `link_used`, `locked`, `unknown_user` | |
 | `auth.password.change` | `success`, `failure` | `bad_current_password`, `captcha_failed`, `locked` | |

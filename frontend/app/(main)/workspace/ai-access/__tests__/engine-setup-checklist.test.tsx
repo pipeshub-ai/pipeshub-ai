@@ -347,6 +347,14 @@ describe('ES-CARD: one card per engine', () => {
     expect(screen.getByTestId('engine-card-opencode').textContent).toContain('Needs: Engine runs, Sandbox isolation');
   });
 
+  it('ES-CARD-5: checks every engine needs are named once, not on each row', async () => {
+    view = { ...view, setup: setupOf({ engine_runs: { state: 'unknown' } }) };
+    renderPage();
+    const rows = await screen.findByTestId('engine-cards');
+    expect(rows.textContent).not.toContain('Needs: ');
+    expect(screen.getAllByText('Needs: Engine runs')).toHaveLength(1);
+  });
+
   it("ES-CARD-3: Claude Code's card explains its own binary and links the admin guide", async () => {
     renderPage();
     await screen.findByTestId('engine-cards');

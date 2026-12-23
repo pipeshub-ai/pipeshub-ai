@@ -59,13 +59,7 @@ export default function PasswordResetSuccess({ joining = false }: { joining?: bo
 
       <Button
         size="3"
-        style={{
-          width: '100%',
-          backgroundColor: 'var(--accent-9)',
-          color: 'white',
-          fontWeight: 500,
-          cursor: 'pointer',
-        }}
+        style={{ width: '100%', fontWeight: 500 }}
         onClick={() => router.push('/login')}
       >
         Sign In
