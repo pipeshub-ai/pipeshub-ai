@@ -411,12 +411,12 @@ async def link_record_people(
     now = get_epoch_timestamp_in_ms()
     for link in links:
         if len(edges) >= MAX_LINKED_PEOPLE:
-            logger.info("Record %s names more than %d people; linking the first", record.id, MAX_LINKED_PEOPLE)
+            logger.debug("Record %s names more than %d people; linking the first", record.id, MAX_LINKED_PEOPLE)
             break
         if not any(resolver.identity(link)):
             continue
         if not resolver.known(link) and resolver.lookups >= MAX_PERSON_LOOKUPS:
-            logger.info("Record %s names more than %d people; looked up the first", record.id, MAX_PERSON_LOOKUPS)
+            logger.debug("Record %s names more than %d people; looked up the first", record.id, MAX_PERSON_LOOKUPS)
             break
         target = await resolver.resolve(link)
         if target is None or (*target, link.edge_type.value) in seen:

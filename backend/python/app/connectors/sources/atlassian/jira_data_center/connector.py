@@ -3825,7 +3825,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
     def _note_work_field_ids(self, fields_list: list[Any]) -> None:
         self._work_field_ids = work_field_ids(fields_list)
-        self.logger.info(
+        self.logger.debug(
             "Jira work fields: sprint %s, story points %s",
             list(self._work_field_ids.sprint) or "none", list(self._work_field_ids.story_points) or "none",
         )

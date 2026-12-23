@@ -1449,7 +1449,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             )
             groups.append((rg, []))
         await self.data_entities_processor.on_new_record_groups(groups)
-        self.logger.info(f"Synced {len(groups)} stages in {parent_fqn}")
+        self.logger.debug(f"Synced {len(groups)} stages in {parent_fqn}")
 
     async def _save_in_batches(
         self, records: AsyncGenerator[tuple[Record, list[Permission]], None],
@@ -1494,7 +1494,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
         saved = await self._save_in_batches(
             self._process_views_generator(database_name, schema_name, views, known)
         )
-        self.logger.info(f"Synced {saved} views in {schema_key(database_name, schema_name)}")
+        self.logger.debug(f"Synced {saved} views in {schema_key(database_name, schema_name)}")
 
     async def _sync_stage_files(
         self,
@@ -1505,7 +1505,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
     ) -> None:
         stage_fqn = join_qualified_name((database_name, schema_name, stage_name))
         saved = await self._save_in_batches(self._process_stage_files_generator(stage_fqn, files))
-        self.logger.info(f"Synced {saved} files in stage {stage_fqn}")
+        self.logger.debug(f"Synced {saved} files in stage {stage_fqn}")
 
     @staticmethod
     def _split_fqn(fqn: str | None, kind: str) -> tuple[str, str, str]:

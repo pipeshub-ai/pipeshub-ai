@@ -615,7 +615,7 @@ class TestReindexRecords:
     @pytest.mark.asyncio
     async def test_exception_is_raised(self):
         conn = _make_connector()
-        conn.logger.info = MagicMock(side_effect=Exception("boom"))
+        conn.logger.debug = MagicMock(side_effect=Exception("boom"))
         with pytest.raises(Exception):
             await conn.reindex_records([_make_webpage_record()])
 

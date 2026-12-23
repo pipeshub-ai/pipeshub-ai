@@ -528,7 +528,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
         """
         Fetches all users from BookStack, transforms them into AppUser objects,
         """
-        self.logger.info("Starting BookStack user sync...")
+        self.logger.debug("Starting BookStack user sync...")
         # Whether every page was read is left in self._user_list_read.
         all_bookstack_users, self._user_list_read = await self._read_listing(self.data_source.list_users, "users")
 
@@ -536,7 +536,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             self.logger.warning("No users found in BookStack instance.")
             return []
 
-        self.logger.info(f"Successfully fetched {len(all_bookstack_users)} users from BookStack.")
+        self.logger.debug(f"Successfully fetched {len(all_bookstack_users)} users from BookStack.")
 
         # 1. Convert the raw user data to the standardized AppUser format
         app_users = self._get_app_users(all_bookstack_users)

@@ -1635,7 +1635,7 @@ class LocalFsConnector(BaseConnector):
         # the desktop's ordering while still batching runs of the same kind.
         prev_kind: Optional[str] = None
 
-        self.logger.info("Local FS: applying batch of %d event(s)", len(events))
+        self.logger.debug("Local FS: applying batch of %d event(s)", len(events))
         for event in events:
             event_type = event.type.strip().upper()
             rel_path = self._normalize_event_rel_path(event.path)

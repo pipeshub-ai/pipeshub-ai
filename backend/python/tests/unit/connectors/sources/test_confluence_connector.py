@@ -3019,7 +3019,7 @@ class TestReindexRecords:
         c.data_source = MagicMock()
         c._check_and_fetch_updated_record = AsyncMock(side_effect=GoneAtSource())
         await c.reindex_records([MagicMock(external_record_id="p1"), MagicMock(external_record_id="p2")])
-        line = logged_line(caplog.records, logging.INFO, "Confluence no longer has")
+        line = logged_line(caplog.records, logging.DEBUG, "Confluence no longer has")
         assert log_record_fields(line)["records_gone"] == 2
         logged_line(caplog.records, logging.DEBUG, "Not re-indexing p1")
         c.data_entities_processor.reindex_existing_records.assert_not_awaited()

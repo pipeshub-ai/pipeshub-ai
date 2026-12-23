@@ -4034,7 +4034,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         try:
             org_id = self.data_entities_processor.org_id
 
-            self.logger.info(f"Checking {len(records)} GROUP_MAIL records at source")
+            self.logger.debug(f"Checking {len(records)} GROUP_MAIL records at source")
 
             for record in records:
                 try:
@@ -4048,7 +4048,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     log_skipped_part(self.logger, e, f"Error checking GROUP_MAIL record {record.id} at source: {e}")
                     continue
 
-            self.logger.info(f"Completed GROUP_MAIL source check: {len(updated_records_with_permissions)} updated, {len(non_updated_records)} unchanged")
+            self.logger.debug(f"Completed GROUP_MAIL source check: {len(updated_records_with_permissions)} updated, {len(non_updated_records)} unchanged")
 
         except Exception as e:
             self.logger.error(f"Error reindexing GROUP_MAIL records: {e}")

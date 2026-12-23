@@ -7378,9 +7378,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         
         # Persist the mime type updates to database
         if records_to_fix:
-            self.logger.info(f"Updating {len(records_to_fix)} legacy records to application/blocks mime type")
+            self.logger.debug(f"Updating {len(records_to_fix)} legacy records to application/blocks mime type")
             await self.data_entities_processor.batch_upsert_records(records_to_fix)
-            self.logger.info(f"Successfully updated mime types for {len(records_to_fix)} records")
+            self.logger.debug(f"Successfully updated mime types for {len(records_to_fix)} records")
         
         return records_to_fix, records_ok
     
