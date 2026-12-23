@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import ConfigConflict
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.services.cache.invalidation_hooks import (
     notify_kb_records_changed,
@@ -159,12 +159,10 @@ async def has_permission_beside(graph: Any, user_key: str, app_id: str, transact
 
 
 async def _give_back_item(
-    graph: Any, org_id: str, user_key: str, heir_key: str, doc: dict[str, Any], item: dict[str, Any],  # noqa: ANN401
-) -> bool:
+    graph: Any, user_key: str, heir_key: str, doc: dict[str, Any], item: dict[str, Any],  # noqa: ANN401
+) -> None:
     """The item is the user's again, and the heir holds on it what they held before the hand-over."""
     collection, key = item["c"], str(item["id"])
-    if collection == _APPS and doc.get("orgId") != org_id:
-        return False
     now = get_epoch_timestamp_in_ms()
     # A new save, as the hand-over was: an edit read while the heir held it is refused.
     held = int(doc.get("updatedAtTimestamp") or 0)
@@ -204,13 +202,18 @@ async def _give_back_item(
             await tx_store.batch_delete_edges([edge(heir_key)], _MEMBERSHIP)
 
     await GraphDataStore(graph.logger, graph).execute_idempotent_in_transaction(write, explicit=True)
-    return True
 
 
 async def _give_back_items(
     graph: Any, org_id: str, user_key: str, record: dict[str, Any],  # noqa: ANN401
 ) -> int:
     heir_key, heir_user_id = str(record["heirKey"]), record.get("heirUserId")
+    # Asked for by organization, as the hand-over does: a record cannot reach another organization's collection.
+    kbs = {
+        str(kb.get("id") or kb.get("_key")): kb for kb in await graph.get_nodes_by_filters(
+            _APPS, {"orgId": org_id, "type": Connectors.KNOWLEDGE_BASE.value, "createdBy": heir_user_id}, raise_on_error=True,
+        )
+    } if heir_user_id else {}
     given = 0
     for item in record.get("items") or []:
         collection, key = item.get("c"), item.get("id")
@@ -219,11 +222,12 @@ async def _give_back_items(
         if collection == _TEAMS:
             given += await _give_back_team(graph, org_id, heir_key, heir_user_id, item)
             continue
-        doc = await graph.get_document(key, collection, raise_on_error=True)
+        doc = kbs.get(key) if collection == _APPS else await graph.get_document(key, collection, raise_on_error=True)
         held_by = heir_user_id if collection == _APPS else heir_key
         if not doc or doc.get("isDeleted") or doc.get("createdBy") != held_by or doc.get("updatedAtTimestamp") != item.get("at"):
             continue
-        given += await _give_back_item(graph, org_id, user_key, heir_key, doc, item)
+        await _give_back_item(graph, user_key, heir_key, doc, item)
+        given += 1
     return given
 
 
