@@ -10,7 +10,6 @@ import { Box, Dialog, Flex, IconButton, Text, TextField, VisuallyHidden } from '
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useCommandStore } from '@/lib/store/command-store';
-import { useToastStore } from '@/lib/store/toast-store';
 import { isRequestCancelledError } from '@/lib/api/api-error';
 import { groupConversationsByTime, getNonEmptyGroups } from '@/chat/sidebar/time-group';
 import { useLocalDay } from '@/lib/hooks/use-local-day';
@@ -89,6 +88,17 @@ function isAbortOrCancelError(err: unknown): boolean {
   );
 }
 
+/** One sentence where the chats would be: there are none, or they could not be read. */
+function ListNote({ failed, children }: { failed?: boolean; children: React.ReactNode }) {
+  return (
+    <Flex align="center" justify="center" style={{ padding: 'var(--space-6)' }}>
+      <Text size="2" role={failed ? 'alert' : undefined} style={{ color: failed ? 'var(--red-11)' : 'var(--slate-a11)' }}>
+        {children}
+      </Text>
+    </Flex>
+  );
+}
+
 // ── Main component ──
 
 interface ChatSearchProps {
@@ -116,13 +126,14 @@ export function ChatSearch({ open, onClose, initialQuery = '', onSelectConversat
   const inputRef = useRef<HTMLInputElement>(null);
   /** What had focus before the dialog opened, so closing it can return focus there. */
   const openerRef = useRef<HTMLElement | null>(null);
-  const addToast = useToastStore((s) => s.addToast);
 
   const [searchQuery, setSearchQuery] = useState('');
 
   const [browseConversations, setBrowseConversations] = useState<Conversation[]>([]);
   const [searchResults, setSearchResults] = useState<Conversation[]>([]);
   const [conversationsLoading, setConversationsLoading] = useState(false);
+  /** The last request failed: said in the list, which then must not say there is nothing. */
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const dispatch = useCommandStore((s) => s.dispatch);
 
@@ -151,6 +162,7 @@ export function ChatSearch({ open, onClose, initialQuery = '', onSelectConversat
 
     const ac = new AbortController();
     setConversationsLoading(true);
+    setLoadFailed(false);
 
     (async () => {
       try {
@@ -159,14 +171,14 @@ export function ChatSearch({ open, onClose, initialQuery = '', onSelectConversat
             source: 'shared',
             ...(isSearch ? { search: q } : {}),
             signal: ac.signal,
-            // This dialog shows its own error toast with the approved copy.
+            // This dialog says it in its list, with the approved copy.
             suppressErrorToast: true,
           }),
           ChatApi.fetchConversations(1, OVERLAY_CONVERSATIONS_LIMIT, {
             source: 'owned',
             ...(isSearch ? { search: q } : {}),
             signal: ac.signal,
-            // This dialog shows its own error toast with the approved copy.
+            // This dialog says it in its list, with the approved copy.
             suppressErrorToast: true,
           }),
         ]);
@@ -180,12 +192,7 @@ export function ChatSearch({ open, onClose, initialQuery = '', onSelectConversat
       } catch (err: unknown) {
         // The API client rejects an aborted request with its own error, not an AbortError.
         if (ac.signal.aborted || isAbortOrCancelError(err) || isRequestCancelledError(err)) return;
-        addToast({
-          variant: 'error',
-          title: t('message.error'),
-          // The approved sentence, not the transport's message (which is technical).
-          description: isSearch ? t('nav.searchChatsFailed') : t('nav.loadChatsFailed'),
-        });
+        setLoadFailed(true);
         if (isSearch) setSearchResults([]);
       } finally {
         // An aborted run was replaced by a newer one that is still loading: it owns the flag now.
@@ -194,7 +201,7 @@ export function ChatSearch({ open, onClose, initialQuery = '', onSelectConversat
     })();
 
     return () => ac.abort();
-  }, [open, debouncedQuery, addToast, t]);
+  }, [open, debouncedQuery]);
 
 
   // Remember the opener before Radix moves focus into the dialog (layout effects run
@@ -396,11 +403,9 @@ export function ChatSearch({ open, onClose, initialQuery = '', onSelectConversat
                   ))}
                 </Flex>
               ) : (
-                <Flex align="center" justify="center" style={{ padding: 'var(--space-6)' }}>
-                  <Text size="2" style={{ color: 'var(--slate-a11)' }}>
-                    {t('message.noResults')}
-                  </Text>
-                </Flex>
+                <ListNote failed={loadFailed}>
+                  {loadFailed ? t('nav.searchChatsFailed') : t('message.noResults')}
+                </ListNote>
               )
             ) : showBrowseSkeleton ? (
               <ListSkeleton
@@ -410,6 +415,7 @@ export function ChatSearch({ open, onClose, initialQuery = '', onSelectConversat
               />
             ) : (
               <Flex direction="column" gap="5">
+                {loadFailed && <ListNote failed>{t('nav.loadChatsFailed')}</ListNote>}
                 {timeGroups.map(([groupKey, groupConversations]) => (
                   <Flex key={groupKey} direction="column" gap="3">
                     <Text
@@ -434,13 +440,7 @@ export function ChatSearch({ open, onClose, initialQuery = '', onSelectConversat
                   </Flex>
                 ))}
 
-                {timeGroups.length === 0 && (
-                  <Flex align="center" justify="center" style={{ padding: 'var(--space-6)' }}>
-                    <Text size="2" style={{ color: 'var(--slate-a11)' }}>
-                      {t('chat.noChatsYet')}
-                    </Text>
-                  </Flex>
-                )}
+                {timeGroups.length === 0 && !loadFailed && <ListNote>{t('chat.noChatsYet')}</ListNote>}
               </Flex>
             )}
           </Box>

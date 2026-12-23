@@ -66,7 +66,8 @@ export function ChatTopBar({
         right: 0,
         height: phone ? CHAT_TOP_BAR_PHONE_HEIGHT : CHAT_TOP_BAR_HEIGHT,
         paddingLeft: phone || clearNavButton ? NAV_BUTTON_INSET : 'var(--space-3)',
-        paddingRight: phone ? 'var(--space-1)' : 'var(--space-3)',
+        // 8px, as the 24px controls sit 8px from the top of the 40px bar: an even corner.
+        paddingRight: phone ? 'var(--space-1)' : 'var(--space-2)',
         boxSizing: 'border-box',
         zIndex: 20,
         // Chrome, not a container: the chat scrolls beneath it, so only the controls take a pointer.

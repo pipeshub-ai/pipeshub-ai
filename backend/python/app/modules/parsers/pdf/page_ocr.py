@@ -32,6 +32,7 @@ from app.modules.parsers.pdf.opencv_layout_analyzer import (
 from app.modules.parsers.pdf.pdf_inspection import (
     TextlessScan,
     extract_pages,
+    has_scanned_page,
     textless_pages,
 )
 from app.modules.pipeline.ai_mode import indexing_mode
@@ -306,6 +307,33 @@ class PageOcrPlan:
         )
 
 
+def _raise_or_contain(error: Exception, logger: logging.Logger) -> None:
+    """A failed look for pages to read: raised when the record is to be tried again, otherwise logged."""
+    if must_propagate(error) or worker_deaths.is_retrying_death(error):
+        raise error
+    if isinstance(error, MemoryError):
+        governor = parse_pool._State.governor
+        if governor is not None:
+            governor.report_memory_incident("page_ocr_detection")
+    logger.warning("Could not look for pages without a text layer: %s", type(error).__name__)
+
+
+async def needs_page_ocr_for_a_scan(content: bytes, logger: logging.Logger) -> bool:
+    """Whether a text PDF holds a scanned page, which only the layout parser reads (``plan_page_ocr``).
+
+    False when page OCR is turned off, and when the look fails: the file then takes the route it had.
+    """
+    if page_ocr_max_pages() <= 0 or not content:
+        return False
+    try:
+        return await parse_pool.submit(
+            has_scanned_page, content, label="page-ocr-route", size=len(content), kind=ParseKind.INSPECT,
+        )
+    except Exception as e:
+        _raise_or_contain(e, logger)
+        return False
+
+
 async def plan_page_ocr(
     source: bytes | SpoolHandle,
     config: ConfigurationService,
@@ -332,13 +360,7 @@ async def plan_page_ocr(
             cap, label="page-ocr-detect", size=size, kind=ParseKind.INSPECT,
         )
     except Exception as e:
-        if must_propagate(e) or worker_deaths.is_retrying_death(e):
-            raise
-        if isinstance(e, MemoryError):
-            governor = parse_pool._State.governor
-            if governor is not None:
-                governor.report_memory_incident("page_ocr_detection")
-        logger.warning("Could not look for pages without a text layer: %s", type(e).__name__)
+        _raise_or_contain(e, logger)
         return PageOcrPlan(empty, None, logger, detection_failed=True)
     if not scan.counted:
         logger.warning("Could not count the characters of the pages, so pages without a text layer were not looked for")

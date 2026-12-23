@@ -109,6 +109,7 @@ from app.sources.client.confluence.confluence import (
 from app.sources.client.http.http_retry import call_with_retry
 from app.sources.external.confluence.confluence import ConfluenceDataSource
 from app.utils.api_call import ApiCallError
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 
 # How far back each incremental sync re-reads before its checkpoint. CQL reads dates
@@ -444,103 +445,94 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
         4. Blogposts per space (inherit from space)
         """
         self._sync_read_incomplete = False
-        try:
-            org_id = self.data_entities_processor.org_id
-            self.logger.info(
-                f"▶️ Confluence DC Personal connector {self.connector_id}: run_sync starting for org {org_id}"
-            )
+        org_id = self.data_entities_processor.org_id
+        self.logger.info(
+            f"▶️ Confluence DC Personal connector {self.connector_id}: run_sync starting for org {org_id}"
+        )
 
-            # Ensure client is initialized
-            if not self.external_client or not self.data_source:
-                if not await self.init():
-                    raise RuntimeError(
-                        f"Confluence Data Center Personal connector {self.connector_id} init failed"
-                    )
+        # Ensure client is initialized
+        if not self.external_client or not self.data_source:
+            if not await self.init():
+                raise RuntimeError(
+                    f"Confluence Data Center Personal connector {self.connector_id} init failed"
+                )
 
-            # Force fresh ConnectorGroup permission on each run (Jira DC Personal pattern)
-            self._connector_group_permission = None
+        # Force fresh ConnectorGroup permission on each run (Jira DC Personal pattern)
+        self._connector_group_permission = None
 
-            # Resolve creator email
-            if not self.creator_email and self.created_by:
-                try:
-                    creator = await self.data_entities_processor.get_user_by_user_id(
-                        self.created_by, org_id=org_id
-                    )
-                    if creator and getattr(creator, "email", None):
-                        self.creator_email = creator.email
-                except Exception as e:
-                    self.logger.warning(
-                        "Confluence DC Personal connector %s: could not resolve creator "
-                        "email for created_by %s: %s",
-                        self.connector_id,
-                        self.created_by,
-                        e,
-                    )
-
-            if not self.creator_email:
+        # Resolve creator email
+        if not self.creator_email and self.created_by:
+            try:
+                creator = await self.data_entities_processor.get_user_by_user_id(
+                    self.created_by, org_id=org_id
+                )
+                if creator and getattr(creator, "email", None):
+                    self.creator_email = creator.email
+            except Exception as e:
                 self.logger.warning(
-                    "Confluence DC Personal connector %s: no creator email — "
-                    "spaces will sync without user permissions",
+                    "Confluence DC Personal connector %s: could not resolve creator "
+                    "email for created_by %s: %s",
                     self.connector_id,
-                )
-            else:
-                self.logger.info(
-                    "Confluence DC Personal connector %s: creator_email=%s",
-                    self.connector_id,
-                    self.creator_email,
+                    self.created_by,
+                    e,
                 )
 
-            # Ensure ConnectorGroup permission
-            await self.ensure_creator_user_app_relation()
-
-            # Load sync and indexing filters
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service,
-                "confluencedatacenter",
+        if not self.creator_email:
+            self.logger.warning(
+                "Confluence DC Personal connector %s: no creator email — "
+                "spaces will sync without user permissions",
                 self.connector_id,
-                self.logger,
             )
+        else:
             self.logger.info(
-                "Confluence DC Personal connector %s: filters loaded (sync_keys=%s, indexing_keys=%s)",
+                "Confluence DC Personal connector %s: creator_email=%s",
                 self.connector_id,
-                list((self.sync_filters or {}).keys()),
-                list((self.indexing_filters or {}).keys()),
+                self.creator_email,
             )
 
-            # Sync spaces (simplified - no permission API calls)
-            spaces = await self._sync_spaces()
-            self.logger.info(
-                "Confluence DC Personal connector %s: %s space record groups prepared for sync",
-                self.connector_id,
-                len(spaces),
-            )
+        # Ensure ConnectorGroup permission
+        await self.ensure_creator_user_app_relation()
 
-            await self._remove_spaces_out_of_scope(spaces)
+        # Load sync and indexing filters
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service,
+            "confluencedatacenter",
+            self.connector_id,
+            self.logger,
+        )
+        self.logger.info(
+            "Confluence DC Personal connector %s: filters loaded (sync_keys=%s, indexing_keys=%s)",
+            self.connector_id,
+            list((self.sync_filters or {}).keys()),
+            list((self.indexing_filters or {}).keys()),
+        )
 
-            # Sync content per space; each type's sync also removes what left the space
-            for space in spaces:
-                space_key = space.short_name
+        # Sync spaces (simplified - no permission API calls)
+        spaces = await self._sync_spaces()
+        self.logger.info(
+            "Confluence DC Personal connector %s: %s space record groups prepared for sync",
+            self.connector_id,
+            len(spaces),
+        )
 
-                # Pages
-                self.logger.info(f"Syncing pages for space: {space.name} ({space_key})")
-                await self._sync_content(space_key, RecordType.CONFLUENCE_PAGE, space=space)
+        await self._remove_spaces_out_of_scope(spaces)
 
-                # Blogposts
-                self.logger.info(f"Syncing blogposts for space: {space.name} ({space_key})")
-                await self._sync_content(space_key, RecordType.CONFLUENCE_BLOGPOST, space=space)
+        # Sync content per space; each type's sync also removes what left the space
+        for space in spaces:
+            space_key = space.short_name
 
-            self.logger.info(
-                "✅ Confluence DC Personal connector %s sync completed",
-                self.connector_id,
-            )
+            # Pages
+            self.logger.info(f"Syncing pages for space: {space.name} ({space_key})")
+            await self._sync_content(space_key, RecordType.CONFLUENCE_PAGE, space=space)
 
-        except Exception as e:
-            self.logger.error(
-                "Error during Confluence DC Personal sync: %s",
-                e,
-                exc_info=True
-            )
-            raise
+            # Blogposts
+            self.logger.info(f"Syncing blogposts for space: {space.name} ({space_key})")
+            await self._sync_content(space_key, RecordType.CONFLUENCE_BLOGPOST, space=space)
+
+        self.logger.info(
+            "✅ Confluence DC Personal connector %s sync completed",
+            self.connector_id,
+        )
 
     async def _sync_spaces(self) -> list[RecordGroup]:
         """
@@ -600,20 +592,20 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
 
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.error(f"❌ Failed to fetch spaces: {response.status if response else 'No response'}")
+                    self.logger.warning(f"❌ Failed to fetch spaces: {response.status if response else 'No response'}")
                     break
 
                 response_data = response.json()
                 page = read_page(response_data)
                 if page is None:
-                    self.logger.error("A page of the space listing was not read in full; no space is removed this sync")
+                    self.logger.warning("A page of the space listing was not read in full; no space is removed this sync")
                     break
                 spaces_data = page.results
                 listed_count = len(spaces_data)
                 page_space_ids = {str(s.get("id")) for s in spaces_data}
                 if spaces_data and page_space_ids <= listed_space_ids:
                     # The same page again: the offset is being ignored, so the rest can't be read.
-                    self.logger.error("The space listing repeated a page; no space is removed this sync")
+                    self.logger.warning("The space listing repeated a page; no space is removed this sync")
                     break
                 listed_space_ids |= page_space_ids
                 self._spaces_listed += listed_count
@@ -667,7 +659,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
 
                     except Exception as space_error:
                         skipped_a_space = True
-                        self.logger.error(f"❌ Failed to process space {space_data.get('name')}: {space_error}")
+                        log_skipped_part(self.logger, space_error, f"❌ Failed to process space {space_data.get('name')}: {space_error}")
                         continue
 
                 # Save batch to database
@@ -691,7 +683,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             return record_groups
 
         except Exception as e:
-            self.logger.error(f"❌ Space sync failed: {e}", exc_info=True)
+            self.logger.debug(f"❌ Space sync failed: {e}", exc_info=True)
             raise
 
     async def _fetch_space_homepage_info(
@@ -796,12 +788,11 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
             return 1
         except Exception as e:
-            self.logger.error(
-                "Failed to backfill homepage %s for space %s: %s",
+            log_skipped_part(
+                self.logger, e, "Failed to backfill homepage %s for space %s: %s",
                 space_homepage_id,
                 space_key,
                 e,
-                exc_info=True,
             )
             await self._note_homepage_unread(space_homepage_id)
             return 0
@@ -995,21 +986,21 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
 
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.error(f"❌ Failed to fetch {content_type}s: {response.status if response else 'No response'}")
+                    self.logger.warning(f"❌ Failed to fetch {content_type}s: {response.status if response else 'No response'}")
                     listing_complete = False
                     break
 
                 response_data = response.json()
                 page = read_page(response_data, listed_item_id)
                 if page is None:
-                    self.logger.error(f"A page of the {content_type} listing of space {space_key} was not read in full")
+                    self.logger.warning(f"A page of the {content_type} listing of space {space_key} was not read in full")
                     listing_complete = False
                     break
                 items_data = page.results
                 page_item_ids = {listed_item_id(i) for i in items_data}
                 if items_data and page_item_ids <= listed_item_ids:
                     # The same page again: the offset is being ignored, so the rest can't be read.
-                    self.logger.error(f"The {content_type} listing of space {space_key} repeated a page")
+                    self.logger.warning(f"The {content_type} listing of space {space_key} repeated a page")
                     listing_complete = False
                     break
                 listed_item_ids |= page_item_ids
@@ -1149,7 +1140,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
 
                                 except Exception as att_error:
                                     # Dropping it would save the page as if it had no such attachment.
-                                    self.logger.error(f"❌ Failed to process attachment: {att_error}")
+                                    self.logger.debug(f"❌ Failed to process attachment: {att_error}")
                                     self._sync_read_incomplete = True
                                     raise ChildrenUnreadable(
                                         f"an attachment of {content_type} {item_title} could not be processed"
@@ -1182,7 +1173,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                             total_comments_synced += comment_count
 
                     except Exception as item_error:
-                        self.logger.error(f"❌ Failed to process {content_type} {item_data.get('title')}: {item_error}")
+                        log_skipped_part(self.logger, item_error, f"❌ Failed to process {content_type} {item_data.get('title')}: {item_error}")
                         failed_items.append((
                             str(item_data.get("id")),
                             str(item_data.get("title")),
@@ -1256,7 +1247,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             return listing_complete
 
         except Exception as e:
-            self.logger.error(f"❌ {content_type.capitalize()} sync failed: {e}", exc_info=True)
+            self.logger.debug(f"❌ {content_type.capitalize()} sync failed: {e}", exc_info=True)
             raise
 
     async def _sync_content_by_ids(self, space: RecordGroup, record_type: RecordType, ids: list[str]) -> bool:
@@ -1353,7 +1344,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             raise
         except Exception as e:
             # One it could not save would read as gone to a full sync, and no later sync would read it again.
-            self.logger.error(f"❌ Failed to fetch attachment file records for comment {comment_id}: {e}")
+            self.logger.debug(f"❌ Failed to fetch attachment file records for comment {comment_id}: {e}")
             self._sync_read_incomplete = True
             raise ChildrenUnreadable(f"the attachments of comment {comment_id} could not be processed") from e
 
@@ -1536,7 +1527,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                     raise
                 except Exception as comment_error:
                     # Dropping it would save the rest as the whole list: the page is synced again by id instead.
-                    self.logger.error(f"❌ Failed to process comment {comment_data.get('id')}: {comment_error}")
+                    self.logger.debug(f"❌ Failed to process comment {comment_data.get('id')}: {comment_error}")
                     self._sync_read_incomplete = True
                     raise ChildrenUnreadable(f"comment {comment_data.get('id')} could not be processed") from comment_error
 
@@ -1547,7 +1538,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
         except ChildrenUnreadable:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Failed to fetch {comment_type} comments for page {page_title}: {e}")
+            self.logger.debug(f"❌ Failed to fetch {comment_type} comments for page {page_title}: {e}")
             self._sync_read_incomplete = True
             raise ChildrenUnreadable(f"the {comment_type} comments of {page_title} could not be read") from e
 
@@ -1716,7 +1707,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                     raise
                 except Exception as child_error:
                     # Dropping it would save the rest as the whole list: the page is synced again by id instead.
-                    self.logger.error(f"❌ Failed to process child comment {child_data.get('id')}: {child_error}")
+                    self.logger.debug(f"❌ Failed to process child comment {child_data.get('id')}: {child_error}")
                     self._sync_read_incomplete = True
                     raise ChildrenUnreadable(f"reply {child_data.get('id')} could not be processed") from child_error
 
@@ -1726,7 +1717,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
         except ChildrenUnreadable:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Failed to fetch children for comment {comment_id}: {e}")
+            self.logger.debug(f"❌ Failed to fetch children for comment {comment_id}: {e}")
             self._sync_read_incomplete = True
             raise ChildrenUnreadable(f"the replies to comment {comment_id} could not be read") from e
 
@@ -1840,7 +1831,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform comment: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform comment: {e}")
             return None
 
     def _construct_web_url(self, links: dict[str, Any], base_url: Optional[str] = None) -> Optional[str]:
@@ -2127,9 +2118,8 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             return None
             
         except Exception as e:
-            self.logger.error(
-                f"Error resolving attachment parent context for {record.external_record_id}: {e}",
-                exc_info=True
+            log_skipped_part(
+                self.logger, e, f"Error resolving attachment parent context for {record.external_record_id}: {e}"
             )
             return None
 
@@ -2203,7 +2193,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             return None
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to extract cursor from URL '{next_url}': {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to extract cursor from URL '{next_url}': {e}")
             return None
 
     def _transform_to_space_record_group(
@@ -2268,7 +2258,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform space: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform space: {e}")
             return None
 
     def _transform_to_webpage_record(
@@ -2428,7 +2418,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform {content_type}: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform {content_type}: {e}")
             return None
 
     def _transform_to_attachment_file_record(
@@ -2584,7 +2574,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform attachment: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform attachment: {e}")
             return None
 
     async def _process_webpage_with_update(
@@ -3020,7 +3010,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             # Update DB and publish updateRecord events for records that changed at source
@@ -3071,7 +3061,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                 return None
 
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_page(
@@ -3124,7 +3114,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             return (webpage_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error fetching page {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching page {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_blogpost(
@@ -3176,7 +3166,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             return (webpage_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error fetching blogpost {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching blogpost {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_comment(
@@ -3268,7 +3258,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             return (comment_record, [])
 
         except Exception as e:
-            self.logger.error(f"Error fetching comment {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching comment {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_attachment(
@@ -3337,7 +3327,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             return (attachment_record, [])
 
         except Exception as e:
-            self.logger.error(f"Error fetching attachment {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching attachment {record.external_record_id}: {e}")
             return None
 
     async def cleanup(self) -> None:
