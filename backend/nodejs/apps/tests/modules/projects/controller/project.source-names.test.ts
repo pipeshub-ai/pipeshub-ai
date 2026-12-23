@@ -430,7 +430,8 @@ describe("a reader's verdicts stand while the access answer holds", () => {
     })
     sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProject() })
     const first = await read(CHEN)
-    expect(first['kb-board']).to.not.have.property('unavailable')
+    // Not answered, so not said to be closed: every source is a stand-in, without `unavailable`.
+    expect(first[standIn('kb-board')]).to.deep.equal({ id: standIn('kb-board'), name: '', nodeType: 'hidden', connector: '' })
     accessCheckBreakers.reset()
     const second = await read(CHEN)
     expect(asked).to.equal(2)

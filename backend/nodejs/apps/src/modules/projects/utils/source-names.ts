@@ -208,6 +208,7 @@ export async function withOpenableSourceNames<P extends WithSources>(
   projects: P[],
 ): Promise<P[]> {
   const idsOf = projects.map(sourceIdsOf);
+  if (idsOf.every((ids) => ids.size === 0)) return projects;
   const { open, closed } = await sourceVerdicts(
     appConfig,
     req,

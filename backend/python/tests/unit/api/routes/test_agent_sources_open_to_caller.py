@@ -150,6 +150,20 @@ def test_access_that_cannot_be_read_refuses_the_save_as_an_outage(client, graph,
     assert not graph.calls_to("begin_transaction")
 
 
+def test_a_save_that_adds_nothing_reads_nothing_to_check_it(client, graph) -> None:
+    _attach(graph, "private", "kb-bob")
+    _attach(graph, "private", "drive-team", '{"records": ["bobs-item"]}')
+    kept = [{"connectorId": "kb-bob"}, {"connectorId": "drive-team", "filters": {"records": ["bobs-item"]}}]
+    reads = ("get_org_apps", "check_access", "get_user_connector_instances")
+    for read in reads:
+        graph.fail(read)
+
+    assert _create(client, [])[0] == 200
+    assert _update(client, "private", kept)[0] == 200
+    assert _update(client, "private", [])[0] == 200
+    assert [read for read in reads if graph.calls_to(read)] == []
+
+
 CLOSED = ["gone", "kb-bob", "drive-bob", "drive-limited"]
 
 

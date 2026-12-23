@@ -1670,10 +1670,12 @@ def _write_hooks(
         return await _agent_document_fields(request, services, org_key, agent_key, body, stored, user_key)
 
     async def not_open(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> tuple[list[str], list[str]]:
+        # Outside the try: trying again does not help a request with no organization or person.
+        user_id, org_id = _get_user_context(request)["userId"], current_org_id()
         try:
             return await sources_not_open_to(
-                services["graph_provider"], incoming, stored_knowledge, _get_user_context(request)["userId"], user_key,
-                current_org_id(), is_admin=is_request_admin(request),
+                services["graph_provider"], incoming, stored_knowledge, user_id, user_key, org_id,
+                is_admin=is_request_admin(request),
             )
         except Exception as e:
             error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
