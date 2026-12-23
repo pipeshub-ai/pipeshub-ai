@@ -7,19 +7,29 @@ export interface EndpointsSource {
 }
 
 /**
+ * Whether the deployment says that it runs no sandbox broker: the variable is
+ * set but empty. Unset says nothing: Python then asks a broker on localhost.
+ */
+export function runsNoSandboxBroker(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return env['SANDBOX_BROKER_BACKEND'] === '';
+}
+
+/**
  * Where the sandbox broker answers: `/services/endpoints` `sandboxBroker.endpoint`
  * (what every Python process reads), else `SANDBOX_BROKER_BACKEND`; null when
- * neither names one, or when the variable is set but empty: the deployment runs
- * no broker, whatever address an earlier version stored. Read on every call, so
- * a moved broker needs no restart. Rejects when the address cannot be read and
- * the variable names none.
+ * neither names one, or when the deployment runs none (`runsNoSandboxBroker`),
+ * whatever address an earlier version stored. Null alone is not "no broker".
+ * Read on every call, so a moved broker needs no restart. Rejects when the
+ * address cannot be read and the variable names none.
  */
 export async function sandboxBrokerEndpoint(
   store: EndpointsSource,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | null> {
+  if (runsNoSandboxBroker(env)) return null;
   const fromEnv = env['SANDBOX_BROKER_BACKEND'];
-  if (fromEnv === '') return null;
   let configured: unknown;
   try {
     const raw = await store.get<string>(configPaths.endpoint);

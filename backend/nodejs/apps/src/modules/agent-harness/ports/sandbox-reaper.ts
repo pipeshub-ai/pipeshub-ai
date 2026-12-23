@@ -1,18 +1,10 @@
 /**
  * The sandbox broker's reap (P5.1 `/v1/reap`), as the run sweeper uses it
  * (E1): every sandbox whose labels include `labels` is removed. Resolves to
- * how many were; rejects when the broker could not be asked, with
- * `SandboxBrokerNotConfigured` when the deployment has none.
+ * how many were; rejects when the broker could not be asked.
  */
 export interface SandboxReaper {
   reap(labels: Readonly<Record<string, string>>): Promise<number>;
-}
-
-export class SandboxBrokerNotConfigured extends Error {
-  constructor() {
-    super('sandbox broker not configured');
-    this.name = 'SandboxBrokerNotConfigured';
-  }
 }
 
 export interface PendingReap {

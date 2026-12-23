@@ -83,12 +83,9 @@ describe('HttpSandboxReaper: reap and session erasure refusals', () => {
 
   it('a reap without a broker or credential is refused before any request', async () => {
     const b = broker({ body: { reaped: 1 } });
-    for (const [endpoint, credential, message] of [
-      [null, 'c', 'sandbox broker not configured'],
-      ['http://broker', null, 'worker credential not provisioned'],
-    ] as const) {
+    for (const [endpoint, credential] of [[null, 'c'], ['http://broker', null]] as const) {
       const error = await rejection(reaper(b.fetchImpl, endpoint, credential).reap({ run: 'r1' }));
-      expect(error.message).to.equal(message);
+      expect(error.message).to.equal('sandbox broker not configured');
     }
     expect(b.calls).to.deep.equal([]);
   });

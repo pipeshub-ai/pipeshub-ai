@@ -1,8 +1,4 @@
-import {
-  SandboxBrokerNotConfigured,
-  SandboxFolderEraser,
-  SandboxReaper,
-} from '../../ports/sandbox-reaper';
+import { SandboxFolderEraser, SandboxReaper } from '../../ports/sandbox-reaper';
 import { SandboxOrgEraser } from '../../ports/principal-erasure';
 
 /** How long one reap may take before the sweeper moves on; the next sweep of the run asks again. */
@@ -31,9 +27,8 @@ export class HttpSandboxReaper
       this.endpoint(),
       this.credential(),
     ]);
-    if (endpoint === null) throw new SandboxBrokerNotConfigured();
-    if (credential === null) {
-      throw new Error('worker credential not provisioned');
+    if (endpoint === null || credential === null) {
+      throw new Error('sandbox broker not configured');
     }
     const response = await this.fetchImpl(
       `${endpoint.replace(/\/+$/, '')}/v1/reap`,
