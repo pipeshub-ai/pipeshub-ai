@@ -82,7 +82,7 @@ async def _toolsets(config: Any, org: str, user: str, canaries: dict[str, str], 
                 "isAuthenticated": True, "instanceId": instance["_id"], "toolsetType": toolset, "orgId": org,
                 "userId": user, "credentials": credentials, "updatedAtTimestamp": now})
             wrote.append(f"toolset {auth} on {toolset}")
-    if not await config.set_config(INSTANCES, kept):
+    if not await config.update_config(INSTANCES, lambda _current: kept):
         raise SystemExit(f"{INSTANCES} was not written")
     return wrote
 

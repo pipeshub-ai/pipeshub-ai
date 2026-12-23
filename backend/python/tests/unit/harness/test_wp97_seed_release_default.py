@@ -6,6 +6,7 @@ of the stored rule is what is under test, over an in-memory configuration servic
 
 from __future__ import annotations
 
+import copy
 import importlib
 import json
 import os
@@ -13,7 +14,9 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import PlainWriteRefused
 from app.config.constants.service import config_node_constants
+from app.config.secret_keys import is_secret_bearing
 from tests.support.config_service import FakeConfigurationService
 
 if TYPE_CHECKING:
@@ -97,6 +100,24 @@ async def test_wp97_seed_7_a_rows_rules_replace_their_keys_and_a_null_puts_the_r
     await seed_config.write_rules({"writes": "ask", "flow": None}, config=config)
     assert _default(config) == {"tools": {TOOL: "ask"}, "writes": "ask"}
 
+
+
+async def test_wp97_seed_8_a_stored_rule_is_rewritten_through_update_config() -> None:
+    """The approvals document is secret-bearing, and ConfigurationService refuses set_config over a stored one
+    (``PlainWriteRefused``). QA-6 rewrites it on every row, so each row's write goes through update_config."""
+    assert is_secret_bearing(KEY)
+    config = _config({"writes": "ask"})
+
+    async def refused(key: str, value: Any, **_kwargs: Any) -> bool:  # noqa: ANN401
+        raise PlainWriteRefused(key)
+
+    async def update(key: str, mutate: Any, **_kwargs: Any) -> bool:  # noqa: ANN401
+        config._nodes[key] = mutate(copy.deepcopy(config._nodes.get(key)))  # pyright: ignore[reportPrivateUsage]
+        return True
+
+    config.set_config = refused  # type: ignore[method-assign]
+    config.update_config = update  # type: ignore[method-assign]
+    assert await seed_config.write_rules({"writes": None, "flow": {"level": "deny"}}, config=config) == {"flow": {"level": "deny"}}
 
 def test_wp97_seed_6_the_person_s_seed_records_the_tool_id_and_writes_no_rule(monkeypatch: pytest.MonkeyPatch) -> None:
     saved: list[dict[str, Any]] = []

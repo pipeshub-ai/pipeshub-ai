@@ -53,7 +53,7 @@ async def _document(config: Any) -> dict[str, Any]:
 
 
 async def _stored(config: Any, document: dict[str, Any]) -> dict[str, Any]:
-    if not await config.set_config(KEY, document):
+    if not await config.update_config(KEY, lambda _current: document):
         raise SystemExit(f"{KEY} was not written")
     stored = await config.get_config(KEY, default=None, use_cache=False)
     if not isinstance(stored, dict):
@@ -134,7 +134,7 @@ async def write_github(org_id: str, user_id: str) -> None:
             "authType": "OAUTH", "orgId": org_id, "createdBy": user_id, "scope": "org",
             "createdAtTimestamp": now, "updatedAtTimestamp": now,
         }
-        if not await config.set_config(INSTANCES_KEY, [*instances, found]):
+        if not await config.update_config(INSTANCES_KEY, lambda _current: [*instances, found]):
             raise SystemExit(f"{INSTANCES_KEY} was not written")
     toolset_path = f"/services/toolsets/{found['_id']}/{user_id}"
     auth = {
@@ -142,7 +142,7 @@ async def write_github(org_id: str, user_id: str) -> None:
         "userId": user_id, "credentials": {"access_token": token, "token_type": "bearer"},
         "updatedAtTimestamp": int(time.time() * 1000),
     }
-    if not await config.set_config(toolset_path, auth):
+    if not await config.update_config(toolset_path, lambda _current: auth):
         raise SystemExit(f"{toolset_path} was not written")
     stored = await config.get_config(toolset_path, default=None, use_cache=False)
     if not isinstance(stored, dict) or stored.get("isAuthenticated") is not True:
