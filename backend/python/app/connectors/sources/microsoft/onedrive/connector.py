@@ -75,6 +75,7 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.registry.types import FileContentValidationRule, ValidationRuleType
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import log_sync_finished, note_unread_parts, unread_parts
 from app.connectors.sources.microsoft.common.account_check import (
     withdraw_unconfirmed_accounts,
 )
@@ -1723,6 +1724,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 except Exception as e:
                     log_skipped_part(self.logger, e, f"❌ Error checking OneDrive for user {user.email}, skipping: {e}")
                     failed_users.append((user.email, OneDriveUserStatus.UNKNOWN_ERROR))
+                    note_unread_parts()
                     self._unsynced_drive_owners.add(user.source_user_id)
                     continue
 
@@ -1731,6 +1733,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 else:
                     failed_users.append((user.email, onedrive_status))
                     if onedrive_status is OneDriveUserStatus.LOCKED:
+                        note_unread_parts()
                         self._unsynced_drive_owners.add(user.source_user_id)
                     self.logger.info(
                         "Skipping user %s: OneDrive status is %s",
@@ -1777,6 +1780,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                         gate_failure = cause
                     else:
                         log_skipped_part(self.logger, result, f"❌ OneDrive of user {user.source_user_id} not synced: {result}")
+                    note_unread_parts()
                     drive_id = self._user_drive_ids.get(user.source_user_id)
                     if drive_id:
                         await self._keep_stored_drive(drive_id)
@@ -2100,6 +2104,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             if not getattr(users, "complete", True):
                 # The unlisted users' drives are not synced, so a full sync must not unlink them.
                 self._full_sync_incomplete = True
+                note_unread_parts()
             self.logger.info(f"✅ Successfully synced {len(users)} users")
             return users
         except ODataError as e:
@@ -2250,8 +2255,22 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             await self._process_users_in_batches(users)
             await self._remove_deleted_drives()
 
-            self.logger.info("OneDrive connector sync completed successfully")
-            if self.onedrive_users_synced > 0:
+            log_sync_finished(self.logger, "OneDrive connector")
+            if unread := unread_parts():
+                await self.notify(
+                    type=NotificationType.CONNECTOR_SYNC_ERROR,
+                    severity=NotificationSeverity.WARNING,
+                    title="OneDrive sync finished in part",
+                    message=f"Parts of OneDrive that could not be read (drives, or the user list): {unread}. "
+                    "What was synced before stays searchable, and they are read again on the next sync.",
+                    recipient_user_ids=[self.created_by],
+                    payload={
+                        "connector_id": self.connector_id,
+                        "connector_name": self.connector_name.value,
+                        "connector_scope": self.scope,
+                    },
+                )
+            elif self.onedrive_users_synced > 0:
                 await self.notify(
                     type=NotificationType.CONNECTOR_SUCCESS,
                     severity=NotificationSeverity.INFO,

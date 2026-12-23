@@ -59,6 +59,7 @@ from app.connectors.core.base.connector.connector_service import (
 from app.connectors.core.registry.filters import FilterCollection, IndexingFilterKey
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
+from app.connectors.core.sync.run_context import SyncRunStats, bind_run_stats, unread_parts
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.connectors.sources.microsoft.common.msgraph_client import MSGraphClient
 from app.connectors.sources.microsoft.onedrive import (
@@ -661,6 +662,32 @@ class TestDriveDeltaSync:
         assert sorted(db.records) == ["f-ben"]
         assert drive_checkpoint(checkpoints, "u-ana") is None
         assert drive_checkpoint(checkpoints, "u-ben")["deltaLink"] == delta_link("u-ben", "D1")
+
+    async def test_a_run_that_could_not_read_a_drive_does_not_tell_the_user_it_succeeded(self, cloud, tenant, db, checkpoints, caplog) -> None:
+        caplog.set_level(logging.INFO)
+        ana = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        ben = tenant.add_user("u-ben", "ben@acme.com", "Ben")
+        ana.by_token[None] = graph_error(500, "generalException")
+        ben.by_token[None] = page([drive_item("f-ben", "ben.pdf", drive="drive-ben")], delta_link=delta_link("u-ben", "D1"))
+        connector = await ready_connector(db, checkpoints)
+
+        bind_run_stats(SyncRunStats())
+        await connector.run_sync()
+
+        assert unread_parts() == 1
+        titles = [n["title"] for n in await notes(connector)]
+        assert "OneDrive sync finished in part" in titles and "OneDrive sync complete" not in titles
+        assert "OneDrive connector sync finished in part: parts not read 1" in caplog.messages
+
+        # The failed drive kept no link, so the next run reads all of it and is a success.
+        ana.by_token[None] = page([drive_item("f-ana", "ana.pdf")], delta_link=delta_link("u-ana", "D1"))
+        ben.by_token["D1"] = page([], delta_link=delta_link("u-ben", "D2"))
+        bind_run_stats(SyncRunStats())
+        await connector.run_sync()
+
+        assert "f-ana" in db.records and unread_parts() == 0
+        assert "OneDrive sync complete" in [n["title"] for n in await notes(connector)]
+        assert "OneDrive connector sync completed successfully" in caplog.messages
 
     async def test_users_without_onedrive_are_skipped_and_named_in_a_warning(self, cloud, tenant, db, checkpoints) -> None:
         tenant.add_user("u-ana", "ana@acme.com", "Ana").by_token[None] = page([], delta_link=delta_link("u-ana", "D1"))
