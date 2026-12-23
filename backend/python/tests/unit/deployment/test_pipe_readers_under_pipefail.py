@@ -25,6 +25,10 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 REPO = Path(__file__).resolve().parents[5]
 OPERATORS = ("|&", "||", "&&", ";;", "|", ";", "&", "(", ")")
@@ -278,8 +282,8 @@ def _argv(words: list[str]) -> list[str]:
 def _awk_program(args: list[str]) -> str | None:
     """The awk program text, or None when it comes from a file (-f), which the check cannot read."""
     it = iter(args)
-    for a in it:
-        a = _unquote(a)
+    for raw in it:
+        a = _unquote(raw)
         if a in ("-f", "--file") or a.startswith("-f"):
             return None
         if a in ("-F", "-v", "--assign", "--field-separator"):
@@ -312,8 +316,8 @@ def early(words: list[str]) -> bool:
     name, args = _unquote(argv[0]).rsplit("/", 1)[-1], argv[1:]
     if name in ("grep", "egrep", "fgrep", "zgrep"):
         takes_arg = False
-        for a in args:
-            a = _unquote(a)
+        for raw in args:
+            a = _unquote(raw)
             if takes_arg:
                 takes_arg = False
                 continue
@@ -333,8 +337,8 @@ def early(words: list[str]) -> bool:
                         break
         return False
     if name == "head":
-        for k, a in enumerate(args):
-            a = _unquote(a)
+        for k, raw in enumerate(args):
+            a = _unquote(raw)
             count = None
             if a in ("-n", "--lines", "-c", "--bytes") and k + 1 < len(args):
                 count = _unquote(args[k + 1])
@@ -345,8 +349,8 @@ def early(words: list[str]) -> bool:
         return True
     if name == "sed":
         scripts, it = [], iter(args)
-        for a in it:
-            a = _unquote(a)
+        for raw in it:
+            a = _unquote(raw)
             if a in ("-e", "--expression"):
                 scripts.append(_unquote(next(it, "")))
             elif a.startswith("-"):
@@ -364,7 +368,7 @@ def early(words: list[str]) -> bool:
     return False
 
 
-def _commands(script: Script):
+def _commands(script: Script) -> Iterator[tuple[list[str], int, bool, bool]]:
     """Yield (words, first line, after a pipe, exempt) for each simple command."""
     exempt_stack = [False]
     toks = script.toks
