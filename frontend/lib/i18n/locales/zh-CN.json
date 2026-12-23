@@ -1239,6 +1239,7 @@
     "agentNameLoading": "正在加载…",
     "sharedAgentChat": "共享的智能体聊天",
     "sharedAgentChatNotice": "你分享此聊天的对象可以阅读聊天内容，但除非你也与他们共享该智能体，否则无法打开该智能体。",
+    "sharedChatNotice": "只有能打开回答所用全部来源的人，才能看到该回答。",
     "moreAgents": "更多智能体",
     "agentHeaderMenuAria": "智能体选项",
     "agentMenuNewChat": "新建聊天",
