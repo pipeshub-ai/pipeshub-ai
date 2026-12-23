@@ -1190,6 +1190,57 @@ export const identityPolicySchema = z.object({
   body: identityPolicyBodySchema,
 });
 
+/** What a header template may name (`ALLOWED_PLACEHOLDERS` of the Python forwarding settings, which drop the rest). */
+const IDENTITY_PLACEHOLDERS = [
+  'SUBJECT',
+  'EMAIL',
+  'GROUP_IDS',
+  'ORG_ID',
+  'WORKLOAD',
+  'REQUEST_ID',
+  'CONVERSATION_ID',
+  'AGENT_ID',
+];
+/** Headers a template never sets (`FORBIDDEN_HEADER_NAMES` there): the request's framing, destination or credential. */
+const RESERVED_IDENTITY_HEADERS = new Set([
+  'authorization',
+  'proxy-authorization',
+  'host',
+  'content-length',
+  'content-type',
+  'content-encoding',
+  'transfer-encoding',
+  'connection',
+  'upgrade',
+  'te',
+  'trailer',
+  'cookie',
+  'set-cookie',
+  'x-api-key',
+  'api-key',
+]);
+
+/** Why the forwarder would not send `template` under `name` as written, or null. */
+const headerTemplateProblem = (
+  name: string,
+  template: string,
+): string | null => {
+  // The masked value of a stored template: it stays as it is.
+  if (template === CONFIG_SECRET_PLACEHOLDER) return null;
+  if (RESERVED_IDENTITY_HEADERS.has(name.toLowerCase()))
+    return `The header ${name} is reserved and cannot be set by a template.`;
+  if (/\p{Cc}/u.test(template))
+    return `The template for ${name} cannot contain line breaks or control characters.`;
+  const placeholder = /\{\{\s*([A-Za-z_]+)\s*\}\}/g;
+  for (const [text, key] of template.matchAll(placeholder)) {
+    if (!IDENTITY_PLACEHOLDERS.includes(key!))
+      return `${text} in ${name} is not a known placeholder. Use ${IDENTITY_PLACEHOLDERS.map((p) => `{{${p}}}`).join(', ')}.`;
+  }
+  return template.replace(placeholder, '').includes('{{')
+    ? `The template for ${name} has a placeholder that is not closed or not a name.`
+    : null;
+};
+
 export const connectionIdentityForwardingSchema = z.object({
   params: z.object({ connectionId: z.string().min(1) }),
   body: z
@@ -1217,7 +1268,20 @@ export const connectionIdentityForwardingSchema = z.object({
       // Absent keeps the stored key; an empty string clears it.
       serviceApiKey: z.string().max(512).optional(),
     })
-    .strict(),
+    .strict()
+    .superRefine(({ mode, headerTemplates }, ctx) => {
+      // Any other mode sends none of them, so one stored earlier must not block its save.
+      if (mode !== 'template') return;
+      for (const [name, template] of Object.entries(headerTemplates)) {
+        const message = headerTemplateProblem(name, template);
+        if (message !== null)
+          ctx.addIssue({
+            code: 'custom',
+            message,
+            path: ['headerTemplates', name],
+          });
+      }
+    }),
 });
 
 export const identityPreviewSchema = z.object({

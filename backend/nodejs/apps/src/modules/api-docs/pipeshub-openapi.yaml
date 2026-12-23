@@ -89228,7 +89228,7 @@ paths:
       summary: Set identity forwarding for every model in a connection
       description: |
         Writes the same forwarding settings to every entry of the connection in one compare-and-set, so its models never disagree. Credentials, endpoint and model id are left as stored. serviceApiKey is never returned; a read lists it under configuredFields.
-        A save carrying a new secret (a non-empty `serviceApiKey`, or a typed value for a credential header such as `Authorization`) is refused with 400 `credential_reentry_required` when the connection's models do not all share one endpoint and baseUrl; nothing is stored. A save without a new secret applies to every entry whatever its endpoint.
+        A save carrying a new secret (a non-empty `serviceApiKey`, or a typed value for a credential header such as `Ocp-Apim-Subscription-Key`) is refused with 400 `credential_reentry_required` when the connection's models do not all share one endpoint and baseUrl; nothing is stored. A save without a new secret applies to every entry whatever its endpoint.
       operationId: setConnectionIdentityForwarding
       security:
         - bearerAuth: []
@@ -89264,7 +89264,10 @@ paths:
                   additionalProperties:
                     type: string
                     maxLength: 512
-                  description: 'Header name to template, for example the value {{subject}}. Used with mode template. A value of `****************` keeps the stored template for that header.'
+                  description: |
+                    Header name to template, for example the value `{{SUBJECT}}`. Used with mode template. The placeholders are `{{SUBJECT}}`, `{{EMAIL}}`, `{{GROUP_IDS}}`, `{{ORG_ID}}`, `{{WORKLOAD}}`, `{{REQUEST_ID}}`, `{{CONVERSATION_ID}}` and `{{AGENT_ID}}`.
+                    With that mode, refused with 400, naming the header: any other placeholder, a line break or control character, and a reserved header (such as `Authorization`, `Host`, `Content-Type`, `Cookie` or `X-Api-Key`).
+                    A value of `****************` keeps the stored template for that header.
                 jwtAudience:
                   type: string
                   maxLength: 256
