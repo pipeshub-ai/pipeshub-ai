@@ -336,8 +336,10 @@ async def wait_for_records_indexed(
     *,
     timeout: int = 300,
     interval: int = 5,
+    queue_progress: Callable[[], Awaitable[int]] | None = None,
 ) -> dict[str, str]:
     """Wait until indexing has finished with each record, however it ended; return the statuses.
+    ``queue_progress``: as for ``async_poll_until``.
 
     For a test that must not share the source with the indexer: a connector
     whose indexing re-reads the source would otherwise take a fault meant for
@@ -357,7 +359,7 @@ async def wait_for_records_indexed(
         return statuses
 
     return await async_poll_until(
-        _settled, timeout=timeout, interval=interval,
+        _settled, timeout=timeout, interval=interval, queue_progress=queue_progress,
         description=f"indexing of {len(external_record_ids)} record(s) to finish",
     )
 

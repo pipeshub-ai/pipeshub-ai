@@ -54,6 +54,7 @@ from connectors.linear.sim_instances import (
     workspace,
 )
 from helper.graph_provider_utils import async_poll_until, wait_for_records_indexed
+from helper.indexing_wait import indexed_so_far
 from helper.oauth_token_helper import inject_connector_credentials
 from helper.pipeshub_users import ensure_pipeshub_user_exists
 from helper.source_credentials import source_unavailable
@@ -555,7 +556,8 @@ class LinearWorld:
         content from Linear, so until then it sends operations of its own, meets the faults and the revoked tokens a test
         means for the next sync, and writes to the records that sync writes."""
         await wait_for_records_indexed(
-            self.graph, self.connector_id, [r["externalRecordId"] for r in await self.records()], interval=1)
+            self.graph, self.connector_id, [r["externalRecordId"] for r in await self.records()], interval=1,
+            queue_progress=indexed_so_far(self.graph, self.connector_id))
 
     async def team_groups(self, expected: dict[str, Any]) -> set[str]:
         """The ids of the teams (of this workspace, now or before) PipesHub stores as record groups of this connector."""
