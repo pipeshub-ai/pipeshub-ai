@@ -503,8 +503,7 @@ class TestCheckConnectorInUse:
 
         result = await neo4j_provider.check_connector_in_use("conn-1")
 
-        assert result == ["kb-agent", "kb-agent"]
-        assert len(result) == 2
+        assert [(a["id"], a["name"]) for a in result] == [("neo4j-id-1", "kb-agent"), ("neo4j-id-2", "kb-agent")]
 
     @pytest.mark.asyncio
     async def test_handles_none_result_as_empty_list(self, neo4j_provider: Neo4jProvider):

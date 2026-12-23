@@ -24,6 +24,7 @@ filters are the caller's own selection, bounded by the caller's permissions.
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 from dataclasses import dataclass, field
@@ -562,6 +563,58 @@ async def sources_not_open_to(
     opens = (await graph_provider.check_access(user_key, org_id, node_ids=asked)).node_ids if asked else frozenset()
     closed = limited | {cid for cid in private if cid not in opens}
     return [cid for cid in added if cid not in apps or cid in closed], [i for i in nodes if i not in opens]
+
+
+# Agents' keepers whose access to one connector is read at the same time.
+_KEEPERS_AT_ONCE = 5
+
+
+async def agents_that_can_use(
+    graph_provider: IGraphDBProvider, connector_id: str, agents: Sequence[dict[str, Any]], org_id: str,
+) -> list[dict[str, Any]]:
+    """Of the agents that name a connector (``check_connector_in_use``), those whose keeper can use it: the one the agent
+    belongs to, by the rule a save applies (``sources_not_open_to``). A service agent searches what is shared with the whole
+    organization (``service_account_knowledge``), or a collection its bound account can open. A failed read raises."""
+    app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+    if not app:  # nothing to weigh them by
+        return list(agents)
+    collection = _is_collection(app)
+    if (
+        app.get("scope") == ConnectorScope.TEAM.value and not collection
+        and app.get("accessLimit") in (None, AccessLimit.ORG.value)
+    ):
+        return list(agents)
+
+    def keeper(agent: dict[str, Any]) -> tuple[str, bool] | None:
+        """The id of who the agent belongs to, and whether it is an account's ``userId`` rather than a user key."""
+        if agent.get("isServiceAccount"):
+            account = str(agent.get("serviceAccountUserId") or "").strip()
+            return (account, True) if account and collection else None
+        creator = str(agent.get("createdBy") or "").strip()
+        return (creator, False) if creator else None
+
+    gate = asyncio.Semaphore(_KEEPERS_AT_ONCE)
+
+    async def opens(who: str, *, is_account: bool) -> bool:
+        async with gate:
+            user = (
+                await graph_provider.get_user_by_user_id(who, raise_on_error=True, org_id=org_id) if is_account
+                else await graph_provider.get_document(who, CollectionNames.USERS.value, raise_on_error=True)
+            )
+            if not user:
+                return False
+            user_id, user_key = str(user.get("userId") or ""), str(user.get("_key") or user.get("id") or "")
+            if app.get("createdBy") and app["createdBy"] in (user_id, user_key):
+                return True
+            closed, _ = await sources_not_open_to(
+                graph_provider, {connector_id: {}}, [], user_id, user_key, org_id, is_admin=False,
+            )
+            return not closed
+
+    keepers = list(dict.fromkeys(k for a in agents if (k := keeper(a))))
+    answers = await asyncio.gather(*(opens(who, is_account=is_account) for who, is_account in keepers))
+    using = {k for k, can in zip(keepers, answers, strict=True) if can}
+    return [a for a in agents if keeper(a) in using]
 
 
 async def hide_gone_nodes(

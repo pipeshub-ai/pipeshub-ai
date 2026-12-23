@@ -276,6 +276,7 @@ from app.services.graph_db.common.utils import (
     EntityCandidateRows,
     PermittedEntityRows,
     agent_refs_by_id,
+    agents_using_by_id,
     build_connector_stats_response,
     check_records_matching_ids,
     check_window_mode,
@@ -32623,33 +32624,32 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
         return agent_refs_by_id(rows)
 
-    async def check_connector_in_use(self, connector_id: str, transaction: str | None = None) -> list[str]:
+    async def check_connector_in_use(self, connector_id: str, transaction: str | None = None) -> list[dict[str, Any]]:
         """
         Check if a connector is currently in use by any active agents.
 
         Finds AgentKnowledge nodes referencing the given connectorId and returns
-        the names of non-deleted agents linked to them via AGENT_HAS_KNOWLEDGE.
+        the non-deleted agents linked to them via AGENT_HAS_KNOWLEDGE.
 
         Args:
             connector_id: Connector ID to check.
             transaction: Optional transaction ID.
 
         Returns:
-            List of agent names using the connector. Empty list if not in use.
+            One entry per agent: ``id``, ``name``, and what says whom it searches as
+            (``createdBy``, ``isServiceAccount``, ``serviceAccountUserId``). Empty list if not in use.
         """
         try:
             knowledge_label = collection_to_label(CollectionNames.AGENT_KNOWLEDGE.value)
             agent_label = collection_to_label(CollectionNames.AGENT_INSTANCES.value)
             agent_has_knowledge_rel = edge_collection_to_relationship(CollectionNames.AGENT_HAS_KNOWLEDGE.value)
 
-            # Return agent id alongside name so we can dedupe by id in Python.
-            # Cypher's RETURN DISTINCT agent.name would collapse two distinct agents
-            # with the same display name into one row, under-counting the blockers.
             query = f"""
             MATCH (k:{knowledge_label} {{connectorId: $connector_id}})
             MATCH (agent:{agent_label})-[r:{agent_has_knowledge_rel}]->(k)
             WHERE (agent.isDeleted IS NULL OR agent.isDeleted = false)
-            RETURN DISTINCT elementId(agent) AS agentId, agent.name AS agentName
+            RETURN DISTINCT agent.id AS agentId, agent.name AS agentName, agent.createdBy AS createdBy,
+                   agent.isServiceAccount AS isServiceAccount, agent.serviceAccountUserId AS serviceAccountUserId
             """
 
             results = await self.client.execute_query(
@@ -32658,7 +32658,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 txn_id=transaction
             )
 
-            return dedupe_agents_by_id(results)
+            return agents_using_by_id(results)
 
         except Exception:
             raise

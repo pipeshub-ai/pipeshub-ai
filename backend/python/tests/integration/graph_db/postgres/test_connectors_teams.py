@@ -249,10 +249,12 @@ async def test_connector_status_and_use(w: World) -> None:
     assert got["isActive"] is True and got["isAgentActive"] is False
     assert await w.p.batch_update_connector_status("apps", [], is_active=True, is_agent_active=True) == 0
     await w.nodes("agentKnowledge", {"_key": "k1", "connectorId": "c1"})
-    await w.nodes("agentInstances", {"_key": "a1", "name": "Helper"}, {"_key": "a2", "name": "Helper"}, {"_key": "gone", "name": "Old", "isDeleted": True})
+    await w.nodes("agentInstances", {"_key": "a1", "name": "Helper"}, {"_key": "a2", "name": "Helper", "createdBy": "me", "isServiceAccount": True, "serviceAccountUserId": "u-svc"}, {"_key": "gone", "name": "Old", "isDeleted": True})
     for a in ("a1", "a2", "gone"):
         await w.edge("agentHasKnowledge", ("agentInstances", a), ("agentKnowledge", "k1"))
-    assert sorted(await w.p.check_connector_in_use("c1")) == ["Helper", "Helper"]                           # two agents with one name count apart
+    assert sorted(await w.p.check_connector_in_use("c1"), key=lambda a: a["id"]) == [                        # two agents with one name count apart
+        {"id": "a1", "name": "Helper", "createdBy": None, "isServiceAccount": False, "serviceAccountUserId": None},
+        {"id": "a2", "name": "Helper", "createdBy": "me", "isServiceAccount": True, "serviceAccountUserId": "u-svc"}]
     assert await w.p.check_connector_in_use("c2") == []
 
 

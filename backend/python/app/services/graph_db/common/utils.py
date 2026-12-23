@@ -585,8 +585,7 @@ def dedupe_agents_by_id(rows: Optional[List[Dict[str, Any]]]) -> List[str]:
     Collapse a list of ``{agentId, agentName}`` rows into a list of agent names,
     deduped by ``agentId``.
 
-    Used by ``check_toolset_instance_in_use`` and ``check_connector_in_use`` on
-    both Arango and Neo4j providers. Dedupe must happen by id, not by name —
+    Used by ``check_toolset_instance_in_use`` on both Arango and Neo4j providers. Dedupe must happen by id, not by name —
     two distinct agents can legitimately share a display name, and collapsing
     them would under-report the true blocker count in 409 messages.
 
@@ -613,6 +612,22 @@ def dedupe_agents_by_id(rows: Optional[List[Dict[str, Any]]]) -> List[str]:
             seen_ids.add(aid)
             names.append(r.get("agentName", "Unknown"))
     return names
+
+
+def agents_using_by_id(rows: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """The agents ``check_connector_in_use`` answers, from its rows: one per agent id, first occurrence first."""
+    agents: dict[str, dict[str, Any]] = {}
+    for r in rows or []:
+        aid = r.get("agentId") if isinstance(r, dict) else None
+        if aid:
+            agents.setdefault(str(aid), {
+                "id": str(aid),
+                "name": str(r.get("agentName") or "Unknown"),
+                "createdBy": r.get("createdBy"),
+                "isServiceAccount": r.get("isServiceAccount") is True,
+                "serviceAccountUserId": r.get("serviceAccountUserId"),
+            })
+    return list(agents.values())
 
 
 def agent_refs_by_id(rows: list[dict[str, Any]] | None) -> list[dict[str, str]]:

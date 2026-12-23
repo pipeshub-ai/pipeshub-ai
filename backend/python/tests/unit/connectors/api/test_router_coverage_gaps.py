@@ -2494,6 +2494,16 @@ class TestFormatConnectorInUseDetail:
         assert "10 agents" in msg
         assert "and 7 more" in msg  # 10 total - 3 displayed = 7
 
+    def test_agents_the_reader_cannot_open_are_only_counted(self) -> None:
+        from app.connectors.api.router import _format_connector_in_use_detail
+        start = "Cannot delete connector 'X': currently in use by "
+        assert _format_connector_in_use_detail("X", [], 1) == (
+            f"{start}an agent you can't open. Its owner has to remove it from the agent first.")
+        assert _format_connector_in_use_detail("X", [], 4) == (
+            f"{start}4 agents you can't open. Their owners have to remove it from the agents first.")
+        assert _format_connector_in_use_detail("X", ["a1"], 2) == (
+            f"{start}3 agents ('a1' and 2 more). Remove it from all agents first.")
+
     def test_message_directs_user_to_remove_from_agents(self):
         """User-facing copy must tell the admin what to do next."""
         from app.connectors.api.router import _format_connector_in_use_detail

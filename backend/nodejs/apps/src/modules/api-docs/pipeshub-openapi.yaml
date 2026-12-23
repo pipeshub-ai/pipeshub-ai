@@ -70932,7 +70932,10 @@ paths:
         **In use:**
 
         Refused with `409` while an agent uses the instance as a
-        knowledge source.
+        knowledge source. An agent whose owner can't use the instance
+        does not count, nor does a service agent when the instance is
+        not shared with the whole organization. The message names only
+        agents the caller can open and counts the others.
       operationId: deleteConnectorInstance
       x-pipeshub-sdk: true
       security:
@@ -71002,7 +71005,7 @@ paths:
         '409':
           description: |
             The connector cannot be deleted now: an agent uses it as a knowledge source
-            (the message names the agents), its deletion is already in progress, or
+            (the message names those the caller can open), its deletion is already in progress, or
             another operation such as a sync holds it locked.
           content:
             application/json:

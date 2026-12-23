@@ -30,6 +30,7 @@ from app.services.graph_db.common.utils import (
     EMAIL_NODES_MAX,
     agent_refs_by_id,
     agent_update_document,
+    agents_using_by_id,
     decode_agent_json_fields,
     dedupe_agents_by_id,
     is_full_address,
@@ -1087,13 +1088,14 @@ class IdentityMixin(PgBase):
             WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[]) RETURNING 1) SELECT count(*) FROM u""", org, collection, list(connector_keys), is_active, is_agent_active),
                              transaction, write=True)
 
-    async def check_connector_in_use(self, connector_id: str, transaction: str | None = None) -> list[str]:
-        """Names of the live agents whose knowledge names the connector (distinct agents with the same name count apart)."""
-        rows = await self._id_rows("""/* pipeshub:graph.check_connector_in_use */ SELECT DISTINCT a.id AS "agentId", a.doc->>'name' AS "agentName" FROM graph.nodes k
+    async def check_connector_in_use(self, connector_id: str, transaction: str | None = None) -> list[dict[str, Any]]:
+        """The live agents whose knowledge names the connector (distinct agents with the same name count apart)."""
+        rows = await self._id_rows("""/* pipeshub:graph.check_connector_in_use */ SELECT DISTINCT a.id AS "agentId", a.doc->>'name' AS "agentName", a.doc->>'createdBy' AS "createdBy",
+              (a.doc->>'isServiceAccount')::boolean AS "isServiceAccount", a.doc->>'serviceAccountUserId' AS "serviceAccountUserId" FROM graph.nodes k
             JOIN graph.edges e ON e.org_id = k.org_id AND e.coll = 'agentHasKnowledge' AND e.to_coll = 'agentKnowledge' AND e.to_id = k.id
             JOIN graph.nodes a ON a.org_id = e.org_id AND a.coll = 'agentInstances' AND a.id = e.from_id AND coalesce((a.doc->>'isDeleted')::boolean, false) = false
             WHERE k.org_id = $1 AND k.coll = 'agentKnowledge' AND k.doc->>'connectorId' = $2""", [current_org_id(), connector_id], transaction)
-        return dedupe_agents_by_id([dict(r) for r in rows])
+        return agents_using_by_id([dict(r) for r in rows])
 
     # ---- teams ---------------------------------------------------------------------------------------------------
     @staticmethod

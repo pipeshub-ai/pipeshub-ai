@@ -343,6 +343,16 @@ class InMemoryGraph:
         }
         return AccessCheck(node_ids=frozenset(opens.intersection(asked)))
 
+    async def check_connector_in_use(self, connector_id: str) -> list[dict[str, Any]]:
+        self._enter("check_connector_in_use", connector_id)
+        naming = {f"agentKnowledge/{k}" for k, d in self.nodes.get("agentKnowledge", {}).items() if d["connectorId"] == connector_id}
+        keys = [e["_from"].split("/", 1)[1] for e in self.edges.get("agentHasKnowledge", []) if e["_to"] in naming]
+        return [
+            {"id": k, "name": a["name"], "createdBy": a.get("createdBy"), "isServiceAccount": a.get("isServiceAccount") is True,
+             "serviceAccountUserId": a.get("serviceAccountUserId")}
+            for k in dict.fromkeys(keys) if not (a := self.nodes[AGENTS][k]).get("isDeleted")
+        ]
+
     async def get_agents_by_model_key(self, org_id: str, model_key: str) -> list[dict]:
         self._enter("get_agents_by_model_key", org_id, model_key)
         return [{"_key": k, "name": a["name"]} for k, a in self.nodes.get(AGENTS, {}).items()
