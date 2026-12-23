@@ -12,7 +12,9 @@ import {
   BadGatewayError,
   BadRequestError,
   ForbiddenError,
+  ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
+import { BaseError, withCause } from '../../../libs/errors/base.error';
 import {
   markClientSafe,
   serverFailureMessage,
@@ -24,15 +26,20 @@ import {
   UpdateProjectInput,
 } from '../services/project.service';
 import { ProjectKnowledgeBaseService } from '../services/project-kb.service';
+import { Logger } from '../../../libs/services/logger.service';
+import { assertExpected } from '../../../libs/repositories/project/expected';
+import type { ProjectPatch } from '../../../libs/repositories/project/types';
 import { IProject, ProjectDto, ProjectRole } from '../types/project.interfaces';
 import {
   resolveCallerTeamIds,
   resolveTeamUserIds,
 } from '../utils/team-membership';
 import {
+  assertSourcesOpen,
+  sourcesToSave,
   withOpenableSourceNames,
-  withOpenableSourceNamesOne,
 } from '../utils/source-names';
+import { toolsToSave, withVisibleTools } from '../utils/project-tools';
 import {
   conversationContextOf,
   listScopeOf,
@@ -65,7 +72,25 @@ function projectWithRole(
   return { ...ProjectService.toCallerView(project, userId), role };
 }
 
-/** `projectWithRole`, naming only the sources the caller can open (`withOpenableSourceNames`). */
+/** The projects with only the sources and tools the caller can see. */
+const shownProjects = async <
+  P extends Pick<
+    ProjectDto,
+    '_id' | 'knowledgeScope' | 'appliedFilters' | 'tools'
+  >,
+>(
+  appConfig: AppConfig,
+  req: AuthenticatedUserRequest,
+  orgId: string,
+  projects: P[],
+): Promise<P[]> =>
+  withVisibleTools(
+    appConfig,
+    req,
+    await withOpenableSourceNames(appConfig, req, orgId, projects),
+  );
+
+/** `projectWithRole`, as `shownProjects` shows it. */
 async function shownProject(
   appConfig: AppConfig,
   req: AuthenticatedUserRequest,
@@ -73,13 +98,11 @@ async function shownProject(
   project: ProjectDto,
   role: ProjectRole,
 ): Promise<Omit<IProject, 'pinnedBy'> & { role: ProjectRole }> {
-  return withOpenableSourceNamesOne(
-    appConfig,
-    req,
-    orgId,
-    projectWithRole(project, role, req.user?.userId as string),
-  );
+  const [shown] = await shownProjects(appConfig, req, orgId, [project]);
+  return projectWithRole(shown ?? project, role, req.user?.userId as string);
 }
+
+const logger = Logger.getInstance({ service: 'ProjectController' });
 
 type ProjectRouteHandler = (
   req: AuthenticatedUserRequest,
@@ -87,26 +110,98 @@ type ProjectRouteHandler = (
   next: NextFunction,
 ) => Promise<void>;
 
-export const createProject = async (
+export const createProject =
+  (appConfig: AppConfig): ProjectRouteHandler =>
+  async (req, res, next): Promise<void> => {
+    try {
+      const userId = req.user?.userId as string;
+      const orgId = req.user?.orgId as string;
+      const input = req.body as CreateProjectInput;
+      await assertSourcesOpen(appConfig, req, orgId, input);
+      const tools =
+        input.tools &&
+        (await toolsToSave(
+          appConfig,
+          req,
+          { _id: undefined, tools: [] },
+          input.tools,
+        ));
+      const project = await ProjectService.create(orgId, userId, {
+        ...input,
+        ...(tools && { tools }),
+      });
+      res
+        .status(201)
+        .json({ project: projectWithRole(project, 'owner', userId) });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+/**
+ * A save's source and tool lists as they are to be stored (`sourcesToSave`, `toolsToSave`), with what was read for
+ * them: the store writes only while that still stands.
+ */
+async function resolveLists(
+  appConfig: AppConfig,
   req: AuthenticatedUserRequest,
-  res: Response,
-  next: NextFunction,
-): Promise<void> => {
-  try {
-    const userId = req.user?.userId as string;
-    const orgId = req.user?.orgId as string;
-    const project = await ProjectService.create(
-      orgId,
-      userId,
-      req.body as CreateProjectInput,
-    );
-    res
-      .status(201)
-      .json({ project: projectWithRole(project, 'owner', userId) });
-  } catch (error) {
-    next(error);
+  orgId: string,
+  projectId: string,
+  callerTeamIds: string[],
+  {
+    removeSources,
+    removeTools,
+    ...patch
+  }: UpdateProjectInput & {
+    removeSources?: string[];
+    removeTools?: string[];
+  },
+): Promise<{
+  patch: UpdateProjectInput;
+  expected?: ProjectPatch;
+  ignored: string[];
+}> {
+  if (
+    !patch.knowledgeScope &&
+    !patch.appliedFilters &&
+    !patch.tools &&
+    !removeSources?.length &&
+    !removeTools?.length
+  ) {
+    return { patch, ignored: [] };
   }
-};
+  const { project } = await ProjectService.assertAccess(
+    orgId,
+    req.user?.userId as string,
+    projectId,
+    'editor',
+    callerTeamIds,
+  );
+  const { changes, ignored } = await sourcesToSave(
+    appConfig,
+    req,
+    orgId,
+    project,
+    {
+      knowledgeScope: patch.knowledgeScope,
+      appliedFilters: patch.appliedFilters,
+      removeSources,
+    },
+  );
+  const tools =
+    patch.tools || removeTools?.length
+      ? await toolsToSave(appConfig, req, project, patch.tools, removeTools)
+      : undefined;
+  return {
+    patch: { ...patch, ...changes, ...(tools && { tools }) },
+    expected: {
+      ...(changes.knowledgeScope && { knowledgeScope: project.knowledgeScope }),
+      ...(changes.appliedFilters && { appliedFilters: project.appliedFilters }),
+      ...(tools && { tools: project.tools }),
+    },
+    ignored,
+  };
+}
 
 export const listProjects =
   (appConfig: AppConfig): ProjectRouteHandler =>
@@ -148,12 +243,7 @@ export const listProjects =
         userId,
       );
       res.status(200).json({
-        projects: await withOpenableSourceNames(
-          appConfig,
-          req,
-          orgId,
-          projects,
-        ),
+        projects: await shownProjects(appConfig, req, orgId, projects),
         pagination: {
           page,
           limit,
@@ -209,8 +299,16 @@ export const updateProject =
       const orgId = req.user?.orgId as string;
       const { projectId } = req.params as { projectId: string };
       const callerTeamIds = await resolveCallerTeamIds(req, appConfig);
-      const patch = req.body as UpdateProjectInput;
+      const { patch, expected, ignored } = await resolveLists(
+        appConfig,
+        req,
+        orgId,
+        projectId,
+        callerTeamIds,
+        req.body as UpdateProjectInput,
+      );
       const headers = req.headers as Record<string, string>;
+      let revoked = false;
       // Narrower visibility is committed only after the org grant is gone.
       // Revoke first: a failed KB call must leave the project still org-wide.
       // Owner check here so a non-owner cannot drop the grant and then bounce
@@ -230,24 +328,73 @@ export const updateProject =
           );
         }
         // update() refuses archived projects. Check first so a failed save
-        // cannot leave the org grant already gone.
+        // cannot leave the org grant already gone. The same for a list that
+        // somebody else changed since it was read.
         ProjectService.assertNotArchived(current);
+        if (expected) assertExpected(current, expected);
         if (current.linkedKnowledgeBaseId && current.visibility === 'org') {
           await ProjectKnowledgeBaseService.revokeOrgVisibility(
             appConfig,
             headers,
             current,
           );
+          revoked = true;
         }
       }
-      const project = await ProjectService.update(
-        orgId,
-        userId,
-        projectId,
-        patch,
-        callerTeamIds,
-        await settings?.forUpdate(req),
-      );
+      let project: ProjectDto;
+      try {
+        project = await ProjectService.update(
+          orgId,
+          userId,
+          projectId,
+          patch,
+          callerTeamIds,
+          await settings?.forUpdate(req),
+          expected,
+        );
+      } catch (error) {
+        if (revoked) {
+          try {
+            await ProjectKnowledgeBaseService.restoreOrgVisibility(
+              appConfig,
+              headers,
+              projectId,
+            );
+          } catch (restoreError) {
+            // Closed to the org until its sharing is saved again, unless taking the grant back failed too.
+            logger.error('Could not give the org its project files back', {
+              projectId,
+              error:
+                restoreError instanceof Error
+                  ? restoreError.message
+                  : String(restoreError),
+            });
+          }
+        }
+        throw error;
+      }
+      // Again now that it is stored, also when it was private before: another
+      // save may have given the grant back since it was taken above.
+      if (patch.visibility === 'private') {
+        try {
+          await ProjectKnowledgeBaseService.revokeOrgVisibility(
+            appConfig,
+            headers,
+            project,
+          );
+        } catch (error) {
+          // A refusal (a token without `kb:delete`) says itself what is missing.
+          if (error instanceof BaseError && error.statusCode < 500) throw error;
+          throw withCause(
+            markClientSafe(
+              new ServiceUnavailableError(
+                'The project was set to private, but its files may still be open to your organization. Set it to private again.',
+              ),
+            ),
+            error,
+          );
+        }
+      }
       const role = ProjectService.computeRole(
         project,
         userId,
@@ -272,6 +419,8 @@ export const updateProject =
       }
       res.status(200).json({
         project: await shownProject(appConfig, req, orgId, project, role),
+        // The ids left out because the caller can't open them, whatever the reason.
+        ...(ignored.length > 0 && { ignoredSources: ignored }),
       });
     } catch (error) {
       next(error);

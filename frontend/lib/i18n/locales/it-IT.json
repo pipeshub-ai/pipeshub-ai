@@ -1681,6 +1681,7 @@
         "visibilityPrivateOwner": "Privato per il proprietario",
         "toolsStatusNone": "Nessuno abilitato",
         "toolsSubtitle": "Le chat in questo progetto possono usare solo gli strumenti che selezioni qui.",
+        "toolUnavailable": "Uno strumento che non puoi usare",
         "toolKind": {
           "read": "Legge dati",
           "write": "Apporta modifiche",
@@ -2038,6 +2039,11 @@
     "mentionYourApps": "Le tue app",
     "mentionCollections": "Raccolte",
     "sourceUnavailable": "Una fonte che non puoi aprire",
+    "notSentChatChanged": "La tua domanda non è stata inviata perché nel frattempo la chat è cambiata. Falla di nuovo nella chat a cui appartiene.",
+    "nothingOpen": {
+      "picked": "Non puoi aprire nessuna delle fonti a cui è limitata questa chat. Scegli altre fonti oppure rimuovi queste per chiedere in tutto ciò che puoi aprire.",
+      "question": "Non puoi aprire nessuna delle fonti in cui è stata posta questa domanda. Scegli altre fonti, poi chiedi di nuovo."
+    },
     "sourceLoading": "Caricamento…",
     "mentionBack": "Indietro",
     "mentionRemove": "Rimuovi {{name}}",

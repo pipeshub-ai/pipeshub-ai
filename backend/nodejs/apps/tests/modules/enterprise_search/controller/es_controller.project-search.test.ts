@@ -105,6 +105,17 @@ describe('POST /search inside a project', () => {
     expect(sent[0]!.body.filters).to.deep.equal({ apps: [], kb: [ALPHA_FILES], strictScope: true })
   })
 
+  it("with only a source the caller can't open picked, searches nothing and says so", async () => {
+    const { next } = await run({ projectId: ALPHA, filters: { apps: [], kb: [], records: [`hidden-${'0'.repeat(32)}`] } })
+
+    expect(sent).to.have.length(0)
+    const error = next.firstCall.args[0]
+    expect(error).to.be.instanceOf(NotFoundError)
+    expect(error.message).to.match(/^Nothing in your selection is available to search/)
+    // The app shows a search that found nothing, not one that failed.
+    expect(error.metadata.accessNotices).to.deep.equal([])
+  })
+
   it('checks access as a chat in the project does, with the project id the request named', async () => {
     await run({ projectId: ALPHA })
 

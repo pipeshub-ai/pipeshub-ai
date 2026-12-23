@@ -164,6 +164,7 @@ import { type MentionParent } from '@/chat/components/mention-composer-field';
 import type { ComposerMentionContext } from '@/chat/components/composer/composer-input.types';
 import { MENTION_SOURCES_MAX, sourcesOverCap } from '@/chat/utils/mention-groups';
 import { useQueuedSendComposer } from '@/chat/hooks/use-queued-send-composer';
+import { isPlainChat, nothingOpenLineShown, nothingOpenText, picksAreClosed } from '@/chat/utils/open-scope';
 import { useNodePlaces, useSelectionPlaces } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import { projectMentionPlace, projectMentionRoots, projectScopeIds } from '@/chat/utils/project-mention-scope';
 import { sourceDisplayName } from '@/chat/utils/source-display-name';
@@ -179,6 +180,7 @@ import {
   BELOW_APP_KEYS,
   bucketFor,
   hasAnyFilter,
+  openSources,
   removeSelected,
   sameSelection,
   selectedIds,
@@ -973,6 +975,9 @@ export function ChatInput({
   const resolvedWidgetPlaceholder = widgetPlaceholder || resolvedPlaceholder;
 
   const isSearchMode = settings.mode === 'search' && !isAgentChat;
+  const nothingOpen = useChatStore((s) => variant !== 'widget' && isPlainChat(s, s.activeSlotId, agentId) && picksAreClosed(s));
+  const showsNothingOpen = nothingOpen && !isActionMode;
+  useEffect(() => (showsNothingOpen ? nothingOpenLineShown() : undefined), [showsNothingOpen]);
   const canAcceptDrop = !isRegenerateMode && !isSearchMode && settings.queryMode !== 'web-search';
   const composerFilters = variant === 'widget' ? widgetFilters : settings.filters;
   const selectedKbCount = selectedIds(composerFilters).length;
@@ -985,11 +990,12 @@ export function ChatInput({
   const mentionOnlyUnder = useMemo(() => (isProjectChat && projectScope ? projectMentionRoots(projectScope) : null), [isProjectChat, projectScope]);
   const mentionProjectFiles = isProjectChat ? (projectScope?.linkedKnowledgeBaseId ?? null) : null;
   // What an agent or a project chat sends its question scoped to; plain chats carry theirs as `mentionSelection`.
-  const mentionSourceScope = isAgentChat
+  const composerSourceScope = isAgentChat
     ? (agentKnowledgeScope ?? agentKnowledgeDefaults)
     : isProjectChat
       ? (projectKnowledgeScope ?? projectScope.knowledgeDefaults)
       : null;
+  const mentionSourceScope = useMemo(() => composerSourceScope && openSources(composerSourceScope), [composerSourceScope]);
   const mentionContext = useMemo<ComposerMentionContext>(() => {
     const preferredSources = mentionScopeDefaults
       ? selectedIds(mentionScopeDefaults).flatMap((id) => {
@@ -2064,15 +2070,15 @@ export function ChatInput({
       };
       // The text leaves the box before the send: the page may swap this composer for another while it is in flight.
       const sentText = message;
-      draft.markSent();
+      const sentFrom = draft.markSent();
       const text = stripMentionPads(resolved.text, inBox);
       const question = quotedExcerpt ? formatQuotedSelection(quotedExcerpt, text) : text;
       const files = refs.length > 0 ? refs : undefined;
       const nodes = sent.length > 0 ? sent : undefined;
       setMessage('');
       const putBack = () => {
-        setMessage((current) => (current === '' ? sentText : current));
-        draft.unmarkSent(sentText);
+        const quote = { excerpt: quotedExcerpt, truncated: quotedExcerptTruncated };
+        if (draft.unmarkSent(sentText, sentFrom, quote)) setMessage((typedSince) => [sentText, typedSince].filter(Boolean).join('\n'));
       };
       // A fourth argument only when there is something extra, so a caller sees the usual three-argument call.
       const sending = resolved.extra ? onSend(question, files, nodes, resolved.extra) : onSend(question, files, nodes);
@@ -3451,6 +3457,11 @@ export function ChatInput({
                 </Button>
               ) : null}
             </Flex>
+          ) : null}
+          {showsNothingOpen ? (
+            <Text as="div" size="1" role="status" data-testid="nothing-open" style={{ color: 'var(--amber-11)', padding: 'var(--space-1)' }}>
+              {nothingOpenText('picked')}
+            </Text>
           ) : null}
           {commandState.phase === 'args' && !isActionMode ? <CommandArgsBar state={commandState} /> : null}
           {(commandState.phase === 'builtin' || commandState.phase === 'word') && !isActionMode && !slashMenuOpen ? (

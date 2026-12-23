@@ -3796,6 +3796,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_agent_service_account_knowledge.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_service_account_licence.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_skill_edges.py` unit
+- `backend/python/tests/unit/api/routes/test_agent_sources_open_to_caller.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_strict_scope.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_template_review_fixes.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_template_schema_rejection.py` unit
@@ -4606,6 +4607,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/utils/__tests__/background-finish.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/bgui13-cited-answer.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/build-chat-artifact.test.ts` unit
+- `frontend/app/(main)/chat/utils/__tests__/check-sources.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/code-download.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/composer-draft.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/date-refusal.test.ts` unit

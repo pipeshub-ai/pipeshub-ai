@@ -1,0 +1,130 @@
+/** Whether the sources of a restored selection can still be opened, asked anew, and what a question then goes with. */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import '@/lib/__tests__/test-i18n';
+import { ErrorType } from '@/lib/api/api-error';
+
+const signedIn = vi.hoisted(() => ({ orgId: 'org-1', userId: 'user-1' }));
+vi.mock('@/lib/utils/jwt', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getOrgIdFromToken: () => signedIn.orgId,
+  getUserIdFromToken: () => signedIn.userId,
+}));
+const hub = vi.hoisted(() => ({ getNodeChildren: vi.fn() }));
+vi.mock('@/app/(main)/knowledge-base/api', () => ({ KnowledgeHubApi: hub }));
+
+import { useChatStore } from '@/chat/store';
+import { useToastStore } from '@/lib/store/toast-store';
+import type { AppliedFilterNode } from '@/chat/types';
+import { checkSources, sourceChecksDone } from '../check-sources';
+import { isPlainChat, nothingOpenIn, openTurnScope, withoutClosedSources } from '../open-scope';
+
+const refusal = (statusCode: number) => ({ type: ErrorType.NOT_FOUND, message: 'no', statusCode });
+const meta = () => useChatStore.getState().collectionMetaCache;
+const node = (id: string): AppliedFilterNode => ({ id, name: id, nodeType: 'app', connector: 'KB' });
+const closed = { name: '', nodeType: 'app', connector: 'KB', unavailable: true };
+const pick = (apps: string[]) => useChatStore.getState().setFilters({ apps, kb: [] });
+
+beforeEach(() => {
+  hub.getNodeChildren.mockReset().mockResolvedValue({ breadcrumbs: [] });
+  useChatStore.getState().reset();
+  useChatStore.setState({ collectionMetaCache: {}, collectionNamesCache: {} });
+  useToastStore.setState({ toasts: [] });
+  Object.assign(signedIn, { orgId: 'org-1', userId: 'user-1' });
+});
+afterEach(() => vi.useRealTimers());
+
+describe('checkSources', () => {
+  it('asks each source under its own type, top-level ones too, and marks a refused one without its name', async () => {
+    useChatStore.setState({ collectionMetaCache: { lost: { name: 'Payroll', nodeType: 'app', connector: 'KB' } } });
+    hub.getNodeChildren.mockImplementation(async (_type: string, id: string) => {
+      if (id === 'lost') throw refusal(404);
+      return { breadcrumbs: [] };
+    });
+    await checkSources({ apps: ['lost', 'open'], recordGroups: ['g1'], records: ['r1'] });
+
+    expect(hub.getNodeChildren.mock.calls.map(([type, id]) => [type, id])).toEqual([
+      ['app', 'lost'], ['app', 'open'], ['recordGroup', 'g1'], ['record', 'r1'],
+    ]);
+    expect(meta().lost).toMatchObject({ unavailable: true, name: '' });
+    expect(meta().open?.unavailable).toBeUndefined();
+  });
+
+  it.each([401, 408, 429, 500])('leaves what was known when the check itself failed (%i)', async (statusCode) => {
+    hub.getNodeChildren.mockRejectedValue(refusal(statusCode));
+    await checkSources({ apps: ['a1'] });
+    expect(meta().a1?.unavailable).toBeUndefined();
+  });
+
+  it('lifts the mark of a source that opens again, and takes the nodes of a stored question', async () => {
+    useChatStore.setState({ collectionMetaCache: { back: closed } });
+    await checkSources({ apps: [node('back')] });
+    expect(meta().back?.unavailable).toBe(false);
+  });
+
+  it.each([{ userId: 'user-2' }, { orgId: 'org-2' }])('marks and lifts nothing once someone else is signed in (%o)', async (next) => {
+    useChatStore.setState({ collectionMetaCache: { was: closed } });
+    hub.getNodeChildren.mockImplementation(async (_type: string, id: string) => {
+      Object.assign(signedIn, next);
+      if (id === 'lost') throw refusal(404);
+      return {};
+    });
+    await checkSources({ apps: ['lost'] });
+    Object.assign(signedIn, { orgId: 'org-1', userId: 'user-1' });
+    await checkSources({ apps: ['was'] });
+    expect(meta().lost).toBeUndefined();
+    expect(meta().was?.unavailable).toBe(true);
+  });
+
+  it('has nothing to wait for without sources or once done, and never waits past its limit', async () => {
+    expect(checkSources({ apps: [], kb: [] })).toBeNull();
+    expect(sourceChecksDone()).toBeNull();
+
+    vi.useFakeTimers();
+    let answer!: (value: unknown) => void;
+    hub.getNodeChildren.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    void checkSources({ apps: ['slow'] });
+    const done = vi.fn();
+    void sourceChecksDone()?.then(done);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(done).toHaveBeenCalled();
+    answer({});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sourceChecksDone()).toBeNull();
+  });
+});
+
+describe('the scope a plain chat asks in', () => {
+  it('leaves closed sources out, and tells a selection with none left from one with nothing picked', () => {
+    const cache = { lost: closed };
+    expect(withoutClosedSources({ apps: ['lost', 'open'], kb: [] }, cache)).toEqual({ apps: ['open'], kb: [] });
+    expect(nothingOpenIn({ apps: ['lost'], kb: [] }, cache)).toBe(true);
+    expect(nothingOpenIn({ apps: ['lost', 'open'], kb: [] }, cache)).toBe(false);
+    expect(nothingOpenIn({ apps: [], kb: [] }, cache)).toBe(false);
+  });
+
+  it("is no agent's chat and no project's", () => {
+    const slotId = useChatStore.getState().createSlot(null);
+    const plain = () => isPlainChat(useChatStore.getState(), slotId);
+    expect(plain()).toBe(true);
+    expect(isPlainChat(useChatStore.getState(), slotId, 'agent-1')).toBe(false);
+    useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+    expect(plain()).toBe(false);
+  });
+
+  it('asks a stored question again in what is left of it, else in what is picked now, never in everything', () => {
+    useChatStore.setState({ collectionMetaCache: { lost: closed, other: { name: 'Other', nodeType: 'app', connector: 'KB' } } });
+    expect(openTurnScope({ apps: [node('lost'), node('open')], kb: [] })).toEqual({ apps: [node('open')], kb: [] });
+
+    pick(['lost', 'other']);
+    expect(openTurnScope({ apps: [node('lost')], kb: [] })?.apps).toEqual([{ id: 'other', name: 'Other', nodeType: 'app', connector: 'KB' }]);
+
+    for (const apps of [['lost'], []]) {
+      useToastStore.setState({ toasts: [] });
+      pick(apps);
+      expect(openTurnScope({ apps: [node('lost')], kb: [] })).toBeNull();
+      expect(useToastStore.getState().toasts[0]?.title).toContain("You can't open any of the sources this question was asked in.");
+    }
+  });
+});

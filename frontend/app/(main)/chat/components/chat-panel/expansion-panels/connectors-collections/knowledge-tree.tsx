@@ -12,12 +12,14 @@ import { KB_MIN_SEARCH_QUERY_LENGTH } from '@/app/(main)/knowledge-base/utils';
 import type { KnowledgeHubNode, NodeType } from '@/app/(main)/knowledge-base/types';
 import { KbNodeNameIcon } from '@/app/(main)/knowledge-base/utils/kb-node-name-icon';
 import { useChatStore } from '@/chat/store';
+import { HIDDEN_NODE_TYPE, isHiddenSource } from '@/chat/project-types';
 import type { ChatKnowledgeFilters, CollectionMeta } from '@/chat/types';
 import { BELOW_APP_KEYS, bucketFor, checkStateOf, selectedIds, toggleNode } from '@/chat/utils/tree-selection';
 import { useRecordPickLockOf } from '@/chat/utils/record-pick-lock-of';
 import { CollectionLeadingIcon } from './collection-row';
 import { onSessionEnd } from '@/lib/api/session-cache';
 import { useAuthStore } from '@/config';
+import { checkSources } from '@/chat/utils/check-sources';
 import { getCurrentUserId } from '@/chat/utils/current-user-id';
 
 const CHILDREN_PAGE_SIZE = 20;
@@ -112,9 +114,13 @@ export function useNodeSelection(
   const locked = readOnly || state === 'inherited' || Boolean(node.placeUnknown) || pickLocked;
   const toggle = useCallback(() => {
     if (locked) return;
+    // Marked as one you can't open, yet listed: access may be back, so it is asked again.
+    if (state === 'unchecked' && useChatStore.getState().collectionMetaCache[node.id]?.unavailable) {
+      void checkSources({ [bucketFor(node.nodeType)]: [node.id] });
+    }
     remember();
     onSelectionChange(toggleNode(filters, node, ancestorsOf));
-  }, [locked, node, filters, ancestorsOf, onSelectionChange, remember]);
+  }, [locked, state, node, filters, ancestorsOf, onSelectionChange, remember]);
 
   return {
     state,
@@ -595,6 +601,8 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): N
   // Every node not placed yet. What was already asked is left out in the effect, not here: `placeAsked` changes
   // outside React, and a key read from it during a render React throws away would never change again.
   const unplaced = nodes
+    // A stand-in for a source you can't open names nothing to look up.
+    .filter(({ id, nodeType }) => !isHiddenSource(id) && nodeType !== HIDDEN_NODE_TYPE && metaCache[id]?.nodeType !== HIDDEN_NODE_TYPE)
     // Your own refusal (unavailable, no place) does not answer for another viewer.
     .filter(({ id }) => !metaCache[id]?.ancestorIds || (viewer && metaCache[id]?.unavailable))
     .map(({ id, nodeType }) => `${id}:${nodeType}`)
@@ -677,8 +685,10 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): N
           // A place is the same for everyone, but whether a node can be opened
           // is not: what another viewer cannot open is left unmarked, since
           // the mark is shared with your own chat.
-          if (status >= 400 && status < 500 && viewer) return;
-          if (status >= 400 && status < 500) {
+          // Any other failure says nothing about access: asked again, as after a server error.
+          const refused = status === 403 || status === 404;
+          if (refused && viewer) return;
+          if (refused) {
             placeAttempts.delete(askedAs(id));
             const known = useChatStore.getState().collectionMetaCache[id];
             setCollectionMetaCache({

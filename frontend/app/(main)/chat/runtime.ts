@@ -37,7 +37,8 @@ import {
   type StreamChatRequest,
   type ToolApprovalAnswer,
 } from './types';
-import { hasAnyFilter, SELECTION_KEYS } from './utils/tree-selection';
+import { isPlainChat, nothingOpenIn, openTurnScope, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
+import { hasAnyFilter, openSources, SELECTION_KEYS } from './utils/tree-selection';
 import { withMentionedIds } from './utils/node-mentions';
 import {
   composerFiltersOffered,
@@ -262,9 +263,10 @@ export function buildStreamChatRequestForSlot(
   toolApproval?: ToolApprovalAnswer,
   /**
    * `agentMode`: send as agent mode whatever the composer is set to, as an approval answer is. `mentionIds`: the
-   * sources the question names, when there is no `outgoingMessage` to say so (a queued question).
+   * sources the question names, when there is no `outgoingMessage` to say so (a queued question). `resend`: the scope
+   * a stored question is asked again with, instead of the composer's.
    */
-  options?: { agentMode?: boolean; mentionIds?: readonly string[] }
+  options?: { agentMode?: boolean; mentionIds?: readonly string[]; resend?: AppliedFilters }
 ): StreamChatRequest | null {
   const currentState = useChatStore.getState();
   const currentSlot = currentState.slots[slotId];
@@ -329,13 +331,15 @@ export function buildStreamChatRequestForSlot(
     isAgent && knowledgeScope === null ? knowledgeDefaults : knowledgeScope;
 
   const isWebSearch = currentState.settings.queryMode === 'web-search' && !isUniversalAgentMode;
-  const resolvedScopedKnowledge = isAgent
+  const scopedKnowledge = isAgent
     ? resolvedAgentKnowledge
     : !isWebSearch
       ? (projectPicked ?? projectScope?.knowledgeDefaults ?? null)
       : null;
+  // The composer lists the project's sources the person can't open; a question never carries their stand-ins.
+  const resolvedScopedKnowledge = scopedKnowledge && openSources(scopedKnowledge);
 
-  const chatFilters: ChatKnowledgeFilters = resolvedScopedKnowledge
+  const pickedFilters: ChatKnowledgeFilters = resolvedScopedKnowledge
     ? {
         apps: resolvedScopedKnowledge.apps.filter(
           (id): id is string => typeof id === 'string' && id.trim().length > 0
@@ -381,12 +385,26 @@ export function buildStreamChatRequestForSlot(
     ? knowledgeScope === null
     : Boolean(projectScope && !isWebSearch && currentState.projectKnowledgeScope === null);
   // Try again sends a failed question with the scope it was sent with (`retryTurnMessage`), whatever is selected now.
-  const resent = outgoingMessage?.metadata?.custom?.resendFilters as AppliedFilters | undefined;
-  const ownPicks: ChatKnowledgeFilters = unnarrowed ? { apps: [], kb: [] } : chatFilters;
+  const stored = options?.resend ?? (outgoingMessage?.metadata?.custom?.resendFilters as AppliedFilters | undefined);
+  // A plain chat never sends a source the person can't open any more: its answer would be kept from them too. With
+  // nothing else picked or named the question is not sent, since without a source it would ask everything.
+  const plain = isPlainChat(currentState, slotId, effectiveAgentId);
+  const resent = plain && stored ? openTurnScope(stored, isWebSearch) : stored;
+  if (resent === null) return null;
+  const allClosed =
+    plain && !resent && !isWebSearch && mentionIds.size === 0 && nothingOpenIn(currentState.settings.filters, metaCache);
+  // Declining a tool always goes through, in the sources as picked: closed ones find nothing, none would be everything.
+  if (allClosed && toolApproval?.decision !== 'deny') {
+    sayNothingOpen('picked');
+    return null;
+  }
+  const chatFilters = plain && !allClosed ? withoutClosedSources(pickedFilters, metaCache) : pickedFilters;
+  // As picked, closed ones too: one the question names stays the chat's own pick, so reopened the chat is still limited.
+  const ownPicks: ChatKnowledgeFilters = unnarrowed ? { apps: [], kb: [] } : pickedFilters;
   const placeFilters: ChatKnowledgeFilters = resent
     ? resendScope(resent, isAgent)
     : mentionIds.size > 0
-      ? withMentionedIds(ownPicks, [...mentionIds], (id) => metaCache[id]?.nodeType)
+      ? withMentionedIds(unnarrowed ? { apps: [], kb: [] } : chatFilters, [...mentionIds], (id) => metaCache[id]?.nodeType)
       : chatFilters;
   const turnFilters = resent ? (turnComposerScope(resent)?.filters ?? {}) : (composerApi?.filters ?? {});
   const resolvedFilters: ChatKnowledgeFilters = { ...placeFilters, ...turnFilters };
@@ -402,7 +420,7 @@ export function buildStreamChatRequestForSlot(
     Boolean(projectScope || projectPick) &&
     !isWebSearch &&
     mentionIds.size === 0 &&
-    (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(projectPick)));
+    (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(openSources(projectPick))));
   const buildAppliedFilterNodes = (key: (typeof SELECTION_KEYS)[number]): AppliedFilterNode[] =>
     (resolvedFilters[key] ?? [])
       .filter((id) => id.trim().length > 0)
@@ -1316,7 +1334,7 @@ export function loadHistoricalMessages(
       metadata: {
         custom: {
           createdAt: msg.createdAt,
-          ...(msg.appliedFilters ? { appliedFilters: msg.appliedFilters } : {}),
+          ...(msg.appliedFilters ? { appliedFilters: openSources(msg.appliedFilters) } : {}),
           ...(msg.withheldSources?.length ? { withheldSources: msg.withheldSources } : {}),
           ...(msg.attachments?.length ? { attachments: msg.attachments } : {}),
           ...(sentCommand ? { command: sentCommand } : {}),

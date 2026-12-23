@@ -1610,6 +1610,7 @@
         "visibilityPrivateOwner": "소유자만 볼 수 있음",
         "toolsStatusNone": "사용 설정된 항목 없음",
         "toolsSubtitle": "이 프로젝트의 채팅은 여기에서 선택한 도구만 사용할 수 있습니다.",
+        "toolUnavailable": "사용할 수 없는 도구",
         "toolKind": {
           "read": "데이터 읽기",
           "write": "변경 수행",
@@ -2005,6 +2006,11 @@
     "mentionYourApps": "내 앱",
     "mentionCollections": "컬렉션",
     "sourceUnavailable": "열 수 없는 소스",
+    "notSentChatChanged": "그사이 채팅이 바뀌어 질문이 전송되지 않았습니다. 질문이 속한 채팅에서 다시 질문하세요.",
+    "nothingOpen": {
+      "picked": "이 채팅이 제한된 소스 중 열 수 있는 것이 없습니다. 다른 소스를 선택하거나, 이 소스를 제거하여 열 수 있는 모든 항목에서 질문하세요.",
+      "question": "이 질문에 사용된 소스 중 열 수 있는 것이 없습니다. 다른 소스를 선택한 다음 다시 질문하세요."
+    },
     "sourceLoading": "로드 중…",
     "mentionBack": "뒤로",
     "mentionRemove": "{{name}} 제거",

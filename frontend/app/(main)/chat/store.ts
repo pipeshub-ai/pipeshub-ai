@@ -36,7 +36,8 @@ import type { RecordDetailsResponse } from '@/knowledge-base/types';
 import type { PreviewCitation } from '@/app/components/file-preview/types';
 import type { RecordRangeSource } from '@/lib/record-content/pdf-range-transport';
 import type { AgentSidebarRowMenuAccess } from './sidebar/agent-sidebar-row-access';
-import type { ProjectSummary } from './project-types';
+import { isHiddenSource, type ProjectSummary } from './project-types';
+import { hasAnyFilter, openSources } from './utils/tree-selection';
 import type { ProjectConversationSection } from './project-api';
 import type { AgentGates } from '@/app/(main)/agents/agent-gates';
 import type { AgentChatUnusableMcpServer } from '@/app/(main)/agents/api';
@@ -1875,27 +1876,41 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const restored = state.projectKnowledgeScopeRestoredFor === scope.projectId;
       let projectKnowledgeScope: ChatKnowledgeFilters | null = null;
       let projectStreamTools: string[] | null = null;
-      const narrowedBelowApps =
-        Boolean(state.projectKnowledgeScope?.recordGroups?.length) ||
-        Boolean(state.projectKnowledgeScope?.records?.length);
-      const knowledgeUnchanged =
-        sameProject && sameKnowledgeFilters(state.projectScope!.knowledgeDefaults, scope.knowledgeDefaults);
-      if (restored && state.projectKnowledgeScope) {
-        // The server bounds the nodes to the project; a scope equal to the project's own is no narrowing.
-        projectKnowledgeScope = sameKnowledgeFilters(state.projectKnowledgeScope, scope.knowledgeDefaults)
-          ? null
-          : state.projectKnowledgeScope;
-      } else if (sameProject && state.projectKnowledgeScope && narrowedBelowApps) {
-        // Folders and records may sit under a source the project dropped; the server
-        // bounds them otherwise, so only a changed project scope starts again.
-        projectKnowledgeScope = knowledgeUnchanged ? state.projectKnowledgeScope : null;
-      } else if (sameProject && state.projectKnowledgeScope) {
-        const apps = new Set(scope.knowledgeDefaults.apps);
-        const kb = new Set(scope.knowledgeDefaults.kb);
-        projectKnowledgeScope = {
-          apps: state.projectKnowledgeScope.apps.filter((id) => apps.has(id)),
-          kb: state.projectKnowledgeScope.kb.filter((id) => kb.has(id)),
-        };
+      const defaults = scope.knowledgeDefaults;
+      const pick = state.projectKnowledgeScope;
+      const openPick = pick && openSources(pick);
+      const narrowedBelowApps = Boolean(openPick?.recordGroups?.length) || Boolean(openPick?.records?.length);
+      // The stand-ins of the sources the person can't open: a selection keeps only those the project still sends.
+      const standInsOf = (filters: ChatKnowledgeFilters) => (filters.records ?? []).filter(isHiddenSource);
+      const standIns = new Set(standInsOf(defaults));
+      if (restored && pick && openPick) {
+        // The server bounds the nodes to the project; a scope equal to the project's own is no narrowing. A question
+        // is stored without stand-ins, so they say nothing; every source off stays off, also when all are closed.
+        const whole =
+          sameKnowledgeFilters(openPick, openSources(defaults)) && (hasAnyFilter(openPick) || !hasAnyFilter(defaults));
+        projectKnowledgeScope = whole ? null : pick;
+      } else if (sameProject && pick) {
+        const before = state.projectScope!.knowledgeDefaults;
+        const standInsBefore = standInsOf(before);
+        const standInsChanged =
+          standInsBefore.length !== standIns.size || standInsBefore.some((id) => !standIns.has(id));
+        const keptStandIns = standInsOf(pick).filter((id) => standIns.has(id));
+        if (standInsChanged) {
+          // Which sources can be opened changed (or could not be checked), not the project: what was taken off stays off.
+          projectKnowledgeScope = { ...pick, records: [...(openPick?.records ?? []), ...keptStandIns] };
+        } else if (narrowedBelowApps) {
+          // Folders and records may sit under a source the project dropped; the server
+          // bounds them otherwise, so only a changed project scope starts again.
+          projectKnowledgeScope = sameKnowledgeFilters(before, defaults) ? pick : null;
+        } else {
+          const apps = new Set(defaults.apps);
+          const kb = new Set(defaults.kb);
+          projectKnowledgeScope = {
+            apps: pick.apps.filter((id) => apps.has(id)),
+            kb: pick.kb.filter((id) => kb.has(id)),
+            ...(keptStandIns.length ? { records: keptStandIns } : {}),
+          };
+        }
       }
       if ((sameProject || restored) && state.projectStreamTools) {
         const catalog = new Set(scope.toolCatalogFullNames);

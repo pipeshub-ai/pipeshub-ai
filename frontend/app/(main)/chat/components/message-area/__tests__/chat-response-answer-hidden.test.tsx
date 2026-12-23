@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import { useChatStore } from '@/chat/store';
@@ -19,6 +19,11 @@ vi.mock('../../../streaming', () => ({ streamMessageForSlot }));
 vi.mock('../../../runtime', async (importOriginal) => ({ ...(await importOriginal<object>()), buildStreamChatRequestForSlot: buildRequest }));
 vi.mock('../render-slot', async (importOriginal) => ({ ...(await importOriginal<object>()), useRenderSlotId: () => 'slot-1' }));
 
+const hub = vi.hoisted(() => ({ getNodeChildren: vi.fn() }));
+vi.mock('@/app/(main)/knowledge-base/api', async (importOriginal) => ({ ...(await importOriginal<object>()), KnowledgeHubApi: hub }));
+
+import { ErrorType } from '@/lib/api/api-error';
+import { useToastStore } from '@/lib/store/toast-store';
 import { ChatResponse } from '../chat-response';
 import { answerOffers } from './answer-actions';
 
@@ -35,6 +40,7 @@ const renderRow = (props: Partial<React.ComponentProps<typeof ChatResponse>> = {
 
 beforeEach(() => {
   installBrowserShims();
+  hub.getNodeChildren.mockReset().mockResolvedValue({ breadcrumbs: [] });
   useChatStore.setState({ activeSlotId: 'slot-1', slots: { 'slot-1': { isStreaming: false } } as never });
 });
 afterEach(() => {
@@ -191,7 +197,7 @@ describe('ChatResponse hidden answer', () => {
     expect(button.disabled).toBe(false);
   });
 
-  it('Ask again resends the hidden turn\'s own filters and files, not the composer\'s', () => {
+  it('Ask again resends the hidden turn\'s own filters and files, not the composer\'s', async () => {
     const node = (id: string) => ({ id, name: id, nodeType: '', connector: '' });
     const att = { recordId: 'r1', recordName: 'a.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'v1' };
     const request: Record<string, unknown> = { query: 'q', filters: { apps: ['composer'], kb: [] } };
@@ -203,8 +209,72 @@ describe('ChatResponse hidden answer', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
 
+    await waitFor(() => expect(streamMessageForSlot).toHaveBeenCalled());
     expect(request.filters).toEqual({ apps: ['app-1'], kb: ['kb-1'], records: ['rec-1'] });
     expect(request.attachments).toEqual([att]);
+  });
+
+  describe("when the person can't open a source the question was asked in any more", () => {
+    const node = (id: string) => ({ id, name: id, nodeType: 'app', connector: 'KB' });
+    const askAgainIn = (apps: string[]) => {
+      renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' }, appliedFilters: { apps: apps.map(node), kb: [] } });
+      fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+    };
+    const askAgainButton = () => screen.getByRole('button', { name: 'Ask again' }) as HTMLButtonElement;
+
+    beforeEach(() => {
+      useToastStore.setState({ toasts: [] });
+      useChatStore.setState({ collectionMetaCache: {} });
+      useChatStore.getState().setFilters({ apps: [], kb: [] });
+      hub.getNodeChildren.mockImplementation(async (_type: string, id: string) => {
+        if (id === 'lost') throw { type: ErrorType.NOT_FOUND, message: 'Node not found', statusCode: 404 };
+        return { breadcrumbs: [] };
+      });
+    });
+
+    it('Ask again sends the question without it', async () => {
+      const request: Record<string, unknown> = { query: 'q' };
+      buildRequest.mockReturnValueOnce(request as never);
+      askAgainIn(['lost', 'open']);
+
+      expect(askAgainButton().disabled).toBe(true);
+      await waitFor(() => expect(streamMessageForSlot).toHaveBeenCalledTimes(1));
+      expect(request).toMatchObject({ filters: { apps: ['open'] }, appliedFilters: { apps: [node('open')] } });
+    });
+
+    it('Ask again sends nothing and says so when no other is left', async () => {
+      askAgainIn(['lost']);
+
+      await waitFor(() => expect(useToastStore.getState().toasts).toHaveLength(1));
+      expect(streamMessageForSlot).not.toHaveBeenCalled();
+      expect(askAgainButton().disabled).toBe(false);
+    });
+
+    it.each([
+      ['another chat', () => useChatStore.setState({ activeSlotId: 'slot-2' })],
+      ["an agent's chat", () => window.history.replaceState(null, '', '/chat/?agentId=agent-9')],
+      ['another answer', () => useChatStore.setState({ slots: { 'slot-1': { isStreaming: true } } as never })],
+    ])('Ask again is not sent, and says so, once %s came first', async (_label, change) => {
+      try {
+        askAgainIn(['open']);
+        act(change);
+        await waitFor(() => expect(useToastStore.getState().toasts).toHaveLength(1));
+        expect(useToastStore.getState().toasts[0].title).toContain("wasn't sent");
+        expect(streamMessageForSlot).not.toHaveBeenCalled();
+      } finally {
+        window.history.replaceState(null, '', '/');
+      }
+    });
+
+    it('Ask again then goes in what the person chose instead', async () => {
+      useChatStore.getState().setFilters({ apps: ['chosen'], kb: [] });
+      const request: Record<string, unknown> = { query: 'q' };
+      buildRequest.mockReturnValueOnce(request as never);
+      askAgainIn(['lost']);
+
+      await waitFor(() => expect(streamMessageForSlot).toHaveBeenCalledTimes(1));
+      expect(request.filters).toMatchObject({ apps: ['chosen'] });
+    });
   });
 
   it('Ask again resets to no filters when the original turn had none', () => {
@@ -230,7 +300,7 @@ describe('ChatResponse hidden answer', () => {
   });
 
   it("Ask again in an agent chat sends a list the question left out as the agent's own sources of that kind", () => {
-    useChatStore.setState({ agentKnowledgeDefaults: { apps: ['jira-1'], kb: ['kb-1', 'kb-2'] } });
+    useChatStore.setState({ slots: { 'slot-1': { isStreaming: false, threadAgentId: 'agent-1' } } as never, agentKnowledgeDefaults: { apps: ['jira-1'], kb: ['kb-1', 'kb-2'] } });
     try {
       const request: Record<string, unknown> = { query: 'q', agentId: 'agent-1', filters: { apps: ['composer'], kb: [] } };
       buildRequest.mockReturnValueOnce(request as never);
@@ -247,12 +317,13 @@ describe('ChatResponse hidden answer', () => {
     const node = (id: string) => ({ id, name: id, nodeType: '', connector: '' });
     const att = { recordId: 'r1', recordName: 'a.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'v1' };
 
-    it('Ask again hands it the turn with its own scope and files, and sends nothing itself', () => {
+    it('Ask again hands it the turn with its own scope and files, and sends nothing itself', async () => {
       const onAskAgain = vi.fn();
       const appliedFilters = { apps: [node('app-1')], kb: [] };
       renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' }, onAskAgain, appliedFilters, attachments: [att] });
       fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
 
+      await waitFor(() => expect(onAskAgain).toHaveBeenCalled());
       expect(onAskAgain).toHaveBeenCalledExactlyOnceWith({ question: 'What was Q3 revenue?', attachments: [att], collections: undefined, appliedFilters, exactScope: true });
       expect(streamMessageForSlot).not.toHaveBeenCalled();
     });

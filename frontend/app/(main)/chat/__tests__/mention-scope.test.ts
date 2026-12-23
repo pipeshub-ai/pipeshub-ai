@@ -36,6 +36,7 @@ const { useChatStore } = await import('../store');
 const { buildStreamChatRequestForSlot } = await import('../runtime');
 const { restoreAppliedFilters } = await import('../utils/restore-applied-filters');
 const { queueSend, queueOf } = await import('../utils/queued-send');
+const { sendNextQueued } = await import('../utils/send-when-free');
 const { retryTurnMessage } = await import('../components/message-area/message-pairs');
 
 const initialSettings = useChatStore.getState().settings;
@@ -169,5 +170,97 @@ describe('Try again on a failed question', () => {
     const slotId = useChatStore.getState().createSlot(null);
     const request = buildStreamChatRequestForSlot(slotId, 'Q', retryTurnMessage({ question: 'Q' }) as ThreadMessageLike);
     expect(request?.filters).toMatchObject({ apps: ['a1'] });
+  });
+});
+
+describe("a plain chat whose picked source the person can't open any more", () => {
+  const lose = (id: string) =>
+    useChatStore.getState().setCollectionMetaCache({ [id]: { name: '', nodeType: 'app', connector: 'KB', unavailable: true } });
+  const pick = (apps: string[]) =>
+    useChatStore.setState({ settings: { ...useChatStore.getState().settings, filters: { apps, kb: [] } } });
+
+  it('sends the others and stores none of the closed one with the question', () => {
+    pick(['a1', 'lost']);
+    lose('lost');
+    const request = buildStreamChatRequestForSlot(useChatStore.getState().createSlot(null), 'Q');
+    expect(request?.filters.apps).toEqual(['a1']);
+    expect(JSON.stringify(request)).not.toContain('lost');
+  });
+
+  it('sends nothing with no other picked, unless the question names a source', () => {
+    lose('a1');
+    const slotId = useChatStore.getState().createSlot(null);
+    expect(buildStreamChatRequestForSlot(slotId, 'Q')).toBeNull();
+    const named = buildStreamChatRequestForSlot(slotId, 'Q', question(['r1']));
+    expect(named?.filters).toMatchObject({ apps: [], records: ['r1'] });
+    expect(JSON.stringify(named)).not.toContain('a1');
+  });
+
+  it('a closed pick the question names is still picked after a reload, so the next question is not asked in everything', () => {
+    pick(['a1', 'lost']);
+    lose('a1');
+    lose('lost');
+    const slotId = useChatStore.getState().createSlot(null);
+    const asked = buildStreamChatRequestForSlot(slotId, 'Q', question(['a1']));
+    expect(asked?.filters.apps).toEqual(['a1']);
+    expect(asked?.appliedFilters?.apps).toEqual([expect.objectContaining({ id: 'a1', mentioned: true, picked: true })]);
+    pick([]);
+    restoreAppliedFilters(asked?.appliedFilters, false);
+    expect(useChatStore.getState().settings.filters.apps).toEqual(['a1']);
+    expect(buildStreamChatRequestForSlot(slotId, 'and then?')).toBeNull();
+  });
+
+  it('after a reload a deleted source counts as closed: alone nothing is sent, beside an open one only that one goes', () => {
+    const node = (id: string) => ({ id, name: id, nodeType: 'app', connector: 'KB' });
+    const gone = { ...node('gone'), deleted: true };
+    const slotId = useChatStore.getState().createSlot(null);
+    restoreAppliedFilters({ apps: [gone], kb: [] }, false);
+    expect(buildStreamChatRequestForSlot(slotId, 'Q')).toBeNull();
+    restoreAppliedFilters({ apps: [gone, node('open')], kb: [] }, false);
+    const request = buildStreamChatRequestForSlot(slotId, 'Q');
+    expect(request?.filters.apps).toEqual(['open']);
+    expect(JSON.stringify(request)).not.toContain('gone');
+  });
+
+  it('declining a tool goes through, in the sources as picked and never in everything; allowing it waits for others', () => {
+    lose('a1');
+    const slotId = useChatStore.getState().createSlot(null);
+    const deny = buildStreamChatRequestForSlot(slotId, 'Tool approval: deny', undefined, { approvalId: 'ap-1', decision: 'deny' });
+    expect(deny).toMatchObject({ toolApproval: { decision: 'deny' }, filters: { apps: ['a1'] } });
+    expect(buildStreamChatRequestForSlot(slotId, 'Tool approval: allow', undefined, { approvalId: 'ap-1', decision: 'allow' })).toBeNull();
+  });
+
+  it('a web search looks in no source, so it goes; a turn that runs in Agent mode all the same does not', () => {
+    lose('a1');
+    useChatStore.setState({ settings: { ...useChatStore.getState().settings, queryMode: 'web-search' } });
+    const slotId = useChatStore.getState().createSlot(null);
+    expect(buildStreamChatRequestForSlot(slotId, 'Q')).not.toBeNull();
+    expect(buildStreamChatRequestForSlot(slotId, 'Q', undefined, undefined, { agentMode: true })).toBeNull();
+  });
+
+  it('Try again sends what is left of the question’s own scope', () => {
+    lose('a1');
+    const node = (id: string) => ({ id, name: id, nodeType: 'app', connector: 'KB' });
+    const again = retryTurnMessage({ question: 'Q', appliedFilters: { apps: [node('a1'), node('a2')], kb: [] } }) as ThreadMessageLike;
+    const request = buildStreamChatRequestForSlot(useChatStore.getState().createSlot(null), 'Q', again);
+    expect(request?.filters.apps).toEqual(['a2']);
+    expect(request?.appliedFilters?.apps).toEqual([node('a2')]);
+  });
+
+  it('an agent’s chat keeps its own sources, which the server decides on', () => {
+    lose('a1');
+    useChatStore.setState({ agentKnowledgeDefaults: { apps: ['a1'], kb: [] } });
+    const slotId = useChatStore.getState().createSlot('conv-1');
+    useChatStore.getState().updateSlot(slotId, { threadAgentId: 'ops-quokka' });
+    expect(buildStreamChatRequestForSlot(slotId, 'Q')?.filters.apps).toEqual(['a1']);
+  });
+
+  it('a queued question waits first in line with the reason, and is not tried over and over', () => {
+    const slotId = useChatStore.getState().createSlot(null);
+    queueSend(slotId, { query: 'later' });
+    lose('a1');
+    expect(sendNextQueued(slotId)).toBe(false);
+    const [first] = queueOf(useChatStore.getState().slots[slotId]);
+    expect(first).toMatchObject({ query: 'later', failed: expect.any(String) });
   });
 });

@@ -56,6 +56,7 @@ import {
   selectAgentHarnessResumeEnabled,
 } from '@/lib/store/feature-flags-store';
 import { notifyAnswerFinishedInBackground } from './utils/background-finish';
+import { isPlainChat, nothingOpenIn, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
 import { hasAnyFilter } from './utils/tree-selection';
 import { hasComposerApplied } from './stores/composer-filters-store';
 import { noteDateRefusal } from './utils/date-refusal';
@@ -2446,6 +2447,17 @@ export async function streamRegenerateForSlot(
   // Where an edit was written, which is not this slot for an answer on a slot of its own: its words go back there.
   const editBoxSlotId = store.activeSlotId ?? slotId;
 
+  // A plain chat's question is not asked again in sources the person can't open any more, nor, with none left, in all.
+  if (isPlainChat(store, slotId) && store.settings.queryMode !== 'web-search') {
+    const asked = originalFilters ?? store.settings.filters;
+    if (nothingOpenIn(asked, store.collectionMetaCache)) {
+      sayNothingOpen(originalFilters ? 'question' : 'picked');
+      if (edit) store.updateSlot(editBoxSlotId, { composerRestore: edit.query });
+      return;
+    }
+    originalFilters &&= withoutClosedSources(originalFilters, store.collectionMetaCache);
+  }
+
   // Rebuilding the primary answer leaves nothing to compare against.
   discardCompare(slotId);
   const editConvId = slot.convId;
@@ -2977,7 +2989,7 @@ export async function streamRegenerateForSlot(
         modelName: resolvedModel.modelName,
         modelFriendlyName: resolvedModel.modelFriendlyName,
         chatMode,
-        filters: originalFilters ?? buildAssistantApiFilters(store.settings.filters),
+        filters: originalFilters ?? buildAssistantApiFilters(withoutClosedSources(store.settings.filters, store.collectionMetaCache)),
         // A project question stored with no place was asked with every project source off (`noSources` in runtime.ts).
         ...(regenProjectId && originalFilters && !hasAnyFilter(originalFilters) ? { noSources: true } : {}),
         ...(regenStreamTools !== undefined ? { agentStreamTools: regenStreamTools } : {}),

@@ -1610,6 +1610,7 @@
         "visibilityPrivateOwner": "仅所有者可见",
         "toolsStatusNone": "未启用",
         "toolsSubtitle": "此项目中的对话只能使用您在此勾选的工具。",
+        "toolUnavailable": "你无法使用的工具",
         "toolKind": {
           "read": "读取数据",
           "write": "进行更改",
@@ -2005,6 +2006,11 @@
     "mentionYourApps": "你的应用",
     "mentionCollections": "收藏集",
     "sourceUnavailable": "你无法打开的来源",
+    "notSentChatChanged": "你的问题未发送，因为聊天在此期间发生了变化。请在该问题所属的聊天中重新提问。",
+    "nothingOpen": {
+      "picked": "此聊天所限定的来源你都无法打开。请选择其他来源，或移除这些来源，以便在你可以打开的所有内容中提问。",
+      "question": "提出此问题时所用的来源你都无法打开。请选择其他来源，然后重新提问。"
+    },
     "sourceLoading": "加载中…",
     "mentionBack": "返回",
     "mentionRemove": "移除 {{name}}",

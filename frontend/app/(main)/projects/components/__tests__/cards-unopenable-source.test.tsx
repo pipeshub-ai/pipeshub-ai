@@ -1,7 +1,8 @@
 /**
  * A project's settings list a source the person can't open (the server sent it without a name, `unavailable`), so an
  * editor sees it is there and can remove it, under "A source you can't open", never a name or a blank. Saving another
- * change sends it back without a name; the server keeps the name saved for it.
+ * change sends it back as it came. The server says nothing about what it is, so whatever it is, it is listed with the
+ * connectors.
  */
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -51,10 +52,7 @@ const rowOf = (text: string) => {
 describe('the Collections card', () => {
   const applied: AppliedFilters = {
     apps: [],
-    kb: [
-      { id: 'kb-notes', name: 'Launch Notes', nodeType: 'app', connector: 'KB' },
-      { id: 'kb-board', name: '', nodeType: 'app', connector: 'KB', unavailable: true },
-    ],
+    kb: [{ id: 'kb-notes', name: 'Launch Notes', nodeType: 'app', connector: 'KB' }],
   };
 
   beforeEach(() => {
@@ -63,39 +61,6 @@ describe('the Collections card', () => {
       knowledgeBases: [{ id: 'kb-notes', name: 'Launch Notes', nodeType: 'app', origin: 'COLLECTION', connector: 'KB', hasChildren: true }],
       nextCursor: null,
     });
-  });
-
-  it("lists the one they can't open, ticked, under the shared label, and removes it when unticked", async () => {
-    const onChange = vi.fn();
-    render(
-      <Theme>
-        <CollectionsCard knowledgeScope={{ apps: [], kb: ['kb-notes', 'kb-board'] }} appliedFilters={applied} canEdit onChange={onChange} />
-      </Theme>
-    );
-    await waitFor(() => expect(screen.getByText('Launch Notes')).toBeTruthy());
-    expect(screen.getByText(CANT_OPEN)).toBeTruthy();
-    expect(shown()).not.toContain('Board Only');
-    expect(shown()).not.toContain('kb-board');
-    const box = rowOf(CANT_OPEN);
-    expect(box.getAttribute('data-state') ?? box.getAttribute('aria-checked')).toMatch(/^(checked|true)$/);
-    fireEvent.click(box);
-    const patch = onChange.mock.calls.at(-1)?.[0];
-    expect(patch.knowledgeScope.kb).toEqual(['kb-notes']);
-    expect(patch.appliedFilters.kb.map((n: { id: string }) => n.id)).toEqual(['kb-notes']);
-  });
-
-  it('keeps it, still without a name, when another change is saved', async () => {
-    const onChange = vi.fn();
-    render(
-      <Theme>
-        <CollectionsCard knowledgeScope={{ apps: [], kb: ['kb-notes', 'kb-board'] }} appliedFilters={applied} canEdit onChange={onChange} />
-      </Theme>
-    );
-    await waitFor(() => expect(screen.getByText('Launch Notes')).toBeTruthy());
-    fireEvent.click(rowOf('Launch Notes'));
-    const patch = onChange.mock.calls.at(-1)?.[0];
-    expect(patch.knowledgeScope.kb).toEqual(['kb-board']);
-    expect(patch.appliedFilters.kb).toEqual([expect.objectContaining({ id: 'kb-board', name: '' })]);
   });
 
   it("shows a saved folder whose name the server could not check as loading, never its id", async () => {
@@ -136,32 +101,49 @@ describe('the Collections card', () => {
 });
 
 describe('the Connectors card', () => {
-  it("lists a connector they can't open under the shared label, never its name", async () => {
+  const HIDDEN = 'hidden-0123456789abcdef';
+  const withHidden = {
+    knowledgeScope: { apps: ['app-jira'], kb: [], records: [HIDDEN] },
+    appliedFilters: {
+      apps: [{ id: 'app-jira', name: 'Jira', nodeType: 'app', connector: 'JIRA' }],
+      kb: [],
+      records: [{ id: HIDDEN, name: '', nodeType: 'hidden', connector: '', unavailable: true }],
+    } as AppliedFilters,
+  };
+  const renderCard = async (onChange = vi.fn()) => {
     api.listCollectionsForChat.mockResolvedValue({
       knowledgeBases: [{ id: 'app-jira', name: 'Jira', nodeType: 'app', connector: 'JIRA', hasChildren: true }],
       nextCursor: null,
     });
-    const onChange = vi.fn();
-    render(
-      <Theme>
-        <ConnectorsCard
-          knowledgeScope={{ apps: ['app-jira', 'app-board'], kb: [] }}
-          appliedFilters={{
-            apps: [
-              { id: 'app-jira', name: 'Jira', nodeType: 'app', connector: 'JIRA' },
-              { id: 'app-board', name: '', nodeType: 'app', connector: 'CONFLUENCE', unavailable: true },
-            ],
-            kb: [],
-          }}
-          canEdit
-          onChange={onChange}
-        />
-      </Theme>
-    );
+    render(<Theme><ConnectorsCard {...withHidden} canEdit onChange={onChange} /></Theme>);
     await waitFor(() => expect(screen.getByText('Jira')).toBeTruthy());
+    return onChange;
+  };
+
+  it("lists a source they can't open, ticked, under the shared label, and removes it when unticked", async () => {
+    const onChange = await renderCard();
+    expect(shown()).not.toContain(HIDDEN);
+    const box = rowOf(CANT_OPEN);
+    expect(box.getAttribute('data-state') ?? box.getAttribute('aria-checked')).toMatch(/^(checked|true)$/);
+    fireEvent.click(box);
+    const patch = onChange.mock.calls.at(-1)?.[0];
+    expect(patch.knowledgeScope).toMatchObject({ apps: ['app-jira'], records: [] });
+    expect(patch.appliedFilters.records).toEqual([]);
+  });
+
+  it('still lists it after a lookup of its place was refused', async () => {
+    const refused = { name: '', nodeType: 'hidden', connector: '', ancestorIds: [], unavailable: true };
+    useChatStore.setState({ collectionMetaCache: { [HIDDEN]: refused } });
+    await renderCard();
     expect(screen.getByText(CANT_OPEN)).toBeTruthy();
-    fireEvent.click(rowOf(CANT_OPEN));
-    expect(onChange.mock.calls.at(-1)?.[0].knowledgeScope.apps).toEqual(['app-jira']);
+  });
+
+  it('sends it back as it came when another change is saved', async () => {
+    const onChange = await renderCard();
+    fireEvent.click(rowOf('Jira'));
+    const patch = onChange.mock.calls.at(-1)?.[0];
+    expect(patch.knowledgeScope).toMatchObject({ apps: [], records: [HIDDEN] });
+    expect(patch.appliedFilters.records).toEqual([expect.objectContaining({ id: HIDDEN, name: '', nodeType: 'hidden' })]);
   });
 
   it('never saves the loading label as a saved folder\'s name, after a removal that failed', async () => {

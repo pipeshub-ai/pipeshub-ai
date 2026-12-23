@@ -148,6 +148,7 @@ from app.modules.agents.knowledge_scope import (
     project_files_knowledge,
     resolve_agent_filters,
     service_account_knowledge,
+    sources_not_open_to,
     with_current_limits,
 )
 from app.modules.agents.qna.router import (
@@ -1703,6 +1704,40 @@ def _write_hooks(
     async def document_fields(org_key: str, agent_key: str, stored: dict[str, Any] | None) -> dict[str, Any]:
         return await _agent_document_fields(request, services, org_key, agent_key, body, stored, user_key)
 
+    async def not_open(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> tuple[list[str], list[str]]:
+        # Outside the try: trying again does not help a request with no organization or person.
+        user_id, org_id = _get_user_context(request)["userId"], current_org_id()
+        try:
+            return await sources_not_open_to(
+                services["graph_provider"], incoming, stored_knowledge, user_id, user_key, org_id,
+                is_admin=is_request_admin(request),
+            )
+        except Exception as e:
+            error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
+            raise AgentError(
+                "This agent's knowledge couldn't be checked, so it can't be saved right now. Please try again in a moment.",
+                status_code=503,
+            ) from e
+
+    async def check_sources(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        sources, nodes = await not_open(incoming, stored_knowledge)
+        if sources:
+            raise InvalidRequestError(f"Knowledge source(s) not found: {', '.join(sources)}.")
+        if nodes:
+            raise InvalidRequestError(f"Folder(s) or item(s) not found: {', '.join(nodes)}.")
+
+    async def closed_sources(source_ids: list[str]) -> list[str]:
+        return (await not_open({cid: {} for cid in source_ids}, []))[0]
+
+    async def check_version_sources(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        # Only the sources: a folder or record the version was limited to may have gone for ordinary reasons.
+        on_agent = {str(k.get("connectorId") or "").strip() for k in stored_knowledge if isinstance(k, dict)}
+        if await closed_sources([cid for cid in incoming if cid not in on_agent]):
+            raise AgentError(
+                "This version searches a source that is gone or that you can't open, so it can't be brought back.",
+                status_code=400,
+            )
+
     async def keep_titles(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
         # The nodes in the trash came to the editor left out (hide_gone_nodes): put them back. A rollback writes a stored
         # version, which no editor filtered: it stands as it is.
@@ -1716,6 +1751,8 @@ def _write_hooks(
 
     return AgentWriteHooks(
         check_mcp_tools=check_mcp_tools, document_fields=document_fields, keep_hidden_titles=keep_titles,
+        check_sources=check_sources if keep_gone else check_version_sources,
+        closed_sources=closed_sources,
     )
 
 
