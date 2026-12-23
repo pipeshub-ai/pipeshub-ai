@@ -1178,6 +1178,33 @@ describe('license check: features, install and the permission sync answer', () =
       });
     });
 
+    it('when on, does not replace an upgrade another replica recorded after this pass read none', async () => {
+      const theirs = at(NOW, 22 * DAY_MS);
+      // The other replica, its clock 22 days ahead, commits its mark and its record just before this pass commits.
+      const racing: LicenseStore = {
+        read: (key) => store.read(key),
+        write: (key, value) => store.write(key, value),
+        async update(key, next) {
+          if (key === UPGRADE_KEY && (await store.read(key)) === null) {
+            const stamp = theirs.toISOString();
+            await store.write(CLOCK_KEY, { at: stamp, clock: stamp });
+            await store.write(UPGRADE_KEY, {
+              upgradedAt: stamp,
+              affected: null,
+            });
+          }
+          const value = next(await store.read(key));
+          if (value !== undefined) await store.write(key, value);
+        },
+      };
+      const answer = await publishPermissionSync(racing, () => NOW, true);
+      expect((await upgrade()).upgradedAt).to.equal(theirs.toISOString());
+      expect(answer).to.deep.include({
+        allowed: true,
+        until: at(theirs, UPGRADE_GRACE_DAYS * DAY_MS).toISOString(),
+      });
+    });
+
     it('when on, gives no grace to an install the connectors report as unaffected', async () => {
       await reportAffected(false);
       expect(await enforcedAt(NOW)).to.deep.equal({

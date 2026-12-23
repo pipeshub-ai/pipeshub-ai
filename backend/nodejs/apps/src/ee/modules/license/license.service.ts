@@ -427,12 +427,14 @@ const viewOf = (license: VerifiedLicense | null): LicenseView | null =>
     graceEndsAt: license.graceEndsAt.toISOString(),
   };
 
-const readUpgrade = async (
-  store: LicenseStore,
-): Promise<UpgradeRecord | null> => {
-  const stored = (await store.read(UPGRADE_KEY)) as UpgradeRecord | null;
+const upgradeOf = (value: unknown): UpgradeRecord | null => {
+  const stored = value as UpgradeRecord | null;
   return typeof stored?.upgradedAt === 'string' ? stored : null;
 };
+
+const readUpgrade = async (
+  store: LicenseStore,
+): Promise<UpgradeRecord | null> => upgradeOf(await store.read(UPGRADE_KEY));
 
 /**
  * How long before the upgrade record a connectors' report may be dated and still count as this boot's: the
@@ -452,6 +454,7 @@ async function upgradeRecord(
   now: Date,
 ): Promise<UpgradeRecord> {
   const stored = await readUpgrade(store);
+  const read = JSON.stringify(stored);
   const record: UpgradeRecord = stored ?? {
     upgradedAt: now.toISOString(),
     affected: null,
@@ -489,8 +492,15 @@ async function upgradeRecord(
       changed = true;
     }
   }
-  if (changed) await store.write(UPGRADE_KEY, record);
-  return record;
+  if (!changed) return record;
+  // Only over the record this pass read: one another replica committed since stands, and this pass decides from
+  // it. Written over, a record dated from that replica's later clock mark would end the grace early.
+  const outcome = { wrote: false };
+  await updateLicenseKey(store, UPGRADE_KEY, (current) => {
+    outcome.wrote = JSON.stringify(upgradeOf(current)) === read;
+    return outcome.wrote ? record : undefined;
+  });
+  return outcome.wrote ? record : ((await readUpgrade(store)) ?? record);
 }
 
 export async function licenseStatus(
