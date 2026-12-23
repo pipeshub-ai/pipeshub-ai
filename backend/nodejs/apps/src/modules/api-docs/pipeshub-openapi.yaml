@@ -34938,8 +34938,9 @@ paths:
       - AI Models Providers
       summary: Retrieve a vector store file (OpenAI-compatible)
       description: OpenAI `GET /v1/vector_stores/{vector_store_id}/files/{file_id}`, by the file's own id
-        or the id it was added with. By the id it was added with, a file is found by its folder, name and
-        size, and its content is not compared. So the answer can be a file that someone put in the place
+        or the id it was added with. By the id it was added with, a file is found by its folder and name,
+        or by name and size for a copy of an earlier version, and its content is not compared. When the
+        original file is gone or cannot be read by the caller, its folder alone decides. So the answer can be a file that someone put in the place
         of the copy, or one with the same name and size as a copy made by an earlier version.
       operationId: retrieveVectorStoreFileOpenAI
       security:
@@ -34997,7 +34998,8 @@ paths:
         delete it by its id from `GET .../files`. This is so for a copy made by an earlier version, a
         renamed copy, a copy whose original file was changed, renamed or deleted or cannot be read by the
         caller, a file whose content could not be compared or changed meanwhile, and a file from a
-        connected source that is converted anew on each download.'
+        connected source that is converted anew on each download. A copy of an earlier version whose
+        original is gone cannot be linked to this id at all, so it answers 404.'
       operationId: deleteVectorStoreFileOpenAI
       security:
       - bearerAuth: []
