@@ -200,7 +200,7 @@ export function createOrgAuthConfigRouter(container: Container) {
         // What the admin sent, without the held-back methods: nobody can sign in with those now.
         await userAccountController.assertEveryStepUsable(
           steps,
-          String(req.user?.orgId),
+          String(currentOrgContext().orgId),
         );
         await userAccountController.updateAuthMethod(req, res, next);
       } catch (error) {
