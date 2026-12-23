@@ -65765,7 +65765,7 @@ paths:
             in the same words. What the agent already has is kept. On a service-account
             agent, a source it has that the caller can't open can be kept, limited to fewer
             of the same folders, record groups and records, or removed; any other limit is
-            refused as a source that does not exist (`Knowledge source(s) not found: ...`).
+            refused, in the same words for a source that no longer exists.
           content:
             application/json:
               schema:
@@ -65774,6 +65774,15 @@ paths:
           description: |
             Agent not found, deleted, or not visible to the caller (another user's
             agent that is not shared).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            Another save changed the agent's knowledge, or turned it into a service-account agent, while this
+            one was under way. Its knowledge and `isServiceAccount` are as the other save left them; the other
+            fields sent may be saved. Read the agent again, then save again.
           content:
             application/json:
               schema:
@@ -66060,15 +66069,15 @@ paths:
         '400':
           description: |
             The version can't be saved as the agent is now. On a service-account agent this includes a version
-            that would add a source the caller can't open, or lets the agent search more of one, answered as a
-            source that does not exist (`Knowledge source(s) not found: ...`). Nothing was changed.
+            that would add a source the caller can't open, or lets the agent search more of one, answered in the
+            same words for a source that no longer exists. Nothing was changed.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
         '401': { description: Not authenticated }
         '403': { description: "The caller cannot edit the agent, or the token lacks agent:write" }
         '404': { description: "No such agent or version, or the caller cannot read the agent" }
-        '409': { description: Another version was published at the same moment; try again }
+        '409': { description: Another version was published or another save changed the agent at the same moment; read it again and try again }
         '500': { description: The draft could not be written; the live version is unchanged. Try again }
         '503':
           $ref: '#/components/responses/StoreUnavailable'

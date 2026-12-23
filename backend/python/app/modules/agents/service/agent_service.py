@@ -2,6 +2,7 @@
 translate HTTP into `AgentActor` / `AgentSpec` / `AgentPatch`; the rules, the
 graph writes and their transaction boundaries live here."""
 
+import asyncio
 import json
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
@@ -66,6 +67,7 @@ from app.modules.agents.service.builders import (
     sa_forces_org_sharing,
 )
 from app.modules.agents.service.errors import (
+    AgentChangedError,
     AgentNotFoundError,
     InvalidRequestError,
     PermissionDeniedError,
@@ -86,6 +88,16 @@ from app.utils.user_lookup import check_agent_permission_or_503, get_agent_or_50
 
 if TYPE_CHECKING:
     from app.connectors.core.base.data_store.data_store import TransactionStore
+
+
+# A save holds the agent for a few statements only, so a later one gets it well within these.
+_LOCK_ATTEMPTS = 6
+_LOCK_DELAY_SECONDS = 0.05
+
+
+def _knowledge_keys(agent: dict[str, Any]) -> set[str]:
+    """What tells one saved list of sources from another: every save of the sources stores them under new keys."""
+    return {str(k.get("_key")) for k in agent.get("knowledge") or [] if isinstance(k, dict)}
 
 
 @dataclass(frozen=True)
@@ -600,6 +612,38 @@ class AgentService:
     ) -> None:
         """Runs once an update is validated, before anything is written; may consume keys of `body`."""
 
+    async def _lock_agent(self, agent_id: str) -> str:
+        """A transaction that holds the agent's document: another save of the agent that takes it waits until this one
+        ends. ArangoDB fails the later one instead of letting it wait, so that one starts again, on what was committed."""
+        for attempt in range(_LOCK_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(_LOCK_DELAY_SECONDS * 2 ** attempt)
+            # explicit: without a real transaction Neo4j holds nothing between two statements
+            transaction_id = await self._graph.begin_transaction(
+                read=[],
+                write=[
+                    CollectionNames.AGENT_INSTANCES.value,
+                    CollectionNames.AGENT_HAS_KNOWLEDGE.value,
+                    CollectionNames.AGENT_KNOWLEDGE.value,
+                ],
+                explicit=True,
+            )
+            try:
+                ensure_written(await self._graph.update_node(
+                    agent_id, CollectionNames.AGENT_INSTANCES.value,
+                    {"updatedAtTimestamp": get_epoch_timestamp_in_ms()}, transaction=transaction_id,
+                ), "the agent")
+            except BaseException as error:
+                try:
+                    await self._graph.rollback_transaction(transaction_id)
+                except Exception as abort_error:
+                    _rollback_failed(self._logger, abort_error)
+                if not (isinstance(error, Exception) and self._graph.is_write_conflict(error)):
+                    raise
+            else:
+                return transaction_id
+        raise AgentChangedError
+
     async def update(
         self,
         actor: AgentActor,
@@ -860,7 +904,14 @@ class AgentService:
 
         # Update agent document
         # Persist update (use original body to avoid changing storage format)
-        result = await graph_provider.update_agent(agent_id, body, user_key, org_key)
+        # Turning the agent into a service agent is written below, with its sources. Saying again what the agent
+        # already is, or searches as, writes nothing: a save that read a plain agent must not turn it back.
+        account_fields = {"isServiceAccount"}
+        if converting or (body.get("serviceAccountUserId") or None) == (agent.get("serviceAccountUserId") or None):
+            account_fields.add("serviceAccountUserId")
+        result = await graph_provider.update_agent(
+            agent_id, {k: v for k, v in body.items() if k not in account_fields}, user_key, org_key,
+        )
         if not result:
             raise HTTPException(status_code=500, detail="Failed to update agent")
 
@@ -1071,8 +1122,10 @@ class AgentService:
                     await _remove_mcp_servers(old_server_keys, old_tool_keys, graph_provider, logger)
                 raise
 
-        # Update knowledge if provided in request (even if empty array - means delete all)
-        if "knowledge" in body:
+        # Update knowledge if provided in request (even if empty array - means delete all).
+        # The checks above hold for the agent as it was read, so it is read again here, where
+        # no other save can change it before this one commits.
+        if "knowledge" in body or converting:
             transaction_id = None
             new_knowledge_keys: list[str] = []
             deleted_old_ids: list[str] = []
@@ -1080,13 +1133,21 @@ class AgentService:
             knowledge_keys: list[str] = []
             knowledge_full_ids: list[str] = []
             try:
-                transaction_id = await graph_provider.begin_transaction(
-                    read=[],
-                    write=[
-                        CollectionNames.AGENT_HAS_KNOWLEDGE.value,
-                        CollectionNames.AGENT_KNOWLEDGE.value
-                    ]
+                transaction_id = await self._lock_agent(agent_id)
+                current = await graph_provider.get_agent(
+                    agent_id, org_key, transaction=transaction_id, raise_on_error=True,
                 )
+                if (
+                    not current
+                    or bool(current.get("isServiceAccount")) != bool(agent.get("isServiceAccount"))
+                    or (final_service_account and _knowledge_keys(current) != _knowledge_keys(agent))
+                ):
+                    raise AgentChangedError
+                if converting:
+                    ensure_written(await graph_provider.update_node(
+                        agent_id, CollectionNames.AGENT_INSTANCES.value,
+                        {k: v for k, v in body.items() if k in account_fields}, transaction=transaction_id,
+                    ), "the agent's service account")
 
                 # ========== PHASE 1: GATHER ALL INFORMATION (READ ONLY) ==========
 
@@ -1095,7 +1156,7 @@ class AgentService:
                     agent_full_id,
                     CollectionNames.AGENT_HAS_KNOWLEDGE.value,
                     transaction=transaction_id
-                )
+                ) if "knowledge" in body else []
 
                 # Extract knowledge keys and full IDs
                 for edge in knowledge_edges:

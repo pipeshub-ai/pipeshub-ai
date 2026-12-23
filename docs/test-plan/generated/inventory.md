@@ -4861,6 +4861,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/agents/agent-builder/__tests__/service-agent-knowledge-palette.test.tsx` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/sidebar-mcp-discovery.test.tsx` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/skill-node-warning.test.ts` unit
+- `frontend/app/(main)/agents/agent-builder/__tests__/stored-source-limit.test.ts` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/tap-to-add.test.ts` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/toolset-oauth-popup-flow.test.ts` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/u5-mcp-approval.test.tsx` unit

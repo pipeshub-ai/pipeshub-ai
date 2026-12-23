@@ -1,0 +1,158 @@
+"""Two saves of one agent at the same moment, on a real store: the later one waits for the earlier one, then reads what it
+left, and a save checked against sources that are no longer the agent's writes none. Run by
+``test_agent_save_overlap_real_backends.py`` (Neo4j, ArangoDB) and ``postgres/test_agent_save_overlap.py``."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from app.config.constants.arangodb import CollectionNames
+from app.modules.agents.service.agent_service import AgentService, AgentWriteHooks
+from app.modules.agents.service.errors import AgentChangedError
+from app.modules.agents.service.models import AgentActor, AgentPatch
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Iterator
+
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+AGENTS, KNOWLEDGE, HAS_KNOWLEDGE = (
+    CollectionNames.AGENT_INSTANCES.value, CollectionNames.AGENT_KNOWLEDGE.value, CollectionNames.AGENT_HAS_KNOWLEDGE.value,
+)
+ORGS, USERS, PERMISSION = CollectionNames.ORGS.value, CollectionNames.USERS.value, CollectionNames.PERMISSION.value
+LIMITED = {"records": ["f1"]}
+
+
+class Agent:
+    """One agent with one source, stored without a limit, and its owner."""
+
+    def __init__(self, graph: IGraphDBProvider, org: str, run: str) -> None:
+        self.graph, self.org = graph, org
+        self.owner, self.key, self.source = f"owner-{run}", f"agent-{run}", f"source-{run}"
+        self.saved = 0
+
+    async def seed(self, *, service: bool) -> None:
+        now = get_epoch_timestamp_in_ms()
+        await self.graph.batch_upsert_nodes(
+            [{"_key": self.org, "accountType": "individual", "isActive": True, "name": "overlap"}], ORGS)
+        await self.graph.batch_upsert_nodes(
+            [{"_key": self.owner, "userId": f"uid-{self.owner}", "orgId": self.org, "email": f"{self.owner}@example.com",
+              "isActive": True}], USERS)
+        await self.graph.batch_upsert_nodes(
+            [{"_key": self.key, "name": "agent", "description": "d", "startMessage": "s", "systemPrompt": "p", "models": [],
+              "isServiceAccount": service, "createdBy": self.owner, "createdAtTimestamp": now, "updatedAtTimestamp": now,
+              "isDeleted": False}], AGENTS)
+        await self.graph.batch_create_edges(
+            [{"from_id": self.owner, "from_collection": USERS, "to_id": self.key, "to_collection": AGENTS, "type": "USER",
+              "role": "OWNER", "createdAtTimestamp": now, "updatedAtTimestamp": now}], PERMISSION)
+        await self.store_source({})
+
+    async def store_source(self, limit: dict[str, Any], transaction: str | None = None) -> None:
+        """The source as a save stores it: under a new key, the old one gone."""
+        old = [e["_to"] for e in await self.graph.get_edges_from_node(f"{AGENTS}/{self.key}", HAS_KNOWLEDGE, transaction=transaction)]
+        now = get_epoch_timestamp_in_ms()
+        self.saved += 1
+        key = f"k{self.saved}-{self.key}"
+        await self.graph.batch_upsert_nodes(
+            [{"_key": key, "connectorId": self.source, "filters": json.dumps(limit), "createdBy": self.owner,
+              "createdAtTimestamp": now, "updatedAtTimestamp": now}], KNOWLEDGE, transaction=transaction)
+        await self.graph.batch_create_edges(
+            [{"_from": f"{AGENTS}/{self.key}", "_to": f"{KNOWLEDGE}/{key}", "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+            HAS_KNOWLEDGE, transaction=transaction)
+        for node in old:
+            await self.graph.delete_all_edges_for_node(node, HAS_KNOWLEDGE, transaction=transaction)
+        if old:
+            await self.graph.delete_nodes([node.split("/", 1)[1] for node in old], KNOWLEDGE, transaction=transaction)
+
+    async def limits(self, transaction: str | None = None) -> list[dict[str, Any]]:
+        agent = await self.graph.get_agent(self.key, self.org, transaction=transaction, raise_on_error=True)
+        assert agent
+        return [{k: v for k, v in json.loads(source["filters"]).items() if v} for source in agent["knowledge"]]
+
+    async def remove(self) -> None:
+        nodes = [e["_to"].split("/", 1)[1] for e in await self.graph.get_edges_from_node(f"{AGENTS}/{self.key}", HAS_KNOWLEDGE)]
+        for keys, collection in ((nodes, KNOWLEDGE), ([self.key], AGENTS), ([self.owner], USERS), ([self.org], ORGS)):
+            if keys:
+                await self.graph.delete_nodes_and_edges(keys, collection)
+
+    def service(self) -> AgentService:
+        async def closed(source_ids: list[str]) -> list[str]:
+            return source_ids
+        # The source is one the editor can't open: the service's own rule leaves it as it is.
+        return AgentService(
+            self.graph, MagicMock(), logging.getLogger("agent-save-overlap-it"), hooks=AgentWriteHooks(closed_sources=closed),
+        )
+
+    async def save(self, limit: dict[str, Any]) -> None:
+        await self.service().update(
+            AgentActor(user_key=self.owner, user_id=f"uid-{self.owner}", org_id=self.org), self.key,
+            AgentPatch.model_validate({"knowledge": [{"connectorId": self.source, "filters": limit}]}),
+        )
+
+
+@contextmanager
+def _before_the_sources_are_written(graph: IGraphDBProvider, change: Callable[[], Awaitable[object]]) -> Iterator[None]:
+    """``change`` is saved after the next save read the agent and before its transaction begins."""
+    real, left = graph.begin_transaction, [change]
+
+    async def begin(*args: Any, **kwargs: Any) -> str:  # noqa: ANN401 - the provider's arguments
+        if left:
+            await left.pop()()
+        return await real(*args, **kwargs)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(graph, "begin_transaction", begin)
+        yield
+
+
+async def check_a_save_does_not_undo_a_limit_set_meanwhile(agent: Agent) -> None:
+    await agent.seed(service=True)
+    with _before_the_sources_are_written(agent.graph, lambda: agent.store_source(LIMITED)), pytest.raises(AgentChangedError):
+        await agent.save({})
+    assert await agent.limits() == [LIMITED]
+
+    await agent.save(LIMITED)      # saves one after the other are never refused
+    await agent.save(LIMITED)
+    assert await agent.limits() == [LIMITED]
+
+
+async def check_a_save_does_not_widen_an_agent_turned_into_a_service_agent_meanwhile(agent: Agent) -> None:
+    await agent.seed(service=False)
+    await agent.save(LIMITED)
+
+    async def convert() -> None:
+        assert await agent.graph.update_node(agent.key, AGENTS, {"isServiceAccount": True})
+    with _before_the_sources_are_written(agent.graph, convert), pytest.raises(AgentChangedError):
+        await agent.save({})
+    assert await agent.limits() == [LIMITED]
+    stored = await agent.graph.get_document(agent.key, AGENTS)
+    assert stored
+    assert stored["isServiceAccount"] is True
+
+
+async def check_the_later_save_waits_and_reads_what_the_earlier_one_left(agent: Agent) -> None:
+    await agent.seed(service=True)
+    service = agent.service()
+    first = await service._lock_agent(agent.key)
+    waiting = asyncio.create_task(service._lock_agent(agent.key))
+    try:
+        await asyncio.sleep(0.3)
+        assert not waiting.done()
+        await agent.store_source(LIMITED, transaction=first)
+        await agent.graph.commit_transaction(first)
+    except BaseException:
+        waiting.cancel()
+        await agent.graph.rollback_transaction(first)
+        raise
+    second = await asyncio.wait_for(waiting, timeout=30)
+    try:
+        assert await agent.limits(transaction=second) == [LIMITED]
+    finally:
+        await agent.graph.rollback_transaction(second)

@@ -24153,6 +24153,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/agents/agent-builder/__tests__/stored-source-limit.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/agents/agent-builder/__tests__/tap-to-add.test.ts",
      "level": "unit",
      "markers": []

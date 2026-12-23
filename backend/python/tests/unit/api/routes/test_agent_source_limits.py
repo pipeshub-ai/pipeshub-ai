@@ -1,5 +1,5 @@
 """A service agent searches with an access that is not its editor's. Of a source the editor cannot open, a save keeps the
-limit, narrows it or removes the source; anything else is answered as a source that does not exist."""
+limit, narrows it or removes the source; anything else gets one answer, the same for a source that is gone."""
 
 from __future__ import annotations
 
@@ -20,12 +20,17 @@ from tests.support.agent_routes import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from fastapi.testclient import TestClient
 
 CLOSED = ["gone", "kb-bob", "drive-bob", "drive-limited"]
 SERVICE_AGENTS = ["sa", "sa-bound"]
 STORED = {"records": ["f1", "f2"], "recordGroups": ["g1"]}
-NOT_FOUND = (400, "Invalid request: Knowledge source(s) not found: <source>.")
+NOT_WIDER = (400, "You can keep, reduce or remove what this agent searches in a source you can't open, not extend it. "
+                  "Load the agent again if it has changed.")
+NOT_BACK = (400, "This version searches a source that is gone or that you can't open, so it can't be brought back.")
+CHANGED = (409, "This agent was changed while you were saving. Reload it to see the change, then save again.")
 
 
 @pytest.fixture
@@ -92,13 +97,13 @@ def _roll_back(client: TestClient, agent: str, source: str, version: int) -> tup
     [STORED, {"records": ["f1", "f3"]}],
 ], ids=["no limit", "empty lists", "one more", "another", "another the caller can open", "in the other list", "unknown filter",
         "misspelled filter", "listed again whole", "listed again with one more"])
-def test_a_wider_limit_is_answered_as_a_source_that_does_not_exist(
+def test_a_wider_limit_is_refused_in_the_same_words_for_a_closed_and_a_gone_source(
     client: TestClient, graph: InMemoryGraph, kind: str, source: str, sent: list[dict[str, Any]],
 ) -> None:
     graph.let_open("alice", "open-item")
     agent = _agent(graph, kind, source, STORED)
 
-    assert _save(client, agent, source, *sent) == NOT_FOUND
+    assert _save(client, agent, source, *sent) == NOT_WIDER
     assert not graph.calls_to("update_agent")
     assert _knowledge(graph, agent) == {source: STORED}
 
@@ -130,7 +135,7 @@ def test_a_filter_this_version_does_not_know_is_kept_and_not_dropped(
     agent = _agent(graph, "sa", source, stored)
 
     assert _save(client, agent, source, stored)[0] == 200
-    assert _save(client, agent, source, STORED) == NOT_FOUND
+    assert _save(client, agent, source, STORED) == NOT_WIDER
 
 
 @pytest.mark.parametrize("source", CLOSED)
@@ -143,8 +148,8 @@ def test_a_first_limit_names_only_nodes_of_that_source_the_caller_can_open(
     agent = _agent(graph, "sa-bound", source, {})
 
     for ids in (["inside-closed"], ["elsewhere"], ["made-up"], ["inside", "elsewhere"]):
-        assert _save(client, agent, source, {"records": ids}) == NOT_FOUND
-    assert _save(client, agent, source, {"recordGroups": ["inside"]}) == NOT_FOUND
+        assert _save(client, agent, source, {"records": ids}) == NOT_WIDER
+    assert _save(client, agent, source, {"recordGroups": ["inside"]}) == NOT_WIDER
     assert _save(client, agent, source, {"records": ["inside"]})[0] == 200
     assert _knowledge(graph, agent) == {source: {"records": ["inside"]}}
 
@@ -156,7 +161,7 @@ def test_a_source_attached_beside_it_does_not_lift_the_limit(client: TestClient,
 
     response = client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json={"knowledge": knowledge})
 
-    assert (response.status_code, response.json()["detail"]) == (400, NOT_FOUND[1].replace("<source>", "kb-bob"))
+    assert (response.status_code, response.json()["detail"]) == NOT_WIDER
 
 
 @pytest.mark.parametrize("source", CLOSED)
@@ -166,7 +171,7 @@ def test_choosing_another_account_does_not_let_the_limit_be_widened(
     graph.add_node(USERS_COLL, {"_key": "k-svc2", "userId": "u-svc2", "orgId": "org-1", "kind": "service", "isActive": True})
     agent = _agent(graph, "sa-bound", source, STORED)
     with patch("app.api.routes.agent._only_an_administrator_may_bind", new_callable=AsyncMock):
-        assert _save(client, agent, source, {}, serviceAccountUserId="u-svc2") == NOT_FOUND
+        assert _save(client, agent, source, {}, serviceAccountUserId="u-svc2") == NOT_WIDER
         assert _save(client, agent, source, STORED, serviceAccountUserId="u-svc2")[0] == 200
 
 
@@ -179,7 +184,7 @@ def test_a_rollback_does_not_widen_the_limit_or_bring_the_source_back(
     assert client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json={"instructions": "one"}).status_code == 200
     assert _save(client, agent, source, {"records": ["f1"]})[0] == 200
 
-    assert _roll_back(client, agent, source, 1) == NOT_FOUND
+    assert _roll_back(client, agent, source, 1) == NOT_BACK
     assert _knowledge(graph, agent) == {source: {"records": ["f1"]}}
 
     assert client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json={"instructions": "three"}).status_code == 200
@@ -187,7 +192,7 @@ def test_a_rollback_does_not_widen_the_limit_or_bring_the_source_back(
     assert _knowledge(graph, agent) == {source: {"records": ["f1"]}}
 
     assert _save(client, agent, source)[0] == 200
-    assert _roll_back(client, agent, source, 2) == NOT_FOUND
+    assert _roll_back(client, agent, source, 2) == NOT_BACK
     assert _knowledge(graph, agent) == {}
 
 
@@ -220,3 +225,109 @@ def test_access_that_cannot_be_read_refuses_a_wider_limit_as_an_outage(
     assert status == 503
     assert "couldn't be checked" in detail
     assert not graph.calls_to("update_agent")
+
+
+def _meanwhile(graph: InMemoryGraph, change: Callable[[], None]) -> None:
+    """``change`` is saved by somebody else after the next save read the agent and before it writes the sources."""
+    real, left = graph.begin_transaction, [change]
+
+    async def begin(*args: Any, **kwargs: Any) -> str:  # noqa: ANN401 - the provider's arguments
+        if left:
+            left.pop()()
+        return await real(*args, **kwargs)
+    graph.begin_transaction = begin
+
+
+def _store_limit(graph: InMemoryGraph, agent: str, source: str, limit: dict[str, Any] | None) -> None:
+    """The agent's one source as a save stores it, under a new key; None: the source removed."""
+    graph.nodes["agentKnowledge"] = {}
+    graph.edges["agentHasKnowledge"] = []
+    if limit is not None:
+        graph.add_node("agentKnowledge", {"_key": "k-new", "connectorId": source, "filters": json.dumps(limit)})
+        graph.add_edge("agentHasKnowledge", {"_from": f"{AGENTS}/{agent}", "_to": "agentKnowledge/k-new"})
+
+
+@pytest.mark.parametrize("kind", SERVICE_AGENTS)
+@pytest.mark.parametrize("source", CLOSED)
+@pytest.mark.parametrize("owners", [{"records": ["f1"]}, None], ids=["limited", "removed"])
+def test_a_save_under_way_does_not_undo_a_limit_set_meanwhile(
+    client: TestClient, graph: InMemoryGraph, kind: str, source: str, owners: dict[str, Any] | None,
+) -> None:
+    agent = _agent(graph, kind, source, {})
+    _meanwhile(graph, lambda: _store_limit(graph, agent, source, owners))
+
+    assert _save(client, agent, source, {}) == CHANGED
+    assert _knowledge(graph, agent) == ({} if owners is None else {source: owners})
+
+    if owners is not None:
+        assert _save(client, agent, source, owners)[0] == 200
+
+
+@pytest.mark.parametrize("fields", [{}, {"isServiceAccount": False}], ids=["sources alone", "with what it was"])
+def test_a_save_under_way_does_not_widen_an_agent_turned_into_a_service_agent_meanwhile(
+    client: TestClient, graph: InMemoryGraph, fields: dict[str, Any],
+) -> None:
+    agent = _agent(graph, "plain", "drive-bob", STORED)
+    _meanwhile(graph, lambda: graph.nodes[AGENTS][agent].update(isServiceAccount=True))
+
+    assert _save(client, agent, "drive-bob", {}, **fields) == CHANGED
+    assert _knowledge(graph, agent) == {"drive-bob": STORED}
+    assert graph.nodes[AGENTS][agent]["isServiceAccount"] is True
+
+
+def test_a_plain_save_does_not_turn_a_service_agent_back(client: TestClient, graph: InMemoryGraph) -> None:
+    agent = _agent(graph, "plain", "drive-team", {})
+    real = graph.update_agent
+
+    async def after_the_conversion(*args: Any, **kwargs: Any) -> bool:  # noqa: ANN401 - the provider's arguments
+        graph.nodes[AGENTS][agent].update(isServiceAccount=True, serviceAccountUserId="u-svc")
+        return await real(*args, **kwargs)
+    graph.update_agent = after_the_conversion
+
+    response = client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"),
+                          json={"name": "n", "isServiceAccount": False, "serviceAccountUserId": None})
+
+    assert response.status_code == 200
+    assert (graph.nodes[AGENTS][agent]["isServiceAccount"], graph.nodes[AGENTS][agent]["serviceAccountUserId"]) == (True, "u-svc")
+
+
+@pytest.mark.usefixtures("org_wide_service_account_agents", "default_chat_hooks", "default_caller_policy")
+@pytest.mark.parametrize("sends_sources", [True, False])
+def test_an_agent_whose_limit_was_removed_meanwhile_is_not_turned_into_a_service_agent(
+    client: TestClient, graph: InMemoryGraph, sends_sources: bool,
+) -> None:
+    agent = _agent(graph, "plain", "drive-team", STORED)
+    body: dict[str, Any] = {"isServiceAccount": True}
+    if sends_sources:
+        body["knowledge"] = [{"connectorId": "drive-team", "filters": STORED}]
+    _meanwhile(graph, lambda: _store_limit(graph, agent, "drive-team", {}))
+
+    response = client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json=body)
+
+    assert (response.status_code, response.json()["detail"]) == CHANGED
+    assert not graph.nodes[AGENTS][agent].get("isServiceAccount")
+    assert client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json=body).status_code == 200
+    assert graph.nodes[AGENTS][agent]["isServiceAccount"] is True
+
+
+@pytest.mark.parametrize(("conflicts", "status"), [(0, 200), (2, 200), (99, 409)])
+def test_a_save_waits_for_another_one_under_way(
+    client: TestClient, graph: InMemoryGraph, monkeypatch: pytest.MonkeyPatch, conflicts: int, status: int,
+) -> None:
+    """A store that refuses the second writer at once instead of letting it wait."""
+    monkeypatch.setattr("app.modules.agents.service.agent_service._LOCK_DELAY_SECONDS", 0)
+    agent = _agent(graph, "sa", "kb-bob", STORED)
+    real, left = graph.update_node, [conflicts]
+
+    async def refuse(*args: Any, **kwargs: Any) -> bool:  # noqa: ANN401 - the provider's arguments
+        if left[0]:
+            left[0] -= 1
+            raise RuntimeError("write-write conflict")
+        return await real(*args, **kwargs)
+    graph.update_node = refuse
+    graph.is_write_conflict = lambda error: "write-write conflict" in str(error)
+
+    assert _save(client, agent, "kb-bob", STORED)[0] == status
+    assert len(graph.committed) == (1 if status == 200 else 0)
+    assert set(graph.explicit_requests) == {True}
+    assert _knowledge(graph, agent) == {"kb-bob": STORED}

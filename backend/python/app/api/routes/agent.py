@@ -1697,8 +1697,14 @@ def _write_hooks(
     async def check_limits(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
         # A rollback has no check of the sources it adds, so they are weighed here: else removing a source and rolling
         # back would lift its limit.
-        if wider := await checked(limits_widened_unseen, incoming, stored_knowledge, added_too=not keep_gone):
-            raise InvalidRequestError(f"Knowledge source(s) not found: {', '.join(wider)}.")
+        if await checked(limits_widened_unseen, incoming, stored_knowledge, added_too=not keep_gone):
+            raise AgentError(
+                "You can keep, reduce or remove what this agent searches in a source you can't open, not extend it. "
+                "Load the agent again if it has changed."
+                if keep_gone else
+                "This version searches a source that is gone or that you can't open, so it can't be brought back.",
+                status_code=400,
+            )
 
     async def keep_titles(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
         # The nodes in the trash came to the editor left out (hide_gone_nodes): put them back. A rollback writes a stored

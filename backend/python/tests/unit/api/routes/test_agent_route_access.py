@@ -614,7 +614,7 @@ class TestUpdateAttachments:
     def test_failed_knowledge_save_keeps_the_old_knowledge(
         self, client, graph, failing, how, rollback_undoes_writes,
     ) -> None:
-        graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.rollback_undoes_writes = graph.honours_explicit = rollback_undoes_writes
         graph.add_node("agentKnowledge", {"_key": "kn-old", "connectorId": "old"})
         graph.add_edge("agentHasKnowledge", {"_from": f"{AGENTS}/private", "_to": "agentKnowledge/kn-old"})
         real = getattr(graph, failing)
@@ -642,7 +642,7 @@ class TestUpdateAttachments:
     def test_failed_removal_of_old_knowledge_leaves_exactly_the_old_knowledge(
         self, client, graph, rollback_undoes_writes,
     ) -> None:
-        graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.rollback_undoes_writes = graph.honours_explicit = rollback_undoes_writes
         graph.add_node("agentKnowledge", {"_key": "kn-old", "connectorId": "old"})
         graph.add_edge("agentHasKnowledge", {"_from": f"{AGENTS}/private", "_to": "agentKnowledge/kn-old"})
         real = graph.delete_all_edges_for_node
@@ -678,7 +678,7 @@ class TestUpdateAttachments:
         self, client, graph, rollback_undoes_writes,
     ) -> None:
         # Auto-commit Neo4j: the old links are already gone, so the new set is all the agent has.
-        graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.rollback_undoes_writes = graph.honours_explicit = rollback_undoes_writes
         self._seed_two_old(graph)
         real = graph.delete_nodes
 
@@ -703,7 +703,7 @@ class TestUpdateAttachments:
     def test_failure_between_old_link_removals_finishes_on_the_new_set(
         self, client, graph, rollback_undoes_writes,
     ) -> None:
-        graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.rollback_undoes_writes = graph.honours_explicit = rollback_undoes_writes
         self._seed_two_old(graph)
         real = graph.delete_all_edges_for_node
         failed: list[str] = []
@@ -731,7 +731,7 @@ class TestUpdateAttachments:
     def test_new_knowledge_that_could_not_be_linked_is_not_left_behind(
         self, client, graph, rollback_undoes_writes,
     ) -> None:
-        graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.rollback_undoes_writes = graph.honours_explicit = rollback_undoes_writes
         real = graph.batch_create_edges
 
         async def fail_links(edges: list[dict], collection: str, transaction: str | None = None) -> bool:
@@ -750,7 +750,7 @@ class TestUpdateAttachments:
     def test_removing_all_knowledge_still_cleans_up_when_old_nodes_fail_to_delete(
         self, client, graph, rollback_undoes_writes,
     ) -> None:
-        graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.rollback_undoes_writes = graph.honours_explicit = rollback_undoes_writes
         self._seed_two_old(graph)
         real = graph.delete_nodes
         failed: list[str] = []
