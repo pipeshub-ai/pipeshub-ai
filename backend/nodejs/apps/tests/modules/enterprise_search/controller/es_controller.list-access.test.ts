@@ -15,6 +15,7 @@ import {
 import * as searchUtils from '../../../../src/modules/enterprise_search/utils/utils'
 import { EXCLUDE_AGENT, ONLY_AGENT } from '../../../../src/modules/enterprise_search/constants/constants'
 import { FakeAIBackend, FakeSSEResponse, holdMetadataAs, InMemoryChatStore, METADATA_FORMS, oid, settle, textOf } from './chat-test-harness'
+import { inRequestOrg } from '../../../helpers/request-org-context'
 import { agentArchivesScope, agentListScope, chatArchivesScope, chatListScope, ListScopeEnv, withListScope } from '../helpers/list-scope'
 
 const ORG = oid()
@@ -435,19 +436,28 @@ describe('es_controller list surfaces', () => {
       const store = new InMemoryChatStore()
       store.install()
       new FakeAIBackend().install()
-      const closed = { appliedFilters: { apps: [], kb: [{ name: 'Restricted source', redacted: true }] } }
-      for (const [title, question] of [['open', {}], ['closed', closed]] as const) {
+      const question = { messageType: 'user_query', content: 'What is the code?' }
+      const answer = { messageType: 'bot_response', content: 'It is needle.' }
+      const steps = Array.from({ length: 12 }, () => ({ messageType: 'tool_call', content: 'step', tools: [] }))
+      const chats: Record<string, Array<Record<string, unknown>>> = {
+        open: [{ ...question, authorUserId: OWNER }, { ...answer, requestedBy: OWNER }],
+        'open, naming no one': [question, answer],
+        'open, with no question': [answer],
+        'open, long after its question': [question, ...steps, answer],
+        closed: [{ ...question, authorUserId: OWNER, appliedFilters: { apps: [], kb: [{ name: 'Restricted source', redacted: true }] } }, { ...answer, requestedBy: OWNER }],
+      }
+      for (const [title, rows] of Object.entries(chats)) {
         const chat = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title })
-        store.addMessage(chat, { messageType: 'user_query', content: 'What is the code?', authorUserId: OWNER, ...question })
-        store.addMessage(chat, { messageType: 'bot_response', content: 'It is needle.', requestedBy: OWNER })
+        for (const row of rows) store.addMessage(chat, row)
       }
       sinon.stub(ChatSessionMessage, 'aggregate').resolves([])
-      const handler = withListScope(controller.getAllConversations as JsonHandler, 'chat', chatListScope, DEFAULT_SCOPE)
+      // Behind the auth middleware, in the caller's org.
+      const handler = inRequestOrg(withListScope(controller.getAllConversations as JsonHandler, 'chat', chatListScope, DEFAULT_SCOPE))
 
       const { body } = await call<{ conversations: Row[]; pagination: { totalCount: number } }>(handler, OWNER, { query: { search: 'needle' } })
 
-      expect(titles(body.conversations)).to.deep.equal(['open'])
-      expect(body.pagination.totalCount).to.equal(1)
+      expect(titles(body.conversations)).to.deep.equal(Object.keys(chats).filter((title) => title !== 'closed').sort())
+      expect(body.pagination.totalCount).to.equal(4)
     })
   })
 

@@ -4380,7 +4380,7 @@ describe('chatSessions helpers', () => {
       return {
         _id: new mongoose.Types.ObjectId(),
         sessionId,
-        seq: 1,
+        seq: 2,
         messageType: 'bot_response',
         requestedBy: new mongoose.Types.ObjectId(owner),
         labelVer,
@@ -4394,7 +4394,15 @@ describe('chatSessions helpers', () => {
       }
     }
     const rows = [row(kept, 'rec-open'), row(lost, 'rec-lost')]
-    answerMatches(rows)
+    const questions = [kept, lost].map((sessionId) => ({
+      _id: new mongoose.Types.ObjectId(),
+      sessionId,
+      seq: 1,
+      messageType: 'user_query',
+      authorUserId: new mongoose.Types.ObjectId(owner),
+      content: 'What is it?',
+    }))
+    answerMatches(rows, [...questions, ...rows])
     configureVisibility({
       chats: chatsOf(),
       labelRule: async () => true,
