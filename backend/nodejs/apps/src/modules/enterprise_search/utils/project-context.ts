@@ -20,11 +20,22 @@ import {
   projectSearchCarriedIdsOf,
   type ProjectSearchSelectionKey,
 } from './stored-scope';
+import type { ChatTarget } from './ai-chat-payload';
 
 const logger = Logger.getInstance({ service: 'ProjectContext' });
 
 /** Sentinel accepted by `?projectId=` query params to mean "no project". */
 export const PROJECT_ID_UNASSIGNED = 'unassigned';
+
+/**
+ * Everything in a project uses only the assistant with the project's knowledge, so an agent chat never goes in one:
+ * not by a move, a visibility change, a first send or a fork. Taking one out (unlink) stays allowed.
+ */
+export const AGENT_CHAT_NOT_IN_PROJECT_MESSAGE =
+  "Agent chats can't go in a project. Start a new chat in the project instead.";
+
+export const agentChatNotInProjectError = (): ForbiddenError =>
+  new ForbiddenError(AGENT_CHAT_NOT_IN_PROJECT_MESSAGE);
 
 export interface ResolvedProjectLink {
   projectId?: string;
@@ -97,9 +108,11 @@ function assertProjectReadScope(caller: ProjectCaller | undefined): void {
  * in shared projects are private by default" decision).
  *
  * Returns `{}` (no-op) when the caller didn't supply a projectId — the
- * common, non-project chat path is untouched.
+ * common, non-project chat path is untouched. An agent's first send with a
+ * projectId is refused: agent chats never go in a project.
  */
 export async function resolveProjectLink(
+  target: Pick<ChatTarget, 'kind'>,
   orgId: string,
   userId: string,
   body: Record<string, unknown>,
@@ -109,6 +122,9 @@ export async function resolveProjectLink(
     typeof body.projectId === 'string' ? body.projectId : undefined;
   if (!projectId) {
     return {};
+  }
+  if (target.kind === 'agent') {
+    throw agentChatNotInProjectError();
   }
   await ProjectsFeature.assertEnabled();
   assertProjectReadScope(caller);
@@ -140,6 +156,46 @@ export const newChatProjectVisibility = (
     : chatSharing === 'members'
       ? 'project'
       : 'private';
+
+/**
+ * The visibility of a chat moved into a project: a move keeps the setting, not the readers. It stays visible to the
+ * project only when it was visible to the one it is in now and that project is live (`currentProjectLive`); its
+ * project readers are then the target's members. A private chat, a chat in no project, or one marked visible to a
+ * project that is gone grants no one through a project, so it moves in private, whatever the target's default for
+ * new chats.
+ */
+export const movedChatProjectVisibility = (
+  chat: {
+    projectId?: unknown;
+    projectVisibility?: unknown;
+  },
+  currentProjectLive: boolean,
+): 'private' | 'project' =>
+  currentProjectLive &&
+  chat.projectId != null &&
+  chat.projectVisibility === 'project'
+    ? 'project'
+    : 'private';
+
+/**
+ * {@link movedChatProjectVisibility} with the chat's current project looked up, for the move and anything that
+ * previews it. Live means not deleted and of the chat's org, as the read checks load it; an archived project counts,
+ * because its members still read the chats visible to it. A failed read is passed on, never read as a gone project.
+ */
+export async function resolveMovedChatProjectVisibility(
+  orgId: string,
+  chat: {
+    projectId?: { toString(): string } | null;
+    projectVisibility?: unknown;
+  },
+): Promise<'private' | 'project'> {
+  const projectId = chat.projectId?.toString() ?? '';
+  const live =
+    chat.projectVisibility === 'project' &&
+    isValidId(projectId) &&
+    (await getProjectRepository().getLive(projectId))?.orgId === orgId;
+  return movedChatProjectVisibility(chat, live);
+}
 
 /** Reads a string-id array off an unknown `filters`/`tools` payload value. Anything else (missing, non-array, non-string entries) reads as "not provided". */
 function readIdArray(value: unknown): string[] | undefined {

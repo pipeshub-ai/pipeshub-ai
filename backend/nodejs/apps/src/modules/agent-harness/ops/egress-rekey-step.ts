@@ -10,6 +10,8 @@ import {
 export interface PythonCommand {
   executable: string;
   cwd: string;
+  /** Set over the CLI's own environment. */
+  env?: Record<string, string>;
 }
 
 export type RunProcess = (
@@ -21,7 +23,7 @@ const runProcess: RunProcess = (command, args) =>
   new Promise((resolve, reject) => {
     const child = spawn(command.executable, [...args], {
       cwd: command.cwd,
-      env: process.env,
+      env: { ...process.env, ...command.env },
       // Its stderr is the operator's to see; stdout carries the one JSON line of counts.
       stdio: ['ignore', 'pipe', 'inherit'],
     });
@@ -119,15 +121,25 @@ export class EgressStateRekeyStep extends PythonRotationStep {
 /**
  * Connector sync points seal their delta links with the platform's key; the
  * graph holds them, read through the Python graph provider on any backend
- * (WP87-FU-4b), so `retire` sees one still under the previous key.
+ * (WP87-FU-4b), so `retire` sees one still under the previous key. On PostgreSQL it takes the connectors login, as
+ * the connector service does (process_monitor.sh): the container's own login may not list the orgs.
  */
 export class SyncPointRekeyStep extends PythonRotationStep {
   constructor(command: PythonCommand, runner?: RunProcess) {
+    const connectorsUrl = process.env['PG_CORE_CONNECTORS_URL'];
     super(
       'sync-points',
       'app.connectors.core.base.sync_point.rekey',
       'the sync point step',
-      command,
+      connectorsUrl !== undefined && connectorsUrl !== ''
+        ? {
+            ...command,
+            env: {
+              PG_CORE_URL: connectorsUrl,
+              PG_RUNTIME_SERVICE: 'connectors',
+            },
+          }
+        : command,
       runner,
     );
   }

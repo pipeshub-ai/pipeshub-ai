@@ -155,7 +155,10 @@ from app.services.chat_attachments.uploads import (
     uploads_tracked,
     write_attachment_graph,
 )
-from app.services.featureflag.platform_settings import is_user_context_enabled
+from app.services.featureflag.platform_settings import (
+    PLATFORM_SETTINGS_KEY,
+    is_user_context_enabled,
+)
 from app.services.graph_db.interface.graph_db_provider import (
     ACCESS_CHECK_READ_TIMEOUT_SECONDS,
     IGraphDBProvider,
@@ -172,6 +175,7 @@ from app.services.opik_traces import erase_conversation_traces, opik_trace_store
 from app.services.org_erasure import ORG_ERASE_PAGE, erase_org_page
 from app.services.parsing.interface import ParseError
 from app.services.resource_governor.kinds import ParseKind
+from app.services.storage_documents import parse_upload_limit
 from app.services.vector_db.symbol_unit_kind import (
     NOT_READY_MESSAGE as SCOPE_NOT_READY_MESSAGE,
 )
@@ -192,7 +196,7 @@ from app.utils.entity_vector_store import (  # noqa: F401 - warm_up is imported 
     load_entity_vector_store,
     warm_up_entity_vector_store,
 )
-from app.utils.error_class import log_failure, mark_error
+from app.utils.error_class import error_text, log_failure, mark_error
 from app.utils.image_utils import downscale_to_limits
 from app.utils.llm import (
     LLM_MISSING_FOR_CHAT,
@@ -781,6 +785,13 @@ def _attachment_too_large(file_name: str, max_bytes: int) -> str:
     )
 
 
+def _attachment_over_upload_limit(file_name: str, limit_bytes: int) -> str:
+    return (
+        f"{file_name} is larger than the {limit_bytes / (1024 * 1024):.4g} MB upload limit. "
+        "Make it smaller or split it, then attach it again."
+    )
+
+
 def _attachment_extension(file_name: str, mime_type: str) -> str:
     suffix = Path(file_name).suffix.strip().lower()
     if suffix:
@@ -1140,6 +1151,7 @@ async def _upload_chat_attachments(
 
     now = get_epoch_timestamp_in_ms()
     tracked = await uploads_tracked(config_service)
+    upload_limit = parse_upload_limit(await config_service.get_config(PLATFORM_SETTINGS_KEY, default={}))
     uploaded_refs: list[dict[str, Any]] = []
     record_docs: list[dict[str, Any]] = []
     file_docs: list[dict[str, Any]] = []
@@ -1196,6 +1208,8 @@ async def _upload_chat_attachments(
                 raise HTTPException(status_code=400, detail=f"{item.fileName} is empty. Attach a file that has content.")
             if len(file_binary) > max_bytes:
                 raise HTTPException(status_code=413, detail=_attachment_too_large(item.fileName, max_bytes))
+            if len(file_binary) > upload_limit:
+                raise HTTPException(status_code=413, detail=_attachment_over_upload_limit(item.fileName, upload_limit))
             request_bytes += len(file_binary)
             if request_bytes > CHAT_ATTACHMENT_MAX_REQUEST_BYTES:
                 raise HTTPException(
@@ -1271,7 +1285,7 @@ async def _upload_chat_attachments(
                     parsed_blocks_by_record[record_id] = block_containers
                     parse_mode = "image_direct"
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "image"))
             elif is_text:
                 try:
@@ -1279,7 +1293,7 @@ async def _upload_chat_attachments(
                     parsed_blocks_by_record[record_id] = block_containers
                     parse_mode = "text"
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "text"))
             elif is_docx:
                 try:
@@ -1304,14 +1318,14 @@ async def _upload_chat_attachments(
                     logger.warning("Chat attachment %s could not be read in time: %r", item.fileName, e)
                     raise HTTPException(status_code=422, detail=_attachment_too_heavy(item.fileName)) from e
                 except ParseError as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     if e.message == EXCEL_TOO_LARGE:
                         raise HTTPException(status_code=400, detail=EXCEL_TOO_LARGE) from e
                     raise HTTPException(
                         status_code=400, detail=_attachment_unreadable(item.fileName, "spreadsheet"),
                     ) from e
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "spreadsheet"))
             elif is_presentation:
                 try:
@@ -1331,7 +1345,7 @@ async def _upload_chat_attachments(
                     parsed_blocks_by_record[record_id] = block_containers
                     parse_mode = "csv_lightweight"
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "csv"))
             else:
                 try:
@@ -1387,7 +1401,7 @@ async def _upload_chat_attachments(
                     logger.warning("Chat attachment %s could not be read in time: %r", item.fileName, e)
                     raise HTTPException(status_code=422, detail=_attachment_too_heavy(item.fileName)) from e
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "pdf"))
             record_doc["isVLMOcrProcessed"] = needs_ocr
             record_docs.append(record_doc)
@@ -2356,6 +2370,46 @@ async def erase_artifacts(
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=action_failed("erase these artifacts")) from e
+
+
+class ArtifactRedactRequest(BaseModel):
+    """Records deleted from the org, and the runs that read them: their artifacts lose their content. Never the org."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recordIds: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(min_length=1, max_length=200)
+    runIds: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(default_factory=list, max_length=5000)
+    # The last artifact key the previous page looked at.
+    after: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+@router.post("/chat/artifacts/redact")
+@inject
+async def redact_artifacts(
+    request: Request,
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
+    config_service: ConfigurationService = Depends(get_config_service),
+    claims: Mapping[str, Any] = Depends(require_service_token(TokenScopes.CONVERSATION_ERASE)),
+) -> dict[str, Any]:
+    """One page of a record delete's artifacts: each made from a deleted record, or by a run that read one, keeps a
+    tombstone and loses its content (every version's bytes). Node calls again from ``next`` until it is null; a
+    failure answers 500 and nothing of that artifact is marked, so the retry finds it again."""
+    org_id = bound_org_id()
+    if not org_id:
+        raise HTTPException(status_code=400, detail="Service token must carry orgId")
+    payload = await _parse_body(request, ArtifactRedactRequest, "Invalid request payload")
+    try:
+        container: QueryAppContainer = request.app.container
+        report = await ArtifactEraser(
+            graph_provider,
+            BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider),
+        ).redact_records(org_id, payload.recordIds, payload.runIds, after=payload.after)
+        logger.info("artifacts.redacted artifacts=%d blobs=%d more=%s", report.artifacts, report.blobs, report.next is not None)
+        return {"artifacts": report.artifacts, "blobs": report.blobs, "next": report.next}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("remove these artifacts' content")) from e
 
 
 class OrgEraseRequest(BaseModel):

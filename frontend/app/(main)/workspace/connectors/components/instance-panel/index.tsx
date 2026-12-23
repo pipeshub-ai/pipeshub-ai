@@ -14,6 +14,7 @@ import {
 } from '@/app/(main)/workspace/components/workspace-right-panel';
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
+import { usePollWhile } from '@/lib/hooks/use-poll-while';
 import { useConnectorsStore } from '../../store';
 import { ConnectorsApi } from '../../api';
 import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
@@ -170,6 +171,15 @@ export function InstanceManagementPanel() {
       cancelled = true;
     };
   }, [isInstancePanelOpen, instanceId, addToast, t]);
+
+  // Indexing goes on after the sync has ended, so the counts are read until nothing is waiting.
+  const counts = instanceId ? instanceStats[instanceId]?.stats : undefined;
+  const inFlight = [counts?.indexingStatus, counts?.extractionStatus, counts?.entitiesStatus].some(
+    (c) => (c?.QUEUED ?? 0) + (c?.IN_PROGRESS ?? 0) > 0
+  );
+  usePollWhile(isInstancePanelOpen && inFlight, async () => {
+    if (instanceId) await fetchInstanceStats(instanceId, { force: true, suppressErrorToast: true });
+  });
 
   if (!selectedInstance) return null;
   const instanceConfig = instanceId ? instanceConfigs[instanceId] : undefined;
@@ -365,7 +375,7 @@ export function InstanceManagementPanel() {
             }}
             connectorId={pendingDeleteId ?? selectedInstance._key ?? ''}
             connectorName={instancePendingDelete.name}
-            actionLabel={t('workspace.connectors.disableFirstDialog.actions.removeInstance')}
+            removes
             onProceed={confirmRemoveConnector}
             container={nestedModalHost}
           />
@@ -390,7 +400,7 @@ export function InstanceManagementPanel() {
               </AlertDialog.Description>
               <Flex gap="3" justify="end" mt="4">
                 <AlertDialog.Cancel>
-                  <Button variant="soft" color="gray" disabled={deleteBusy}>
+                  <Button variant="outline" color="gray" disabled={deleteBusy}>
                     {t('workspace.connectors.removeInstanceDialog.cancel')}
                   </Button>
                 </AlertDialog.Cancel>

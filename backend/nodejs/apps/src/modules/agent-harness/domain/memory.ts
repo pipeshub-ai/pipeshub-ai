@@ -368,7 +368,18 @@ export interface MemoryAdmission {
 export interface MemoryPin {
   recalled: string[];
   writeScopes: MemoryScope[];
+  /** The policy or the person's switch could not be read at admission: memory is unavailable for the run. */
+  unavailable?: true;
 }
+
+/** What a worker must support to take a run whose memory could not be checked (it tells the model, and its tools). */
+export const MEMORY_UNAVAILABLE_FEATURE = 'memory_unavailable' as const;
+
+/** Both pins of a run admitted while memory could not be checked: nothing recalled, nothing written, and it says so. */
+export const unavailableMemoryPins = (): MemoryPins => ({
+  personal: { recalled: [], writeScopes: [], unavailable: true },
+  shared: { recalled: [], writeScopes: [], unavailable: true },
+});
 
 /**
  * The pin for the run's context. `shared`: a shared context (SS2), or a chat anyone besides its owner reads now (shared

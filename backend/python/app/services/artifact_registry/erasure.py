@@ -15,15 +15,21 @@ from typing import Any, Protocol
 
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import org_of
-from app.models.entities import RecordType
+from app.models.entities import (
+    ARTIFACT_VERSION_RUN_KEY,
+    LifecycleStatus,
+    RecordType,
+    deserialize_artifact_versions,
+)
 
+from .lineage import _parse_provenance
 from .registry import DRAFT_DISCARDED_REASON
 
 logger = logging.getLogger(__name__)
 
 ERASE_PAGE = 50
 
-__all__ = ["ERASE_PAGE", "ArtifactErasureReport", "ArtifactEraser", "BlobPurger"]
+__all__ = ["ERASE_PAGE", "ArtifactErasureReport", "ArtifactEraser", "ArtifactRedactionReport", "BlobPurger"]
 
 
 class BlobPurger(Protocol):
@@ -37,6 +43,27 @@ class ArtifactErasureReport:
     artifacts: int
     blobs: int
     remaining: bool
+
+
+@dataclass(frozen=True)
+class ArtifactRedactionReport:
+    artifacts: int
+    blobs: int
+    # The last artifact key this page looked at, where the next page starts; None once every one was looked at.
+    next: str | None
+
+
+def _derived_from(document: dict[str, Any], record_ids: frozenset[str], run_ids: frozenset[str]) -> bool:
+    """Whether a version came from a deleted record, or from a run that read one: its provenance names the record or
+    the run, or its version or the artifact names the run. A copy carries its source's provenance, so it matches too."""
+    if run_ids and (document.get("runId") in run_ids or any(
+        v.get(ARTIFACT_VERSION_RUN_KEY) in run_ids for v in deserialize_artifact_versions(document.get("versions"))
+    )):
+        return True
+    for entry in _parse_provenance(str(_key(document) or ""), document.get("provenance")):
+        if entry.run_id in run_ids or record_ids.intersection(entry.source_record_ids or ()):
+            return True
+    return False
 
 
 def _key(document: dict[str, Any]) -> str | None:
@@ -133,6 +160,53 @@ class ArtifactEraser:
                     break
         artifacts, blobs = await self._erase(org_id, owned[: self._page])
         return ArtifactErasureReport(artifacts, blobs, remaining=len(owned) > self._page)
+
+    async def redact_records(
+        self, org_id: str, record_ids: list[str], run_ids: list[str], *, after: str | None = None,
+    ) -> ArtifactRedactionReport:
+        """One page of the org's artifacts, in key order after ``after`` (an artifact deleted meanwhile moves no
+        other one past the cursor): each one made from a deleted record, or by a run that read
+        one, loses its stored bytes (every version) and stays as a tombstone (``SOURCE_REMOVED``: id, name, owner and
+        versions' numbers, no content). The owner makes it again by running the turn again. Already tombstoned ones
+        are passed over, so a call repeats safely; a storage or graph failure raises before the artifact is marked, so
+        the caller's retry finds it again."""
+        # shortcut: reads every artifact of the org, as no graph store indexes provenance; add a per-record index if
+        # an org's artifacts make record deletes slow.
+        documents = await self._graph.get_documents_paginated(
+            CollectionNames.ARTIFACTS.value,
+            limit=self._page + 1,
+            filters={"orgId": org_id},
+            sort_field="_key",
+            after_key=after,
+            raise_on_error=True,
+        )
+        records, runs = frozenset(record_ids), frozenset(run_ids)
+        artifacts = blobs = 0
+        for document in documents[: self._page]:
+            key = _key(document)
+            if (
+                key is None
+                or document.get("lifecycleStatus") == LifecycleStatus.SOURCE_REMOVED.value
+                or not _derived_from(document, records, runs)
+            ):
+                continue
+            # A failed read raises: an outage is not a missing record, whose storage document would then never be purged.
+            record: dict[str, Any] | None = await self._graph.get_document(
+                key, CollectionNames.RECORDS.value, raise_on_error=True,
+            )
+            if record is not None and org_of(record) != org_id:
+                logger.warning("artifacts.redact_refused reason=foreign_org artifact=%s", key)
+                continue
+            document_id = str((record or {}).get("externalRecordId") or "")
+            if document_id and await self._blobs.purge_document(org_id, document_id):
+                blobs += 1
+            await self._graph.update_node(
+                key, CollectionNames.ARTIFACTS.value,
+                {"lifecycleStatus": LifecycleStatus.SOURCE_REMOVED.value, "sizeInBytes": 0, "contentHash": None},
+            )
+            artifacts += 1
+        more = len(documents) > self._page
+        return ArtifactRedactionReport(artifacts, blobs, next=_key(documents[self._page - 1]) if more else None)
 
     async def _erase(self, org_id: str, keys: list[str]) -> tuple[int, int]:
         artifacts = blobs = 0

@@ -551,6 +551,46 @@ export function describeMemoryStoreContract(
       expect(await store.pendingRuns(10, 10)).to.deep.equal([]);
     });
 
+    it('pendingRuns shares a batch between orgs: at most perOrg runs of each, oldest first, skipped orgs and runs left out', async () => {
+      const pending = (orgId: string, runId: string, createdAt: number) =>
+        memoryFixture({ orgId, runId, status: 'pending', label: null, createdAt });
+      for (let i = 0; i < 5; i += 1) await store.propose(pending(MEMORY_ORG, `busy-${String(i)}`, 10 + i));
+      await store.propose(pending(MEMORY_OTHER_ORG, 'quiet', 40));
+      expect(await store.pendingRuns(100, 3)).to.deep.equal([
+        { orgId: MEMORY_ORG, runId: 'busy-0' },
+        { orgId: MEMORY_ORG, runId: 'busy-1' },
+        { orgId: MEMORY_ORG, runId: 'busy-2' },
+      ]);
+      expect(await store.pendingRuns(100, 3, { perOrg: 2 })).to.deep.equal([
+        { orgId: MEMORY_ORG, runId: 'busy-0' },
+        { orgId: MEMORY_ORG, runId: 'busy-1' },
+        { orgId: MEMORY_OTHER_ORG, runId: 'quiet' },
+      ]);
+      expect(await store.pendingRuns(100, 10, { perOrg: 2, skipOrgs: [MEMORY_ORG] })).to.deep.equal([
+        { orgId: MEMORY_OTHER_ORG, runId: 'quiet' },
+      ]);
+      expect(await store.pendingRuns(100, 10, { skipOrgs: [MEMORY_ORG, MEMORY_OTHER_ORG] })).to.deep.equal([]);
+      expect(
+        await store.pendingRuns(100, 3, {
+          perOrg: 2,
+          skipRuns: [
+            { orgId: MEMORY_ORG, runId: 'busy-0' },
+            { orgId: MEMORY_OTHER_ORG, runId: 'busy-1' },
+          ],
+        }),
+        'a run looked at already is left out, in its own org only',
+      ).to.deep.equal([
+        { orgId: MEMORY_ORG, runId: 'busy-1' },
+        { orgId: MEMORY_ORG, runId: 'busy-2' },
+        { orgId: MEMORY_OTHER_ORG, runId: 'quiet' },
+      ]);
+      await store.propose(memoryFixture({ orgId: MEMORY_ORG, ownerId: 'someone-else', runId: 'other-person', status: 'pending', label: null, createdAt: 50 }));
+      expect(
+        (await store.pendingRuns(100, 10, { skipOwners: [{ orgId: MEMORY_ORG, ownerId: memoryFixture({}).ownerId }] })).map((run) => run.runId),
+        'a person left out is left out in their org only',
+      ).to.deep.equal(['quiet', 'other-person']);
+    });
+
     it('AM-1 (H2): agent erasure removes every memory of that agent, any status, and nothing else', async () => {
       const accepted = memoryFixture({ scope: 'agent', agentKey: 'agent-x', ownerId: 'carol' });
       const proposed = memoryFixture({ scope: 'agent', agentKey: 'agent-x', status: 'proposed', label: null });

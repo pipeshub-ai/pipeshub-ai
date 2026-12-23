@@ -460,7 +460,7 @@ describe('MyMemories', () => {
     expect(toggle.getAttribute('aria-checked')).toBe('false');
   });
 
-  it('MEMSW: a person who turned memory off sees it off; a setting that cannot be read leaves the switch alone', async () => {
+  it('MEMSW: a person who turned memory off sees it off; a setting that cannot be read shows as unknown, never as off', async () => {
     remember = false;
     renderMine();
     const toggle = await screen.findByRole('switch', { name: 'Remember things about me' });
@@ -470,6 +470,7 @@ describe('MyMemories', () => {
     fail['GET /api/v1/agent-harness/memories/preference'] = nodeRefusal(503, null);
     renderMine();
     expect((await screen.findByRole('alert')).textContent).toMatch(/can't be read/);
-    expect(screen.getByRole('switch', { name: 'Remember things about me' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByRole('switch', { name: 'Remember things about me' })).toBeNull();
+    expect(screen.getByText("Can't check right now")).toBeTruthy();
   });
 });

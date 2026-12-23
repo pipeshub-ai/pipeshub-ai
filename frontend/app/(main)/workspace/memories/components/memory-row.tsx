@@ -99,7 +99,7 @@ export function MemoryRow({
             </LoadingButton>
             <Button
               type="button"
-              variant="soft"
+              variant="outline"
               color="gray"
               disabled={busy}
               onClick={() => {

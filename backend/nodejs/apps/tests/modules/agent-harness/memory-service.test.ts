@@ -281,12 +281,8 @@ describe('P7.3 memory service (SV)', () => {
     ).to.equal('MEMORY_NOT_FOUND');
   });
 
-  it('SV-7: settlement follows the rules, once; an unreadable policy sends every memory to review', async () => {
-    const run = {
-      orgId: ORG,
-      runId: 'run-1',
-      sessionId: 'ses-1',
-    } as HarnessRun;
+  it('SV-7: settlement follows the rules, once; an unreadable policy leaves every memory pending', async () => {
+    const run = { orgId: ORG, runId: 'run-1', sessionId: 'ses-1' } as HarnessRun;
     const user = await seed({ runId: 'run-1', status: 'pending', label: null });
     const agentKept = await seed({
       runId: 'run-1',
@@ -327,14 +323,11 @@ describe('P7.3 memory service (SV)', () => {
       access: new SharedCitationService(records),
       runs: { readClaimSubject: async () => null },
     });
-    await failing.settleRun(
-      { ...run, runId: 'run-2' },
-      { complete: false, sources: [] },
+    expect(await refusal(failing.settleRun({ ...run, runId: 'run-2' }, { complete: false, sources: [] }))).to.equal(
+      'MemoryCheckUnavailableError: Memory could not be checked',
     );
-    expect((await store.get(ORG, second.memoryId))?.status).to.equal(
-      'proposed',
-    );
-    expect(await store.get(ORG, discarded.memoryId)).to.equal(null);
+    expect((await store.get(ORG, second.memoryId))?.status).to.equal('pending');
+    expect((await store.get(ORG, discarded.memoryId))?.status).to.equal('pending');
   });
 
   it('a run whose host pinned its earlier turns settles unknown: its own-work label leaves those turns out', async () => {

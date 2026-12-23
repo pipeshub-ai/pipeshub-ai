@@ -392,6 +392,8 @@ export interface CollectionMeta {
   mimeType?: string | null;
   /** The place lookup was refused: deleted, or not readable by this user. */
   unavailable?: boolean;
+  /** When this tab learnt it can't be opened: only a project read started later lifts that. */
+  refusedAt?: number;
 }
 
 export interface AppliedFilterNode {
@@ -403,6 +405,13 @@ export interface AppliedFilterNode {
   mimeType?: string;
   /** Named in the question with @. Absent on messages saved before this was kept. */
   mentioned?: boolean;
+  /**
+   * A project's source the person can't open (the server checked): its name is empty, and it is never shown.
+   * An empty name without this flag means the check could not answer.
+   */
+  unavailable?: boolean;
+  /** The source was deleted since the question was asked. */
+  deleted?: boolean;
 }
 
 export interface AppliedFilters {
@@ -463,6 +472,8 @@ export interface ChatCollectionAttachment {
 export interface AgentCapabilities {
   internalSearch: boolean;
   webSearch: boolean;
+  /** The agent's attached actions (toolsets and MCP servers) for this chat; absent means on. The server enforces it. */
+  actions?: boolean;
 }
 
 /** Default capabilities — both search modes enabled. */
@@ -1402,7 +1413,7 @@ export interface SandboxCommandRequest {
   modelProvider?: string;
   modelFriendlyName?: string;
   tools?: string[];
-  agentCapabilities?: { internalSearch: boolean; webSearch: boolean; deepSearch?: boolean };
+  agentCapabilities?: { internalSearch: boolean; webSearch: boolean; deepSearch?: boolean; actions?: boolean };
 }
 
 /** What `/sandbox` shows (SLASH3 §3.6): composed by the server without starting a sandbox. */
@@ -1806,6 +1817,7 @@ export interface MessagePart {
    * `TEXT_MESSAGE_END` alone does NOT settle the part — at that point it's
    * still ambiguous whether narration (tool call/reasoning follows) or the
    * final answer (`RUN_FINISHED` follows) is next.
+   * A `reasoning` part is `settled` at `REASONING_MESSAGE_END`.
    */
   settled?: boolean;
 }
@@ -1870,6 +1882,8 @@ export interface ConversationMessage {
   runOutcome?: unknown;
   /** ANSWER-CONTRACT-FU-2: the subject was not found; read by `notFoundOf`. */
   notFound?: unknown;
+  /** The answer was removed because a record it used was deleted (its text, citations and follow-ups are gone); read by `sourceRemovedOf`. */
+  sourceRemoved?: boolean;
   /** R32REPO-FU-1: what the run tried and could not do; read by `couldNotDoOf`. */
   limits?: unknown;
   /**
@@ -2014,6 +2028,8 @@ export interface StreamChatRequest {
    * is ignored").
    */
   projectId?: string;
+  /** With `projectId`: who can read the new chat, when its author chose; unset takes the project's setting. */
+  projectVisibility?: 'private' | 'project';
   /** Inside a project: the caller turned every one of its sources off, so only the project's own files are searched. */
   noSources?: boolean;
   /**
@@ -2223,6 +2239,22 @@ export interface ChatSlot {
    * source of truth and this field is not sent on follow-ups.
    */
   projectId: string | null;
+  /**
+   * The project the conversation is in, as its last history load, a check, a move made in this tab, or starting it
+   * here says: null for none, absent until then. The chat page shows a chat in its project's view only from this, and
+   * only in the open it was learnt in (`conversationProjectOpen`); never from the address alone.
+   */
+  conversationProjectId?: string | null;
+  /**
+   * The open (`useChatOpen`) in which `conversationProjectId` was asked or learnt. Any later open of the chat (it may
+   * have moved since, elsewhere) learns it again before the project's view is drawn.
+   */
+  conversationProjectOpen?: number;
+  /**
+   * The open in which reading where the conversation is failed (its history or a check): the plain view shows in it
+   * at once, without waiting for an answer that will not come.
+   */
+  conversationProjectFailedOpen?: number;
   /** True until the server assigns a real convId. */
   isTemp: boolean;
   /**
