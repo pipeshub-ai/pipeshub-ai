@@ -745,9 +745,12 @@ class TestConnectorPathResolution:
 
     @pytest.mark.asyncio
     async def test_the_mount_name_saved_inside_the_local_settings_is_the_one_searched(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         monkeypatch.delenv("PIPESHUB_LOCAL_STORAGE_DIR", raising=False)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        (tmp_path / ".local" / "uploads").mkdir(parents=True)
         state = _make_state()
         state["org_id"] = "org-1"
         # As the storage settings route saves it: the local settings are a JSON string.
@@ -756,8 +759,7 @@ class TestConnectorPathResolution:
         )
         with patch("platform.system", return_value="Linux"):
             records_dir, _ = await StoragePatternMatch(state)._read_records_root()
-        home = os.path.expanduser("~")
-        assert records_dir == os.path.join(home, ".local", "uploads", "org-1", "PipesHub", "records")
+        assert records_dir == os.path.join(str(tmp_path), ".local", "uploads", "org-1", "PipesHub", "records")
 
     @pytest.mark.parametrize(
         ("cfg", "expected"),
@@ -1042,14 +1044,14 @@ class TestIntegration:
         assert "deployment" in output
 
     @pytest.mark.asyncio
-    async def test_full_flow_no_records_directory(self):
+    async def test_full_flow_no_records_directory(self, tmp_path: Path) -> None:
         """When connector dir does not exist, returns graceful error."""
         state = _make_state()
         tool = StoragePatternMatch(state)
 
         with patch(
             "app.agents.actions.storage_search.storage_search._resolve_mount_root",
-            return_value="/nonexistent/path",
+            return_value=str(tmp_path),
         ):
             success, output = await tool.run_command(
                 "missing-connector", "grep -r 'x' ."
@@ -2894,6 +2896,87 @@ class TestFindRecordsBatch:
         graph = tool.state["graph_provider"]
         assert graph.filter_accessible_virtual_record_ids.await_count == 1
         assert graph.get_records_by_record_ids.await_count == 1
+
+    @staticmethod
+    async def _readable(tool: StoragePatternMatch, searches: dict, cmd: str = 'grep -rc "alpha" .', **kwargs) -> list[dict]:
+        return [
+            {cid: {r["virtual_record_id"] for r in records} for cid, records in batch.items()}
+            async for batch in tool.find_readable_records(searches, cmd, **kwargs)
+        ]
+
+    @_needs_grep_and_landlock
+    @pytest.mark.asyncio
+    async def test_a_readable_batch_holds_only_what_the_user_may_read(self, tmp_path) -> None:
+        dirs = self._tree(tmp_path)
+        tool = self._tool()  # f0f0f0f0 in c1 matches too, and may not be read
+        with patch("app.agents.actions.storage_search.storage_search._run_subprocess", side_effect=_run_subprocess) as run:
+            batches = await self._readable(tool, {
+                "c1": (str(dirs["c1"]), None), "c2": (str(dirs["c2"]), None),
+                "c3": (str(dirs["c3"]), frozenset({"not-in-it"})),
+            }, 'grep -rl "alpha" .')
+
+        assert batches == [{"c1": {"a0a0a0a0", "a1a1a1a1", "a2a2a2a2", "b0b0b0b0"}, "c2": {"c0c0c0c0"}, "c3": set()}]
+        assert run.call_count == 1
+        assert tool.state["graph_provider"].filter_accessible_virtual_record_ids.await_count == 1
+        assert not any((tmp_path / ".pattern_match_views").glob("*"))
+
+    @pytest.mark.asyncio
+    async def test_a_user_who_may_read_nothing_gets_nothing_and_no_command_runs(self, tmp_path, monkeypatch) -> None:
+        dirs = self._tree(tmp_path)
+        monkeypatch.setattr("app.agents.actions.storage_search.storage_search._landlock_abi", lambda: 7)
+        tool = self._tool()
+        tool.state["graph_provider"].filter_accessible_virtual_record_ids = AsyncMock(return_value={})
+        with patch("app.agents.actions.storage_search.storage_search._run_subprocess", new_callable=AsyncMock) as run:
+            batches = await self._readable(tool, {cid: (str(d), None) for cid, d in dirs.items()})
+        assert batches == [{"c1": set(), "c2": set(), "c3": set()}]
+        run.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_readable_batch_whose_access_check_fails_answers_nothing(self, tmp_path, monkeypatch) -> None:
+        dirs = self._tree(tmp_path)
+        monkeypatch.setattr("app.agents.actions.storage_search.storage_search._landlock_abi", lambda: 7)
+        tool = self._tool()
+        tool.state["graph_provider"].filter_accessible_virtual_record_ids = AsyncMock(side_effect=RuntimeError)
+        with patch("app.agents.actions.storage_search.storage_search._run_subprocess", new_callable=AsyncMock) as run:
+            assert await self._readable(tool, {"c1": (str(dirs["c1"]), None)}) == []
+        run.assert_not_called()
+
+    @_needs_grep_and_landlock
+    @pytest.mark.asyncio
+    async def test_readable_searches_are_batched_by_files_and_share_one_listing(self, tmp_path, monkeypatch) -> None:
+        from app.agents.actions.storage_search import storage_search
+
+        dirs = self._tree(tmp_path)
+        monkeypatch.setattr(storage_search, "_READABLE_BATCH_FILES", 5)
+        monkeypatch.setattr(storage_search, "_listings", {})
+        listed = MagicMock(side_effect=storage_search._list_stored_files)
+        monkeypatch.setattr(storage_search, "_list_stored_files", listed)
+        searches = {cid: (str(d), None) for cid, d in dirs.items()}
+
+        answers = await asyncio.gather(*(self._readable(self._tool(), searches) for _ in range(5)))
+
+        assert [set(batch) for batch in answers[0]] == [{"c1"}, {"c2", "c3"}]
+        assert all(answer == answers[0] for answer in answers)
+        assert listed.call_count == 3
+
+    @pytest.mark.asyncio
+    async def test_a_source_with_too_many_files_is_reported_cut_but_its_allowed_records_are_searched(
+        self, tmp_path, monkeypatch,
+    ) -> None:
+        dirs = self._tree(tmp_path)
+        monkeypatch.setattr("app.agents.actions.storage_search.storage_search._landlock_abi", lambda: 7)
+        monkeypatch.setattr("app.agents.actions.storage_search.storage_search._MAX_VIEW_FILES", 2)
+        capped: set[str] = set()
+        with patch("app.agents.actions.storage_search.storage_search._run_subprocess", new_callable=AsyncMock,
+                   return_value=(True, "./c3/d0d0d0d0/record_d0d0d0d0.json")):
+            whole = await self._readable(self._tool(), {"c1": (str(dirs["c1"]), None)}, capped=capped)
+        assert whole == [{"c1": set()}] and capped == {"c1"}
+
+        out = "./c1/b0b0b0b0/record_b0b0b0b0.json"
+        with patch("app.agents.actions.storage_search.storage_search._run_subprocess", new_callable=AsyncMock,
+                   return_value=(True, out)):
+            part = await self._readable(self._tool(), {"c1": (str(dirs["c1"]), frozenset({"b0b0b0b0"}))})
+        assert part == [{"c1": {"b0b0b0b0"}}]
 
     @_needs_grep_and_landlock
     @pytest.mark.asyncio
