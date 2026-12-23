@@ -1222,6 +1222,10 @@ function ChatContent() {
       });
     } else if (projectId) {
       store.updateSlot(slotId, { projectId });
+      // Before the send below, which goes out before this page has read the project.
+      if (pending.projectPick) {
+        store.restoreProjectKnowledgeScope(projectId, pending.projectPick.knowledge, pending.projectPick.tools);
+      }
     }
 
     // 1. Set collection filters so they scope the AI query

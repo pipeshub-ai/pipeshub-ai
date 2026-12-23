@@ -521,6 +521,26 @@ describe('Chat page — new chat', () => {
     expect(useChatStore.getState().collectionMetaCache.q3).toMatchObject({ name: 'Q3 Report', nodeType: 'record' });
   });
 
+  it('asks a question from a project page of the sources left on there, before the project has loaded here', async () => {
+    usePendingChatStore.getState().setPending({
+      message: 'what changed?',
+      projectPick: { knowledge: { apps: ['app-1'], kb: [] }, tools: null },
+      pageContext: {},
+      referrerPage: '/projects',
+    });
+    // What the request would read at the moment the question is sent.
+    const atSend: unknown[] = [];
+    append.mockImplementationOnce(() => {
+      const s = useChatStore.getState();
+      atSend.push([s.projectScope, s.projectKnowledgeScope, s.projectKnowledgeScopeRestoredFor, s.slots[s.activeSlotId!]?.projectId]);
+    });
+
+    renderPage('projectId=p1');
+
+    await waitFor(() => expect(append).toHaveBeenCalledTimes(1));
+    expect(atSend).toEqual([[null, { apps: ['app-1'], kb: [] }, 'p1', 'p1']]);
+  });
+
   it('opens scoped to the rows handed over from All Records, replacing the selection and sending nothing', async () => {
     useChatStore.getState().setFilters({ apps: ['jira-1'], kb: [] });
     usePendingChatStore.getState().setPending({
