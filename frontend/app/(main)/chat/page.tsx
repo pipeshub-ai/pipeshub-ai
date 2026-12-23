@@ -25,10 +25,9 @@ import { appliedFiltersFromNodes, opensTurn, replayComposerFilters, restoreAppli
 import { mentionMeta } from '@/chat/utils/node-mentions';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 import { ChatApi } from '@/chat/api';
-import { cancelStreamForSlot, resumeActiveDurableRunForSlot } from '@/chat/streaming';
+import { resumeActiveDurableRunForSlot } from '@/chat/streaming';
 import { buildChatHref, chatHrefWithProject } from '@/chat/build-chat-url';
 import {
-  clearTemporaryChatPurgePending,
   clearTemporaryChatSession,
   consumeTemporaryChatPurgePending,
   markTemporaryChatPurgePending,
@@ -36,6 +35,7 @@ import {
   temporaryChatIdToPurgeOnNavigate,
   writeTemporaryChatSession,
 } from '@/chat/utils/temporary-chat-session';
+import { deleteTemporaryChat } from '@/chat/utils/delete-temporary-chat';
 import { useAuthStore } from '@/config';
 import { restoreSession } from '@/lib/store/auth-store';
 import {
@@ -426,13 +426,8 @@ function ChatContent() {
       const projectIdInUrl = !agentIdInUrl && rawProjectInUrl?.trim() ? rawProjectInUrl : null;
 
       const leaving = store.activeSlotId ? store.slots[store.activeSlotId] : null;
-      if (leaving?.isTemporaryChat && leaving.convId) {
-        clearTemporaryChatSession();
-        clearTemporaryChatPurgePending(leaving.convId);
-        // The delete stops the answer to the last question; a regenerate's run is stored nowhere, so only this tab can.
-        if (store.activeSlotId && leaving.regenerateMessageId) cancelStreamForSlot(store.activeSlotId);
-        void ChatApi.purgeTemporaryConversation(leaving.convId).catch(() => undefined);
-        toast.info(i18n.t('chat.temporaryChatDeleted'));
+      if (store.activeSlotId && leaving?.isTemporaryChat && leaving.convId) {
+        deleteTemporaryChat(store.activeSlotId, leaving.convId);
       } else if (leaving?.isTemporaryChat) {
         clearTemporaryChatSession();
       }
@@ -693,13 +688,7 @@ function ChatContent() {
       conversationId,
       scopedNewChat: Boolean(agentId || projectId),
     });
-    if (leavingTempId) {
-      clearTemporaryChatSession();
-      clearTemporaryChatPurgePending(leavingTempId);
-      if (store.activeSlotId && leaving?.regenerateMessageId) cancelStreamForSlot(store.activeSlotId);
-      void ChatApi.purgeTemporaryConversation(leavingTempId).catch(() => undefined);
-      toast.info(i18n.t('chat.temporaryChatDeleted'));
-    }
+    if (store.activeSlotId && leavingTempId) deleteTemporaryChat(store.activeSlotId, leavingTempId);
 
     if (!conversationId) {
       const activeSlot = store.activeSlotId ? store.slots[store.activeSlotId] : null;

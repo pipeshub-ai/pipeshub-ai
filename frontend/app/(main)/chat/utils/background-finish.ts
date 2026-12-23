@@ -5,7 +5,6 @@ import { toast } from '@/lib/store/toast-store';
 import { buildChatHref } from '../build-chat-url';
 import { useChatStore } from '../store';
 import { turnOfBranchSlot } from '../compare/compare-store';
-import { readTemporaryChatSession } from './temporary-chat-session';
 import { chatExtension } from '@/config';
 
 const TOAST_DURATION_MS = 8000;
@@ -41,8 +40,7 @@ export function notifyAnswerFinishedInBackground(slotId: string, wasStopped: boo
   const slot = slots[slotId];
   // A hidden compare branch is not a chat of its own: nothing to open or mark unread.
   if (!slot?.convId || turnOfBranchSlot(slotId)) return;
-  // Deleting a temporary chat drops its session entry; one only left (for Collections, say) keeps it and still opens.
-  if (slot.isTemporaryChat && readTemporaryChatSession()?.conversationId !== slot.convId) return;
+  if (slot.temporaryChatDeleted) return;
 
   const inView = isSlotInView(slotId, activeSlotId);
   // A thread an extension shows inside another chat has no page of its own: that chat is its news, and opens at the answer.
