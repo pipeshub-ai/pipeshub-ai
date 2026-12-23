@@ -123,10 +123,8 @@ class RepoIndex:
     def sizes(self, shas: Sequence[str]) -> dict[str, int]:
         """The measured size of each of these blobs that has one."""
         found: dict[str, int] = {}
-        for start in range(0, len(shas), 500):
-            part = shas[start : start + 500]
-            marks = ",".join("?" * len(part))
-            found.update(self.db.execute(f"SELECT sha, size FROM sizes WHERE sha IN ({marks})", part))
+        for sha in shas:
+            found.update(self.db.execute("SELECT sha, size FROM sizes WHERE sha = ?", (sha,)))
         return found
 
     def mark_complete(self) -> None:
