@@ -19,7 +19,10 @@ import pytest
 import pytest_asyncio
 
 from app.modules.retrieval.retrieval_service import RetrievalService
-from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
+from app.services.graph_db.interface.graph_db_provider import (
+    AccessCheck,
+    AccessibleContainers,
+)
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import CollectionConfig, VectorPoint
 from app.services.vector_db.sparse_embeddings import SparseEmbedder
@@ -27,7 +30,8 @@ from app.utils.exact_text_index import plan_command, run_index_pattern_match
 from tests.integration.vector_db.conftest import make_collection
 from tests.integration.vector_db.helpers import DIM, make_dense, point_id
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+# The switch is on for the module; ``containers_on=False`` makes the store decline containers, so each arm takes the route it names.
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module"), pytest.mark.usefixtures("container_filter_on")]
 
 ORG, OTHER_ORG = "org-exact", "org-exact-other"
 CONNECTOR, PRIVATE_CONNECTOR = "conn-wiki", "conn-private"
@@ -109,17 +113,24 @@ def _retrieval(svc: IVectorDBService, collection: str, *, containers_on: bool) -
     graph.get_accessible_virtual_record_ids = AsyncMock(return_value=dict(_READABLE))
     graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers(
         app_ids=frozenset({CONNECTOR}), app_ids_trusted=frozenset(),
-    ))
+    ) if containers_on else AccessibleContainers(fallback_reason="record_ids_requested"))
 
     async def _adjudicate(vrids, user_id, org_id, **_kwargs: object) -> dict[str, str]:
         return {v: _READABLE[v] for v in vrids if v in _READABLE}
 
     graph.filter_accessible_virtual_record_ids = AsyncMock(side_effect=_adjudicate)
+
+    async def _check(_user_key, _org_id, *, virtual_record_ids=(), node_ids=(), **_kwargs: object) -> AccessCheck:
+        # the record-id path's hit check: what this user may read, by virtual record id or by record
+        by_vrid = {v: _READABLE[v] for v in virtual_record_ids if v in _READABLE}
+        nodes = frozenset(by_vrid.values()) | (frozenset(node_ids) & frozenset(_READABLE.values()))
+        return AccessCheck(node_ids=nodes, records_by_vrid=by_vrid, node_ids_in_scope=nodes)
+
+    graph.check_access = AsyncMock(side_effect=_check)
     registry = MagicMock()
     registry.strategy_name = "single"
     registry.resolve_for_query = AsyncMock(return_value=[collection])
     retrieval = RetrievalService(LOG, MagicMock(), registry, svc, graph, MagicMock())
-    retrieval._container_filter_enabled = AsyncMock(return_value=containers_on)
     retrieval._excluded_demo_apps = AsyncMock(return_value=frozenset())
     retrieval._get_user_cached = AsyncMock(return_value={"_key": "u1"})
     retrieval._accessible_connector_names = AsyncMock(return_value=[])
