@@ -62608,12 +62608,17 @@ paths:
         owner-only fields — including either as a non-owner editor
         returns `403`.
 
-        **OAuth scopes:** `project:write`, plus `kb:write` (`visibility: org`) or `kb:delete` (`visibility: private`) to update access on the project's knowledge base when it has one. The project is saved before that call, so a token without them gets `403` with the change already saved.
+        **Access to the project's files** follows the project: when `visibility` is sent, everybody the
+        project does not name loses their access to its files, and its members get theirs. This is
+        finished after the project is saved; if it fails, the answer says that the project was saved,
+        and sending the same change again finishes it.
+
+        **OAuth scopes:** `project:write`.
       operationId: updateProject
       x-pipeshub-sdk: false
       security:
         - bearerAuth: []
-        - oauth2: [project:write, kb:write, kb:delete]
+        - oauth2: [project:write]
       parameters:
         - name: projectId
           in: path
@@ -62685,7 +62690,7 @@ paths:
           description: |
             Caller can see the project but has only viewer access, or has editor (not owner)
             access and the request includes `visibility` or `chatSharing` (`HTTP_FORBIDDEN`). Also
-            returned when the token is an OAuth access token without the `project:write` scope. Also when `visibility` changes on a project with a knowledge base and the OAuth token lacks `kb:write` (`org`) or `kb:delete` (`private`); the project is already saved by then.
+            returned when the token is an OAuth access token without the `project:write` scope. Also when the caller may not change the access to the project's files; the message then says if the project was saved.
             Also when a token limited to some sources sends `removeSources`.
           content:
             application/json:
@@ -62701,8 +62706,8 @@ paths:
           description: |
             The access check for the sources sent could not answer, or the caller's MCP tools could not be
             listed for a save of `tools`; nothing was saved. Try again.
-            Also when `visibility: private` was saved but the organization's access to the project's files
-            could not be removed; send `visibility: private` again.
+            Also when `visibility` was saved but the access to the project's files could not be brought up
+            to date ("The project was saved, but ..."); send the same `visibility` again.
           content:
             application/json:
               schema:
@@ -63280,7 +63285,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: The project is archived (`HTTP_CONFLICT`).
+          description: |
+            The project is archived, or its sharing kept changing while the Collection was made; no
+            Collection is linked then, try again (`HTTP_CONFLICT`).
           content:
             application/json:
               schema:
@@ -63393,12 +63400,15 @@ paths:
         unknown principal answers `400` even when the project does not exist
         or the caller is not its owner. An archived project answers `409`.
 
-        **OAuth scopes:** `project:write`, plus `kb:write` to grant the members on the project's knowledge base when it has one, and `team:read` when a member is a team (the team check reads it with the caller's token). Users are checked in PipesHub's own store, so `user:read` is not needed.
+        Access to the project's files follows its members and is brought up to date after the members
+        are saved.
+
+        **OAuth scopes:** `project:write`, plus `team:read` when a member is a team (the team check reads it with the caller's token). Users are checked in PipesHub's own store, so `user:read` is not needed.
       operationId: upsertProjectMembers
       x-pipeshub-sdk: false
       security:
         - bearerAuth: []
-        - oauth2: [project:write, kb:write, team:read]
+        - oauth2: [project:write, team:read]
       parameters:
         - name: projectId
           in: path
@@ -63453,13 +63463,21 @@ paths:
         '403':
           description: |
             Caller is a member (viewer or editor) but not the owner (`HTTP_FORBIDDEN`). Also
-            returned when the token is an OAuth access token without the `project:write` scope. Also when the project has a knowledge base and the OAuth token lacks `kb:write`. Also when a member is a team and the OAuth token lacks `team:read` (`Insufficient scope. Required: team:read`): the team check reads the team with the caller's token, before the project is looked up.
+            returned when the token is an OAuth access token without the `project:write` scope. Also when the caller may not change the access to the project's files; the members are saved by then. Also when a member is a team and the OAuth token lacks `team:read` (`Insufficient scope. Required: team:read`): the team check reads the team with the caller's token, before the project is looked up.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Project not found, deleted, or not visible to the caller (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The members were saved, but the access to the project's files could not be brought up to date
+            ("The project was saved, but ..."). Send the same request again.
           content:
             application/json:
               schema:
@@ -63485,14 +63503,16 @@ paths:
         Removing someone who is not a member (including the owner, who is never
         listed as a member) is a no-op that still answers `200` with `removed:
         false`. When the project has a linked Collection, the removed
-        principal's permission on it is revoked before the removal is saved.
+        principal's permission on it is revoked before the removal is saved, and
+        checked again afterwards. If that check fails, the answer says that the
+        project was saved; the owner finishes it by removing the member again.
 
-        **OAuth scopes:** `project:write`, plus `kb:delete` to revoke the member on the project's knowledge base when it has one. That revoke runs before the removal is saved, so a token without `kb:delete` gets `403` and the member stays in the project.
+        **OAuth scopes:** `project:write`.
       operationId: removeProjectMember
       x-pipeshub-sdk: false
       security:
         - bearerAuth: []
-        - oauth2: [project:write, kb:delete]
+        - oauth2: [project:write]
       parameters:
         - name: projectId
           in: path
@@ -63543,8 +63563,8 @@ paths:
             Caller can see the project but is not its owner and is removing someone
             other than themselves (`HTTP_FORBIDDEN`, "Only the project owner can manage
             members"). Also returned when the token is an OAuth access token without the
-            `project:write` scope. Also when the project has a knowledge base and the OAuth
-            token lacks `kb:delete`; the member is not removed.
+            `project:write` scope. Also when the caller may not change the access to the project's
+            files; the message then says if the project was saved.
           content:
             application/json:
               schema:
@@ -63562,6 +63582,14 @@ paths:
             `params.memberUserId` or `query.principalType`).
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The removal was saved, but the access to the project's files could not be brought up to date
+            ("The project was saved, but ..."). Send the same request again.
           content:
             application/json:
               schema:

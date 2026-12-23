@@ -484,12 +484,38 @@ export class MongoProjectRepository implements ProjectRepository {
     id: string,
     previousKbId: string | null,
     kbId: string,
+    sharedAs?: ProjectDto,
   ): Promise<ProjectDto | null> {
     const row = await Project.findOneAndUpdate(
       {
         _id: id,
         orgId: ambientOrgId(),
         linkedKnowledgeBaseId: previousKbId,
+        ...(sharedAs && {
+          isDeleted: false,
+          userId: new Types.ObjectId(sharedAs.userId),
+          // An old project may lack either field: private, without members.
+          visibility: sharedAs.visibility === 'org' ? 'org' : { $ne: 'org' },
+          ...(sharedAs.members.length === 0
+            ? { 'members.0': { $exists: false } }
+            : {
+                members: {
+                  $size: sharedAs.members.length,
+                  $all: sharedAs.members.map((m) => ({
+                    $elemMatch: {
+                      // An old member row may lack its type: a user.
+                      principalType:
+                        m.principalType === 'team' ? 'team' : { $ne: 'team' },
+                      principalId:
+                        m.principalType === 'team'
+                          ? m.principalId
+                          : new Types.ObjectId(m.principalId),
+                      role: m.role,
+                    },
+                  })),
+                },
+              }),
+        }),
       },
       { $set: { linkedKnowledgeBaseId: kbId } },
       { returnDocument: 'after' },

@@ -1296,7 +1296,11 @@ async def remove_kb_permission(
     "/{kb_id}/permissions",
     response_model=ListPermissionsResponse,
     responses={403: {"model": ErrorResponse}},
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
+    # Node's project visibility/member writes (project:write) read who may open the project's linked KB.
+    dependencies=[
+        Depends(require_scopes(OAuthScopes.KB_READ, OAuthScopes.PROJECT_WRITE)),
+        Depends(kb_scope_or_project_kb(OAuthScopes.KB_READ)),
+    ],
 )
 @inject
 async def list_kb_permissions(

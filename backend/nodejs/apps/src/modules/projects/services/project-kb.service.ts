@@ -1,7 +1,12 @@
 import {
+  ConflictError,
+  ForbiddenError,
   NotFoundError,
   InternalServerError,
+  ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
+import { BaseError, withCause } from '../../../libs/errors/base.error';
+import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import {
   executeConnectorCommand,
@@ -9,15 +14,46 @@ import {
 } from '../../tokens_manager/utils/connector.utils';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { getProjectRepository } from '../../../libs/repositories/project';
+import { sameSharing } from '../../../libs/repositories/project/expected';
+import { Logger } from '../../../libs/services/logger.service';
 import { ProjectDto } from '../types/project.interfaces';
 
-type KbRole = 'OWNER' | 'WRITER' | 'READER';
+const logger = Logger.getInstance({ service: 'ProjectKnowledgeBase' });
 
-/** Maps a project member's role to the KB role granted on the linked hidden Collection — mirrors Collection sharing's own OWNER/WRITER/READER ladder. */
-const KB_ROLE_BY_PROJECT_ROLE: Record<'editor' | 'viewer', KbRole> = {
-  editor: 'WRITER',
-  viewer: 'READER',
-};
+type KbRole = 'OWNER' | 'WRITER' | 'READER';
+const KB_ROLE_RANK: Record<string, number> = { READER: 1, WRITER: 2, OWNER: 3 };
+
+/** The project's sharing changed while its collection was being made. */
+export class ProjectSharingChangedError extends ConflictError {
+  constructor() {
+    super(
+      "The project's sharing changed while its file storage was being set up. Try again.",
+    );
+    markClientSafe(this);
+  }
+}
+
+/** The change is stored, the access to the files is not up to date with it. The same change again finishes it. */
+function filesNotUpToDate(project: ProjectDto, cause: unknown): Error {
+  logger.error('Access to project files could not be brought up to date', {
+    projectId: project._id,
+    knowledgeBaseId: project.linkedKnowledgeBaseId,
+  });
+  const saved =
+    'The project was saved, but access to its files may not match it yet.';
+  const refused =
+    cause instanceof BaseError && [401, 403].includes(cause.statusCode);
+  return withCause(
+    markClientSafe(
+      refused
+        ? new ForbiddenError(
+            `${saved} You can't change that access with this sign-in or token. Make the same change again with one that can.`,
+          )
+        : new ServiceUnavailableError(`${saved} Make the same change again.`),
+    ),
+    cause,
+  );
+}
 
 /** Deterministic id of the synthetic "every org member" team — see `ensure_all_team_with_users` (neo4j_provider.py ~6168). No lookup call needed; the id is a fixed `all_{orgId}` string. */
 function allOrgTeamId(orgId: string): string {
@@ -160,7 +196,9 @@ export class ProjectKnowledgeBaseService {
    * `linkedKnowledgeBaseId`; the loser deletes its now-orphaned KB and
    * defers to the winner's id. Self-heals a 404 (Mongo points at a KB that
    * was hard-deleted upstream) by treating it as "not linked" and
-   * recreating.
+   * recreating. The new collection is shared as in `seen`, the read the
+   * caller's access was checked on; when the sharing changed since, it is not
+   * linked and `ProjectSharingChangedError` is thrown.
    */
   static async ensureLinkedKb(
     appConfig: AppConfig,
@@ -168,8 +206,9 @@ export class ProjectKnowledgeBaseService {
     orgId: string,
     projectId: string,
     callerUserId?: string,
+    seen?: ProjectDto,
   ): Promise<string> {
-    const project = await getProjectRepository().getLive(projectId);
+    const project = seen ?? (await getProjectRepository().getLive(projectId));
     // Tenant isolation defense-in-depth — callers normally reach this only
     // after `ProjectService.assertAccess`, but a caller-supplied `orgId`
     // must never be trusted to already match without a check here too.
@@ -192,9 +231,12 @@ export class ProjectKnowledgeBaseService {
         const role = (check.data as { userRole?: string } | undefined)
           ?.userRole;
         if (role === 'OWNER') {
-          await this.syncMemberPermissions(appConfig, headers, project).catch(
-            () => undefined,
-          );
+          await this.syncMemberPermissions(
+            appConfig,
+            headers,
+            project,
+            callerUserId,
+          ).catch(() => undefined);
         }
         return previousKbId;
       }
@@ -221,25 +263,32 @@ export class ProjectKnowledgeBaseService {
       );
     }
 
-    const won = await getProjectRepository().claimLinkedKb(
-      projectId,
-      previousKbId,
-      kbId,
-    );
+    const drop = () =>
+      this.dropUnlinkedKb(appConfig, headers, projectId, kbId);
+    let won: ProjectDto | null;
+    try {
+      won = await getProjectRepository().claimLinkedKb(
+        projectId,
+        previousKbId,
+        kbId,
+        project,
+      );
+    } catch (error) {
+      await drop();
+      throw error;
+    }
 
     if (!won) {
-      // Lost the race — someone else linked a KB first. Delete the orphan
-      // and defer to whatever the winner actually set.
-      await executeConnectorCommand(
-        `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}`,
-        HttpMethod.DELETE,
-        headers,
-      ).catch(() => undefined);
+      // Someone else linked a KB first, or the sharing changed. Delete the
+      // orphan and defer to whatever the winner actually set.
+      await drop();
       const winner = await getProjectRepository().getLive(projectId);
-      if (!winner?.linkedKnowledgeBaseId) {
-        throw new InternalServerError('Failed to link project knowledge base');
+      const winnerKbId = winner?.linkedKnowledgeBaseId;
+      if (winnerKbId && winnerKbId !== previousKbId) return winnerKbId;
+      if (winner && !sameSharing(winner, project)) {
+        throw new ProjectSharingChangedError();
       }
-      return winner.linkedKnowledgeBaseId;
+      throw new InternalServerError('Failed to link project knowledge base');
     }
 
     // Create already recorded the project owner as createdBy/OWNER and
@@ -249,73 +298,205 @@ export class ProjectKnowledgeBaseService {
     return kbId;
   }
 
+  /** Deletes a collection just made that no project links; tried twice, since it is shared like the project was. */
+  private static async dropUnlinkedKb(
+    appConfig: AppConfig,
+    headers: Record<string, string>,
+    projectId: string,
+    kbId: string,
+  ): Promise<void> {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const status = await executeConnectorCommand(
+        `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}`,
+        HttpMethod.DELETE,
+        headers,
+      ).then(
+        (response) => response.statusCode,
+        () => 0,
+      );
+      if (status === 200 || status === 404) return;
+    }
+    logger.error('An unlinked project collection could not be deleted', {
+      projectId,
+      knowledgeBaseId: kbId,
+    });
+  }
+
+  /** Everybody who holds a grant on the collection: users with their role, and teams. */
+  private static async listGrants(
+    appConfig: AppConfig,
+    headers: Record<string, string>,
+    kbId: string,
+  ): Promise<{ users: Map<string, string>; teams: Set<string> }> {
+    const response = await executeConnectorCommand<{
+      permissions?: Array<{ id: string; userId?: string; role?: string }>;
+    }>(
+      `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
+      HttpMethod.GET,
+      headers,
+    );
+    if (response.statusCode !== 200) {
+      throw handleBackendError(response, 'read project knowledge base access');
+    }
+    const permissions = response.data?.permissions ?? [];
+    // The caller holds a grant, so an empty list is a read that failed.
+    if (permissions.length === 0) {
+      throw new InternalServerError(
+        'The access of a project knowledge base could not be read',
+      );
+    }
+    const users = new Map<string, string>();
+    const teams = new Set<string>();
+    for (const p of permissions) {
+      if (p.userId) users.set(p.userId, p.role ?? '');
+      else teams.add(p.id);
+    }
+    return { users, teams };
+  }
+
+  /** Reads and writes until nothing is left to change; a save that needs more is refused. */
+  private static readonly SYNC_PASSES = 5;
+
   /**
-   * Grants (never revokes) the KB permissions implied by a project's
-   * *current* member list — the project owner as KB `OWNER`, editor/viewer
-   * users as `WRITER`/`READER`, every team member (regardless of role, see
-   * `grantTeams`) as a role-less team PERMISSION, and the synthetic
-   * `all_{orgId}` team as `READER` when `visibility === 'org'`. Idempotent:
-   * the underlying graph write is a `MERGE`, so calling this repeatedly
-   * with the same members is a safe no-op. Does not revoke a since-removed
-   * member's stale edge — callers must pair a removal with
-   * `revokePrincipalPermission`.
+   * Brings access to the collection to what the *stored* project says: the
+   * project owner as KB `OWNER`, editor/viewer users as `WRITER`/`READER`,
+   * every team member (regardless of role, see `grantTeams`) as a role-less
+   * team PERMISSION, and the synthetic `all_{orgId}` team when `visibility` is
+   * `'org'`. Every other grant is taken away. Call it after the project is
+   * stored: both are read again after each write, so of two saves at once the
+   * one stored last decides. Only a KB owner may do this; a caller who is not
+   * the project owner keeps their own grant, which they need to finish.
    */
   static async syncMemberPermissions(
     appConfig: AppConfig,
     headers: Record<string, string>,
     project: ProjectDto,
+    callerUserId: string = project.userId,
   ): Promise<void> {
     const kbId = project.linkedKnowledgeBaseId;
     if (!kbId) return;
+    const taken = { users: 0, teams: 0, lowered: 0 };
+    // Not given twice: the list leaves out the grant of a deactivated user.
+    const given = new Set<string>();
+    try {
+      for (let pass = 1; pass <= this.SYNC_PASSES; pass++) {
+        const stored = await getProjectRepository().getLive(project._id);
+        // Deleted, or on another collection: this one is no longer its own.
+        if (stored?.linkedKnowledgeBaseId !== kbId) return;
+        const has = await this.listGrants(appConfig, headers, kbId);
 
-    await this.grantUsers(appConfig, headers, kbId, [project.userId], 'OWNER');
+        const { editorUserIds, viewerUserIds, teamIds } =
+          memberGrantBuckets(stored);
+        const users = new Map<string, KbRole>([
+          ...viewerUserIds.map((id) => [id, 'READER'] as const),
+          ...editorUserIds.map((id) => [id, 'WRITER'] as const),
+          [stored.userId, 'OWNER'],
+        ]);
+        const teams = new Set(teamIds);
+        if (stored.visibility === 'org') teams.add(allOrgTeamId(stored.orgId));
 
-    const { editorUserIds, viewerUserIds, teamIds } =
-      memberGrantBuckets(project);
+        const above = (id: string, role: KbRole) =>
+          (KB_ROLE_RANK[has.users.get(id) ?? ''] ?? 0) - KB_ROLE_RANK[role]!;
+        const close = {
+          userIds: [...has.users.keys()].filter(
+            (id) => !users.has(id) && id !== callerUserId,
+          ),
+          teamIds: [...has.teams].filter((id) => !teams.has(id)),
+        };
+        const lower = [...users].filter(
+          ([id, role]) => above(id, role) > 0 && id !== callerUserId,
+        );
+        const open = [...users].filter(
+          ([id, role]) => above(id, role) < 0 && !given.has(`${id}:${role}`),
+        );
+        const openTeams = [...teams].filter(
+          (id) => !has.teams.has(id) && !given.has(id),
+        );
+        if (
+          [close.userIds, close.teamIds, lower, open, openTeams].every(
+            (list) => list.length === 0,
+          )
+        ) {
+          return;
+        }
 
-    await this.grantUsers(
-      appConfig,
-      headers,
-      kbId,
-      viewerUserIds,
-      KB_ROLE_BY_PROJECT_ROLE.viewer,
-    );
-    await this.grantTeams(appConfig, headers, kbId, teamIds);
-
-    if (project.visibility === 'org') {
-      await this.grantTeams(appConfig, headers, kbId, [
-        allOrgTeamId(project.orgId),
-      ]);
+        const grant = async (role: KbRole) => {
+          const ids = open.filter(([, r]) => r === role).map(([id]) => id);
+          await this.grantUsers(appConfig, headers, kbId, ids, role);
+          ids.forEach((id) => given.add(`${id}:${role}`));
+        };
+        // The owner first: a collection keeps one. Then less access before more.
+        await grant('OWNER');
+        await this.revokeGrants(appConfig, headers, kbId, close);
+        taken.users += close.userIds.length;
+        taken.teams += close.teamIds.length;
+        for (const [id, role] of lower) {
+          // One at a time: a former owner is not changed together with others.
+          await this.grantUsers(appConfig, headers, kbId, [id], role);
+          taken.lowered += 1;
+        }
+        await grant('READER');
+        await this.grantTeams(appConfig, headers, kbId, openTeams);
+        openTeams.forEach((id) => given.add(id));
+        await grant('WRITER');
+      }
+      throw new Error('The access kept changing');
+    } catch (error) {
+      throw filesNotUpToDate(project, error);
+    } finally {
+      if (taken.users + taken.teams + taken.lowered > 0) {
+        logger.info('Access to project files taken away', {
+          projectId: project._id,
+          knowledgeBaseId: kbId,
+          ...taken,
+        });
+      }
     }
+  }
 
-    // Editors last so a repair of an old editor-created KB can grant the
-    // project owner and viewers first, then demote that leftover OWNER.
-    await this.grantUsers(
-      appConfig,
-      headers,
-      kbId,
-      editorUserIds,
-      KB_ROLE_BY_PROJECT_ROLE.editor,
-    );
+  /**
+   * After a removal is stored, since a sync that was under way may have given
+   * the access back. Somebody who left may only take their own grant, and keeps
+   * it when they were added again.
+   */
+  static async closeToRemovedMember(
+    appConfig: AppConfig,
+    headers: Record<string, string>,
+    project: ProjectDto,
+    callerUserId: string,
+  ): Promise<void> {
+    if (callerUserId === project.userId) {
+      await this.syncMemberPermissions(appConfig, headers, project);
+      return;
+    }
+    try {
+      const stored = await getProjectRepository().getLive(project._id);
+      const isMember = stored?.members.some(
+        (m) => m.principalType !== 'team' && m.principalId === callerUserId,
+      );
+      if (isMember) return;
+      await this.revokePrincipalPermission(
+        appConfig,
+        headers,
+        project,
+        callerUserId,
+        'user',
+      );
+    } catch (error) {
+      throw filesNotUpToDate(project, error);
+    }
   }
 
   /** How long a permission revoke may wait on the connectors service. */
   static readonly REVOKE_TIMEOUT_MS = 30_000;
 
-  /** Revokes one principal's KB permission — pair with every `ProjectService.removeMember` call so a removed member doesn't keep a stale READER/WRITER edge. No-op if the project has no linked KB yet, or if the principal never had a KB-level permission (upstream 404). */
-  static async revokePrincipalPermission(
+  private static async revokeGrants(
     appConfig: AppConfig,
     headers: Record<string, string>,
-    project: ProjectDto,
-    principalId: string,
-    principalType: 'user' | 'team',
+    kbId: string,
+    body: { userIds: string[]; teamIds: string[] },
   ): Promise<void> {
-    const kbId = project.linkedKnowledgeBaseId;
-    if (!kbId) return;
-    const body =
-      principalType === 'team'
-        ? { userIds: [], teamIds: [principalId] }
-        : { userIds: [principalId], teamIds: [] };
+    if (body.userIds.length + body.teamIds.length === 0) return;
     // Bounded: a user delete waits on this, and an unreachable connectors service must fail the delete so it can be retried.
     const response = await executeConnectorCommand(
       `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
@@ -332,48 +513,39 @@ export class ProjectKnowledgeBaseService {
     }
   }
 
-  /** Revokes the `all_{orgId}` team's READER edge — call when a project's `visibility` changes away from `'org'`. No-op without a linked KB, or if the edge was never granted (upstream 404). */
+  /** Revokes one principal's KB permission. No-op if the project has no linked KB yet, or if the principal never had a KB-level permission (upstream 404). */
+  static async revokePrincipalPermission(
+    appConfig: AppConfig,
+    headers: Record<string, string>,
+    project: ProjectDto,
+    principalId: string,
+    principalType: 'user' | 'team',
+  ): Promise<void> {
+    const kbId = project.linkedKnowledgeBaseId;
+    if (!kbId) return;
+    await this.revokeGrants(
+      appConfig,
+      headers,
+      kbId,
+      principalType === 'team'
+        ? { userIds: [], teamIds: [principalId] }
+        : { userIds: [principalId], teamIds: [] },
+    );
+  }
+
+  /** Revokes the `all_{orgId}` team's READER edge before a project's `visibility` changes away from `'org'`. */
   static async revokeOrgVisibility(
     appConfig: AppConfig,
     headers: Record<string, string>,
     project: ProjectDto,
   ): Promise<void> {
-    const kbId = project.linkedKnowledgeBaseId;
-    if (!kbId) return;
-    const response = await executeConnectorCommand(
-      `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
-      HttpMethod.DELETE,
+    await this.revokePrincipalPermission(
+      appConfig,
       headers,
-      { userIds: [], teamIds: [allOrgTeamId(project.orgId)] },
+      project,
+      allOrgTeamId(project.orgId),
+      'team',
     );
-    if (response.statusCode !== 200 && response.statusCode !== 404) {
-      throw handleBackendError(
-        response,
-        'revoke project knowledge base org visibility',
-      );
-    }
-  }
-
-  /**
-   * Gives the org's grant back after `revokeOrgVisibility` when the save it was for failed, if the project as it is
-   * stored now is still org-wide.
-   */
-  static async restoreOrgVisibility(
-    appConfig: AppConfig,
-    headers: Record<string, string>,
-    projectId: string,
-  ): Promise<void> {
-    const stored = await getProjectRepository().getLive(projectId);
-    const kbId = stored?.linkedKnowledgeBaseId;
-    if (!stored || !kbId || stored.visibility !== 'org') return;
-    await this.grantTeams(appConfig, headers, kbId, [
-      allOrgTeamId(stored.orgId),
-    ]);
-    // Another save may have made it private while the grant was on its way.
-    const after = await getProjectRepository().getLive(projectId);
-    if (after?.visibility !== 'org') {
-      await this.revokeOrgVisibility(appConfig, headers, stored);
-    }
   }
 
   /** Deletes the project's linked KB (cascades its records/vectors upstream) — idempotent; a 404 (already gone) is treated as success so a retried `softDelete` never fails on this step. No-op without a linked KB. */

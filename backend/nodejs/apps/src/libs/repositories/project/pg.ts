@@ -20,7 +20,7 @@ import type {
   IProjectAppliedFilters,
   IProjectKnowledgeScope,
 } from '../../../modules/projects/types/project.interfaces';
-import { assertExpected } from './expected';
+import { assertExpected, sameSharing } from './expected';
 import type {
   NewProject,
   ProjectDto,
@@ -656,10 +656,16 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     id: string,
     previousKbId: string | null,
     kbId: string,
+    sharedAs?: ProjectDto,
   ): Promise<ProjectDto | null> {
     const oid = oidOf(id);
     if (!oid) return null;
     return inUnit(undefined, { write: true }, async (k) => {
+      if (sharedAs) {
+        // Under the row lock a save and a member change take too.
+        const current = (await lockLive(k, oid)) ? await load(k, oid) : null;
+        if (!current || !sameSharing(current, sharedAs)) return null;
+      }
       const done = await k.query(
         `/* pipeshub:content.project_claim_kb */ UPDATE content.projects SET linked_knowledge_base_id = $4, updated_at = $5
           WHERE org_id = $1 AND id = $2 AND linked_knowledge_base_id IS NOT DISTINCT FROM $3::text`,

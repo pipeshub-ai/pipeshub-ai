@@ -553,6 +553,48 @@ export function describeRemainingContract(
       expect((await projects.claimLinkedKb(p._id, winner?.linkedKnowledgeBaseId ?? null, 'k9'))?.linkedKnowledgeBaseId).to.equal('k9');
     });
 
+    it('links a collection only while the sharing is as it was read', async () => {
+      const [org, owner, u, v] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+      const p = await projects.create(org, owner, { ...base, name: 'S' });
+      const claim = async (kb: string, seen: Awaited<ReturnType<typeof projects.getLive>>) => {
+        const before = (await projects.getLive(p._id))!.linkedKnowledgeBaseId ?? null;
+        return (await projects.claimLinkedKb(p._id, before, kb, seen!))?.linkedKnowledgeBaseId ?? null;
+      };
+      const member = (principalId: string, role: 'viewer' | 'editor', principalType: 'user' | 'team' = 'user') =>
+        projects.upsertMembers(p._id, [{ principalId, principalType, role }], owner);
+
+      let seen = await projects.getLive(p._id);
+      expect(await claim('k0', seen), 'private, no members').to.equal('k0');
+      const changes: Array<[string, () => Promise<unknown>]> = [
+        ['a first member', () => member(u, 'viewer')],
+        ['another role', () => member(u, 'editor')],
+        ['a team', () => member('team-graph-id', 'viewer', 'team')],
+        ['open to the organization', () => projects.update(p._id, { visibility: 'org' })],
+        ['private again', () => projects.update(p._id, { visibility: 'private' })],
+        ['a member less', () => projects.removeMember(p._id, u, 'user')],
+        ['a team less', () => projects.removeMember(p._id, 'team-graph-id', 'team')],
+      ];
+      for (const [i, [label, change]] of changes.entries()) {
+        await change();
+        expect(await claim('late', seen), label).to.equal(null);
+        seen = await projects.getLive(p._id);
+        expect(await claim(`k${String(i + 1)}`, seen), `${label}, read again`).to.equal(`k${String(i + 1)}`);
+      }
+
+      // Another member in the place of the first one, and a change that is not about sharing.
+      await member(u, 'viewer');
+      seen = await projects.getLive(p._id);
+      await projects.removeMember(p._id, u, 'user');
+      await member(v, 'viewer');
+      expect(await claim('late', seen), 'another member').to.equal(null);
+      seen = await projects.getLive(p._id);
+      await projects.update(p._id, { name: 'renamed' });
+      expect(await claim('k-renamed', seen), 'a new name').to.equal('k-renamed');
+
+      await projects.markDeleted(p._id, owner);
+      expect(await projects.claimLinkedKb(p._id, 'k-renamed', 'late', seen!), 'deleted').to.equal(null);
+    });
+
     it('bumps the activity time', async () => {
       const p = await projects.create(fx.newId(), fx.newId(), { ...base, name: 'T' });
       await new Promise((r) => setTimeout(r, 5));

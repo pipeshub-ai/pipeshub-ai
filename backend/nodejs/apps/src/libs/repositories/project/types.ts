@@ -182,11 +182,13 @@ export interface ProjectRepository {
   touchActivity(id: string): Promise<void>;
   /**
    * Links a collection only while the project still holds `previousKbId`
-   * (null for none); null when another caller linked one first.
+   * (null for none) and, with `sharedAs`, is live and shared as in that read;
+   * null when another caller linked one first or the sharing changed.
    */
   claimLinkedKb(
     id: string,
     previousKbId: string | null,
     kbId: string,
+    sharedAs?: ProjectDto,
   ): Promise<ProjectDto | null>;
 }

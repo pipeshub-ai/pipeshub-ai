@@ -476,6 +476,7 @@ class TestProjectScopeOnlyOnProjectKb:
         "create_kb_permissions": {"success": True, "grantedCount": 1, "grantedUsers": ["u2"],
                                   "grantedTeams": [], "role": "READER", "kbId": "kb1", "details": {}},
         "remove_kb_permission": {"success": True, "userIds": ["u2"], "teamIds": [], "kbId": "kb1"},
+        "list_kb_permissions": {"success": True, "permissions": [], "kbId": "kb1", "totalCount": 0},
     }
     CALLS = [
         ("delete", "/api/v1/kb/kb1", None, "delete_knowledge_base", "project:delete", "kb:delete"),
@@ -483,6 +484,7 @@ class TestProjectScopeOnlyOnProjectKb:
          "create_kb_permissions", "project:write", "kb:write"),
         ("delete", "/api/v1/kb/kb1/permissions", {"userIds": ["u2"]},
          "remove_kb_permission", "project:write", "kb:delete"),
+        ("get", "/api/v1/kb/kb1/permissions", None, "list_kb_permissions", "project:write", "kb:read"),
     ]
 
     def _call(self, user, kb_doc, method, path, body, service_method) -> tuple:
@@ -521,7 +523,7 @@ class TestProjectScopeOnlyOnProjectKb:
 
     @pytest.mark.parametrize("method,path,body,service_method,_,__", CALLS)
     def test_token_with_neither_scope_refused(self, method, path, body, service_method, _, __) -> None:
-        resp, called = self._call(_oauth("kb:read"), {"orgId": "org1", "isHidden": True}, method, path, body, service_method)
+        resp, called = self._call(_oauth("project:read"), {"orgId": "org1", "isHidden": True}, method, path, body, service_method)
         assert resp.status_code == 403
         called.assert_not_awaited()
 

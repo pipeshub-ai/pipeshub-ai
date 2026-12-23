@@ -17,3 +17,16 @@ export function assertExpected(
       throw projectChangedError();
   }
 }
+
+/** Whether two reads of a project share its files with the same people, in the same roles. */
+export function sameSharing(a: ProjectDto, b: ProjectDto): boolean {
+  const of = (p: ProjectDto) =>
+    JSON.stringify([
+      p.userId,
+      p.visibility,
+      p.members
+        .map((m) => `${m.principalType}:${m.principalId}:${m.role}`)
+        .sort(),
+    ]);
+  return of(a) === of(b);
+}

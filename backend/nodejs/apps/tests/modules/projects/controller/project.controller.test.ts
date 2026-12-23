@@ -20,7 +20,10 @@ import {
   ensureProjectKnowledgeBase,
 } from '../../../../src/modules/projects/controller/project.controller'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
-import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service'
+import {
+  ProjectKnowledgeBaseService,
+  ProjectSharingChangedError,
+} from '../../../../src/modules/projects/services/project-kb.service'
 import { setConversationContext } from '../../../../src/modules/enterprise_search/services/conversation/http/conversation-context'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
@@ -320,9 +323,8 @@ describe('project.controller', () => {
 
       expect(revokeStub.calledWith(sinon.match.any, sinon.match.any, current)).to.be.true
       expect(revokeStub.calledBefore(updateStub)).to.be.true
-      expect(revokeStub.calledTwice).to.be.true
-      expect(revokeStub.secondCall.calledAfter(updateStub.firstCall)).to.be.true
-      expect(syncStub.called).to.be.false
+      expect(syncStub.calledOnceWith(sinon.match.any, sinon.match.any, updated)).to.be.true
+      expect(syncStub.calledAfter(updateStub)).to.be.true
     })
 
     it("closes the files again when another save gave the org's access back before private was stored", async () => {
@@ -340,6 +342,9 @@ describe('project.controller', () => {
         stored = 'private'
         return project()
       })
+      sinon.stub(ProjectKnowledgeBaseService, 'syncMemberPermissions').callsFake(async () => {
+        orgCanOpen = stored === 'org'
+      })
 
       const res = createMockResponse()
       await updateProject(createMockAppConfig())(
@@ -352,17 +357,14 @@ describe('project.controller', () => {
       expect(orgCanOpen).to.be.false
     })
 
-    it('says when a private project may still be open, and saving private again closes it', async () => {
+    it('answers the error of the access update, and saving the same again runs it again', async () => {
       stubNoTeamMemberships()
       const project = makeProjectDoc({ visibility: 'private', linkedKnowledgeBaseId: 'kb-1' })
       sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'owner', project })
-      const updateStub = sinon.stub(ProjectService, 'update').resolves(project)
-      const revokeStub = sinon.stub(ProjectKnowledgeBaseService, 'revokeOrgVisibility')
-      const restoreStub = sinon.stub(ProjectKnowledgeBaseService, 'restoreOrgVisibility').resolves()
-      const refused = new ForbiddenError('Insufficient scope. Required: kb:delete')
-      revokeStub.onFirstCall().rejects(new Error('KB service unavailable'))
-      revokeStub.onSecondCall().rejects(refused)
-      revokeStub.resolves()
+      sinon.stub(ProjectService, 'update').resolves(project)
+      const failure = new Error('KB service unavailable')
+      const syncStub = sinon.stub(ProjectKnowledgeBaseService, 'syncMemberPermissions').resolves()
+      syncStub.onFirstCall().rejects(failure)
       const save = async () => {
         const res = createMockResponse()
         const next = createMockNext()
@@ -371,20 +373,15 @@ describe('project.controller', () => {
           res,
           next,
         )
-        return { res, error: next.firstCall?.args[0] }
+        return { res, next }
       }
 
       const failed = await save()
-      expect(failed.error).to.have.property('statusCode', 503)
-      expect(failed.error.message).to.contain('Set it to private again')
+      expect(failed.next.calledOnceWith(failure)).to.be.true
       expect(failed.res.status.called).to.be.false
-      expect((await save()).error).to.equal(refused)
 
-      const again = await save()
-      expect(again.res.status.calledWith(200)).to.be.true
-      expect(revokeStub.callCount).to.equal(3)
-      expect(revokeStub.thirdCall.calledAfter(updateStub.thirdCall)).to.be.true
-      expect(restoreStub.called).to.be.false
+      expect((await save()).res.status.calledWith(200)).to.be.true
+      expect(syncStub.calledTwice).to.be.true
     })
 
     it('skips visibility sync when the patch does not touch visibility', async () => {
@@ -465,7 +462,7 @@ describe('project.controller', () => {
       const refused = new ConflictError('The project was changed while you were saving. Reload it and try again.')
       const updateStub = sinon.stub(ProjectService, 'update').rejects(refused)
       sinon.stub(ProjectKnowledgeBaseService, 'revokeOrgVisibility').resolves()
-      const restoreStub = sinon.stub(ProjectKnowledgeBaseService, 'restoreOrgVisibility').resolves()
+      const restoreStub = sinon.stub(ProjectKnowledgeBaseService, 'syncMemberPermissions').resolves()
 
       for (const restore of ['works', 'fails']) {
         if (restore === 'fails') restoreStub.rejects(new Error('KB service unavailable'))
@@ -476,7 +473,7 @@ describe('project.controller', () => {
           createMockResponse(),
           next,
         )
-        expect(restoreStub.calledOnceWith(sinon.match.any, sinon.match.any, PROJECT_ID), restore).to.be.true
+        expect(restoreStub.calledOnceWith(sinon.match.any, sinon.match.any, current), restore).to.be.true
         expect(restoreStub.calledAfter(updateStub), restore).to.be.true
         expect(next.calledOnceWith(refused), restore).to.be.true
       }
@@ -1301,14 +1298,17 @@ describe('project.controller', () => {
 
     it('skips the KB revoke and reports removed=false when nobody matched', async () => {
       stubNoTeamMemberships()
-      stubRemoveMember(makeProjectDoc({ linkedKnowledgeBaseId: 'kb-1' }), false)
+      stubRemoveMember(makeProjectDoc({ userId: VALID_OID, linkedKnowledgeBaseId: 'kb-1' }), false)
       const revokeStub = sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves()
+      const closeStub = sinon.stub(ProjectKnowledgeBaseService, 'closeToRemovedMember').resolves()
       const req = createMockRequest({ params: { projectId: PROJECT_ID, memberUserId: VALID_OID2 } })
       const res = createMockResponse()
 
       await removeProjectMember(createMockAppConfig())(req, res, createMockNext())
 
       expect(revokeStub.called).to.be.false
+      // A repeat by the owner finishes what an earlier removal left.
+      expect(closeStub.calledOnce).to.be.true
       expect(res.json.firstCall.args[0].removed).to.equal(false)
     })
 
@@ -1333,6 +1333,7 @@ describe('project.controller', () => {
       const updated = makeProjectDoc({ members: [], linkedKnowledgeBaseId: 'kb-1' })
       stubRemoveMember(updated, true)
       const revokeStub = sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves()
+      const closeStub = sinon.stub(ProjectKnowledgeBaseService, 'closeToRemovedMember').resolves()
 
       stubNoTeamMemberships()
       const req = createMockRequest({
@@ -1347,7 +1348,42 @@ describe('project.controller', () => {
       expect(
         revokeStub.calledWith(sinon.match.any, sinon.match.any, updated, VALID_OID2, 'team'),
       ).to.be.true
+      expect(closeStub.calledOnceWith(sinon.match.any, sinon.match.any, updated, VALID_OID)).to.be.true
+      expect(closeStub.calledAfter(revokeStub)).to.be.true
       expect(res.status.calledWith(200)).to.be.true
+    })
+
+    it('answers the error when the access could not be closed after the removal was saved', async () => {
+      stubNoTeamMemberships()
+      stubRemoveMember(makeProjectDoc({ linkedKnowledgeBaseId: 'kb-1' }), true)
+      sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves()
+      const error = new Error('KB service unavailable')
+      sinon.stub(ProjectKnowledgeBaseService, 'closeToRemovedMember').rejects(error)
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await removeProjectMember(createMockAppConfig())(
+        createMockRequest({ params: { projectId: PROJECT_ID, memberUserId: VALID_OID2 } }),
+        res,
+        next,
+      )
+
+      expect(next.calledOnceWith(error)).to.be.true
+      expect(res.status.called).to.be.false
+    })
+
+    it('touches no access when somebody who is not the owner was not a member', async () => {
+      stubNoTeamMemberships()
+      stubRemoveMember(makeProjectDoc({ userId: VALID_OID2, linkedKnowledgeBaseId: 'kb-1' }), false)
+      const closeStub = sinon.stub(ProjectKnowledgeBaseService, 'closeToRemovedMember').resolves()
+
+      await removeProjectMember(createMockAppConfig())(
+        createMockRequest({ params: { projectId: PROJECT_ID, memberUserId: VALID_OID } }),
+        createMockResponse(),
+        createMockNext(),
+      )
+
+      expect(closeStub.called).to.be.false
     })
 
     it('answers 200 without a KB call when the project has no linked KB', async () => {
@@ -1446,6 +1482,30 @@ describe('project.controller', () => {
 
       expect(assertAccessStub.firstCall.args).to.deep.equal([VALID_OID2, VALID_OID, PROJECT_ID, 'editor', ['team-1']])
     })
+
+    for (const [failures, ok] of [[2, true], [3, false]] as const) {
+      it(`checks access and tries again when the sharing changed meanwhile, ${String(failures)} times`, async () => {
+        stubNoTeamMemberships()
+        const project = makeProjectDoc()
+        const access = sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'editor', project })
+        const ensure = sinon.stub(ProjectKnowledgeBaseService, 'ensureLinkedKb').resolves('kb-42')
+        for (let i = 0; i < failures; i++) ensure.onCall(i).rejects(new ProjectSharingChangedError())
+        const res = createMockResponse()
+        const next = createMockNext()
+
+        await ensureProjectKnowledgeBase(createMockAppConfig())(
+          createMockRequest({ params: { projectId: PROJECT_ID } }),
+          res,
+          next,
+        )
+
+        expect(ensure.callCount).to.equal(3)
+        expect(access.callCount).to.equal(3)
+        expect(ensure.lastCall.args[5]).to.equal(project)
+        expect(res.status.called).to.equal(ok)
+        expect(next.called).to.equal(!ok)
+      })
+    }
 
     it('forwards a KB creation failure to next without responding', async () => {
       stubNoTeamMemberships()

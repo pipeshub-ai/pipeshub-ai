@@ -2,7 +2,11 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import mongoose from 'mongoose';
-import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service';
+import {
+  ProjectKnowledgeBaseService,
+  ProjectSharingChangedError,
+} from '../../../../src/modules/projects/services/project-kb.service';
+import { Logger } from '../../../../src/libs/services/logger.service';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils';
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum';
@@ -11,6 +15,7 @@ import {
   ForbiddenError,
   InternalServerError,
   NotFoundError,
+  ServiceUnavailableError,
 } from '../../../../src/libs/errors/http.errors';
 import { itAsOrg } from '../../../helpers/request-org-context';
 
@@ -177,8 +182,16 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(bodiesSentTo(exec, `${KB_URL}/`, HttpMethod.POST)).to.deep.equal([
         { name: `project:${PROJECT_ID}`, isHidden: true, ownerUserId: OWNER_ID },
       ]);
-      expect(linkStub.firstCall.args).to.deep.equal([
-        { _id: PROJECT_ID, orgId: ORG_ID, linkedKnowledgeBaseId: null },
+      // Only while the project is shared as it was when the collection was made.
+      expect(linkStub.firstCall.args[0]).to.deep.include({
+        _id: PROJECT_ID,
+        orgId: ORG_ID,
+        linkedKnowledgeBaseId: null,
+        isDeleted: false,
+        visibility: { $ne: 'org' },
+        'members.0': { $exists: false },
+      });
+      expect(linkStub.firstCall.args.slice(1)).to.deep.equal([
         { $set: { linkedKnowledgeBaseId: 'kb-new' } },
         { returnDocument: 'after' },
       ]);
@@ -267,6 +280,9 @@ describe('ProjectKnowledgeBaseService', () => {
     it('repairs an already-linked KB when the caller is still OWNER, and ignores a failed repair', async () => {
       sinon.stub(Project, 'findOne').resolves(makeProject({ linkedKnowledgeBaseId: 'kb-1' }));
       exec.withArgs(`${KB_URL}/kb-1`, HttpMethod.GET).resolves(respond(200, { id: 'kb-1', userRole: 'OWNER' }));
+      exec
+        .withArgs(permissionsUrl('kb-1'), HttpMethod.GET)
+        .resolves(respond(200, { permissions: [{ id: 'k', userId: 'first-opener', role: 'OWNER' }] }));
       exec.withArgs(permissionsUrl('kb-1'), HttpMethod.POST).resolves(respond(403));
 
       const kbId = await ProjectKnowledgeBaseService.ensureLinkedKb(appConfig, HEADERS, ORG_ID, PROJECT_ID);
@@ -299,7 +315,7 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(kbId).to.equal('kb-new');
       // A concurrent healer that already swapped the stale id must win, so the
       // filter compares against the value read above rather than against null.
-      expect(linkStub.firstCall.args[0]).to.deep.equal({ _id: PROJECT_ID, orgId: ORG_ID, linkedKnowledgeBaseId: 'kb-gone' });
+      expect(linkStub.firstCall.args[0]).to.deep.include({ _id: PROJECT_ID, orgId: ORG_ID, linkedKnowledgeBaseId: 'kb-gone' });
     });
 
     const creationFailures: Array<{ status: number; ErrorType: new (...args: any[]) => Error }> = [
@@ -389,6 +405,43 @@ describe('ProjectKnowledgeBaseService', () => {
       }
     });
 
+    it('removes the new collection when the sharing changed before it was linked', async () => {
+      const member = userMember('editor');
+      const find = sinon.stub(Project, 'findOne').resolves(makeProject());
+      sinon.stub(Project, 'findOneAndUpdate').resolves(null);
+      exec.withArgs(`${KB_URL}/`, HttpMethod.POST).resolves(respond(201, { id: 'kb-orphan' }));
+      const drop = exec.withArgs(`${KB_URL}/kb-orphan`, HttpMethod.DELETE);
+      drop.onFirstCall().rejects(new Error('socket hang up'));
+      drop.resolves(respond(200));
+
+      await expectRejection(
+        ProjectKnowledgeBaseService.ensureLinkedKb(
+          appConfig, HEADERS, ORG_ID, PROJECT_ID, member.id, makeProject({ members: [member.member], visibility: 'org' }),
+        ),
+        ProjectSharingChangedError,
+      );
+
+      // Made as the caller's access was checked, not as the project is now.
+      expect(bodiesSentTo(exec, `${KB_URL}/`, HttpMethod.POST)[0].teamIds).to.deep.equal([`all_${ORG_ID}`]);
+      expect(find.calledOnce).to.equal(true);
+      expect(drop.calledTwice).to.equal(true);
+    });
+
+    it('removes the new collection when linking it fails', async () => {
+      sinon.stub(Project, 'findOne').resolves(makeProject());
+      sinon.stub(Project, 'findOneAndUpdate').rejects(new Error('store down'));
+      exec.withArgs(`${KB_URL}/`, HttpMethod.POST).resolves(respond(201, { id: 'kb-orphan' }));
+      const drop = exec.withArgs(`${KB_URL}/kb-orphan`, HttpMethod.DELETE).resolves(respond(200));
+
+      await expectRejection(
+        ProjectKnowledgeBaseService.ensureLinkedKb(appConfig, HEADERS, ORG_ID, PROJECT_ID),
+        Error,
+        /store down/,
+      );
+
+      expect(drop.calledOnce).to.equal(true);
+    });
+
     it('does not require a follow-up permission grant after a successful create', async () => {
       sinon.stub(Project, 'findOne').resolves(makeProject());
       sinon.stub(Project, 'findOneAndUpdate').resolves(makeProject({ linkedKnowledgeBaseId: 'kb-new' }));
@@ -401,181 +454,249 @@ describe('ProjectKnowledgeBaseService', () => {
     });
   });
 
-  describe('syncMemberPermissions', () => {
+  describe('access after a save', () => {
+    const ALL = `all_${ORG_ID}`;
+    const KB = 'kb-1';
+    let stored: any;
+    let users: Map<string, string>;
+    let teams: Set<string>;
+    /** Runs once, right after the next request of that method was answered. */
+    let after: { method: HttpMethod; run: () => Promise<void> | void } | undefined;
+
+    const project = (overrides: Record<string, any> = {}) =>
+      makeProject({ linkedKnowledgeBaseId: KB, ...overrides });
+    const sync = (callerUserId?: string) =>
+      ProjectKnowledgeBaseService.syncMemberPermissions(appConfig, HEADERS, project(), callerUserId);
+    const writes = () =>
+      exec.getCalls().filter((c) => c.args[1] !== HttpMethod.GET).map((c) => [c.args[1], c.args[3]]);
+    const state = () => ({ users: Object.fromEntries(users), teams: [...teams].sort() });
+
+    beforeEach(() => {
+      stored = project();
+      users = new Map([[OWNER_ID, 'OWNER']]);
+      teams = new Set();
+      after = undefined;
+      sinon.stub(Project, 'findOne').callsFake((async () => stored) as any);
+      exec.callsFake(async (_uri: string, method: HttpMethod, _headers: unknown, body: any) => {
+        let answer = respond(200);
+        if (method === HttpMethod.GET) {
+          answer = respond(200, {
+            permissions: [
+              ...[...users].map(([userId, role]) => ({ id: `key-${userId}`, type: 'USER', userId, role })),
+              ...[...teams].map((id) => ({ id, type: 'TEAM', userId: null, role: null })),
+            ],
+          });
+        } else if (method === HttpMethod.POST) {
+          body.userIds.forEach((id: string) => users.set(id, body.role));
+          body.teamIds.forEach((id: string) => teams.add(id));
+        } else {
+          body.userIds.forEach((id: string) => users.delete(id));
+          body.teamIds.forEach((id: string) => teams.delete(id));
+        }
+        const next = after;
+        if (next?.method === method) {
+          after = undefined;
+          await next.run();
+        }
+        return answer;
+      });
+    });
+
     it('is a no-op when the project has no linked KB', async () => {
       await ProjectKnowledgeBaseService.syncMemberPermissions(appConfig, HEADERS, makeProject());
-
       expect(exec.called).to.equal(false);
     });
 
-    it('grants only the owner, as OWNER, for a private project with no members', async () => {
-      exec.resolves(respond(200));
-
-      await ProjectKnowledgeBaseService.syncMemberPermissions(
-        appConfig,
-        HEADERS,
-        makeProject({ linkedKnowledgeBaseId: 'kb-1' }),
-      );
-
-      expect(exec.calledOnce).to.equal(true);
-      expect(exec.firstCall.args).to.deep.equal([
-        permissionsUrl('kb-1'),
-        HttpMethod.POST,
-        HEADERS,
-        { userIds: [OWNER_ID], teamIds: [], role: 'OWNER' },
-      ]);
-    });
-
-    it('maps editors to WRITER, viewers to READER, and sends teams without a role', async () => {
-      const editorA = userMember('editor');
-      const editorB = userMember('editor');
-      const viewer = userMember('viewer');
-      const editorTeam = teamMember('editor');
-      const viewerTeam = teamMember('viewer');
-      exec.resolves(respond(200));
-
-      await ProjectKnowledgeBaseService.syncMemberPermissions(
-        appConfig,
-        HEADERS,
-        makeProject({
-          linkedKnowledgeBaseId: 'kb-1',
-          members: [editorA.member, viewer.member, editorTeam.member, editorB.member, viewerTeam.member],
-        }),
-      );
-
-      const bodies = bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST);
-      expect(bodies).to.deep.equal([
-        { userIds: [OWNER_ID], teamIds: [], role: 'OWNER' },
-        { userIds: [viewer.id], teamIds: [], role: 'READER' },
-        { userIds: [], teamIds: [editorTeam.id, viewerTeam.id] },
-        { userIds: [editorA.id, editorB.id], teamIds: [], role: 'WRITER' },
-      ]);
-      // The KB API rejects a team grant that carries a role.
-      expect(bodies[2]).to.not.have.property('role');
-    });
-
-    it('does not demote the project owner when they are also listed as an editor', async () => {
-      exec.resolves(respond(200));
-
-      await ProjectKnowledgeBaseService.syncMemberPermissions(
-        appConfig,
-        HEADERS,
-        makeProject({
-          linkedKnowledgeBaseId: 'kb-1',
-          members: [{ principalType: 'user', principalId: OWNER_ID, role: 'editor' }],
-        }),
-      );
-
-      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.deep.equal([
-        { userIds: [OWNER_ID], teamIds: [], role: 'OWNER' },
-      ]);
-    });
-
-    it('grants editors after everyone else, so an editor who created the KB can still grant the rest', async () => {
+    it('gives editors, viewers, teams and the organization what the project says', async () => {
       const editor = userMember('editor');
       const viewer = userMember('viewer');
-      exec.resolves(respond(200));
+      const team = teamMember('editor');
+      stored = project({
+        visibility: 'org',
+        // The owner in the list as well does not lower the owner.
+        members: [editor.member, viewer.member, team.member, { principalType: 'user', principalId: OWNER_ID, role: 'viewer' }],
+      });
 
-      await ProjectKnowledgeBaseService.syncMemberPermissions(
-        appConfig,
-        HEADERS,
-        makeProject({ linkedKnowledgeBaseId: 'kb-1', visibility: 'org', members: [editor.member, viewer.member] }),
-      );
+      await sync();
 
-      const bodies = bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST);
-      expect(bodies[bodies.length - 1]).to.deep.equal({ userIds: [editor.id], teamIds: [], role: 'WRITER' });
-      expect(bodies.slice(0, -1).some((body) => body.role === 'WRITER')).to.equal(false);
+      expect(state()).to.deep.equal({
+        users: { [OWNER_ID]: 'OWNER', [editor.id]: 'WRITER', [viewer.id]: 'READER' },
+        teams: [team.id, ALL].sort(),
+      });
+      // The KB API rejects a team grant that carries a role.
+      expect(writes().find(([, body]) => (body as any).teamIds.length > 0)?.[1]).to.not.have.property('role');
     });
 
-    it('sends no request for an empty bucket', async () => {
-      const viewer = userMember('viewer');
-      exec.resolves(respond(200));
+    it('takes away what the project does not give, and logs how many', async () => {
+      const lowered = userMember('viewer');
+      stored = project({ members: [lowered.member] });
+      users.set(lowered.id, 'WRITER').set('outsider', 'READER').set('other-owner', 'OWNER');
+      teams.add('team-x').add(ALL);
+      const info = sinon.stub(Logger.prototype, 'info');
 
-      await ProjectKnowledgeBaseService.syncMemberPermissions(
-        appConfig,
-        HEADERS,
-        makeProject({ linkedKnowledgeBaseId: 'kb-1', members: [viewer.member] }),
-      );
+      await sync();
 
-      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.deep.equal([
-        { userIds: [OWNER_ID], teamIds: [], role: 'OWNER' },
-        { userIds: [viewer.id], teamIds: [], role: 'READER' },
-      ]);
+      expect(state()).to.deep.equal({ users: { [OWNER_ID]: 'OWNER', [lowered.id]: 'READER' }, teams: [] });
+      const logged = info.getCalls().find((c) => String(c.args[0]).includes('taken away'));
+      expect(logged?.args[1]).to.deep.equal({
+        projectId: PROJECT_ID, knowledgeBaseId: KB, users: 2, teams: 2, lowered: 1,
+      });
     });
 
-    it('grants the synthetic all-org team when visibility is "org"', async () => {
-      exec.resolves(respond(200));
-
-      await ProjectKnowledgeBaseService.syncMemberPermissions(
-        appConfig,
-        HEADERS,
-        makeProject({ linkedKnowledgeBaseId: 'kb-1', visibility: 'org' }),
-      );
-
-      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.deep.equal([
-        { userIds: [OWNER_ID], teamIds: [], role: 'OWNER' },
-        { userIds: [], teamIds: [`all_${ORG_ID}`] },
-      ]);
-    });
-
-    it('never grants the all-org team for a private project, even one with team members', async () => {
-      const team = teamMember('viewer');
-      exec.resolves(respond(200));
-
-      await ProjectKnowledgeBaseService.syncMemberPermissions(
-        appConfig,
-        HEADERS,
-        makeProject({ linkedKnowledgeBaseId: 'kb-1', members: [team.member] }),
-      );
-
-      const grantedTeamIds = bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST).flatMap(
-        (body) => body.teamIds,
-      );
-      expect(grantedTeamIds).to.deep.equal([team.id]);
-    });
-
-    it('treats 201 from the permissions endpoint as success', async () => {
-      exec.resolves(respond(201));
-
-      await ProjectKnowledgeBaseService.syncMemberPermissions(
-        appConfig,
-        HEADERS,
-        makeProject({ linkedKnowledgeBaseId: 'kb-1', visibility: 'org' }),
-      );
-
-      expect(exec.callCount).to.equal(2);
-    });
-
-    it('surfaces a failed user grant and attempts no further grants', async () => {
-      const viewer = userMember('viewer');
-      exec.resolves(respond(403, { detail: 'Not a KB owner' }));
-
-      await expectRejection(
-        ProjectKnowledgeBaseService.syncMemberPermissions(
-          appConfig,
-          HEADERS,
-          makeProject({ linkedKnowledgeBaseId: 'kb-1', members: [viewer.member], visibility: 'org' }),
-        ),
-        ForbiddenError,
-        /Not a KB owner/,
-      );
-
+    it('writes nothing when nothing changed', async () => {
+      await sync();
+      expect(writes()).to.deep.equal([]);
       expect(exec.calledOnce).to.equal(true);
     });
 
-    it('surfaces a failed team grant', async () => {
-      const team = teamMember('editor');
-      exec.onFirstCall().resolves(respond(200));
-      exec.onSecondCall().resolves(respond(500));
+    it('changes nothing of a collection the project no longer links', async () => {
+      users.set('outsider', 'READER');
+      stored = project({ linkedKnowledgeBaseId: 'kb-2' });
+      await sync();
+      stored = null;
+      await sync();
+      expect(exec.called).to.equal(false);
+    });
 
-      await expectRejection(
-        ProjectKnowledgeBaseService.syncMemberPermissions(
-          appConfig,
-          HEADERS,
-          makeProject({ linkedKnowledgeBaseId: 'kb-1', members: [team.member] }),
-        ),
-        BadGatewayError,
-      );
+    for (const [label, first, last] of [
+      ['private is stored last', 'org', 'private'],
+      ['org is stored last', 'private', 'org'],
+    ] as const) {
+      for (const method of [HttpMethod.GET, HttpMethod.POST, HttpMethod.DELETE]) {
+        it(`ends in the project stored last: ${label}, seen after a ${method}`, async () => {
+          stored = project({ visibility: first });
+          // Something to give and to take, so that every kind of request is sent.
+          users.set('outsider', 'READER');
+          stored.members = [userMember('viewer').member];
+          if (first === 'private') teams.add(ALL);
+          after = {
+            method,
+            run: async () => {
+              stored = { ...stored, visibility: last };
+              await sync();
+            },
+          };
+
+          await sync();
+
+          expect(after).to.equal(undefined);
+          expect(teams.has(ALL)).to.equal(last === 'org');
+          expect(users.has('outsider')).to.equal(false);
+        });
+      }
+    }
+
+    it('does not leave access to a member removed while it runs', async () => {
+      const gone = userMember('editor');
+      stored = project({ members: [gone.member] });
+      after = { method: HttpMethod.POST, run: () => { stored = project(); } };
+
+      await sync();
+
+      expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
+    });
+
+    it('stops after a bounded number of passes when the access keeps changing', async () => {
+      users.set('outsider', 'READER');
+      const again = () => {
+        users.set('outsider', 'READER');
+        after = { method: HttpMethod.DELETE, run: again };
+      };
+      after = { method: HttpMethod.DELETE, run: again };
+
+      await expectRejection(sync(), ServiceUnavailableError, /was saved, but access to its files may not match/);
+
+      expect(writes()).to.have.length(5);
+    });
+
+    it('does not repeat a grant that the list leaves out', async () => {
+      const inactive = userMember('viewer');
+      stored = project({ members: [inactive.member] });
+      after = { method: HttpMethod.POST, run: () => { users.delete(inactive.id); } };
+
+      await sync();
+
+      expect(writes()).to.have.length(1);
+    });
+
+    for (const [label, answer] of [
+      ['fails', respond(500)],
+      ['is empty', respond(200, { permissions: [] })],
+      ['has no list', respond(200)],
+    ] as const) {
+      it(`takes nothing away when the read of the access ${label}`, async () => {
+        users.set('outsider', 'READER');
+        exec.withArgs(permissionsUrl(KB), HttpMethod.GET).resolves(answer);
+        const error = sinon.stub(Logger.prototype, 'error');
+
+        await expectRejection(sync(), ServiceUnavailableError, /Make the same change again/);
+
+        expect(writes()).to.deep.equal([]);
+        const logged = error.getCalls().find((c) => String(c.args[0]).includes('could not be brought up to date'));
+        expect(logged?.args[1]).to.deep.equal({ projectId: PROJECT_ID, knowledgeBaseId: KB });
+      });
+    }
+
+    it('takes nothing away when the project cannot be read', async () => {
+      users.set('outsider', 'READER');
+      (Project.findOne as unknown as sinon.SinonStub).rejects(new Error('store down'));
+      await expectRejection(sync(), ServiceUnavailableError);
+      expect(exec.called).to.equal(false);
+    });
+
+    it('says that the project is saved when a token may not change the access, and a repeat finishes it', async () => {
+      teams.add(ALL);
+      const refuse = exec.withArgs(permissionsUrl(KB), HttpMethod.DELETE);
+      refuse.onFirstCall().resolves(respond(403, { detail: 'Insufficient scope' }));
+      refuse.callsFake(async () => { teams.clear(); return respond(200); });
+
+      await expectRejection(sync(), ForbiddenError, /^The project was saved, but/);
+      await sync();
+
+      expect(teams.size).to.equal(0);
+    });
+
+    it('leaves the grant of a caller who is not the project owner, and gives the owner theirs', async () => {
+      users = new Map([['first-opener', 'OWNER'], ['outsider', 'READER']]);
+
+      await sync('first-opener');
+
+      expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER', 'first-opener': 'OWNER' });
+      await sync();
+      expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
+    });
+
+    describe('closeToRemovedMember', () => {
+      const close = (callerUserId: string) =>
+        ProjectKnowledgeBaseService.closeToRemovedMember(appConfig, HEADERS, project(), callerUserId);
+
+      it('brings all access up to date for the owner', async () => {
+        users.set('outsider', 'READER');
+        await close(OWNER_ID);
+        expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
+      });
+
+      it('takes only their own access from somebody who left, without reading the others', async () => {
+        const left = userMember('editor');
+        users.set(left.id, 'WRITER').set('outsider', 'READER');
+
+        await close(left.id);
+
+        expect(writes()).to.deep.equal([[HttpMethod.DELETE, { userIds: [left.id], teamIds: [] }]]);
+        expect(exec.calledOnce).to.equal(true);
+      });
+
+      it('leaves the access of somebody who was added again', async () => {
+        const back = userMember('viewer');
+        stored = project({ members: [back.member] });
+        await close(back.id);
+        expect(exec.called).to.equal(false);
+      });
+
+      it('answers an error when their access could not be taken', async () => {
+        exec.withArgs(permissionsUrl(KB), HttpMethod.DELETE).resolves(respond(500));
+        await expectRejection(close('left'), ServiceUnavailableError);
+      });
     });
   });
 
@@ -679,6 +800,7 @@ describe('ProjectKnowledgeBaseService', () => {
         HttpMethod.DELETE,
         HEADERS,
         { userIds: [], teamIds: [`all_${ORG_ID}`] },
+        { timeoutMs: ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS },
       ]);
     });
 
@@ -703,35 +825,6 @@ describe('ProjectKnowledgeBaseService', () => {
         ),
         ForbiddenError,
       );
-    });
-  });
-
-  describe('restoreOrgVisibility', () => {
-    const orgTeam = [{ userIds: [], teamIds: [`all_${ORG_ID}`] }];
-    const stored = (...visibilities: string[]) => {
-      const find = sinon.stub(Project, 'findOne');
-      visibilities.forEach((visibility, i) =>
-        find.onCall(i).resolves(makeProject({ linkedKnowledgeBaseId: 'kb-1', visibility })),
-      );
-      exec.resolves(respond(200));
-      return ProjectKnowledgeBaseService.restoreOrgVisibility(appConfig, HEADERS, PROJECT_ID);
-    };
-
-    it('gives the org its grant back while the stored project is org-wide', async () => {
-      await stored('org', 'org');
-      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.deep.equal(orgTeam);
-      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal([]);
-    });
-
-    it('grants nothing when the stored project is private', async () => {
-      await stored('private');
-      expect(exec.called).to.equal(false);
-    });
-
-    it('takes the grant away again when the project became private meanwhile', async () => {
-      await stored('org', 'private');
-      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.deep.equal(orgTeam);
-      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal(orgTeam);
     });
   });
 
