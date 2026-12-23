@@ -11,10 +11,16 @@ CREATE SCHEMA IF NOT EXISTS migration;
 CREATE SEQUENCE migration.capture_seq AS bigint CACHE 1;
 
 -- A writer never chooses a row's position, transaction or time: this stamps all three on insert, whatever the statement said.
+-- The restore role is the one exception for the position: it may only insert (catalog check 28), so it holds no privilege on the
+-- sequence, and a load keeps the exported positions; the sequence is owned by graph_capture.seq so the restore's `sequences` step
+-- moves it past them before any writer runs again. Its transaction and time are still stamped: a restored row then sorts after
+-- every cursor, and the copy reads it as a new intent (re-reading a key is idempotent).
 CREATE FUNCTION migration.capture_stamp() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, migration, pg_temp AS $fn$
 BEGIN
-  NEW.seq := nextval('migration.capture_seq');
+  IF current_user <> 'pipeshub_restore' OR NEW.seq IS NULL THEN
+    NEW.seq := nextval('migration.capture_seq');
+  END IF;
   NEW.txid := pg_current_xact_id()::text::bigint;
   NEW.at := clock_timestamp();
   RETURN NEW;
@@ -76,6 +82,7 @@ CREATE TABLE migration.graph_capture (
      AND (op = 'F') = (field <> ''))
 );
 CREATE INDEX graph_capture_by_txid ON migration.graph_capture (txid, seq);
+ALTER SEQUENCE migration.capture_seq OWNED BY migration.graph_capture.seq;
 CREATE TRIGGER capture_stamp BEFORE INSERT ON migration.graph_capture FOR EACH ROW EXECUTE FUNCTION migration.capture_stamp();
 SELECT kernel.apply_rls('migration.graph_capture', 'org');
 SELECT kernel.grant_import_access('migration.graph_capture');
