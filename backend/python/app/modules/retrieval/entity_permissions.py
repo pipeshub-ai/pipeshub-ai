@@ -53,6 +53,7 @@ from app.services.graph_db.common.utils import (
     PermittedEntityRows,
 )
 from app.services.graph_db.taxonomy import taxonomy_links
+from app.utils.error_class import log_failure
 from app.utils.turn_memo import call_memo
 
 if TYPE_CHECKING:
@@ -1252,9 +1253,9 @@ async def readable_names(
         async with asyncio.timeout(NAME_LOOKUP_MIN_SECONDS):
             shown.update(await readable_spellings(graph_provider, org_id, named, keys))
             links = taxonomy_links(await graph_provider.get_record_taxonomy_links(keys)) if extracted else []
-    except Exception:
+    except Exception as exc:
         # Only the name is lost: the listing stands without it.
-        logger.warning("entity name lookup failed org=%s", org_id, exc_info=True)
+        log_failure(logger, "entity_names.read_failed", exc, level=logging.WARNING, include_error_text=False, org_id=org_id)
         return shown
     own: dict[str, list[str]] = {}
     for link in links:

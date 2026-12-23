@@ -469,6 +469,7 @@ from app.utils.request_deadline import seconds_left
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import CONNECTOR_OFF
 from app.utils.user_messages import action_failed, folder_in_trash
+from harness_core.deadline import deadline_at
 
 # Constants
 MAX_REINDEX_DEPTH = 100  # Maximum depth for reindexing records (unlimited depth is capped at this value)
@@ -25406,8 +25407,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             if transaction is None and timeout is None:
                 # The checks of one search run at the same time and share the read while it runs; the next check reads
-                # again. Per event loop: a read can be waited for only on the loop it runs on.
-                access = await self._kh_v3_shared(("access", asyncio.get_running_loop(), user_key, org_id), grants)
+                # again. Per event loop: a read can be waited for only on the loop it runs on. Per tool-call deadline: the
+                # read ends at its starter's, which must not end a check that has time left.
+                key = ("access", asyncio.get_running_loop(), deadline_at(), user_key, org_id)
+                access = await self._kh_v3_shared(key, grants)
             else:
                 access = await grants()
         # Each target is decided by walking UP from it: one parent per step in a

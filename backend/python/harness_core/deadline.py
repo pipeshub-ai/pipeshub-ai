@@ -68,6 +68,12 @@ def remaining_s() -> float | None:
     return None if at is None else max(0.0, at - asyncio.get_running_loop().time())
 
 
+def deadline_at() -> float | None:
+    """When the current call must end, on the running loop's clock; ``None`` outside a call's scope. Reads made in one
+    scope see the same value, which ``remaining_s`` added to the clock does not give."""
+    return _deadline.get()
+
+
 async def bounded_read[T](dependency: Dependency, read: Awaitable[T]) -> T:
     left = remaining_s()
     if left is None:
@@ -87,5 +93,6 @@ __all__ = [
     "DependencyTimeout",
     "bounded_read",
     "call_deadline",
+    "deadline_at",
     "remaining_s",
 ]
