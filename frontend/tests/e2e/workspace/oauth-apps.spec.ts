@@ -134,7 +134,7 @@ test.describe('Developer OAuth apps', () => {
     // with a good one beside it.
     await panel.getByRole('button', { name: 'Add redirect URI' }).click();
     await uris.nth(1).fill(REDIRECT_URI);
-    await expect(panel.getByText('Each redirect URI must be a valid http(s) URL.')).toBeVisible();
+    await expect(panel.getByText('Redirect URIs must use https, except on localhost or 127.0.0.1.')).toBeVisible();
     await expect(next).toBeDisabled();
 
     await panel.getByRole('button', { name: 'Remove redirect URI' }).first().click();
@@ -289,6 +289,11 @@ test.describe('Developer OAuth apps', () => {
           new URL(r.url()).pathname === `${OAUTH_API}/${app!.id}/regenerate-secret`,
       );
       await panel.getByRole('button', { name: 'Generate new client secret' }).click();
+      const confirmSecret = page.getByRole('dialog', { name: 'Generate new client secret' });
+      const generate = confirmSecret.getByRole('button', { name: 'Generate new secret' });
+      await expect(generate, 'a new secret should wait for the app name to be typed').toBeDisabled();
+      await confirmSecret.getByRole('textbox').fill(name);
+      await generate.click();
       const regenResponse = await regenerated;
       expect(regenResponse.status(), 'regenerating the secret failed').toBe(200);
       const regenBody = (await regenResponse.json()) as { clientSecret?: string };

@@ -72,6 +72,7 @@ MODEL_CALL_SITES: Final[dict[str, Site]] = {
     ),
     "app/agents/agent_loop/output_cap_transport.py": Site(SiteClass.TRANSPORT, 2, "output cap wrapper"),
     "app/agents/agent_loop/usage_transport.py": Site(SiteClass.TRANSPORT, 2, "usage wrapper"),
+    "app/agents/agent_loop/spend_callbacks.py": Site(SiteClass.TRANSPORT, 2, "spend callbacks wrapper"),
     "app/modules/agents/privacy/transport.py": Site(SiteClass.TRANSPORT, 2, "the label wrapper itself"),
     # Calls made inside a chat request outside its transports.
     "app/modules/named_entities/linking/verifier.py": Site(SiteClass.SCOPED, 1, "entity verifier, inside a tool"),
@@ -113,6 +114,8 @@ MODEL_CALL_SITES: Final[dict[str, Site]] = {
     # The Linear API client's paginator is called `complete`.
     "app/connectors/sources/linear/connector.py": Site(SiteClass.NOT_MODEL, 10, "Linear API pagination"),
     "app/connectors/sources/linear/source_reconciler.py": Site(SiteClass.NOT_MODEL, 1, "Linear API pagination"),
+    # docling_models.complete(directory, mode) checks that the model files are on disk; it sends nothing anywhere.
+    "app/modules/parsers/pdf/docling_processor.py": Site(SiteClass.NOT_MODEL, 1, "a check that the Docling model files exist"),
 }
 
 

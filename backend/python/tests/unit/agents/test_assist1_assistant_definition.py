@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 from fastapi.routing import APIRoute
+from starlette.datastructures import QueryParams
 
 from app.agents.run_definition import ASSISTANT_AGENT_KEY, assistant_mcp_servers
 from app.api.middlewares.auth import AUTH_POLICY_ATTR
@@ -147,7 +148,7 @@ class TestAssistantMcpServers:
 def _request(user: dict[str, Any]) -> MagicMock:
     request = MagicMock()
     request.state.user = dict(user)
-    request.query_params = {}
+    request.query_params = QueryParams()
     request.app.state.toolset_registry = "registry"
     return request
 
@@ -165,6 +166,7 @@ async def _definition(
     web: dict[str, Any] | None = None,
     live: dict[str, dict[str, str]] | None = None,
     answered: frozenset[str] | None = None,
+    actions_off: bool = False,
 ) -> tuple[dict[str, Any], AsyncMock, dict[str, Any]]:
     from app.api.routes.agent import get_agent_run_definition
 
@@ -185,7 +187,7 @@ async def _definition(
              return_value=(live or {}, frozenset(live or {}) if answered is None else answered),
          ) as discovered:
         services["discovered"] = discovered
-        response = await get_agent_run_definition(_request(_SESSION), ASSISTANT_AGENT_KEY)
+        response = await get_agent_run_definition(_request(_SESSION), ASSISTANT_AGENT_KEY, actions_off=actions_off)
     return json.loads(response.body), assistant, services
 
 
@@ -223,6 +225,21 @@ class TestAssistantDefinitionRoute:
         body, _, _ = await _definition(hub=True, mcp=False, actions=False)
         assert body["definition"]["toolsets"] == []
         assert body["definition"]["mcpServers"] == []
+
+    @pytest.mark.asyncio
+    async def test_a_turn_with_actions_off_builds_the_assistant_without_tools_or_their_credentials(self) -> None:
+        body, assistant, services = await _definition(hub=True, actions_off=True)
+        kwargs = assistant.await_args.kwargs
+        assert (kwargs["actions_enabled"], kwargs["mcp_enabled"], kwargs["api_toolsets"]) == (False, False, False)
+        assert body["definition"]["toolsets"] == []
+        assert body["definition"]["mcpServers"] == []
+        services["discovered"].assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_turn_with_actions_on_keeps_the_org_switches(self) -> None:
+        _, assistant, _ = await _definition(hub=True)
+        kwargs = assistant.await_args.kwargs
+        assert (kwargs["actions_enabled"], kwargs["mcp_enabled"], kwargs["api_toolsets"]) == (True, True, True)
 
     @pytest.mark.asyncio
     async def test_no_web_provider_grants_no_web_search(self) -> None:

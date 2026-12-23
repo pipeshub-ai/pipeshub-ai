@@ -7,14 +7,17 @@
 
 import React, { forwardRef } from 'react';
 import dynamic from 'next/dynamic';
+import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import type { ComponentType, ForwardRefExoticComponent, ReactNode, RefAttributes, RefObject } from 'react';
 import type { ThreadMessageLike } from '@assistant-ui/react';
+import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { ShareAdapter, SharedMember } from '@/app/components/share/types';
 import { StreamError } from '@/lib/api/stream-errors';
 import { useChatStore } from './store';
 import { selectAgentHarnessEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { useAuthStore } from '@/config';
+import { useUserStore } from '@/lib/store/user-store';
 import { createChatShareAdapter } from './share-adapter';
 import type {
   AppliedFilterNode,
@@ -33,6 +36,7 @@ import type {
   UploadedFile,
 } from './types';
 import type { MessagePair } from './components/message-area/message-pairs';
+import type { RoomToolbar } from './components/message-area/message-actions';
 import type { CitationMaps } from './components/message-area/response-tabs/citations/types';
 import type { ComposerInputHandle, ComposerInputProps } from './components/composer/composer-input.types';
 import { ComposerField as TextareaComposerField } from './components/composer/composer-field';
@@ -164,6 +168,8 @@ export interface ChatExtension {
     isRetired(slot: ChatSlot): boolean;
     /** Shown beside the active slot: never evicted, and streamed at the active slot's rate. */
     isOnScreen(slot: ChatSlot, activeSlotId: string | null): boolean;
+    /** The slot of the chat this one is shown inside, if any: its finished answers open, and mark, that chat. */
+    hostOf(slot: ChatSlot): string | undefined;
   };
   send: {
     /** `true` when the send was taken over (held for later); nothing is streamed now. */
@@ -230,6 +236,11 @@ export interface ChatExtension {
     /** Any run completed. */
     onCompleted(request: StreamChatRequest): void;
     /**
+     * The viewer's own answer finished (not stopped), in view or not: `inView` says whether its chat is on screen in
+     * the chat page. Unset: only the shared "Answer ready" toast, for one out of view.
+     */
+    onAnswerReady?(answer: { conversationId: string; answerId?: string | null; href: string; inView: boolean; title?: string }): void;
+    /**
      * This tab lost the stream of a run the server goes on with: `draw` gets what the row shows each time more of the
      * run comes another way, until the returned function is called. `shown` is what the row shows now, `runId` the id
      * the server has the run under, as far as it is known. Unset: nothing more of it comes until it ends.
@@ -262,6 +273,11 @@ export interface ChatExtension {
       pair: MessagePair,
       ctx: { user?: RowCustom; assistant?: RowCustom; standaloneBefore: number },
     ): MessagePair;
+    /**
+     * More of what a question was scoped to, drawn with its applied filters: as chips under the question
+     * (`question`), or as rows of the answer panel's Context tab (`context`). Null when there is none.
+     */
+    filterExtras(pair: MessagePair, place: 'question' | 'context'): ReactNode;
   };
   question: {
     truncate(text: string, limit: number): string;
@@ -298,6 +314,7 @@ export const defaultChatExtension: ChatExtension = {
     ownerFields: () => NO_FIELDS,
     isRetired: () => false,
     isOnScreen: () => false,
+    hostOf: () => undefined,
   },
   send: {
     hold: () => false,
@@ -320,7 +337,13 @@ export const defaultChatExtension: ChatExtension = {
     approvalCarriesOn: () => true,
     questionClosesCard: () => false,
     typedReplyClosesCard: () => true,
-    restoresFiltersOf: () => true,
+    // The composer takes back only the viewer's own last question: one that names another author is not theirs, and
+    // one that names none is its owner's.
+    restoresFiltersOf: (question, { isOwner }) => {
+      const author = (question as { author?: { userId?: string } | null }).author;
+      if (author === undefined) return isOwner;
+      return author !== null && author.userId === useUserStore.getState().profile?.userId;
+    },
   },
   stream: {
     begin: () => null,
@@ -348,6 +371,7 @@ export const defaultChatExtension: ChatExtension = {
     isStandalone: () => false,
     standalonePair: () => null,
     decorate: (pair) => pair,
+    filterExtras: () => null,
   },
   question: {
     truncate: (text, limit) => text.slice(0, limit),
@@ -367,6 +391,11 @@ export interface ChatAccess {
   isOwner: boolean | null;
   canShare: boolean;
   showComposer: boolean;
+  /**
+   * In the composer's place, once the chat is known not to be the viewer's: it was shared with them, they can only
+   * read it, and New chat. Off where an extension draws its own note there.
+   */
+  readOnlyNote: boolean;
   /** Agent threads offer Share too. */
   shareAgentChats: boolean;
   /**
@@ -439,6 +468,17 @@ export interface ComposerSendExtension {
   afterAppend(): void;
 }
 
+/** What the project workspace's own composer gets besides the box; it starts a new chat in the project. */
+export interface ProjectComposerExtension {
+  /** Rendered above the project workspace's composer. */
+  accessories: ReactNode;
+  /**
+   * Fields the question carries to the chat page with its text (`PendingChatContext.extra`), next to what the composer's
+   * send carried; `send.handoffCustom` reads them back there. `undefined` adds none.
+   */
+  sendExtra(): ComposerSendExtra | undefined;
+}
+
 export interface ComposerInputOptions {
   composerRef: RefObject<ComposerInputHandle | null>;
   message: string;
@@ -462,6 +502,8 @@ export interface ComposerInputExtension {
    * plain chat's own hints, or replaces them with `only`. Unset: the plain chat's hints alone.
    */
   hints?: { list: readonly string[]; only?: boolean };
+  /** This chat's turns always run on the classic chat, so the composer offers no "New agent harness" switch. */
+  classicOnly?: boolean;
 }
 
 export interface ComposerFieldProps extends ComposerInputProps {
@@ -552,7 +594,7 @@ export interface ChatResponseParts {
   citationCount: number;
   /** The question card owns the row (live or stored). */
   askCardOwnsRow: boolean;
-  renderTabContent(opts?: { padding?: string }): ReactNode;
+  renderTabContent(opts?: { flush?: boolean }): ReactNode;
   renderActions(opts?: { compact?: boolean }): ReactNode;
   filtersAndAttachments: ReactNode;
   previewDialog: ReactNode;
@@ -585,6 +627,10 @@ export interface ChatResponseExtension {
   ownSelectionBar?: boolean;
   /** Replaces the time line under the question. */
   questionMeta?: ReactNode;
+  /** Beside the question's own Copy and Edit. */
+  questionActions?: ReactNode;
+  /** Beside the answer's confidence level, after a dot; alone in its place when the answer has none. */
+  confidenceNote?: ReactNode;
   /** Above the tabs. */
   beforeTabs?: ReactNode;
   /** In the answer tab, after the answer. */
@@ -593,6 +639,8 @@ export interface ChatResponseExtension {
   afterContent?(activeTab: ResponseTab): ReactNode;
   /** After the answer's own actions, before its model details. */
   leadingActions?: ReactNode;
+  /** A group chat's answer row: Sources first, Reply and Share among the actions, the rest behind ⋯. */
+  roomToolbar?: RoomToolbar;
   /** The live question card is read-only, waiting for this person. */
   askCardReadOnlyFor?: { name: string | null };
   /** The live question card can be filled in but not sent yet; the text says why. */
@@ -609,8 +657,15 @@ export interface ChatResponseExtension {
   askedByViewer?: boolean;
   /** Who answers the approval card instead of the conversation's owner: this person, or the viewer when `null`. */
   approvalCardReadOnlyFor?: { name: string | null } | null;
+  /** Whom the run's questions were put to, by name, when not the reader: "Asked Maya a question". Unset: "you". */
+  askedName?: string;
   /** The approval card in this reply still waits, or was passed over. Unset: it waits on the latest reply alone. */
   approvalCardWaits?: boolean;
+  /**
+   * The question card in this reply still waits on its asker: a new question of theirs passes it over, anyone else's
+   * does not. Unset: it waits on the latest reply alone (UXINT-5 D6).
+   */
+  askCardWaits?: boolean;
   /** When the asker's next question passed the approval card over (epoch ms). Unset: not known. */
   approvalCardClosedAt?: number;
   /** The approval card can be read but not answered yet; the text says why. */
@@ -629,6 +684,11 @@ export interface ChatResponseExtension {
    * viewer's did ("You replied in the chat.").
    */
   repliedByOther?: string;
+  /**
+   * Someone else answered this row's question card, and what they picked is withheld from the viewer: the words that
+   * say so, naming them. Unset: "Answered".
+   */
+  answeredByOther?: string;
   /** Adjusts the request that answers a live question card. */
   decorateResumeRequest?(request: StreamChatRequest, pending: PendingAskUserQuestion): void;
   /** A whole row layout; `null` draws the default one. */
@@ -638,6 +698,8 @@ export interface ChatResponseExtension {
 export interface ChatRowOptions {
   conversation: Conversation;
   agentId?: string;
+  /** Set in a project's list: a chat closed by its row's action goes back to that project. */
+  projectId?: string;
   ownerMenu: ReactNode;
   isHovered: boolean;
   /** The row's chat is the one open in the page. */
@@ -669,13 +731,20 @@ export interface QueueListExtension {
   rowTags(item: QueuedSend, opts: { paired: boolean; files: ReactNode }): ReactNode;
 }
 
+/** The project whose sidebar offers to start a chat with others. */
+export interface SharedChatsStartProject {
+  projectId: string;
+  /** Opens a new chat in the project, as the sidebar's own "New chat" does. */
+  openNewChat(): void;
+}
+
 /** How the rail's Shared chats section offers to start a chat with others. */
 export interface SharedChatsStart {
   /** The heading's +. */
   onAdd(): void;
   /** The +'s accessible name. */
   addLabel: string;
-  /** The line the section shows while it has no chat. */
+  /** The short line the section shows while it has no chat, as Your chats has its own. */
   emptyText: string;
 }
 
@@ -687,8 +756,12 @@ export interface ChatSlots {
    * sets that have no rail effects leave it out.
    */
   useRailEffects?(): void;
-  /** Unset or `null`: Shared chats shows only while it has a chat, with no +. */
-  useSharedChatsStart?(): SharedChatsStart | null;
+  /**
+   * Unset or `null`: Shared chats shows only while it has a chat, with no +. Set: it stays while empty, with its + and
+   * `emptyText`. In a project's sidebar it gets that project, and `openNewChat` opens a new chat in it, where the chat
+   * it starts goes.
+   */
+  useSharedChatsStart?(project?: SharedChatsStartProject): SharedChatsStart | null;
   /**
    * Drawn at the end of a rail list's "More": the mark of the loaded chats it hides. Unset: the rail draws the strongest
    * of their row marks.
@@ -701,11 +774,13 @@ export interface ChatSlots {
   /** Above the composer, for as long as the chat is open. It hosts the queue's sending (`useQueuedSends`). */
   ComposerBanners: ComponentType<{ slotId: string | null; hasMessages: boolean }>;
   useComposerSend(opts: ComposerSendOptions): ComposerSendExtension;
+  /** The project workspace's composer; the default adds nothing to it. */
+  useProjectComposer(projectId: string): ProjectComposerExtension;
   useQueueList(opts: { slotId: string | null; pairedSlotId: string | null }): QueueListExtension;
   useComposerInput(opts: ComposerInputOptions): ComposerInputExtension;
   /** The `@` menu's groups besides Sources; the default adds none, so `@` names sources only. */
   useMentionGroups(ctx: MentionGroupsContext): MentionGroupsResult;
-  /** A menu opened from typed text other than `@`; the default opens none. A plain field only. */
+  /** A menu opened from typed text other than `@`; the default opens none. Every composer field asks it, the rich one too. */
   useComposerTrigger(ctx: ComposerTriggerContext): ComposerTriggerMenu | null;
   ComposerField: ForwardRefExoticComponent<ComposerFieldProps & RefAttributes<ComposerInputHandle>>;
   /**
@@ -740,10 +815,12 @@ function useOwnerAccess(slotId: string | null): ChatAccess {
   });
   const harnessTakesTurns = useFeatureFlagsStore(selectAgentHarnessEnabled);
   // `null` means "not yet known" (loading): keep the composer to avoid a flash.
+  const showComposer = isOwner !== false || (collaborates && harnessTakesTurns);
   return {
     isOwner,
     canShare: isOwner === true,
-    showComposer: isOwner !== false || (collaborates && harnessTakesTurns),
+    showComposer,
+    readOnlyNote: !showComposer,
     shareAgentChats: true,
   };
 }
@@ -766,15 +843,29 @@ const NO_COMPOSER_SEND: ComposerSendExtension = {
   afterAppend: () => {},
 };
 
+const NO_PROJECT_COMPOSER: ProjectComposerExtension = {
+  accessories: null,
+  sendExtra: () => undefined,
+};
+
 const PLAIN_QUEUE_LIST: QueueListExtension = {
   hint: null,
   rowText: (item) => item.query,
   rowTags: (_item, { files }) => files,
 };
 
-function QueueBanners({ slotId }: { slotId: string | null }) {
+/** Above the box: that the new chat the + on a project's Your chats started is one only its author can see. */
+function DefaultComposerBanners({ slotId }: { slotId: string | null }) {
+  const { t } = useTranslation();
   useQueuedSends(slotId);
-  return null;
+  const onlyMe = useChatStore((s) => s.activeSlotId === null && s.onlyMeChatIn !== null && s.onlyMeChatIn === s.activeProjectId);
+  if (!onlyMe) return null;
+  return (
+    <Flex align="center" gap="1" style={{ paddingBottom: 'var(--space-2)' }}>
+      <MaterialIcon name="lock" size={14} color="var(--slate-11)" />
+      <Text size="1" color="gray">{t('chat.projects.newOnlyYouChat')}</Text>
+    </Flex>
+  );
 }
 
 const PLAIN_COMPOSER_INPUT: ComposerInputExtension = {
@@ -894,8 +985,9 @@ export const defaultChatSlots: ChatSlots = {
   useConversationShareAdapter: useLegacyShareAdapter,
   useChatHeader: () => NO_HEADER,
   useEmptyState: () => null,
-  ComposerBanners: QueueBanners,
+  ComposerBanners: DefaultComposerBanners,
   useComposerSend: () => NO_COMPOSER_SEND,
+  useProjectComposer: () => NO_PROJECT_COMPOSER,
   useQueueList: () => PLAIN_QUEUE_LIST,
   useComposerInput: () => PLAIN_COMPOSER_INPUT,
   useMentionGroups: () => NO_MENTION_GROUPS,

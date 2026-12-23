@@ -19,6 +19,7 @@ import { workspacePagesElsewhere } from '@/config';
 import { workspacePagesElsewhere as noPagesElsewhere } from '../workspace-pages-elsewhere';
 
 let pathname = '/workspace/general';
+vi.mock('@/app/(main)/components/getting-started/getting-started-card', () => ({ GettingStartedCard: () => null }));
 vi.mock('next/navigation', () => ({
   usePathname: () => pathname,
 }));
@@ -37,6 +38,12 @@ vi.mock('@/lib/store/user-store', () => ({
 
 /** Every flag that gates a sidebar entry, on or off together. */
 let flagsOn = true;
+// The plans card waits for the license status; these tests read it as Community Edition.
+vi.mock('@/app/(main)/workspace/license/use-current-plan', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/app/(main)/workspace/license/use-current-plan')>()),
+  useCurrentPlan: () => 'community',
+}));
+
 vi.mock('@/lib/store/feature-flags-store', () => ({
   useFeatureFlagsStore: (selector: () => unknown) => selector(),
   selectFeatureFlagsLoaded: () => true,
@@ -95,7 +102,7 @@ const ADMIN_WORKSPACE = [
   '/workspace/connectors/team', '/workspace/actions/team', '/workspace/mcp-servers/team', '/workspace/bots',
   '/workspace/authentication', '/workspace/service-accounts', '/workspace/mcp-access',
   '/workspace/enterprise/audit-logs', '/workspace/enterprise/agent-activity',
-  '/workspace/mail', '/workspace/services',
+  '/workspace/license', '/workspace/mail', '/workspace/services',
   '/workspace/enterprise/usage',
   '/workspace/developer-settings/oauth2',
   '/workspace/enterprise',

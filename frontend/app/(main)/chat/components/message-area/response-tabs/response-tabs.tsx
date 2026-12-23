@@ -4,6 +4,7 @@ import React from 'react';
 import { Badge, Flex, Tabs } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import type { ResponseTab } from '@/chat/types';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 
 interface ResponseTabsProps {
   activeTab: ResponseTab;
@@ -63,10 +64,11 @@ export function ResponseTabs({
   return (
     // 8px under the row, so with the answer's own 16px it sits 24px below the tabs, as the design's does.
     <Tabs.Root value={activeTab} onValueChange={(value) => onTabChange(value as ResponseTab)} style={{ marginBottom: 'var(--space-2)' }}>
-      <Tabs.List
+      <AnimatedTabsList
         aria-label={t('chat.responseTabs')}
         className="response-tabs-scroll"
-        style={{ width: spread ? '100%' : 'fit-content', justifyContent: spread ? 'space-between' : undefined }}
+        // Never wider than the answer: on a narrow screen the row scrolls instead of being cut off.
+        style={{ width: spread ? '100%' : 'fit-content', maxWidth: '100%', justifyContent: spread ? 'space-between' : undefined }}
       >
         <Tabs.Trigger value="answer" {...trigger('answer')}>
           {t('chat.answer')}
@@ -77,7 +79,7 @@ export function ResponseTabs({
         <Tabs.Trigger value="citation" disabled={!citationCount} {...trigger('citation')}>
           <TabLabel label={t('chat.citations')} count={citationCount} />
         </Tabs.Trigger>
-      </Tabs.List>
+      </AnimatedTabsList>
     </Tabs.Root>
   );
 }

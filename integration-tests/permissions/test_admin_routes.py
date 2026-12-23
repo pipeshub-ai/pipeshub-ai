@@ -39,6 +39,7 @@ from helper.admin_route_table import (
     SWITCHED_OFF,
     TOOL_RULES_HANDLERS,
     AdminRoute,
+    served,
 )
 from helper.feature_flags import feature_flag
 from helper.http.session_client import SessionClient
@@ -167,9 +168,10 @@ class TestMembersAreRefused:
 # Writes that change how people sign in, where sign-in and account links point, the mail
 # transport, a user's sign-in address or who is admin take an interactive user session. The
 # token that exercises these guards is an OAuth access token for an admin who consented to an
-# app with every scope: it holds config:write and user:write on a default install, while a
-# personal access token is capped below those scopes.
-_SESSION_ONLY_WRITES: tuple[tuple[str, str, dict[str, Any]], ...] = (
+# app with every scope a token can hold: user:write on a default install (config:write is never
+# granted to a token, scopes.config.ts RetiredTokenScopes), which an admin's personal access token
+# can now hold too.
+_SESSION_ONLY_WRITES: tuple[tuple[str, str, dict[str, Any]], ...] = served((
     ("POST", "/api/v1/configurationManager/authConfig/microsoft", {}),
     ("POST", "/api/v1/configurationManager/authConfig/google", {}),
     ("POST", "/api/v1/configurationManager/frontendPublicUrl", {}),
@@ -181,7 +183,7 @@ _SESSION_ONLY_WRITES: tuple[tuple[str, str, dict[str, Any]], ...] = (
     ("PUT", "/api/v1/users/{me}", {"email": "it-moved@example.invalid"}),
     ("PUT", "/api/v1/users/{me}", {"role": "admin"}),
     ("POST", "/api/v1/users", {"fullName": "It Person", "email": "it-new@example.invalid", "role": "admin"}),
-)
+))
 
 
 @pytest.fixture(scope="module")
@@ -271,7 +273,7 @@ class TestTheAdminGetsThrough:
 
 # A personal access token carries the admin's signature but is not the admin in person, so it
 # must not change how the org signs in or reset a password.
-_PAT_REFUSED_ROUTES = (
+_PAT_REFUSED_ROUTES = served((
     ("GET", "/api/v1/orgAuthConfig/authMethods"),
     ("GET", "/api/v1/orgAuthConfig/signInRemoval"),
     ("POST", "/api/v1/orgAuthConfig"),
@@ -280,7 +282,7 @@ _PAT_REFUSED_ROUTES = (
     ("POST", "/api/v1/userAccount/password/setup/email"),
     ("POST", "/api/v1/userAccount/password/reset"),
     ("POST", "/api/v1/userAccount/logout/manual"),
-)
+))
 
 
 @pytest.fixture(scope="module")

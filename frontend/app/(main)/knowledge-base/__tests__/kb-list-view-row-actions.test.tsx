@@ -58,6 +58,20 @@ describe('list row actions', () => {
     expect(onItemClick).not.toHaveBeenCalled();
   });
 
+  it('leaves Enter and Space on a button of the row to that button', () => {
+    const onSelectItem = vi.fn();
+    renderRows([page], { onPreview: vi.fn(), onSelectItem });
+
+    // fireEvent answers false when a handler stopped the key, which would keep the browser from pressing the button.
+    const button = within(row('Runbook')).getByRole('button', { name: 'Preview' });
+    expect(fireEvent.keyDown(button, { key: 'Enter' })).toBe(true);
+    expect(fireEvent.keyDown(button, { key: ' ' })).toBe(true);
+    expect(onSelectItem).not.toHaveBeenCalled();
+
+    expect(fireEvent.keyDown(row('Runbook'), { key: 'Enter' })).toBe(false);
+    expect(onSelectItem).toHaveBeenCalledTimes(1);
+  });
+
   it('offers no parent outside search results, for an app, or without the parent in the response', () => {
     renderRows([page]);
     expect(screen.queryByRole('button', { name: 'Go to parent' })).toBeNull();
@@ -187,13 +201,23 @@ describe('the status of a PDF that is over the page limit', () => {
 describe('the status label of a file whose reason speaks to its uploader', () => {
   const REASON = 'You have no access to the folder this came from, so this file was not indexed. Ask an admin for access, then reindex.';
   const node = { id: 'r1', name: 'plan.pdf', nodeType: 'record', origin: 'COLLECTION', indexingStatus: 'FAILED', reason: REASON } as never;
-  const t = ((key: string) => key) as unknown as TFunction;
+  const t = ((key: string, options?: { name?: string }) => (options?.name ? `${key}(${options.name})` : key)) as unknown as TFunction;
 
-  beforeEach(() => setReasonsSpokenToUploader(new Map([[REASON, 'kb.reasonForOthers']])));
+  beforeEach(() => setReasonsSpokenToUploader(new Map([[REASON, { unnamed: 'kb.reasonForOthers', named: 'kb.reasonForNamed' }]])));
   afterEach(() => setReasonsSpokenToUploader(undefined));
 
-  it('speaks to any reader of the list: its rows do not say who uploaded them', () => {
+  it('speaks to any reader when the row does not say who is reading', () => {
     expect(getKbItemStatusLabel(node, t)).toBe('kb.indexingStatus.failed - kb.reasonForOthers');
+  });
+
+  it('names the uploader to another reader', () => {
+    expect(getKbItemStatusLabel(node, t, true, { readerIsUploader: false, uploaderName: 'Ana' })).toBe(
+      'kb.indexingStatus.failed - kb.reasonForNamed(Ana)',
+    );
+  });
+
+  it('keeps the words written for the uploader, for the uploader', () => {
+    expect(getKbItemStatusLabel(node, t, true, { readerIsUploader: true })).toBe(`kb.indexingStatus.failed - ${REASON}`);
   });
 
   it('keeps the stored words when no reason is named', () => {

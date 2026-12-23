@@ -52,6 +52,14 @@ class TestWithoutHighAccuracyMode:
     async def test_a_read_failure_is_off(self) -> None:
         assert await is_named_entity_extraction_enabled(_failing_config_service()) is False
 
+    async def test_a_store_that_could_not_answer_raises_when_asked(self) -> None:
+        """The entity index rebuild asks: an outage read as off would rerun every org pass."""
+        svc = AsyncMock()
+        svc.get_config = AsyncMock(side_effect=ConnectionError("kv store unavailable"))
+        with pytest.raises(ConnectionError):
+            await is_named_entity_extraction_enabled(svc, raise_on_error=True)
+        assert await is_named_entity_extraction_enabled(svc) is False
+
     async def test_no_config_service_is_off(self) -> None:
         assert await is_named_entity_extraction_enabled(None) is False
 

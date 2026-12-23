@@ -298,7 +298,7 @@ class JiraCloudPersonalConnector(JiraConnector):
             if not self.creator_email and self.created_by:
                 try:
                     creator = await self.data_entities_processor.get_user_by_user_id(
-                        self.created_by
+                        self.created_by, org_id=self.data_entities_processor.org_id
                     )
                     if creator and getattr(creator, "email", None):
                         self.creator_email = creator.email
@@ -409,9 +409,6 @@ class JiraCloudPersonalConnector(JiraConnector):
             )
 
         except Exception as e:
-            self.logger.error(
-                "Error during Jira Cloud Personal sync: %s", e, exc_info=True
-            )
             # Skip if init/multi-site already notified for this failure.
             if await self._notify_if_signed_out(e):
                 pass

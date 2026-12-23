@@ -5,9 +5,12 @@ through the R2 class, so a wrong override or a missing registration shows.
 """
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from botocore.exceptions import SSLError
 from object_store_behaviour_fakes import (
     BUCKET,
     CONNECTOR_ID,
@@ -23,6 +26,7 @@ from app.config.constants.arangodb import Connectors
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.sources.cloudflare_r2.connector import CloudflareR2Connector
 from app.sources.external.cloudflare_r2.cloudflare_r2 import CloudflareR2DataSource
+from tests.support.log_capture import logged_line
 
 ACCOUNT = "0123456789abcdef0123456789abcdef"
 ACCESS_KEY = "access-key-id-for-the-test"
@@ -192,7 +196,7 @@ class TestTokens:
         with pytest.raises(ConnectorInitError) as refused:
             await connector.test_connection_and_access()
 
-        assert "AccessDenied: Access Denied" in str(refused.value)
+        assert "(AccessDenied)" in str(refused.value)
         assert "Admin Read only" in str(refused.value)
         assert "s3:" not in str(refused.value)
 
@@ -223,6 +227,123 @@ class TestTokens:
         assert f"bucket '{BUCKET}'" in str(refused.value)
         assert "bucket 'other'" in str(refused.value)
         assert "arn:aws" not in str(refused.value)
+
+    @pytest.mark.asyncio
+    async def test_a_bucket_the_token_cannot_read_next_to_a_readable_one_is_warned_with_its_code(
+        self, connector, source, monkeypatch,
+    ) -> None:
+        connector.bucket_name = None
+        connector.notify = AsyncMock()
+        source.add_bucket("other")
+        source.denied.add("other")
+        monkeypatch.setattr(
+            "app.connectors.sources.s3.base_connector.included_names", lambda filters, key: [BUCKET, "other"]
+        )
+
+        assert await connector.test_connection_and_access() is True
+
+        message = connector.notify.await_args.kwargs["message"]
+        assert "other (AccessDenied)" in message
+        assert "Admin Read only" in message and "s3:" not in message
+
+    @pytest.mark.asyncio
+    async def test_a_sync_that_skips_a_refused_bucket_names_the_token_not_an_aws_policy(
+        self, connector, source, store,
+    ) -> None:
+        connector.bucket_name = None
+        connector.notify = AsyncMock()
+        source.add_bucket("other")
+        source.denied.add("other")
+        store.put("a.txt")
+
+        await connector.run_sync()
+
+        message = connector.notify.await_args.kwargs["message"]
+        assert "other" in message
+        assert "Admin Read only" in message and "s3:" not in message
+        assert "Bucket Names filter" in message
+
+    @pytest.mark.asyncio
+    async def test_a_sync_that_cannot_list_the_buckets_names_the_token_not_an_aws_action(self, connector, source) -> None:
+        connector.bucket_name = None
+        connector.notify = AsyncMock()
+        source.list_buckets = AsyncMock(return_value=Response(False, error="AccessDenied", status_code=403))
+
+        with pytest.raises(ConnectionError, match="AccessDenied"):
+            await connector.run_sync()
+
+        message = connector.notify.await_args.kwargs["message"]
+        assert "Failed to list buckets (AccessDenied)" in message
+        assert "Admin Read only" in message and "s3:" not in message
+
+    @pytest.mark.asyncio
+    async def test_a_token_refused_everywhere_logs_its_code(self, connector, source, caplog) -> None:
+        source.denied.add(BUCKET)
+
+        with caplog.at_level(logging.ERROR), pytest.raises(ConnectorInitError):
+            await connector.test_connection_and_access()
+
+        line = logged_line(caplog.records, logging.ERROR, "connector.connection_test_failed")
+        assert line.error_code == "AccessDenied"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("code", ["InvalidAccessKeyId", "SignatureDoesNotMatch", "RequestTimeTooSkewed"])
+    async def test_a_sync_whose_bucket_listing_is_not_refused_is_not_told_to_change_the_token(
+        self, connector, source, code,
+    ) -> None:
+        connector.bucket_name = None
+        connector.notify = AsyncMock()
+        source.list_buckets = AsyncMock(return_value=Response(False, error=f"{code}: check it", status_code=403))
+
+        with pytest.raises(ConnectionError, match=code):
+            await connector.run_sync()
+
+        message = connector.notify.await_args.kwargs["message"]
+        assert "Failed to list buckets" in message and code in message
+        assert "Admin Read only" not in message
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_account_id_is_named_in_the_sync_notice_and_the_bucket_filter(
+        self, connector, source,
+    ) -> None:
+        advice = (
+            "TlsHandshakeRefused: Cloudflare refused the secure connection, "
+            "as it does for an account ID it does not know; check the Account ID on the R2 overview page"
+        )
+        connector.bucket_name = None
+        connector.notify = AsyncMock()
+        source.list_buckets = AsyncMock(return_value=Response(False, error=advice))
+
+        with pytest.raises(ConnectionError):
+            await connector.run_sync()
+        options = await connector.get_filter_options("buckets", limit=20)
+
+        message = connector.notify.await_args.kwargs["message"]
+        assert "check the Account ID" in message and "Check the credentials" not in message
+        assert not options.success and "check the Account ID" in str(options.message)
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_account_id_is_named_at_setup(self, connector) -> None:
+        # Cloudflare ends the TLS handshake for an account it does not know; the data source turns that into advice.
+        s3_client = AsyncMock()
+        s3_client.list_buckets.side_effect = SSLError(
+            endpoint_url=f"https://{ACCOUNT}.r2.cloudflarestorage.com/",
+            error=OSError("[SSL: SSLV3_ALERT_HANDSHAKE_FAILURE] ssl/tls alert handshake failure"),
+        )
+
+        @asynccontextmanager
+        async def client() -> AsyncIterator[AsyncMock]:
+            yield s3_client
+
+        data_source = CloudflareR2DataSource(MagicMock())
+        data_source._client = client
+        connector.data_source = data_source
+        connector.bucket_name = None
+
+        with pytest.raises(ConnectorInitError, match="check the Account ID") as refused:
+            await connector.test_connection_and_access()
+
+        assert "(Error)" not in str(refused.value)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("code", ["SignatureDoesNotMatch", "InvalidAccessKeyId"])

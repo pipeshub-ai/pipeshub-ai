@@ -9,6 +9,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.responses import JSONResponse
 
+from app.utils.error_class import error_text
+
+
 @pytest.fixture(autouse=True)
 def _no_inherited_worker_healthcheck_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("UVICORN_WORKER_HEALTHCHECK_TIMEOUT_SECONDS", raising=False)
@@ -254,6 +257,39 @@ class TestLifespan:
             # After shutdown, config should be closed
             mock_config_service.close.assert_awaited_once()
 
+    @pytest.mark.parametrize("offline", [True, False])
+    async def test_offline_start_names_each_missing_docling_model_and_the_fetch_command(self, monkeypatch, offline) -> None:
+        from app.ai_mode.prefetch import PREFETCH_COMMAND
+        from app.docling_main import lifespan
+
+        if offline:
+            monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        else:
+            monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+            monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+        mock_container = _make_container()
+        mock_container.config_service.return_value.close = AsyncMock()
+        mock_logger = MagicMock()
+        mock_container.logger.return_value = mock_logger
+        missing = ["BAAI/bge-m3", "docling-project/docling-models"]
+        with (
+            patch("app.docling_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.docling_main.DoclingService", return_value=_make_docling_service(healthy=True)),
+            patch("app.docling_main.set_docling_service"),
+            patch("app.ai_mode.prefetch.missing", return_value=missing) as check,
+        ):
+            async with lifespan(MagicMock()):
+                pass
+        lines = [c for c in mock_logger.error.call_args_list if c.args[0] == "ai_mode.model_missing"]
+        if offline:
+            # Only Docling's own models: the embedder is the embedding server's to report.
+            assert [c.kwargs["extra"] for c in lines] == [
+                {"model": "docling-project/docling-models", "fetch_command": PREFETCH_COMMAND},
+            ]
+        else:
+            check.assert_not_called()
+            assert lines == []
+
     async def test_lifespan_wires_resource_governor(self):
         """A ResourceGovernor is constructed, exposed on app.state, wired into
         the mounted docling_service routes via set_resource_governor, and
@@ -463,6 +499,7 @@ class TestHealthCheck:
     async def test_governor_stats_failure_is_not_echoed(self):
         """Still healthy; the exception goes to the log and the payload says only that stats are unavailable."""
         from app.docling_main import health_check, app as docling_main_app
+        from app.modules.parsers.pdf.docling_processor import _START_ID, models_state
 
         error = RuntimeError("SENTINEL /sys/fs/cgroup/memory.max")
         mock_governor = MagicMock()
@@ -482,9 +519,11 @@ class TestHealthCheck:
             "service": "docling",
             "timestamp": 111,
             "resource_governor": {"error": "unavailable"},
+            "models_loaded": models_state()["models_loaded"],
+            "start_id": _START_ID,
         }
         mock_container.logger.return_value.warning.assert_called_once_with(
-            "Resource governor stats failed: %s", error
+            "Resource governor stats failed: %s", error_text(error)
         )
 
     async def test_unhealthy_service(self):
@@ -601,6 +640,11 @@ class TestHealthCheck:
 class TestRun:
     """Tests for the run function."""
 
+    @pytest.fixture(autouse=True)
+    def _no_bind_host_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # PIPESHUB_BIND_HOST, set for host-based development, would replace the loopback default these tests pin.
+        monkeypatch.delenv("PIPESHUB_BIND_HOST", raising=False)
+
     def test_run_calls_uvicorn(self):
         """run() delegates to uvicorn.run with correct arguments."""
         from app.docling_main import run
@@ -627,7 +671,7 @@ class TestRun:
 
         mock_uvicorn.assert_called_once_with(
             "app.docling_main:app",
-            host="0.0.0.0",
+            host="127.0.0.1",
             port=8081,
             log_level="info",
             reload=False,
@@ -647,7 +691,7 @@ class TestRun:
 
         mock_uvicorn.assert_called_once_with(
             "app.docling_main:app",
-            host="0.0.0.0",
+            host="127.0.0.1",
             port=8081,
             log_level="info",
             reload=True,
@@ -667,7 +711,7 @@ class TestRun:
 
         mock_uvicorn.assert_called_once_with(
             "app.docling_main:app",
-            host="0.0.0.0",
+            host="127.0.0.1",
             port=8081,
             log_level="info",
             reload=False,

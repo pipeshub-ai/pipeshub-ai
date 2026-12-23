@@ -13,10 +13,12 @@ import React, {
 import { Box, Button, Callout, Flex, Text } from '@radix-ui/themes';
 import { SelectedCollections } from '../selected-collections';
 import { AppliedFilters } from '../applied-filters';
+import { hasComposerApplied, withTurnComposerFilters } from '../../stores/composer-filters-store';
 import { ResponseTabs, responseTabIds } from './response-tabs';
 import { ConfidenceIndicator } from './confidence-indicator';
 import { SearchDegradedNote } from './search-degraded-note';
 import { AccessNotices, type AccessNotice } from '@/app/components/feedback/access-notice';
+import { LimitedSourcesNote } from '@/app/components/license-notices/limited-sources-note';
 import { AnswerContent } from './answer-content';
 import { QuoteSelectionLayer } from './quote-selection-toolbar';
 import { StatusMessageComponent } from './status-message';
@@ -31,6 +33,7 @@ import { VerificationPanel } from './run-gate-cards';
 import { FilesChanged } from './files-changed';
 import { RunSummary } from './run-summary';
 import { NotFoundNotice } from './not-found-notice';
+import { SourceRemovedNotice, sourceRemovedOf } from './source-removed-notice';
 import { CouldNotDoNotice } from './could-not-do-notice';
 import { cardWords, type CardWords } from './grounding-card';
 import { notFoundOf, withoutNotFoundLine } from '../../subject-not-found';
@@ -89,21 +92,22 @@ import { cannotRun, toolsBlockedDetails, type ChatStreamErrorInfo } from '../../
 import type { UnavailableTool } from '../../unavailable-tools';
 import { TurnJobs } from './job-card/turn-jobs';
 import { useIsJobPart } from './job-card/job-parts';
-import { AgentActivityTimeline, CollapsibleActivitySection, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
+import { AgentActivityTimeline, AskedPerson, CollapsibleActivitySection, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
 import { TRAIL_FOLD_EVENT } from './keep-on-screen';
 import { ExpandableUserQuery } from './expandable-user-query';
 import { answerQuestionCard } from '../../question-answer';
 import { questionSendKey, useCardSend } from '../../card-send';
-import { admissionRefusalText, oneClickStep } from '../../harness-errors';
+import { admissionRefusalText, answerErrorText, isCutOffAnswer, oneClickStep } from '../../harness-errors';
 import { CardSendNotice } from './card-send-notice';
 import { SentPasteChip } from './sent-paste-chip';
 import { AnswerFailed } from './answer-failed';
 import { RunErrorCard } from './run-error-card';
 import { chatSlots } from '@/config';
 import type { ChatResponseLayout, ChatResponseParts } from '../../chat-extension';
-import { withoutFailedTurn, type MessagePair, type RetryTurn } from './message-pairs';
+import { allProjectSourcesOff, withoutFailedTurn, type MessagePair, type RetryTurn } from './message-pairs';
 import { useCommandStore } from '@/lib/store/command-store';
 import { useChatStore } from '../../store';
+import { resendScope } from '../../utils/restore-applied-filters';
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
 import { debugLog } from '../../debug-logger';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -128,9 +132,7 @@ import {
   sourceConnectors,
 } from '../answer-panel/sources-button';
 import type { SentCommand } from '../../commands';
-import { FileIcon } from '@/app/components/ui/file-icon';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { getMimeTypeExtension } from '@/lib/utils/file-icon-utils';
 import type { CutShortReason } from '@/lib/contracts/harness/generated/core/enums';
 import { budgetScopeOf, cutShortOf } from '../../cut-short';
 import type { BudgetScope } from '../../types';
@@ -143,7 +145,7 @@ import { emptyCitationMaps } from './response-tabs/citations';
 import { repairStreamingMarkdown } from '../../utils/repair-streaming-markdown';
 import { citedAnswer, type CitedAnswer } from '../../utils/cited-answer';
 import { extractAnswerMarkers } from '../../utils/parse-download-markers';
-import { isAskUserQuestionTool } from '../../utils/tool-display';
+import { isAskUserQuestionTool, isRefusedQuestion } from '../../utils/tool-display';
 import { hasAnyFilter } from '../../utils/tree-selection';
 import { mentionedNodes } from '../../utils/node-mentions';
 import { DownloadTasks } from './download-tasks';
@@ -156,11 +158,7 @@ import { ContextCompactedRow } from './context-compacted-row';
 import { useMessageRun } from '../activity-panel/use-activity-run';
 import { useRunAgentVersion } from '../../hooks/use-run-agent-version';
 import { RunVersionLabel } from './run-version-label';
-import {
-  isDocxFile,
-  resolvePreviewMimeAfterStream,
-  streamRecordForPreview,
-} from '@/app/components/file-preview/utils';
+import { useAttachmentPreview } from '../../hooks/use-attachment-preview';
 import { KnowledgeBaseApi, KnowledgeHubApi } from '@/knowledge-base/api';
 import type { KnowledgeHubApiResponse, NodeType } from '@/knowledge-base/types';
 import { FolderDetailsSidebar } from '@/knowledge-base/components/dialogs/folder-details-sidebar';
@@ -171,7 +169,8 @@ import { CitationMessageRowKeyContext } from './response-tabs/citations/citation
 import { useInlineCitationPopoverStore } from './response-tabs/citations/citation-popover-store';
 import { useNarrationGlide } from './narration-glide';
 import { useMinutesLeft } from './use-minutes-left';
-import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { useChatPageOptions } from '../../chat-page-options';
+import { appLocale } from '@/lib/utils/app-locale';
 
 /** The question's time: the clock today, the date and the clock before today. */
 function formatQuestionTime(isoString: string): string {
@@ -179,8 +178,8 @@ function formatQuestionTime(isoString: string): string {
   if (isNaN(date.getTime())) return '';
   const time = { hour: 'numeric', minute: '2-digit' } as const;
   return date.toDateString() === new Date().toDateString()
-    ? date.toLocaleTimeString(undefined, time)
-    : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...time });
+    ? date.toLocaleTimeString(appLocale(), time)
+    : date.toLocaleDateString(appLocale(), { month: 'short', day: 'numeric', ...time });
 }
 
 // Stable empty reference — avoids creating new objects in default params
@@ -224,6 +223,8 @@ export interface ChatResponseProps {
   /** Collections attached to this message (e.g. KB filters the user selected) */
   collections?: Array<{ id: string; name: string }>;
   appliedFilters?: AppliedFiltersData;
+  /** More of what the question was scoped to, drawn with the applied-filter chips (`chatExtension.pairs.filterExtras`). */
+  filterExtras?: React.ReactNode;
   /** Where in the question the server wrote the word for a source the reader can't open. */
   withheldSources?: readonly number[];
   /** Backend _id of the bot_response message (used for regenerate) */
@@ -267,6 +268,8 @@ export interface ChatResponseProps {
   /** Persisted ask_user_question payload from a historical tool_call — renders read-only question card */
   persistedAskUserQuestion?: AskUserQuestionPayload;
   persistedAskUserQuestionAnswers?: Record<string, AskUserQuestionAnswer>;
+  /** The card was answered, with none of what was picked readable here: it reads as answered, never as skipped. */
+  persistedAskUserQuestionAnswerWithheld?: boolean;
   /** Persisted feedback value from the backend — initialises the like/dislike button state */
   feedbackInfo?: { value?: 'like' | 'dislike' };
   /** Set when this response was cut short by a user-initiated Stop (see `IMessage.status`, Node). */
@@ -277,6 +280,8 @@ export interface ChatResponseProps {
   budgetScope?: BudgetScope;
   /** ANSWER-CONTRACT-FU-2: the saved message's not-found fact, read when its final part is a live one. */
   notFound?: unknown;
+  /** The saved answer was removed because a record it used was deleted: `SourceRemovedNotice` stands in its place. */
+  sourceRemoved?: boolean;
   /** R32REPO-FU-1: the saved message's "could not do" fact, read the same way. */
   limits?: unknown;
   /** The server's error code and details when this reply is a failed run. */
@@ -312,8 +317,24 @@ export interface ChatResponseProps {
   layout?: ChatResponseLayout;
 }
 
-/** The newest preview request across every reply row: the preview is one shared panel, so a request from another row is stale too. */
-let latestPreviewRequest = 0;
+type HiddenReason = NonNullable<ChatResponseProps['answerHidden']>['reason'];
+
+/** The hidden-answer notice for its reason: what hid it, and what the reader can do; "ask again" only beside the button. */
+function hiddenNoticeKey(reason: HiddenReason, offersAskAgain: boolean): string {
+  switch (reason) {
+    case 'access_check_unavailable':
+      return 'chat.answerHidden.unconfirmed';
+    case 'personal':
+    case 'agent':
+    case 'deleted':
+    case 'stopped':
+      return `chat.answerHidden.notTheirs.${reason}`;
+    case 'no_longer_accessible':
+      return offersAskAgain ? 'chat.answerHidden.lost' : 'chat.answerHidden.lostReader';
+    default:
+      return 'chat.answerHidden.lostReader';
+  }
+}
 
 export const ChatResponse = React.memo(function ChatResponse({
   question,
@@ -327,6 +348,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   modelInfo,
   collections,
   appliedFilters,
+  filterExtras,
   withheldSources,
   attachments,
   command,
@@ -344,11 +366,13 @@ export const ChatResponse = React.memo(function ChatResponse({
   createdAt,
   persistedAskUserQuestion,
   persistedAskUserQuestionAnswers,
+  persistedAskUserQuestionAnswerWithheld,
   feedbackInfo,
   status,
   truncatedBy,
   budgetScope,
   notFound: savedNotFound,
+  sourceRemoved,
   limits: savedLimits,
   streamError,
   unavailableTools,
@@ -366,6 +390,8 @@ export const ChatResponse = React.memo(function ChatResponse({
   debugLog.tick('[chat] [ChatResponse]');
   const { t } = useTranslation();
   const blockedTools = isStreaming ? null : toolsBlockedDetails(streamError);
+  // A saved answer removed because a record it used was deleted; a live one never carries it.
+  const answerRemoved = !isStreaming && sourceRemovedOf(sourceRemoved);
   // The reply failed (the provider was rate limiting, overloaded, ...): its text says why, shown as an error so it
   // doesn't read like an answer. A run stopped on tools it could not use shows their card instead.
   const answerFailed = !isStreaming && !blockedTools && (failed || !!streamError);
@@ -377,6 +403,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   const ext = chatSlots.useResponseExtension({ pair, layout, question, isStreaming, isLastMessage, unanswered });
   // From 1024px a chat's own list has the column beside it, which takes the answer's tabs whether it is open or shut.
   const panelScope = useContext(AnswerPanelScope);
+  const { embedded } = useChatPageOptions();
   const panelTakesTabs = panelScope?.column === true;
   // From 1024px the tabs are not drawn under the question (the right column, or a room's own panel, holds them), so the
   // answer starts 16px under the question, with no line between them. Below that the inline tabs follow the question.
@@ -434,7 +461,9 @@ export const ChatResponse = React.memo(function ChatResponse({
     if (convId) useChatStore.getState().invalidateConversation(convId);
   }, [answerSlotId]);
   // Nothing is sent while an answer is being written here, so the button says so.
-  const askAgainWaits = useChatStore((s) => Boolean(answerHidden && answerSlotId && s.slots[answerSlotId]?.isStreaming));
+  const askAgainWaits = useChatStore((s) =>
+    Boolean((answerHidden || answerRemoved) && answerSlotId && s.slots[answerSlotId]?.isStreaming),
+  );
   // Asks the same question again as a new turn of this answer's chat, answered with today's access.
   const askAgain = useCallback(() => {
     const slot = answerSlotId ? useChatStore.getState().slots[answerSlotId] : null;
@@ -451,98 +480,33 @@ export const ChatResponse = React.memo(function ChatResponse({
     // checks apply: a file the person can no longer read is refused as always.
     if (appliedFilters) {
       request.appliedFilters = appliedFilters;
-      request.filters = buildAssistantApiFilters({
-        apps: appliedFilters.apps.map((a) => a.id),
-        kb: appliedFilters.kb.map((k) => k.id),
-        recordGroups: (appliedFilters.recordGroups ?? []).map((g) => g.id),
-        records: (appliedFilters.records ?? []).map((r) => r.id),
-        recordsExact: (appliedFilters.recordsExact ?? []).map((r) => r.id),
-      });
+      // A list the question left out ran on the agent's own sources of that kind, as reopening the chat restores it.
+      request.filters = buildAssistantApiFilters(resendScope(appliedFilters, Boolean(request.agentId)));
     } else {
-      // An unscoped question stays unscoped, whatever the composer holds now.
+      // An unscoped question stays unscoped, whatever the composer holds now. In an agent chat that
+      // is the agent's own sources (a question sent through the API without a scope); empty lists
+      // would search none of them.
       delete request.appliedFilters;
-      request.filters = { apps: [], kb: [] };
+      request.filters = request.agentId
+        ? { ...useChatStore.getState().agentKnowledgeDefaults }
+        : { apps: [], kb: [] };
     }
+    // Every project source off goes with the turn's own scope, not with what the picker holds now.
+    if (allProjectSourcesOff(slot, appliedFilters)) request.noSources = true;
+    else delete request.noSources;
     if (attachments && attachments.length > 0) request.attachments = attachments;
-    void streamMessageForSlot(answerSlotId, question, request);
+    void streamMessageForSlot(answerSlotId, question, withTurnComposerFilters(request, appliedFilters));
   }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain]);
   const activeExpandedMessageId = useChatStore((s) =>
     answerSlotId ? s.slots[answerSlotId]?.activeExpandedMessageId ?? null : null
   );
   const updateSlot = useChatStore((s) => s.updateSlot);
-  const setPreviewFile = useChatStore((s) => s.setPreviewFile);
   const clearPreview = useChatStore((s) => s.clearPreview);
-  const setPreviewMode = useChatStore((s) => s.setPreviewMode);
 
   /** Attachment currently shown in the lightweight text preview dialog (pasted-text attachments only). */
   const [textPreviewAttachment, setTextPreviewAttachment] = useState<AttachmentRef | null>(null);
 
-  /**
-   * Opens a file in the preview panel. Uploaded attachments show the preview only;
-   * collection and connector records (`withDetails`) also get the Details tab.
-   */
-  const handleAttachmentPreview = useCallback(
-    async (att: AttachmentRef, options?: { withDetails?: boolean }) => {
-      const requestSeq = ++latestPreviewRequest;
-      // Stale when another file was opened since, or the preview was closed.
-      const isStale = () =>
-        requestSeq !== latestPreviewRequest || useChatStore.getState().previewFile?.id !== att.recordId;
-      const hideFileDetails = !options?.withDetails;
-      const base = { id: att.recordId, name: att.recordName, hideFileDetails, showDownload: true };
-      setPreviewFile({ ...base, url: '', type: att.mimeType, isLoading: true });
-      setPreviewMode('panel');
-
-      try {
-        // Details first, as in All records, so a record that can't be previewed skips the stream.
-        const recordDetails = options?.withDetails
-          ? await KnowledgeBaseApi.getRecordDetails(att.recordId, { suppressErrorToast: true }).catch(() => undefined)
-          : undefined;
-        if (isStale()) return;
-        const record = recordDetails?.record;
-        const mimeType = record?.mimeType || att.mimeType;
-        const name = record?.recordName || att.recordName;
-        const details = {
-          recordDetails,
-          hideFileDetails: hideFileDetails || !recordDetails,
-          webUrl: record?.webUrl || undefined,
-          size: record?.sizeInBytes ?? record?.fileRecord?.sizeInBytes ?? undefined,
-        };
-        if (record?.previewRenderable === false) {
-          setPreviewFile({ ...base, ...details, url: '', type: mimeType, isLoading: false, previewRenderable: false });
-          return;
-        }
-        const { blob, asPdf } = await streamRecordForPreview(
-          (streamOptions) => KnowledgeBaseApi.streamRecord(att.recordId, streamOptions),
-          mimeType,
-          name,
-        );
-        if (isStale()) return;
-        const resolvedType = resolvePreviewMimeAfterStream(mimeType, name, blob, asPdf);
-        const extension = record?.fileRecord?.extension ?? att.extension;
-        const isDocx = isDocxFile(mimeType, att.recordName, name, att.extension, extension);
-        const url = isDocx ? '' : URL.createObjectURL(blob);
-        setPreviewFile({
-          ...base,
-          ...details,
-          url,
-          blob: isDocx ? blob : undefined,
-          type: resolvedType,
-          isLoading: false,
-          previewRenderable: true,
-        });
-      } catch (error) {
-        if (isStale()) return;
-        setPreviewFile({
-          ...base,
-          url: '',
-          type: att.mimeType,
-          error: getUserFacingErrorMessage(error, t('artifacts.previewFailed')),
-          isLoading: false,
-        });
-      }
-    },
-    [setPreviewFile, setPreviewMode],
-  );
+  const handleAttachmentPreview = useAttachmentPreview();
 
   const artifactActions = useArtifactActions(latestArtifactVersions);
 
@@ -612,9 +576,12 @@ export const ChatResponse = React.memo(function ChatResponse({
     askQuestionMatchesRow && pendingAskUserQuestion ? questionSendKey(pendingAskUserQuestion.assistantMessageId) : null;
   const questionSend = useCardSend(questionSendKeyOfRow);
   const questionRetrying = questionSend?.phase === 'retrying' && pendingAskUserQuestion?.status === 'submitted';
-  // A question the person moved past by sending a new message is skipped, not waiting (UXINT-5 D6).
+  // A question the person moved past by sending a new message is skipped, not waiting (UXINT-5 D6). In a room only its
+  // asker's own next question does that (`askCardWaits`): the room's newest answer may be someone else's.
   const questionPending =
-    askQuestionMatchesRow && (pendingAskUserQuestion?.status === 'pending' || questionRetrying) && isLastMessage;
+    askQuestionMatchesRow &&
+    (pendingAskUserQuestion?.status === 'pending' || questionRetrying) &&
+    (ext.askCardWaits ?? isLastMessage);
   const interactionWaiting = useChatStore((s) =>
     rowSlotId ? s.slots[rowSlotId]?.interactionWaiting ?? null : null
   );
@@ -718,8 +685,9 @@ export const ChatResponse = React.memo(function ChatResponse({
   );
   const EMPTY_ANSWER_FALLBACK =
     "I wasn't able to generate a response. Please try rephrasing.";
+  // A question the run's rule refused showed no card (`isRefusedQuestion`).
   const hasAskToolPart = (isStreaming ? streamingParts : persistedParts)?.some(
-    (part) => part.type === 'tool_call' && isAskUserQuestionTool(part.toolName),
+    (part) => part.type === 'tool_call' && isAskUserQuestionTool(part.toolName) && !isRefusedQuestion(part),
   );
   const hasQuestionCard = Boolean(
     persistedAskUserQuestion || askQuestionMatchesRow || hasAskToolPart,
@@ -893,6 +861,7 @@ export const ChatResponse = React.memo(function ChatResponse({
     () => groupApprovals(mergeApprovals(savedApprovals(effectiveParts), liveApprovals ?? [])),
     [effectiveParts, liveApprovals],
   );
+  const heldAsks = useMemo(() => approvalGroups.flatMap((group) => group.items), [approvalGroups]);
   const rowOfAnchor = useMemo(() => {
     const rows = new Map<string, number>();
     visibleActivityParts.forEach((part, index) => {
@@ -915,7 +884,9 @@ export const ChatResponse = React.memo(function ChatResponse({
       ? 'pending'
       : Object.keys(questionAnswers).length > 0 && pendingAskUserQuestion?.status !== 'skipped'
         ? 'answered'
-        : 'skipped';
+        : !askQuestionMatchesRow && persistedAskUserQuestionAnswerWithheld
+          ? 'answered'
+          : 'skipped';
   // ANSWER-CONTRACT-FU-5: a question is not an answer. A row whose turn ended on its card (still open, skipped by a
   // new message, or replied to in the chat) shows no confidence; an answered card's row shows its answer's.
   const endedOnQuestion =
@@ -931,10 +902,10 @@ export const ChatResponse = React.memo(function ChatResponse({
       seq: group.items[0].seq ?? Number.MAX_SAFE_INTEGER,
     }));
     if (questionState) {
-      placed.push({ kind: 'question', key: 'question', anchor: questionAnchor(effectiveParts), open: questionState === 'pending', seq: -1 });
+      placed.push({ kind: 'question', key: 'question', anchor: questionAnchor(effectiveParts, questionPayload), open: questionState === 'pending', seq: -1 });
     }
     return orderInteractions(placed, (anchor) => rowOfAnchor.get(anchor));
-  }, [approvalGroups, questionState, effectiveParts, rowOfAnchor]);
+  }, [approvalGroups, questionState, questionPayload, effectiveParts, rowOfAnchor]);
   // BGUI-4: a job's ask the card over the message box holds is answered there; the transcript keeps a pointer to it,
   // so it is not this reply's call to action and the root run's own ask stays answerable at its row.
   const floated = useFloatedAsks();
@@ -973,10 +944,14 @@ export const ChatResponse = React.memo(function ChatResponse({
     },
     [effectiveArtifacts, artifactActions],
   );
-  const messageRun = useMessageRun(runId, isLastMessage);
+  // A run is its asker's alone: its activity can name records nobody else may open. Someone else's answer, the latest
+  // one included (which would otherwise take the run this tab followed, its own), opens none of it.
+  const anyRun = useMessageRun(runId, isLastMessage, { answer: true, asked: ext.askedByViewer === true });
+  const messageRun = runIsViewers ? anyRun : null;
   // ADR-MEM-03 D2: the latest answer asks what its turn kept; older ones show their own `remember` steps.
   // A collaborator who started this turn in someone else's conversation reads what it kept too (the route checks the actor).
-  const ownTurnRun = useMessageRun(runId, isLastMessage, { ownTurn: true });
+  const anyOwnTurnRun = useMessageRun(runId, isLastMessage, { ownTurn: true, answer: true, asked: ext.askedByViewer === true });
+  const ownTurnRun = runIsViewers ? anyOwnTurnRun : null;
   const turnMemories = useTurnMemories(ownTurnRun, isLastMessage && !isStreaming && ownTurnRun !== null);
   // C10.05: the live cost beside the elapsed time in the steps' header, while the run works.
   const liveCost = useLiveRunCost(messageRun, isStreaming);
@@ -987,7 +962,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   const agentDisplayName = useChatStore((s) => s.agentContextDisplayName);
   const agentVersion = useRunAgentVersion(messageRun, !isStreaming);
   const viewActivity = messageRun && !unanswered ? (
-    <Flex as="span" display="inline-flex" align="center" gap="2" wrap="wrap">
+    <Flex as="span" display="inline-flex" align="center" gap="2" wrap="nowrap">
       <RunVersionLabel agentName={agentDisplayName} version={agentVersion} />
       <ViewActivityButton run={messageRun} isMobile={isMobile} onClosePreview={clearPreview} />
     </Flex>
@@ -1018,12 +993,13 @@ export const ChatResponse = React.memo(function ChatResponse({
   const sourcesCount = effectiveCitationMaps.sourcesOrder.length;
   const citationCount = Object.keys(effectiveCitationMaps.citationsOrder).length;
   const connectors = useMemo(() => sourceConnectors(effectiveCitationMaps), [effectiveCitationMaps]);
-  // The answer's way into the column, on its Sources tab, when the answer drew on something; an extension that sets
-  // its own actions (even none) keeps them.
+  // The answer's way into the column, first on its row: on its Sources tab when the answer drew on something; with no
+  // sources, a finished stored answer still opens the column, for its Context and Outputs (as in a group chat). An
+  // extension that sets its own actions (even none) keeps them.
   const leadingActions =
     ext.leadingActions !== undefined
       ? ext.leadingActions
-      : panelTakesTabs && answerSlotId && rowId && connectors.length > 0
+      : panelTakesTabs && answerSlotId && rowId && (connectors.length > 0 || (!isStreaming && Boolean(messageId)))
         ? <SourcesButton slotId={answerSlotId} connectors={connectors} answerKey={rowId} />
         : undefined;
 
@@ -1068,6 +1044,10 @@ export const ChatResponse = React.memo(function ChatResponse({
     }
     if (questionState === 'skipped') {
       return <InteractionReceipt tone="muted" status="skipped" text={t('interaction.receipt.skipped')} />;
+    }
+    if (questionState === 'answered' && !rerunAnswers && persistedAskUserQuestionAnswerWithheld && Object.keys(questionAnswers).length === 0) {
+      // Answered by someone whose picks this reader may not read: who answered, never what.
+      return <InteractionReceipt tone="ok" status="answered" text={ext.answeredByOther ?? t('interaction.receipt.answeredWithheld')} />;
     }
     if (questionState === 'answered') {
       const answer = answerSummary(
@@ -1141,7 +1121,14 @@ export const ChatResponse = React.memo(function ChatResponse({
     // The failed copy gives way to the question asked again, so it shows once. A busy chat may not take the send, so it stays.
     const rows = slot && rowId && !slot.isStreaming && !slot.remoteRunInProgress ? withoutFailedTurn(slot.messages, rowId) : null;
     if (rows && slotId) updateSlot(slotId, { messages: rows });
-    onRetry?.({ question, attachments, collections, appliedFilters });
+    // A turn with every project source off is sent again with its own empty scope, whatever the picker holds now.
+    onRetry?.({
+      question,
+      attachments,
+      collections,
+      appliedFilters,
+      ...(allProjectSourcesOff(slot, appliedFilters) ? { exactScope: true } : {}),
+    });
   };
 
   const anchoredInteractions = new Map<string, React.ReactNode[]>();
@@ -1216,7 +1203,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   const [keptLevelPlace, setKeptLevelPlace] = useState(false);
   if (isStreaming && answerShown && !textHeld && !keptLevelPlace) setKeptLevelPlace(true);
   const levelShown = !isStreaming && Boolean(confidence) && !endedOnQuestion;
-  const levelPlaceCloses = keptLevelPlace && !isStreaming && !levelShown && !ext.hideConfidence;
+  const levelPlaceCloses = keptLevelPlace && !isStreaming && !levelShown && !ext.hideConfidence && !ext.confidenceNote;
   const levelBadge = ext.hideConfidence
     ? null
     : levelShown && confidence
@@ -1224,11 +1211,31 @@ export const ChatResponse = React.memo(function ChatResponse({
       : isStreaming || keptLevelPlace
         ? <ConfidenceIndicator confidence="High" marginBottom="0" placeholder />
         : null;
+  // An extension's note on the answer goes beside the level, after a dot, or alone in its place: once the answer is
+  // done, the place kept for a level that never came goes, and while it streams the dot keeps its place unseen.
+  const noteBadge = isStreaming || levelShown ? levelBadge : null;
+  const levelLine = ext.confidenceNote ? (
+    <Flex align="center" gap="2" wrap="wrap">
+      {noteBadge}
+      {noteBadge && (
+        <Text
+          size="1"
+          aria-hidden="true"
+          style={{ color: 'var(--text-secondary)', visibility: levelShown ? undefined : 'hidden' }}
+        >
+          ·
+        </Text>
+      )}
+      {ext.confidenceNote}
+    </Flex>
+  ) : (
+    levelBadge
+  );
   // One element from the first streamed word to the end, so the badge taking its place is the same node.
-  const confidenceBadge = levelBadge && (
+  const confidenceBadge = levelLine && (
     <div className="level-slot" data-open={!levelPlaceCloses}>
       <div>
-        <div style={{ paddingBottom: 'var(--space-2)' }}>{levelBadge}</div>
+        <div style={{ paddingBottom: 'var(--space-2)' }}>{levelLine}</div>
       </div>
     </div>
   );
@@ -1237,14 +1244,15 @@ export const ChatResponse = React.memo(function ChatResponse({
     if (levelPlaceCloses) shellRef.current?.dispatchEvent(new Event(TRAIL_FOLD_EVENT, { bubbles: true }));
   }, [levelPlaceCloses]);
 
-  const renderTabContent = (opts?: { padding?: string; leadTight?: boolean }) => {
+  const renderTabContent = (opts?: { padding?: string; flush?: boolean; leadTight?: boolean }) => {
     // 24px under the question or the tabs, as a margin so it merges with the question's own and with the first
     // block's (a status line, a heading): the first line lands in one place, with steps or without, live or done.
-    // On a wide row, 16 straight under the question. No bottom spacing: the last block's own margin and the actions'
+    // On a wide row, 16 straight under the question. `flush` (a room's row with no tabs over it) adds none: the
+    // question's or the agent line's own gap is the whole of it. No bottom spacing: the last block's own margin and the actions'
     // 24px collapse into one gap. A host that draws the answer elsewhere (the answer panel) passes its own padding.
     const spacing: React.CSSProperties = opts?.padding
       ? { padding: opts.padding }
-      : { marginTop: wideRow ? 'var(--space-4)' : 'var(--space-5)' };
+      : { marginTop: opts?.flush ? 0 : wideRow ? 'var(--space-4)' : 'var(--space-5)' };
     const answerContent = (
       <AnswerContent
         content={answerShown}
@@ -1258,10 +1266,13 @@ export const ChatResponse = React.memo(function ChatResponse({
         if (answerFailed) {
           // A typed error whose next step is not a retry (the conversation was deleted: New chat; reload) offers that step in
           // the card's place: sending the same question again would be refused again. A retry is the card's own Try again.
+          // The model stopped mid-answer: what it had shown stays, with the code's notice under it.
+          const cutOffNotice = isCutOffAnswer(streamError?.code) && answer.trim() ? answerErrorText(streamError?.code) : null;
           return (
             <Box style={spacing}>
+              {cutOffNotice !== null && <Box mb="3" data-testid="answer-cut-off">{answerContent}</Box>}
               <AnswerFailed
-                message={answer}
+                message={cutOffNotice ?? answer}
                 onRetry={stepIsNotARetry ? undefined : canRetry ? retry : canAskAgain ? askAgain : undefined}
                 askAgain={!stepIsNotARetry && !canRetry && canAskAgain}
               />
@@ -1270,7 +1281,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           );
         }
         return (
-          <Box style={spacing} className={opts?.leadTight ? 'answer-lead-tight' : undefined}>
+          <Box style={spacing} className={opts?.flush ? 'answer-lead-flush' : opts?.leadTight ? 'answer-lead-tight' : undefined}>
             {/* Agent activity timeline — thinking / tool calls / sub-agents,
                 streamed live or rendered from the persisted transcript.
                 While streaming, the live status ("Thinking...", "Using
@@ -1292,38 +1303,41 @@ export const ChatResponse = React.memo(function ChatResponse({
             <RunNotices parts={effectiveParts} />
             {leadingInteractions.length > 0 ? <Box mb="3">{leadingInteractions}</Box> : null}
             {showTimeline && effectiveParts && (
-              <CollapsibleActivitySection
-                parts={effectiveParts}
-                isStreaming={isStreaming}
-                plan={messagePlan}
-                trailing={viewActivity}
-                startedAt={createdAt}
-                files={changedFiles}
-                waiting={waitingCount}
-                waitingLine={waitingLine}
-                waitingSince={waitingFrom}
-                paused={paused}
-                defaultOpen={approvalGroups.some((group) => decidedRuns.has(group.items[0].runId ?? ''))}
-                cost={liveCost}
-              >
-                <AgentActivityTimeline
+              <AskedPerson.Provider value={ext.askedName ?? null}>
+                <CollapsibleActivitySection
                   parts={effectiveParts}
-                  liftJobs
                   isStreaming={isStreaming}
-                  // non-multiStep: null prevents duplicate status with StatusMessageComponent below
-                  currentStatus={multiStep && !paused ? streamingStatusToShow : null}
-                  citationMaps={effectiveCitationMaps}
-                  citationCallbacks={wrappedCallbacks}
                   plan={messagePlan}
-                  anchored={anchoredInteractions}
-                  waiting={waitingAnchors}
-                  unanchored={looseInteractions.length > 0 ? looseInteractions : null}
-                  repliedByOther={ext.repliedByOther}
-                />
-                <FilesChanged files={changedFiles} onOpen={openChangedFile} />
-                {!isStreaming ? <RunSummary run={messageRun} /> : null}
-                {!isStreaming ? <OutsideAccess run={messageRun} /> : null}
-              </CollapsibleActivitySection>
+                  trailing={viewActivity}
+                  startedAt={createdAt}
+                  files={changedFiles}
+                  waiting={waitingCount}
+                  waitingLine={waitingLine}
+                  waitingSince={waitingFrom}
+                  paused={paused}
+                  defaultOpen={approvalGroups.some((group) => decidedRuns.has(group.items[0].runId ?? ''))}
+                  cost={liveCost}
+                >
+                  <AgentActivityTimeline
+                    parts={effectiveParts}
+                    liftJobs
+                    isStreaming={isStreaming}
+                    // non-multiStep: null prevents duplicate status with StatusMessageComponent below
+                    currentStatus={multiStep && !paused ? streamingStatusToShow : null}
+                    citationMaps={effectiveCitationMaps}
+                    citationCallbacks={wrappedCallbacks}
+                    plan={messagePlan}
+                    anchored={anchoredInteractions}
+                    waiting={waitingAnchors}
+                    heldAsks={heldAsks}
+                    unanchored={looseInteractions.length > 0 ? looseInteractions : null}
+                    repliedByOther={ext.repliedByOther}
+                  />
+                  <FilesChanged files={changedFiles} onOpen={openChangedFile} />
+                  {!isStreaming ? <RunSummary run={messageRun} /> : null}
+                  {!isStreaming ? <OutsideAccess run={messageRun} /> : null}
+                </CollapsibleActivitySection>
+              </AskedPerson.Provider>
             )}
             <TurnJobs
               jobs={jobParts}
@@ -1432,6 +1446,7 @@ export const ChatResponse = React.memo(function ChatResponse({
             {!isStreaming && answerShown ? <VerificationPanel parts={effectiveParts} /> : null}
 
             {!isStreaming && searchDegraded && <SearchDegradedNote />}
+            {!isStreaming && <LimitedSourcesNote />}
             {!isStreaming && <AccessNotices notices={accessNotices} />}
 
             {/* UX-06: a typed error's one-click next step, under its words; only the newest reply offers it. */}
@@ -1583,6 +1598,9 @@ export const ChatResponse = React.memo(function ChatResponse({
   const isChatOwner = useChatStore((st) =>
     answerSlotId ? st.slots[answerSlotId]?.isOwner !== false : true,
   );
+  // Ask again re-asks the owner's own question with what they can open now: only where it can run, and only for
+  // an answer hidden from its asker; someone else's answer, or a check that could not run, has nothing to re-ask.
+  const offersAskAgain = isChatOwner && !columnMode && answerHidden?.reason === 'no_longer_accessible';
   const canEditQuestion =
     (ext.allowEditQuery ?? isChatOwner) &&
     isLastMessage &&
@@ -1612,23 +1630,33 @@ export const ChatResponse = React.memo(function ChatResponse({
   const appliedNodes = mentionedNodes(appliedFilters);
 
   // With the right column beside the chat, its Context tab lists the question's sources, so none sit under it.
-  const filterChips = !panelTakesTabs && hasAnyFilter(appliedFilters);
-  const chipsUnderQuestion = Boolean(appliedFilters && ext.showAppliedFilters !== false && filterChips) || Boolean(attachments?.length);
+  const hasAppliedChips = hasAnyFilter(appliedFilters) || hasComposerApplied(appliedFilters);
+  const filterChips = !panelTakesTabs && (hasAppliedChips || Boolean(filterExtras));
+  const showFilterChips = ext.showAppliedFilters !== false && filterChips;
+  const chipsUnderQuestion = showFilterChips || Boolean(attachments?.length);
   // A room row's note drawn between its question and its answer: a shared answer's line about its steps and sources.
   const noteUnderQuestion = Boolean(ext.headline && ext.beforeTabs && !unanswered);
   const filtersAndAttachments = (
     <>
       {/* Applied filter chips — shown when connector/KB filters were scoped on this query */}
-      {appliedFilters && ext.showAppliedFilters !== false && filterChips && (
+      {showFilterChips && !filterExtras && appliedFilters && (
         <Box style={{ marginBottom: 'var(--space-3)' }}>
           <AppliedFilters appliedFilters={appliedFilters} onOpenNode={handleNodePreview} />
         </Box>
+      )}
+      {showFilterChips && filterExtras && (
+        <Flex direction="column" gap="2" style={{ marginBottom: 'var(--space-3)' }}>
+          {appliedFilters && hasAppliedChips && (
+            <AppliedFilters appliedFilters={appliedFilters} onOpenNode={handleNodePreview} />
+          )}
+          <Flex align="center" gap="2" wrap="wrap">{filterExtras}</Flex>
+        </Flex>
       )}
 
       {/* Attachment chips — uploaded files sent with this message */}
       {attachments && attachments.length > 0 && (
         <Flex
-          align="center"
+          align="end"
           gap="2"
           style={{
             marginBottom: 'var(--space-3)',
@@ -1648,58 +1676,12 @@ export const ChatResponse = React.memo(function ChatResponse({
                 />
               );
             }
-            const openAttachment = () => handleAttachmentPreview(att);
             return (
-              <Flex
+              <AttachmentChip
                 key={att.virtualRecordId || att.recordId}
-                align="center"
-                gap="1"
-                role="button"
-                tabIndex={0}
-                title={att.recordName}
-                onClick={openAttachment}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    // Space would otherwise scroll the transcript.
-                    e.preventDefault();
-                    openAttachment();
-                  }
-                }}
-                style={{
-                  flexShrink: 0,
-                  padding: 'var(--space-1) var(--space-2)',
-                  backgroundColor: 'var(--gray-a2)',
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: 'var(--radius-1)',
-                  maxWidth: '200px',
-                  cursor: 'pointer',
-                  transition: 'background-color 0.15s',
-                }}
-                onMouseEnter={(e) => {
-                  (e.currentTarget as HTMLElement).style.backgroundColor = 'var(--gray-a4)';
-                }}
-                onMouseLeave={(e) => {
-                  (e.currentTarget as HTMLElement).style.backgroundColor = 'var(--gray-a2)';
-                }}
-              >
-                <FileIcon
-                  extension={getMimeTypeExtension(att.mimeType) || att.extension || undefined}
-                  filename={att.recordName}
-                  size={14}
-                  fallbackIcon="insert_drive_file"
-                />
-                <Text
-                  size="1"
-                  style={{
-                    color: 'var(--text-secondary)',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {att.recordName}
-                </Text>
-              </Flex>
+                attachment={att}
+                onOpen={(a) => void handleAttachmentPreview(a)}
+              />
             );
           })}
         </Flex>
@@ -1729,6 +1711,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       allowFeedback={ext.allowFeedback}
       allowFork={ext.allowFork}
       leadingActions={leadingActions}
+      room={ext.roomToolbar}
       content={speakContent}
       citationMaps={effectiveCitationMaps}
       // A /run answer is the command's exit status: no model ran, so none is named.
@@ -1780,7 +1763,11 @@ export const ChatResponse = React.memo(function ChatResponse({
           // A headline is 24 px above what follows: the tabs, or the answer under its own 16 px.
           // A room's note under the question (`beforeTabs`) sets none of its own: it stands where the answer would,
           // 24 px down and 16 on a wide row, as a copy's row has it (`copyRow`); its own 24 px is the gap under it.
-          marginBottom: wideRow && !chipsUnderQuestion
+          // A room's question is its asker's bubble: what answers it (the agent's line, the level, the text, the tabs)
+          // sits 12 under it, as close as a reply.
+          marginBottom: ext.headline && !chipsUnderQuestion
+            ? 'var(--space-3)'
+            : wideRow && !chipsUnderQuestion
             ? noteUnderQuestion
               ? 'var(--space-4)'
               : 0
@@ -1807,6 +1794,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           mentions={appliedNodes}
           withheldSources={withheldSources}
           onOpenNode={handleNodePreview}
+          extraActions={ext.questionActions}
         />
         {/* Under the question, when it was sent; an extension may draw its own line instead (a room's byline has it). */}
         {ext.questionMeta !== undefined ? (
@@ -1829,9 +1817,10 @@ export const ChatResponse = React.memo(function ChatResponse({
       {/* Tabs — hide Sources/Citations counts when the ask_user_question card
           (streaming or persisted) owns this row; those tabs reflect answer
           chunks that are suppressed. */}
-      {!unanswered && !answerHidden && !ext.hideTabs && !panelTakesTabs && (
+      {!unanswered && !answerHidden && !answerRemoved && !ext.hideTabs && !panelTakesTabs && (
         <ResponseTabs
-          spread={panelScope?.column === false}
+          // Embedded, the tabs hug their labels: spread across a frame they sit too far apart.
+          spread={panelScope?.column === false && !embedded}
           activeTab={activeTab}
           onTabChange={setActiveTab}
           idBase={tabIdBase}
@@ -1841,22 +1830,30 @@ export const ChatResponse = React.memo(function ChatResponse({
       )}
 
       {/* Tab Content */}
-      {!unanswered && !answerHidden && (
+      {!unanswered && !answerHidden && !answerRemoved && (
         !ext.hideTabs && !panelTakesTabs ? (
           <div role="tabpanel" id={responseTabIds(tabIdBase, activeTab).panel} aria-labelledby={responseTabIds(tabIdBase, activeTab).tab}>
             {renderTabContent()}
           </div>
         ) : (
           // With no tabs over it, on a wide row the answer starts 16px under the question (`.answer-lead-tight`).
-          renderTabContent(wideRow && !ext.beforeTabs ? { leadTight: true } : undefined)
+          renderTabContent(ext.headline ? { flush: true } : wideRow && !ext.beforeTabs ? { leadTight: true } : undefined)
         )
       )}
 
       {/* The answer is withheld (see `answerHidden`): say why. Lost access offers to ask again with today's access; a
           check that could not run offers to try the check again, since asking again would meet the same failure. */}
-      {!unanswered && answerHidden && (
+      {/* A removed answer has nothing left to withhold: its notice stands in its place, with Ask again for the owner. */}
+      {!unanswered && answerRemoved && (
+        <Flex mt="3">
+          <SourceRemovedNotice onAskAgain={isChatOwner && !columnMode ? askAgain : undefined} askAgainDisabled={askAgainWaits} />
+        </Flex>
+      )}
+      {!unanswered && answerHidden && !answerRemoved && (
         <Flex
           data-testid="answer-hidden"
+          // No tabs sit above the notice, so it needs its own gap from the question and its time.
+          mt="3"
           align="center"
           justify="between"
           gap="3"
@@ -1869,18 +1866,15 @@ export const ChatResponse = React.memo(function ChatResponse({
           }}
         >
           <Text size="2" color="gray">
-            {answerHidden.reason === 'access_check_unavailable'
-              ? t('chat.answerHidden.unconfirmed')
-              : t('chat.answerHidden.lost')}
+            {t(hiddenNoticeKey(answerHidden.reason, offersAskAgain))}
           </Text>
           {answerHidden.reason === 'access_check_unavailable'
             ? !columnMode && (
-                <Button size="1" variant="soft" onClick={retryAccess}>
+                <Button size="1" variant="soft" color="gray" onClick={retryAccess}>
                   {t('action.tryAgain')}
                 </Button>
               )
-            : isChatOwner &&
-              !columnMode && (
+            : offersAskAgain && (
                 <Button size="1" variant="soft" disabled={askAgainWaits} onClick={askAgain}>
                   {t('chat.answerHidden.askAgain')}
                 </Button>
@@ -1892,7 +1886,8 @@ export const ChatResponse = React.memo(function ChatResponse({
 
       {/* Message Actions (feedback, copy, regenerate, model info) */}
       {/* A stopped reply with no text has nothing to rate, copy or read aloud. */}
-      {!unanswered && !answerHidden && !columnMode && !ext.approvalCardAnswered && !ext.hideActions && activeTab === 'answer' && !(status === 'stopped' && !isStreaming && !visibleAnswer.trim()) && renderActions()}
+      {/* A removed answer has nothing to rate, copy or regenerate: the notice's Ask again is its action. */}
+      {!unanswered && !answerHidden && !answerRemoved && !columnMode && !ext.approvalCardAnswered && !ext.hideActions && activeTab === 'answer' && !(status === 'stopped' && !isStreaming && !visibleAnswer.trim()) && renderActions()}
 
       {previewDialog}
       <FolderDetailsSidebar

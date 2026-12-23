@@ -103,9 +103,12 @@ def fsck_check_args() -> list[str]:
     )
 
 
-def fetch_config(git_dir: Path, url: str, *, threads: int, ca_file: str | None = None) -> list[str]:
+def fetch_config(
+    git_dir: Path, url: str, *, threads: int, ca_file: str | None = None, resolve: Sequence[str] = (),
+) -> list[str]:
     """``-c`` pairs of a blob-by-sha fetch. No ``core.bigFileThreshold`` (git's default is kept); a pack is always
-    kept (``unpackLimit=1``) because the chunk's members are read from its index; the URL is on argv only."""
+    kept (``unpackLimit=1``) because the chunk's members are read from its index; the URL is on argv only. ``resolve``:
+    ``http.curloptResolve`` entries (``host:port:address[,address]``) that hold the connection to checked addresses."""
     pairs = [
         *fetch_config_pairs(),
         ("pack.threads", str(threads)),
@@ -115,6 +118,7 @@ def fetch_config(git_dir: Path, url: str, *, threads: int, ca_file: str | None =
     ]
     if ca_file:
         pairs.append(("http.sslCAInfo", ca_file))
+    pairs.extend(("http.curloptResolve", entry) for entry in resolve)
     require_housekeeping_off(pairs)
     return [*config_args(pairs), "-c", f"remote.origin.url={url}"]
 
@@ -135,13 +139,17 @@ def read_config(git_dir: Path) -> list[str]:
     return config_args(pairs)
 
 
-def fetch_env(home: Path, url: str, token: str | None) -> dict[str, str]:
+# The Basic user GitHub takes with an access token; a host that takes another (GitLab: ``oauth2``) says so in its ``GitHost``.
+DEFAULT_BASIC_USER: Final = "x-access-token"
+
+
+def fetch_env(home: Path, url: str, token: str | None, user: str = DEFAULT_BASIC_USER) -> dict[str, str]:
     """The environment of a fetch, built from nothing. The token is one URL-scoped header in the environment: it is on
-    no command line and in no file."""
+    no command line and in no file. ``user`` is the host's Basic user (the token is the password)."""
     env = git_env(home)
     env["GIT_NO_LAZY_FETCH"] = "1"
     if token:
-        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        basic = base64.b64encode(f"{user}:{token}".encode()).decode()
         env |= {
             "GIT_CONFIG_COUNT": "1",
             "GIT_CONFIG_KEY_0": f"http.{url}.extraHeader",
@@ -170,6 +178,10 @@ def assert_readable(git_dir: Path) -> None:
 
 
 _NOT_OUR_REF: Final = re.compile(r"not our ref ([0-9a-f]{40})")
+# The exit code ``run_git`` reports for a command that exited while something outside it still held its pipes: its output
+# is not known to be complete. Positive, so every caller's ``returncode`` check fails it and ``classify_failure`` reads it
+# as "other"; a negative code would read as a signal ("stopped").
+PIPES_HELD_EXIT: Final = 255
 
 
 def not_our_ref_sha(stderr: str) -> str | None:
@@ -362,10 +374,12 @@ async def run_git(
             kill_group(process.pid)
             await asyncio.shield(waiter)
         feeding.cancel()
-    # A straggler outside the session that still holds the pipes must not hold us.
-    done, _ = await asyncio.wait({out, tail}, timeout=grace if (stopped or stalled or straggler) else None)
+    # A straggler outside the session that still holds the pipes must not hold us. That includes a clean exit: when the
+    # exit was reaped before the first look, ``process.wait()`` returns at once while the pipes may still be open.
+    done, _ = await asyncio.wait({out, tail}, timeout=grace)
     data = out.result() if out in done else b""
     text = tail.result().text() if tail in done else ""
+    held = not (stopped or stalled) and len(done) < 2  # exited, but its output never reached its end
     for task in (out, tail):
         task.cancel()
     if stopped or stalled:
@@ -376,12 +390,16 @@ async def run_git(
         waiter.cancel()  # a straggler held the pipes: the process was reaped, nothing is left to wait for
     # it ended between two looks, having received bytes: its end is the first byte's upper bound
     if (
-        not first and progress_of is not None and not stopped and not stalled and process.returncode == 0
+        not first and progress_of is not None and not stopped and not stalled and not held and process.returncode == 0
         and await asyncio.to_thread(progress_of) != last_data
     ):
         first.append(time.monotonic() - started)
+    if held:
+        returncode = PIPES_HELD_EXIT
+    else:
+        returncode = process.returncode if process.returncode is not None else -1
     return RunResult(
-        process.returncode if process.returncode is not None else -1, data, text, stopped, stalled, process.pid, stall,
+        returncode, data, text, stopped, stalled, process.pid, stall,
         elapsed_s=time.monotonic() - started, first_progress_s=first[0] if first else None, peak_anon_bytes=peak,
         progress_bytes=max(0, (await asyncio.to_thread(progress_of) - baseline) if progress_of is not None else 0),
     )

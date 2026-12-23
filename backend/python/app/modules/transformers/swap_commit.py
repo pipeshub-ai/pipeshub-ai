@@ -36,8 +36,10 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
 )
 from app.services.graph_db.conditions import EQ, NOT_TRUE, ONE_OF, Cond
+from app.services.graph_db.interface.graph_db_provider import OWED_MARKER_FIELDS
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
+from app.services.vector_db import membership_seq
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
     RECORD_GROUP_IDS_FIELD,
@@ -47,7 +49,6 @@ from app.services.vector_db.const.const import (
 from app.services.vector_db.filters import org_for_filter
 from app.services.vector_db.membership import (
     mark_scope_stale,
-    rewrite_or_delete_virtual_record,
     sync_vector_membership,
 )
 from app.services.vector_db.models import ScrollWindowExceededError, VectorChunkPayload
@@ -116,7 +117,9 @@ class SwapCommitter:
         fence = leaving_vrid(graph, record.id, swap.old_vrid, self.logger) if scope_fields_enabled() else contextlib.nullcontext()
         async with fence:
             won = await graph.update_node_fields_if(
-                record.id, _RECORDS, {"virtualRecordId": swap.new_vrid}, conditions, unset=[PENDING_VIRTUAL_RECORD_ID],
+                record.id, _RECORDS, {"virtualRecordId": swap.new_vrid}, conditions,
+                # The record leaves the revision it was owed enrichment on: its markers go in this same statement.
+                unset=[PENDING_VIRTUAL_RECORD_ID, *sorted(OWED_MARKER_FIELDS)],
             )
         if not won:
             return await self._refused(swap)
@@ -341,8 +344,9 @@ class SwapCommitter:
         empty = {CONNECTOR_IDS_FIELD: [], RECORD_GROUP_IDS_FIELD: [], ROOT_RECORD_GROUP_IDS_FIELD: []}
         cleared_failure: Exception | None = None
         try:
-            for collection in await vs.collection_locator.all_collections(fresh=True, strict=True):
-                await db.set_payload(collection, empty, flt)
+            async with membership_seq.bump_before_write([swap.old_vrid]):
+                for collection in await vs.collection_locator.all_collections(fresh=True, strict=True):
+                    await db.set_payload(collection, empty, flt)
             await mark_scope_stale(db, vs.collection_locator, swap.old_vrid, self.logger)
         except Exception as exc:  # partway: a record that attached meanwhile may have lost its membership in the collections already cleared
             cleared_failure = exc
@@ -469,16 +473,16 @@ class SwapCommitter:
             await asyncio.sleep(keep_old_copy.grace_seconds())
             # Another record may have left the same copy since (it writes a newer mark): the copy goes only when the latest mark's grace is over.
             # A read that fails raises: the copy is left to the sweep rather than released on a mark that was not read.
-            for _ in range(10):
-                row = await self.o.graph_provider.get_document(swap.old_vrid, _MAPPING, raise_on_error=True)
-                mark = (row or {}).get(keep_old_copy.RETIRED_AT_FIELD)
-                left = (mark / 1000 + keep_old_copy.grace_seconds() - time.time()) if isinstance(mark, (int, float)) else 0
-                if left <= 0:
-                    break
-                await asyncio.sleep(left)
-            else:
-                return  # marks kept arriving: the sweep reclaims the copy once the last grace is over
-            with for_org(swap.org_id, job="swap-release"):
+            with for_org(swap.org_id, job="swap-release"):  # detached work starts without an org, and the mapping row belongs to one
+                for _ in range(10):
+                    row = await self.o.graph_provider.get_document(swap.old_vrid, _MAPPING, raise_on_error=True)
+                    mark = (row or {}).get(keep_old_copy.RETIRED_AT_FIELD)
+                    left = (mark / 1000 + keep_old_copy.grace_seconds() - time.time()) if isinstance(mark, (int, float)) else 0
+                    if left <= 0:
+                        break
+                    await asyncio.sleep(left)
+                else:
+                    return  # marks kept arriving: the sweep reclaims the copy once the last grace is over
                 await self.release_old_copy(swap, record)
         except Exception as exc:
             # The old copy has no holder, or a twin holds it: the orphan sweep (after the same grace) or that holder's own run converges.
@@ -511,10 +515,12 @@ class SwapCommitter:
     async def _release_unheld(self, org_id: str, vrid: str) -> None:
         """Points, then stored content, of a copy that no record holds (each step re-reads the holders itself), under the copy's
         guard so a duplicate cannot attach to it in between."""
-        graph, vs = self.o.graph_provider, self.o.vector_store
+        release = self.o.release_abandoned_virtual_record
+        if release is None:
+            self.logger.error("No release owner is wired, so copy %s was left for the orphan sweeper", vrid)
+            return
         async with guard_virtual_record(f"swap-release:{vrid}", org_id, vrid):
-            await rewrite_or_delete_virtual_record(vs.vector_db_service, vs.collection_locator, graph, vrid, self.logger)
-            await self.o.blob_storage.delete_storage_docs_for_vrid(org_id, vrid)
+            await release(org_id, vrid)
 
     # ------------------------------------------------------------------ failure
 

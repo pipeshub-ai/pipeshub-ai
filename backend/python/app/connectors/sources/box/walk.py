@@ -278,7 +278,7 @@ class BoxWalk:
                 outcome.append(Listed.OK)
                 return
             if marker in seen:
-                self.c.logger.error("box.walk.marker_repeated", extra={"folder_id": folder_id})
+                self.c.logger.warning("box.walk.marker_repeated", extra={"folder_id": folder_id})
                 self.c._read_complete = False
                 outcome.append(Listed.FAILED)
                 return
@@ -782,6 +782,9 @@ class BoxWalk:
         for reader in order:
             if reader not in readers and self.can_act_as(reader):
                 readers.append(reader)
+        if await self.c._copies_no_source_access():
+            # Without a licence key no collaborator is read; the processor keeps what is stored (``BoxPermissionsMixin``).
+            return AclRead.not_read_without_licence()
         last = AclRead(AclStatus.REFUSED)
         for n, reader in enumerate(readers):
             if n and not self._budget_left():
@@ -861,7 +864,7 @@ class BoxWalk:
                             self.c.connector_id, folder_id, raise_on_error=True,
                         )
                     except Exception as e:
-                        error_class.log_failure(self.c.logger, "box.walk.anchor_lookup_failed", e, include_error_text=False)
+                        error_class.log_skipped_failure(self.c.logger, "box.walk.anchor_lookup_failed", e, include_error_text=False)
                         return True
                     parents[folder_id] = stored.parent_external_record_id if stored is not None else None
                 folder_id = parents[folder_id]

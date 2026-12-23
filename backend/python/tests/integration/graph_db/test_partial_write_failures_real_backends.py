@@ -133,18 +133,21 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(300), pytest.mark.usefixtures("hard_delete_by_default")]
 
 logger = logging.getLogger("partial-write-failures-it")
 
 NEO4J_LOCK_TIMEOUT = "LockAcquisitionTimeout"
 ARANGO_CONFLICT = "1200"
+# The real check, for a test that needs retry_on_deadlock's rerun: the world fixture turns it off.
+_IS_RETRYABLE = graph_data_store_module._is_retryable
 
 
 @dataclass
@@ -203,7 +206,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         except Exception as exc:
             backend_unavailable(request.param, exc)
         cleanup.push_async_callback(graph.disconnect)
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.org_id = f"org-pw-{suffix}"
         processor.messaging_producer = MagicMock(
             send_message=AsyncMock(),
@@ -1181,11 +1184,11 @@ async def _failed_kb_move(
     causes: list[str] = []
     write = w.processor.on_records_moved
 
-    async def recording(moves: list) -> None:
+    async def recording(moves: list, **options: object) -> None:
         if before_write:
             await before_write()
         try:
-            await write(moves)
+            await write(moves, **options)
         except Exception as exc:
             causes.append(str(exc))
             raise
@@ -1305,6 +1308,58 @@ async def test_a_kb_move_into_a_folder_deleted_on_the_way_moves_nothing(world: _
         "path_of_its_file": ["Reports", "q3.pdf"],
     }
 
+
+
+async def move_into_each_other(
+    service: KnowledgeBaseService, processor: DataSourceEntitiesProcessor, kb_id: str, user_id: str, a: str, b: str
+) -> list[dict]:
+    """Move *a* into *b* and *b* into *a*; neither is written before both have passed the service's first checks."""
+    both_checked = asyncio.Barrier(2)
+    write = processor.on_records_moved
+
+    async def together(moves: list, **options: object) -> None:
+        async with asyncio.timeout(30):
+            await both_checked.wait()
+        await write(moves, **options)
+
+    processor.on_records_moved = together
+    try:
+        return await asyncio.gather(
+            service.move_record(kb_id, a, b, user_id), service.move_record(kb_id, b, a, user_id)
+        )
+    finally:
+        processor.on_records_moved = write
+
+
+async def test_two_folders_moved_into_each_other_at_once_make_no_cycle(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = world
+    # The second move's lock of the app document meets the first's. ArangoDB fails it at once with a conflict
+    # instead of waiting, and on_records_moved runs again, as in the service: the rerun sees the first move.
+    monkeypatch.setattr(graph_data_store_module, "_is_retryable", _IS_RETRYABLE)
+    kb = await _kb_tree(w)
+
+    answers = await move_into_each_other(kb.service, w.processor, kb.kb_id, kb.owner, kb.old, kb.new)
+
+    assert sorted(a.get("code", 200) for a in answers) == [200, 400], answers
+    refused = next(a for a in answers if a.get("code") == 400)
+    assert "circular reference" in refused["reason"], answers
+    # One folder is still at the root, the other in it.
+    assert sorted([await _parents(w, kb.old), await _parents(w, kb.new)]) in (
+        sorted([[kb.kb_id], [kb.old]]), sorted([[kb.kb_id], [kb.new]])
+    )
+
+
+async def test_a_name_taken_in_the_folder_while_the_move_is_under_way_is_refused(world: _World) -> None:
+    w = world
+    kb = await _kb_tree(w)
+
+    async def same_name_arrives() -> None:
+        made = await kb.service.create_nested_folder(kb.kb_id, kb.new, "Reports", kb.owner, w.org_id)
+        assert made.get("success") is True, made
+        w.ids.add(made["id"])
+
+    await _failed_kb_move(w, kb, kb.new, code=409, before_write=same_name_arrives)
+    assert await _parents(w, kb.reports) == [kb.old]
 
 
 def _in_trash(folder: str, action: str) -> str:
@@ -1465,6 +1520,22 @@ async def _add_org(w: _World) -> None:
         collection=CollectionNames.ORGS.value,
     )
     w.ids.add(w.org_id)
+
+
+async def _add_org_app(w: _World) -> None:
+    """The connector as an app the org has: an agent may attach only knowledge its org has."""
+    now = get_epoch_timestamp_in_ms()
+    await w.graph.batch_upsert_nodes(
+        [{"id": w.connector_id, "name": "Drive", "type": "Drive", "appGroup": "Google Workspace",
+          "scope": "team", "isActive": True, "orgId": w.org_id, "createdAtTimestamp": now,
+          "updatedAtTimestamp": now}],
+        collection=CollectionNames.APPS.value,
+    )
+    await w.graph.batch_create_edges(
+        [{"from_id": w.org_id, "from_collection": CollectionNames.ORGS.value, "to_id": w.connector_id,
+          "to_collection": CollectionNames.APPS.value, "createdAtTimestamp": now}],
+        collection=CollectionNames.ORG_APP_RELATION.value,
+    )
 
 
 def _holding_org(w: _World) -> contextlib.AbstractAsyncContextManager[None]:
@@ -1700,6 +1771,7 @@ async def test_a_failed_agent_create_leaves_no_agent(world: _World) -> None:
     """The agent node and its owner edge used to commit before the org's edge failed."""
     w = world
     await _add_org(w)
+    await _add_org_app(w)
     owner, _ = await _add_user(w, "owner")
     body = {"name": "Helper", "shareWithOrg": True, "knowledge": [{"connectorId": w.connector_id}]}
 

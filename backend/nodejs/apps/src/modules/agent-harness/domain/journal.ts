@@ -103,6 +103,11 @@ export interface JournalEvent extends PreparedJournalEvent {
   /** E7: the session was erased; this is the envelope's tombstone, its content is gone. */
   erased?: boolean;
   contentBytes?: number;
+  /**
+   * Moves when a deleted record's text left this event or an earlier one of its run, rewritten in place under the
+   * same seq: a reader holding the run reads it again (`RunJournalReader`). Absent: never.
+   */
+  rev?: number;
 }
 
 export interface JournalAppendResult {

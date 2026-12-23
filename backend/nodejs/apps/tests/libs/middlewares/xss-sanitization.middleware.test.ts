@@ -20,7 +20,7 @@ function createMockRequest(overrides: Record<string, any> = {}): any {
     body: {},
     params: {},
     query: {},
-    path: '/test',
+    path: '/api/v1/test',
     method: 'GET',
     ip: '127.0.0.1',
     get: sinon.stub(),
@@ -437,6 +437,32 @@ describe('XSS Sanitization Middleware', () => {
       }
     })
 
+    it('passes a license file through unchanged, and only on its install route', () => {
+      const body = { license: { license: { url: 'https://pipeshub.example', licensee: 'A & B <x>' } } }
+      const res = createMockResponse()
+      const req = createMockRequest({ path: '/api/v1/license', method: 'POST', body: structuredClone(body) })
+      const next = createMockNext()
+      xssSanitizationMiddleware(req, res, next)
+      expect(next.firstCall.args).to.have.length(0)
+      expect(req.body).to.deep.equal(body)
+
+      // The router also reaches the install handler with a trailing slash or another letter case.
+      for (const path of ['/api/v1/license/', '/API/v1/License']) {
+        const same = createMockRequest({ path, method: 'POST', body: structuredClone(body) })
+        const nextSame = createMockNext()
+        xssSanitizationMiddleware(same, res, nextSame)
+        expect(nextSame.firstCall.args).to.have.length(0)
+        expect(same.body).to.deep.equal(body)
+      }
+
+      // Anywhere else the same body is checked as usual: rewritten or refused, never passed through as sent.
+      const elsewhere = createMockRequest({ path: '/api/v1/license/other', method: 'POST', body: structuredClone(body) })
+      const nextElsewhere = createMockNext()
+      xssSanitizationMiddleware(elsewhere, res, nextElsewhere)
+      const refused = nextElsewhere.called && nextElsewhere.firstCall.args.length > 0
+      expect(refused || JSON.stringify(elsewhere.body) !== JSON.stringify(body)).to.be.true
+    })
+
     it('passes an MCP server logo through and checks the same string anywhere else', () => {
       // Base64 whose last segment reads like an event handler (`/onAb=`).
       const logo = `data:image/png;base64,iVBORw0KGgo${'A'.repeat(120_000)}/onAb=`
@@ -549,6 +575,24 @@ describe('XSS Sanitization Middleware', () => {
       const error = next.firstCall.args[0]
       expect(error).to.be.instanceOf(BadRequestError)
     })
+  })
+
+  it('leaves the search of the agents list as typed, and still checks its other query values', () => {
+    for (const search of ['<b>', 'onboarding=2026', 'a < b > c']) {
+      const req = createMockRequest({ path: '/api/v1/agents', query: { search, sort_by: 'name' } })
+      const next = createMockNext()
+      xssSanitizationMiddleware(req, createMockResponse(), next)
+      expect(next.firstCall.args, search).to.have.length(0)
+      expect(req.query).to.deep.equal({ search, sort_by: 'name' })
+    }
+    for (const [path, query] of [
+      ['/api/v1/agents', { search: 'a', sort_by: '<b>' }],
+      ['/api/v1/agents/k1/conversations', { search: '<b>' }],
+    ] as const) {
+      const next = createMockNext()
+      xssSanitizationMiddleware(createMockRequest({ path, query }), createMockResponse(), next)
+      expect(next.firstCall.args[0], path).to.be.instanceOf(BadRequestError)
+    }
   })
 
   // -----------------------------------------------------------------------
@@ -1265,6 +1309,31 @@ describe('XSS Sanitization Middleware', () => {
       )
 
       expect(resp.status).to.equal(400)
+    })
+
+    it('passes the OpenAI-compatible chat through unchanged, and only its two chat routes', async () => {
+      const sent = {
+        messages: [{ role: 'user', content: 'is 5 > 3? <script>alert(1)</script> & List<String>' }],
+      }
+      for (const path of ['/api/v1/openai/chat/completions', '/api/v1/openai/responses', '/api/v1/openai/responses/']) {
+        const { status, body } = await post(path, sent)
+        expect(status, path).to.equal(200)
+        expect(body.received, path).to.deep.equal(sent)
+      }
+      expect((await post('/api/v1/openai/files', sent)).status).to.equal(400)
+      expect((await post('/api/v1/openai/responses/x', sent)).status).to.equal(400)
+    })
+
+    it('never refuses the address of a page, and still checks everything the server answers itself', async () => {
+      const query = `?q=${encodeURIComponent('<b>Ada</b>')}`
+      for (const page of ['/', '/chat', '/login', '/oauth/authorize', '/apiary', '/versions']) {
+        expect((await fetch(`${baseUrl}${page}${query}`)).status, page).to.equal(200)
+      }
+      for (const path of ['/api/v1/users', '/API/v1/users', '/mcp', '/v1/models', '/slack/events', '/.well-known/x']) {
+        expect((await fetch(`${baseUrl}${path}${query}`)).status, path).to.equal(400)
+      }
+      // A page is only ever loaded: anything sent is checked wherever it goes.
+      expect((await post('/chat', { note: '<b>x</b>' })).status).to.equal(400)
     })
 
     it('leaves the web chat route as it was: skipped entirely', async () => {

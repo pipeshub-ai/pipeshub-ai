@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import contextlib
+import dataclasses
 import json
 import logging
 from collections.abc import AsyncGenerator, Mapping
@@ -8,7 +9,6 @@ from concurrent.futures.process import BrokenProcessPool
 from contextlib import aclosing
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar
-from uuid import uuid4
 
 from dependency_injector.wiring import inject
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -23,6 +23,7 @@ from pydantic import (
     model_validator,
 )
 
+from app import platform_events
 from app.agents.agent_loop.cancellation.policy import CancelRequester
 from app.agents.agent_loop.cancellation.registry import (
     RunCancellationRegistry,
@@ -38,7 +39,16 @@ from app.agents.agent_loop.skills.graph_store import (
 from app.agents.agent_loop.stream_bridge import run_chat_stream
 from app.agents.agent_loop.turn_log import log_turn_end
 from app.agents.chat_modes import resolve_chat_mode_policy
-from app.agents.chat_modes.policy import AgentCapabilities, resolve_agent_policy
+from app.agents.chat_modes.policy import (
+    AgentCapabilities,
+    ChatModePolicy,
+    resolve_agent_policy,
+)
+from app.agents.chat_modes.private_mode import (
+    ChatProfile,
+    chat_profile,
+    private_mode_policy,
+)
 from app.agents.chat_modes.setup import enrich_chat_identity
 from app.api.middlewares.auth import (
     connection_limit,
@@ -82,10 +92,16 @@ from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
 )
 from app.modules.retrieval.filter_schema import validate_request_filters
+from app.modules.retrieval.result_provenance import read_provenance
 from app.modules.retrieval.retrieval_service import RetrievalService
 from app.modules.retrieval.selection_scope import (
     SelectionTooLargeError,
     outside_connection,
+)
+from app.modules.retrieval.turn_filters import (
+    TURN_TIME_RANGE_KEY,
+    request_turn_time_range,
+    validate_turn_dates,
 )
 from app.modules.transformers.blob_storage import BlobStorage
 from app.modules.transformers.graphdb import GraphDBTransformer
@@ -139,7 +155,10 @@ from app.services.chat_attachments.uploads import (
     uploads_tracked,
     write_attachment_graph,
 )
-from app.services.featureflag.platform_settings import is_user_context_enabled
+from app.services.featureflag.platform_settings import (
+    PLATFORM_SETTINGS_KEY,
+    is_user_context_enabled,
+)
 from app.services.graph_db.interface.graph_db_provider import (
     ACCESS_CHECK_READ_TIMEOUT_SECONDS,
     IGraphDBProvider,
@@ -156,8 +175,11 @@ from app.services.opik_traces import erase_conversation_traces, opik_trace_store
 from app.services.org_erasure import ORG_ERASE_PAGE, erase_org_page
 from app.services.parsing.interface import ParseError
 from app.services.resource_governor.kinds import ParseKind
-from app.telemetry.event_buffer import record_event
-from app.telemetry.identity import domain_from_email
+from app.services.storage_documents import parse_upload_limit
+from app.services.vector_db.symbol_unit_kind import (
+    NOT_READY_MESSAGE as SCOPE_NOT_READY_MESSAGE,
+)
+from app.services.vector_db.symbol_unit_kind import is_backfilled as symbol_units_marked
 from app.utils.attachment_mime_types import (
     DELIMITED_MIME_TYPES,
     DOCX_MIME_TYPES,
@@ -168,20 +190,25 @@ from app.utils.attachment_mime_types import (
 )
 from app.utils.attachment_utils import is_chat_attachment, keep_accessible_attachments
 from app.utils.concurrency import gather_with_concurrency
+from app.utils.email_domain import domain_from_email
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.entity_vector_store import (  # noqa: F401 - warm_up is imported from here by query_main
     load_entity_vector_store,
     warm_up_entity_vector_store,
 )
-from app.utils.error_class import mark_error
+from app.utils.error_class import error_text, log_failure, mark_error
 from app.utils.image_utils import downscale_to_limits
 from app.utils.llm import (
     LLM_MISSING_FOR_CHAT,
     LLMNotConfiguredError,
     LLMUnavailableError,
+    ModelNotAllowedError,
     build_chat_model,
 )
+from app.utils.logging_fields import log_event
 from app.utils.streaming import create_sse_event
 from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
+from app.utils.time_ordered_id import new_time_ordered_id
 from app.utils.user_errors import EXCEL_TOO_LARGE
 from app.utils.user_lookup import (
     await_or_503,
@@ -258,6 +285,13 @@ class ChatQuery(BaseModel):
     # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
     # points); other records are searched as usual. Absent or "units": every point, as before.
     codeVectorScope: Literal["units", "summary"] | None = None
+    # The turn's date bounds on the source's own created / last-updated date ("YYYY-MM-DD" or an ISO 8601
+    # datetime with an offset): the prefetch, `search`, the timeline search and `find_records` stay inside
+    # them (`TURN_TIME_RANGE_KEY`).
+    createdAfter: str | None = Field(default=None, max_length=64)
+    createdBefore: str | None = Field(default=None, max_length=64)
+    modifiedAfter: str | None = Field(default=None, max_length=64)
+    modifiedBefore: str | None = Field(default=None, max_length=64)
     # Stop Generation: client-generated UUID identifying this run, so a
     # later `POST /chat/cancel {runId}` can target it. Absent for callers
     # that predate this field or don't need cancellation (the agent loop
@@ -284,6 +318,7 @@ class ChatQuery(BaseModel):
     _validate_reasoning_effort = field_validator("reasoningEffort")(validate_reasoning_effort)
     _validate_filters = field_validator("filters")(validate_request_filters)
     _validate_run_id = field_validator("runId")(validate_run_id)
+    _validate_turn_dates = model_validator(mode="after")(validate_turn_dates)
 
 
 class CancelRunRequest(BaseModel):
@@ -410,17 +445,32 @@ async def _build_text_blocks(file_content: bytes) -> BlocksContainer:
     return await parser.parse_to_blocks(decode_text(file_content).strip())
 
 
+async def _private_ai_mode(config_service: ConfigurationService, org_id: str | None) -> bool:
+    """Whether ``org_id`` runs a Private AI mode, for how a spreadsheet attachment is read. A mode that cannot be
+    read reads the attachment as before: nothing is sent anywhere on either path."""
+    from app.ai_mode.runtime import shared_resolver
+
+    try:
+        return (await shared_resolver(config_service).resolve_for_chat(org_id or "")).private
+    except Exception:  # the cloud reading is the safe default here
+        logger.info("chat.attachment.ai_mode_unread")
+        return False
+
+
 async def _build_excel_blocks(
     file_content: bytes,
     file_name: str,
     config_service: ConfigurationService,
+    *,
+    private: bool = False,
 ) -> BlocksContainer:
-    """Parse an XLSX file into blocks without LLM enrichment (chat upload path)."""
+    """Parse an XLSX file into blocks without LLM enrichment (chat upload path). ``private``: a Private AI mode
+    reads each sheet by its layout and its cells as shown, as indexing does."""
     from app.modules.parsers.excel.excel_parser import ExcelParser
 
     parser = ExcelParser(logger=logger, config_service=config_service)
     await asyncio.to_thread(parser.load_workbook_from_binary, file_content)
-    return await parser.create_blocks_lightweight(max_rows=_CHAT_ATTACHMENT_MAX_TABLE_ROWS)
+    return await parser.create_blocks_lightweight(max_rows=_CHAT_ATTACHMENT_MAX_TABLE_ROWS, private=private)
 
 
 async def _build_csv_blocks(
@@ -428,6 +478,8 @@ async def _build_csv_blocks(
     file_name: str,
     config_service: ConfigurationService,
     mime_type: str,
+    *,
+    private: bool = False,
 ) -> BlocksContainer:
     """Parse a CSV/TSV file into blocks without LLM enrichment, capped at max rows."""
     from app.modules.parsers.csv.csv_parser import CSVParser
@@ -438,8 +490,19 @@ async def _build_csv_blocks(
         delimiter = "\t"
     parser = CSVParser(config_service=config_service, delimiter=delimiter)
     return await parser.parse_to_blocks_lightweight(
-        file_content, max_rows=_CHAT_ATTACHMENT_MAX_TABLE_ROWS
+        file_content, max_rows=_CHAT_ATTACHMENT_MAX_TABLE_ROWS, private=private,
     )
+
+
+_FALSE_PARAM_VALUES = frozenset({"false", "0", "no", "off"})
+
+
+def send_user_info_param(request: Request) -> bool:
+    """``?sendUserInfo=`` as a bool. Query values are strings, and the prompt builders only drop the caller's
+    name, email and organisation on ``False``. Off when any value (the parameter may repeat) is a false value;
+    absent or any other value keeps the default (on)."""
+    values = request.query_params.getlist("sendUserInfo")
+    return not any(str(value).strip().lower() in _FALSE_PARAM_VALUES for value in values)
 
 
 # Dependency injection functions
@@ -464,6 +527,47 @@ async def get_config_service(request: Request) -> ConfigurationService:
 async def get_run_cancellation_registry(request: Request) -> RunCancellationRegistry:
     container: QueryAppContainer = request.app.container
     return container.run_cancellation_registry()
+
+
+async def _selected_model_key(
+    config_service: ConfigurationService, model_key: str | None, model_name: str | None,
+) -> str | None:
+    """The key of the model this turn runs, for its budget: the entry `get_llm_for_chat` builds, with the same
+    selection and fallbacks (a key, else a name, else the default; an unmatched one falls back to the first entry).
+    None reads as the default model: no selection, or none configured (which the build refuses)."""
+    if model_key is None and model_name is None:
+        # `get_model_config`'s own test for no selection: an empty name is a name that matches nothing.
+        return None
+    selected, _ = await get_model_config(config_service, model_key, model_name)
+    if isinstance(selected, list):
+        selected = selected[0] if selected else None
+    key = selected.get("modelKey") if isinstance(selected, dict) else None
+    return key if isinstance(key, str) and key else None
+
+
+def _without_disabled_search(policy: ChatModePolicy, raw_caps: object) -> ChatModePolicy:
+    """``policy`` with no knowledge search when the caller turned internal search off, in any chat mode: an
+    assistant's agent turn that an AI mode runs as a quick search keeps the capabilities it was sent with."""
+    if isinstance(raw_caps, dict) and raw_caps.get("internalSearch") is False and policy.has_knowledge:
+        return dataclasses.replace(policy, has_knowledge=False, prefetch_retrieval=False)
+    return policy
+
+
+def _turn_policy(policy: ChatModePolicy, raw_caps: object, profile: ChatProfile) -> ChatModePolicy:
+    """The chat mode a turn runs as: the AI mode's adaptation first (it may turn a mode into a workspace search),
+    then, in a Private mode, the caller's disabled internal search, which that adaptation never turns back on. Cloud
+    keeps its contract: `agentCapabilities` is an agent-mode field (`resolve_agent_policy`)."""
+    adapted = private_mode_policy(policy, profile)
+    return _without_disabled_search(adapted, raw_caps) if profile.private else adapted
+
+
+def _shaping_window(profile: ChatProfile, configured: int | None, capped: int) -> int | None:
+    """The window the agent shapes the prompt for. A Private turn always gets its capped window, set or not, so an
+    unknown local model is never shaped for the model table's default; cloud keeps the stored value (None: the
+    table's)."""
+    if profile.private:
+        return capped
+    return configured
 
 
 async def get_model_config(config_service: ConfigurationService, model_key: str | None = None, model_name: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -492,9 +596,9 @@ async def get_model_config(config_service: ConfigurationService, model_key: str 
         """Find config by modelKey"""
         return next((config for config in configs if config.get("modelKey") == key), None)
 
-    # Get initial config
+    # Get initial config. A store that cannot be reached raises (503): it is not "no model configured".
     ai_models = await config_service.get_config(
-        config_node_constants.AI_MODELS.value, use_cache=True,
+        config_node_constants.AI_MODELS.value, use_cache=True, raise_on_error=True,
     ) or {}
     llm_configs = ai_models.get("llm") or []
 
@@ -516,7 +620,7 @@ async def get_model_config(config_service: ConfigurationService, model_key: str 
     if model_key is not None:
         new_ai_models = await config_service.get_config(
             config_node_constants.AI_MODELS.value,
-            use_cache=False
+            use_cache=False, raise_on_error=True,
         ) or {}
         llm_configs = new_ai_models.get("llm") or []
         if key_config := _find_config_by_key(llm_configs, model_key):
@@ -678,6 +782,13 @@ def _attachment_too_large(file_name: str, max_bytes: int) -> str:
     return (
         f"{file_name} is larger than the {max_bytes // (1024 * 1024)} MB a file attached to a message can be. "
         "Attach a smaller file, or add it to a knowledge base."
+    )
+
+
+def _attachment_over_upload_limit(file_name: str, limit_bytes: int) -> str:
+    return (
+        f"{file_name} is larger than the {limit_bytes / (1024 * 1024):.4g} MB upload limit. "
+        "Make it smaller or split it, then attach it again."
     )
 
 
@@ -1040,6 +1151,7 @@ async def _upload_chat_attachments(
 
     now = get_epoch_timestamp_in_ms()
     tracked = await uploads_tracked(config_service)
+    upload_limit = parse_upload_limit(await config_service.get_config(PLATFORM_SETTINGS_KEY, default={}))
     uploaded_refs: list[dict[str, Any]] = []
     record_docs: list[dict[str, Any]] = []
     file_docs: list[dict[str, Any]] = []
@@ -1060,7 +1172,7 @@ async def _upload_chat_attachments(
     stored: list[tuple[str, str]] = []
     late_writes: list[asyncio.Task[Any]] = []
     # Chosen up front so the marker written before the first store write already names every id the upload writes.
-    planned = [(str(uuid4()), str(uuid4())) for _ in payload.attachments]
+    planned = [(new_time_ordered_id(), new_time_ordered_id()) for _ in payload.attachments]
     marker: UploadMarker | None = None
     try:
         for item, (record_id, virtual_record_id) in zip(payload.attachments, planned, strict=True):
@@ -1096,6 +1208,8 @@ async def _upload_chat_attachments(
                 raise HTTPException(status_code=400, detail=f"{item.fileName} is empty. Attach a file that has content.")
             if len(file_binary) > max_bytes:
                 raise HTTPException(status_code=413, detail=_attachment_too_large(item.fileName, max_bytes))
+            if len(file_binary) > upload_limit:
+                raise HTTPException(status_code=413, detail=_attachment_over_upload_limit(item.fileName, upload_limit))
             request_bytes += len(file_binary)
             if request_bytes > CHAT_ATTACHMENT_MAX_REQUEST_BYTES:
                 raise HTTPException(
@@ -1171,7 +1285,7 @@ async def _upload_chat_attachments(
                     parsed_blocks_by_record[record_id] = block_containers
                     parse_mode = "image_direct"
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "image"))
             elif is_text:
                 try:
@@ -1179,7 +1293,7 @@ async def _upload_chat_attachments(
                     parsed_blocks_by_record[record_id] = block_containers
                     parse_mode = "text"
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "text"))
             elif is_docx:
                 try:
@@ -1192,7 +1306,10 @@ async def _upload_chat_attachments(
                 parse_mode = "docling"
             elif is_spreadsheet:
                 try:
-                    block_containers = await _build_excel_blocks(file_binary, item.fileName, config_service)
+                    block_containers = await _build_excel_blocks(
+                        file_binary, item.fileName, config_service,
+                        private=await _private_ai_mode(config_service, org_id),
+                    )
                     parsed_blocks_by_record[record_id] = block_containers
                     parse_mode = "excel_lightweight"
                 except (ParseWorkerError, TimeoutError, BrokenProcessPool, MemoryError) as e:
@@ -1201,14 +1318,14 @@ async def _upload_chat_attachments(
                     logger.warning("Chat attachment %s could not be read in time: %r", item.fileName, e)
                     raise HTTPException(status_code=422, detail=_attachment_too_heavy(item.fileName)) from e
                 except ParseError as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     if e.message == EXCEL_TOO_LARGE:
                         raise HTTPException(status_code=400, detail=EXCEL_TOO_LARGE) from e
                     raise HTTPException(
                         status_code=400, detail=_attachment_unreadable(item.fileName, "spreadsheet"),
                     ) from e
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "spreadsheet"))
             elif is_presentation:
                 try:
@@ -1222,12 +1339,13 @@ async def _upload_chat_attachments(
             elif is_delimited:
                 try:
                     block_containers = await _build_csv_blocks(
-                        file_binary, item.fileName, config_service, item.mimeType
+                        file_binary, item.fileName, config_service, item.mimeType,
+                        private=await _private_ai_mode(config_service, org_id),
                     )
                     parsed_blocks_by_record[record_id] = block_containers
                     parse_mode = "csv_lightweight"
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "csv"))
             else:
                 try:
@@ -1283,7 +1401,7 @@ async def _upload_chat_attachments(
                     logger.warning("Chat attachment %s could not be read in time: %r", item.fileName, e)
                     raise HTTPException(status_code=422, detail=_attachment_too_heavy(item.fileName)) from e
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "pdf"))
             record_doc["isVLMOcrProcessed"] = needs_ocr
             record_docs.append(record_doc)
@@ -1730,7 +1848,11 @@ _RECORDS_PER_URL_LIMIT = 50
 # The access route answers within this, or says the check is unavailable. A statement limit stops
 # work a slow graph is still doing; this also ends the wait on one that stopped answering at all
 # (a paused server, a dead connection), so abandoned checks don't pile up behind the readers.
+# Node's read waits a little longer than this (`DEFAULT_CHECK_TIMEOUT_MS`), so either answer reaches it.
 RECORD_ACCESS_BUDGET_SECONDS = 5.0
+# The longest provenance may add to an answer when the caller sets no answer time: well inside the caller's own
+# read deadline, so display data never decides whether the answer arrives.
+PROVENANCE_DEFAULT_SECONDS = 0.5
 
 # One request carries every record id one read of a reader needs, up to this many: the reader and their grants are
 # resolved once, and the ids are checked a chunk at a time, a few chunks at once.
@@ -1752,6 +1874,12 @@ class KnowledgeLimitBody(BaseModel):
     records: list[str] = Field(default_factory=list, max_length=50)
 
 
+class ConnectionLimitBody(BaseModel):
+    apps: list[str] = Field(default_factory=list, max_length=500)
+    recordGroups: list[str] = Field(default_factory=list, max_length=500)
+    records: list[str] = Field(default_factory=list, max_length=500)
+
+
 class RecordAccessRequest(BaseModel):
     recordIds: list[str] = Field(default_factory=list, max_length=RECORD_ACCESS_MAX_IDS)
     # Addresses of records known only by link (a tool's reference data): readable
@@ -1760,6 +1888,14 @@ class RecordAccessRequest(BaseModel):
     # The reader's own request came with a token limited to these sources (a connected app or a personal access
     # token): what lies outside them is unreadable for this read, as for every other read by that token.
     knowledgeLimit: KnowledgeLimitBody | None = None
+    # "provenance": source dates, folder trail, Author and Last modified by of the readable records, for this viewer.
+    include: list[Literal["provenance"]] = Field(default_factory=list, max_length=1)
+    # The limit of the connected app the viewer reads through (Node's authenticated request). It only narrows the
+    # folder trails provenance shows; it never widens what is readable.
+    connectionLimit: ConnectionLimitBody | None = None
+    # With "provenance": answer within this many ms of receipt (the caller's deadline less a margin), without
+    # provenance when that is all the time allows. Without it provenance gets PROVENANCE_DEFAULT_SECONDS at most.
+    answerWithinMs: int | None = Field(default=None, ge=0, le=int(RECORD_ACCESS_BUDGET_SECONDS * 1000))
 
 
 class InactiveReaderError(Exception):
@@ -1887,6 +2023,49 @@ async def deleted_among(graph_provider: IGraphDBProvider, ids: list[str], org_id
     return deleted | set(rest)
 
 
+async def _viewer_provenance(
+    graph_provider: IGraphDBProvider, record_ids: list[str], org_id: str, viewer_id: str,
+    connection_limit: ConnectionLimitBody | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Display data for records the viewer was just found to read; it fails open to none."""
+    if not record_ids:
+        return {}
+    try:
+        from app.edition_config import user_lookup_scope
+
+        # The viewer's user in this org: a person in two orgs has a user in each, with that org's grants.
+        viewer = await get_caller_user(graph_provider, viewer_id, raise_on_error=True, **user_lookup_scope(org_id))
+    except Exception as exc:
+        log_failure(logger, "provenance.read_failed", exc, include_error_text=False, record_count=len(record_ids))
+        return {}
+    viewer_key = (viewer or {}).get("_key") or (viewer or {}).get("id")
+    if not viewer_key:
+        return {}
+    return await read_provenance(
+        record_ids, graph_provider=graph_provider, org_id=org_id, viewer_user_key=viewer_key, logger=logger,
+        connection_limit=None if connection_limit is None else connection_limit.model_dump(),
+    )
+
+
+async def _provenance_within(
+    seconds: float, graph_provider: IGraphDBProvider, record_ids: list[str], org_id: str, viewer_id: str,
+    connection_limit: ConnectionLimitBody | None,
+) -> dict[str, dict[str, Any]]:
+    """``_viewer_provenance`` within ``seconds`` (what is left of the caller's answer time). Past it the answer goes out
+    without provenance: a slow display read must not hold the access answer until Node gives up and hides it."""
+    if not record_ids:
+        return {}
+    if seconds <= 0:
+        log_event(logger, "provenance.skipped_out_of_budget", record_count=len(record_ids))
+        return {}
+    try:
+        async with asyncio.timeout(seconds):
+            return await _viewer_provenance(graph_provider, record_ids, org_id, viewer_id, connection_limit)
+    except TimeoutError:
+        log_event(logger, "provenance.skipped_out_of_budget", record_count=len(record_ids))
+        return {}
+
+
 @router.post("/chat/records/access")
 @inject
 async def check_viewer_record_access(
@@ -1907,6 +2086,8 @@ async def check_viewer_record_access(
     ids = list(dict.fromkeys(r for r in payload.recordIds if r))
     urls = list(dict.fromkeys(u for u in payload.webUrls if u))
     by_url: dict[str, list[str]] = {}
+    received = asyncio.get_running_loop().time()
+    budget_ends = received + RECORD_ACCESS_BUDGET_SECONDS
     try:
         async with asyncio.timeout(RECORD_ACCESS_BUDGET_SECONDS):
             if urls:
@@ -1939,8 +2120,26 @@ async def check_viewer_record_access(
         raise HTTPException(status_code=403, detail="The reader's account is not active") from exc
     except (TimeoutError, PermissionVerificationUnavailableError, SelectionTooLargeError) as exc:
         raise HTTPException(status_code=503, detail="Access check unavailable") from exc
+    accessible = [r for r in ids if r in readable]
+    now = asyncio.get_running_loop().time()
+    provenance_ends = min(budget_ends, (
+        received + payload.answerWithinMs / 1000 if payload.answerWithinMs is not None
+        else now + PROVENANCE_DEFAULT_SECONDS
+    ))
+    provenance = (
+        {"provenance": await _provenance_within(
+            provenance_ends - now,
+            graph_provider, accessible, org_id, viewer_id,
+            # The token's own limit narrows the folder trails too when Node named no connected app.
+            payload.connectionLimit if payload.connectionLimit is not None else (
+                None if payload.knowledgeLimit is None else ConnectionLimitBody(**payload.knowledgeLimit.model_dump())
+            ),
+        )}
+        if "provenance" in payload.include else {}
+    )
     return {
-        "accessible": [r for r in ids if r in readable],
+        **provenance,
+        "accessible": accessible,
         # Current names, only of the asked nodes the viewer may open, so a shared chat names them as they are now.
         "names": {r: readable[r] for r in ids if r in readable},
         "accessibleUrls": [
@@ -2171,6 +2370,46 @@ async def erase_artifacts(
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=action_failed("erase these artifacts")) from e
+
+
+class ArtifactRedactRequest(BaseModel):
+    """Records deleted from the org, and the runs that read them: their artifacts lose their content. Never the org."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recordIds: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(min_length=1, max_length=200)
+    runIds: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(default_factory=list, max_length=5000)
+    # The last artifact key the previous page looked at.
+    after: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+@router.post("/chat/artifacts/redact")
+@inject
+async def redact_artifacts(
+    request: Request,
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
+    config_service: ConfigurationService = Depends(get_config_service),
+    claims: Mapping[str, Any] = Depends(require_service_token(TokenScopes.CONVERSATION_ERASE)),
+) -> dict[str, Any]:
+    """One page of a record delete's artifacts: each made from a deleted record, or by a run that read one, keeps a
+    tombstone and loses its content (every version's bytes). Node calls again from ``next`` until it is null; a
+    failure answers 500 and nothing of that artifact is marked, so the retry finds it again."""
+    org_id = bound_org_id()
+    if not org_id:
+        raise HTTPException(status_code=400, detail="Service token must carry orgId")
+    payload = await _parse_body(request, ArtifactRedactRequest, "Invalid request payload")
+    try:
+        container: QueryAppContainer = request.app.container
+        report = await ArtifactEraser(
+            graph_provider,
+            BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider),
+        ).redact_records(org_id, payload.recordIds, payload.runIds, after=payload.after)
+        logger.info("artifacts.redacted artifacts=%d blobs=%d more=%s", report.artifacts, report.blobs, report.next is not None)
+        return {"artifacts": report.artifacts, "blobs": report.blobs, "next": report.next}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("remove these artifacts' content")) from e
 
 
 class OrgEraseRequest(BaseModel):
@@ -2571,6 +2810,10 @@ async def load_system_prompts(
                 for k in ("customSystemPrompt", "customSystemPromptWebSearch", "customSystemPromptAgent")
                 if k in ai_raw
             }
+    except SecretUnavailable as e:
+        # An optional customization, read for every chat: unreadable is answered with the built-in prompts, never a
+        # broken stream. Nothing here is written back.
+        logger_.warning("The custom system prompts cannot be read (%s); using the built-in prompts", e.reason)
     except Exception:
         logger_.debug("Could not load system prompts config", exc_info=True)
     return {}
@@ -2624,7 +2867,10 @@ async def _generate_chat_stream_via_agent_loop(
         except Exception as exc:
             # A turn that failed outside the agent loop (attachment check, prompts, the
             # bridge's own setup) still gets its end line; the error propagates as before.
-            log_turn_end(logger, "error", exc=exc, code=classify_exception(exc)[0], run_id=query_info.runId)
+            log_turn_end(
+                logger, "error", exc=exc, code=classify_exception(exc)[0], run_id=query_info.runId,
+                kind="chat", user=getattr(request.state, "user", None),
+            )
             raise
 
 
@@ -2656,6 +2902,14 @@ async def _stream_chat_via_agent_loop(
     user_id = user.get("userId")
     protocol = resolve_protocol(query_info.protocol, request)
 
+    # `codeVectorScope: summary` before the indexed code files are marked for it is refused, as /search is: a clear coded error frame
+    # (the non-streaming route turns it into a 422), not a search that goes on without the scope.
+    if query_info.codeVectorScope == "summary" and not await symbol_units_marked(config_service):
+        log_turn_end(logger_, "error", error_class="bad_request", code="code_vector_scope_not_ready", run_id=query_info.runId)
+        evt = frame(AGUIEventType.RUN_ERROR, message=SCOPE_NOT_READY_MESSAGE, code="code_vector_scope_not_ready")
+        yield f"event: {evt['event']}\ndata: {json.dumps(evt['data'])}\n\n"
+        return
+
     chat_extension = get_chat_extension()
     preflight = await chat_extension.preflight(
         query_info, graph_provider=graph_provider, config_service=config_service,
@@ -2669,12 +2923,16 @@ async def _stream_chat_via_agent_loop(
     # LLM init, system prompts, user/org enrichment, and the entity vector
     # store are independent of each other and all sit before the first
     # streamed byte, so they run as one wave instead of serial round trips.
-    llm_task = asyncio.ensure_future(
-        get_llm_for_chat(
+    async def _turn_model() -> tuple[ChatProfile, Any]:
+        # The AI mode first: it decides how the model is built, and a mode that cannot be decided sends nothing.
+        model_key = await _selected_model_key(config_service, query_info.modelKey, query_info.modelName)
+        profile = await chat_profile(config_service, org_id, model_key)
+        return profile, await get_llm_for_chat(
             config_service, query_info.modelKey, query_info.modelName, query_info.chatMode,
-            reasoning_effort=query_info.reasoningEffort,
+            reasoning_effort=profile.reasoning_effort(query_info.reasoningEffort),
         )
-    )
+
+    llm_task = asyncio.ensure_future(_turn_model())
     prompts_task = asyncio.ensure_future(load_system_prompts(config_service, logger_))
     user_doc_task = asyncio.ensure_future(_load_user_doc(graph_provider, user_id, org_id))
     org_doc_task = asyncio.ensure_future(_load_org_doc(graph_provider, org_id))
@@ -2691,7 +2949,7 @@ async def _stream_chat_via_agent_loop(
     ]
 
     try:
-        llm_bundle = await llm_task
+        turn_profile, llm_bundle = await llm_task
         if not llm_bundle or llm_bundle[0] is None:
             raise LLMNotConfiguredError(LLM_MISSING_FOR_CHAT)
         llm, model_config, ai_models_config = llm_bundle
@@ -2699,14 +2957,20 @@ async def _stream_chat_via_agent_loop(
         for pending in background_tasks:
             pending.cancel()
         await asyncio.gather(*background_tasks, return_exceptions=True)
-        log_turn_end(logger_, "error", exc=exc, code="llm_initialization_failed", run_id=query_info.runId)
+        log_turn_end(
+            logger_, "error", exc=exc, code="llm_initialization_failed", run_id=query_info.runId, kind="chat", user=user,
+        )
         error_code, user_message = classify_exception(exc)
         if error_code == "unknown":
             user_message = CHAT_MODEL_START_FAILED
         if protocol == "agui":
-            evt = frame(AGUIEventType.RUN_ERROR, **with_unopened_provenance(
-                {"message": user_message, "code": "llm_initialization_failed"},
-            ))
+            # A Private AI mode's refusal of the model keeps its own code (`AI_MODE_PLACEMENT_REFUSED`), as the
+            # agent route's stream does: the same request gets the same refusal.
+            refusal = getattr(exc, "code", None) if isinstance(exc, ModelNotAllowedError) else None
+            evt = frame(AGUIEventType.RUN_ERROR, **with_unopened_provenance({
+                "message": user_message,
+                "code": refusal if isinstance(refusal, str) and refusal else "llm_initialization_failed",
+            }))
             yield f"event: {evt['event']}\ndata: {json.dumps(evt['data'])}\n\n"
         else:
             yield create_sse_event("error", with_unopened_provenance({"error": user_message}))
@@ -2716,7 +2980,8 @@ async def _stream_chat_via_agent_loop(
 
     policy = resolve_chat_mode_policy(query_info.chatMode)
     is_multimodal_llm = bool(model_config.get("isMultimodal"))
-    context_length = model_config.get("contextLength") or DEFAULT_CONTEXT_LENGTH
+    context_length = turn_profile.window(model_config.get("contextLength") or DEFAULT_CONTEXT_LENGTH)
+    configured_window = _shaping_window(turn_profile, model_config.get("contextLength"), context_length)
 
     # When the request carries agentCapabilities and we're in agent mode,
     # build a capabilities-aware policy instead of the static AGENT_POLICY.
@@ -2730,6 +2995,7 @@ async def _stream_chat_via_agent_loop(
                 deep_search=bool(raw_caps.get("deepSearch", False)),
             )
             policy = resolve_agent_policy(caps)
+    policy = _turn_policy(policy, query_info.agentCapabilities, turn_profile)
 
     # strictScope rides along inside `filters` (not a separate top-level key)
     # so every downstream consumer that already forwards `filters` straight
@@ -2772,6 +3038,7 @@ async def _stream_chat_via_agent_loop(
         "enableRecordIdShortening": query_info.enableRecordIdShortening,
         "includeRetrievalContext": query_info.includeRetrievalContext,
         "keywordSearchBudget": query_info.keywordSearchBudget,
+        TURN_TIME_RANGE_KEY: request_turn_time_range(query_info),
         "codeVectorScope": query_info.codeVectorScope,
         "runId": query_info.runId,
         "aclVersion": query_info.aclVersion,
@@ -2785,7 +3052,7 @@ async def _stream_chat_via_agent_loop(
         "userId": user_id,
         "orgId": org_id,
         "userEmail": user.get("email") or "",
-        "sendUserInfo": request.query_params.get("sendUserInfo", True),
+        "sendUserInfo": send_user_info_param(request),
         "isServiceAccount": bool(user.get("isServiceAccount")),
     }
 
@@ -2809,12 +3076,13 @@ async def _stream_chat_via_agent_loop(
         org_info=org_info,
         model_name=query_info.modelName, model_key=query_info.modelKey,
         is_multimodal_llm=is_multimodal_llm, context_length=context_length,
-        configured_context_window=model_config.get("contextLength"),
+        configured_context_window=configured_window,
         llm_provider=model_config.get("provider") or "",
         system_prompts_config=system_prompts_config, protocol=protocol,
         client_name=client_name,
         cancellation_registry=cancellation_registry,
         entity_vector_store=entity_vector_store,
+        chat_profile=turn_profile,
     )) as events:
         async for event in events:
             yield event
@@ -2866,15 +3134,16 @@ async def _parse_chat_query(
     require_live_person(await get_user_or_503(graph_provider, _chat_user.get("userId"), org_id=bound_org_id()))
     _chat_email = _chat_user.get("email")
     _search_type = "web_search" if query_info.chatMode == "web_search" else "internal_search"
-    record_event("chat_session_started", {
-        "orgId": _chat_user.get("orgId"),
-        "userId": _chat_user.get("userId"),
-        "email": _chat_email,
-        "domain": domain_from_email(_chat_email),
-        "mode": query_info.chatMode,
-        "search_type": _search_type,
-        "streaming": streaming,
-    })
+    platform_events.emit(
+        "chat.session.started",
+        org_id=_chat_user.get("orgId"),
+        user_id=_chat_user.get("userId"),
+        user_email=_chat_email,
+        email_domain=domain_from_email(_chat_email),
+        chat_mode=query_info.chatMode,
+        search_type=_search_type,
+        streaming=streaming,
+    )
     return query_info, resolved
 
 

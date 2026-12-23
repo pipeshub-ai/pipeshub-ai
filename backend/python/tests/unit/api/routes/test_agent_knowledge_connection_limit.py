@@ -22,6 +22,7 @@ from app.modules.retrieval.selection_scope import (
     CONNECTION_LIMIT_TOO_LARGE_MESSAGE,
     SelectionTooLargeError,
 )
+from tests.support.ai_mode_config import resolver_ready
 
 KNOWLEDGE = [
     {"connectorId": "kb-whole", "type": "KB", "name": "Finance"},
@@ -102,7 +103,7 @@ async def _stream_with_a_limit_too_large_to_check(capabilities: dict) -> tuple[s
     graph.check_agent_permission = AsyncMock(return_value={"can_edit": False, "role": "viewer"})
     services = {
         "graph_provider": graph, "retrieval_service": MagicMock(), "reranker_service": MagicMock(),
-        "config_service": AsyncMock(), "logger": logging.getLogger("agent-knowledge-limit-test"),
+        "config_service": resolver_ready(AsyncMock()), "logger": logging.getLogger("agent-knowledge-limit-test"),
     }
     request = MagicMock()
     request.body = AsyncMock(return_value=json.dumps({"query": "q", "agentCapabilities": capabilities}).encode())

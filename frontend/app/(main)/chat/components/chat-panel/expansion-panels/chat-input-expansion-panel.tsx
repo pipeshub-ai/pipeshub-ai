@@ -51,7 +51,9 @@ export function ChatInputExpansionPanel({
 
     function handleEscape(e: KeyboardEvent) {
       // A menu or popover open inside the panel takes this Escape first, and Radix marks it handled.
-      if (e.key === 'Escape' && !e.defaultPrevented) onClose();
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      e.preventDefault();
+      onClose();
     }
 
     document.addEventListener('keydown', handleEscape);
@@ -69,7 +71,8 @@ export function ChatInputExpansionPanel({
       style={{
         height,
         minHeight,
-        maxHeight,
+        // A host page may cap it to the room it has (the embed's frame sets the variable).
+        maxHeight: maxHeight ?? 'var(--chat-input-panel-max-height, none)',
         overflow: 'hidden',
       }}
     >

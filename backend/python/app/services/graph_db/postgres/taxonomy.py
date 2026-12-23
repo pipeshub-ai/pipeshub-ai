@@ -9,6 +9,7 @@ strings. Every statement is a literal with bound parameters; a collection name i
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -49,7 +50,7 @@ _GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 _GROUP_RANK = {edge: i for i, (edge, _) in enumerate(_GROUPS)}
 # entity type -> (edge collection, node collections, how the node's org is matched, whether an edge from the node to the record counts too)
 _REACH: dict[str, tuple[str, tuple[str, ...], str, bool]] = {
-    **{t: (*_TARGETS[t], False) for t in sorted(TAXONOMY_ENTITY_TYPES | {EntityType.ORGANIZATION.value})},
+    **{t: (*_TARGETS[t], False) for t in sorted(TAXONOMY_ENTITY_TYPES | {EntityType.ORGANIZATION.value, EntityType.NAMED_ENTITY.value})},
     PERSON_ENTITY_TYPE: (_C.ENTITY_RELATIONS.value, (_C.USERS.value,), "org", True),     # record_people writes record -> user, Slack user -> record
 }
 _EDGE_MOVE_BATCH = 5000
@@ -99,11 +100,16 @@ class TaxonomyMixin(PgBase):
         keys = sorted({str(k) for k in record_keys or [] if k})
         if not keys:
             return []
+        org = current_org_id()
         edges, colls = set(TAXONOMY_EDGE_COLLECTIONS.values()), set(TAXONOMY_COLLECTIONS)
         if include_departments:
             edges.add(_DEPT_EDGE)
             colls.add(_DEPTS)
-        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_record_taxonomy_links */ SELECT e.from_id, n.coll, n.id,
+
+        async def read(tx: Tx) -> list:
+            # in a savepoint of the caller's transaction: a failed read must not abort it, a delete goes on without the links
+            async with tx.savepoint("taxonomy_links") if transaction else contextlib.nullcontext():
+                return await tx.fetch("""/* pipeshub:graph.get_record_taxonomy_links */ SELECT e.from_id, n.coll, n.id,
               n.doc->>'normalizedName' IS NOT NULL AS canonical, e.doc->>'migratedFrom' IS NOT NULL AS migrated,
               jsonb_build_object('name', n.doc->'name', 'departmentName', n.doc->'departmentName', 'extractedName', e.doc->'extractedName',
                                  'extractedNames', e.doc->'extractedNames') AS v
@@ -111,7 +117,8 @@ class TaxonomyMixin(PgBase):
             JOIN graph.nodes r ON r.org_id = e.org_id AND r.coll = 'records' AND r.id = e.from_id
             JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = e.to_coll AND n.id = e.to_id
             WHERE e.org_id = $1 AND e.coll = ANY($3::text[]) AND e.from_coll = 'records' AND e.from_id = ANY($2::text[]) AND e.to_coll = ANY($4::text[])
-            ORDER BY e.from_id, n.coll, n.id, e.coll, e.ekey""", current_org_id(), keys, sorted(edges), sorted(colls)), transaction)
+            ORDER BY e.from_id, n.coll, n.id, e.coll, e.ekey""", org, keys, sorted(edges), sorted(colls))
+        rows = await self._q(read, transaction)
         out = []
         for r in rows:
             v = _doc(r["v"])
@@ -122,7 +129,8 @@ class TaxonomyMixin(PgBase):
     # ---- reach -------------------------------------------------------------------------------------------------
     async def get_taxonomy_entity_membership(self, refs: list[dict[str, Any]], org_id: str, transaction: str | None = None) -> dict[tuple[str, str], dict[str, list[str]]]:
         """The distinct connectors and record groups of the live records of ``org_id`` that reach each entity (a person over ``entityRelations``
-        either way, an organisation of the org over one from the record); an entity no record reaches, or whose node is gone, maps to empty lists."""
+        either way, an organisation of the org over one from the record, a named entity over ``mentionsEntity``); an entity no record reaches, or whose
+        node is gone, maps to empty lists."""
         if not refs or not org_id:
             return {}
         by_type = _refs_by_type(refs, set(_REACH))

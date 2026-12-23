@@ -33,6 +33,7 @@ from app.agents.actions.util.attachment_delivery import (
     has_text,
 )
 from app.agents.actions.util.attachments import attachment_record_ids_parameter
+from app.agents.actions.util.error_log import log_upstream_error
 from app.agents.actions.util.tool_summaries import (
     args_template,
     entity_summary,
@@ -50,6 +51,7 @@ from app.sources.client.confluence.confluence import ConfluenceClient
 from app.sources.client.http.exception.exception import HttpStatusCode
 from app.sources.client.http.http_response import HTTPResponse
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from app.utils.error_class import error_text as _error_text
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
@@ -286,7 +288,7 @@ class ConfluenceDataCenter:
                 data = response.json() if response.status != HttpStatusCode.NO_CONTENT.value else {}
                 return True, json.dumps({"message": success_message, "data": data})
             except Exception as e:
-                logger.error(f"Error parsing response: {e}")
+                logger.error(f"Error parsing response: {_error_text(e)}")
                 return True, json.dumps({"message": success_message, "data": {}})
 
         error_text = ""
@@ -302,7 +304,7 @@ class ConfluenceDataCenter:
             else:
                 error_text = response.text() if hasattr(response, "text") else str(response)
         except Exception as e:
-            logger.debug(f"Error parsing error response: {e}")
+            logger.debug(f"Error parsing error response: {_error_text(e)}")
             error_text = response.text() if hasattr(response, "text") else str(response)
 
         error_response: dict[str, object] = {
@@ -315,7 +317,7 @@ class ConfluenceDataCenter:
             if guidance:
                 error_response["guidance"] = guidance
 
-        logger.error(f"HTTP error {response.status}: {error_text}")
+        log_upstream_error(logger, "confluence_data_center", response.status, error_text, getattr(response, "headers", None))
         return False, json.dumps(error_response)
 
     def _get_error_guidance(self, status_code: int) -> Optional[str]:
@@ -481,7 +483,7 @@ class ConfluenceDataCenter:
                 })
             return self._handle_response(response, "Connection validated", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error validating Confluence DC connection: {e}")
+            logger.error(f"Error validating Confluence DC connection: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -502,7 +504,7 @@ class ConfluenceDataCenter:
                 })
             return self._handle_response(response, "Current user fetched", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting current user: {e}")
+            logger.error(f"Error getting current user: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -564,7 +566,7 @@ class ConfluenceDataCenter:
                 result["note"] = f"Listed the first {max_pages * page} spaces; more may exist."
             return True, json.dumps(result)
         except Exception as e:
-            logger.error(f"Error getting spaces: {e}")
+            logger.error(f"Error getting spaces: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     async def _resolve_space_key(self, space_key: str) -> Optional[str]:
@@ -668,7 +670,7 @@ class ConfluenceDataCenter:
                 entry["url"] = url
             return True, json.dumps({"message": "Space fetched successfully", "data": entry})
         except Exception as e:
-            logger.error(f"Error getting space: {e}")
+            logger.error(f"Error getting space: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -729,7 +731,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps(result)
             return self._handle_response(response, "Pages fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting pages in space: {e}")
+            logger.error(f"Error getting pages in space: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -759,7 +761,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps({"message": "Page fetched successfully", "data": entry})
             return self._handle_response(response, "Page fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting page content: {e}")
+            logger.error(f"Error getting page content: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     def _simplify_page(self, data: dict[str, Any], site_url: Optional[str]) -> dict[str, Any]:
@@ -854,7 +856,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps({"message": "Page created successfully", "data": entry})
             return self._handle_response(response, "Page created successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error creating page: {e}")
+            logger.error(f"Error creating page: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -978,7 +980,7 @@ class ConfluenceDataCenter:
                     break  # non-conflict error — retrying won't help
             return self._handle_response(response, "Page updated successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error updating page: {e}")
+            logger.error(f"Error updating page: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1015,7 +1017,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps(result)
             return self._handle_response(response, "Child pages fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting child pages: {e}")
+            logger.error(f"Error getting child pages: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1059,7 +1061,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps(result)
             return self._handle_response(response, "Page versions fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting page versions: {e}")
+            logger.error(f"Error getting page versions: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1123,7 +1125,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps({"message": "Comment added successfully", "data": entry})
             return self._handle_response(response, "Comment added successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error commenting on page: {e}")
+            logger.error(f"Error commenting on page: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1174,7 +1176,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps(result)
             return self._handle_response(response, "Comments fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting comments: {e}")
+            logger.error(f"Error getting comments: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -1268,7 +1270,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps(payload)
             return self._handle_response(response, "Pages fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error searching pages: {e}")
+            logger.error(f"Error searching pages: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1326,7 +1328,7 @@ class ConfluenceDataCenter:
                 return True, json.dumps(payload)
             return self._handle_response(response, "Content fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error searching content: {e}")
+            logger.error(f"Error searching content: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1382,5 +1384,5 @@ class ConfluenceDataCenter:
                 "data": {"results": users, "total": len(users)},
             })
         except Exception as e:
-            logger.error(f"Error searching users: {e}")
+            logger.error(f"Error searching users: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})

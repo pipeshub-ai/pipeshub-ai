@@ -1,9 +1,10 @@
 'use client';
 
-import type { FileType, FilePreviewSource, TabConfig, PaginationVisibility } from './types';
+import type { FileType, FilePreviewSource, FilePreviewTab, TabConfig, PaginationVisibility } from './types';
 import { getMimeTypeExtension } from '@/lib/utils/file-icon-utils';
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
 import type { ProcessedError } from '@/lib/api/api-error';
+import { appLocale } from '@/lib/utils/app-locale';
 
 /**
  * Resolve the authoritative file extension to feed the preview header icon.
@@ -76,6 +77,19 @@ export function getFileType(fileName: string, _mimeType?: string): FileType {
 }
 
 /**
+ * Records that need Record details instead of File details: connector records (their web icon leaves
+ * PipesHub), non-file records, and any record with classification tags, which File details cannot show.
+ */
+export function isNonFileRecord(details?: RecordDetailsResponse | null): boolean {
+  const record = details?.record;
+  if (!record) return false;
+  const hasTags = Object.values(details?.metadata ?? {}).some(
+    (items) => Array.isArray(items) && items.some((i) => i?.name?.trim()),
+  );
+  return record.origin === 'CONNECTOR' || (!!record.recordType && record.recordType !== 'FILE') || hasTags;
+}
+
+/**
  * Get tab configuration based on source.
  *
  * The ``hideFileDetails`` option lets a specific preview invocation suppress
@@ -85,13 +99,25 @@ export function getFileType(fileName: string, _mimeType?: string): FileType {
  */
 export function getTabsForSource(
   _source: FilePreviewSource,
-  options: { hideFileDetails?: boolean } = {}
+  options: { hideFileDetails?: boolean; showRecordDetails?: boolean } = {}
 ): TabConfig[] {
-  const { hideFileDetails = false } = options;
+  const { hideFileDetails = false, showRecordDetails = false } = options;
   return [
     { id: 'preview', label: 'Preview', visible: true },
-    { id: 'file-details', label: 'File Details', visible: !hideFileDetails },
+    // Record details is a superset of File details, so it replaces it rather than repeating it.
+    { id: 'file-details', label: 'File Details', visible: !hideFileDetails && !showRecordDetails },
+    { id: 'record-details', label: 'Record details', visible: showRecordDetails },
   ];
+}
+
+/**
+ * The tab to show once the visible tabs change. Details is requested before recordDetails loads,
+ * so for a non-file record a vanished File details lands on Record details, not Preview.
+ */
+export function tabAfterTabsChange(active: FilePreviewTab, tabs: TabConfig[]): FilePreviewTab {
+  const visible = (id: FilePreviewTab) => tabs.some((t) => t.id === id && t.visible);
+  if (visible(active)) return active;
+  return active === 'file-details' && visible('record-details') ? 'record-details' : 'preview';
 }
 
 /**
@@ -149,7 +175,7 @@ export function formatFileSize(bytes: number): string {
  */
 export function formatDate(dateString: string): string {
   const date = new Date(dateString);
-  return new Intl.DateTimeFormat('en-US', {
+  return new Intl.DateTimeFormat(appLocale(), {
     year: 'numeric',
     month: 'short',
     day: 'numeric',

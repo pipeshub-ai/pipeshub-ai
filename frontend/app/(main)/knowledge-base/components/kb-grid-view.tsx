@@ -6,7 +6,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { KbNodeNameIcon } from '../utils/kb-node-name-icon';
 import { EmptyBadge } from './empty-badge';
 import { KbPaginationFooter } from './kb-pagination';
-import { ItemActionMenu } from './item-action-menu';
+import { ItemActionMenu, type ItemActionMenuProps } from './item-action-menu';
 import { useKbItemMenuExtras } from '@/config';
 import {
   getKbItemMenuActions,
@@ -14,9 +14,13 @@ import {
   getKbItemStatusLabel,
   isAllRecordDisplayRow,
   ROW_ACTION_BUTTON,
+  type KbListExtraColumns,
 } from './kb-list-view';
+
+type MenuActionList = ItemActionMenuProps['actions'];
 import { rowRevealDelay } from '../utils/row-reveal';
 import { ProgressiveBlur } from '@/app/components/ui/progressive-blur';
+import { useIndexingReasonReader } from '../hooks/use-indexing-reason-reader';
 import { formatDate, formatSize } from '@/lib/utils/formatters';
 import {
   needsCollectionContext,
@@ -61,6 +65,8 @@ interface GridCardProps {
   onMove?: (item: TableItem) => void;
   onDelete?: (item: TableItem) => void;
   onDownload?: (item: TableItem) => void;
+  /** Extra entries a build adds to the card's ⋯ menu. */
+  extraActions?: MenuActionList;
   revealIndex?: number;
 }
 
@@ -81,9 +87,12 @@ function GridCard({
   onMove,
   onDelete,
   onDownload,
+  extraActions,
   revealIndex = 0,
 }: GridCardProps) {
   const { t } = useTranslation();
+  const hubItem = isKnowledgeHubNode(item) ? item : null;
+  const reasonReader = useIndexingReasonReader(hubItem?.uploadedBy, hubItem?.reason);
   const [isHovered, setIsHovered] = useState(false);
   const canHover = useCanHover();
   const [isFocused, setIsFocused] = useState(false);
@@ -140,6 +149,15 @@ function GridCard({
     }
   }, [isEditing]);
 
+  // The rename field is gone once the edit ends: the card takes the focus back, unless it moved elsewhere.
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    if (wasEditing.current && !isEditing && document.activeElement === document.body) {
+      cardRef.current?.focus({ preventScroll: true });
+    }
+    wasEditing.current = isEditing;
+  }, [isEditing]);
+
   const startEditing = () => {
     const { baseName } = getNameParts(item.name);
     setEditValue(baseName);
@@ -187,7 +205,7 @@ function GridCard({
   const hideStatus = shouldHideIndexingStatusForHubRecord(item);
   const statusIcon = getKbItemStatusIcon(item, isFolder);
   // The card shows the short label; the reason (often a long sentence) is in the tooltip.
-  const statusLabel = statusIcon ? getKbItemStatusLabel(item, t) : '';
+  const statusLabel = statusIcon ? getKbItemStatusLabel(item, t, true, hubItem ? reasonReader : undefined) : '';
   const statusShort = statusIcon ? getKbItemStatusLabel(item, t, false) : '';
   const size = isHubNode ? item.sizeInBytes : item.size;
   // One line of facts: where it comes from (All Records), how big, when it last changed.
@@ -213,6 +231,7 @@ function GridCard({
   return (
     <Flex
       ref={cardRef}
+      data-kb-item={item.id}
       className="kb-row-in"
       direction="column"
       gap="2"
@@ -377,7 +396,7 @@ function GridCard({
             onMove,
             onDelete,
             groupPermissions,
-            extraActions: menuExtras.actions,
+            extraActions: [...(extraActions ?? []), ...menuExtras.actions],
           })}
         />
         {menuExtras.node}
@@ -511,6 +530,8 @@ interface KbGridViewProps {
   onDownload?: (item: TableItem) => void;
   /** False when no collection is open (a search at the Collections root): see `needsCollectionContext`. */
   hasCollectionContext?: boolean;
+  /** A build's extras: its ⋯ menu entries per card, and its host (a panel those entries open). */
+  extraColumns?: KbListExtraColumns | null;
 }
 
 export function KbGridView({
@@ -533,6 +554,7 @@ export function KbGridView({
   onDelete,
   onDownload,
   hasCollectionContext = true,
+  extraColumns = null,
 }: KbGridViewProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -552,7 +574,13 @@ export function KbGridView({
       >
         {showCheckbox && onSelectAll && (
           <Text as="label" size="1" style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--space-2)', marginBottom: 'var(--space-3)', color: 'var(--neutral-11)', cursor: 'pointer' }}>
-            <Checkbox size="1" checked={allSelected} onCheckedChange={onSelectAll} style={{ cursor: 'pointer' }} />
+            <Checkbox
+              size="1"
+              // "Some" when part of the page is selected; clicking it then selects the whole page
+              checked={allSelected ? true : items.some((item) => selectedItems.has(item.id)) ? 'indeterminate' : false}
+              onCheckedChange={onSelectAll}
+              style={{ cursor: 'pointer' }}
+            />
             {t('table.selectAll')}
           </Text>
         )}
@@ -584,6 +612,7 @@ export function KbGridView({
               onMove={allows(item, 'move') ? onMove : undefined}
               onDelete={allows(item, 'delete') ? onDelete : undefined}
               onDownload={onDownload}
+              extraActions={extraColumns?.menuActions?.(item)}
             />
           ))}
         </Box>

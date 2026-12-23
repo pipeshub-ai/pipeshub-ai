@@ -41,8 +41,10 @@ from app.agents.mcp import wire
 from app.agents.mcp.errors import MCPUrlBlockedError
 from app.harness.mcp_hub.ssrf import address_rule
 from app.utils.env_utils import env_bool
+from app.utils.error_class import error_text
 from app.utils.public_http import UnsafeUrlError, plan_hop
 from app.utils.url_fetcher import (
+    BlockedAddressError,
     FetchError,
     PublicTarget,
     UnresolvableHostError,
@@ -186,6 +188,9 @@ _ADDRESS_NOT_ALLOWED = {
     False: "The MCP server URL is not allowed: it must be a public http(s) URL.",
 }
 _LEFT_ORIGIN = "The MCP server redirected to a different host, which is not allowed."
+_HOST_NOT_FOUND = (
+    "The MCP server's host name couldn't be looked up. Check the server URL; if it is right, try again in a moment."
+)
 # How long a checked address is used before the name is looked up and checked again: a
 # long-lived client must follow a host that moves, and every new answer is checked.
 _RESOLVE_TTL_SECONDS = 300.0
@@ -207,13 +212,21 @@ async def assert_mcp_url_allowed(url: str, *, allow_private: bool) -> PublicTarg
         target = await asyncio.to_thread(
             resolve_public_http_target, url, block_non_global=not allow_private, allow_private=allow_private,
         )
+    except UnresolvableHostError as e:
+        # Still an `MCPUrlBlockedError`, whose callers read this cause (a proxy may resolve the name),
+        # but neither logged nor worded as a refusal: nothing was refused, the lookup failed.
+        logger.info("Outbound request to %s not sent: %s", redact_url(url), error_text(e))
+        raise MCPUrlBlockedError(_HOST_NOT_FOUND) from e
     except FetchError as e:
         raise _blocked(url, str(e), _ADDRESS_NOT_ALLOWED[allow_private]) from e
     # With MCP_HUB on (P2.8) the deployment's stricter rule too: a private address only where
     # PIPESHUB_BLOCK_PRIVATE_ADDRESSES / MCP_PRIVATE_NETWORKS allow it.
     rule = address_rule()
     if rule.pinned and (refused := next((ip for ip in target.addresses if rule.refuses(ip)), None)) is not None:
-        raise _blocked(url, f"{refused} is refused with MCP_HUB on", _ADDRESS_NOT_ALLOWED[allow_private])
+        # A refused address like the static check's: `refused_address` reads the cause to say so.
+        raise _blocked(url, f"{refused} is refused with MCP_HUB on", _ADDRESS_NOT_ALLOWED[allow_private]) from BlockedAddressError(
+            f"Blocked unsafe URL address: {refused}",
+        )
     return target
 
 
@@ -368,7 +381,10 @@ def _guarded_transport_class(lib: Any) -> type:  # noqa: ANN401
     class _GuardedTransport(lib.AsyncBaseTransport):
         """Refuses any request off `base_url`'s origin and pins the rest to the address the
         policy validated, looked up again every few minutes, through an environment proxy
-        too. A host listed in `PIPESHUB_PROXY_ALLOWED_HOSTS` goes to the proxy by name."""
+        too. A host listed in `PIPESHUB_PROXY_ALLOWED_HOSTS` goes to the proxy by name, except
+        for a client that must reach public addresses only (`public_only`, such as a personal
+        connector's): the proxy's own lookup is not checked, so that client is always pinned
+        and a name it cannot resolve here is not sent."""
 
         def __init__(
             self,
@@ -376,14 +392,16 @@ def _guarded_transport_class(lib: Any) -> type:  # noqa: ANN401
             *,
             allow_private: bool,
             inner: Optional[Any] = None,  # noqa: ANN401
+            public_only: bool = False,
         ) -> None:
             self._base_url = base_url
             self._origin = _origin(lib.URL(base_url))
-            self._allow_private = allow_private
+            self._public_only = public_only
+            self._allow_private = allow_private and not public_only
             url = lib.URL(base_url)
             proxy = _env_proxy_for(url)
             self._proxied = proxy is not None
-            self._pin = not (self._proxied and proxy_sends_name(url.host))
+            self._pin = public_only or not (self._proxied and proxy_sends_name(url.host))
             self._inner = inner or _inner_transport(lib, proxy, url)
             self._target: Optional[PublicTarget] = None
             self._resolved_at = 0.0
@@ -396,7 +414,7 @@ def _guarded_transport_class(lib: Any) -> type:  # noqa: ANN401
                     try:
                         self._target = await assert_mcp_url_allowed(self._base_url, allow_private=self._allow_private)
                     except MCPUrlBlockedError as e:
-                        if self._proxied and isinstance(e.__cause__, UnresolvableHostError):
+                        if self._proxied and not self._public_only and isinstance(e.__cause__, UnresolvableHostError):
                             raise _proxy_name_refused(self._base_url, self._origin[1]) from e.__cause__
                         raise
                     self._resolved_at = time.monotonic()

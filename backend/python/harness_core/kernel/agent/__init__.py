@@ -734,6 +734,7 @@ class Agent:
         budget = ContextBudget.for_model(
             spec.model.model, context_window=spec.model.context_window,
             reserved_prompt_tokens=count_text_tokens(system_prompt or "") + count_schema_tokens(tool_schemas),
+            reserved_output_tokens=spec.model.reserved_output_tokens,
         )
         try:
             messages = await hooks.dispatch_pre_model(
@@ -996,8 +997,9 @@ class Agent:
             # `app/agents/agent_loop/hooks/completion_gate.py`), or a nudge
             # for an empty/whitespace-only response. Same shape as the
             # truncated branch above: inject the message and `continue`
-            # instead of treating this as a successful terminal turn.
-            if post_model_ctx.recovery_message is not None:
+            # instead of treating this as a successful terminal turn. Not on the
+            # answer-only turn: no turn follows it that could answer the nudge.
+            if post_model_ctx.recovery_message is not None and not final_answer_only:
                 # On the last turn nothing replaces the reply: it stays, as the run's answer.
                 if post_model_ctx.discard_text and self._streaming and turn_index + 1 < self.max_turns:
                     await self._discard_streamed_attempt(turn_index, reasoning_open=False)

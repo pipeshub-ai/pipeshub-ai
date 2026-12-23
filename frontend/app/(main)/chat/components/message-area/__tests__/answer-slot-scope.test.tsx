@@ -60,6 +60,8 @@ vi.mock('../../../api', () => ({
 vi.mock('../../../store', () => {
   const useChatStore = (selector: (state: FakeState) => unknown) => selector(store.state);
   useChatStore.getState = () => store.state;
+  // The composer filters prune a slot's filters when the slot goes; this fake store never drops one.
+  useChatStore.subscribe = () => () => undefined;
   return { useChatStore };
 });
 // The card itself is tested on its own; here it only hands back answers.
@@ -86,6 +88,7 @@ import { McpSignInCard } from '../mcp-sign-in-card';
 import { MessageActions } from '../message-actions';
 import { ChatResponse } from '../chat-response';
 import { useCommandStore } from '@/lib/store/command-store';
+import { pickAnswerAction } from './answer-actions';
 
 const ACTIVE = 'slot-active';
 const SIDE = 'slot-side';
@@ -271,7 +274,11 @@ describe('the answer slot inside AnswerSlotContext', () => {
   it("sends feedback to the provided slot's conversation", async () => {
     inSide(<MessageActions content="An answer." messageId="a1" question="Q" isLastMessage />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Like' }));
+    pickAnswerAction('Like');
+    // The form opens once ⋯ has shut and handed back the focus, a tick after the pick.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     await act(async () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Excellent answer' }));
     });
@@ -284,10 +291,10 @@ describe('the answer slot inside AnswerSlotContext', () => {
     useCommandStore.getState().register('showRegenBar', regenerate);
 
     inSide(<MessageActions content="An answer." messageId="a1" question="Q" isLastMessage />);
-    fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
+    pickAnswerAction('Regenerate');
     cleanup();
     renderInTheme(<MessageActions content="An answer." messageId="a1" question="Q" isLastMessage />);
-    fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
+    pickAnswerAction('Regenerate');
 
     expect(regenerate.mock.calls[0][0]).toEqual({ messageId: 'a1', text: 'Q', appliedFilters: undefined, slotId: SIDE });
     expect(regenerate.mock.calls[1][0]).toEqual({ messageId: 'a1', text: 'Q', appliedFilters: undefined });

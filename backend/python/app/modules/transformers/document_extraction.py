@@ -31,6 +31,7 @@ from app.modules.parsers.code_parser.classification_policy import (
 )
 from app.modules.parsers.code_parser.models import FILLER_KINDS
 from app.modules.parsers.push_origin import record_is_push_origin
+from app.modules.pipeline.ai_mode import indexing_mode
 from app.modules.transformers.transformer import TransformContext, Transformer
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.llm_gateway.gateway import (
@@ -41,6 +42,7 @@ from app.services.llm_gateway.gateway import (
 from app.services.model_identity.errors import policy_error_from_exception
 from app.utils import error_class
 from app.utils.aimodels import INDEXING_SDK_RETRIES, coerce_message_content_to_text
+from app.utils.error_class import error_text
 from app.utils.image_utils import to_llm_image_format
 from app.utils.llm import (
     LLMNotConfiguredError,
@@ -57,9 +59,13 @@ from app.utils.user_errors import provider_error_code
 if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
 
+    from app.ai_mode.budget import EndpointBudget
     from app.config.configuration_service import ConfigurationService
 
 DEFAULT_CONTEXT_LENGTH = 128000
+# What a Private mode's prompt budget keeps free of document content: the instructions, the record header and the
+# org's departments.
+PRIVATE_PROMPT_RESERVE_TOKENS = 2000
 PROMPT_FAMILY = "document-extraction"
 CONTENT_TOKEN_RATIO = 0.85
 MAX_IMAGE_DIMENSION = 2000
@@ -235,10 +241,10 @@ def _downscale_base64_image(
         img.save(buf, format=pil_fmt, **save_kwargs)
         new_b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
 
-        logger.info("📐 Resized image from %dx%d to %dx%d for LLM", w, h, new_w, new_h)
+        logger.info("Resized image from %dx%d to %dx%d for LLM", w, h, new_w, new_h)
         return f"data:{mime};base64,{new_b64}"
     except Exception as exc:
-        logger.warning("Failed to downscale base64 image: %s", exc)
+        logger.warning("Failed to downscale base64 image: %s", error_text(exc))
         return None
 
 def _images_rejected(exc: BaseException) -> bool:
@@ -505,6 +511,20 @@ def find_code_summary_block(blocks: list[Block]) -> Optional[Block]:
     return None
 
 
+def _bounded_context(context_length: int, budget: "EndpointBudget") -> int:
+    """The context length the document is cut to: the model's, or less in a Private mode with a prompt budget, so
+    a small local model is never sent more than it can read within the call budget."""
+    if budget.max_prompt_tokens is None:
+        return context_length
+    content_tokens = max(1, budget.max_prompt_tokens - PRIVATE_PROMPT_RESERVE_TOKENS)
+    return min(context_length, int(content_tokens / CONTENT_TOKEN_RATIO))
+
+
+def _structured_timeout(budget: "EndpointBudget") -> dict[str, float]:
+    """The per-call bound of a Private mode; nothing (today's call) where the budget sets none."""
+    return {"call_timeout": budget.call_timeout_s} if budget.call_timeout_s is not None else {}
+
+
 class DocumentExtraction(Transformer):
     def __init__(
         self, logger: logging.Logger, graph_provider: IGraphDBProvider, config_service: "ConfigurationService",
@@ -526,20 +546,21 @@ class DocumentExtraction(Transformer):
                 allow_remote_image_uri=not record_is_push_origin(record),
             )
         except LLMNotConfiguredError as e:
-            self.logger.info("⏭️ Extraction skipped for record %s: %s", record.id, e)
+            self.logger.info("Extraction skipped for record %s: %s", record.id, error_text(e))
             record.semantic_metadata = None
             ctx.extraction_skip_reason = str(e)
             return
         except (ExtractionLLMError, LLMUnavailableError) as e:
             # The record is already searchable: an LLM failure fails extraction only
             # (no metadata → extractionStatus FAILED), not the record.
+            cls = extraction_error_class(e) or error_class.classify_error(e)
             error_class.log_failure(
                 self.logger, "document_extraction.failed", e, include_error_text=False,
-                error_class=extraction_error_class(e), record_id=record.id,
+                error_class=cls, level=error_class.model_key_level(cls), record_id=record.id,
             )
             record.semantic_metadata = None
             return
-        self.logger.debug("🎯 Document extraction completed successfully")
+        self.logger.debug("Document extraction completed successfully")
 
     def _prepare_content(
         self, blocks: list[Block], *, is_multimodal_llm: bool, context_length: int, allow_remote_image_uri: bool,
@@ -560,7 +581,7 @@ class DocumentExtraction(Transformer):
                     }
                     increment = count_tokens(candidate["text"])
                     if total_tokens + increment > MAX_TOKENS:
-                        self.logger.info("✂️ Content exceeds %d tokens (%d). Truncating to head.", MAX_TOKENS, total_tokens + increment)
+                        self.logger.info("Content exceeds %d tokens (%d). Truncating to head.", MAX_TOKENS, total_tokens + increment)
                         break
                     content.append(candidate)
                     total_tokens += increment
@@ -568,7 +589,7 @@ class DocumentExtraction(Transformer):
                 # Respect provider limits on images per request
                 if image_count >= MAX_IMAGES:
                     if not image_cap_logged:
-                        self.logger.info("🛑 Reached image cap of %d. Skipping additional images.", MAX_IMAGES)
+                        self.logger.info("Reached image cap of %d. Skipping additional images.", MAX_IMAGES)
                         image_cap_logged = True
                     continue
                 if is_multimodal_llm:
@@ -582,7 +603,7 @@ class DocumentExtraction(Transformer):
                         if image_data.startswith(("http://", "https://")):
                             # The provider fetches this URL itself, so pushed content never sends one.
                             if not allow_remote_image_uri:
-                                self.logger.warning("⚠️ Skipping a remote image URL for this content")
+                                self.logger.warning("Skipping a remote image URL for this content")
                                 continue
                         elif image_data.startswith(SUPPORTED_LLM_IMAGE_PREFIXES):
                             # Relabels bytes whose declared type is wrong, which providers reject.
@@ -590,17 +611,17 @@ class DocumentExtraction(Transformer):
                             if result is not None:
                                 result = _downscale_base64_image(result)
                             if result is None:
-                                self.logger.warning("⚠️ Skipping an image that can't be sent to the model (unsupported or corrupt)")
+                                self.logger.warning("Skipping an image that can't be sent to the model (unsupported or corrupt)")
                                 continue
                             image_data = result
                         elif image_data.startswith("data:image/"):
                             self.logger.warning(
-                                f"⚠️ Skipping unsupported image format for LLM: "
+                                f"Skipping unsupported image format for LLM: "
                                 f"{image_data[:80]}..."
                             )
                             continue
                         else:
-                            self.logger.warning(f"⚠️ Skipping invalid image URL format: {image_data[:100]}")
+                            self.logger.warning(f"Skipping invalid image URL format: {image_data[:100]}")
                             continue
 
                         candidate = {
@@ -628,7 +649,7 @@ class DocumentExtraction(Transformer):
                     }
                     increment = count_tokens(candidate["text"])
                     if total_tokens + increment > MAX_TOKENS:
-                        self.logger.info("✂️ Content exceeds %d tokens (%d). Truncating to head.", MAX_TOKENS, total_tokens + increment)
+                        self.logger.info("Content exceeds %d tokens (%d). Truncating to head.", MAX_TOKENS, total_tokens + increment)
                         break
                     content.append(candidate)
                     total_tokens += increment
@@ -642,7 +663,7 @@ class DocumentExtraction(Transformer):
                     }
                     increment = count_tokens(code_text)
                     if total_tokens + increment > MAX_TOKENS:
-                        self.logger.info("✂️ Content exceeds %d tokens (%d). Truncating to head.", MAX_TOKENS, total_tokens + increment)
+                        self.logger.info("Content exceeds %d tokens (%d). Truncating to head.", MAX_TOKENS, total_tokens + increment)
                         break
                     content.append(candidate)
                     total_tokens += increment
@@ -711,7 +732,7 @@ class DocumentExtraction(Transformer):
         code = await self._classify_code(blocks, block_groups, record_type)
         if code is not _NOT_CODE:
             return code
-        self.logger.debug("🎯 Extracting domain metadata (pre-fetched departments)")
+        self.logger.debug("Extracting domain metadata (pre-fetched departments)")
         return await self._classify_blocks(
             blocks,
             org_id,
@@ -733,7 +754,7 @@ class DocumentExtraction(Transformer):
         allow_remote_image_uri: bool,
     ) -> SemanticMetadata | None:
         """Extract metadata from document content, reading the org's departments."""
-        self.logger.debug("🎯 Extracting departments for org_id: %s", org_id)
+        self.logger.debug("Extracting departments for org_id: %s", org_id)
         departments = await self.graph_provider.get_departments(org_id)
         return await self._classify_blocks(
             blocks,
@@ -767,7 +788,8 @@ class DocumentExtraction(Transformer):
         llm, config = await get_llm_for_role(
             self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
         )
-        context_length = config.get("contextLength") or DEFAULT_CONTEXT_LENGTH
+        budget = (await indexing_mode(org_id, model_key=config.get("modelKey"))).budget
+        context_length = _bounded_context(config.get("contextLength") or DEFAULT_CONTEXT_LENGTH, budget)
         self.logger.debug(f"Context length: {context_length}")
         # Off the loop: PIL resizing and tiktoken on a large deck stall it for seconds.
         content = await asyncio.to_thread(
@@ -801,6 +823,7 @@ class DocumentExtraction(Transformer):
                         on_cache_rejected=lambda refused: forget_cache_params(llm, model_name, params=refused),
                         raise_call_errors=True,
                         raise_unavailable=True,
+                        **_structured_timeout(budget),
                     )
             except (NonRetryableError, LLMUnavailableError):
                 raise
@@ -833,13 +856,15 @@ class DocumentExtraction(Transformer):
             document = text_only
             parsed_response = await classify(document)
         if parsed_response is not None:
-            self.logger.debug("✅ Document classification parsed successfully")
+            self.logger.debug("Document classification parsed successfully")
             return self.to_semantic_metadata(parsed_response, departments)
         self.logger.warning(
-            "⚠️ Structured extraction failed after all attempts. Falling back to plain LLM summary."
+            "Structured extraction failed after all attempts. Falling back to plain LLM summary."
         )
         # The instructions carry the summary rules, which the fallback summary follows too.
-        fallback = await self._fallback_summary(llm, [{"type": "text", "text": instructions}, *document])
+        fallback = await self._fallback_summary(
+            llm, [{"type": "text", "text": instructions}, *document], timeout=budget.call_timeout_s
+        )
         if fallback is None:
             raise ExtractionLLMError(
                 "Document classification and the fallback summary both failed"
@@ -847,7 +872,7 @@ class DocumentExtraction(Transformer):
         return fallback
 
     async def _fallback_summary(
-        self, llm: "BaseChatModel", message_content: list[str | dict[str, Any]]
+        self, llm: "BaseChatModel", message_content: list[str | dict[str, Any]], *, timeout: float | None = None
     ) -> SemanticMetadata | None:
         """Plain LLM call to get a summary when structured extraction fails."""
         try:
@@ -873,6 +898,7 @@ class DocumentExtraction(Transformer):
                 provider=provider_key(llm),
                 call_site="classify",
                 config=get_llm_invoke_config(llm),
+                **({"timeout": timeout} if timeout is not None else {}),
             )
 
             if hasattr(response, "content"):
@@ -884,10 +910,10 @@ class DocumentExtraction(Transformer):
 
             summary_text = coerce_message_content_to_text(raw_content).strip()
             if not summary_text:
-                self.logger.error("❌ Fallback summary returned empty response")
+                self.logger.error("Fallback summary returned empty response")
                 return None
 
-            self.logger.info("✅ Fallback summary obtained successfully")
+            self.logger.info("Fallback summary obtained successfully")
             # Only the summary is known. None lists and no category tell the graph
             # writer to keep the record's existing edges instead of clearing them.
             return SemanticMetadata(summary=summary_text, categories=[])
@@ -910,7 +936,7 @@ class DocumentExtraction(Transformer):
     ) -> SemanticMetadata | None:
         if not file_types.classifies(record_name):
             return None  # indexed for search only (a .log/.cfg): no model call, on any path
-        self.logger.info("🖼️ Processing blocks for semantic metadata extraction")
+        self.logger.info("Processing blocks for semantic metadata extraction")
         code = await self._classify_code(blocks, block_groups, record_type)
         if code is not _NOT_CODE:
             return code
@@ -963,7 +989,9 @@ class DocumentExtraction(Transformer):
         llm, config = await get_llm_for_role(
             self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
         )
-        context_length = config.get("contextLength") or DEFAULT_CONTEXT_LENGTH
+        # No org argument here: the org bound to the work (the stage job, or the Extraction request).
+        budget = (await indexing_mode(model_key=config.get("modelKey"))).budget
+        context_length = _bounded_context(config.get("contextLength") or DEFAULT_CONTEXT_LENGTH, budget)
         summary_data = summary_block.data if isinstance(summary_block.data, dict) else {}
         file_path = summary_data.get("file_path") or summary_block.name or "unknown"
         language = (summary_block.code_metadata.language if summary_block.code_metadata else None) or "unknown"
@@ -988,16 +1016,17 @@ class DocumentExtraction(Transformer):
             with llm_call_site("classify"):
                 parsed = await invoke_with_structured_output_and_reflection(
                     llm, messages, CodeClassification, raise_call_errors=True, raise_unavailable=True,
+                    **_structured_timeout(budget),
                 )
         except (NonRetryableError, LLMUnavailableError):
             raise
         except Exception as e:
             raise _call_failed("Code classification", e) from e
         if parsed is not None:
-            self.logger.debug("✅ Code classification parsed successfully")
+            self.logger.debug("Code classification parsed successfully")
             return semantic_metadata_from_code(parsed)
-        self.logger.warning("⚠️ Structured code extraction failed after all attempts. Falling back to summary.")
-        fallback = await self._code_fallback_summary(llm, content)
+        self.logger.warning("Structured code extraction failed after all attempts. Falling back to summary.")
+        fallback = await self._code_fallback_summary(llm, content, timeout=budget.call_timeout_s)
         if fallback is None:
             raise ExtractionLLMError("Code classification and the fallback summary both failed")
         return fallback
@@ -1098,14 +1127,16 @@ class DocumentExtraction(Transformer):
             for section in symbol_sections if header_added else ():
                 if not add(section):
                     self.logger.info(
-                        "✂️ Code content exceeds %d tokens. Truncating symbol list.",
+                        "Code content exceeds %d tokens. Truncating symbol list.",
                         MAX_TOKENS,
                     )
                     break
 
         return "\n\n".join(sections)
 
-    async def _code_fallback_summary(self, llm: "BaseChatModel", content: str) -> SemanticMetadata | None:
+    async def _code_fallback_summary(
+        self, llm: "BaseChatModel", content: str, *, timeout: float | None = None
+    ) -> SemanticMetadata | None:
         """Plain call for a summary when structured code extraction fails.
 
         Only the rendered file is resent: the code prompt's "return the JSON object only"
@@ -1132,11 +1163,12 @@ class DocumentExtraction(Transformer):
                 provider=provider_key(llm),
                 call_site="classify",
                 config=get_llm_invoke_config(llm),
+                **({"timeout": timeout} if timeout is not None else {}),
             )
             raw_content = response.content if hasattr(response, "content") else response if isinstance(response, str) else None
             summary_text = coerce_message_content_to_text(raw_content).strip()
             if not summary_text:
-                self.logger.error("❌ Code fallback summary returned empty response")
+                self.logger.error("Code fallback summary returned empty response")
                 return None
             # Only the summary is known; a guessed role would read as one the model chose.
             return SemanticMetadata(summary=summary_text, categories=[], architecture_role="Unknown")

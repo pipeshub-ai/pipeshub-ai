@@ -20,7 +20,7 @@ import {
 /* eslint-disable @typescript-eslint/require-await -- This deterministic adapter implements the asynchronous store port without I/O. */
 import { admittedRunKind } from '../domain/run-kind';
 import type { Heads, ResolvedRunConfig } from '../../control-plane';
-import { memoryPin, MemoryPin } from '../domain/memory';
+import type { MemoryPin } from '../domain/memory';
 import type { SessionRepository } from '../domain/repository';
 import { RUN_GATES_FEATURE, type RunGates } from '../domain/run-gates';
 import {
@@ -86,7 +86,10 @@ import {
   TERMINAL_RUN_STATUSES,
   transitionEffects,
   validateCommitBatch,
-  waitForPersonMs,
+  deploymentWaitMs,
+  expiresApprovals,
+  approvalWaitExpired,
+  leftToApprovalExpiry,
   WORKER_OWNED_RUN_STATUSES,
   endsWithoutTranscript,
   heldByAnotherAttempt,
@@ -159,7 +162,10 @@ import {
   notLastAnswer,
   rootRunDocument,
   rootRunRequirements,
+  withPinnedHistory,
   durableSessionTitle,
+  earlierRunLabel,
+  pinsHistory,
 } from '../domain/admission';
 import { AgentRunDefinition } from '../domain/agent-definition';
 import {
@@ -274,6 +280,8 @@ export class InMemoryExecutionStore
   >();
   /** Plays the conversation's shares (SS2): user id to access level, by session. */
   private readonly sessionShares = new Map<string, Map<string, string>>();
+  /** Conversations open to their project (`projectVisibility: 'project'`): read by others, shared with nobody. */
+  private readonly sessionsOpenToProject = new Set<string>();
   /** Everyone a run was admitted for, by session (SS2). */
   private readonly sessionActors = new Map<string, string[]>();
   /** The person's `/compact` waiting for the session's next run (SLASH2 C2). */
@@ -339,6 +347,38 @@ export class InMemoryExecutionStore
 
   /** Admissions in flight, by receipt key. */
   private readonly admitting = new Map<string, Promise<RunAdmissionResult>>();
+
+  async releaseClaimHold(held: HarnessRun): Promise<boolean> {
+    // One writer with control: a cancel that passed its revision check cannot then write over a release.
+    return this.oneWriter(async () => this.releaseClaimHoldNow(held));
+  }
+
+  private releaseClaimHoldNow(held: HarnessRun): boolean {
+    const now = this.clock.now();
+    const run = this.runs.get(scope(held.orgId, held.runId));
+    if (
+      run?.orgId !== held.orgId ||
+      run.status !== 'queued' ||
+      run.revision !== held.revision ||
+      (run.notBefore ?? 0) <= now
+    )
+      return false;
+    run.notBefore = now;
+    // Past the admission revision: a cancel of an unchecked run at that revision no longer matches a released one.
+    run.revision += 1;
+    if (run.profile === 'dispatched') {
+      this.insertOutbox(
+        run.orgId,
+        {
+          commandId: `${run.runId}:claim-hold-released`,
+          runId: run.runId,
+          kind: 'run_ready',
+        },
+        now,
+      );
+    }
+    return true;
+  }
 
   async findAdmission(
     command: AdmissionIdentity & Pick<AdmitRunCommand, 'payloadHash'>,
@@ -442,6 +482,7 @@ export class InMemoryExecutionStore
       if (
         command.nextRunId !== undefined ||
         command.regenerate !== undefined ||
+        command.pinnedHistory !== undefined ||
         command.input.sandboxCommand !== undefined
       ) {
         throw new HarnessConflictError(
@@ -479,9 +520,17 @@ export class InMemoryExecutionStore
         ? this.compactRequests.get(sessionScope)
         : undefined;
     const input = withCompact(
-      { ...copy(command.input), previousConversations: [] },
+      {
+        ...copy(command.input),
+        // The earlier turns the host pinned, as the Mongo and PostgreSQL stores give them; otherwise none here.
+        previousConversations:
+          command.pinnedHistory !== undefined
+            ? structuredClone([...command.pinnedHistory])
+            : [],
+      },
       command.harnessMajor,
       waiting,
+      command.pinnedHistory !== undefined,
     );
     if (input.compact !== undefined) this.compactRequests.delete(sessionScope);
     const run = rootRunDocument(command, {
@@ -511,16 +560,39 @@ export class InMemoryExecutionStore
       command.visibleRuns ?? [],
     );
     if (audience !== null) run.sessionRole = audience.sessionRole;
-    const memory = memoryPin(command.memory, audience !== null);
+    if (
+      command.pinnedHistory !== undefined &&
+      (command.turnRows?.answer !== undefined ||
+        command.turnRows?.basis !== undefined)
+    ) {
+      run.turnRows = structuredClone({
+        ...(command.turnRows.answer !== undefined
+          ? { answer: command.turnRows.answer }
+          : {}),
+        ...(command.turnRows.basis !== undefined
+          ? { basis: command.turnRows.basis }
+          : {}),
+      });
+    }
+    // A chat others read is shared for memory, as the stores that keep conversations decide it (`readByOthers`).
+    const shared =
+      audience !== null ||
+      this.sessionsOpenToProject.has(sessionScope) ||
+      command.pinnedHistory !== undefined;
+    const memory =
+      (shared ? command.memory?.shared : command.memory?.personal) ?? null;
     if (memory !== null) {
       this.memories.set(scope(command.orgId, command.runId), memory);
     }
-    const requires = rootRunRequirements(
-      run,
-      command,
-      this.journalFeatures.get(sessionScope) ?? [],
-      audience,
-      memory,
+    const requires = withPinnedHistory(
+      rootRunRequirements(
+        run,
+        command,
+        this.journalFeatures.get(sessionScope) ?? [],
+        audience,
+        memory,
+      ),
+      command.pinnedHistory !== undefined,
     );
     if (requires !== undefined) run.requires = requires;
     if (command.sessionId === null) {
@@ -712,7 +784,8 @@ export class InMemoryExecutionStore
       sessionId: active.sessionId,
       actorId: command.actorId,
       runId: command.runId,
-      command: copy(command),
+      // A next turn is held, if at all, when its own admission runs.
+      command: copy({ ...command, claimHoldMs: undefined }),
       behindRunId: active.runId,
       createdAt: now,
       status: 'pending',
@@ -803,6 +876,11 @@ export class InMemoryExecutionStore
 
   unshareSession(orgId: string, sessionId: string, userId: string): void {
     this.sessionShares.get(scope(orgId, sessionId))?.delete(userId);
+  }
+
+  /** Plays opening the conversation to its project, shared with nobody: people besides its owner read it. */
+  openSessionToProject(orgId: string, sessionId: string): void {
+    this.sessionsOpenToProject.add(scope(orgId, sessionId));
   }
 
   /** The role lookup the conversation module answers, over the shares above. */
@@ -993,7 +1071,8 @@ export class InMemoryExecutionStore
       (run) =>
         (worker === undefined || missingFor(run, worker).length === 0) &&
         (order.above === undefined ||
-          (run.priorityRank ?? 0) < priorityRank(order.above)),
+          (run.priorityRank ?? priorityRank(priorityClassOf(run))) <
+            priorityRank(order.above)),
     );
     // A stable sort: within a class the due order stands, as the Mongo index's notBefore does.
     const ordered = order.floor
@@ -1292,7 +1371,7 @@ export class InMemoryExecutionStore
     run.notBefore = now;
     run.revision += 1;
     run.updatedAt = now;
-    if (unattemptedRelease(command.reason)) {
+    if (unattemptedRelease(command.reason, run.attemptFeatures ?? [])) {
       run.attempts = Math.max(0, (run.attempts ?? 0) - 1);
     }
     this.insertOutbox(
@@ -1305,6 +1384,35 @@ export class InMemoryExecutionStore
       now,
     );
     return copy(run);
+  }
+
+  async approvalWaitsDue(limit: number): Promise<HarnessRun[]> {
+    const now = this.clock.now();
+    return [...this.runs.values()]
+      .filter((run) => approvalWaitExpired(run, now))
+      .sort((left, right) => left.absoluteDeadlineAt - right.absoluteDeadlineAt)
+      .slice(0, Math.max(limit, 0))
+      .map(copy);
+  }
+
+  async heldRuns(
+    minHoldMs: number,
+    ageMs: number,
+    limit: number,
+  ): Promise<HarnessRun[]> {
+    if (limit <= 0) return [];
+    const cutoff = this.clock.now() - ageMs;
+    return [...this.runs.values()]
+      .filter(
+        (run) =>
+          run.status === 'queued' &&
+          run.attempts === 0 &&
+          (run.notBefore ?? 0) >= run.createdAt + minHoldMs &&
+          run.createdAt <= cutoff,
+      )
+      .sort((left, right) => left.createdAt - right.createdAt)
+      .slice(0, limit)
+      .map(copy);
   }
 
   async unclaimedRuns(ageMs: number, limit: number): Promise<HarnessRun[]> {
@@ -1481,7 +1589,13 @@ export class InMemoryExecutionStore
           personWaitDeadline(
             run,
             now,
-            personWaitWindowMs(run, waitForPersonMs()),
+            personWaitWindowMs(
+              run,
+              deploymentWaitMs(
+                effects.suspendedFor,
+                run.openInteractions ?? [],
+              ),
+            ),
           ),
         );
         holds = true;
@@ -1649,6 +1763,8 @@ export class InMemoryExecutionStore
       .filter(
         (run) =>
           run.actorId !== actorId &&
+          // A pinned run's label counts its own work only, never the turns its host pinned: never passed whole.
+          !pinsHistory(run) &&
           this.labels.get(scope(orgId, run.runId))?.complete === true,
       )
       .reverse()
@@ -1700,8 +1816,15 @@ export class InMemoryExecutionStore
       )
       .pop();
     return [
-      ...(latest === undefined ? [] : [labelOf(latest.runId)]),
-      ...(seen?.visible ?? []).map(labelOf),
+      ...(latest === undefined
+        ? []
+        : [earlierRunLabel(latest, labelOf(latest.runId))]),
+      ...(seen?.visible ?? []).map((runId) => {
+        const earlier = this.runs.get(scope(run.orgId, runId));
+        return earlier === undefined
+          ? labelOf(runId)
+          : earlierRunLabel(earlier, labelOf(runId));
+      }),
     ];
   }
 
@@ -1771,7 +1894,11 @@ export class InMemoryExecutionStore
       if (ids.length === 0) assertResolvable(run, '');
       for (const interactionId of ids) assertResolvable(run, interactionId);
       const resumes = RESUMABLE_RUN_STATUSES.has(run.status);
-      if (resumes && run.absoluteDeadlineAt <= now) {
+      if (
+        resumes &&
+        run.absoluteDeadlineAt <= now &&
+        !expiresApprovals(command)
+      ) {
         throw new HarnessConflictError(
           'DEADLINE_EXCEEDED',
           'Run deadline has elapsed',
@@ -2248,6 +2375,7 @@ export class InMemoryExecutionStore
       if (run.absoluteDeadlineAt > now || !IDLE_RUN_STATUSES.has(run.status)) {
         continue;
       }
+      if (leftToApprovalExpiry(run, now)) continue;
       const before = copy(run);
       const data = { reason: 'deadline_exceeded' };
       if (await this.expireFailed(run, data, now, transcripts)) {

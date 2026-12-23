@@ -143,6 +143,7 @@ export interface ConversationChatMessages {
   author_user_id: string | null;
   requested_by: string | null;
   in_reply_to: string | null;
+  content_rev: number | null;
 }
 
 export interface ConversationChatSessionMembers {
@@ -200,6 +201,7 @@ export interface ConversationChatSessions {
   failed_run_by: string | null;
   is_temporary: Generated<boolean>;
   expires_at: Date | null;
+  memory_on: boolean | null;
 }
 
 export interface ConversationCitations {
@@ -214,6 +216,13 @@ export interface ConversationCitations {
   version: Generated<number>;
   created_at: Date;
   updated_at: Date;
+}
+
+export interface ConversationRedactedRecords {
+  org_id: string;
+  id: string;
+  record_id: string;
+  at: Date;
 }
 
 export interface ConversationSemanticSearchMembers {
@@ -733,6 +742,7 @@ export interface DB {
   'conversation.chat_session_members': ConversationChatSessionMembers;
   'conversation.chat_sessions': ConversationChatSessions;
   'conversation.citations': ConversationCitations;
+  'conversation.redacted_records': ConversationRedactedRecords;
   'conversation.semantic_search_members': ConversationSemanticSearchMembers;
   'conversation.semantic_searches': ConversationSemanticSearches;
   'identity.org_auth_config': IdentityOrgAuthConfig;

@@ -6,12 +6,17 @@ import { useTranslation } from 'react-i18next';
 import { isValidEmail } from '@/lib/utils/validators';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import AuthTitleSection from '../components/auth-title-section';
-import { EmailField, PasswordField } from './form-components';
+import {
+  EmailField,
+  PasswordField,
+  ProviderButton,
+  getSamlProviderNameFromAuthProviders,
+} from './form-components';
 import GoogleSignInButton from './form-components/google-sign-in-button';
 import MicrosoftSignInButton from './form-components/microsoft-sign-in-button';
 import { useAuthActions } from '../hooks/use-auth-actions';
 import { getSafeReturnTo } from '@/lib/utils/safe-return-to';
-import type { AuthMethod } from '../api';
+import type { AuthMethod, SignInResponse } from '../api';
 import { useSearchParams } from 'next/navigation';
 import OtpSignInFlow from './otp-sign-in-flow';
 
@@ -26,6 +31,10 @@ export interface SingleProviderProps {
   onBack?: () => void;
   /** When true the AuthTitleSection (logo + heading) is not rendered. */
   hideTitle?: boolean;
+  /** The email the steps before this one were passed with; it can't be changed here. */
+  confirmedEmail?: string;
+  /** This step passed and the sign-in policy has another. */
+  onNextStep?: (response: SignInResponse, email: string) => void;
 }
 
 // ─── Component ────────────────────────────────────────────────────────────────
@@ -39,6 +48,7 @@ export interface SingleProviderProps {
  * |----------|-----------------------------------------------------------|
  * | otp      | Title → Email → Send OTP → Verify code → Sign In (same layout as email step) |
  * | password | Title → Email → Password → Forgot → Sign In              |
+ * | samlSso  | Title → SSO button                                        |
  * | google   | Title → Google button → Go Back                          |
  * | microsoft| Title → Microsoft button → Go Back                       |
  */
@@ -47,16 +57,18 @@ export default function SingleProvider({
   authProviders,
   onBack,
   hideTitle = false,
+  confirmedEmail = '',
+  onNextStep,
 }: SingleProviderProps) {
   const { t } = useTranslation();
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(confirmedEmail);
   const [password, setPassword] = useState('');
   const [emailError, setEmailError] = useState('');
   const [passwordRequiredError, setPasswordRequiredError] = useState('');
   const [providerError, setProviderError] = useState('');
   const searchParams = useSearchParams();
   const returnTo = getSafeReturnTo(searchParams.get('returnTo'));
-  const auth = useAuthActions({ email, authProviders, redirectTo: returnTo ?? undefined });
+  const auth = useAuthActions({ email, authProviders, redirectTo: returnTo ?? undefined, onNextStep });
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
 
@@ -109,7 +121,7 @@ export default function SingleProvider({
         <OtpSignInFlow
           email={email}
           onEmailChange={setEmail}
-          lockEmail={false}
+          lockEmail={!!confirmedEmail}
           onBack={onBack}
           sendLoginOtp={auth.sendLoginOtp}
           signInWithOtp={auth.signInWithOtp}
@@ -150,7 +162,8 @@ export default function SingleProvider({
                 auth.clearError();
               }}
               error={emailError}
-              autoFocus
+              readOnly={!!confirmedEmail}
+              autoFocus={!confirmedEmail}
             />
 
             <PasswordField
@@ -162,6 +175,7 @@ export default function SingleProvider({
                 auth.clearError();
               }}
               error={inlinePasswordError}
+              autoFocus={!!confirmedEmail}
               showForgotPassword
               onForgotPassword={() => {
                 if (!ensureValidEmail()) {
@@ -188,18 +202,37 @@ export default function SingleProvider({
                 disabled={!password || !email.trim() || !isValidEmail(email.trim())}
                 loading={auth.loading}
                 loadingLabel={t('auth.common.signingIn')}
-                style={{
-                  flex: 1,
-                  backgroundColor: 'var(--accent-9)',
-                  color: 'white',
-                  fontWeight: 500,
-                }}
+                style={{ flex: 1, fontWeight: 500 }}
               >
                 {t('auth.common.signIn')}
               </LoadingButton>
             </Flex>
           </Flex>
         </form>
+      </Box>
+    );
+  }
+
+  // ── SSO only ──────────────────────────────────────────────────────────────
+
+  if (method === 'samlSso') {
+    return (
+      <Box style={{ width: '100%', maxWidth: '440px' }}>
+        {!hideTitle && <AuthTitleSection />}
+
+        <Flex direction="column" gap="4">
+          <Flex gap="2">
+            <Box style={{ flex: 1 }}>
+              <ProviderButton
+                provider="sso"
+                samlProviderName={getSamlProviderNameFromAuthProviders(authProviders)}
+                onClick={auth.redirectToSSO}
+                loading={auth.ssoLoading}
+                primary
+              />
+            </Box>
+          </Flex>
+        </Flex>
       </Box>
     );
   }

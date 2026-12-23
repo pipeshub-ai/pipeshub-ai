@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, Card, Flex, IconButton, Kbd, Spinner, Text, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -40,6 +40,7 @@ interface Props {
   onSelect: (id: string | null) => void;
   onSelectEdge: (id: string) => void;
   onExpand: (id: string) => void;
+  onToggle: (id: string) => void;
   onExpandEdge: (id: string, c: EdgeCount) => void;
   onHide: (id: string) => void;
   /** No WebGL 2 here: the page offers the table instead. */
@@ -48,7 +49,7 @@ interface Props {
 }
 
 export function GraphCanvas(props: Props) {
-  const { graph, version, moving, movingFrom, selected, selectedEdge, onSelectEdge, busy, counts, edgeCounts, onSelect, onExpand, onExpandEdge, onHide, onUnsupported, apiRef } = props;
+  const { graph, version, moving, movingFrom, selected, selectedEdge, onSelectEdge, busy, counts, edgeCounts, onSelect, onExpand, onToggle, onExpandEdge, onHide, onUnsupported, apiRef } = props;
   const { t } = useTranslation();
   const { appearance } = useThemeAppearance();
   const host = useRef<HTMLDivElement>(null);
@@ -68,10 +69,10 @@ export function GraphCanvas(props: Props) {
       renderer.current?.reveal(graph.source(m.id));
     }
   }, [graph, onSelect, onSelectEdge]);
-  const handlers = useRef({ onSelect, onExpand, onSelectEdge });
+  const handlers = useRef({ onSelect, onToggle, onSelectEdge });
   useEffect(() => {
-    handlers.current = { onSelect, onExpand, onSelectEdge };
-  }, [onSelect, onExpand, onSelectEdge]);
+    handlers.current = { onSelect, onToggle, onSelectEdge };
+  }, [onSelect, onToggle, onSelectEdge]);
 
   useEffect(() => {
     if (!host.current || !supported) return undefined;
@@ -79,7 +80,7 @@ export function GraphCanvas(props: Props) {
     try {
       r.mount(host.current, {
       onSelect: (id) => { setMenu(null); handlers.current.onSelect(id); },
-      onExpand: (id) => { setMenu(null); handlers.current.onExpand(id); },
+      onToggle: (id) => { setMenu(null); handlers.current.onToggle(id); },
       onSelectEdge: (id) => { setMenu(null); handlers.current.onSelectEdge(id); },
       onContextMenu: (id, x, y) => { handlers.current.onSelect(id); setMenu({ id, x, y }); },
       onHover: (id, x, y) => setHover(id ? { id, x, y } : null),
@@ -228,7 +229,7 @@ export function GraphCanvas(props: Props) {
               </Tooltip>
             ) : null}
             <Tooltip content={<Flex direction="column" gap="1">
-              <Text size="1"><Kbd>2×click</Kbd> {t('dataExplorer.canvas.keys.expand')}</Text>
+              <Text size="1"><Kbd>2×click</Kbd> {t('dataExplorer.canvas.keys.toggle')}</Text>
               <Text size="1"><Kbd>Enter</Kbd> {t('dataExplorer.canvas.keys.expand')}</Text>
               <Text size="1"><Kbd>Del</Kbd> {t('dataExplorer.canvas.keys.hide')}</Text>
               <Text size="1"><Kbd>F</Kbd> {t('dataExplorer.canvas.keys.fit')}</Text>
@@ -345,7 +346,7 @@ function ContextMenu({ x, y, group, edgeCounts, onClose, onExpand, onExpandEdge,
     return () => window.removeEventListener('mousedown', away);
   }, [onClose]);
   return (
-    <Card ref={ref} size="1" role="menu" style={{ position: 'absolute', left: x, top: y, minWidth: 200, padding: 4, zIndex: 5, boxShadow: 'var(--shadow-4)' }}>
+    <Card ref={ref} size="1" role="menu" className="menu-in" style={{ ...({ '--menu-origin': 'top left' } as CSSProperties), position: 'absolute', left: x, top: y, minWidth: 200, padding: 4, zIndex: 5, boxShadow: 'var(--shadow-4)' }}>
       <Flex direction="column">
         <MenuItem icon="unfold_more" label={group ? t('dataExplorer.inspector.loadMore') : t('dataExplorer.inspector.expandAll')} onClick={onExpand} />
         {(edgeCounts ?? []).slice(0, 8).map((c) => (

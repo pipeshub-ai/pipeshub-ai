@@ -4,7 +4,7 @@ import React, { useEffect, useCallback, useLayoutEffect, useRef, useMemo, useSta
 import { useSearchParams, useRouter } from 'next/navigation';
 import { AssistantRuntimeProvider, useExternalStoreRuntime, useAui } from '@assistant-ui/react';
 import { DemoSuggestions, MessageList, ChatInputWrapper, SearchResultsView, ContinuePrivately, forkMode } from './components';
-import { CHAT_TOP_FADE_INSET, ChatFrameTopContext } from './components/message-area/chat-top-bar';
+import { CHAT_TOP_FADE_HEIGHT_PX, CHAT_TOP_FADE_INSET, ChatFrameTopContext } from './components/message-area/chat-top-bar';
 import { AgentNotFound } from './components/agent-not-found';
 import { useDemoDataActive, useDemoDataStatus } from '@/app/(main)/workspace/connectors/demo-data/use-demo-data';
 import { DemoDataRemovalNotice } from '@/app/(main)/workspace/connectors/demo-data/components';
@@ -13,7 +13,7 @@ import { ChatTitleBar } from './components/chat-title-bar';
 import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 import { getAgentSidebarRowMenuAccess } from './sidebar/agent-sidebar-row-access';
 import { ConversationHeaderOverlay } from '@/config';
-import { useChatStore, ctxKeyFromAgent } from '@/chat/store';
+import { useChatStore, ctxKeyFromAgent, movedSince, newProjectChatFields, whereAsked } from '@/chat/store';
 import { onLeaveChat, onNewChat } from './compare/compare-controller';
 import {
   applyConversationModelInfoToStore,
@@ -21,11 +21,12 @@ import {
   pickModelInfoFromConversationBundle,
 } from '@/chat/utils/apply-conversation-model-info';
 import { ChatSuggestion, type AppliedFilters } from '@/chat/types';
-import { appliedFiltersFromNodes, restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
+import { appliedFiltersFromNodes, opensTurn, replayComposerFilters, restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
 import { mentionMeta } from '@/chat/utils/node-mentions';
+import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 import { ChatApi } from '@/chat/api';
 import { resumeActiveDurableRunForSlot } from '@/chat/streaming';
-import { buildChatHref } from '@/chat/build-chat-url';
+import { buildChatHref, chatHrefWithProject } from '@/chat/build-chat-url';
 import {
   clearTemporaryChatPurgePending,
   clearTemporaryChatSession,
@@ -41,6 +42,7 @@ import {
   AgentsApi,
   buildAgentChatToolGroups,
   buildAgentChatMcpGroups,
+  buildAgentChatUnusableMcpServers,
   extractAgentKnowledgeDefaults,
   extractAgentKnowledgeConnectors,
   extractAgentKnowledgeCollectionRows,
@@ -55,6 +57,8 @@ import { useNotificationStore } from '@/app/(main)/notifications/store';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { useSidebarWidthStore } from '@/lib/store/sidebar-width-store';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
+import { pressable } from '@/app/components/ui/pressable';
+import { useEscapeToClose } from '@/lib/hooks/use-escape-to-close';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { Flex, Box, Text, Tooltip, IconButton, Button } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
@@ -70,18 +74,22 @@ import { BackgroundAgentsButton, BackgroundAgentsHost, useBackgroundAgentsOpen }
 import { ChatGrantsButton } from './components/chat-grants';
 import { isCommandKey } from '@/lib/utils/platform';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
+import { ComposerSkeleton, ConversationSkeletonColumn } from './components/message-area/conversation-skeleton';
 import { EmptyState } from '@/app/components/ui/empty-state';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useGitHubStars } from '@/app/components/workspace-menu/hooks/use-github-stars';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SharedReadOnlyNote, sharerName } from './components/shared-read-only-note';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { toast } from '@/lib/store/toast-store';
 import { isGoneError, isProcessedError, isTransientError } from '@/lib/api/api-error';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { useServicesHealthStore } from '@/lib/store/services-health-store';
 import { useBrand } from '@/lib/branding';
-import { CHAT_MIN_WIDTH_PX, chatContentColumnStyle, clampSplitWidth } from './constants';
+import { CHAT_MIN_WIDTH_PX, ONLY_ME_PARAM, chatContentColumnStyle, clampSplitWidth } from './constants';
+import { useChatPageOptions } from './chat-page-options';
 import { useColumnOpensPerChat } from './components/answer-panel/answer-panel-store';
+import { usePanelStart } from './components/answer-panel/panel-preference';
 import { ContextButton } from './components/answer-panel/panel-toggle';
 import { useSplitWidth } from '@/chat/hooks/use-split-width';
 import { userDisplayName } from '@/lib/utils/formatters';
@@ -94,7 +102,14 @@ import {
 } from '@/lib/store/feature-flags-store';
 import { ApiToolsetsApi } from '@/app/(main)/workspace/api-toolsets/api';
 import { buildApiActionGroups } from '@/chat/tool-groups';
-import { useProjectDetail } from '@/chat/hooks/use-project-detail';
+import { useOpenProjectDetail } from '@/chat/hooks/use-project-detail';
+import { continueOpenAsChat, currentOpenSeq, expectAddress, useOpenEndsOnLeave } from '@/chat/chat-open';
+import {
+  projectIdOf,
+  useConfirmChatProject,
+  useOpenInProject,
+  useShownProject,
+} from '@/chat/hooks/use-open-in-project';
 import { useProjectScopeHydration } from '@/chat/hooks/use-project-scope-hydration';
 import { useRemoteRunPoll } from '@/chat/hooks/use-remote-run-poll';
 import { useLoadRetry } from '@/chat/hooks/use-load-retry';
@@ -105,6 +120,10 @@ import { engineKinds } from '@/chat/sandbox-commands';
 import { agentGatesOf } from '@/app/(main)/agents/agent-gates';
 import { chatPreviewProps } from './preview-props';
 import { scheduleOriginOf } from './schedule-origin';
+import { useSetupChat } from './setup-chat/use-setup-chat';
+import { SetupConversation } from './setup-chat/setup-conversation';
+import { SetupStepCard } from './setup-chat/setup-step-card';
+import { MemberWelcome } from './member-welcome';
 
 /** Empties the agent fields the chat page fills from the agent detail. */
 function clearAgentContext(): void {
@@ -228,24 +247,48 @@ function ChatFooterLinks() {
 const CHAT_PANEL_LS_KEY = 'chat-split-panel-width-px';
 const CHAT_PANEL_MIN_PX = CHAT_MIN_WIDTH_PX;
 const CHAT_PANEL_DEFAULT_PX = 420;
+/** What the job panel reads in the embed, whose frame URL is not the chat's. */
+const NO_URL_PARAMS = new URLSearchParams();
+
+/** The text of a cached user row. */
+const rowText = (msg: { content?: unknown }): string | undefined => {
+  const part = Array.isArray(msg.content) ? (msg.content as Array<{ type?: string; text?: string }>).find((p) => p.type === 'text') : null;
+  return typeof msg.content === 'string' ? msg.content : part?.text;
+};
 
 function ChatContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const { t } = useTranslation();
-  const conversationId = searchParams.get('conversationId');
-  const rawAgentParam = searchParams.get('agentId');
+  const { embedded, viewerName } = useChatPageOptions();
+  // Embedded, the frame's address carries no chat, agent or project: each is ignored.
+  const conversationId = embedded ? null : searchParams.get('conversationId');
+  const rawAgentParam = embedded ? null : searchParams.get('agentId');
   const agentId = rawAgentParam?.trim() ? rawAgentParam : null;
   /** The agent in the link does not exist or is not the person's to open. */
   const [agentGone, setAgentGone] = useState(false);
+  /** The address's agent when the server refused it to this person (a 403 or 404), for the `newChat` command. */
+  const refusedAgentIdRef = useRef<string | null>(null);
   const projectsEnabled = useFeatureFlagsStore(selectProjectsEnabled);
   const continuePrivatelyServed = useFeatureFlagsStore(selectContinuePrivatelyEnabled);
   const apiActionsEnabled = useFeatureFlagsStore(selectApiToolsetsEnabled);
   // A thread can't be scoped to both an agent and a project — agentId wins.
   // When the feature flag is off, projectId is always null so the UI degrades
   // to a normal chat without project context.
-  const rawProjectParam = searchParams.get('projectId');
-  const projectId = !agentId && projectsEnabled && rawProjectParam?.trim() ? rawProjectParam : null;
+  const rawProjectParam = embedded ? null : searchParams.get('projectId');
+  const addressProjectId = !agentId && projectsEnabled && rawProjectParam?.trim() ? rawProjectParam : null;
+  // The project whose view shows: with a chat open, only once the chat is known to be in it and it loads for this
+  // person. Everything below that draws or scopes the project reads this, not the address. While this open waits for
+  // either answer, the chat's messages are not drawn: the page shows its loader.
+  const { projectId, waiting: shownWaiting } = useShownProject(conversationId, addressProjectId);
+  // Before the flags load (a full page load from a notice), a chat link naming a project waits too, not in the plain view.
+  const flagsPending = useFeatureFlagsStore((s) => s.flags === null);
+  const projectViewWaiting = shownWaiting || (flagsPending && !agentId && Boolean(conversationId && rawProjectParam?.trim()));
+  // Read when the chat's history answers (see the history load).
+  const addressProjectIdRef = useRef(addressProjectId);
+  useEffect(() => {
+    addressProjectIdRef.current = addressProjectId;
+  }, [addressProjectId]);
 
   const aui = useAui();
   useHydrateUnreadConversations();
@@ -259,6 +302,8 @@ function ChatContent() {
   const panelPreview = useLingeringValue(previewMode === 'panel' ? previewFile : null);
   const setPreviewMode = useChatStore((s) => s.setPreviewMode);
   const clearPreview = useChatStore((s) => s.clearPreview);
+  // The slide-over ('panel') is a dialog, which closes on Escape by itself.
+  useEscapeToClose(previewFile !== null && previewMode !== 'panel', clearPreview);
 
   // Nav sidebar collapse state — used to show the expand button when collapsed
   const isNavCollapsed = useSidebarWidthStore((s) => s.isNavCollapsed);
@@ -291,6 +336,7 @@ function ChatContent() {
     const slot = s.activeSlotId ? s.slots[s.activeSlotId] : undefined;
     return Boolean(slot?.failedLoad && slot.isInitialized && !slot.hasLoaded && slot.messages.length === 0 && !slot.isStreaming);
   });
+  const activeSlotLoadBusy = useChatStore((s) => (s.activeSlotId ? s.slots[s.activeSlotId]?.failedLoad?.busy === true : false));
   const activeSlotIsStreaming = useChatStore((s) =>
     s.activeSlotId ? s.slots[s.activeSlotId]?.isStreaming ?? false : false
   );
@@ -314,8 +360,10 @@ function ChatContent() {
   );
   const conversationAccess = chatSlots.useChatAccess(activeSlotId);
   chatSlots.usePageEffects(activeSlotId);
-  // The column beside the chat starts shut in every chat, and again on coming back to one.
+  // The column beside the chat starts afresh in every chat, and again on coming back to one: shut, unless the
+  // reader's setting opens it or it opens once to introduce itself.
   useColumnOpensPerChat(activeSlotId);
+  usePanelStart(activeSlotId);
   const activeSlotConversationModelInfo = useChatStore((s) =>
     s.activeSlotId ? s.slots[s.activeSlotId]?.conversationModelInfo : undefined
   );
@@ -371,6 +419,9 @@ function ChatContent() {
           : null;
       const rawAgentInUrl = urlParams?.get('agentId');
       const agentIdInUrl = rawAgentInUrl?.trim() ? rawAgentInUrl : null;
+      // A chat shared with someone may belong to an agent they can't open: that agent's new chat could only fail,
+      // so New chat opens a plain one. A transient failure keeps the agent.
+      const agentRefused = agentIdInUrl !== null && agentIdInUrl === refusedAgentIdRef.current;
       const rawProjectInUrl = urlParams?.get('projectId');
       const projectIdInUrl = !agentIdInUrl && rawProjectInUrl?.trim() ? rawProjectInUrl : null;
 
@@ -386,9 +437,11 @@ function ChatContent() {
 
       // 1. Detach visible thread only — background streams keep running (parallel chats)
       store.clearActiveSlot();
+      // Embedded, the address is the frame's own and stays as it is.
+      if (embedded) return;
 
       // 2–3. Sync URL: stay on agent/project new-chat when scoped, else main home
-      if (agentIdInUrl) {
+      if (agentIdInUrl && !agentRefused) {
         const href = buildChatHref({ agentId: agentIdInUrl });
         window.history.replaceState(null, '', href);
         router.replace(href);
@@ -412,6 +465,8 @@ function ChatContent() {
     // Global keyboard shortcuts
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isCommandKey(e)) return;
+      // Another dialog is open: nothing may open over it or change behind it.
+      if (document.querySelector('.rt-BaseDialogContent[data-state="open"]:not(.cmdk-dialog)')) return;
 
       // ⌘+Shift+K → New Chat
       if (e.shiftKey && e.key.toLowerCase() === 'k') {
@@ -422,8 +477,8 @@ function ChatContent() {
         return;
       }
 
-      // ⌘+K → Open/close command palette
-      if (!e.shiftKey && e.key.toLowerCase() === 'k') {
+      // ⌘+K → Open/close command palette (chat search over the history, which an embed has not)
+      if (!e.shiftKey && e.key.toLowerCase() === 'k' && !embedded) {
         e.preventDefault();
         setPaletteQuery('');
         setIsCommandPaletteOpen((prev) => !prev);
@@ -443,7 +498,7 @@ function ChatContent() {
       unregister('openCommandPalette');
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [router]);
+  }, [router, embedded]);
 
   // Populate agent side-effects (tools, display name) from the shared agent
   // detail. Models for the composer are loaded by `ChatInputWrapper`.
@@ -452,6 +507,9 @@ function ChatContent() {
     unavailable: agentUnavailable,
     error: agentDetailError,
   } = useAgentDetail(agentId);
+  useEffect(() => {
+    refusedAgentIdRef.current = agentUnavailable && isGoneError(agentDetailError) ? agentId : null;
+  }, [agentId, agentUnavailable, agentDetailError]);
 
   // Opening an existing chat: a chat shared with the user may belong to an agent they cannot
   // open, and the chat itself loads without it, so only a new agent chat reports the failure.
@@ -509,6 +567,7 @@ function ChatContent() {
           toolCatalogFullNames: [...toolFullNames, ...apiActionGroups.flatMap((g) => g.fullNames)],
           toolGroups: [...buildAgentChatToolGroups(agent), ...apiActionGroups],
           mcpGroups: buildAgentChatMcpGroups(agent),
+          unusableMcpServers: buildAgentChatUnusableMcpServers(agent),
           connectors,
           kbIds,
           knowledgeCollectionRows: collectionRows,
@@ -533,21 +592,21 @@ function ChatContent() {
           const freshStore = useChatStore.getState();
           const existing = freshStore.getSlotByConvId(conversationId, { forAgentId: agentId });
           if (existing?.slot.isInitialized) {
-            const lastWithFilters = [...existing.slot.messages].reverse().find(
+            // The latest question decides: one sent with no scope ran on the agent's own sources.
+            const latest = [...existing.slot.messages].reverse().find(
               (msg) =>
                 msg.role === 'user' &&
-                (msg.metadata as { custom?: { appliedFilters?: import('./types').AppliedFilters } })
-                  ?.custom?.appliedFilters != null &&
+                opensTurn(rowText(msg)) &&
                 chatExtension.history.restoresFiltersOf(msg.metadata?.custom ?? {}, { isOwner: existing.slot.isOwner === true })
             );
             const af = (
-              lastWithFilters?.metadata as {
+              latest?.metadata as {
                 custom?: { appliedFilters?: import('./types').AppliedFilters };
               }
             )?.custom?.appliedFilters;
             // Every bucket, not only apps and collections: a folder or record
             // the agent chat was narrowed to stays in its scope.
-            if (af) restoreAppliedFilters(af, true);
+            if (latest) restoreAppliedFilters(af, true);
           }
         }
       } catch (error) {
@@ -594,10 +653,30 @@ function ChatContent() {
   // When URL changes (sidebar click, browser back), create/reuse a slot.
   // useRef flag prevents the store→URL effect from bouncing back.
   const urlSyncingRef = useRef(false);
+  // The chat the address named the last time the effect below ran. It runs again for the same address when only the
+  // shown project changes, and the store can be ahead of the address by then: the open chat deleted, archived, left or
+  // replaced by a new one here, before Next draws the address that leaves it. That chat must not open again (the read
+  // of a deleted one fails with a "Not found" toast).
+  const syncedChatRef = useRef<string | null>(null);
+  // A click on the row of the chat the address names, while another view is open (`addressAsk`): that chat opens.
+  const addressAsk = useChatStore((s) => s.addressAsk);
+  const addressAskSeenRef = useRef(0);
+  const syncedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
+    // Embedded, there is no address to follow: the page starts as the frame set it up (a search embed in search mode).
+    if (embedded) return;
+    const askedNow = addressAsk !== null && addressAsk.n !== addressAskSeenRef.current;
+    if (addressAsk) addressAskSeenRef.current = addressAsk.n;
+    const asked = askedNow && addressAsk.convId === conversationId;
+    const key = `${conversationId}\n${agentId}\n${projectId}`;
+    // Only an ask for another chat, with nothing else changed: Next draws that chat's address.
+    if (askedNow && !asked && syncedKeyRef.current === key) return;
+    syncedKeyRef.current = key;
     urlSyncingRef.current = true;
     const store = useChatStore.getState();
+    const addressChat = conversationId ? `${agentId ?? ''}/${conversationId}` : null;
+    const sameChat = syncedChatRef.current === addressChat && !asked;
 
     // Exit search mode on any navigation (sidebar click, new chat, etc.)
     if (store.settings.mode === 'search') {
@@ -672,7 +751,9 @@ function ChatContent() {
     } else {
       const urlAgentId = agentId;
       const existing = store.getSlotByConvId(conversationId, { forAgentId: urlAgentId });
-      if (existing) {
+      if (sameChat && store.activeSlotId !== (existing?.slotId ?? null)) {
+        // The store is ahead of the address: left as it is.
+      } else if (existing) {
         const toolsPatch = urlAgentId
           ? {
               agentStreamTools:
@@ -689,8 +770,8 @@ function ChatContent() {
         }
 
         // For already-initialized slots loadHistory won't run again, so restore
-        // filters directly from the messages cached in the slot. Walk backwards
-        // to find the last user message that carried appliedFilters.
+        // filters directly from the messages cached in the slot. The latest question decides, even with
+        // no scope (an agent chat's own sources, elsewhere none narrowed).
         const cachedSlot = store.slots[existing.slotId];
         if (cachedSlot?.isInitialized) {
           const lastWithFilters = [...cachedSlot.messages]
@@ -698,8 +779,7 @@ function ChatContent() {
             .find(
               (msg) =>
                 msg.role === 'user' &&
-                (msg.metadata as { custom?: { appliedFilters?: AppliedFilters } } | undefined)?.custom
-                  ?.appliedFilters != null &&
+                opensTurn(rowText(msg)) &&
                 chatExtension.history.restoresFiltersOf(msg.metadata?.custom ?? {}, { isOwner: cachedSlot.isOwner === true })
             );
           const af = (lastWithFilters?.metadata as { custom?: { appliedFilters?: AppliedFilters } } | undefined)
@@ -724,7 +804,7 @@ function ChatContent() {
             store.setFilters({ apps: [], kb: [] });
           }
         }
-      } else {
+      } else if (!sameChat) {
         if (urlAgentId) {
           store.setAgentKnowledgeScope(null);
         } else {
@@ -755,11 +835,20 @@ function ChatContent() {
       }
     }
 
+    syncedChatRef.current = addressChat;
+
     // Allow store→URL sync again after a tick
     requestAnimationFrame(() => {
       urlSyncingRef.current = false;
     });
-  }, [conversationId, agentId, projectId]);
+  }, [conversationId, agentId, projectId, embedded, addressAsk]);
+
+  // After the effect above and `setActiveProjectId`, which both drop the choice: the address keeps it, so a reload, or
+  // the one render that still names the chat the + was pressed on, can't turn a private chat into the project's default.
+  const onlyMeProject = !conversationId && !agentId && searchParams.get(ONLY_ME_PARAM) === '1' ? projectId : null;
+  useEffect(() => {
+    if (onlyMeProject) useChatStore.setState({ onlyMeChatIn: onlyMeProject });
+  }, [onlyMeProject]);
 
   // ── Store → URL sync ──────────────────────────────────────────────
   // When streaming completes and assigns a convId to a temp slot, update URL.
@@ -770,6 +859,7 @@ function ChatContent() {
   // infinite loops and stale re-activation. On page reload the
   // conversationId will be picked up from the URL as expected.
   useEffect(() => {
+    if (embedded) return;
     const unsubscribe = useChatStore.subscribe((state, prev) => {
       if (urlSyncingRef.current) return;
 
@@ -782,6 +872,8 @@ function ChatContent() {
       // If convId changed from null to a real value, update URL
       if (slot?.isTemporaryChat) return;
       if (slot?.convId && (!prevSlot || prevSlot.convId !== slot.convId)) {
+        // A chat started on a project's home goes on with the home's open: its project's answer still holds.
+        if (prevSlot && !prevSlot.convId) continueOpenAsChat(slot.convId, slot.conversationProjectId ?? null);
         const loc = new URLSearchParams(window.location.search);
         const rawAid = slot.threadAgentId ?? loc.get('agentId');
         const aid = rawAid?.trim() ? rawAid : null;
@@ -797,7 +889,7 @@ function ChatContent() {
       }
     });
     return unsubscribe;
-  }, []);
+  }, [embedded]);
 
   // ── Slot initialization (load history for non-temp slots) ─────────
   useEffect(() => {
@@ -827,6 +919,9 @@ function ChatContent() {
 
     const loadHistory = async (attempt = 0): Promise<void> => {
       const generation = generationOf();
+      // Where the chat is counts only in the open this read is asked in (`conversationProjectOpen`).
+      const askedInOpen = currentOpenSeq();
+      const askedWhere = whereAsked();
       try {
         // A failure that may pass is tried again, and the page says so: no toast for it.
         const options = { ...chatExtension.history.loadOptions(), quietWhenTransient: true };
@@ -861,17 +956,34 @@ function ChatContent() {
         // Always reset filters so pills from a previously viewed conversation
         // don't persist if this conversation carries no filter history.
         useChatStore.getState().setFilters({ apps: [], kb: [] });
-        if (projectId) useChatStore.getState().setProjectKnowledgeScope(null);
+        // The address's project when the chat is in it, read now: what the view shows meanwhile must not restart this read.
+        const restoreProjectId =
+          addressProjectIdRef.current && projectIdOf(detail.conversation) === addressProjectIdRef.current
+            ? addressProjectIdRef.current
+            : null;
+        if (restoreProjectId) useChatStore.getState().setProjectKnowledgeScope(null);
 
-        // Restore filter state from the most recent user message that carried filters.
-        // This brings back the selected connectors/collections after a hard refresh.
-        const lastFiltered = [...messages]
+        // Restore filter state from the latest question, which brings back the selected
+        // connectors/collections after a hard refresh. It decides even when it carried no scope (an API
+        // caller that sent no filters): in an agent chat it ran on the agent's own sources, elsewhere on
+        // none narrowed, which the reset above already holds.
+        const forAgentChat = Boolean(historyAndShareAgentId);
+        const latest = [...messages]
           .reverse()
-          .find((msg) => msg.messageType === 'user_query' && msg.appliedFilters && chatExtension.history.restoresFiltersOf(msg, { isOwner }));
+          .find(
+            (msg) =>
+              msg.messageType === 'user_query' && opensTurn(msg.content) && chatExtension.history.restoresFiltersOf(msg, { isOwner })
+          );
 
-        if (lastFiltered?.appliedFilters) {
-          restoreAppliedFilters(lastFiltered.appliedFilters, Boolean(historyAndShareAgentId), projectId);
+        if (latest) restoreAppliedFilters(latest.appliedFilters, forAgentChat, restoreProjectId);
+        // The effort the last question was sent with, unless one was chosen since the page opened. From the question,
+        // not the chat: the chat keeps an old effort when a later question is sent without one.
+        const effortCtx = ctxKeyFromAgent(historyAndShareAgentId);
+        const sentEffort = isOwner ? latest?.modelInfo?.reasoningEffort : undefined;
+        if (sentEffort && useChatStore.getState().settings.reasoningEffort[effortCtx] === undefined) {
+          useChatStore.getState().setReasoningEffortForCtx(effortCtx, sentEffort);
         }
+        replayComposerFilters(activeSlotId, messages, (msg) => chatExtension.history.restoresFiltersOf(msg, { isOwner }));
 
         const { messages: formattedMessages, unansweredAskUserQuestion } = loadHistoricalMessages(messages, {
           runInProgress: detail.conversation.status === 'Inprogress',
@@ -893,6 +1005,7 @@ function ChatContent() {
           ...(typeof detail.conversation.access?.accessLevel === 'string'
             ? { accessLevel: detail.conversation.access.accessLevel }
             : {}),
+          sharedByName: sharerName(detail.conversation.sharedBy),
           sharedWith: detail.conversation.sharedWith ?? null,
           projectVisibility: detail.conversation.projectVisibility ?? null,
           forkedFrom: detail.conversation.forkedFrom ?? null,
@@ -910,6 +1023,10 @@ function ChatContent() {
           ...('projectId' in detail.conversation && detail.conversation.projectId
             ? { projectId: String(detail.conversation.projectId) }
             : {}),
+          // A move made here while this read was out is newer than what it says.
+          ...(movedSince(convId, askedWhere)
+            ? {}
+            : { conversationProjectId: projectIdOf(detail.conversation), conversationProjectOpen: askedInOpen }),
           pendingAskUserQuestion: unansweredAskUserQuestion,
         });
         if (selectAgentHarnessResumeEnabled(useFeatureFlagsStore.getState())) {
@@ -928,12 +1045,17 @@ function ChatContent() {
         const failedBefore = useChatStore.getState().slots[activeSlotId]?.failedLoad;
         if (!failureFields && !failedBefore) console.error('Failed to load conversation history:', error);
         if (!cancelled) {
+          // Where the chat is stays unknown in this open: the plain view shows now.
+          useChatStore.getState().chatProjectNotLearnt(convId, askedInOpen);
           // Marked as initialized, and tried again by itself when it may pass (`useLoadRetry`). isOwner is
           // left untouched: a transient fetch failure shouldn't flip the share
           // button off for an actual owner.
           useChatStore.getState().updateSlot(activeSlotId, {
             isInitialized: true,
-            failedLoad: !failureFields && isTransientError(error) ? { count: (failedBefore?.count ?? 0) + 1, at: Date.now() } : null,
+            failedLoad:
+              !failureFields && isTransientError(error)
+                ? { count: (failedBefore?.count ?? 0) + 1, at: Date.now(), ...(isProcessedError(error) && error.statusCode === 429 ? { busy: true } : {}) }
+                : null,
             ...failureFields,
           });
           // The API client already explains HTTP failures in its own toast.
@@ -950,7 +1072,7 @@ function ChatContent() {
       cancelled = true;
       if (retryTimer !== undefined) clearTimeout(retryTimer);
     };
-  }, [activeSlotId, hasActiveSlot, activeSlotToLoad, activeSlotIsTemp, activeSlotConvId, historyAndShareAgentId, projectId, t]);
+  }, [activeSlotId, hasActiveSlot, activeSlotToLoad, activeSlotIsTemp, activeSlotConvId, historyAndShareAgentId, t]);
   useLoadRetry(activeSlotId);
 
   // A run that outlived a refresh finishes on the server; reload once it has.
@@ -997,9 +1119,10 @@ function ChatContent() {
     // the user's chosen mode should persist across turns in the same session.
     const wasStreaming = prevSlotStreamingRef.current;
     prevSlotStreamingRef.current = activeSlotIsStreaming;
-    if (wasStreaming || activeSlotIsStreaming) return;
+    // Restoring would also bring back agent mode, which an embed does not have.
+    if (wasStreaming || activeSlotIsStreaming || embedded) return;
     applyConversationModelInfoToStore(activeSlotConversationModelInfo, modelCtxKey);
-  }, [activeSlotId, activeSlotConversationModelInfo, modelCtxKey, activeSlotIsStreaming]);
+  }, [activeSlotId, activeSlotConversationModelInfo, modelCtxKey, activeSlotIsStreaming, embedded]);
 
   // Handle suggestion click - send message through runtime
   const handleSuggestionClick = (suggestion: ChatSuggestion) => {
@@ -1008,6 +1131,7 @@ function ChatContent() {
       const store = useChatStore.getState();
       const newSlotId = store.createSlot(null);
       store.setActiveSlot(newSlotId);
+      useComposerFiltersStore.getState().adoptNewChat(newSlotId);
       if (agentId) {
         store.updateSlot(newSlotId, {
           threadAgentId: agentId,
@@ -1015,7 +1139,7 @@ function ChatContent() {
             store.agentStreamTools === null ? null : [...store.agentStreamTools],
         });
       } else if (projectId) {
-        store.updateSlot(newSlotId, { projectId });
+        store.updateSlot(newSlotId, newProjectChatFields(projectId, store.onlyMeChatIn));
       }
     }
 
@@ -1036,23 +1160,51 @@ function ChatContent() {
   // The loaded detail also drives the composer's allow-list (connectors,
   // collections, tools) via `useProjectScopeHydration`. The project workspace
   // writes its edits into the shared cache, so the composer follows them.
+  // What this open of the chat or project was told decides, not what an earlier open read: the person may have been
+  // added or removed since (see `useOpenProjectDetail`).
+  useOpenEndsOnLeave();
   const {
     project: projectDetail,
     unavailable: projectUnavailable,
     gone: projectGone,
-  } = useProjectDetail(projectId);
+  } = useOpenProjectDetail(addressProjectId);
+  // The page's own rewrite of the address (the chat's project added, corrected or dropped): the same open goes on.
+  const replaceAddress = useCallback(
+    (href: string) => {
+      expectAddress(href);
+      window.history.replaceState(null, '', href);
+      router.replace(href);
+    },
+    [router],
+  );
   useEffect(() => {
     if (!projectUnavailable) return;
-    toast.error(t('chat.projects.workspace.failedToLoad'));
-    // A project the user can't open left them a working composer inside a
-    // nameless project. Fall back to a plain chat (keeping an open thread).
+    // An open chat whose project this person can't open (a link that names it, sent to someone outside it) stays open
+    // in the plain view, and nothing says there was a project.
+    if (projectGone && conversationId) {
+      replaceAddress(chatHrefWithProject(window.location.search, null));
+      return;
+    }
+    // A project the user can't open (deleted, left, never theirs) left them a working composer inside a nameless
+    // project: back to a plain chat, saying nothing. Only a real failure (5xx, no network) says it failed.
     if (projectGone) {
       router.replace(buildChatHref({ conversationId }));
+      return;
     }
-  }, [projectId, projectUnavailable, projectGone]);
-  useProjectScopeHydration(projectDetail);
-  const projectName = projectDetail?.name ?? null;
-  const projectColor = projectDetail?.color ?? null;
+    toast.error(t('chat.projects.workspace.failedToLoad'));
+  }, [addressProjectId, projectUnavailable, projectGone]);
+  useOpenInProject({
+    conversationId,
+    addressProjectId,
+    enabled: !embedded && projectsEnabled && !agentId,
+    replace: replaceAddress,
+  });
+  useConfirmChatProject({ conversationId, addressProjectId, enabled: !embedded && projectsEnabled && !agentId });
+  const shownProjectDetail = projectId ? projectDetail : null;
+  // The composer is scoped to the project only once this open confirmed the chat is in it and was told yes.
+  useProjectScopeHydration(shownProjectDetail);
+  const projectName = shownProjectDetail?.name ?? null;
+  const projectColor = shownProjectDetail?.color ?? null;
 
   // ── Consume pending chat context from widget ──────────────────────
   const pendingConsumedRef = useRef(false);
@@ -1163,11 +1315,13 @@ function ChatContent() {
   /** Profile from GET /api/v1/users/:id — auth-store `user` is often null (not persisted with tokens). */
   const profile = useUserStore((s) => s.profile);
   const isAdmin = useUserStore(selectIsAdmin);
+  const setupChat = useSetupChat(!embedded);
   const demoDataActive = useDemoDataActive();
   // Unknown reads as shown, as before the switch existed.
   const demoHidden = useDemoDataStatus()?.include === false;
   const greetingName = useMemo(() => {
-    if (!profile) return '';
+    const fallback = viewerName?.trim() ?? '';
+    if (!profile) return fallback;
     const full = profile.fullName?.trim();
     if (full) return full;
     const first = profile.firstName?.trim();
@@ -1177,8 +1331,8 @@ function ChatContent() {
       const local = email.split('@')[0];
       if (local) return local;
     }
-    return '';
-  }, [profile]);
+    return fallback;
+  }, [profile, viewerName]);
 
   // Share state
   const [isShareSidebarOpen, setIsShareSidebarOpen] = useState(false);
@@ -1340,9 +1494,20 @@ function ChatContent() {
     activeSlotMsgCount === 0 &&
     !activeSlotIsStreaming
   );
+  // Search mode: show the results view once a query is submitted, so empty and failed
+  // searches show their state instead of falling back to the welcome screen.
+  const mode = useChatStore((s) => s.settings.mode);
+  const hasSearchQuery = useChatStore((s) => s.searchQuery !== '');
+  const isSearching = useChatStore((s) => s.isSearching);
+  const showSearchView = mode === 'search' && (hasSearchQuery || isSearching) && !conversationId;
 
-  // Show loading state when slot exists but hasn't loaded history yet
-  const showLoading = hasActiveSlot && !activeSlotIsInitialized;
+  // Sending a message leaves the new-chat view, so the normal chat takes over.
+  const showSetupChat =
+    setupChat.visible && showNewChatView && !showSearchView && !agentId && !projectId && !activeSlotIsTemporaryChat && !embedded;
+
+  // Show loading state when slot exists but hasn't loaded history yet, or while this open still waits to learn
+  // whether the project the address names may show (`useShownProject`).
+  const showLoading = hasActiveSlot && (!activeSlotIsInitialized || projectViewWaiting);
 
   // Initial-load gate: when the URL carries a conversationId on first render,
   // the URL → store sync effect hasn't attached the slot yet, so we'd briefly
@@ -1355,16 +1520,12 @@ function ChatContent() {
   // known, an existing chat that is still loading must not show the composer, or a recipient sees
   // it until the chat arrives. Otherwise (a new chat, or a chat whose ownership could not be read)
   // it stays visible.
+  const sharedByName = useChatStore((s) => (activeSlotId ? s.slots[activeSlotId]?.sharedByName ?? null : null));
   const showChatInput =
     conversationAccess.showComposer &&
     !(conversationAccess.isOwner === null && (showInitialLoading || showLoading));
-
-  // Search mode: show the results view once a query is submitted, so empty and failed
-  // searches show their state instead of falling back to the welcome screen.
-  const mode = useChatStore((s) => s.settings.mode);
-  const hasSearchQuery = useChatStore((s) => s.searchQuery !== '');
-  const isSearching = useChatStore((s) => s.isSearching);
-  const showSearchView = mode === 'search' && (hasSearchQuery || isSearching) && !conversationId;
+  // Its empty box holds the place meanwhile, so nothing moves when the composer arrives.
+  const showComposerSkeleton = conversationAccess.showComposer && !showChatInput;
 
   // ── Split-pane layout: chat left | drag handle | preview right ────────────
   // Desktop only: on phones and tablets the two columns leave the document too narrow.
@@ -1376,29 +1537,37 @@ function ChatContent() {
   const backgroundAgentsShown = useLingeringValue((backgroundAgentsOpen && !activityPanel.visible) || null);
   // The split keeps its preview a moment after it closes, so the preview slides out before the chat widens.
   const splitShown = useLingeringValue(showSplitPane || null);
+  // The docked viewer slides out only when the preview closed from it. A fullscreen Close has already let the file go
+  // (a byte-range source is destroyed), so the docked viewer must not mount on it again.
+  const [wasDocked, setWasDocked] = useState(false);
+  const dockedShown = showSplitPane || (!previewFile && wasDocked);
+  if (dockedShown !== wasDocked) setWasDocked(dockedShown);
   // Fullscreen hands back to whichever preview it was opened from.
   const exitFullscreenModeRef = useRef<'sidebar' | 'panel'>('sidebar');
 
   // ── Auto-close preview when the active conversation changes ──────────────
   // Tracks the previous conversationId so we only clear on actual changes,
   // not on the initial mount.
+  // Embedded, the URL names no conversation: the active slot (it keeps its id once its chat is saved) stands in.
+  const openChatKey = embedded ? activeSlotId : conversationId;
   const prevConversationIdRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     if (prevConversationIdRef.current === undefined) {
       // First render — just record the current value, no action
-      prevConversationIdRef.current = conversationId;
+      prevConversationIdRef.current = openChatKey;
       return;
     }
-    if (prevConversationIdRef.current !== conversationId) {
-      prevConversationIdRef.current = conversationId;
+    if (prevConversationIdRef.current !== openChatKey) {
+      prevConversationIdRef.current = openChatKey;
       clearPreview();
       // The drawer shows one answer's run; another conversation opens with it closed (CTL-3).
       useActivityPanelStore.setState({ open: false, sheetOpen: false, run: null });
     }
-  }, [conversationId, clearPreview]);
+  }, [openChatKey, clearPreview]);
 
   // CJ-3: the job details panel follows the URL (`&job=…[&section=…]`, `&ask=…`); after the close above on purpose.
-  useJobPanelUrl(searchParams, { conversationId, agentId, isMobile });
+  // Embedded, the frame's URL is not the chat's: no `job` or `ask` is read from it or written back.
+  useJobPanelUrl(embedded ? NO_URL_PARAMS : searchParams, { conversationId, agentId, isMobile });
 
   // ── Collapse nav sidebar when split-pane preview opens, restore on close ──
   const didAutoCollapseNavRef = useRef(false);
@@ -1486,7 +1655,7 @@ function ChatContent() {
   const showLoadFailed = activeSlotLoadFailed && !showInitialLoading && !showLoading && !showSearchView && !showNewChatView;
   // A chat drawn by an extension's own list keeps that list, the composer docked in it, while it loads again: the
   // list shows its own loader, and the composer stays as it is, with what is typed in it.
-  const keepOwnList = conversationAccess.ownMessageList === true && hasActiveSlot && !showSearchView && !showNewChatView && !showLoadFailed;
+  const keepOwnList = conversationAccess.ownMessageList === true && hasActiveSlot && !projectViewWaiting && !showSearchView && !showNewChatView && !showLoadFailed;
   const showMessageList = keepOwnList || (!(showInitialLoading || showLoading || showLoadFailed) && !showSearchView && !showNewChatView);
   // The list docks the composer at its foot, its own or an extension's; an extension's empty state stands in for the
   // list, so the composer keeps its own row then.
@@ -1533,23 +1702,37 @@ function ChatContent() {
   const composerColumn = (
     <Box
       // Side gutter from the shared column class, as the message column's.
-      className="chat-column-gutter"
+      className="chat-column-gutter chat-composer-column"
       style={{
         ...chatContentColumnStyle(),
         paddingLeft: undefined,
         paddingRight: undefined,
-        paddingTop: showChatInput ? 'var(--space-3)' : undefined,
+        paddingTop: showChatInput || showComposerSkeleton ? 'var(--space-3)' : undefined,
         paddingBottom: 'var(--space-4)',
-        // MessageList's composer dock passes clicks through its gutters.
-        pointerEvents: 'auto',
+        // Its padding passes touches and clicks to the list under it, as the dock's gutters do; only what is in it
+        // takes them (globals.css), so on a phone the strip above the box scrolls the chat.
+        pointerEvents: 'none',
       }}
     >
       <chatSlots.ComposerBanners slotId={activeSlotId} hasMessages={activeSlotMsgCount > 0} />
       {/* Docked at the bottom on every view, a new chat included, so the composer
           does not move when the first message is sent. */}
+      {showSetupChat && setupChat.current && (
+        <SetupStepCard
+          step={setupChat.current}
+          mailDone={setupChat.mailDone}
+          locked={setupChat.steps?.find((s) => s.id === setupChat.current)?.locked}
+          onSkip={setupChat.skip}
+          onSaved={setupChat.refresh}
+        />
+      )}
       {showChatInput && <ChatInputWrapper />}
+      {showComposerSkeleton && <ComposerSkeleton />}
+      {conversationAccess.readOnlyNote && (
+        <SharedReadOnlyNote ownerName={sharedByName} onNewChat={() => useCommandStore.getState().dispatch('newChat')} />
+      )}
       {/* Phones show no links, so nothing under the composer appears or goes at Send. */}
-      {!isMobile && <ChatFooterLinks />}
+      {!isMobile && !embedded && <ChatFooterLinks />}
     </Box>
   );
 
@@ -1573,7 +1756,7 @@ function ChatContent() {
       {/* Top-left of the chat column (position:relative parent) so it never
           overlaps the agent header or share buttons on the right. An open chat's
           title sits beside it; an agent chat's header names it. */}
-      <SidebarExpandButton />
+      {!embedded && <SidebarExpandButton />}
       {/* The list runs under the top bar: the chat's title on its left, and the fade the transcript dissolves into. */}
       {listUnderBar && <ChatTitleBar />}
 
@@ -1614,18 +1797,29 @@ function ChatContent() {
         temporaryToggle={
           !agentId && !projectId && (showNewChatView || activeSlotIsTemporaryChat) ? (
             activeSlotIsTemporaryChat ? (
-              <Button variant="outline" color="gray" size="2" onClick={closeTemporaryChat}>
-                <MaterialIcon name="visibility_off" size={16} />
-                {t('chat.temporaryChatClose')}
+              // On: a state chip in the temporary chat's orange, saying what this is; its × closes it.
+              <Button
+                variant="soft"
+                color="orange"
+                size="1"
+                radius="full"
+                aria-label={t('chat.temporaryChatClose')}
+                onClick={closeTemporaryChat}
+                style={{ margin: 0, paddingInline: '8px 6px', gap: 4 }}
+              >
+                <MaterialIcon name="history_toggle_off" size={14} color="currentColor" />
+                {t('chat.temporaryChat')}
+                <MaterialIcon name="close" size={14} color="currentColor" />
               </Button>
             ) : (
               <Tooltip content={t('chat.temporaryChatTooltip')}>
                 <IconButton
                   variant="ghost"
                   color="gray"
-                  size="2"
+                  size="1"
                   aria-label={t('chat.temporaryChatToggleAria')}
                   aria-pressed={false}
+                  style={{ margin: 0 }}
                   onClick={() => {
                     const store = useChatStore.getState();
                     let slotId = store.activeSlotId;
@@ -1637,7 +1831,7 @@ function ChatContent() {
                     writeTemporaryChatSession(store.slots[slotId]?.convId ?? null);
                   }}
                 >
-                  <MaterialIcon name="visibility_off" size={20} />
+                  <MaterialIcon name="history_toggle_off" size={16} color="var(--text-secondary)" />
                 </IconButton>
               </Tooltip>
             )
@@ -1672,20 +1866,14 @@ function ChatContent() {
         }}
       >
         {(showInitialLoading || showLoading) && !keepOwnList ? (
-          <Flex
-            direction="column"
-            align="center"
-            justify="center"
-            style={{ flex: 1, width: '100%' }}
-          >
-            <LottieLoader variant="loader" size={48} showLabel />
-          </Flex>
+          <ConversationSkeletonColumn />
         ) : showLoadFailed ? (
           <Flex role="alert" style={{ flex: 1, minHeight: 0, width: '100%' }}>
             <EmptyState
               icon={<MaterialIcon name="cloud_off" size={40} color="var(--slate-11)" />}
               title={t('chat.loadFailedTitle')}
-              description={t('chat.loadFailedDescription')}
+              // A 429 is a busy server, not a lost connection; it is tried again by itself either way.
+              description={activeSlotLoadBusy ? t('apiError.busy') : t('chat.loadFailedDescription')}
               action={
                 <LoadingButton
                   variant="soft"
@@ -1710,15 +1898,27 @@ function ChatContent() {
               <SearchResultsView />
             </Box>
           </Flex>
+        ) : showSetupChat ? (
+          <Box style={{ flex: 1, minHeight: 0, width: '100%', overflowY: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+            {/* Pinned to the foot, as a chat's newest line is. */}
+            {/* Clear of the floating header's fade, or a short screen leaves the title under it. */}
+            <Box style={{ ...chatContentColumnStyle(), marginTop: 'auto', paddingTop: CHAT_TOP_FADE_HEIGHT_PX, paddingBottom: 'var(--space-4)' }}>
+              <SetupConversation lines={setupChat.lines} onClose={() => void setupChat.close()} />
+            </Box>
+          </Box>
         ) : showNewChatView ? (
           <Flex
             direction="column"
             align="center"
             justify="center"
+            // Embedded, the frame can be short: the greeting gives way to the composer and its
+            // panels (container queries in the embed's layout hide its parts as room runs out).
+            className={embedded ? 'chat-welcome-embedded' : undefined}
             style={{
               flex: 1,
               width: '100%',
-              marginTop: isMobile ? '0' : '-40px',
+              marginTop: isMobile || embedded ? '0' : '-40px',
+              ...(embedded ? { minHeight: 0, overflow: 'hidden', containerType: 'size' } : {}),
             }}
           >
             <Box style={{ ...chatContentColumnStyle() }}>
@@ -1729,7 +1929,7 @@ function ChatContent() {
                       align="center"
                       gap="2"
                       style={{ marginBottom: 'var(--space-4)', cursor: 'pointer' }}
-                      onClick={() => router.push(`/projects/?projectId=${encodeURIComponent(projectId)}`)}
+                      {...pressable(() => router.push(`/projects/?projectId=${encodeURIComponent(projectId)}`))}
                     >
                       <MaterialIcon
                         name="folder"
@@ -1744,7 +1944,7 @@ function ChatContent() {
                   </>
                 ) : activeSlotIsTemporaryChat ? (
                   <Flex direction="column" align="center" gap="2" style={{ textAlign: 'center', marginBottom: 'var(--space-5)' }}>
-                    <MaterialIcon name="visibility_off" size={isMobile ? 40 : 48} color="var(--orange-11)" />
+                    <MaterialIcon name="history_toggle_off" size={isMobile ? 40 : 48} color="var(--orange-11)" />
                     <Text size="4" weight="medium" style={{ color: 'var(--text-primary)' }}>
                       {t('chat.temporaryChat')}
                     </Text>
@@ -1757,7 +1957,7 @@ function ChatContent() {
                   </Flex>
                 ) : (
                   <>
-                    <Box style={{ marginBottom: 'var(--space-4)' }}>
+                    <Box className="chat-welcome-mark" style={{ marginBottom: 'var(--space-4)' }}>
                       <LottieLoader
                         autoplay
                         loop
@@ -1765,6 +1965,7 @@ function ChatContent() {
                       />
                     </Box>
                     <Box
+                      className="chat-welcome-greeting"
                       style={{
                         textAlign: 'center',
                         marginBottom: isMobile ? 'var(--space-5)' : 'var(--space-6)',
@@ -1778,9 +1979,22 @@ function ChatContent() {
                       >
                         {t('chat.heyUser', { name: greetingName || t('chat.heyUserDefaultName') })}
                       </Text>
-                      <Text size="4" weight="medium" style={{ color: 'var(--text-primary)' }}>
-                        {t('chat.greeting')}
+                      <Text
+                        as="p"
+                        size="4"
+                        weight="medium"
+                        style={{
+                          color: 'var(--text-primary)',
+                          margin: 0,
+                          whiteSpace: 'pre-wrap',
+                          overflowWrap: 'anywhere',
+                          maxHeight: '40vh',
+                          overflowY: 'auto',
+                        }}
+                      >
+                        {agentDetail?.agent?.startMessage?.trim() || t('chat.greeting')}
                       </Text>
+                      <MemberWelcome />
                     </Box>
                   </>
                 )}
@@ -1946,36 +2160,11 @@ function ChatContent() {
                   : 'side-panel-out 180ms ease-in both',
               }}
             >
-              {/* The file stays while the pane slides out. */}
-              {lingeringPreview.value && (
+              {/* The file stays while the pane slides out, but not while fullscreen shows it: a hidden second viewer of a
+                  large PDF would cost its own pdf.js worker and fetch the same pages again. */}
+              {lingeringPreview.value && dockedShown && (
                 <FilePreviewInlinePanel
-                  source="chat"
-                  file={{
-                    id: lingeringPreview.value.id,
-                    name: lingeringPreview.value.name,
-                    url: lingeringPreview.value.url,
-                    blob: lingeringPreview.value.blob,
-                    type: lingeringPreview.value.type,
-                    sourceType: lingeringPreview.value.sourceType,
-                    size: lingeringPreview.value.size,
-                    webUrl: lingeringPreview.value.webUrl,
-                    previewRenderable: lingeringPreview.value.previewRenderable,
-                    version: lingeringPreview.value.version,
-                  }}
-                  isLoading={lingeringPreview.value.isLoading}
-                  error={lingeringPreview.value.error}
-                  recordDetails={lingeringPreview.value.recordDetails}
-                  initialPage={lingeringPreview.value.initialPage}
-                  highlightBox={lingeringPreview.value.highlightBox}
-                  citations={lingeringPreview.value.citations}
-                  initialCitationId={lingeringPreview.value.initialCitationId}
-                  jumpSeq={lingeringPreview.value.jumpSeq}
-                  hideFileDetails={lingeringPreview.value.hideFileDetails}
-                  showDownload={lingeringPreview.value.showDownload}
-                  latestVersion={lingeringPreview.value.latestVersion}
-                  onVersionChange={lingeringPreview.value.onVersionChange}
-                  isSwitchingVersion={lingeringPreview.value.isSwitchingVersion}
-                  defaultTab="preview"
+                  {...chatPreviewProps(lingeringPreview.value)}
                   onToggleFullscreen={() => {
                     exitFullscreenModeRef.current = 'sidebar';
                     setPreviewMode('fullscreen');
@@ -2016,6 +2205,7 @@ function ChatContent() {
       )}
 
       {backgroundAgentsShown.value && isMobile && <BackgroundAgentsHost isMobile open={backgroundAgentsShown.open} />}
+
 
       {/* File Preview - slide-over panel (attachments and file chips), as in All records */}
       {panelPreviewProps && (
@@ -2060,11 +2250,13 @@ function ChatContent() {
       {chatHeader.sidebars}
 
       {/* Command palette overlay (⌘+K) */}
-      <ChatSearch
-        open={isCommandPaletteOpen}
-        initialQuery={paletteQuery}
-        onClose={() => setIsCommandPaletteOpen(false)}
-      />
+      {!embedded && (
+        <ChatSearch
+          open={isCommandPaletteOpen}
+          initialQuery={paletteQuery}
+          onClose={() => setIsCommandPaletteOpen(false)}
+        />
+      )}
     </Flex>
   );
 }

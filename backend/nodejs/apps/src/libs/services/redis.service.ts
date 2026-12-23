@@ -1,6 +1,7 @@
 import { injectable } from 'inversify';
 import type { RedisClient } from './redis/connectionProvider.interface';
 import { Logger } from './logger.service';
+import { OutageLevel } from '../utils/outage-level';
 
 import { RedisCacheError } from '../errors/redis.errors';
 import { CacheOptions, RedisConfig } from '../types/redis.types';
@@ -17,6 +18,7 @@ import { PostgresCacheService } from './cache/postgresCache.service';
 export class RedisService implements ICacheService {
   private client!: RedisClient;
   private connected = false;
+  private readonly outage = new OutageLevel();
   private readonly logger: Logger;
   private readonly defaultTTL = 3600; // 1 hour
   private readonly keyPrefix: string;
@@ -59,12 +61,17 @@ export class RedisService implements ICacheService {
       this.logger.info('Redis client connected');
     });
 
+    // The client reconnects by itself, reporting each failed attempt: a WARNING each, one ERROR if it stays down.
     this.client.on('error', (error) => {
       this.connected = false;
-      this.logger.error('Redis client error', { error });
+      this.logger[this.outage.failed()]('Redis client error', {
+        error,
+        down_ms: this.outage.downMs(),
+      });
     });
 
     this.client.on('ready', () => {
+      this.outage.recovered();
       this.logger.info('Redis client ready');
     });
   }

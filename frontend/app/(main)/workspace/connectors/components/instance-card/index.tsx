@@ -17,6 +17,7 @@ import {
   FullSyncButton,
 } from './primitives';
 import { InlineEditableName } from '../inline-editable-name';
+import { ConnectorLicenseBadge } from '@/app/components/license-notices/connector-license-badge';
 import { DeletionProgress } from './deletion-progress';
 import {
   InstanceRemovingBadge,
@@ -159,6 +160,7 @@ export function InstanceCard({
       size="1"
       checked={instance.isActive}
       disabled={syncSwitchDisabled}
+      aria-label={t('workspace.connectors.instanceCard.syncEnabled')}
       aria-describedby={removing ? removingReasonId : undefined}
       aria-busy={syncToggleInFlight || undefined}
       aria-disabled={syncToggleInFlight || undefined}
@@ -212,7 +214,8 @@ export function InstanceCard({
             disabledReason={removing ? removingReason : undefined}
           />
 
-          <InstanceLimitedBadge instance={instance} />
+          {/* One limit badge: the licence notice's, which says why and what restores access, when it lists this connector. */}
+          <ConnectorLicenseBadge connectorId={instance._key} fallback={<InstanceLimitedBadge instance={instance} />} />
           {removing ? (
             <>
               <span id={removingReasonId} hidden>
@@ -282,7 +285,7 @@ export function InstanceCard({
             <Text
               size="1"
               weight="medium"
-              style={{ color: 'var(--gray-11)', width: isMobile ? 'auto' : 164, flexShrink: 0, textTransform: 'uppercase', letterSpacing: '0.04px', lineHeight: '16px' }}
+              style={{ color: 'var(--gray-11)', width: isMobile ? 'auto' : 164, flexShrink: 0, lineHeight: '16px' }}
             >
               {t('workspace.connectors.instanceCard.syncStrategy')}
             </Text>
@@ -301,7 +304,7 @@ export function InstanceCard({
             </Flex>
           </Flex>
         ) : (
-          <InfoRow label={t('workspace.connectors.instanceCard.syncStrategy')} value="-" />
+          <InfoRow label={t('workspace.connectors.instanceCard.syncStrategy')} value="—" />
         )}
 
         {enabledByName ? (
@@ -309,7 +312,7 @@ export function InstanceCard({
             <Text
               size="1"
               weight="medium"
-              style={{ color: 'var(--gray-11)', width: isMobile ? 'auto' : 164, flexShrink: 0, textTransform: 'uppercase', letterSpacing: '0.04px', lineHeight: '16px' }}
+              style={{ color: 'var(--gray-11)', width: isMobile ? 'auto' : 164, flexShrink: 0, lineHeight: '16px' }}
             >
               {t('workspace.connectors.settingsTab.enabledBy')}
             </Text>
@@ -329,7 +332,7 @@ export function InstanceCard({
             </Flex>
           </Flex>
         ) : (
-          <InfoRow label={t('workspace.connectors.settingsTab.enabledBy')} value="-" />
+          <InfoRow label={t('workspace.connectors.settingsTab.enabledBy')} value="—" />
         )}
 
         <InfoRow label={t('workspace.connectors.instanceCard.lastSynced')} value={lastSynced} />
@@ -345,8 +348,6 @@ export function InstanceCard({
                 color: 'var(--gray-11)',
                 width: isMobile ? 'auto' : 164,
                 flexShrink: 0,
-                textTransform: 'uppercase',
-                letterSpacing: '0.04px',
                 lineHeight: '16px',
               }}
             >

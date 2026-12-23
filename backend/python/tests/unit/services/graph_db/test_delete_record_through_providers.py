@@ -29,6 +29,8 @@ from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.taxonomy import TAXONOMY_EDGE_COLLECTIONS
 
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
+
 ORG_A = "org-A"
 ORG_B = "org-B"
 RECORD_ID = "rec-1"
@@ -319,6 +321,9 @@ class _ArangoDriver(_Driver):
             return [self.record_role] if self.record_role else []
         return []
 
+    async def has_collection(self, name: str, **_: object) -> bool:
+        return True
+
     async def get_graph(self, graph_name: str) -> dict | None:
         # GET /_api/gharial/{graph} as ArangoDB answers it (and None for 404, as the client maps it).
         if graph_name != GraphNames.KNOWLEDGE_GRAPH.value:
@@ -381,6 +386,8 @@ def _request(user_id: str = "user-a", org_id: str = ORG_A) -> MagicMock:
     req = MagicMock()
     req.state.user.get = lambda k, default=None: user.get(k, default)
     req.app.container.logger.return_value = MagicMock()
+    # Platform settings never saved (soft delete off). A config service that cannot be read refuses the delete.
+    req.app.container.config_service.return_value.get_config = AsyncMock(return_value={})
     return req
 
 
@@ -793,15 +800,17 @@ async def test_connector_mail_delete_that_fails_part_way_rolls_back_and_publishe
     provider, driver = _neo4j(OUTLOOK_MAIL, None, None, None)
     _two_attachments_the_second_failing(driver)
     provider.get_record_by_external_id = AsyncMock(return_value=_typed(OUTLOOK_MAIL))
-    processor = DataSourceEntitiesProcessor(MagicMock(), GraphDataStore(MagicMock(), provider), MagicMock())
+    config_service = MagicMock()
+    config_service.get_config = AsyncMock(return_value={})  # platform settings never saved: soft delete off
+    processor = DataSourceEntitiesProcessor(MagicMock(), GraphDataStore(MagicMock(), provider), config_service)
     processor.messaging_producer = AsyncMock()
 
     with pytest.raises(Exception, match="Deletion failed"):
         await processor.delete_record_by_external_id("conn-1", "ext-1", "user-a")
 
-    # The lookup's transaction commits; the delete's is the one that aborts.
+    # The lookup's transaction and the look for what is in the trash commit; the delete's is the one that aborts.
     assert driver.transactions == [
-        ("begin", "txn-1"), ("commit", "txn-1"), ("begin", "txn-1"), ("abort", "txn-1"),
+        ("begin", "txn-1"), ("commit", "txn-1"), ("begin", "txn-1"), ("commit", "txn-1"), ("begin", "txn-1"), ("abort", "txn-1"),
     ]
     assert driver.deleted == set()
     processor.messaging_producer.send_message.assert_not_awaited()

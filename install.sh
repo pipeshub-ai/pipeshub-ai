@@ -78,7 +78,7 @@ fi
 REF="${PIPESHUB_REF:-}"
 if [[ -z "$REF" ]]; then
   _latest="$(fetch "$API_BASE/repos/$REPO/releases/latest" 2>/dev/null \
-          | grep -m1 '"tag_name"' | cut -d'"' -f4 || true)"
+          | awk -F'"' '/"tag_name"/ && !n++ { print $4 }' || true)"
   if [[ -n "$_latest" ]]; then
     REF="$_latest"
     note "Using latest GitHub release: $REF"
@@ -93,11 +93,22 @@ DEST="${PIPESHUB_DIR:-$PWD/pipeshub}"
 mkdir -p "$DEST" || err "Cannot create install directory: $DEST"
 note "Downloading deployment files into: $DEST"
 
+# Everything is downloaded and checked here first, and moved into place only once all of it is good. A refusal thus
+# leaves a running install as it was: its host watcher runs scripts/pipeshub-updater.sh from $DEST on every request.
+# Inside $DEST, so that each move is a rename and a script being read is never rewritten under its reader.
+_stage="$(mktemp -d "$DEST/.download.XXXXXX")" || err "Cannot write to $DEST"
+trap 'rm -rf "$_stage"' EXIT
+_staged=()
+stage() { # args: path below the compose directory, what needs it (for the error)
+  mkdir -p "$_stage/$(dirname "$1")" || err "Cannot create $_stage/$(dirname "$1")"
+  dl "$base_url/$1" "$_stage/$1" \
+    || err "Failed to download $1$2 (ref: $REF). Set PIPESHUB_REF to a valid tag/branch and retry."
+  _staged+=("$1")
+}
+
 base_url="$RAW_BASE/$REPO/$REF/$INNER_SUBPATH"
-dl "$base_url/docker-compose.yml" "$DEST/docker-compose.yml" \
-  || err "Failed to download docker-compose.yml (ref: $REF). Set PIPESHUB_REF to a valid tag/branch and retry."
-dl "$base_url/install.sh" "$DEST/install.sh" \
-  || err "Failed to download install.sh (ref: $REF). Set PIPESHUB_REF to a valid tag/branch and retry."
+stage docker-compose.yml ""
+stage install.sh ""
 # Files beside docker-compose.yml that Compose reads when it creates a container (Qdrant's seccomp profile, Neo4j's wrapper), as the
 # compose file of $REF names them: this script runs from main, and a release before the profile names none.
 # (``compose_download_files`` is read by deployment/docker-compose/tests/published_hub_smoke.sh, which stages exactly this set.)
@@ -109,13 +120,56 @@ compose_download_files() { # args: the compose file -> the paths beside it to do
 }
 while IFS= read -r _file; do
   [[ -n "$_file" ]] || continue
-  mkdir -p "$DEST/$(dirname "$_file")" || err "Cannot create $DEST/$(dirname "$_file")"
-  dl "$base_url/$_file" "$DEST/$_file" \
-    || err "Failed to download $_file, which docker-compose.yml needs (ref: $REF). Set PIPESHUB_REF to a valid tag/branch and retry."
+  stage "$_file" ", which docker-compose.yml needs"
   # A downloaded file has no execute bit, and the Neo4j container runs its wrapper directly as its entrypoint.
-  case "$_file" in neo4j/*) chmod +x "$DEST/$_file" || err "Cannot make $DEST/$_file executable" ;; esac
-done < <(compose_download_files "$DEST/docker-compose.yml")
-chmod +x "$DEST/install.sh"
+  case "$_file" in neo4j/*) chmod +x "$_stage/$_file" || err "Cannot make $_file executable" ;; esac
+done < <(compose_download_files "$_stage/docker-compose.yml")
+# Helper scripts the installer of $REF runs from its scripts/ directory (the local model's download for --ai-mode cpu),
+# from the same ref; a release whose installer names none downloads none.
+installer_download_files() { # args: the installer -> the scripts it runs beside it, one per line
+  grep -oE '/scripts/[A-Za-z0-9_.-]+\.sh' "$1" | sed 's|^/||' | sort -u
+}
+# Every copy of each helper that a release or an earlier main commit shipped, as "path sha256" (append a line when a
+# helper changes; never remove one, since an installer from that release or commit, PIPESHUB_REF included, downloads
+# its own copy). The installer runs a helper (the model download checks the model's checksum), so a downloaded helper
+# that is none of these is never put in $DEST or run.
+HELPER_SHA256S="
+scripts/local-ai-model.sh 6a060f21fb1b9a6b47a41f0010b06a099b0c7fe66eef74cce219b8bdcd713b82
+scripts/local-ai-model.sh 43658905de27380bf9055a63adbee996f2f0848169c6e9fffe03cd347258fd23
+scripts/local-ai-model.sh 42bc9aa5e0815fffcf825f129d08938ad6f3eba4b8181da495a69bdbc4d45ab2
+scripts/local-ai-model.sh 24fac88a3fcb5f3958499fb220c16c39fb31464a0efc931f601134b6db6d95db
+scripts/local-ai-model.sh 90af47570c9a73edb1b5db794f47dc83f25439db01e564f321b3c63700756144
+scripts/pipeshub-updater.sh 3a5a7fe5b01056a688360759765db65acb0789506f4255b219e66abb1de6849e
+scripts/pipeshub-updater.sh 1f771114c3448f6ce36422dbedaa588a0e7b5a354fcb57ada2a231fe15379274
+"
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1
+  else return 1; fi
+}
+while IFS= read -r _file; do
+  [[ -n "$_file" ]] || continue
+  stage "$_file" ", which install.sh needs"
+  _sum="$(sha256_of "$_stage/$_file")" || err "Need sha256sum or shasum to check $_file before running it."
+  [[ "$HELPER_SHA256S" == *$'\n'"$_file $_sum"$'\n'* ]] \
+    || err "$_file from $REF is not a copy this script knows (sha256 $_sum), so it was not run. Install from a release, or from a checkout of the repository (./install.sh there)."
+  chmod +x "$_stage/$_file"
+done < <(installer_download_files "$_stage/install.sh")
+chmod +x "$_stage/install.sh"
+
+# Whatever would stop a move is looked for before the first one, so the files are replaced together or not at all.
+for _file in "${_staged[@]}"; do
+  _dir="$(dirname "$DEST/$_file")"
+  mkdir -p "$_dir" || err "Cannot create $_dir"
+  [[ -w "$_dir" ]] || err "Cannot write to $_dir"
+  # Compose creates a missing bind-mount source as a directory; mv would put the file inside it.
+  [[ ! -d "$DEST/$_file" ]] || err "$DEST/$_file is a directory, but the install needs a file there. Remove it and re-run."
+done
+for _file in "${_staged[@]}"; do
+  mv -f "$_stage/$_file" "$DEST/$_file" || err "Cannot replace $DEST/$_file"
+done
+rm -rf "$_stage"   # exec below runs no EXIT trap
+trap - EXIT
 
 note "Launching installer..."
 # Inner banner prints this so the ref survives even if the terminal scrolls.

@@ -12,7 +12,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.arango.arango_http_provider import (
+    ADDED_EDGE_COLLECTIONS,
+    ArangoHTTPProvider,
+)
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 
 # ---------------------------------------------------------------------------
@@ -378,13 +381,14 @@ class TestDeleteNodesAndEdges:
         connected_provider.commit_transaction = AsyncMock()
         connected_provider.rollback_transaction = AsyncMock()
         connected_provider.delete_nodes = AsyncMock()
+        connected_provider.http_client.has_collection = AsyncMock(return_value=True)
 
         with pytest.raises(Exception, match="fail"):
             await connected_provider.delete_nodes_and_edges(["k1"], "records")
 
         began = connected_provider.begin_transaction.await_args.kwargs
         assert set(began["write"]) == {
-            "records", "permission", "belongsTo", *RECORD_TYPE_COLLECTION_MAPPING.values()
+            "records", "permission", "belongsTo", *ADDED_EDGE_COLLECTIONS, *RECORD_TYPE_COLLECTION_MAPPING.values()
         }
         assert all(c.kwargs["txn_id"] == "own-txn" for c in connected_provider.http_client.execute_aql.await_args_list)
         connected_provider.rollback_transaction.assert_awaited_once_with("own-txn")
@@ -702,10 +706,10 @@ class TestFetchExistingFileNamesInParent:
     @pytest.mark.asyncio
     async def test_with_parent(self, connected_provider):
         connected_provider.execute_query = AsyncMock(return_value=[
-            {"name_lower": "file.pdf", "mime_type": "application/pdf"}
+            {"name_lower": "file", "mime_type": "application/pdf", "extension": "pdf"}
         ])
         result = await connected_provider._fetch_existing_file_names_in_parent("kb1", "parent1")
-        assert ("file.pdf", "application/pdf") in result
+        assert ("file", "application/pdf", "pdf") in result
 
     @pytest.mark.asyncio
     async def test_at_root(self, connected_provider):
@@ -1061,47 +1065,6 @@ class TestGetRecordParentAdjacency:
         connected_provider.http_client.execute_aql = AsyncMock(side_effect=Exception("fail"))
         result = await connected_provider.get_record_parent_adjacency(["r1"], "org1")
         assert result == {"nodes": {}, "parents": {}}
-
-
-# ===========================================================================
-# Get User App IDs / Permission App IDs (lines 15204-15270)
-# ===========================================================================
-
-class TestGetUserAppIds:
-    @pytest.mark.asyncio
-    async def test_success(self, connected_provider):
-        """The user-app relation, direct or through a team: an extension hook,
-        not the gate, as on Neo4j."""
-        connected_provider.execute_query = AsyncMock(return_value=["a1", "a2"])
-        result = await connected_provider.get_user_app_ids("u1", org_id="org-1")
-        assert result == ["a1", "a2"]
-        assert connected_provider.execute_query.await_args.kwargs["bind_vars"] == {"user_from": "users/u1", "org_id": "org-1"}
-
-    @pytest.mark.asyncio
-    async def test_exception(self, connected_provider):
-        connected_provider.execute_query = AsyncMock(side_effect=Exception("fail"))
-        with pytest.raises(Exception, match="fail"):
-            await connected_provider.get_user_app_ids("u1", org_id="org-1")
-
-
-class TestGetUserPermissionAppIds:
-    @pytest.mark.asyncio
-    async def test_success(self, connected_provider):
-        connected_provider.execute_query = AsyncMock(return_value=[["a1", "a2"]])
-        result = await connected_provider.get_user_permission_app_ids("u1", "org1")
-        assert "a1" in result
-
-    @pytest.mark.asyncio
-    async def test_empty(self, connected_provider):
-        connected_provider.execute_query = AsyncMock(return_value=[[]])
-        result = await connected_provider.get_user_permission_app_ids("u1", "org1")
-        assert result == []
-
-    @pytest.mark.asyncio
-    async def test_exception(self, connected_provider):
-        connected_provider.execute_query = AsyncMock(side_effect=Exception("fail"))
-        with pytest.raises(Exception, match="fail"):
-            await connected_provider.get_user_permission_app_ids("u1", "org1")
 
 
 # ===========================================================================

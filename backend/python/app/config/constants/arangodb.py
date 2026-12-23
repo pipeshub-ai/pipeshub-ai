@@ -61,6 +61,7 @@ class Connectors(Enum):
     JIRA_DATA_CENTER = "JIRA DATA CENTER"
     JIRA_DATA_CENTER_PERSONAL = "JIRA DATA CENTER PERSONAL"
     BOX = "BOX"
+    BOX_PERSONAL = "BOX PERSONAL"
     NEXTCLOUD = "NEXTCLOUD"
     DROPBOX = "DROPBOX"
     DROPBOX_PERSONAL = "DROPBOX PERSONAL"
@@ -265,6 +266,8 @@ class CollectionNames(Enum):
     # Users and groups
     PEOPLE = "person"
     USERS = "users"
+    # One account of a source directory, per (org, connector, source user id); a user reads its grants through authenticatedAs
+    SOURCE_ACCOUNTS = "sourceAccounts"
     GROUPS = "groups"
     ROLES = "roles"
     ORGS = "organizations"
@@ -298,7 +301,7 @@ class CollectionNames(Enum):
     APPS = "apps"
     ORG_APP_RELATION = "orgAppRelation"
     USER_APP_RELATION = "userAppRelation"
-    AUTHENTICATED_AS = "authenticatedAs"  # User -> User: connector creator -> source account it authenticated as, per connectorId
+    AUTHENTICATED_AS = "authenticatedAs"  # User -> User or SourceAccount: a user -> a source account whose grants they read inside connectorId
     ORG_DEPARTMENT_RELATION = "orgDepartmentRelation"
     PROSPECT = "prospect"  # Org -> Org: prospect/account relationship
     CUSTOMER = "customer"  # Org -> Org: customer relationship
@@ -414,6 +417,8 @@ class ExtensionTypes(Enum):
     SH = "sh"
     BASH = "bash"
     PYI = "pyi"
+    PYX = "pyx"
+    PXD = "pxd"
     MTS = "mts"
     CTS = "cts"
     SCALA = "scala"
@@ -863,6 +868,8 @@ RECORD_TYPE_COLLECTION_MAPPING = {
     "INLINE_COMMENT": CollectionNames.COMMENTS.value,
     "LINK": CollectionNames.LINKS.value,
     "PROJECT": CollectionNames.PROJECTS.value,
+    "RELEASE": CollectionNames.PROJECTS.value,
+    "ITERATION": CollectionNames.PROJECTS.value,
     "PRODUCT": CollectionNames.PRODUCTS.value,
     "DEAL": CollectionNames.DEALS.value,
     "DATABASE": CollectionNames.WEBPAGES.value,

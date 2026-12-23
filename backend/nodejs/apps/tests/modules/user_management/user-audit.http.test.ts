@@ -17,7 +17,6 @@ import sinon from 'sinon';
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import nock from 'nock';
-import winston from 'winston';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
 import mongoose from 'mongoose';
@@ -39,6 +38,7 @@ import { accessLog } from '../../../src/libs/middlewares/access-log.middleware';
 import { Logger } from '../../../src/libs/services/logger.service';
 import { authJwtGenerator } from '../../../src/libs/utils/createJwt';
 import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum';
+import { deriveUserActionSecret } from '../../../src/libs/utils/jwtKeys';
 import * as userRepo from '../../../src/libs/repositories/user';
 import { UniqueConstraintError } from '../../../src/libs/repositories/errors';
 import * as groupRepo from '../../../src/libs/repositories/group';
@@ -55,6 +55,7 @@ import { setDelegationRepository } from '../../../src/libs/repositories/delegati
 import { setSessionFamilyRepository } from '../../../src/libs/repositories/session-family';
 import { setProjectRepository } from '../../../src/libs/repositories/project';
 import { setSlackUserLinkRepository } from '../../../src/libs/repositories/slack-user-link';
+import { captureLogRecords } from '../../helpers/log-capture';
 
 const JWT_SECRET = 'user-audit-jwt-secret';
 const SCOPED_SECRET = 'user-audit-scoped-secret';
@@ -130,7 +131,6 @@ describe('user and group audit lines (HTTP)', function () {
     'mia.new@acme.test', 'max.other@acme.test', ada.fullName, max.fullName, mia.fullName, dan.fullName,
     'Sam Signup', 'Cora Created', 'Dora Demo', 'Maximilian Planck', PASSWORD];
 
-  const root = () => (Logger.getInstance() as any).logger as winston.Logger;
   const token = (u: Row) => authJwtGenerator(JWT_SECRET, u.email, u._id, u.orgId, u.fullName, 'business', u.role);
   const live = (o: string, id: string) => users.find((u) => u._id === id && u.orgId === o && !u.isDeleted) ?? null;
 
@@ -172,7 +172,6 @@ describe('user and group audit lines (HTTP)', function () {
   }
 
   beforeEach(async () => {
-    records = [];
     orgCount = 1;
     activityFails = false;
     everyoneWriteFails = false;
@@ -185,12 +184,8 @@ describe('user and group audit lines (HTTP)', function () {
     published = 0;
     mailsQueued = 0;
     notified = new Promise<void>((resolve) => { notify = resolve; });
-    root().level = 'debug';
-    // Only this file's requests count: other work in the same mocha worker (timers, sweeps, reconnects) logs meanwhile.
-    sinon.stub(winston.Logger.prototype, 'log').callsFake(function (this: unknown, info: Row) {
-      if (String(info.request_id).startsWith(OUR_REQUESTS)) records.push(info);
-      return this;
-    } as any);
+    // Every winston root at every level; only this file's requests count: other work in the same mocha worker logs meanwhile.
+    records = captureLogRecords((r) => String(r.request_id).startsWith(OUR_REQUESTS));
 
     ada = mkUser('Ada Lovelace', 'ada@acme.test', 'admin');
     max = mkUser('Max Planck', 'max@acme.test', 'member');
@@ -692,7 +687,7 @@ describe('user and group audit lines (HTTP)', function () {
       const newId = calls.find((c) => c.createMany)!.createMany[0];
       const fillerIds = users.filter((u) => u.email.startsWith('filler')).map((u) => u._id);
       expect(calls.filter((c) => !fillerIds.includes(c.deleteById))).to.deep.equal([
-        { restoreByEmails: [dan.email] }, { createMany: [newId] }, { deleteById: newId },
+        { createMany: [newId] }, { restoreByEmails: [dan.email] }, { deleteById: newId },
       ]);
       expect([dan.isDeleted, dan.role]).to.deep.equal([true, 'member']);
       expect(mia.role).to.equal('member');
@@ -731,7 +726,7 @@ describe('user and group audit lines (HTTP)', function () {
       fillAdminsTo(MAX_ORG_ADMINS - 2);
       wrapUserRepo('createMany', (real) => async (o: string, rows: Row[]) => {
         await real(o, rows.slice(0, 1));
-        throw new UniqueConstraintError('duplicate', { key: 'email' });
+        throw new Error('connection lost');
       });
       expect((await call('POST', `${U}/bulk/invite`, ada, { emails: [NEW1, NEW2], role: 'admin' })).status).to.not.equal(200);
       expect(adminCount()).to.equal(MAX_ORG_ADMINS - 2);
@@ -1087,7 +1082,7 @@ describe('user and group audit lines (HTTP)', function () {
     });
 
     const expired = () =>
-      `Bearer ${jwt.sign({ email: max.email, scopes: [TokenScopes.EMAIL_VERIFIED], exp: Math.floor(Date.now() / 1000) - 60 }, SCOPED_SECRET)}`;
+      `Bearer ${jwt.sign({ email: max.email, scopes: [TokenScopes.EMAIL_VERIFIED], exp: Math.floor(Date.now() / 1000) - 60 }, deriveUserActionSecret(SCOPED_SECRET))}`;
     for (const [name, header, reason] of [
       ['no token', undefined, 'no_token'],
       ['forged token', 'Bearer forged.token.value', 'token_invalid'],

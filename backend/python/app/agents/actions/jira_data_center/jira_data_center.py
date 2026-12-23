@@ -20,12 +20,16 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
-from app.agents.actions.jira.attachments import JiraIssueAttachments
-from app.agents.actions.response_transformer import ResponseTransformer
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
-from app.agents.actions.util.attachment_delivery import attachment_display_parameter, has_text
+from app.agents.actions.jira.attachments import JiraIssueAttachments
+from app.agents.actions.response_transformer import ResponseTransformer
+from app.agents.actions.util.attachment_delivery import (
+    attachment_display_parameter,
+    has_text,
+)
 from app.agents.actions.util.attachments import attachment_record_ids_parameter
+from app.agents.actions.util.error_log import log_upstream_error
 from app.agents.actions.util.tool_summaries import (
     args_template,
     confirmation,
@@ -44,6 +48,8 @@ from app.sources.client.http.exception.exception import HttpStatusCode
 from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.jira.jira import JiraClient
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils import error_class
+from app.utils.error_class import error_text as _error_text
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
@@ -146,7 +152,7 @@ class GetIssueInput(BaseModel):
 
 class SearchIssuesInput(BaseModel):
     """Schema for searching issues using JQL"""
-    jql: str = Field(description="JQL query with time filter")
+    jql: str = Field(description="JQL query")
     maxResults: Optional[int] = Field(default=50, description="Max results")
 
 
@@ -436,7 +442,7 @@ class JiraDataCenter:
                 data = response.json() if response.status != HttpStatusCode.NO_CONTENT.value else {}
                 return True, json.dumps({"message": success_message, "data": data})
             except Exception as e:
-                logger.error(f"Error parsing response: {e}")
+                logger.error(f"Error parsing response: {_error_text(e)}")
                 return True, json.dumps({"message": success_message, "data": {}})
 
         error_text = ""
@@ -468,7 +474,7 @@ class JiraDataCenter:
             else:
                 error_text = response.text() if hasattr(response, "text") else str(response)
         except Exception as e:
-            logger.debug(f"Error parsing error response: {e}")
+            logger.debug(f"Error parsing error response: {_error_text(e)}")
             error_text = response.text() if hasattr(response, "text") else str(response)
 
         error_response: dict[str, object] = {
@@ -481,7 +487,7 @@ class JiraDataCenter:
             if guidance:
                 error_response["guidance"] = guidance
 
-        logger.error(f"HTTP error {response.status}: {error_text}")
+        log_upstream_error(logger, "jira_data_center", response.status, error_text, getattr(response, "headers", None))
         return False, json.dumps(error_response)
 
     def _get_error_guidance(self, status_code: int) -> Optional[str]:
@@ -566,7 +572,8 @@ class JiraDataCenter:
                 if isinstance(data, list) and data:
                     return data[0].get("name") or data[0].get("key")
         except Exception as e:
-            logger.warning(f"Error resolving user to name: {e}")
+            # The class alone: a client error's text can carry the request URL, and the query (a name or an email) in it.
+            logger.warning("Jira Data Center user lookup failed: %s, query of %d characters", type(e).__name__, len(query))
         return None
 
     async def _get_site_url(self) -> Optional[str]:
@@ -581,7 +588,7 @@ class JiraDataCenter:
                     self._site_url = base_url.rstrip("/")
                     return self._site_url
         except Exception as e:
-            logger.warning("Could not get site URL: %s", e)
+            logger.warning("Could not get site URL: %s", _error_text(e))
         return None
 
     def _normalize_field_name(self, field_name: str) -> str:
@@ -615,7 +622,7 @@ class JiraDataCenter:
                 return self._field_schema_cache
             logger.warning(f"Failed to fetch field schema: HTTP {response.status}")
         except Exception as e:
-            logger.error(f"Error fetching field schema: {e}")
+            logger.error(f"Error fetching field schema: {_error_text(e)}")
         self._field_schema_cache = {}
         return self._field_schema_cache
 
@@ -650,7 +657,7 @@ class JiraDataCenter:
                     projectIdOrKey=project_key, startAt=start_at, maxResults=page_size,
                 )
             except Exception as e:
-                logger.warning(f"Error fetching issue types for {project_key}: {e}")
+                logger.warning(f"Error fetching issue types for {project_key}: {_error_text(e)}")
                 break
             if r.status != HttpStatusCode.SUCCESS.value:
                 logger.warning(f"createmeta issue types HTTP {r.status} for {project_key}")
@@ -716,7 +723,7 @@ class JiraDataCenter:
                     maxResults=page_size,
                 )
             except Exception as e:
-                logger.error(f"createmeta fields error for {project_key}/{issue_type_name}: {e}")
+                logger.error(f"createmeta fields error for {project_key}/{issue_type_name}: {_error_text(e)}")
                 break
             if response.status != HttpStatusCode.SUCCESS.value:
                 logger.warning(f"createmeta HTTP {response.status} for {project_key}/{issue_type_name}")
@@ -934,7 +941,8 @@ class JiraDataCenter:
 
         warning_msg = "; ".join(warnings) if warnings else None
         if fixed_jql != original_jql:
-            logger.info(f"JQL auto-fixed: '{original_jql}' -> '{fixed_jql}'")
+            # JQL is request text (names, emails, search terms): the number of fixes and the lengths, never the query.
+            logger.info("JQL auto-fixed: %d fix(es), %d -> %d characters", len(warnings), len(original_jql), len(fixed_jql))
         return fixed_jql, warning_msg
 
     def _comment_url(self, site_url: str, issue_key: str, comment_id: str) -> str:
@@ -1006,7 +1014,7 @@ class JiraDataCenter:
                 })
             return self._handle_response(response, "Connection validated", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error validating Jira DC connection: {e}")
+            logger.error(f"Error validating Jira DC connection: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1035,7 +1043,7 @@ class JiraDataCenter:
                 })
             return self._handle_response(response, "Current user fetched", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting current user: {e}")
+            logger.error(f"Error getting current user: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1147,7 +1155,7 @@ class JiraDataCenter:
                 "optional_fields": [clean_field(f) for f in optional_fields],
             })
         except Exception as e:
-            logger.error(f"Error getting create issue fields: {e}")
+            logger.error(f"Error getting create issue fields: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1326,7 +1334,7 @@ class JiraDataCenter:
                     pass
             return self._handle_response(response, "Issue created successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error creating issue: {e}")
+            logger.error(f"Error creating issue: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1467,7 +1475,7 @@ class JiraDataCenter:
                 if existing.status == HttpStatusCode.SUCCESS.value:
                     project_key = existing.json().get("fields", {}).get("project", {}).get("key", "")
             except Exception as e:
-                logger.warning(f"Could not fetch issue {issue_key} for project key: {e}")
+                logger.warning(f"Could not fetch issue {issue_key} for project key: {_error_text(e)}")
 
             fields: dict[str, object] = {}
             if summary:
@@ -1531,7 +1539,7 @@ class JiraDataCenter:
                     else:
                         status_warning = f"Could not fetch transitions (HTTP {tr.status}); status not changed."
                 except Exception as e:
-                    logger.warning(f"Could not get transitions for {issue_key}: {e}")
+                    logger.warning(f"Could not get transitions for {issue_key}: {_error_text(e)}")
                     status_warning = f"Could not fetch transitions ({e}); status not changed."
                 if not transition and status_warning is None:
                     status_warning = (
@@ -1641,7 +1649,7 @@ class JiraDataCenter:
                 result["warnings"] = warnings
             return True, json.dumps(result)
         except Exception as e:
-            logger.error(f"Error updating issue: {e}")
+            logger.error(f"Error updating issue: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1671,7 +1679,7 @@ class JiraDataCenter:
                 return True, json.dumps({"message": "Projects fetched successfully", "data": cleaned_data})
             return self._handle_response(response, "Projects fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting projects: {e}")
+            logger.error(f"Error getting projects: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1704,7 +1712,7 @@ class JiraDataCenter:
                 return True, json.dumps({"message": "Project fetched successfully", "data": cleaned_data})
             return self._handle_response(response, "Project fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting project: {e}")
+            logger.error(f"Error getting project: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1751,7 +1759,7 @@ class JiraDataCenter:
                 return True, json.dumps({"message": "Issue fetched successfully", "data": cleaned_data})
             return self._handle_response(response, "Issue fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting issue: {e}")
+            logger.error(f"Error getting issue: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1764,8 +1772,10 @@ class JiraDataCenter:
             "- Use `assignee = currentUser()` for 'my tickets' or 'assigned to me'\n"
             "- Do NOT call search_users first - currentUser() auto-resolves\n"
             "\n"
-            "REQUIRED TIME FILTER (prevents unbounded query errors):\n"
-            "- Always include: `AND updated >= -30d` or `AND created >= -7d`\n"
+            "BOUNDED QUERY (prevents unbounded query errors):\n"
+            "- Always include at least one restriction, e.g. `project = \"PA\"`, `assignee = currentUser()` or a date\n"
+            "- Add a date filter (`updated >= -30d`) only when the user asks about a time span; "
+            "leave it out when searching past issues or history\n"
             "\n"
             "JQL SYNTAX RULES:\n"
             "- Unresolved issues: `resolution IS EMPTY` (not `resolution = Unresolved`)\n"
@@ -1773,12 +1783,12 @@ class JiraDataCenter:
             "- Status values: `status = \"Open\"` with quotes\n"
             "\n"
             "EXAMPLES:\n"
-            "- `project = \"PA\" AND assignee = currentUser() AND resolution IS EMPTY AND updated >= -30d`\n"
+            "- `project = \"PA\" AND assignee = currentUser() AND resolution IS EMPTY`\n"
             "- `project = \"PA\" AND status = \"In Progress\" AND updated >= -7d`\n"
-            "- `reporter = currentUser() AND created >= -30d ORDER BY created DESC`"
+            "- `project = \"PA\" AND summary ~ \"timeout\" ORDER BY created DESC`"
         ),
         parameters=[
-            ToolParameter(name="jql", type=ParameterType.STRING, description="JQL query string with time filter", required=True),
+            ToolParameter(name="jql", type=ParameterType.STRING, description="JQL query string", required=True),
             ToolParameter(name="maxResults", type=ParameterType.INTEGER, description="Max results to return (default 50)", required=False),
         ],
         tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
@@ -1826,7 +1836,10 @@ class JiraDataCenter:
             except Exception:
                 return error_result
         except Exception as e:
-            logger.error(f"Error searching issues - JQL: {jql}, error: {e}")
+            # No JQL and no exception text (a client error can quote the request); the stack keeps its frames.
+            error_class.log_failure(
+                logger, "jira_data_center.search_issues", e, include_error_text=False, jql_chars=len(jql),
+            )
             return False, json.dumps({"error": str(e), "jql_query": jql})
 
     @tool(
@@ -1888,7 +1901,7 @@ class JiraDataCenter:
                 return True, json.dumps(result)
             return self._handle_response(response, "Comment added successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error adding comment: {e}")
+            logger.error(f"Error adding comment: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1923,7 +1936,7 @@ class JiraDataCenter:
                 return True, json.dumps(result)
             return self._handle_response(response, "Comments fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error getting comments: {e}")
+            logger.error(f"Error getting comments: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -1981,7 +1994,7 @@ class JiraDataCenter:
                 })
             return self._handle_response(response, "Users fetched successfully", include_guidance=True)
         except Exception as e:
-            logger.error(f"Error searching users: {e}")
+            logger.error(f"Error searching users: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -2025,5 +2038,5 @@ class JiraDataCenter:
             }
             return True, json.dumps({"message": "Project metadata fetched successfully", "metadata": metadata})
         except Exception as e:
-            logger.error(f"Error getting project metadata: {e}")
+            logger.error(f"Error getting project metadata: {_error_text(e)}")
             return False, json.dumps({"error": str(e)})

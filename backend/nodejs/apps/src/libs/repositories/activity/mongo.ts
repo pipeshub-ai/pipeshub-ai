@@ -4,10 +4,13 @@ import {
   IUserActivity,
 } from '../../../modules/auth/schema/userActivities.schema';
 import {
+  LAST_ACTIVE_ACTIVITIES,
   SESSION_INVALIDATING_ACTIVITIES,
   userActivitiesType,
 } from '../../utils/userActivities.utils';
 import { Org } from '../../../modules/user_management/schema/org.schema';
+import { Users } from '../../../modules/user_management/schema/users.schema';
+import { ambientOrgId } from '../mongo';
 import { toPlain } from '../plain';
 import type {
   ActivityAgeRow,
@@ -15,6 +18,7 @@ import type {
   ActivityKey,
   ActivityRepository,
   NewActivity,
+  SessionEndingPage,
 } from './types';
 
 // newest-row lookups of one page run this many at a time
@@ -23,6 +27,63 @@ const KEEP_LOOKUPS_AT_ONCE = 50;
 /** The organisation as stored (null matches the rows that name none). */
 const orgOf = (orgId: string | null): Types.ObjectId | null =>
   orgId === null ? null : new Types.ObjectId(orgId);
+
+/**
+ * The live accounts of the organisation that were ever active, with the time they last were: `ids` limits it to these people,
+ * `range` to a last active time in `[from, to)`. One newest-row lookup per person and activity type, by the
+ * `session_ending_activity_lookup` index, so the length of the history does not matter.
+ */
+export async function lastActiveTimes(
+  orgId: string,
+  q: { ids?: readonly string[]; range?: { from?: Date; to?: Date } },
+): Promise<Array<{ _id: Types.ObjectId; at: Date }>> {
+  const org = new Types.ObjectId(orgId);
+  const newest = LAST_ACTIVE_ACTIVITIES.map((activityType, i) => ({
+    $lookup: {
+      from: UserActivities.collection.name,
+      localField: '_id',
+      foreignField: 'userId',
+      pipeline: [
+        { $match: { orgId: org, isDeleted: false, activityType } },
+        { $sort: { createdAt: -1 as const } },
+        { $limit: 1 },
+        { $project: { _id: 0, createdAt: 1 } },
+      ],
+      as: `newest${i}`,
+    },
+  }));
+  return Users.aggregate<{ _id: Types.ObjectId; at: Date }>([
+    {
+      $match: {
+        orgId: org,
+        isDeleted: { $ne: true },
+        ...(q.ids && {
+          _id: { $in: q.ids.map((id) => new Types.ObjectId(id)) },
+        }),
+      },
+    },
+    { $project: { _id: 1 } },
+    ...newest,
+    {
+      $project: {
+        at: {
+          $max: {
+            $concatArrays: newest.map((n) => `$${n.$lookup.as}.createdAt`),
+          },
+        },
+      },
+    },
+    {
+      $match: {
+        at: {
+          $ne: null,
+          ...(q.range?.from && { $gte: q.range.from }),
+          ...(q.range?.to && { $lt: q.range.to }),
+        },
+      },
+    },
+  ]);
+}
 
 export class MongoActivityRepository implements ActivityRepository {
   async record(entry: NewActivity): Promise<void> {
@@ -61,8 +122,10 @@ export class MongoActivityRepository implements ActivityRepository {
     userIds: string[],
     since: Date,
   ): Promise<ActivityDto[]> {
+    if (userIds.length === 0) return [];
     const rows = await UserActivities.find({
       userId: { $in: userIds },
+      orgId: ambientOrgId(),
       isDeleted: false,
       activityType: { $in: [...SESSION_INVALIDATING_ACTIVITIES] },
       createdAt: { $gte: since },
@@ -72,6 +135,69 @@ export class MongoActivityRepository implements ActivityRepository {
       .lean()
       .exec();
     return rows.map((r) => toPlain<ActivityDto>(r));
+  }
+
+  async listSessionEndingPage(
+    orgId: string,
+    since: Date,
+    after: string | null,
+    limit: number,
+  ): Promise<SessionEndingPage> {
+    if (
+      !Types.ObjectId.isValid(orgId) ||
+      (after !== null && !Types.ObjectId.isValid(after))
+    ) {
+      return { rows: [], next: null };
+    }
+    // This organisation's entries only, in person-id order through the org_session_ending_scan index (orgId, then userId, newest
+    // first), so the read stops once the page holds `limit` people instead of working through every remaining match.
+    const cursor = UserActivities.find({
+      orgId: new Types.ObjectId(orgId),
+      isDeleted: false,
+      activityType: { $in: [...SESSION_INVALIDATING_ACTIVITIES] },
+      createdAt: { $gte: since },
+      userId:
+        after === null ? { $ne: null } : { $gt: new Types.ObjectId(after) },
+    })
+      .select('userId activityType createdAt')
+      .sort({ userId: 1, createdAt: -1, _id: -1 })
+      .lean<
+        Array<{ userId: Types.ObjectId; activityType: string; createdAt: Date }>
+      >()
+      .cursor();
+    const rows: SessionEndingPage['rows'] = [];
+    try {
+      let last = '';
+      for await (const r of cursor) {
+        const person = String(r.userId);
+        // the newest entry of a person comes first; the later ones of the same person are older
+        if (person === last) continue;
+        last = person;
+        rows.push({
+          userId: person,
+          activityType: r.activityType,
+          createdAt: r.createdAt,
+        });
+        if (rows.length === limit) break;
+      }
+    } finally {
+      await cursor.close();
+    }
+    return {
+      rows,
+      next:
+        rows.length === limit ? (rows[rows.length - 1]?.userId ?? null) : null,
+    };
+  }
+
+  async lastActive(
+    orgId: string,
+    userIds: readonly string[],
+  ): Promise<Array<{ userId: string; at: Date }>> {
+    const ids = userIds.filter((id) => Types.ObjectId.isValid(id));
+    if (ids.length === 0) return [];
+    const rows = await lastActiveTimes(orgId, { ids });
+    return rows.map((r) => ({ userId: String(r._id), at: r.at }));
   }
 
   async latestPasswordChange(

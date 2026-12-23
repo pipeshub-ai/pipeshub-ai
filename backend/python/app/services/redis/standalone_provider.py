@@ -16,6 +16,7 @@ from typing import AsyncIterator, Optional
 from urllib.parse import quote
 
 from redis.asyncio import BlockingConnectionPool, Redis
+from redis.asyncio.connection import SSLConnection
 from redis.asyncio.retry import Retry
 from redis.backoff import ExponentialBackoff
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -27,13 +28,15 @@ from app.services.redis.config import (
     RedisConnectionConfig,
 )
 from app.services.redis.connection_provider import IRedisConnectionProvider
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 logger = create_logger("redis_standalone_provider")
 
 _RETRY_BASE_DELAY = 0.5
 _RETRY_MAX_DELAY = 30.0
-_POOL_WAIT_SECONDS = 5.0
+# Pool size of a client that does not ask for its own: redis-py's default, so capacity is unchanged.
+_SHARED_POOL_SIZE = 100
 
 
 class StandaloneRedisProvider(IRedisConnectionProvider):
@@ -94,7 +97,7 @@ class StandaloneRedisProvider(IRedisConnectionProvider):
             "port": self._config.port,
             "db": self._config.db,
             "decode_responses": options.decode_responses,
-            "protocol": RESP_PROTOCOL,
+            "protocol": options.protocol or RESP_PROTOCOL,
             "socket_timeout": options.socket_timeout_seconds,
             "socket_connect_timeout": options.socket_connect_timeout_seconds,
             "health_check_interval": options.health_check_interval_seconds,
@@ -106,20 +109,28 @@ class StandaloneRedisProvider(IRedisConnectionProvider):
         if self._config.password:
             kwargs["password"] = self._config.password
         if self._config.tls:
-            kwargs["ssl"] = True
+            # A pool takes the connection class, not `ssl=True` (only `Redis()` translates that;
+            # a pool hands it to every connection, which refuses it).
+            kwargs["connection_class"] = SSLConnection
             kwargs["ssl_cert_reqs"] = "required" if self._config.tls_reject_unauthorized else None
             if self._config.tls_ca_path:
                 kwargs["ssl_ca_certs"] = self._config.tls_ca_path
-        if options.blocking:
-            # A dedicated BlockingConnectionPool: contention queues on a
-            # fixed number of connections instead of opening new ones.
-            pool = BlockingConnectionPool(
-                timeout=_POOL_WAIT_SECONDS,
-                max_connections=options.max_connections,
-                **kwargs,
-            )
-            return {"connection_pool": pool}
-        return kwargs
+        # Every client queues when its pool is full. redis-py's own pool raises
+        # MaxConnectionsError at once instead, so a burst of requests on one shared
+        # client (config reads, caches) failed every other caller's commands too.
+        # A `blocking` client sizes its own pool; the rest keep redis-py's size.
+        pool = BlockingConnectionPool(
+            timeout=options.pool_timeout_seconds,
+            max_connections=options.max_connections if options.blocking else _SHARED_POOL_SIZE,
+            **kwargs,
+        )
+        return {"connection_pool": pool}
+
+    def _new_client(self, options: ClientOptions) -> Redis:
+        client = Redis(**self._connection_kwargs(options))
+        # The pool is this client's alone: close it with the client, as redis-py does for a pool it built.
+        client.auto_close_connection_pool = True
+        return client
 
     def _track(self, client: Redis) -> Redis:
         with self._created_lock:
@@ -148,13 +159,13 @@ class StandaloneRedisProvider(IRedisConnectionProvider):
                 else:
                     return client
 
-            client = Redis(**self._connection_kwargs(ClientOptions()))
+            client = self._new_client(ClientOptions())
             self._track(client)
             self._clients[thread_id] = (client, current_loop)
             return client
 
     def create_client(self, options: ClientOptions | None = None) -> Redis:
-        client = Redis(**self._connection_kwargs(options or ClientOptions()))
+        client = self._new_client(options or ClientOptions())
         return self._track(client)
 
     def create_pubsub_client(self) -> Redis:
@@ -196,7 +207,7 @@ class StandaloneRedisProvider(IRedisConnectionProvider):
         try:
             return bool(await self.get_client().ping())
         except Exception as exc:
-            logger.debug("Redis ping failed: %s", exc)
+            logger.debug("Redis ping failed: %s", error_text(exc))
             return False
 
     async def close(self) -> None:
@@ -209,7 +220,7 @@ class StandaloneRedisProvider(IRedisConnectionProvider):
             try:
                 await client.aclose()
             except Exception as exc:
-                logger.debug("Error closing Redis client: %s", exc)
+                logger.debug("Error closing Redis client: %s", error_text(exc))
 
     @property
     def is_cluster(self) -> bool:

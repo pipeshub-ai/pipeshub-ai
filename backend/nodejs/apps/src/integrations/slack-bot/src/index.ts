@@ -54,6 +54,7 @@ import { resolveSlackActor, type SlackActor } from "./identity/actor";
 import { dropPreOrgSlackUserLinkIndex } from "../../../libs/repositories/slack-user-link/mongo";
 import { asBotOrg, slackBotEdition } from "./edition";
 import { SLACK_REFUSAL_TEXT } from "./caller-identity";
+import { injectRequestHeaders } from '../../../libs/context/request-context';
 
 import {
   type ConversationData,
@@ -86,6 +87,7 @@ import {
   messageHasQuestionText,
   resolveMentionsInText,
   resolveSlackErrorMessage,
+  slackFailureText,
   resolveSlackErrorMessageAsync,
   parseSSEEvents,
   finalTurnRow,
@@ -93,6 +95,7 @@ import {
   resolveSlackBotForEvent,
   resolveThreadId,
   slackClientMessageId,
+  slackMessageTime,
   sendUserFacingSlackErrorMessage,
   slackCallerDisplayName,
   isIgnoredSlackMessage,
@@ -577,7 +580,7 @@ async function processSlackMessage(
         // The default assistant's Agent mode asks for the agent harness as the web app's does (ASSIST1); the server
         // decides from the org's rollout, and a thread that began on the classic loop stays there.
         ...(currentAgentId ? {} : { harness: "durable" }),
-        currentTime: new Date().toISOString(),
+        currentTime: slackMessageTime(typedMessage),
         ...(userTimezone ? { timezone: userTimezone } : {}),
         ...(callerDisplayName ? { callerDisplayName } : {}),
         ...(caller.linked ? { callerEmail: email } : {}),
@@ -586,13 +589,13 @@ async function processSlackMessage(
         ...(attachmentRefs.length > 0 ? { attachments: attachmentRefs } : {}),
       },
       {
-        headers: {
+        headers: injectRequestHeaders({
           Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json",
           Accept: "text/event-stream",
           // Gates Python has_ui_client so CUSTOM ask_user_question SSE is emitted.
           "client-name": "slack",
-        },
+        }),
         responseType: "stream",
         timeout: BACKEND_STREAM_TIMEOUT_MS,
       },
@@ -1279,9 +1282,7 @@ async function processSlackMessage(
     if (finalRow?.messageType === 'error') {
       // A failed turn streams its error text as answer text; replace that copy so it shows once.
       await deleteStreamMessages();
-      await sendOrUpdateNonStreamMessage(
-        resolveSlackErrorMessage(finalRow.content),
-      );
+      await sendOrUpdateNonStreamMessage(slackFailureText(finalRow));
       return;
     }
     // The turn's last row is not an error, so the newest answer is this turn's.

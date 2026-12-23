@@ -26,28 +26,40 @@ from __future__ import annotations
 
 import ast
 import re
+import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
 
 from helper.admin_route_table import (
+    AdminRoute,
+    NotServed,
     ADMIN_BODIES,
+    LISTED_NODE_ADMIN_ROUTES,
     NODE_ADMIN_ROUTES,
+    NOT_SERVED,
     PYTHON_ADMIN_ROUTES,
     PYTHON_BEHIND_NODE_ADMIN,
     PYTHON_CONDITIONAL_ADMIN,
+    SWITCHED_OFF,
     PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY,
     PYTHON_LIVE_ACCESS_ONLY,
+    NODE_REFUSAL_MESSAGE,
+    SWITCHED_OFF,
 )
 from helper.admin_routes import (
     NODE_SRC,
+    REPO,
     PYTHON_APP,
     admin_routes_in_file,
     discover_admin_routes,
     discover_python_admin_handlers,
     discover_python_routes,
+    PROVABLE_UNSERVED_METHODS,
     router_mounts,
+    routes_serving,
 )
 from helper.admin_route_conditional_table import (
     ADMIN,
@@ -137,9 +149,15 @@ def test_a_malformed_admin_request_only_goes_where_a_validator_stops_it() -> Non
     path must have one.
     """
     discovered = {(r.method, r.path): r for r in discover_admin_routes()}
+    # A route this tree does not serve can write nothing, but its row must say why a stack refuses it (SWITCHED_OFF).
+    unserved = [
+        row.id for row in NODE_ADMIN_ROUTES
+        if row.key not in discovered and not any(row.path.startswith(rule.path_prefix) for rule in SWITCHED_OFF)
+    ]
+    assert not unserved, f"These rows name routes the source does not serve: {unserved}"
     unguarded = [
         row.id for row in NODE_ADMIN_ROUTES
-        if row.admin == "invalid"
+        if row.admin == "invalid" and row.key in discovered
         and "ValidationMiddleware.validate" not in discovered[row.key].after_admin
     ]
     assert not unguarded, (
@@ -153,10 +171,875 @@ def test_a_malformed_admin_request_only_goes_where_a_validator_stops_it() -> Non
     assert not blind_writes, f"admin writes with no id to aim at: {blind_writes}"
 
 
+def _unserved_problems(
+    entries: tuple[NotServed, ...], rows: tuple[AdminRoute, ...], node_src: Path = NODE_SRC,
+) -> list[str]:
+    """What is wrong with each ``NOT_SERVED`` entry: no reason, no row it takes out, a method whose absence the source
+    reader cannot prove, or a route the tree still serves."""
+    listed = {row.key for row in rows}
+    problems = []
+    for entry in entries:
+        if not entry.why:
+            problems.append(f"{entry.id}: says no reason")
+        if entry.method not in PROVABLE_UNSERVED_METHODS:
+            problems.append(
+                f"{entry.id}: only {sorted(PROVABLE_UNSERVED_METHODS)} rows can be proven unserved until the generated"
+                " route inventory (#8323)")
+        if entry.key not in listed:
+            problems.append(f"{entry.id}: names no row of the table")
+        if served := routes_serving(entry.method, entry.path, node_src):
+            problems.append(f"{entry.id}: is served by {served}")
+    return problems
+
+
+def test_every_unserved_entry_takes_out_a_row_whose_route_is_not_served() -> None:
+    # Taking a row out is safe only while nothing serves its route: one that is served, with or without an
+    # admin check, keeps its row and its live test.
+    assert not _unserved_problems(NOT_SERVED, LISTED_NODE_ADMIN_ROUTES), (
+        "These NOT_SERVED entries no longer hold; remove each, or put its route back:\n  "
+        + "\n  ".join(_unserved_problems(NOT_SERVED, LISTED_NODE_ADMIN_ROUTES))
+    )
+
+
+def test_an_unserved_entry_fails_while_any_router_serves_its_route(tmp_path: Path) -> None:
+    _write(tmp_path, "app.ts", """
+        this.app.use('/api/v1/settings', createSettingsRouter(container));
+    """)
+    _write(tmp_path, "settings.routes.ts", """
+        export function createSettingsRouter() {
+          const router = Router();
+          router.put('/value', userAdminCheck, ValidationMiddleware.validate(schema), handler);
+          router.patch('/open', handler);
+          return router;
+        }
+    """)
+    _write(tmp_path, "loose.routes.ts", """
+        export function createLooseRouter() {
+          const router = Router();
+          router.delete('/settings/elsewhere', handler);
+          return router;
+        }
+    """)
+    rows = tuple(AdminRoute(method, f"/api/v1/settings/{name}") for method, name in (
+        ("PUT", "value"), ("PATCH", "open"), ("DELETE", "elsewhere"), ("POST", "gone"), ("PATCH", "gone")))
+    entries = (
+        NotServed("PUT", "/api/v1/settings/value", "replaced"),  # still served, with its admin check
+        NotServed("PATCH", "/api/v1/settings/open", "replaced"),  # still served, its admin check dropped
+        NotServed("DELETE", "/api/v1/settings/elsewhere", "replaced"),  # served by a router whose mount is unread
+        NotServed("POST", "/api/v1/settings/gone", ""),
+        NotServed("POST", "/api/v1/settings/never-listed", "replaced"),
+        NotServed("PATCH", "/api/v1/settings/gone", "replaced"),  # the one entry that holds
+    )
+    # The method refusal is pinned on its own below; here the other checks.
+    problems = [
+        p.replace(f"{tmp_path}/", "") for p in _unserved_problems(entries, rows, tmp_path) if "can be proven" not in p]
+    assert problems == [
+        "PUT /api/v1/settings/value: is served by ['settings.routes.ts']",
+        "PATCH /api/v1/settings/open: is served by ['settings.routes.ts']",
+        "DELETE /api/v1/settings/elsewhere: is served by ['loose.routes.ts']",
+        "POST /api/v1/settings/gone: says no reason",
+        "POST /api/v1/settings/never-listed: names no row of the table",
+    ]
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "DELETE"])
+def test_an_entry_for_a_method_the_reader_cannot_prove_is_refused_even_when_nothing_serves_it(
+    tmp_path: Path, method: str,
+) -> None:
+    """Only PATCH absences are provable from the source until #8323: an entry for any other method is refused on its
+    method, not left to whatever the reader happens to find, so it cannot take out a row whose route is still served."""
+    _write(tmp_path, "app.ts", "this.app.use('/api/v1/settings', createSettingsRouter(container));\n")
+    _write(tmp_path, "settings.routes.ts", """
+        export function createSettingsRouter() {
+          const router = Router();
+          return router;
+        }
+    """)
+    row = AdminRoute(method, "/api/v1/settings/gone")
+    assert not routes_serving(method, row.path, tmp_path)
+    assert _unserved_problems((NotServed(method, row.path, "replaced"),), (row,), tmp_path) == [
+        f"{method} /api/v1/settings/gone: only ['PATCH'] rows can be proven unserved until the generated route inventory (#8323)",
+    ]
+    patch_row = AdminRoute("PATCH", row.path)
+    assert _unserved_problems((NotServed("PATCH", row.path, "replaced"),), (patch_row,), tmp_path) == []
+
+
+@pytest.mark.parametrize("method", sorted(PROVABLE_UNSERVED_METHODS))
+def test_this_tree_can_prove_a_route_of_each_provable_method_unserved(method: str) -> None:
+    """``PROVABLE_UNSERVED_METHODS`` holds only while no route of the method on this tree reads as serving every path
+    (an ``all`` route, or a root or template route behind a mount the reader does not follow). Such a route would make
+    every entry of the method fail as still served; this names the cause instead."""
+    assert routes_serving(method, "/api/v1/configurationManager/no-such-route") == [], (
+        f"a {method} route on this tree reads as serving every path, so {method} absences can no longer be proven: "
+        "take it out of PROVABLE_UNSERVED_METHODS or pin the route's mount")
+
+
+# Each tree serves the route it is checked for, in a way the reader cannot pin to one mount; what it cannot read
+# must read as served. Every router here is mounted at /api/v1/other, and the second case also somewhere unread.
+_MAY_SERVE = {
+    "a root route of a router whose mount is unread": ("POST", "/api/v1/orgAuthConfig", """
+        export function createOrgAuthRouter() {
+          const router = Router();
+          router.post('/', handler);
+          return router;
+        }
+    """),
+    "a router mounted at one read prefix and one unread one": ("PATCH", "/api/v1/settings/value", """
+        export function createSettingsRouter() {
+          const router = Router();
+          router.patch('/value', handler);
+          return router;
+        }
+        export function mount(app) {
+          app.use('/api/v1/other', createSettingsRouter());
+          app.use(settingsPrefix(), createSettingsRouter());
+        }
+    """),
+    "a path given as a name that is not a string constant": ("PATCH", "/api/v1/settings/value", """
+        export function createSettingsRouter() {
+          const router = Router();
+          const routePath = '/value';
+          router.patch(routePath, handler);
+          return router;
+        }
+    """),
+    "a path given as a string constant": ("PATCH", "/api/v1/settings/value", """
+        export const VALUE_PATH = '/settings/value';
+        export function createSettingsRouter() {
+          const router = Router();
+          router.patch(VALUE_PATH, handler);
+          return router;
+        }
+    """),
+    "a route added by a helper outside any router factory": ("GET", "/api/v1/settings/value", """
+        export function addValueRoute(router) {
+          router.get('/value', handler);
+        }
+    """),
+    "a route for every method": ("PUT", "/api/v1/settings/value", """
+        export function createSettingsRouter() {
+          const router = Router();
+          router.all('/value', handler);
+          return router;
+        }
+    """),
+    "a fixed segment where the listed path has a parameter": ("DELETE", "/api/v1/users/:id", """
+        export function createUserRouter() {
+          const router = Router();
+          router.delete('/users/special', handler);
+          return router;
+        }
+    """),
+    "a router mounted at a read prefix and at a double-quoted one": ("PATCH", "/api/v1/settings/value", """
+        export function createSettingsRouter() {
+          const router = Router();
+          router.patch('/value', handler);
+          return router;
+        }
+        export function mount(app) {
+          app.use('/api/v1/other', createSettingsRouter());
+          app.use("/api/v1/settings", createSettingsRouter());
+        }
+    """),
+    "a regex group that holds a slash": ("PATCH", "/api/v1/configurationManager/metricsCollection/pushInterval", """
+        export function mount(app) {
+          app.use('/api/v1/configurationManager', createConfigRouter());
+        }
+        export function createConfigRouter() {
+          const router = Router();
+          router.patch('/metricsCollection/(pushInterval|legacy/value)', handler);
+          return router;
+        }
+    """),
+    "a parameter after a literal in one segment": ("PATCH", "/api/v1/configurationManager/metricsCollection/pushInterval", """
+        export function mount(app) {
+          app.use('/api/v1/configurationManager', createConfigRouter());
+        }
+        export function createConfigRouter() {
+          const router = Router();
+          router.patch('/metricsCollection/push:kind', handler);
+          return router;
+        }
+    """),
+    "a path parameter where the route has a fixed segment": ("DELETE", "/api/v1/settings/value", """
+        export function createSettingsRouter() {
+          const router = Router();
+          router.delete('/settings/:key', handler);
+          return router;
+        }
+    """),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_MAY_SERVE))
+def test_what_the_reader_cannot_pin_to_a_mount_reads_as_served(tmp_path: Path, case: str) -> None:
+    method, path, body = _MAY_SERVE[case]
+    _write(tmp_path, "routes.ts", body)
+    assert routes_serving(method, path, tmp_path) == [str(tmp_path / "routes.ts")]
+
+
+def test_a_route_pinned_to_its_mounts_is_served_only_there(tmp_path: Path) -> None:
+    _write(tmp_path, "app.ts", """
+        this.app.use('/api/v1/settings', createSettingsRouter(container));
+    """)
+    _write(tmp_path, "routes.ts", """
+        export function createSettingsRouter() {
+          const router = Router();
+          router.patch('/', handler);
+          router.patch('/:key/value', handler);
+          router.put(valuePath, handler);
+          return router;
+        }
+    """)
+    assert routes_serving("PATCH", "/api/v1/settings", tmp_path)
+    assert routes_serving("PATCH", "/api/v1/settings/:id/value", tmp_path)
+    assert not routes_serving("PATCH", "/api/v1/other", tmp_path)
+    assert not routes_serving("PATCH", "/api/v1/settings/a/b/value", tmp_path)
+    assert not routes_serving("GET", "/api/v1/settings", tmp_path)
+    # A path the reader cannot read still sits under its router's mount.
+    assert routes_serving("PUT", "/api/v1/settings/a/b", tmp_path)
+    assert not routes_serving("PUT", "/api/v1/other/value", tmp_path)
+
+
+def test_a_router_mounted_on_a_mounted_router_is_pinned_to_the_joined_prefix(tmp_path: Path) -> None:
+    _write(tmp_path, "app.ts", """
+        this.app.use('/api/v1/org', createOrgRouter(container));
+    """)
+    _write(tmp_path, "routes.ts", """
+        export function createOrgRouter() {
+          const router = Router();
+          router.use('/links', createLinkRouter(container));
+          return router;
+        }
+        export function createLinkRouter() {
+          const router = Router();
+          router.patch('/:id', handler);
+          return router;
+        }
+    """)
+    assert routes_serving("PATCH", "/api/v1/org/links/:linkId", tmp_path)
+    assert not routes_serving("PATCH", "/api/v1/settings/value", tmp_path)
+
+
+@pytest.mark.parametrize("mount, own", [
+    ("/api/v1/configurationManager", "/metricsCollection/PUSHINTERVAL"),
+    ("/API/v1/ConfigurationManager", "/metricsCollection/pushInterval"),
+])
+def test_paths_and_mounts_that_differ_only_in_case_are_the_same_route(tmp_path: Path, mount: str, own: str) -> None:
+    """Express matches a route and its mount ignoring case, so a route registered in other letters still answers."""
+    _write(tmp_path, "app.ts", f"this.app.use('{mount}', createConfigRouter(container));")
+    _write(tmp_path, "routes.ts", f"""
+        export function createConfigRouter() {{
+          const router = Router();
+          router.patch('{own}', handler);
+          return router;
+        }}
+    """)
+    assert routes_serving("PATCH", "/api/v1/configurationManager/metricsCollection/pushInterval", tmp_path)
+    assert not routes_serving("PATCH", "/api/v1/configurationManager/metricsCollection/other", tmp_path)
+
+
+@pytest.mark.parametrize("where", ["after", "between"])
+def test_a_helper_outside_every_factory_body_is_not_pinned_to_the_factory_before_it(tmp_path: Path, where: str) -> None:
+    """A helper that adds routes to a router it is handed may be called from a router mounted anywhere, wherever in the
+    file it is defined: the factory above it does not pin it."""
+    helper = """
+        function addRoutes(router) {
+          router.patch('/metricsCollection/pushInterval', handler);
+        }
+    """
+    other = """
+        export function createOtherRouter() {
+          const router = Router();
+          router.get('/x', handler);
+          return router;
+        }
+    """
+    last = """
+        export function createLastRouter() {
+          const router = Router();
+          return router;
+        }
+    """
+    _write(tmp_path, "app.ts", "this.app.use('/api/v1/other', createOtherRouter(container));\n"
+           "this.app.use('/api/v1/last', createLastRouter(container));\n"
+           "this.app.use('/api/v1/configurationManager', createConfigRouter(container));")
+    _write(tmp_path, "helpers.ts", other + helper + last if where == "between" else other + last + helper)
+    _write(tmp_path, "config.ts", """
+        export function createConfigRouter() {
+          const router = Router();
+          addRoutes(router);
+          return router;
+        }
+    """)
+    assert routes_serving("PATCH", "/api/v1/configurationManager/metricsCollection/pushInterval", tmp_path) == [
+        str(tmp_path / "helpers.ts")
+    ]
+    # The factory's own route is still pinned to its mount.
+    assert routes_serving("GET", "/api/v1/other/x", tmp_path) == [str(tmp_path / "helpers.ts")]
+    assert not routes_serving("GET", "/api/v1/configurationManager/x", tmp_path)
+
+
+_APP_SOURCE = "backend/nodejs/apps/src/app.ts"
+_NO_SUCH_ROUTES = ("/api/v1/configurationManager/no-such-route", "/api/v1/definitely-not-a-route")
+# A parameter matches any one segment, so a route the reader could not pin to its mount and whose path ends in one
+# fixed segment (``<anything>/metricsCollection``) would read as serving this path.
+_NO_SUCH_PARAMETERIZED_ROUTE = "/api/v1/definitely-not-a-route/:id"
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "PATCH", "DELETE"])
+def test_a_route_this_tree_does_not_serve_reads_as_not_served(method: str) -> None:
+    # A router with a root, catch-all or named path must not answer for every path of its method: then no
+    # NOT_SERVED entry for that method could ever hold. A parameterized row is checked for the methods whose entries
+    # the inventory check takes: a router behind a mount the reader does not follow may still match it for another.
+    paths = _NO_SUCH_ROUTES + ((_NO_SUCH_PARAMETERIZED_ROUTE,) if method in PROVABLE_UNSERVED_METHODS else ())
+    for path in paths:
+        served = routes_serving(method, path)
+        if method == "GET":
+            # The app answers a GET no route takes with its single-page shell (``app.get('*', ...)``): that one is served.
+            served = [source for source in served if source != _APP_SOURCE]
+        assert served == [], f"{method} {path}"
+    rows = tuple(AdminRoute(method, path) for path in paths)
+    entries = tuple(NotServed(method, path, "replaced") for path in paths)
+    problems = _unserved_problems(entries, rows)
+    # The inventory check still takes NOT_SERVED entries only for the methods in PROVABLE_UNSERVED_METHODS, which
+    # issue #8323 widens.
+    if method in PROVABLE_UNSERVED_METHODS:
+        assert problems == []
+    else:
+        # Each entry is refused for its method (a GET one also as served by the app's shell).
+        assert problems and all(
+            any(p.startswith(f"{entry.id}:") and "can be proven unserved until the generated route inventory" in p for p in problems)
+            for entry in entries
+        ), problems
+
+
+_SETTINGS = "this.app.use('/api/v1/settings', createSettingsRouter(container));\n"
+_SETTINGS_AND_A = _SETTINGS + "this.app.use('/api/v1/a', createARouter(container));\n"
+_ITEMS_HELPER = "export function addItems(router: Router) { router.patch('/items/:id', h); }\n"
+_A_CALLS_HELPER = """
+    import { addItems } from './helpers';
+    export function createARouter() { const router = Router(); addItems(router); return router; }
+"""
+# Each tree serves PATCH /api/v1/settings/items/:id in a form the reader does not pin to a mount. It must read as served,
+# never as gone: else a NOT_SERVED entry could take the row of a route that is still served.
+_UNFOLLOWED = {
+    "a router held in another name": {"app.ts": _SETTINGS, "s.routes.ts": """
+        export function createSettingsRouter() {
+          const router = Router();
+          const api = Router();
+          api.patch('/items/:id', h);
+          router.use(api);
+          return router;
+        }
+    """},
+    "a method named by a string": {"app.ts": _SETTINGS, "s.routes.ts": """
+        export function createSettingsRouter() { const router = Router(); router['patch']('/items/:id', h); return router; }
+    """},
+    "a method read from a table": {"app.ts": _SETTINGS, "s.routes.ts": """
+        const TABLE = [{ method: 'patch', path: '/items/:id' }];
+        export function createSettingsRouter() {
+          const router = Router();
+          for (const spec of TABLE) { router[spec.method](spec.path, h); }
+          return router;
+        }
+    """},
+    "router.route(path)": {"app.ts": _SETTINGS, "s.routes.ts": """
+        export function createSettingsRouter() { const router = Router(); router.route('/items/:id').patch(h); return router; }
+    """},
+    "a router held on this": {"app.ts": _SETTINGS, "s.routes.ts": """
+        class Routes { router = Router(); constructor() { this.router.patch('/items/:id', h); } }
+        export function createSettingsRouter() { return new Routes().router; }
+    """},
+    "a handler used on a path (a proxy)": {"app.ts": _SETTINGS, "s.routes.ts": """
+        export function createSettingsRouter() { const router = Router(); router.use('/items', proxyToBackend); return router; }
+    """},
+    "a route of the app itself": {"app.ts": _SETTINGS + "this.app.patch('/api/v1/settings/items/:id', h);\n", "s.routes.ts": """
+        export function createSettingsRouter() { const router = Router(); return router; }
+    """},
+    "a helper imported under another name": {"app.ts": _SETTINGS_AND_A, "helpers.ts": _ITEMS_HELPER, "a.routes.ts": _A_CALLS_HELPER,
+                                             "s.routes.ts": """
+        import { addItems as mountItems } from './helpers';
+        export function createSettingsRouter() { const router = Router(); mountItems(router); return router; }
+    """},
+    "a helper exported under another name": {"app.ts": _SETTINGS_AND_A, "helpers.ts": _ITEMS_HELPER + "export { addItems as mountItems };\n",
+                                             "a.routes.ts": _A_CALLS_HELPER, "s.routes.ts": """
+        import { mountItems } from './helpers';
+        export function createSettingsRouter() { const router = Router(); mountItems(router); return router; }
+    """},
+    "a helper destructured under another name": {"app.ts": _SETTINGS_AND_A, "helpers.ts": _ITEMS_HELPER, "a.routes.ts": _A_CALLS_HELPER,
+                                                 "s.routes.ts": """
+        import * as helpers from './helpers';
+        const { addItems: mountItems } = helpers;
+        export function createSettingsRouter() { const router = Router(); mountItems(router); return router; }
+    """},
+    "a default-exported helper imported under another name": {"app.ts": _SETTINGS_AND_A, "helpers.ts": """
+        export default function addItems(router: Router) { router.patch('/items/:id', h); }
+    """, "a.routes.ts": """
+        import addItems from './helpers';
+        export function createARouter() { const router = Router(); addItems(router); return router; }
+    """, "s.routes.ts": """
+        import mountItems from './helpers';
+        export function createSettingsRouter() { const router = Router(); mountItems(router); return router; }
+    """},
+    "a helper reached through a namespace import": {"app.ts": _SETTINGS_AND_A, "helpers.ts": _ITEMS_HELPER, "a.routes.ts": _A_CALLS_HELPER,
+                                                    "s.routes.ts": """
+        import * as helpers from './helpers';
+        export function createSettingsRouter() { const router = Router(); helpers.addItems(router); return router; }
+    """},
+    "a helper handed a router its factory mounts on a sub-path": {"app.ts": _SETTINGS.replace("'/api/v1/settings'", "'/api/v1'"),
+                                                                  "helpers.ts": _ITEMS_HELPER, "s.routes.ts": """
+        import { addItems } from './helpers';
+        export function createSettingsRouter() {
+          const outer = Router();
+          const router = Router();
+          addItems(router);
+          outer.use('/settings', router);
+          return outer;
+        }
+    """},
+}
+
+
+@pytest.mark.parametrize("form", sorted(_UNFOLLOWED))
+def test_a_served_route_the_reader_cannot_follow_reads_as_served(form: str, tmp_path: Path) -> None:
+    for name, body in _UNFOLLOWED[form].items():
+        _write(tmp_path, name, body)
+    assert routes_serving("PATCH", "/api/v1/settings/items/:id", tmp_path), form
+
+
+def test_middleware_that_hands_every_request_on_serves_nothing_itself(tmp_path: Path) -> None:
+    # Middleware on a path that always calls next() answers nothing; a NOT_SERVED entry under that path can still hold.
+    _write(tmp_path, "app.ts", _SETTINGS)
+    _write(tmp_path, "s.routes.ts", """
+        function noStore(_req: Request, res: Response, next: NextFunction): void {
+          res.setHeader('Cache-Control', 'no-store');
+          next();
+        }
+        export function createSettingsRouter() {
+          const router = Router();
+          router.use('/items', noStore);
+          router.use('/other', (_req: Request, _res: Response, next: NextFunction): void => next());
+          router.get('/items', h);
+          return router;
+        }
+    """)
+    assert not routes_serving("PATCH", "/api/v1/settings/items/:id", tmp_path)
+    assert not routes_serving("PATCH", "/api/v1/settings/other/x", tmp_path)
+
+
+def test_a_router_a_plug_in_mounts_at_a_constant_pins_the_helpers_handed_it(tmp_path: Path) -> None:
+    # ``const r = Router(); ctx.useRouter(MOUNT_PATH, r); mountX(r)``: the routes a helper adds to r are served at MOUNT_PATH
+    # only, so a root route there does not read as serving every path of its method.
+    _write(tmp_path, "index.ts", """
+        import { Router } from 'express';
+        export const REPORTS_MOUNT_PATH = '/api/v1/reports';
+        export const plugin = {
+          register: async (ctx) => {
+            const reports = Router();
+            ctx.useRouter(REPORTS_MOUNT_PATH, reports);
+            const { mountReports } = await import('./composition');
+            mountReports(reports, container);
+          },
+        };
+    """)
+    _write(tmp_path, "composition.ts", """
+        import { addReportRoutes } from './routes';
+        export function mountReports(router: Router, container: Container): void {
+          addReportRoutes(router, container);
+        }
+    """)
+    _write(tmp_path, "routes.ts", """
+        export function addReportRoutes(router: Router, container: Container): void {
+          router.post('/', h);
+          router.patch('/:id', h);
+        }
+    """)
+    assert routes_serving("POST", "/api/v1/reports", tmp_path) == [str(tmp_path / "routes.ts")]
+    assert not routes_serving("POST", "/api/v1/configurationManager/no-such-route", tmp_path)
+    assert not routes_serving("PATCH", "/api/v1/definitely-not-a-route/:id", tmp_path)
+
+
+def test_a_router_a_factory_returns_through_a_helper_or_an_arrow_is_pinned_to_its_mount(tmp_path: Path) -> None:
+    # ``return registerRoutes(Router(), ...)`` in a factory, and a factory that is an arrow returning another's router.
+    _write(tmp_path, "app.ts", "this.app.use('/api/v1/plane', createPlaneAdminRouter(container));\n")
+    _write(tmp_path, "admin.ts", """
+        export const createPlaneAdminRouter = (container: Container): Router => createPlaneRouter(container, TABLE);
+    """)
+    _write(tmp_path, "plane.ts", """
+        export function createPlaneRouter(container: Container, table: Spec[]): Router {
+          return registerPlaneRoutes(Router(), container, table);
+        }
+        export function registerPlaneRoutes(router: Router, container: Container, table: Spec[]): Router {
+          for (const spec of table) { router[spec.method](spec.path, h); }
+          return router;
+        }
+    """)
+    assert routes_serving("PATCH", "/api/v1/plane/x/y", tmp_path) == [str(tmp_path / "plane.ts")]
+    assert not routes_serving("PATCH", "/api/v1/configurationManager/no-such-route", tmp_path)
+
+
+def test_every_patch_route_on_a_router_held_in_another_name_reads_as_served_on_this_tree() -> None:
+    # On this tree: each ``name.patch('<path>', ...)`` on a router bound to another name than ``router`` is not pinned to a
+    # mount, so it must read as served under any prefix.
+    held = re.compile(r"\bconst\s+(\w+)\s*(?::\s*[\w.<>]+\s*)?=\s*(?:express\s*\.\s*)?Router\s*\(")
+    found = []
+    for source in sorted(NODE_SRC.rglob("*.ts")):
+        if ".test." in source.name or "/tests/" in str(source):
+            continue
+        text = source.read_text(encoding="utf-8", errors="replace")
+        for name in {m.group(1) for m in held.finditer(text)} - {"router"}:
+            for route in re.finditer(rf"(?<![\w.]){re.escape(name)}\s*\.\s*patch\s*\(\s*'([^']+)'", text):
+                found.append((str(source.relative_to(REPO)), route.group(1)))
+    missing = [(source, path) for source, path in found if source not in routes_serving("PATCH", "/api/v1/any" + path)]
+    assert missing == []
+
+
+def test_every_served_row_of_a_provable_method_reads_as_served_on_this_tree() -> None:
+    # The other half of the check above, on the same tree: a reader that answered [] for every path would let any
+    # NOT_SERVED entry of these methods hold, including one for a route that is still served.
+    rows = [row for row in NODE_ADMIN_ROUTES if row.method in PROVABLE_UNSERVED_METHODS]
+    assert rows
+    assert [row.id for row in rows if not routes_serving(row.method, row.path)] == []
+
+
+# Each tree serves PATCH /api/v1/settings/value through a mount or path shape the reader reads, and nothing else.
+_PINNED = {
+    "a mount with middleware ahead of the router": {
+        "app.ts": """
+            this.app.use('/api/v1/settings', applyCsp(policy), createSettingsRouter(container));
+            this.app.use('/api/v1/docs', applyCsp(policy), createDocsRouter(container));
+        """,
+        "routes.ts": """
+            export function createSettingsRouter() {
+              const router = Router();
+              router.patch('/value', handler);
+              return router;
+            }
+            export function createDocsRouter() {
+              const router = Router();
+              router.get('*', handler);
+              return router;
+            }
+        """,
+    },
+    "a router held in a name and mounted at an array of prefixes": {
+        "app.ts": """
+            const settings = createSettingsRouter(container);
+            this.app.use(['/api/v1/settings', '/api/v2/settings'], settings);
+        """,
+        "routes.ts": """
+            export function createSettingsRouter() {
+              const router = Router();
+              router.patch('/value', handler);
+              router.get('/', handler);
+              return router;
+            }
+        """,
+    },
+    "a private factory an exported one returns": {
+        "app.ts": "this.app.use(SETTINGS_PREFIX, createSettingsRouter(container));",
+        "routes.ts": """
+            export const SETTINGS_PREFIX = '/api/v1/settings';
+            function createBaseRouter(container, kind) {
+              const router = Router();
+              router.patch(kind === 'a' ? '/value' : '/other/value', handler);
+              router.post('/', handler);
+              return router;
+            }
+            export function createSettingsRouter(container) {
+              return createBaseRouter(container, 'a');
+            }
+        """,
+    },
+    "paths held in local names, one built from another": {
+        "app.ts": "this.app.use('/api/v1', createSettingsRouter(container));",
+        "routes.ts": """
+            export function createSettingsRouter(kind) {
+              const router = Router();
+              const base = kind === 'a' ? '/settings' : '/:agentKey/settings';
+              const value = `${base}/value`;
+              router.patch(value, handler);
+              router.delete(`${value}/:key`, handler);
+              return router;
+            }
+        """,
+    },
+    "a helper of a plug-in's routes module": {
+        "plugin/index.ts": """
+            import { SETTINGS_MOUNT_PATH } from './routes';
+            export function register(ctx) {
+              const router = Router();
+              addSettingsRoutes(router);
+              ctx.useRouter(SETTINGS_MOUNT_PATH, router);
+            }
+        """,
+        "plugin/routes.ts": """
+            export const SETTINGS_MOUNT_PATH = '/api/v1/settings';
+            export function addSettingsRoutes(router) {
+              router.patch('/value', handler);
+              router.get('/', handler);
+            }
+        """,
+    },
+    "a helper a factory hands its router to": {
+        "app.ts": "this.app.use('/api/v1/settings', createSettingsRouter(container));",
+        "routes.ts": """
+            import { addValueRoutes } from './helpers';
+            export function createSettingsRouter(container) {
+              const router = Router();
+              addValueRoutes(router, container);
+              return router;
+            }
+        """,
+        "helpers.ts": """
+            export function addValueRoutes(router, container) {
+              router.patch('/value', handler);
+              router.get('/', handler);
+            }
+        """,
+    },
+    "a helper reached through a member a factory calls, and a helper it calls": {
+        "app.ts": "this.app.use('/api/v1/settings', createSettingsRouter(container));",
+        "routes.ts": """
+            export function createSettingsRouter(container) {
+              const router = Router();
+              extensions().routes.mountFirst(router, container, 'a');
+              return router;
+            }
+        """,
+        "extensions.ts": """
+            export interface RouteExtensions {
+              mountFirst(router: Router, container: Container, kind: string): void;
+            }
+            const defaults: RouteExtensions = { mountFirst: () => undefined };
+        """,
+        "helpers.ts": """
+            export const routes = {
+              mountFirst: (router, container, kind) => {
+                addValueRoutes(router, container);
+              },
+            };
+            function addValueRoutes(router, container) {
+              addRootRoute(router);
+              router.patch('/value', handler);
+            }
+            function addRootRoute(router) {
+              router.get('/', handler);
+            }
+        """,
+    },
+    "a router of another server, not this app": {
+        "app.ts": "this.app.use('/api/v1/settings', createSettingsRouter(container));",
+        "routes.ts": """
+            export function createSettingsRouter() {
+              const router = Router();
+              router.patch('/value', handler);
+              return router;
+            }
+        """,
+        "bot.ts": """
+            receiver.router.get('/', handler);
+            receiver.router.post('/', handler);
+        """,
+    },
+}
+
+
+@pytest.mark.parametrize("case", sorted(_PINNED))
+def test_a_route_the_reader_pins_answers_only_its_own_path(tmp_path: Path, case: str) -> None:
+    for name, body in _PINNED[case].items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        _write(tmp_path, name, body)
+    assert routes_serving("PATCH", "/api/v1/settings/value", tmp_path)
+    for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+        assert routes_serving(method, "/api/v1/settings/no-such-route", tmp_path) == [], method
+        # A route the reader could not pin would match this under some prefix.
+        assert routes_serving(method, "/api/v1/elsewhere/:id", tmp_path) == [], method
+
+
+# Shapes the reader still cannot pin: their routes must keep reading as served for any path.
+_STILL_UNPINNED = {
+    "a name whose binding is not in scope where the route uses it": """
+        export function createOtherRouter() {
+          const router = Router();
+          const path = '/other';
+          router.get(path, handler);
+          return router;
+        }
+        export function createSettingsRouter(path) {
+          const router = Router();
+          { const path = '/nowhere'; }
+          router.patch(path, handler);
+          return router;
+        }
+    """,
+    "a factory built inside another one and not mounted where it is read": """
+        export function createOuterRouter() {
+          const router = Router();
+          const inner = createSettingsRouter();
+          router.use(innerPath(), inner);
+          return router;
+        }
+        export function createSettingsRouter() {
+          const router = Router();
+          router.patch('/', handler);
+          return router;
+        }
+    """,
+}
+
+
+@pytest.mark.parametrize("case", sorted(_STILL_UNPINNED))
+def test_what_the_reader_still_cannot_pin_reads_as_served(tmp_path: Path, case: str) -> None:
+    # The second router is also mounted where it is read, which must not pin it there alone.
+    _write(tmp_path, "app.ts", "this.app.use('/api/v1/elsewhere', createOuterRouter(container));\n"
+           "this.app.use('/api/v1/elsewhere', createSettingsRouter(container));" if "inside" in case else "")
+    _write(tmp_path, "routes.ts", _STILL_UNPINNED[case])
+    assert routes_serving("PATCH", "/api/v1/settings/value", tmp_path) == [str(tmp_path / "routes.ts")]
+
+
+# Another caller of a helper the reader pins; with it, the helper may be handed a router mounted anywhere.
+_HELPER_NOT_PINNED = {
+    "it is also handed on as a value": "register(addValueRoutes);",
+    "it is also called outside every router factory": "addValueRoutes(router);",
+    "a factory hands it a router other than its own": """
+        export function createLooseRouter() {
+          const router = Router();
+          addValueRoutes(otherRouter);
+          return router;
+        }
+    """,
+    "it is also called from a member nothing calls": """
+        export const routes = { mountLast: (router) => { addValueRoutes(router); } };
+    """,
+    "it is also called from a member whose one caller is not a router factory": """
+        export const routes = { mountLast: (router) => { addValueRoutes(router); } };
+        export function serve(router) {
+          routes.mountLast(router);
+        }
+    """,
+}
+
+
+@pytest.mark.parametrize("case", sorted(_HELPER_NOT_PINNED))
+def test_a_helper_with_a_caller_the_reader_cannot_follow_reads_as_served(tmp_path: Path, case: str) -> None:
+    """A helper is pinned to the mounts of the factories that hand it their router only when every place that names it
+    is such a call (or a call from a helper pinned the same way)."""
+    alone, with_caller = tmp_path / "alone", tmp_path / "with-caller"
+    for tree in (alone, with_caller):
+        tree.mkdir()
+        _write(tree, "app.ts", "this.app.use('/api/v1/other', createOtherRouter(container));")
+        _write(tree, "routes.ts", """
+            export function createOtherRouter() {
+              const router = Router();
+              addValueRoutes(router);
+              return router;
+            }
+            export function addValueRoutes(router) {
+              router.patch('/value', handler);
+            }
+        """)
+    _write(with_caller, "other.ts", _HELPER_NOT_PINNED[case])
+    assert routes_serving("PATCH", "/api/v1/settings/value", alone) == []  # pinned at /api/v1/other
+    assert routes_serving("PATCH", "/api/v1/settings/value", with_caller) == [str(with_caller / "routes.ts")]
+
+
+def test_a_row_whose_route_is_gone_still_fails_unless_it_is_taken_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    gone = AdminRoute("PATCH", "/api/v1/configurationManager/no-such-route")
+    monkeypatch.setattr(sys.modules[__name__], "NODE_ADMIN_ROUTES", NODE_ADMIN_ROUTES + (gone,))
+    with pytest.raises(AssertionError, match="no-such-route"):
+        test_every_node_admin_route_has_a_row()
+
+
 def _write(tmp_path: Path, name: str, body: str) -> Path:
     path = tmp_path / name
     path.write_text(textwrap.dedent(body), encoding="utf-8")
     return path
+
+
+def test_the_python_route_reader_parses_only_files_with_a_route_decorator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "api").mkdir()
+    _write(tmp_path, "api/routes.py", """
+        @router.get("/items")
+        async def list_items(): ...
+
+        class Views:
+            @  app.api.post( "/items/{item_id}" )
+            def create(self): ...
+    """)
+    _write(tmp_path, "api/helpers.py", """
+        def read(config):
+            return config.get("key")
+    """)
+    # A file whose only route puts its path on the line after the opening parenthesis, as most handlers here do.
+    _write(tmp_path, "api/split.py", """
+        @router.delete(
+            "/items/{item_id}",
+            dependencies=[Depends(auth)],
+        )
+        async def delete_item(): ...
+    """)
+    parsed: list[str] = []
+    real_parse = ast.parse
+
+    def spy(source: str, *args: object, **kwargs: object) -> ast.AST:
+        parsed.append(source)
+        return real_parse(source, *args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", spy)
+    routes = discover_python_routes(tmp_path)
+    assert not any("def read(config)" in source for source in parsed), "a file with no route decorator was parsed"
+    assert len(parsed) == 2
+    parsed.clear()
+    # The prefilter skips a file without parsing it; it must not change the answer.
+    assert routes == discover_python_routes(tmp_path, prefilter=False) == {
+        "api/routes.py::list_items": "GET /items",
+        "api/routes.py::create": "POST /items/{item_id}",
+        "api/split.py::delete_item": "DELETE /items/{item_id}",
+    }
+    assert len(parsed) == 3
+
+
+@pytest.mark.parametrize("source, route", [
+    ("@(\n    router.get(\"/items\")\n)\nasync def handler(): ...\n", "GET /items"),
+    ("@router. get(\"/items\")\nasync def handler(): ...\n", "GET /items"),
+    ("@router \\\n    .post(\"/items\")\ndef handler(): ...\n", "POST /items"),
+    ("@staticmethod\n@router.put(\n    \"/items/{item_id}\",\n)\nasync def handler(): ...\n", "PUT /items/{item_id}"),
+    ("@router.delete(\n    # a comment\n    \"/items\"\n)\ndef handler(): ...\n", "DELETE /items"),
+    ("@(router.get)(\"/items\")\ndef handler(): ...\n", "GET /items"),
+    ("@(router.  # a comment\n    get)(\"/items\")\ndef handler(): ...\n", "GET /items"),
+    ("@(router.get  # a comment\n)(\"/items\")\ndef handler(): ...\n", "GET /items"),
+    ("if True:\n\f    @router.get(\"/items\")\n    def handler(): ...\n", "GET /items"),
+    ("@router.\uff47\uff45\uff54(\"/items\")\ndef handler(): ...\n", "GET /items"),
+    ("@(\n\"\"\"\ndef x\n\"\"\".join(['a']).get)('/a')\ndef handler(): pass\n", "GET /a"),
+], ids=["parenthesised over lines", "space after the dot", "line continuation", "second of two", "comment inside",
+        "parenthesised callee", "comment after the dot", "comment before the call", "form feed indent",
+        "fullwidth method name", "def-like line inside a string"])
+def test_the_prefilter_keeps_every_decorator_form_the_reader_accepts(tmp_path: Path, source: str, route: str) -> None:
+    # One file per form, with no other decorator in it to make the file pass the prefilter by accident.
+    (tmp_path / "routes.py").write_text(source)
+    assert discover_python_routes(tmp_path) == discover_python_routes(tmp_path, prefilter=False) == {"routes.py::handler": route}
+
+
+def test_the_prefilter_skips_a_file_whose_decorators_call_no_http_method(tmp_path: Path) -> None:
+    from helper import admin_routes
+
+    assert not admin_routes._may_declare_route('@staticmethod\ndef read(config):\n    return config.get("key")\n')
+    assert not admin_routes._may_declare_route('def read(config):\n    return config.get("key")\n')
+
+
+def test_the_prefilter_reads_a_file_once_however_many_decorator_lines_lead_nowhere() -> None:
+    from helper import admin_routes
+
+    # Lines that look like decorators (inside a string) with no def after them: a scan that restarts at each one is
+    # quadratic, about 5 s here; one pass takes milliseconds.
+    text = 'DOC = """\n' + "@entry\n" * 8000 + '"""\n'
+    started = time.monotonic()
+    assert not admin_routes._may_declare_route(text)
+    assert time.monotonic() - started < 1.0
 
 
 def test_the_python_reader_follows_only_this_module_s_functions(tmp_path: Path) -> None:
@@ -274,6 +1157,41 @@ def test_a_router_mounted_outside_app_ts_is_found(tmp_path: Path) -> None:
     }
 
 
+def test_a_factory_handed_to_serve_with_replaces_the_routes_module_s_own(tmp_path: Path) -> None:
+    (tmp_path / "settings").mkdir()
+    (tmp_path / "extra").mkdir()
+    _write(tmp_path, "settings/routes.ts", """
+        export const SETTINGS_MOUNT = '/api/v1/settings';
+        export function createSettingsRouter() {
+          const router = Router();
+          router.put('/value', userAdminCheck, ValidationMiddleware.validate(schema), handler);
+          return router;
+        }
+        let factory = createSettingsRouter;
+        export function serveSettingsWith(next) { factory = next; }
+    """)
+    _write(tmp_path, "settings/index.ts", """
+        import { SETTINGS_MOUNT } from './routes';
+        export function register(ctx) { ctx.useRouter(SETTINGS_MOUNT, router); }
+    """)
+    _write(tmp_path, "extra/routes.ts", """
+        export function createExtraSettingsRouter() {
+          const router = Router();
+          router.put('/value', userAdminCheck, recordChange, handler);
+          return router;
+        }
+    """)
+    _write(tmp_path, "extra/index.ts", """
+        import { serveSettingsWith } from '../settings/routes';
+        import { createExtraSettingsRouter } from './routes';
+        export function register() { serveSettingsWith(createExtraSettingsRouter); }
+    """)
+    routes = discover_admin_routes(tmp_path)
+    assert [(r.method, r.path, r.source.endswith("extra/routes.ts"), r.after_admin) for r in routes] == [
+        ("PUT", "/api/v1/settings/value", True, ("recordChange",)),
+    ]
+
+
 def test_a_router_handed_through_a_switch_is_found_at_its_prefix(tmp_path: Path) -> None:
     _write(tmp_path, "app.ts", """
         export const SWITCHED_PREFIX = '/api/v1/switched';
@@ -284,6 +1202,18 @@ def test_a_router_handed_through_a_switch_is_found_at_its_prefix(tmp_path: Path)
         this.app.use('/api/v1/twice', wrap(other(createNestedRouter(container))));
     """)
     assert router_mounts(tmp_path) == {"createSwitchedRouter": {"/api/v1/switched"}}
+
+
+def test_a_router_built_on_first_use_is_found_at_its_prefix(tmp_path: Path) -> None:
+    _write(tmp_path, "boot.ts", """
+        export function mountRoutes(app, container) {
+          app.use(
+            '/api/v1/lazy',
+            lazy(() => createLazyRouter(container)),
+          );
+        }
+    """)
+    assert router_mounts(tmp_path) == {"createLazyRouter": {"/api/v1/lazy"}}
 
 
 def _conditional_rows() -> dict[str, ConditionalRoute]:
@@ -615,3 +1545,38 @@ def test_the_unit_test_check_finds_only_tests_that_are_there(tmp_path: Path) -> 
         _UNIT_TESTS + "test_gone.py::test_top", "integration-tests/unit/test_x.py::test_top",
     ):
         assert _unit_test_problem(node_id, tmp_path) is not None, node_id
+
+
+def test_an_admin_probe_of_the_sso_settings_skips_while_sso_is_not_licensed() -> None:
+    """requireSamlAvailable answers the admin 403 after the admin check on a stack
+    whose licence leaves SSO out; that is the feature being off, not a refusal."""
+    # Every listed row: a build that does not serve these routes still keeps the rule for the table's rows.
+    rows = [r for r in LISTED_NODE_ADMIN_ROUTES if r.path.endswith("/authConfig/sso")]
+    assert {r.method for r in rows} == {"GET", "POST"}
+    # Needs no source: checked even on a build that serves neither route, or a rule that matches any 403 would pass.
+    for row in rows:
+        assert not any(rule.applies(row, 403, NODE_REFUSAL_MESSAGE) for rule in SWITCHED_OFF)
+    if not any(r in NODE_ADMIN_ROUTES for r in rows):
+        return  # a build that serves neither route has no probe to skip, and may not have the source either
+    source = (NODE_SRC / "ee/modules/auth/routes/saml.routes.ts").read_text(encoding="utf-8")
+    not_available = re.search(r"SAML_NOT_AVAILABLE =\s*'([^']+)'", source)
+    assert not_available, "SAML_NOT_AVAILABLE is no longer a plain string in saml.routes.ts"
+    body = '{"error":{"message":"%s"}}' % not_available.group(1)
+    for row in rows:
+        assert any(rule.applies(row, 403, body) for rule in SWITCHED_OFF)
+
+
+def test_a_switched_off_rule_that_matches_the_admin_refusal_fails_with_the_sso_routes_not_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The admin check's own refusal must still fail the probe when this build serves neither SSO route."""
+
+    class _MatchesAny:
+        def applies(self, *_args: object) -> bool:
+            return True
+
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "NODE_ADMIN_ROUTES", tuple(r for r in NODE_ADMIN_ROUTES if not r.path.endswith("/authConfig/sso")))
+    monkeypatch.setattr(module, "SWITCHED_OFF", (*SWITCHED_OFF, _MatchesAny()))
+    with pytest.raises(AssertionError):
+        test_an_admin_probe_of_the_sso_settings_skips_while_sso_is_not_licensed()

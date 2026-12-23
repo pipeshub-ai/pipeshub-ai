@@ -213,8 +213,8 @@ async def test_no_role_is_read_past_the_limit_when_app_level_candidates_sit_betw
     await entity_world(w, "other-org")
     found = [("a", {"connectorId": APP}), ("b", {"connectorId": "lvl"}), ("c", {"connectorId": "lvl"}), ("d", {"connectorId": APP})]
 
-    async def scan(*_a: object, **_k: object) -> tuple[list, bool]:
-        return found, False
+    async def scan(*_a: object, **_k: object) -> list[tuple[list, bool]]:
+        return [(found, False)]
     asked: list[str] = []
 
     async def roles_on(_tx: object, _org: str, _user: str, _coll: str, ids: list[str]) -> dict:
@@ -472,7 +472,8 @@ async def test_an_org_argument_other_than_the_ambient_org_reaches_no_collection_
     await w.edge("permission", ("users", "c1"), ("recordGroups", "rgm"), type="USER", role="READER")
     assert (await w.p.get_entity_access_context("uid-c1", w.org))["record_group_ids"] == ["rgm"]
     got = await w.p.get_entity_access_context("uid-c1", "another-org")
-    assert got["record_group_ids"] == [] and got["apps"] == []                                      # nothing of this org is reached under another org's name
+    # The user is read within the org asked for (#7203), so under another org's name the user is not in the graph: None, the interface's answer for that.
+    assert got is None
 
 
 async def test_the_record_groups_a_user_reaches_by_each_grant_and_what_inherits_from_them(w: World) -> None:
@@ -576,6 +577,19 @@ async def test_the_index_candidate_is_an_app_or_organization_not_at_the_marker(w
         await w.p.get_entity_index_candidate("records", "m1")
 
 
+async def test_the_facet_backfill_candidate_reads_its_own_marker_on_apps_only(w: World) -> None:
+    await w.nodes("apps", {"_key": "f1", "type": "JIRA", "entityIndexState": "m1", "entityFacetsState": "facets-v1"},
+                  {"_key": "f2", "type": "LINEAR", "entityIndexState": "m1"})
+    found = await w.p.get_entity_index_candidate("apps", "facets-v1", state_field="entityFacetsState")
+    assert found is not None and found["_key"] != "f1"                  # f1 is done; f2 (and the world's own app) never ran it
+    projection = await w.p.get_entity_index_candidate("apps", "m1")
+    assert projection is None or projection["_key"] not in ("f1", "f2")      # both are at the projection marker
+    with pytest.raises(ValueError):
+        await w.p.get_entity_index_candidate("organizations", "facets-v1", state_field="entityFacetsState")
+    with pytest.raises(ValueError):
+        await w.p.get_entity_index_candidate("apps", "m1", state_field="isDeleted")
+
+
 async def test_the_index_candidate_is_found_in_any_org_under_a_system_scope(pg_provider, org_ctx, monkeypatch: pytest.MonkeyPatch) -> None:
     import uuid
     a, b, tag = uuid.uuid4().hex[:24], uuid.uuid4().hex[:24], uuid.uuid4().hex[:6]
@@ -635,6 +649,21 @@ async def test_the_index_source_pages_a_scope_in_key_order(w: World) -> None:
     for source in ("departments", "categories", "organizations", "users"):
         with pytest.raises(OrgMismatch):                                                                # an org-scoped source is the ambient org's
             await w.p.page_entity_index_source(source, "another-org", None, 5)
+
+
+async def test_the_named_entity_source_pages_the_orgs_nodes_merged_ones_included(w: World) -> None:
+    """The rebuild deletes the points of merged nodes itself, so the page keeps them; the sweep reads orgId and mergedInto by id."""
+    await w.nodes("namedEntities", {"_key": "ne1", "name": "Acme", "kind": "organization", "normKey": "acme"},
+                  {"_key": "ne2", "name": "Acme Inc", "kind": "organization", "normKey": "acme inc", "mergedInto": "ne1"},
+                  {"_key": "ne3", "name": "Paris", "kind": "city", "normKey": "paris"},
+                  {"_key": "ne0", "name": "Theirs", "kind": "product", "normKey": "theirs", "orgId": "other-org"})
+    first = await w.p.page_entity_index_source("namedEntities", w.org, None, 2)
+    assert [(r["_key"], r["name"], r["kind"], r["mergedInto"]) for r in first] == [("ne1", "Acme", "organization", None), ("ne2", "Acme Inc", "organization", "ne1")]
+    assert [r["_key"] for r in await w.p.page_entity_index_source("namedEntities", w.org, "ne2", 2)] == ["ne3"]          # not another org's node
+    with pytest.raises(OrgMismatch):
+        await w.p.page_entity_index_source("namedEntities", "another-org", None, 5)
+    rows = await w.p.get_nodes_by_field_in("namedEntities", "id", ["ne0", "ne1", "ne2", "nope"], return_fields=["id", "orgId", "mergedInto"], raise_on_error=True)
+    assert {r["id"]: (r.get("orgId"), r.get("mergedInto")) for r in rows} == {"ne0": ("other-org", None), "ne1": (w.org, None), "ne2": (w.org, "ne1")}
 
 
 async def test_the_stage_state_names_its_org(w: World) -> None:
@@ -707,7 +736,9 @@ async def test_the_entity_index_rebuild_ticks_with_no_ambient_org(w: World, monk
         return [me]
     monkeypatch.setattr(w.p, "_sweep_orgs", only_mine)
     store = _Store()
-    rebuilder = EntityIndexRebuilder(logger=logging.getLogger("t"), graph_provider=w.p, store=store, lock=_Lock())
+    async def named_entities_off() -> bool:
+        return False
+    rebuilder = EntityIndexRebuilder(logger=logging.getLogger("t"), graph_provider=w.p, store=store, lock=_Lock(), named_entities_enabled=named_entities_off)
     token = org_context.push(None)
     try:
         outcomes = []

@@ -11,6 +11,13 @@ import path from 'path';
 const SECURITY_FLOORS: Record<string, string> = {
   // GHSA-6pq8-jhm2-2vcw
   qs: '6.16.1',
+  // CVE-2026-142596 (sanitizeProjection bypass)
+  mongoose: '9.12.2',
+  // fixed in engine.io 6.6.13 and ws 8.23.0 (reported HIGH by Trivy on the runtime image)
+  'engine.io': '6.6.13',
+  ws: '8.23.0',
+  // CVE-2026-137197, CVE-2026-137198, CVE-2026-137199 (Windows-only, kept above the fix anyway)
+  'cross-spawn': '7.1.1',
 };
 
 const lockfile = JSON.parse(

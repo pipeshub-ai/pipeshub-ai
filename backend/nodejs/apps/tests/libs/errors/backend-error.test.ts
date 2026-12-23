@@ -244,6 +244,12 @@ describe('handleBackendError', () => {
         'tried to AI Model Usage',
       )
     })
+
+    it('reads as a sentence when the operation says what was going on', () => {
+      expect(handleBackendError({ statusCode: 500, data: {} }, 'Getting knowledge hub nodes').message).to.include(
+        'while PipesHub was getting knowledge hub nodes. Please',
+      )
+    })
   })
 
   describe('busy or slow', () => {
@@ -594,7 +600,7 @@ describe('handleBackendError', () => {
     })
 
     for (const [label, code] of [
-      ['upper case', 'RUNNER_SPEC_INVALID'],
+      ['mixed case', 'Runner_Spec_Invalid'],
       ['spaces', 'runner spec invalid'],
       ['65 characters', `a${'b'.repeat(64)}`],
       ['a number', 42],
@@ -608,6 +614,14 @@ describe('handleBackendError', () => {
         expect(reasonOf(result)).to.equal(undefined)
       })
     }
+
+    it("RL-7: an upper-case code (a Private AI mode's refusal) is relayed as it was sent", () => {
+      const result = handleBackendError(
+        { statusCode: 400, data: { detail: { reasonCode: 'AI_MODE_MODEL_NOT_LOCAL', message: 'Mark it local.' } } },
+        'update model',
+      )
+      expect(reasonOf(result)).to.equal('AI_MODE_MODEL_NOT_LOCAL')
+    })
 
     it('RL-7: a string detail is read as before', () => {
       const result = handleBackendError({ statusCode: 400, data: { detail: 'Pick a folder.' } }, 'sync')

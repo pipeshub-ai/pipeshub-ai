@@ -11,7 +11,7 @@ denying what the walk admits is a gap the reader must not have either. The conne
 has passed, so a difference the copy cannot remove does not flap. A sample or a verify that fails changes nothing: it never promotes, and never reads more than before.
 
 The query service reads kg with a role that cannot write it: its demotion is a notice (``pg_notify``, which any role may send; it can only ask for the safe direction) that the worker turns
-into the demotion.
+into the demotion. A process that refuses writes (the Knowledge Hub read service) asks the same way: that request is the one write it is allowed (``allowed_write``).
 """
 from __future__ import annotations
 
@@ -26,7 +26,8 @@ import weakref
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from app.core.db import notify
+from app import platform_events
+from app.core.db import allowed_write, notify
 from app.core.org_context import bind, spawn_detached
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.kg import (
@@ -43,7 +44,7 @@ from app.services.graph_db.postgres.kg.verify import (
     verify_principals,
 )
 from app.services.graph_db.postgres.kg.writers import KgWriter
-from app.telemetry.backend import METRICS_BACKEND
+from app.utils import error_class
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -65,17 +66,15 @@ VERIFY_SHARE = 0.2
 SKIP_RETRY_S = 30.0              # a verify that found a change waiting in the log starts again this much later, from the beginning
 VERIFY_BUDGET_S = 4.0            # seconds one connector's chunks run per pass (at least one page); the next pass goes on from the cursor. Short, so that the turns go round the connectors often
 VERIFY_TIMEOUT = "30s"           # one chunk of a verify (a page of a connector), in a snapshot of its own
+BEGIN_WAIT_S = 5.0               # how long a verify tries for a connector lock the projection holds before it leaves the connector to a later turn
+BEGIN_POLL_S = 0.25
 OVERDUE_INTERVALS = 24           # a full verify not completed within this many intervals is logged as an error and raised on the gauge
 MARKER = "3:@demote"             # the one key of a demotion request in the change log, a record that is not there. The drain never takes a row that holds it (drainer.py), so it stays until the worker has acted
 # A row of this key alone is the only one a service may insert into the change log itself (kg_0022's stamp trigger spells it too); every other row is the capture trigger's.
 # One worker serves the org (OSS runs one process), so the hold and the distrusted set are per process: a second process would hold its own.
+SLOW_PAUSE_S = 1800.0            # after a comparison whose walk ran past its limit, that read of the org is not compared again in this process for this long
 HOLD_S = 300.0                   # after a demotion by the net, the bootstrap leaves the connector alone this long
 
-NET = METRICS_BACKEND.counter("pipeshub_kg_net_total", "Checks of an enforced connector against the walk, by where they ran and what they found (over: kg admitted what the walk denies; under: kg denied what the walk admits; same; skipped; busy: a sample found the process at its limit; error)", ["source", "result"])
-LAST_VERIFIED = METRICS_BACKEND.gauge("pipeshub_kg_net_last_verified_seconds", "Unix time a connector's last complete verify against the graph finished (alert when it is older than a few verify intervals)", ["org", "connector"])
-OVERDUE = METRICS_BACKEND.gauge("pipeshub_kg_net_verify_overdue", "Enforced connectors whose full verify has not completed within 24 verify intervals", ["org"])
-OLDER = METRICS_BACKEND.gauge("pipeshub_kg_net_older_epoch", "Enforced connectors whose copy is of an older projection code epoch: not served or verified until the bootstrap brings them up to date (alert when it stays above 0)", ["org"])
-DEMOTED = METRICS_BACKEND.counter("pipeshub_kg_net_demoted_total", "Connectors taken back to the walk because kg differs from it", ["source"])
 
 # A copy of another epoch is not served, and its verify compares columns that code did not write: the bootstrap brings it up to date first (``bootstrap.bring_to_enforce``).
 ENFORCED = """/* pipeshub:kg.net_enforced */ SELECT k.id FROM kg.projection_state s JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk
@@ -162,7 +161,7 @@ async def demote(db: KernelDB, org: str, apps: Iterable[str], *, source: str, wh
     for app in sorted(set(apps)):
         distrust(org, app)
         logger.error("kg connector %s of org %s goes back to the walk (%s): %s", app, org, source, why)
-        DEMOTED.inc(source)
+        platform_events.emit("knowledge_graph.connector.demoted", source=source)
         bootstrap.hold(org, app, HOLD_S)
         await _remember(db, org, app)                       # before anything that can make the worker act: a mode already legacy would leave the time unknown
         try:
@@ -185,7 +184,8 @@ async def _ask(db: KernelDB, org: str, app: str, *, force: bool = False) -> None
         await notify(tx, CHANNEL, json.dumps([org, app]))
         await tx.execute("/* pipeshub:kg.demote_mark */ INSERT INTO kg.graph_changes (org_id, app_id, ends) VALUES ($1, $2, ARRAY[$3]::text[])", org, app, MARKER)
     try:
-        with bind(drainer._ctx(org)):
+        # the one write a read-only process (``refuse_writes``) makes, so that the difference it saw reaches the worker
+        with bind(drainer._ctx(org)), allowed_write("kg.demote_request"):
             await db.run(go, write=True)
     except Exception:
         _ASKED.pop((org, app), None)                        # nothing was asked: the next detection asks at once
@@ -278,8 +278,9 @@ async def compare(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> t
     decided = d.admit | d.deny
     if not decided:
         return set(), "undecided"
-    # the walk is slower than the reader's own limit, and its plans are its own (PROFILE turned sorts off for the reader's seeks)
-    await tx.fetchval("/* pipeshub:kg.sample_limits */ SELECT set_config('statement_timeout', '10s', true), set_config('enable_sort', 'on', true)")
+    # the walk is slower than the reader's own limit, and its plans are its own (PROFILE turned sorts and sequential scans off for the reader's seeks)
+    await tx.fetchval("/* pipeshub:kg.sample_limits */ SELECT set_config('statement_timeout', '10s', true), set_config('enable_sort', 'on', true), "
+                      "set_config('enable_incremental_sort', 'on', true), set_config('enable_seqscan', 'on', true)")
     walked = {r["id"] for r in await access_sql.accessible_rows(tx, org, sorted(decided), [], access)}
     over, under = d.admit - walked, d.deny & walked
     return {d.apps[i] for i in over | under}, ("over" if over else "under" if under else "same")
@@ -289,10 +290,10 @@ async def _sample(run: Callable[[Callable[[Tx], Awaitable[Any]]], Awaitable[Any]
     try:
         apps, found = await run(lambda tx: compare(tx, org, ids, access))
     except Exception:
-        NET.inc("sample", "error")
+        platform_events.emit("knowledge_graph.net.checked", source="sample", result="error")
         logger.warning("kg sample against the walk failed; nothing changes", exc_info=True)
         return
-    NET.inc("sample", found)
+    platform_events.emit("knowledge_graph.net.checked", source="sample", result=found)
     if apps:
         await demote(db, org, apps, source="sample", why=f"kg {'admitted what the walk denies' if found == 'over' else 'denied what the walk admits'}")
 
@@ -315,18 +316,35 @@ def maybe_compare(run: Callable[[Callable[[Tx], Awaitable[Any]]], Awaitable[Any]
     apps = sorted(set(apps))
     if rate <= 0 or not apps or random.random() >= rate:
         return
+    if _SLOW.get((org, source), 0.0) > time.monotonic():
+        platform_events.emit("knowledge_graph.net.checked", source=source, result="paused")
+        return
 
     async def check() -> None:
         try:
             diff = await run(differs)
+        except WalkPastLimit as e:
+            # the walk cannot be read in time at this size (a trash walk at 10M records), and each try held a connection and read millions of buffers for nothing
+            _SLOW[(org, source)] = time.monotonic() + SLOW_PAUSE_S
+            platform_events.emit("knowledge_graph.net.checked", source=source, result="slow")
+            error_class.log_failure(logger, "graph.provider.step_failed", e.__cause__ or e, include_error_text=False, level=logging.WARNING, op=source,
+                                    step="sample_walk", pause_s=SLOW_PAUSE_S)
+            return
         except Exception:
-            NET.inc(source, "error")
+            platform_events.emit("knowledge_graph.net.checked", source=source, result="error")
             logger.warning("kg %s against the walk failed; nothing changes", source, exc_info=True)
             return
-        NET.inc(source, "diff" if diff else "same")
+        platform_events.emit("knowledge_graph.net.checked", source=source, result="diff" if diff else "same")
         if diff:
             await demote(db, org, apps, source=source, why="kg's structure gives another answer than the walk")
     _start(source, org, check)
+
+
+class WalkPastLimit(Exception):
+    """The walk of a sampled comparison ran past its statement limit (raised from the DbTimeout): only this pauses the comparison, not a timeout of kg's own read."""
+
+
+_SLOW: dict[tuple[str, str], float] = {}            # (org, source) -> monotonic time before which maybe_compare does not compare that read
 
 
 def _start(source: str, org: str, work: Callable[[], Awaitable[None]]) -> None:
@@ -334,7 +352,7 @@ def _start(source: str, org: str, work: Callable[[], Awaitable[None]]) -> None:
     loop = asyncio.get_running_loop()
     live = _SAMPLES.setdefault(loop, set())
     if len(live) >= MAX_SAMPLES:
-        NET.inc(source, "busy")
+        platform_events.emit("knowledge_graph.net.checked", source=source, result="busy")
         return
 
     async def in_org() -> None:
@@ -395,13 +413,17 @@ async def _chunk(db: KernelDB, org: str, app: str, cur: Cursor) -> str:
         return await db.run(go, isolation="repeatable_read", custom_plan=True)
 
 
-async def _begin(db: KernelDB, org: str, app: str) -> int:
-    """The write count of the connector, read under its lock: a unit that has counted and not yet committed holds the lock, so this waits for it, and what the first page reads includes it."""
-    async def go(tx: Tx) -> int:
-        await locks.lock_apps(tx, org, {app}, org_wide=False)
-        return locks.written(org, app)
+async def _begin(db: KernelDB, org: str, app: str) -> int | None:
+    """The write count of the connector, read under its lock: a unit that has counted and not yet committed holds the lock, so this waits for it, and what the first page reads includes it.
+    The lock is tried, not waited for, in a short unit per try for at most ``BEGIN_WAIT_S``: a waiter would queue ahead of the projection's next unit of the connector, and its lock
+    timeout would be a failed query. None: the projection kept the lock all that time (the scan is busy and tries again later)."""
+    async def go(tx: Tx) -> int | None:
+        return locks.written(org, app) if await locks.try_lock_apps(tx, org, {app}) else None
+    deadline = time.monotonic() + BEGIN_WAIT_S
     with bind(drainer._ctx(org)):
-        return await db.run(go, write=True)
+        while (mark := await db.run(go, write=True)) is None and time.monotonic() < deadline:  # noqa: ASYNC110 -- tried on purpose: a waiter would queue ahead of the projection
+            await asyncio.sleep(BEGIN_POLL_S)
+    return mark
 
 
 async def _principals(db: KernelDB, org: str) -> bool:
@@ -426,7 +448,7 @@ async def verify_due(db: KernelDB, org: str, states: dict[tuple[str, str], Verif
         with bind(drainer._ctx(org)):
             apps, older = await db.run(enforced, isolation="repeatable_read")
     except Exception:
-        NET.inc("verify", "error")
+        platform_events.emit("knowledge_graph.net.checked", source="verify", result="error")
         logger.warning("kg verify could not list the enforced connectors of an org", exc_info=True)
         return 0
     now = time.monotonic()
@@ -442,8 +464,8 @@ async def verify_due(db: KernelDB, org: str, states: dict[tuple[str, str], Verif
             if not st.flagged:
                 st.flagged = True
                 logger.error("kg connector %s of org %s has not completed a verify in %d intervals", app, org, OVERDUE_INTERVALS)
-    OVERDUE.set(org, value=overdue)
-    OLDER.set(org, value=older)
+    platform_events.emit("knowledge_graph.net.overdue_counted", org_id=org, count=overdue)
+    platform_events.emit("knowledge_graph.net.older_epoch_counted", org_id=org, count=older)
     turn = sorted((a for a in apps if states[(org, a)].cursor is not None or states[(org, a)].due <= now),
                   key=lambda a: (states[(org, a)].turn, states[(org, a)].due))[:VERIFY_PER_PASS]
     completed = 0
@@ -453,26 +475,28 @@ async def verify_due(db: KernelDB, org: str, states: dict[tuple[str, str], Verif
         deadline = time.monotonic() + VERIFY_BUDGET_S
         while True:
             if st.cursor is not None and locks.written(org, app) != st.mark:
-                NET.inc("verify", "restarted")                  # rows of the connector were rewritten since the scan began: a key it had passed may be one of them
+                platform_events.emit("knowledge_graph.net.checked", source="verify", result="restarted")                  # rows of the connector were rewritten since the scan began: a key it had passed may be one of them
                 st.cursor = None
             if st.cursor is None:
                 st.since = st.since or time.monotonic()
                 try:
                     mark = await _begin(db, org, app)
-                except Exception:                                # the lock is held longer than this unit may wait (a projection unit holds it up to its statement timeout): no scan state survives
-                    NET.inc("verify", "busy")
+                except Exception:                                # a try that failed (the query's own log says why) is no more than a busy lock
+                    mark = None
+                if mark is None:                                 # the projection held the lock all along: no scan state survives
+                    platform_events.emit("knowledge_graph.net.checked", source="verify", result="busy")
                     st.cursor, st.due = None, time.monotonic() + SKIP_RETRY_S
                     break
                 st.cursor, st.mark = Cursor(), mark
             try:
                 found = await _chunk(db, org, app, st.cursor)
             except Exception:
-                NET.inc("verify", "error")
+                platform_events.emit("knowledge_graph.net.checked", source="verify", result="error")
                 logger.warning("kg verify of connector %s failed; it is left as it is and starts again next period", app, exc_info=True)
                 st.cursor, st.due = None, time.monotonic() + every
                 break
             if found == "skipped":
-                NET.inc("verify", "skipped")
+                platform_events.emit("knowledge_graph.net.checked", source="verify", result="skipped")
                 st.cursor, st.due = None, time.monotonic() + SKIP_RETRY_S       # a change that was waiting may have changed what this scan already passed: start again, later
                 break
             if found == "more" and st.cursor.res.ok:
@@ -483,20 +507,20 @@ async def verify_due(db: KernelDB, org: str, states: dict[tuple[str, str], Verif
             try:
                 ok = ok and found == "done" and await _principals(db, org)
                 if found == "done" and locks.written(org, app) != st.mark:      # the last look, after the last step: a rewrite during the final page or the principals is not a complete verify
-                    NET.inc("verify", "restarted")
+                    platform_events.emit("knowledge_graph.net.checked", source="verify", result="restarted")
                     st.cursor = None
                     break
             except Exception:
-                NET.inc("verify", "error")
+                platform_events.emit("knowledge_graph.net.checked", source="verify", result="error")
                 logger.warning("kg verify of the principals failed; connector %s is left as it is", app, exc_info=True)
                 st.cursor, st.due = None, time.monotonic() + every
                 break
-            NET.inc("verify", "same" if ok else "differs")
+            platform_events.emit("knowledge_graph.net.checked", source="verify", result="same" if ok else "differs")
             if not ok:                                         # the first page that shows a difference: the connector goes back to the walk now, not when the scan ends
                 logger.error("kg verify of connector %s of org %s: %s", app, org, st.cursor.res.summary())
                 await demote(db, org, [app], source="verify", why="the copy differs from the graph")
             else:
-                LAST_VERIFIED.set(org, app, value=time.time())
+                platform_events.emit("knowledge_graph.net.verified", org_id=org, connector_id=app, verified_at=time.time())
                 await counts.check(db, org, app)
             st.cursor, st.since, st.flagged, st.due = None, None, False, time.monotonic() + every
             completed += 1

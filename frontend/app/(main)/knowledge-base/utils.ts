@@ -11,9 +11,32 @@ import type {
   SizeRange,
   DateFilterType,
 } from './types';
+import { extraRequestParams } from './listing-extras';
+import { addLocalDays, startOfPickedDay } from '@/lib/utils/local-day';
 
 /** Must match backend `MIN_SEARCH_QUERY_LENGTH` in `knowledge_hub_router.py`. */
 export const KB_MIN_SEARCH_QUERY_LENGTH = 2;
+
+/** A page of a search with the collections of that name before its first row; the later pages only count them. */
+export function withCollectionsInFront(
+  page: KnowledgeHubApiResponse,
+  collections: KnowledgeHubApiResponse['items'],
+): KnowledgeHubApiResponse {
+  const n = collections.length;
+  if (n === 0) return page;
+  const { pagination } = page;
+  const first = !pagination.hasPrev;
+  return {
+    ...page,
+    items: first ? [...collections, ...page.items] : page.items,
+    pagination: {
+      ...pagination,
+      totalItems: pagination.totalItems + n,
+      startIndex: first ? 1 : (pagination.startIndex ?? 0) + n,
+      endIndex: (pagination.endIndex ?? page.items.length) + n,
+    },
+  };
+}
 
 /** Filters that require flattened/search mode on the knowledge-hub nodes API. */
 export function hasKnowledgeHubFlatteningFilters(
@@ -21,6 +44,8 @@ export function hasKnowledgeHubFlatteningFilters(
     KnowledgeBaseFilter,
     | 'recordTypes'
     | 'indexingStatus'
+    | 'authorIds'
+    | 'modifierIds'
     | 'sizeRange'
     | 'createdAfter'
     | 'createdBefore'
@@ -33,6 +58,8 @@ export function hasKnowledgeHubFlatteningFilters(
   if (q && q.length >= KB_MIN_SEARCH_QUERY_LENGTH) return true;
   if (filter.recordTypes?.length) return true;
   if (filter.indexingStatus?.length) return true;
+  if (filter.authorIds?.length) return true;
+  if (filter.modifierIds?.length) return true;
   if (filter.sizeRange) return true;
   if (filter.createdAfter || filter.createdBefore) return true;
   if (filter.updatedAfter || filter.updatedBefore) return true;
@@ -95,50 +122,29 @@ export function convertDateRangeToApiFormat(
 
   const parts: string[] = [];
 
+  // The server compares instants, so whose day it is gets decided here: the viewer's.
+  const from = (day: string) => `gte:${startOfPickedDay(day)}`;
+  const to = (day: string) => `lte:${addLocalDays(startOfPickedDay(day), 1) - 1}`;
+
   switch (dateType) {
     case 'on':
-      // Exact date: full day range (start of day to end of day)
-      if (after) {
-        const startOfDay = new Date(after);
-        startOfDay.setHours(0, 0, 0, 0);
-        const endOfDay = new Date(after);
-        endOfDay.setHours(23, 59, 59, 999);
-        parts.push(`gte:${startOfDay.getTime()}`);
-        parts.push(`lte:${endOfDay.getTime()}`);
-      }
+      if (after) parts.push(from(after), to(after));
       break;
 
     case 'before':
-      // Before date: only lte bound (end of selected day)
-      if (before) {
-        const endOfDay = new Date(before);
-        endOfDay.setHours(23, 59, 59, 999);
-        parts.push(`lte:${endOfDay.getTime()}`);
-      }
+      // Up to the end of the selected day
+      if (before) parts.push(to(before));
       break;
 
     case 'after':
-      // After date: only gte bound (start of selected day)
-      if (after) {
-        const startOfDay = new Date(after);
-        startOfDay.setHours(0, 0, 0, 0);
-        parts.push(`gte:${startOfDay.getTime()}`);
-      }
+      // From the start of the selected day
+      if (after) parts.push(from(after));
       break;
 
     case 'between':
     default:
-      // Range: gte start of first day, lte end of last day
-      if (after) {
-        const startOfDay = new Date(after);
-        startOfDay.setHours(0, 0, 0, 0);
-        parts.push(`gte:${startOfDay.getTime()}`);
-      }
-      if (before) {
-        const endOfDay = new Date(before);
-        endOfDay.setHours(23, 59, 59, 999);
-        parts.push(`lte:${endOfDay.getTime()}`);
-      }
+      if (after) parts.push(from(after));
+      if (before) parts.push(to(before));
       break;
   }
 
@@ -184,9 +190,13 @@ export function toTablePagination(
 export function buildFilterParams(
   filter: KnowledgeBaseFilter,
   sort: SortConfig,
-  pagination?: { cursor: string | null; limit: number }
+  pagination?: { cursor: string | null; limit: number },
+  /** The extra parameters in use (an edition's); with none given, the filter's extras are not sent. */
+  extraKeys?: readonly string[]
 ): KnowledgeHubQueryParams {
   const params: KnowledgeHubQueryParams = {
+    // An edition's extra parameters come first, so none of the listing's own can be replaced by one.
+    ...extraRequestParams(filter.extra, extraKeys),
     // No cursor means the first page; sending one the server did not issue is
     // a 400, so it is only ever passed straight back.
     ...(pagination?.cursor ? { cursor: pagination.cursor } : {}),
@@ -271,9 +281,12 @@ export function buildFilterParams(
 export function buildAllRecordsFilterParams(
   filter: AllRecordsFilter,
   sort: AllRecordsSortConfig,
-  pagination: AllRecordsPagination
+  pagination: AllRecordsPagination,
+  /** The extra parameters in use (an edition's); with none given, the filter's extras are not sent. */
+  extraKeys?: readonly string[]
 ): KnowledgeHubQueryParams {
   const params: KnowledgeHubQueryParams = {
+    ...extraRequestParams(filter.extra, extraKeys),
     ...(pagination.cursor ? { cursor: pagination.cursor } : {}),
     limit: pagination.limit,
     include: 'counts,permissions,breadcrumbs,availableFilters',
@@ -307,6 +320,14 @@ export function buildAllRecordsFilterParams(
   // Connector IDs (CSV string)
   if (filter.connectorIds?.length) {
     params.connectorIds = filter.connectorIds.join(',');
+  }
+
+  if (filter.authorIds?.length) {
+    params.authorIds = filter.authorIds.join(',');
+  }
+
+  if (filter.modifierIds?.length) {
+    params.modifierIds = filter.modifierIds.join(',');
   }
 
   // Size range

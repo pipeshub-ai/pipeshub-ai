@@ -40,6 +40,7 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.microsoft.microsoft import MSGraphClient
 from app.sources.client.resilience import ResiliencePolicy
+from app.utils.error_class import log_skipped_part
 from app.utils.time_conversion import datetime_to_epoch_ms
 
 IMMUTABLE_ID_TYPE = "ImmutableId"
@@ -417,7 +418,11 @@ class OutlookFolderInventoryMixin:
             # Only a full sync gets here (its prep cleared the inventory). Its sweep would unlink
             # the stored mail of these folders, which an incremental run keeps.
             try:
-                held = {fid for fid in sorted(self._folders_maybe_present) if await self._keep_stored_folder_tree(fid)}
+                # A folder listed this run (moved under a parent that did list) is read in full, not held.
+                held = {
+                    fid for fid in sorted(self._folders_maybe_present - current_folder_ids)
+                    if await self._keep_stored_folder_tree(fid)
+                }
             except Exception as e:
                 self.logger.warning(f"Could not keep the stored folders Graph did not return for {user.source_user_id}: {e}")
                 kept = set(self._folders_maybe_present)
@@ -489,7 +494,7 @@ class OutlookFolderInventoryMixin:
             return True
         if await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, external_group_id) is None:
             return True
-        self.logger.error(f"Deleting record group {external_group_id} failed; it is retried on the next run")
+        self.logger.warning(f"Deleting record group {external_group_id} failed; it is retried on the next run")
         return False
 
     def _filter_fingerprint(self, *keys: SyncFilterKey) -> str:
@@ -595,7 +600,7 @@ class OutlookFolderInventoryMixin:
                 await self._delete_removed_mail(folder_id, removed_ids)
             except Exception as e:
                 # The old link stays, so delta reports these removals again next run.
-                self.logger.error(f"Deleting mail removed from folder {folder_id} failed; keeping its delta link: {e}")
+                log_skipped_part(self.logger, e, f"Deleting mail removed from folder {folder_id} failed; keeping its delta link: {e}")
                 self._full_sync_incomplete = True
                 continue
             await save()
@@ -604,7 +609,7 @@ class OutlookFolderInventoryMixin:
             try:
                 await self._delete_unseen_mail(folder_id, seen_ids)
             except Exception as e:
-                self.logger.error(f"Deleting mail no longer in folder {folder_id} failed: {e}")
+                log_skipped_part(self.logger, e, f"Deleting mail no longer in folder {folder_id} failed: {e}")
                 self._full_sync_incomplete = True
 
     async def _delete_removed_mail(self, folder_id: str, removed_ids: list[str]) -> None:

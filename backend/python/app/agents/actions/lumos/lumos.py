@@ -396,7 +396,7 @@ tools.extend([
     .with_category(ToolsetCategory.APP)\
     .with_auth([
         AuthBuilder.type(AuthType.API_TOKEN).fields([
-            CommonFields.api_token("Lumos API Key", "lumos_your_api_key_here", field_name="apiKey")
+            CommonFields.api_token("Lumos API Key", "lumos_your_api_key_here")
         ])
     ])\
     .with_tools(tools)\

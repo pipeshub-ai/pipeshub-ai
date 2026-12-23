@@ -12,10 +12,10 @@ import pytest
 import yaml
 from psycopg import errors as pg
 
-from db import boot_assert, bootstrap_roles, lint
+from db import boot_assert, lint
 from db.lib import vetted
 
-from .conftest import BACKEND, EXTENSIONS, run_migrate
+from .conftest import BACKEND, bootstrap_database, run_migrate
 from .rls_fixture import ORG_A, ORG_B
 from .test_integration import (
     HEADS,
@@ -120,8 +120,7 @@ def write_module(root: Path, *, second: bool = True, revoke: bool = True, contra
 
 def seeded_cluster(db):
     cluster, name = db
-    with cluster.admin(name) as c:
-        bootstrap_roles.bootstrap(c, ["kx"], extensions=EXTENSIONS)
+    bootstrap_database(cluster, name, ["kx"])
     return cluster, name
 
 
@@ -219,6 +218,7 @@ def test_a_build_with_the_writers_runs_again_on_its_own_database(db, tmp_path):
 
 # ---- kernel_0016 and kernel_0017 themselves: from the previous revision, and back ----------------------------------------------------------------------
 
+@pytest.mark.superuser_bootstrap
 def test_the_kernel_downgrades_to_the_previous_release_revision_and_upgrades_again(db):
     cluster, name = db
     url = cluster.url(name, MIGRATE)
@@ -240,6 +240,7 @@ def test_the_kernel_downgrades_to_the_previous_release_revision_and_upgrades_aga
         assert {v for (v,) in c.execute("SELECT version_num FROM kernel.alembic_version")} == REVISION_HEADS
 
 
+@pytest.mark.superuser_bootstrap
 def test_the_kernel_does_not_go_back_while_a_pin_exists(db, tmp_path):
     cluster, name = seeded_cluster(db)
     url = cluster.url(name, MIGRATE)
@@ -249,7 +250,7 @@ def test_the_kernel_does_not_go_back_while_a_pin_exists(db, tmp_path):
     assert r.returncode != 0 and ("per-org vetted policy" in r.stdout + r.stderr), r.stdout + r.stderr       # kernel_0017 goes first; kernel_0016 then refuses on the pins
     r = run_migrate(url, "downgrade", "kernel_0016", PG_MIGRATE_ALLOW_DOWNGRADE="1", **env)
     assert r.returncode != 0 and "per-org vetted policy" in r.stdout + r.stderr, r.stdout + r.stderr
-    assert epochs(cluster, name)["kernel"] == (17, 11)        # kernel_0018 (and platform_0006, platform_0007, platform_0008, platform_0009, platform_0010, platform_0011, platform_0012, platform_0013 and platform_0014 above it) went down first, each in its own transaction
+    assert epochs(cluster, name)["kernel"] == (17, 11)        # kernel_0018 (and platform_0006, platform_0007, platform_0008, platform_0009, platform_0010, platform_0011, platform_0012, platform_0013, platform_0014, platform_0015, platform_0016, platform_0017, platform_0018, platform_0019, platform_0020, platform_0021, platform_0022, platform_0023 and platform_0024 above it) went down first, each in its own transaction
     with connect(cluster, name) as c:
         assert c.execute("SELECT count(*) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kx.%'").fetchone()[0] == 2
         assert c.execute("SELECT rule, object FROM kernel.rls_violations").fetchall() == []
@@ -276,6 +277,7 @@ def _previous_release(tmp_path: Path) -> Path | None:
         return None
 
 
+@pytest.mark.superuser_bootstrap
 def test_upgrade_from_the_previous_release_with_data_in_place(db, tmp_path):
     prev = _previous_release(tmp_path)
     if prev is None:

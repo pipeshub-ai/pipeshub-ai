@@ -66,3 +66,186 @@ POST /conversations/create added the new `stopped` enum value to the `conversati
 POST /conversations/{conversationId}/messages added the new `stopped` enum value to the `conversation/messages/items/answerHidden/reason` response property for the response status `200`
 POST /conversations/internal/create added the new `stopped` enum value to the `conversation/messages/items/answerHidden/reason` response property for the response status `201`
 POST /conversations/internal/{conversationId}/messages added the new `stopped` enum value to the `conversation/messages/items/answerHidden/reason` response property for the response status `200`
+
+# Express matches a path with or without its trailing slash, so the delete documented at
+# /document/internal/{documentId}/ is the same route now documented without the slash.
+DELETE /document/internal/{documentId}/ api path removed without deprecation
+
+# Adding or editing a model accepts only the model types the AI service can health-check. A model
+# of the other types (ocr, slm, reasoning, multiModal) was never saved: its check always answered 400.
+POST /configurationManager/ai-models/providers removed the enum value `multiModal` of the request property `modelType`
+POST /configurationManager/ai-models/providers removed the enum value `ocr` of the request property `modelType`
+POST /configurationManager/ai-models/providers removed the enum value `reasoning` of the request property `modelType`
+POST /configurationManager/ai-models/providers removed the enum value `slm` of the request property `modelType`
+POST /configurationManager/ai-models/providers/batch request property `modelType` was restricted to a list of enum values
+PUT /configurationManager/ai-models/providers/{modelType}/{modelKey} removed the enum value `multiModal` from the `path` request parameter `modelType`
+PUT /configurationManager/ai-models/providers/{modelType}/{modelKey} removed the enum value `ocr` from the `path` request parameter `modelType`
+PUT /configurationManager/ai-models/providers/{modelType}/{modelKey} removed the enum value `reasoning` from the `path` request parameter `modelType`
+PUT /configurationManager/ai-models/providers/{modelType}/{modelKey} removed the enum value `slm` from the `path` request parameter `modelType`
+
+# A connector's sync or indexing filter section is saved as sent, and one without `values` reads as
+# no filters, so sending it clears every saved filter of that section. The schema now requires
+# `values`, so a client is refused before it sends such a section; `values: {}` still clears it.
+POST /connectors the request property `config/filters/indexing/values` became required
+POST /connectors the request property `config/filters/sync/values` became required
+PUT /connectors/{connectorId}/config the request property `filters/indexing/values` became required
+PUT /connectors/{connectorId}/config the request property `filters/sync/values` became required
+PUT /connectors/{connectorId}/config/filters-sync the request property `filters/indexing/values` became required
+PUT /connectors/{connectorId}/config/filters-sync the request property `filters/sync/values` became required
+
+# Search takes a token holding `semantic:read` or `semantic:write`: the gateway and the search
+# service both accept either. The operation now names the smaller one, as other operations that
+# take either of two scopes do. A token holding only `semantic:write` is still accepted.
+POST /search the security scope `semantic:read` was added to the endpoint's security scheme `oauth2`
+
+# truncatedBy says why a run's work was cut short. The server stores and returns all seven reasons in
+# CUT_SHORT_REASONS (budget, turns, time, stall, provider, engine_error, secret_blocked), but the spec
+# listed only the first three, so a client that validates responses refused an answer cut short for
+# any other reason. These lines add the four missing values wherever a run or a message carries the
+# field. A client must accept a reason it does not know.
+DELETE /agents/{agentKey}/conversations/{conversationId} added the new `engine_error` enum value to the `conversation/anyOf[#/components/schemas/StoredAgentConversation]/messages/items/parts/items/truncatedBy` response property for the response status `200`
+DELETE /agents/{agentKey}/conversations/{conversationId} added the new `engine_error` enum value to the `conversation/anyOf[#/components/schemas/StoredAgentConversation]/messages/items/truncatedBy` response property for the response status `200`
+DELETE /agents/{agentKey}/conversations/{conversationId} added the new `provider` enum value to the `conversation/anyOf[#/components/schemas/StoredAgentConversation]/messages/items/parts/items/truncatedBy` response property for the response status `200`
+DELETE /agents/{agentKey}/conversations/{conversationId} added the new `provider` enum value to the `conversation/anyOf[#/components/schemas/StoredAgentConversation]/messages/items/truncatedBy` response property for the response status `200`
+DELETE /agents/{agentKey}/conversations/{conversationId} added the new `secret_blocked` enum value to the `conversation/anyOf[#/components/schemas/StoredAgentConversation]/messages/items/parts/items/truncatedBy` response property for the response status `200`
+DELETE /agents/{agentKey}/conversations/{conversationId} added the new `secret_blocked` enum value to the `conversation/anyOf[#/components/schemas/StoredAgentConversation]/messages/items/truncatedBy` response property for the response status `200`
+DELETE /agents/{agentKey}/conversations/{conversationId} added the new `stall` enum value to the `conversation/anyOf[#/components/schemas/StoredAgentConversation]/messages/items/parts/items/truncatedBy` response property for the response status `200`
+DELETE /agents/{agentKey}/conversations/{conversationId} added the new `stall` enum value to the `conversation/anyOf[#/components/schemas/StoredAgentConversation]/messages/items/truncatedBy` response property for the response status `200`
+GET /agents/{agentKey}/conversations/{conversationId} added the new `engine_error` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+GET /agents/{agentKey}/conversations/{conversationId} added the new `provider` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+GET /agents/{agentKey}/conversations/{conversationId} added the new `secret_blocked` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+GET /agents/{agentKey}/conversations/{conversationId} added the new `stall` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+GET /agents/{agentKey}/conversations/{sessionId}/runs/{runId} added the new `engine_error` enum value to the `run/truncatedBy` response property for the response status `200`
+GET /agents/{agentKey}/conversations/{sessionId}/runs/{runId} added the new `provider` enum value to the `run/truncatedBy` response property for the response status `200`
+GET /agents/{agentKey}/conversations/{sessionId}/runs/{runId} added the new `secret_blocked` enum value to the `run/truncatedBy` response property for the response status `200`
+GET /agents/{agentKey}/conversations/{sessionId}/runs/{runId} added the new `stall` enum value to the `run/truncatedBy` response property for the response status `200`
+GET /conversations/{conversationId} added the new `engine_error` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+GET /conversations/{conversationId} added the new `provider` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+GET /conversations/{conversationId} added the new `secret_blocked` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+GET /conversations/{conversationId} added the new `stall` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+GET /conversations/{sessionId}/runs/{runId} added the new `engine_error` enum value to the `run/truncatedBy` response property for the response status `200`
+GET /conversations/{sessionId}/runs/{runId} added the new `provider` enum value to the `run/truncatedBy` response property for the response status `200`
+GET /conversations/{sessionId}/runs/{runId} added the new `secret_blocked` enum value to the `run/truncatedBy` response property for the response status `200`
+GET /conversations/{sessionId}/runs/{runId} added the new `stall` enum value to the `run/truncatedBy` response property for the response status `200`
+PATCH /agents/{agentKey}/conversations/{conversationId}/title added the new `engine_error` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+PATCH /agents/{agentKey}/conversations/{conversationId}/title added the new `engine_error` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `200`
+PATCH /agents/{agentKey}/conversations/{conversationId}/title added the new `provider` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+PATCH /agents/{agentKey}/conversations/{conversationId}/title added the new `provider` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `200`
+PATCH /agents/{agentKey}/conversations/{conversationId}/title added the new `secret_blocked` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+PATCH /agents/{agentKey}/conversations/{conversationId}/title added the new `secret_blocked` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `200`
+PATCH /agents/{agentKey}/conversations/{conversationId}/title added the new `stall` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+PATCH /agents/{agentKey}/conversations/{conversationId}/title added the new `stall` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/claim added the new `engine_error` enum value to the `run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/claim added the new `provider` enum value to the `run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/claim added the new `secret_blocked` enum value to the `run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/claim added the new `stall` enum value to the `run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/{runId}/claim added the new `engine_error` enum value to the `run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/{runId}/claim added the new `provider` enum value to the `run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/{runId}/claim added the new `secret_blocked` enum value to the `run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/{runId}/claim added the new `stall` enum value to the `run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/{runId}/commit added the new `engine_error` enum value to the `receipt/run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/{runId}/commit added the new `provider` enum value to the `receipt/run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/{runId}/commit added the new `secret_blocked` enum value to the `receipt/run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/{runId}/commit added the new `stall` enum value to the `receipt/run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/{runId}/release added the new `engine_error` enum value to the `run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/{runId}/release added the new `provider` enum value to the `run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/{runId}/release added the new `secret_blocked` enum value to the `run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/{runId}/release added the new `stall` enum value to the `run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/{runId}/renew added the new `engine_error` enum value to the `run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/{runId}/renew added the new `provider` enum value to the `run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/{runId}/renew added the new `secret_blocked` enum value to the `run/truncatedBy` response property for the response status `200`
+POST /agent-harness/internal/runs/{runId}/renew added the new `stall` enum value to the `run/truncatedBy` response property for the response status `200`
+POST /agents/{agentKey}/conversations added the new `engine_error` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `201`
+POST /agents/{agentKey}/conversations added the new `engine_error` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `201`
+POST /agents/{agentKey}/conversations added the new `provider` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `201`
+POST /agents/{agentKey}/conversations added the new `provider` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `201`
+POST /agents/{agentKey}/conversations added the new `secret_blocked` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `201`
+POST /agents/{agentKey}/conversations added the new `secret_blocked` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `201`
+POST /agents/{agentKey}/conversations added the new `stall` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `201`
+POST /agents/{agentKey}/conversations added the new `stall` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `201`
+POST /agents/{agentKey}/conversations/{conversationId}/messages added the new `engine_error` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+POST /agents/{agentKey}/conversations/{conversationId}/messages added the new `engine_error` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `200`
+POST /agents/{agentKey}/conversations/{conversationId}/messages added the new `provider` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+POST /agents/{agentKey}/conversations/{conversationId}/messages added the new `provider` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `200`
+POST /agents/{agentKey}/conversations/{conversationId}/messages added the new `secret_blocked` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+POST /agents/{agentKey}/conversations/{conversationId}/messages added the new `secret_blocked` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `200`
+POST /agents/{agentKey}/conversations/{conversationId}/messages added the new `stall` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+POST /agents/{agentKey}/conversations/{conversationId}/messages added the new `stall` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `200`
+POST /agents/{agentKey}/conversations/{sessionId}/runs added the new `engine_error` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+POST /agents/{agentKey}/conversations/{sessionId}/runs added the new `provider` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+POST /agents/{agentKey}/conversations/{sessionId}/runs added the new `secret_blocked` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+POST /agents/{agentKey}/conversations/{sessionId}/runs added the new `stall` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+POST /agents/{agentKey}/runs added the new `engine_error` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+POST /agents/{agentKey}/runs added the new `provider` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+POST /agents/{agentKey}/runs added the new `secret_blocked` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+POST /agents/{agentKey}/runs added the new `stall` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+POST /conversations/create added the new `engine_error` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `201`
+POST /conversations/create added the new `engine_error` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `201`
+POST /conversations/create added the new `provider` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `201`
+POST /conversations/create added the new `provider` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `201`
+POST /conversations/create added the new `secret_blocked` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `201`
+POST /conversations/create added the new `secret_blocked` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `201`
+POST /conversations/create added the new `stall` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `201`
+POST /conversations/create added the new `stall` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `201`
+POST /conversations/internal/create added the new `engine_error` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `201`
+POST /conversations/internal/create added the new `engine_error` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `201`
+POST /conversations/internal/create added the new `provider` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `201`
+POST /conversations/internal/create added the new `provider` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `201`
+POST /conversations/internal/create added the new `secret_blocked` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `201`
+POST /conversations/internal/create added the new `secret_blocked` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `201`
+POST /conversations/internal/create added the new `stall` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `201`
+POST /conversations/internal/create added the new `stall` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `201`
+POST /conversations/internal/{conversationId}/messages added the new `engine_error` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+POST /conversations/internal/{conversationId}/messages added the new `engine_error` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `200`
+POST /conversations/internal/{conversationId}/messages added the new `provider` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+POST /conversations/internal/{conversationId}/messages added the new `provider` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `200`
+POST /conversations/internal/{conversationId}/messages added the new `secret_blocked` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+POST /conversations/internal/{conversationId}/messages added the new `secret_blocked` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `200`
+POST /conversations/internal/{conversationId}/messages added the new `stall` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+POST /conversations/internal/{conversationId}/messages added the new `stall` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `200`
+POST /conversations/runs added the new `engine_error` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+POST /conversations/runs added the new `provider` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+POST /conversations/runs added the new `secret_blocked` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+POST /conversations/runs added the new `stall` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+POST /conversations/{conversationId}/messages added the new `engine_error` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+POST /conversations/{conversationId}/messages added the new `engine_error` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `200`
+POST /conversations/{conversationId}/messages added the new `provider` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+POST /conversations/{conversationId}/messages added the new `provider` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `200`
+POST /conversations/{conversationId}/messages added the new `secret_blocked` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+POST /conversations/{conversationId}/messages added the new `secret_blocked` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `200`
+POST /conversations/{conversationId}/messages added the new `stall` enum value to the `conversation/messages/items/parts/items/truncatedBy` response property for the response status `200`
+POST /conversations/{conversationId}/messages added the new `stall` enum value to the `conversation/messages/items/truncatedBy` response property for the response status `200`
+POST /conversations/{sessionId}/runs added the new `engine_error` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+POST /conversations/{sessionId}/runs added the new `provider` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+POST /conversations/{sessionId}/runs added the new `secret_blocked` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+POST /conversations/{sessionId}/runs added the new `stall` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+
+# A project's source is sent with an empty name when the reader can't open it (ProjectShownAppliedFilterNode).
+POST /projects the `project/appliedFilters/apps/items/name` response property's minLength was unset from `1` for the response status `201` (shared schema: `ProjectShownAppliedFilterNode`, also at `project/appliedFilters/kb/items/name`, `project/appliedFilters/recordGroups/items/name` and 1 more)
+PATCH /projects/{projectId} the `project/appliedFilters/apps/items/name` response property's minLength was unset from `1` for the response status `200` (shared schema: `ProjectShownAppliedFilterNode`, also at `project/appliedFilters/kb/items/name`, `project/appliedFilters/recordGroups/items/name` and 1 more)
+POST /projects/{projectId}/archive the `project/appliedFilters/apps/items/name` response property's minLength was unset from `1` for the response status `200` (shared schema: `ProjectShownAppliedFilterNode`, also at `project/appliedFilters/kb/items/name`, `project/appliedFilters/recordGroups/items/name` and 1 more)
+POST /projects/{projectId}/pin the `project/appliedFilters/apps/items/name` response property's minLength was unset from `1` for the response status `200` (shared schema: `ProjectShownAppliedFilterNode`, also at `project/appliedFilters/kb/items/name`, `project/appliedFilters/recordGroups/items/name` and 1 more)
+POST /projects/{projectId}/unarchive the `project/appliedFilters/apps/items/name` response property's minLength was unset from `1` for the response status `200` (shared schema: `ProjectShownAppliedFilterNode`, also at `project/appliedFilters/kb/items/name`, `project/appliedFilters/recordGroups/items/name` and 1 more)
+POST /projects/{projectId}/unpin the `project/appliedFilters/apps/items/name` response property's minLength was unset from `1` for the response status `200` (shared schema: `ProjectShownAppliedFilterNode`, also at `project/appliedFilters/kb/items/name`, `project/appliedFilters/recordGroups/items/name` and 1 more)
+
+# Names only, no change on the wire. The object member of Agent.models gets the title Model, and
+# oasdiff tells oneOf members apart by title, so it reads the titled member as a new one.
+GET /agents/{agentKey} added `subschema #2: Model` to the `agent/models/items/` response property `oneOf` list for the response status `200`
+# The fields both regenerate bodies share moved from RegenerateRequest to RegenerateRequestFields,
+# and the assistant body took the name RegenerateRequest. oasdiff tells allOf members apart by
+# their $ref, so it reads the renamed one as a new member. The oasdiff the action pins (1.34.1)
+# reports these two as warnings; newer releases report them as errors.
+POST /agents/{agentKey}/conversations/{conversationId}/message/{messageId}/regenerate added `#/components/schemas/RegenerateRequestFields` to the request body `allOf` list
+POST /conversations/{conversationId}/message/{messageId}/regenerate added `#/components/schemas/RegenerateRequestFields` to the request body `allOf` list
+
+# Skills routes that no client of the SDK calls (none carries x-pipeshub-sdk), removed with the
+# owner, editor and viewer sharing rules: the org-wide admin listing (an admin has no access to
+# members' skills), the command share targets (any owner shares with people, teams or the org),
+# and the search and category reads the Skills page no longer uses (GET /skills takes q).
+GET /skills/admin/skills API path removed without deprecation
+GET /skills/categories API path removed without deprecation
+GET /skills/commands/share-targets API path removed without deprecation
+GET /skills/search API path removed without deprecation
+# A refused file upload names the file with the reason (`detail` is an object with `message`
+# and `path`), so the editor can say which file was refused.
+PUT /skills/{name}/resource/file the `detail` response's property `type` changed from `string` to `object` for status `415`

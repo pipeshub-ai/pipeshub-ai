@@ -102,7 +102,8 @@ def test_every_allowed_delta_follows_its_reviewed_rule() -> None:
 def test_the_changed_lists_change_only_by_the_new_types() -> None:
     pinned, now = _PINNED["globals"], ALLOWED_GLOBAL_DELTAS
     new = ["msg", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm"]
-    with_markdown = [e for x in pinned["ExtensionTypes"] for e in ((x, "markdown") if x == "md" else (x,))]
+    gained = {"md": ("md", "markdown"), "pyi": ("pyi", "pyx", "pxd")}
+    with_markdown = [e for x in pinned["ExtensionTypes"] for e in gained.get(x, (x,))]
     assert now["ExtensionTypes"] == [*with_markdown, *new]
     assert {k: v for k, v in now["MimeTypes"].items() if k not in pinned["MimeTypes"]}.keys() == {
         "MSG", "ODT", "RTF", "XLSM", "DOCM", "DOTX", "POTX", "LOG", "CFG", "PPTM",
@@ -110,7 +111,7 @@ def test_the_changed_lists_change_only_by_the_new_types() -> None:
     assert {k: now["MimeTypes"][k] for k in pinned["MimeTypes"]} == pinned["MimeTypes"]
     assert now["EXCLUDABLE_FILE_EXTENSIONS"] == [e for e in pinned["EXCLUDABLE_FILE_EXTENSIONS"] if e != "log"]
     offered = [e for x in pinned["file_extension_filter"] if x not in pinned["EXCLUDABLE_FILE_EXTENSIONS"]
-               for e in ((x, "markdown") if x == "md" else (x,))]
+               for e in gained.get(x, (x,))]
     assert now["file_extension_filter"] == [*offered, *new, *now["EXCLUDABLE_FILE_EXTENSIONS"]]
     assert now["libreoffice_probe_inputs"] == sorted([*pinned["libreoffice_probe_inputs"], "odt", "rtf"])
     assert "OOXML_EXTENSIONS" not in now and "OOXML_MIME_TYPES" not in now
@@ -137,7 +138,8 @@ def test_no_rule_lets_a_cell_main_indexed_change_unless_it_is_listed() -> None:
         if delta_rules.main_indexed(row)
         for column in gen.ROW_COLUMNS[4:]
         if column not in _TIER_KIND
-        if (delta_rules.classify_cell(oracle, row, column, "<any other value>") is not None)
+        for new in ("<any other value>", "-")  # "-" is the value a dispatch that reaches no reader leaves
+        if (delta_rules.classify_cell(oracle, row, column, new) is not None)
         != (gen.case_key(row) in delta_rules.EXISTING_CELL_EXCEPTIONS)
     ]
     assert not leaks, "\n".join(leaks[:40])
@@ -171,6 +173,29 @@ def test_every_tier_and_kind_is_the_one_its_reader_has() -> None:
         and delta_rules._key(row) not in delta_rules.ORACLE_EXCEPTIONS
     ]
     assert not wrong, f"{len(wrong)} cells:\n" + "\n".join(wrong[:40])
+
+
+@pytest.mark.parametrize(
+    ("name", "mime", "record_type", "expected"),
+    [
+        ("file.lock", "text/plain", "CODE_FILE", "refused-before-dedup"),
+        ("file.lock", "application/octet-stream", "CODE_FILE", "refused-before-dedup"),
+        ("file.json", "text/plain", "CODE_FILE", None),  # a cell main indexed: no rule may take its dispatch away
+        ("file.yaml", "text/plain", "CODE_FILE", None),
+        ("file.py", "text/plain", "CODE_FILE", None),
+        ("file.lock", "text/plain", "FILE", None),  # only a code repository's file is refused by name
+    ],
+)
+def test_a_dispatch_that_reaches_no_reader_is_explained_only_for_the_reviewed_refused_names(
+    name: str, mime: str, record_type: str, expected: str | None,
+) -> None:
+    """The ``refused-before-dedup`` rule asks the hand-written names and the gate's refusal, never the production name skip:
+    widening what production refuses by name cannot make it explain away a cell main indexed."""
+    rows = {gen.case_key(r): r for r in _PINNED["rows"]}
+    ext = name.rsplit(".", 1)[-1]
+    keys = [k for k, r in rows.items() if r[2] == name and r[1] == mime and r[3] == record_type and r[0] == ext]
+    assert keys, (name, mime, record_type)
+    assert {delta_rules.classify_cell(_ORACLE, rows[k], "legacy", "-") for k in keys} == {expected}
 
 
 def test_main_indexed_cells_differ_only_where_listed() -> None:

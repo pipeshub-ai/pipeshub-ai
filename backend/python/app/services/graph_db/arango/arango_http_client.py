@@ -37,8 +37,9 @@ from app.services.graph_db.common.utils import (
     new_incarnation_id,
     record_incarnation_write,
 )
-from app.utils import error_class
+from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import query_ended, query_logged
+from app.utils.error_class import error_text as _error_text
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
 # ArangoDB Error Code Constants
@@ -152,8 +153,17 @@ def describe_arango_error(error: Exception) -> tuple[int | None, str, dict[str, 
     return (nums[0] if nums else None), cls, ({"status": status} if status is not None else {}), True
 
 
+# The operations that change data: a call to one of them is no read of the record whose id it mentions (graph_call_metrics).
+_WRITE_OPS = frozenset({
+    "create_document", "update_document", "delete_document", "batch_insert_documents", "batch_upsert_documents",
+    "batch_delete_documents", "create_edge",
+})
+
+
 def _logged(op: str):  # noqa: ANN202
-    return query_logged("arango", op, describe=describe_arango_error, skip=_SKIP)
+    logged = query_logged("arango", op, describe=describe_arango_error, skip=_SKIP)
+    timed = graph_call_metrics.measured("arango", op, skip=_SKIP, writes=True if op in _WRITE_OPS else None)
+    return lambda method: logged(timed(method))
 
 
 
@@ -274,6 +284,17 @@ async def _send_until_landed(
             break
         await asyncio.sleep(random.uniform(0.02, 0.1) * attempt)
     return answers
+
+
+
+def _same_schema(live: dict[str, Any] | None, wanted: dict[str, Any]) -> bool:
+    """The live validation schema of a collection holds what ``wanted`` says: the rule, the level (strict when unstated)
+    and the message (empty when unstated); the server adds the schema's ``type`` itself."""
+    if not live:
+        return False
+    # Compared as JSON text: Python equality would call True and 1 (or 1.0) the same, and an enum change would be skipped.
+    norm = lambda s: json.dumps([s.get("rule"), s.get("level") or "strict", s.get("message") or ""], sort_keys=True, separators=(",", ":"))  # noqa: E731
+    return norm(live) == norm(wanted)
 
 
 class ArangoHTTPClient:
@@ -402,7 +423,7 @@ class ArangoHTTPClient:
                         future = asyncio.run_coroutine_threadsafe(session.close(), loop)
                         await asyncio.wait_for(asyncio.wrap_future(future), timeout=5)
                 except Exception as error:
-                    self.logger.warning("Error closing an ArangoDB HTTP session: %s", error)
+                    self.logger.warning("Error closing an ArangoDB HTTP session: %s", _error_text(error))
             self.logger.info("Disconnected from ArangoDB")
 
     # ==================== Error Checking Helpers ====================
@@ -596,7 +617,7 @@ class ArangoHTTPClient:
                 else:
                     self.logger.warning("could not abort transaction %s: %s", txn_id, await resp.text())
         except Exception as exc:  # the caller gets RecordSchemaNarrowError; its owner's clean-up sends the abort again
-            self.logger.warning("could not abort transaction %s: %s", txn_id, exc)
+            self.logger.warning("could not abort transaction %s: %s", txn_id, _error_text(exc))
 
     def _widen_records_schema_in_background(self) -> None:
         """Widen the schema in a task of its own, never inside the transaction that was refused."""
@@ -629,6 +650,8 @@ class ArangoHTTPClient:
 
     # ==================== Document Operations ====================
 
+    # Its failures are answered here (None), not raised, so a failed lookup is a sample without an error class.
+    @graph_call_metrics.measured("arango", "get_document", skip=_SKIP)
     async def get_document(
         self,
         collection: str,
@@ -930,23 +953,41 @@ class ArangoHTTPClient:
             result = await resp.json()
             self._check_response_for_errors(result, "Query execution")
             results = result.get("result", [])
+            server_s = self._cursor_seconds(result)
 
-            # Handle cursor for large result sets
-            while result.get("hasMore"):
-                cursor_id = result.get("id")
-                cursor_url = f"{self.base_url}/_db/{self.database}/_api/cursor/{cursor_id}"
+            try:
+                # Handle cursor for large result sets
+                while result.get("hasMore"):
+                    cursor_id = result.get("id")
+                    cursor_url = f"{self.base_url}/_db/{self.database}/_api/cursor/{cursor_id}"
 
-                async with session.put(cursor_url, headers=headers, **limit) as cursor_resp:
-                    if cursor_resp.status not in [200, 201]:
-                        error = await cursor_resp.text()
-                        raise ArangoQueryError("Cursor fetch failed", cursor_resp.status, error)
+                    async with session.put(cursor_url, headers=headers, **limit) as cursor_resp:
+                        if cursor_resp.status not in [200, 201]:
+                            error = await cursor_resp.text()
+                            raise ArangoQueryError("Cursor fetch failed", cursor_resp.status, error)
 
-                    result = await cursor_resp.json()
-                    self._check_response_for_errors(result, "Cursor fetch")
-                    results.extend(result.get("result", []))
-
+                        result = await cursor_resp.json()
+                        self._check_response_for_errors(result, "Cursor fetch")
+                        results.extend(result.get("result", []))
+                        server_s = max(server_s, self._cursor_seconds(result))
+            finally:
+                self._note_cursor_time(server_s)      # a failed page keeps the time already reported
             return results
 
+
+    @staticmethod
+    def _cursor_seconds(body: dict) -> float:
+        """``extra.stats.executionTime`` of one cursor reply, in seconds (0 when it has none). The figure describes the query, not the page:
+        a reply repeats it, or carries it only on the last page, so the pages of one cursor are not summed (the largest is the query's)."""
+        seconds = ((body.get("extra") or {}).get("stats") or {}).get("executionTime")
+        return float(seconds) if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) else 0.0
+
+    @staticmethod
+    def _note_cursor_time(seconds: float) -> None:
+        """The server's own time for one cursor, for the call being measured; a retried call adds its attempts up."""
+        call = graph_call_metrics.current_call()
+        if call is not None and seconds > 0:
+            call.note_server(seconds * 1000.0)
 
     # ==================== Batch Operations ====================
 
@@ -1343,15 +1384,20 @@ class ArangoHTTPClient:
 
     # ==================== Collection Operations ====================
 
-    async def collection_exists(self, collection_name: str) -> bool:
-        """Check if collection exists"""
+    async def collection_exists(self, collection_name: str, *, raise_on_error: bool = False) -> bool:
+        """Check if collection exists. With ``raise_on_error``, only a 404 answers False: any other status or a
+        transport error raises, so a failed check is never read as an absent collection."""
         url = f"{self.base_url}/_db/{self.database}/_api/collection/{collection_name}"
 
         try:
             session = await self._get_session()
             async with session.get(url) as resp:
+                if raise_on_error and resp.status not in (HttpStatusCode.OK.value, HttpStatusCode.NOT_FOUND.value):
+                    raise RuntimeError(f"Could not check collection '{collection_name}' (HTTP {resp.status})")
                 return resp.status == HttpStatusCode.OK.value
         except Exception:
+            if raise_on_error:
+                raise
             return False
 
     async def create_collection(
@@ -1442,7 +1488,8 @@ class ArangoHTTPClient:
             name: Index name, for queries that hint it. An index that already
                 exists on the same fields keeps the name it has.
             in_background: Build without the collection's exclusive lock, so writes go
-                on during the build; queries use the index once it is built.
+                on during the build; queries use the index once it is built
+                (``get_indexes`` says ``isBuilding`` until then).
 
         Returns:
             bool: True if index exists or was created
@@ -1501,9 +1548,33 @@ class ArangoHTTPClient:
             "schema": schema
         }
 
+        # A properties change takes the collection's exclusive lock, which queues every new transaction that declares the
+        # collection until the open ones end. A start that finds the rule already in place must not send it again.
+        # ``timeout`` bounds the read and the write together: a caller may hold a lease only that long, so a write that
+        # would start after it is not sent.
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else loop.time() + timeout
+        try:
+            if _same_schema(await asyncio.wait_for(self.get_collection_schema(name), timeout), schema):
+                self.logger.info(f"Schema for '{name}' is already in place, not rewritten")
+                return True
+        except TimeoutError:
+            if deadline is not None:
+                self.logger.warning("db.schema.read_timed_out", extra={"collection": name, "timeout_s": timeout})
+                return False
+            # no caller deadline: a read the session timed out is unreadable now, as below
+        except Exception:
+            pass  # unreadable now: write it, as before
+
+        request_timeout = aiohttp.helpers.sentinel
+        if deadline is not None:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                self.logger.warning("db.schema.no_time_left", extra={"collection": name, "timeout_s": timeout})
+                return False
+            request_timeout = aiohttp.ClientTimeout(total=remaining)
         try:
             session = await self._get_session()
-            request_timeout = aiohttp.ClientTimeout(total=timeout) if timeout is not None else aiohttp.helpers.sentinel
             async with session.put(url, json=payload, timeout=request_timeout) as resp:
                 if resp.status == HttpStatusCode.OK.value:
                     self.logger.info(f"Schema updated for collection '{name}'")
@@ -1613,17 +1684,18 @@ class ArangoHTTPClient:
                 )
             return (await resp.json()).get("schema") or None
 
-    async def has_collection(self, name: str) -> bool:
+    async def has_collection(self, name: str, *, raise_on_error: bool = False) -> bool:
         """
         Check if a collection exists.
 
         Args:
             name: Collection name
+            raise_on_error: Raise on anything but a found or a missing collection (``collection_exists``)
 
         Returns:
             bool: True if collection exists, False otherwise
         """
-        return await self.collection_exists(name)
+        return await self.collection_exists(name, raise_on_error=raise_on_error)
 
     async def has_graph(self, graph_name: str) -> bool:
         """

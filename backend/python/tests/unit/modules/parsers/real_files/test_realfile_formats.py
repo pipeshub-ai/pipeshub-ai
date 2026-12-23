@@ -211,6 +211,35 @@ class TestPdf:
         }
         assert pages == {1, 2}
 
+    async def test_each_table_row_cites_its_own_row(self, logger) -> None:
+        import io
+
+        from reportlab.pdfgen import canvas
+
+        tops = (100, 120, 140, 160)
+        out = io.BytesIO()
+        c = canvas.Canvas(out, pagesize=(595, 842))
+        c.setFont("Helvetica", 9)
+        for top in (*tops, 180):
+            c.line(72, 842 - top, 460, 842 - top)
+        for x in (72, 260, 460):
+            c.line(x, 842 - tops[0], x, 842 - 180)
+        for top, (name, offset) in zip(tops, [("Register", "Offset"), ("CR0", "0x00"), ("CR2", "0x08"), ("CR3", "0x0C")]):
+            c.drawString(76, 842 - top - 14, name)
+            c.drawString(264, 842 - top - 14, offset)
+        c.save()
+        parser = PdfPlumberParser(PDFPlumberOpenCVProcessor(logger, MagicMock()))
+        with patch(
+            "app.modules.parsers.pdf.pdfplumber_opencv_processor.get_llm_for_role",
+            AsyncMock(side_effect=RuntimeError("no LLM in this test")),
+        ):
+            container = (await parser.parse(out.getvalue(), "registers.pdf")).block_container
+
+        rows = [b for b in container.blocks if b.type == BlockType.TABLE_ROW]
+        assert table_rows(container) == ["Register: CR0, Offset: 0x00", "Register: CR2, Offset: 0x08", "Register: CR3, Offset: 0x0C"]
+        spans = [(b.citation_metadata.bounding_boxes[0].y * 842, b.citation_metadata.bounding_boxes[2].y * 842) for b in rows]
+        assert spans == [pytest.approx((top, top + 20), abs=1.0) for top in tops[1:]]
+
 
 class TestImage:
     async def test_image_becomes_one_block_with_its_bytes(self, logger) -> None:

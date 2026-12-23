@@ -97,6 +97,24 @@ describe('PostgreSQL session list statements', () => {
     expect(text).to.not.match(/\bOR s\.user_id/)
   })
 
+  it('reads a caller’s own section of a project by the owned way alone: no membership or shared project holds a private chat', () => {
+    const own = { ...base({ accessibleProjectIds: [P], projectFilter: { kind: 'project', id: P } }), section: 'own' } as SessionListQuery
+    const page = pageStatement(own, true) as { text: string; values: unknown[] }
+    expect(page.text).to.not.match(/UNION ALL|chat_session_members w|LATERAL/)
+    parametersMatch(page.text, page.values)
+    const count = countStatement(own)
+    expect(count.text).to.not.match(/UNION|chat_session_members w|unnest/)
+    parametersMatch(count.text, count.values)
+    // The shared section keeps every way: the caller's own shared chats, their memberships and the project's chats.
+    const shared = (pageStatement({ ...own, section: 'shared' } as SessionListQuery, true) as { text: string }).text
+    expect(shared.match(/UNION ALL/g)).to.have.length(2)
+    // Its owned way names the caller's shared or project-readable chats, so it reads their index, not every own chat.
+    const ownedWay = "s.user_id = $2::text AND (s.is_shared OR s.project_visibility = 'project') ORDER BY"
+    expect(shared).to.include(ownedWay)
+    expect(countStatement({ ...own, section: 'shared' } as SessionListQuery).text).to.include(ownedWay.replace(' ORDER BY', ''))
+    expect(page.text).to.not.include('s.is_shared OR')
+  })
+
   it('keeps the document store’s order: missing first when ascending, last when descending, the id breaks ties in the sort direction', () => {
     const text = (pageStatement(base({ sort: { title: 1 } }), true) as { text: string }).text
     expect(text).to.include('title ASC NULLS FIRST, d.id ASC')
@@ -162,7 +180,13 @@ describe('PostgreSQL conversation row shapes', () => {
   it('a message is stored with the defaults the document schema applied', () => {
     const s = storedMessage({ messageType: 'bot_response', content: 'x' })
     expect(s.modelInfo).to.deep.equal({ chatMode: 'quick' })
-    expect(s.appliedFilters).to.deep.equal({ apps: [], kb: [], recordGroups: [], records: [], recordsExact: [] })
+    // No scope sent: none stored, so a reopened agent chat reads it as the agent's own knowledge.
+    expect(s.appliedFilters).to.equal(null)
+    // A list the scope left out stays absent (not narrowed); an empty one stays empty (none of that kind).
+    expect(storedMessage({ messageType: 'user_query', content: 'q', appliedFilters: { kb: [] } }).appliedFilters)
+      .to.deep.equal({ kb: [] })
+    expect(storedMessage({ messageType: 'user_query', content: 'q', appliedFilters: { kb: [{ id: 'kb-1' }] } }).appliedFilters)
+      .to.deep.equal({ kb: [{ id: 'kb-1' }] })
     expect(s.metadata).to.equal(null)
     expect(storedModelInfo({ modelKey: 'k', modelName: null as never })).to.deep.equal({ modelKey: 'k', chatMode: 'quick' })
     expect(storedModelInfo({ modelKey: 'k', modelNote: 'n' })).to.deep.equal({ modelKey: 'k', chatMode: 'quick' })
@@ -171,8 +195,9 @@ describe('PostgreSQL conversation row shapes', () => {
     expect(f.source).to.equal('user')
     expect(f.categories).to.deep.equal([])
     expect(f.timestamp).to.be.a('number')
-    const meta = storedCitationMetadata({ content: 'c', chunkIndex: 0, citationType: 't', metadata: { orgId: O, recordId: 'r', bounding_box: [{ x: 1, y: 2 }] } as never })
+    const meta = storedCitationMetadata({ content: 'c', chunkIndex: 0, citationType: 't', metadata: { orgId: O, recordId: 'r', slideNumber: 5, bounding_box: [{ x: 1, y: 2 }] } as never })
     expect(meta.recordVersion).to.equal(0)
+    expect(meta.slideNumber).to.equal(5)
     expect(meta.previewRenderable).to.equal(true)
     expect((meta.bounding_box as Array<{ _id: string }>)[0]?._id).to.match(/^[0-9a-f]{24}$/)
   })
@@ -181,6 +206,24 @@ describe('PostgreSQL conversation row shapes', () => {
     id: P, session_id: O, seq: 1, message_type: 'bot_response' as const, content: 'c', content_format: 'MARKDOWN', status: null, confidence: null,
     citations: [], follow_up_questions: [], feedback: [], metadata: null, model_info: {}, applied_filters: {}, attachments: [], reference_data: [], tools: [],
     reasoning: [], parts: [], label_ver: null, unavailable_tools: [], created_at: new Date(), updated_at: new Date(), ...over,
+  })
+
+  it('a message row without stored filters has no appliedFilters, one with filters keeps them', () => {
+    expect(messageDto(msg({ applied_filters: null }), O).dto).to.not.have.property('appliedFilters')
+    const kept = messageDto(msg({ applied_filters: { apps: [], kb: [{ id: 'kb-1' }] } }), O).dto
+    expect(kept.appliedFilters).to.deep.equal({ apps: [], kb: [{ id: 'kb-1' }] })
+  })
+
+  it('the date bounds of a turn are stored and read back; a row without them reads back as it was', () => {
+    const dates = { createdAfter: '2026-12-01', createdBefore: '2026-12-01', modifiedAfter: '2026-01-01T00:00:00Z' }
+    const stored = storedMessage({ messageType: 'user_query', content: 'q', appliedFilters: { kb: [{ id: 'kb-1' }], ...dates } })
+    expect(stored.appliedFilters).to.deep.equal({ kb: [{ id: 'kb-1' }], ...dates })
+    expect(messageDto(msg({ applied_filters: stored.appliedFilters }), O).dto.appliedFilters).to.deep.equal({ kb: [{ id: 'kb-1' }], ...dates })
+    // Only the four names, only text: nothing else rides in under them.
+    expect(storedMessage({ messageType: 'user_query', content: 'q', appliedFilters: { createdAfter: 5, other: '2026-01-01' } as never }).appliedFilters)
+      .to.deep.equal({})
+    expect(storedMessage({ messageType: 'user_query', content: 'q', appliedFilters: { kb: [] } }).appliedFilters).to.deep.equal({ kb: [] })
+    expect(messageDto(msg({ applied_filters: { apps: [], kb: [{ id: 'kb-1' }] } }), O).dto.appliedFilters).to.deep.equal({ apps: [], kb: [{ id: 'kb-1' }] })
   })
 
   it('a message row maps to the document shape, details included', () => {

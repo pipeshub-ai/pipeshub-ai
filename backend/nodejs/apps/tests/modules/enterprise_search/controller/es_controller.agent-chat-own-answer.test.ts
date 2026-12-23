@@ -1,0 +1,163 @@
+import 'reflect-metadata'
+import { expect } from 'chai'
+import sinon from 'sinon'
+import * as controller from '../../../../src/modules/enterprise_search/controller/es_controller'
+import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+import { behindGuard, realGuards } from '../helpers/guarded-chat'
+import { inRequestOrg } from '../../../helpers/request-org-context'
+import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
+import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+
+/**
+ * Someone an agent is shared with chats with it in their own agent chat. Every question there carries the agent's own
+ * knowledge in its filters (`mentioned: false`): the agent owner's collection, a connector. The run only narrowed its
+ * search to it, as the asker (or, for a service agent, as the agent), so the asker never read anything of it they can't
+ * open. Their own answer is shown to them, whether answer labels are on or off and whatever its label says. A source
+ * they named with @ and a record the answer cites still count, and the same filter in an ordinary chat hides as before.
+ */
+
+const appConfig = {
+  aiBackend: 'http://ai.test',
+  iamBackend: 'http://iam.test',
+  jwtSecret: 'test-jwt-secret',
+  scopedJwtSecret: 'test-scoped-secret',
+} as never
+
+const ORG = oid()
+const ASKER = oid()
+const AGENT_KEY = 'shared-agent'
+const LOST = { redacted: true, reason: 'no_longer_accessible' }
+
+const AGENT_KNOWLEDGE = {
+  apps: [{ id: 'app-owner-connector', name: 'Their connector', nodeType: 'app', mentioned: false }],
+  kb: [{ id: 'kb-owner-private', name: 'Their private collection', nodeType: 'kb', mentioned: false }],
+}
+
+/** The answer as the harness stores it in a 1:1 chat: no asker named, and a label only its asker may rely on. */
+const harnessAnswer = (extra: Record<string, unknown> = {}) => ({
+  messageType: 'bot_response',
+  content: 'Paris',
+  citations: [],
+  labelVer: 'v1',
+  provenance: {
+    v: 5,
+    ver: 'v1',
+    contentHash: '',
+    direct: { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] },
+    parents: [],
+    complete: false,
+    tagset: 2,
+    pub: false,
+    incomplete: ['harness_label_incomplete'],
+  },
+  ...extra,
+})
+
+type JsonHandler = (req: never, res: never, next: never) => Promise<unknown>
+
+describe("an agent's chat: its asker's own answers are not hidden for the agent's knowledge", () => {
+  let store: InMemoryChatStore
+
+  beforeEach(() => {
+    registerAppUpstreams(appConfig)
+    store = new InMemoryChatStore()
+    store.install()
+    const ai = new FakeAIBackend()
+    ai.install()
+    // The asker opens nothing the agent knows, nor any record named below.
+    ai.replyWith(/\/api\/v1\/chat\/records\/access$/, () => ({
+      status: 200,
+      body: { accessible: [], accessibleUrls: [], unmatchedUrls: [] },
+    }))
+  })
+  afterEach(() => {
+    sinon.restore()
+    resetVisibility()
+    registerUpstreams({})
+  })
+
+  /** The asker's own chat (an agent's, or an ordinary one) with one turn, read through its route as the asker. */
+  const read = async (opts: { agent: boolean; filters?: object; answer?: Record<string, unknown> }) => {
+    const session = store.addSession({
+      orgId: ORG,
+      userId: ASKER,
+      initiator: ASKER,
+      title: 'Capital',
+      ...(opts.agent ? { sessionType: 'agent', agentKey: AGENT_KEY, conversationSource: 'agent_chat' } : { sessionType: 'chat' }),
+    })
+    store.addMessage(session, {
+      messageType: 'user_query',
+      content: 'What is the capital of France? One word.',
+      appliedFilters: opts.filters ?? AGENT_KNOWLEDGE,
+    })
+    const written = store.addMessage(session, harnessAnswer(opts.answer))
+    const handler = opts.agent
+      ? behindGuard(realGuards(), 'read', controller.getAgentConversationById(appConfig) as JsonHandler, 'agent')
+      : behindGuard(realGuards(), 'read', controller.getConversationById(appConfig) as JsonHandler, 'chat')
+    const req = {
+      headers: { authorization: 'Bearer token' },
+      params: { conversationId: String(session._id), ...(opts.agent && { agentKey: AGENT_KEY }) },
+      body: {},
+      query: {},
+      user: { userId: String(ASKER), orgId: String(ORG), email: 'someone@example.com' },
+      context: { requestId: 'req-agent-own-answer' },
+    } as never
+    const res = new FakeSSEResponse()
+    const next = sinon.stub()
+    await inRequestOrg(handler as JsonHandler)(req, res as never, next as never)
+    await settle()
+    sinon.assert.notCalled(next)
+    const messages = (res.jsonBody as { conversation: { messages: Array<Record<string, unknown>> } }).conversation.messages
+    return messages.find((m) => String(m._id) === String(written._id))
+  }
+
+  for (const labelsOn of [true, false]) {
+    describe(`answer labels ${labelsOn ? 'on' : 'off'}`, () => {
+      beforeEach(() => configureVisibility({ switchAt: async () => undefined, labelRule: async () => labelsOn, closures: undefined }))
+
+      it('shows the asker their answer when they can open none of the agent’s knowledge', async () => {
+        const shown = await read({ agent: true })
+
+        expect(shown).to.not.have.property('answerHidden')
+        expect(shown?.content).to.equal('Paris')
+      })
+
+      it('still hides it when the question names with @ a source the asker can’t open', async () => {
+        const named = { ...AGENT_KNOWLEDGE, records: [{ id: 'rec-named', name: 'Named', nodeType: 'record', mentioned: true }] }
+
+        expect((await read({ agent: true, filters: named }))?.answerHidden).to.deep.equal(LOST)
+      })
+
+      it('still hides it when the answer cites a record the asker can’t open', async () => {
+        // A reference stores its record in its metadata (`referenceDataItemSchema`).
+        const citing = { referenceData: [{ name: 'Cited', metadata: { recordId: 'rec-cited' } }] }
+
+        expect((await read({ agent: true, answer: citing }))?.answerHidden).to.deep.equal(LOST)
+      })
+
+      describe('of a service agent, whose run read the cited record as the agent', () => {
+        const NAMED = { id: 'rec-cited', name: 'Cited', nodeType: 'record', mentioned: true }
+        const readBy = (asAgent: boolean) => ({
+          referenceData: [{ name: 'Cited', metadata: { recordId: 'rec-cited' } }],
+          sourcesRead: { recordIds: ['rec-cited'], complete: true, ...(asAgent && { asAgent }) },
+        })
+
+        it('shows the asker the answer, and hides one their own run read', async () => {
+          expect(await read({ agent: true, answer: readBy(true) })).to.not.have.property('answerHidden')
+          expect((await read({ agent: true, answer: readBy(false) }))?.answerHidden).to.deep.equal(LOST)
+        })
+
+        it('still hides it when the asker named that record with @', async () => {
+          const filters = { ...AGENT_KNOWLEDGE, records: [NAMED] }
+
+          expect((await read({ agent: true, filters, answer: readBy(true) }))?.answerHidden).to.deep.equal(LOST)
+        })
+      })
+
+      it('hides it in an ordinary chat whose question picked a collection the asker can’t open, as before', async () => {
+        expect((await read({ agent: false }))?.answerHidden).to.deep.equal(LOST)
+      })
+    })
+  }
+})

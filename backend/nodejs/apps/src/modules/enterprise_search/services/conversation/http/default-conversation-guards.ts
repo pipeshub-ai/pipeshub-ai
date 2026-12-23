@@ -16,6 +16,7 @@ import { toCanonical } from '../../../../authz/domain/role-mapper';
 import { AccessPath, ProjectFacts } from '../../../../authz/domain/types';
 import { projectFactsOf } from '../../../../authz/loaders/project.loader';
 import { IProjectAccessPort } from '../../../../authz/ports/project-access.port';
+import { ProjectsFeature } from '../../../../projects/utils/projects-feature';
 import { getProjectRepository } from '../../../../../libs/repositories/project';
 import { toDriverId } from '../../../../../libs/repositories/mongo';
 import {
@@ -27,7 +28,15 @@ import { TEMPORARY_CHAT_ACTION_ERROR } from '../../../utils/temporary-chat';
 import { ConversationNotFoundError } from '../domain/errors';
 import { Caller, ConversationOperation, GrantedRole } from '../domain/types';
 import { ScopedSession } from '../scoped-session';
-import { setConversationContext } from './conversation-context';
+import {
+  ApprovalBody,
+  assertApprovalAllowed,
+  bindApproval,
+} from './approval-binding';
+import {
+  conversationGrantOf,
+  setConversationContext,
+} from './conversation-context';
 import {
   GuardKind,
   IConversationGuards,
@@ -36,6 +45,8 @@ import {
   markGuard,
   resolveOption,
   RunLeaseOptions,
+  ShareAdmittedChat,
+  StoredChatRef,
 } from './conversation-guards';
 
 const OBJECT_ID_HEX = /^[0-9a-f]{24}$/i;
@@ -125,11 +136,30 @@ export class DefaultConversationGuards implements IConversationGuards {
     );
   }
 
-  /** There are no turn preconditions beyond `authorize`. */
-  runLease(kind: GuardKind, _options: RunLeaseOptions = {}): RequestHandler {
+  /**
+   * The one turn precondition beyond `authorize`: an answer to an approval card is bound to an open card of the
+   * sender's own run in this chat (`assertApprovalAllowed`), which names the card's row to the AI backend, or refused
+   * before anything is written or run.
+   */
+  runLease(kind: GuardKind, options: RunLeaseOptions = {}): RequestHandler {
+    const op = options.op ?? 'send';
     return markGuard(
-      (_req: AuthenticatedUserRequest, _res: Response, next: NextFunction) =>
-        next(),
+      this.guard(async (req) => {
+        if (op !== 'send') return;
+        const body = (req.body ?? {}) as ApprovalBody;
+        if (body.toolApproval === undefined) return;
+        const { session, caller } = conversationGrantOf(req);
+        const bound = await assertApprovalAllowed(
+          {
+            sessionId: String(session._id),
+            orgId: caller.orgId,
+            callerId: caller.userId,
+            ownerId: session.userId.toString(),
+          },
+          body,
+        );
+        if (bound !== undefined) bindApproval(req, bound);
+      }),
       { lease: true, kind },
     );
   }
@@ -140,6 +170,17 @@ export class DefaultConversationGuards implements IConversationGuards {
         const base = this.identityOf(req);
         const includeOwned = resolveOption(options.includeOwned, req, false);
         const includeShared = resolveOption(options.includeShared, req, false);
+        // The sidebar's shared list (shared only, no search, no project asked for) leaves a project's chats to that
+        // project's own list: listed there too, a row would open the chat inside its project from outside it. Only for
+        // the projects the caller can open: any other chat shared with them would be in no list at all.
+        const query = req.query as
+          { search?: unknown; projectId?: unknown } | undefined;
+        const asked = Boolean(query?.search) || Boolean(query?.projectId);
+        const leavesProjectChats =
+          includeShared &&
+          !includeOwned &&
+          !asked &&
+          (await ProjectsFeature.isEnabled());
         const needsProjects =
           includeShared && resolveOption(options.includeProjects, req, false);
         // A team member of a project reaches the chats shared to it, as a direct member does.
@@ -154,11 +195,12 @@ export class DefaultConversationGuards implements IConversationGuards {
         const listAccess: ListAccess = {
           ...target,
           owned: includeOwned,
-          shareRows:
-            includeShared &&
-            options.shareRows !== 'never' &&
-            options.shareRows !== 'extendedOnly',
-          projectIds: includeShared ? accessibleProjectIds : [],
+          shareRows: includeShared && options.shareRows !== 'never',
+          projectIds:
+            includeShared && !leavesProjectChats ? accessibleProjectIds : [],
+          ...(leavesProjectChats && {
+            excludedProjectIds: accessibleProjectIds,
+          }),
         };
         const sharedListAccess: ListAccess | undefined =
           options.sharedWithMeList
@@ -185,6 +227,22 @@ export class DefaultConversationGuards implements IConversationGuards {
       }),
       { caller: true },
     );
+  }
+
+  readersAmong(
+    chat: StoredChatRef,
+    userIds: readonly string[],
+  ): Promise<string[]> {
+    return readersByDefaultRule(chat, userIds, (session) =>
+      this.projectOf(session),
+    );
+  }
+
+  admittedByShare(
+    chat: ShareAdmittedChat,
+    userIds: readonly string[],
+  ): readonly string[] {
+    return admittedByDefaultShare(chat, userIds);
   }
 
   private guard(
@@ -299,6 +357,53 @@ export class DefaultConversationGuards implements IConversationGuards {
     }
     return { userId, orgId };
   }
+}
+
+/** Under the default rule a share row admits, except on an agent chat its owner archived. */
+export function admittedByDefaultShare(
+  chat: ShareAdmittedChat,
+  userIds: readonly string[],
+): readonly string[] {
+  const agentChat = chat.agentKey !== undefined && chat.agentKey !== null;
+  return agentChat && chat.isArchived === true ? [] : userIds;
+}
+
+/**
+ * Of `userIds`, those the read routes of this policy let read the stored chat now: one read of the chat and at most
+ * one of its project for all of them, through `projectOf` (none given, the project is not read). Teams are not
+ * resolved here, so someone who reaches a project-readable chat only through a team or its project is left out: they
+ * hear of it on their next list read, which is the safe side.
+ */
+export async function readersByDefaultRule(
+  chat: StoredChatRef,
+  userIds: readonly string[],
+  projectOf?: (session: ScopedSession) => Promise<ProjectFacts | null>,
+): Promise<string[]> {
+  const wanted = [...new Set(userIds)].filter((id) => OBJECT_ID_HEX.test(id));
+  const agentKey = chat.agentKey ?? '';
+  if (wanted.length === 0 || !OBJECT_ID_HEX.test(chat.conversationId)) {
+    return [];
+  }
+  const kind: GuardKind = agentKey === '' ? 'chat' : 'agent';
+  const row = await getConversationRepository().findLive(
+    kind === 'chat' ? { kind: 'chat' } : { kind: 'agent', agentKey },
+    chat.conversationId,
+    chat.orgId,
+  );
+  if (!row) return [];
+  const session = scopedSessionOf(row);
+  // Only a project-readable chat is read through its project.
+  const project =
+    session.projectVisibility === 'project' && projectOf
+      ? await projectOf(session)
+      : null;
+  return wanted.filter((userId) =>
+    legacyAllows(
+      kind,
+      'read',
+      accessPaths(session, project, { userId, orgId: chat.orgId, teamIds: [] }),
+    ),
+  );
 }
 
 const grantedRole = (role: CanonicalRole): GrantedRole =>

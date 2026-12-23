@@ -12,8 +12,6 @@ import pytest
 
 from app.api.routes.chatbot import deleted_among
 
-from .test_legacy_migrations import orgs as orgs
-
 if TYPE_CHECKING:
     from collections.abc import Callable
 

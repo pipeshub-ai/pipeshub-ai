@@ -14,6 +14,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlparse
 
 import pytest
+
+from tests.support.config_double import bridge_cas
 from fastapi import HTTPException
 
 from app.config.constants.arangodb import MimeTypes
@@ -32,6 +34,8 @@ from app.connectors.core.registry.filters import (
 from app.connectors.sources.slack.individual.connector import _numeric_epoch_to_ms
 from app.models.blocks import ChildRecord, ChildType
 from app.models.entities import FileRecord, MessageRecord, Record, RecordGroup, RecordType
+from tests.support.edition_defaults import route_config_updates_to_set_config
+from tests.support.log_capture import warnings_of
 
 if TYPE_CHECKING:
     from app.connectors.sources.slack.individual.connector import (
@@ -77,6 +81,8 @@ def _make_connector() -> Any:
     config_svc.get_config = AsyncMock(return_value=None)
     config_svc.set_config = AsyncMock(return_value=True)
     config_svc.delete_config = AsyncMock(return_value=True)
+    # Writes go through compare-and-set; the double runs it over get_config/set_config above.
+    bridge_cas(config_svc)
 
     with patch.object(SlackIndividualConnector, "__init__", lambda self, *a, **kw: None):
         c = SlackIndividualConnector.__new__(SlackIndividualConnector)
@@ -2763,7 +2769,8 @@ class TestSlackIndividualCoverageBoost:
         c.data_entities_processor.on_new_app_users = AsyncMock()
         await c._sync_users()
         c.data_entities_processor.on_new_app_users.assert_not_awaited()
-        c.logger.error.assert_called_once()
+        c.logger.warning.assert_called_once()
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_sync_users_no_creator_skips_user(self):
@@ -2773,7 +2780,8 @@ class TestSlackIndividualCoverageBoost:
         c.data_entities_processor.on_new_app_users = AsyncMock()
         await c._sync_users()
         c.data_entities_processor.on_new_app_users.assert_not_awaited()
-        c.logger.error.assert_called_once()
+        c.logger.warning.assert_called_once()
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_sync_users_get_creator_failure_is_non_fatal(self):
@@ -2798,7 +2806,8 @@ class TestSlackIndividualThreadScan:
         ds.conversations_history = AsyncMock(side_effect=RuntimeError("net"))
         with patch.object(SlackIndividualConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds):
             await c._scan_channel_thread_growth("C1", "1.0")
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_scan_channel_thread_growth_calls_handle_new_thread(self):
@@ -2882,7 +2891,8 @@ class TestSlackIndividualThreadScan:
             ),
         ):
             await c._scan_channel_thread_growth("C1", None)
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_sync_thread_growth_checkpoint_and_per_channel_error(self):
@@ -2915,7 +2925,8 @@ class TestSlackIndividualThreadScan:
             ),
         ):
             await c2._sync_thread_growth()
-        c2.logger.error.assert_called()
+        assert warnings_of(c2.logger)
+        c2.logger.error.assert_not_called()
 
 
 class TestNumericEpochToMs:
@@ -3345,7 +3356,8 @@ class TestSlackIndividualAdditionalCoverage:
             ),
         ):
             await c2._sync_message_changes()
-        c2.logger.error.assert_called()
+        assert warnings_of(c2.logger)
+        c2.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_refresh_user_caches_populates_all_fields(self) -> None:
@@ -3542,7 +3554,8 @@ class TestSlackIndividualAdditionalCoverage:
             patch.object(type(c), "_process_thread", new=AsyncMock(side_effect=RuntimeError("thread fail"))),
         ):
             await c.sync_channel_messages("C1")
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_build_message_blocks_thread_burst_path(self) -> None:
@@ -4300,6 +4313,7 @@ class TestFailedPageDoesNotAdvanceCheckpoint:
         ds = MagicMock()
         ds.conversations_history = _pages(_slack_ok([root]))
         ds.conversations_replies = _pages(_slack_failure(error))
+        route_config_updates_to_set_config(c.config_service)
 
         with (
             patch.object(type(c), "_fresh_datasource", new=AsyncMock(return_value=ds)),

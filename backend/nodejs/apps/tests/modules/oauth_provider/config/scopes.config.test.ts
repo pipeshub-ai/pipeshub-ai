@@ -1,6 +1,6 @@
 import { expect } from 'chai'
-import { readFileSync } from 'fs'
-import { resolve } from 'path'
+import { readFileSync, readdirSync } from 'fs'
+import { relative, resolve } from 'path'
 import {
   validateScopes,
   getScopesGroupedByCategoryForRole,
@@ -10,6 +10,7 @@ import {
   OAuthScopes,
   ScopeCategories,
   DefaultMcpScopes,
+  McpScopesVersions,
   AgentMcpScopes,
   McpToolScopes,
   mcpDiscoveryScopes,
@@ -130,7 +131,9 @@ describe('oauth_provider/config/scopes.config - coverage', () => {
       'openid',
       'profile',
       'email',
+      'semantic:read',
       'conversation:write',
+      'conversation:read',
       'usergroup:read',
       'project:read',
       'project:write',
@@ -180,5 +183,47 @@ describe('oauth_provider/config/scopes.config - coverage', () => {
       .filter((scope) => !ScopeCategories.includes(scope.category))
       .map((scope) => scope.name)
     expect(unlisted).to.deep.equal([])
+  })
+})
+
+// The stock MCP_SCOPES must be one list everywhere it ships, and must hold the read scope the
+// conversation routes require, or a token minted on a stock install gets 403 on listing its own chats.
+describe('stock MCP_SCOPES', () => {
+  const root = resolve(process.cwd(), '../../..')
+  const shipped = (path: string): string[] => {
+    const line = readFileSync(resolve(root, path), 'utf8').split('\n').find((l) => /MCP_SCOPES[=:]/.test(l) && l.includes('openid')) ?? ''
+    return (line.match(/openid[^\s}'"]*/)?.[0] ?? '').split(',')
+  }
+  // Every file under deployment/ that carries a shipped list, found by content so a new Compose file is covered without an edit here.
+  const composeDir = resolve(root, 'deployment/docker-compose')
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(resolve(dir, e.name)) : [resolve(dir, e.name)]))
+  const sources = [
+    'backend/env.template',
+    ...walk(composeDir).filter((f) => /MCP_SCOPES[=:]/.test(readFileSync(f, 'utf8'))).map((f) => relative(root, f)),
+  ]
+  it('finds every copy: the two env templates and every Compose file that sets MCP_SCOPES', () => {
+    expect(sources.length).to.be.at.least(11)
+    expect(sources).to.include('deployment/docker-compose/env.template')
+  })
+  it('every env template sets the current MCP_SCOPES_VERSION and every Compose file passes it through', () => {
+    const current = Math.max(...Object.keys(McpScopesVersions).map(Number))
+    expect([...McpScopesVersions[current]!]).to.deep.equal([...DefaultMcpScopes])
+    for (const s of sources) {
+      const text = readFileSync(resolve(root, s), 'utf8')
+      if (s.endsWith('env.template')) expect(text, s).to.match(new RegExp(`^MCP_SCOPES_VERSION=${current}$`, 'm'))
+      else expect(text, s).to.include('MCP_SCOPES_VERSION=${MCP_SCOPES_VERSION:-}')
+    }
+  })
+
+  it('is the same list in every env template and Compose file, and is the code default', () => {
+    expect([...DefaultMcpScopes]).to.deep.equal(shipped(sources[0]!))
+    for (const s of sources) expect(shipped(s), s).to.deep.equal([...DefaultMcpScopes])
+  })
+  it('holds conversation:read, and tells the operator that raising it does not widen issued tokens', () => {
+    expect(shipped(sources[0]!)).to.include('conversation:read')
+    for (const f of ['backend/env.template', 'deployment/docker-compose/env.template']) {
+      expect(readFileSync(resolve(root, f), 'utf8')).to.match(/does not widen tokens already issued/)
+    }
   })
 })

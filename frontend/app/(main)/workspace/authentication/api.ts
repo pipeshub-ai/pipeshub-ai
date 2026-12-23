@@ -11,6 +11,7 @@ import type {
   UpdateAuthMethodPayload,
   GoogleConfig,
   MicrosoftConfig,
+  SamlConfig,
   SignInRemovalStatus,
 } from './types';
 
@@ -20,7 +21,7 @@ import type {
 
 const AUTH_METHODS_URL = '/api/v1/orgAuthConfig';
 const CONFIG_BASE = '/api/v1/configurationManager/authConfig';
-const SMTP_URL = '/api/v1/configurationManager/smtpConfig';
+const SMTP_STATUS_URL = '/api/v1/configurationManager/smtpConfig/status';
 const FRONTEND_URL = '/api/v1/configurationManager/frontendPublicUrl';
 
 // ============================================================
@@ -108,6 +109,23 @@ export const AuthConfigApi = {
   async saveMicrosoftConfig(payload: MicrosoftConfig): Promise<void> {
     await apiClient.post(`${CONFIG_BASE}/microsoft`, payload);
   },
+
+  // ── SAML SSO ──────────────────────────────────────────────
+
+  /** GET /api/v1/configurationManager/authConfig/sso */
+  async getSamlConfig(): Promise<SamlConfig | null> {
+    try {
+      const { data } = await apiClient.get<SamlConfig>(`${CONFIG_BASE}/sso`);
+      return data;
+    } catch {
+      return null;
+    }
+  },
+
+  /** POST /api/v1/configurationManager/authConfig/sso */
+  async saveSamlConfig(payload: SamlConfig): Promise<void> {
+    await apiClient.post(`${CONFIG_BASE}/sso`, payload);
+  },
 };
 
 // ============================================================
@@ -115,18 +133,19 @@ export const AuthConfigApi = {
 // ============================================================
 
 export interface SmtpStatus {
+  /** Set up and turned on. */
   configured: boolean;
 }
 
 export const SmtpApi = {
   /**
-   * GET /api/v1/configurationManager/smtpConfig
-   * Returns SMTP config. OTP is only enabled when host + fromEmail exist.
+   * GET /api/v1/configurationManager/smtpConfig/status
+   * Whether email can be sent, by the server's own rule: set up and not turned off. OTP needs it.
    */
   async checkSmtpConfigured(): Promise<boolean> {
     try {
-      const { data } = await apiClient.get<{ host?: string; fromEmail?: string }>(SMTP_URL);
-      return !!(data?.host && data?.fromEmail);
+      const { data } = await apiClient.get<SmtpStatus>(SMTP_STATUS_URL);
+      return !!data?.configured;
     } catch {
       return false;
     }

@@ -3,15 +3,19 @@
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Box, Flex, Tabs, Text, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { useUserStore } from '@/lib/store/user-store';
 import { indexingReasonFor } from '@/app/(main)/knowledge-base/utils/indexing-reason';
+import { useIndexingReasonReader } from '@/app/(main)/knowledge-base/hooks/use-indexing-reason-reader';
 import { formatDate } from '@/lib/utils/formatters';
 import { formatFileSize } from '@/app/components/file-preview/utils';
+import { OpenInGraphLink } from '@/app/components/file-preview/open-in-graph-link';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
 import { buildStageTrackSteps } from './stage-track-steps';
 import { indexingStatusHint } from './indexing-reason-hint';
+import { indexingStatusLabel, permissionLabel } from '../utils/record-labels';
+import { useRecordDetailsExtras } from '@/config';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 
 interface RecordMetadataPanelProps {
   recordDetails: RecordDetailsResponse;
@@ -69,22 +73,6 @@ const CHIP_STYLE: CSSProperties = {
   overflow: 'hidden',
 };
 
-function permissionLabel(
-  relationship: string | undefined,
-  t: (key: string) => string,
-): string {
-  switch (relationship) {
-    case 'OWNER':
-      return t('recordView.permissionOwner');
-    case 'READER':
-      return t('recordView.permissionReader');
-    case 'WRITER':
-      return t('recordView.permissionWriter');
-    default:
-      return relationship || t('recordView.permissionOwner');
-  }
-}
-
 function formatTimestamp(ts: number | undefined | null): string | undefined {
   if (ts === undefined || ts === null || Number.isNaN(ts)) return undefined;
   return formatDate(ts);
@@ -117,30 +105,6 @@ function humanizeMetadataKey(key: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-const INDEXING_STATUS_KEYS: Record<string, string> = {
-  COMPLETED: 'kb.indexingStatus.completed',
-  IN_PROGRESS: 'kb.indexingStatus.inProgress',
-  FAILED: 'kb.indexingStatus.failed',
-  FILE_TYPE_NOT_SUPPORTED: 'kb.indexingStatus.fileTypeNotSupported',
-  NOT_STARTED: 'kb.indexingStatus.notStarted',
-  QUEUED: 'kb.indexingStatus.queued',
-  AUTO_INDEX_OFF: 'kb.indexingStatus.manualIndexing',
-  EMPTY: 'kb.indexingStatus.empty',
-  PAUSED: 'kb.indexingStatus.paused',
-  ENABLE_MULTIMODAL_MODELS: 'kb.indexingStatus.needsMultimodalModel',
-  SKIPPED: 'kb.indexingStatus.skipped',
-  PASSWORD_PROTECTED: 'kb.indexingStatus.passwordProtected',
-};
-
-/** The translated status, or an unknown one in sentence case ("SOME_STATE" → "Some state"). */
-function humanizeIndexingStatus(status: string | undefined, t: (key: string) => string): string {
-  if (!status) return '—';
-  const key = INDEXING_STATUS_KEYS[status];
-  if (key) return t(key);
-  const words = status.replace(/_/g, ' ').toLowerCase();
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
 type IndexingStatusColors = { bg: string; text: string; border: string };
 
 function indexingStatusColors(status: string | undefined): IndexingStatusColors {
@@ -165,7 +129,7 @@ function indexingStatusColors(status: string | undefined): IndexingStatusColors 
 
 function IndexingStatusChip({ status }: { status: string | undefined }) {
   const { t } = useTranslation();
-  const label = humanizeIndexingStatus(status, t);
+  const label = indexingStatusLabel(status, t);
   const { bg, text, border } = indexingStatusColors(status);
   return (
     <Box
@@ -224,7 +188,7 @@ function StageStep({
   hintAriaLabel: string;
 }) {
   return (
-    <Flex align="center" gap="1" style={{ minWidth: 0 }}>
+    <Flex align="center" gap="1" wrap="wrap" style={{ minWidth: 0 }}>
       <Text
         size="1"
         weight="medium"
@@ -465,8 +429,8 @@ const RECORD_METADATA_TAB_CONTENT_STYLE: CSSProperties = {
 
 export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps) {
   const { t } = useTranslation();
-  const viewerId = useUserStore((s) => s.profile?.userId);
   const { record, knowledgeBase, folder, permissions, metadata } = recordDetails;
+  const extras = useRecordDetailsExtras(recordDetails);
 
   const createdDate = formatTimestamp(
     record.sourceCreatedAtTimestamp ?? record.createdAtTimestamp,
@@ -476,6 +440,7 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
   );
 
   const statusHint = indexingStatusHint(record);
+  const reasonReader = useIndexingReasonReader(record.uploadedBy, statusHint?.kind === 'reason' ? statusHint.content : null);
   const isAttachment = record.connectorName?.toUpperCase() === 'ATTACHMENTS';
   const connectorIconType = resolveConnectorType(record.connectorId || 'generic');
   const shortConnectorId =
@@ -531,7 +496,7 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
             flexShrink: 0,
           }}
         >
-          <Tabs.List
+          <AnimatedTabsList
             style={{
               width: '100%',
               minWidth: 0,
@@ -547,7 +512,7 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
             <Tabs.Trigger value="record-information" style={{ flexShrink: 0 }}>
               {t('recordView.tabRecordInformation')}
             </Tabs.Trigger>
-          </Tabs.List>
+          </AnimatedTabsList>
         </Box>
 
         <Tabs.Content value="document-details" style={RECORD_METADATA_TAB_CONTENT_STYLE}>
@@ -561,21 +526,22 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
               <DetailRow label={primaryLabel} value={primaryValue} wrap />
               <DetailRow label={t('recordView.labels.recordType')} value={typeDisplay} />
               <DetailRow label={t('recordView.labels.recordId')} value={record.id} monospace />
-              <Flex style={{ ...ROW_STYLE, alignItems: 'center' }}>
+              <Flex style={{ ...ROW_STYLE, alignItems: statusHint?.kind === 'reason' ? 'flex-start' : 'center' }}>
                 <Text size="2" weight="medium" style={LABEL_STYLE}>
                   {t('recordView.labels.indexingStatus')}
                 </Text>
-                <Flex align="center" gap="2" style={{ minWidth: 0, flex: 1 }}>
-                  <IndexingStatusChip status={record.indexingStatus} />
-                  {statusHint ? (
-                    <ReasonHintButton
-                      content={
-                        statusHint.kind === 'reason'
-                          ? indexingReasonFor(statusHint.content, t, Boolean(viewerId) && record.uploadedBy === viewerId)
-                          : statusHint.content
-                      }
-                      ariaLabel={t(statusHint.kind === 'note' ? 'recordView.indexingNoteAria' : 'recordView.indexingReasonAria')}
-                    />
+                <Flex direction="column" gap="1" style={{ minWidth: 0, flex: 1 }}>
+                  <Flex align="center" gap="2" wrap="wrap" style={{ minWidth: 0 }}>
+                    <IndexingStatusChip status={record.indexingStatus} />
+                    {statusHint?.kind === 'note' ? (
+                      <ReasonHintButton content={statusHint.content} ariaLabel={t('recordView.indexingNoteAria')} />
+                    ) : null}
+                  </Flex>
+                  {/* Why the file is not indexed is the first thing a reader needs here, so it is shown, not hidden behind an icon. */}
+                  {statusHint?.kind === 'reason' ? (
+                    <Text size="1" style={{ color: 'var(--olive-11)', overflowWrap: 'anywhere' }}>
+                      {indexingReasonFor(statusHint.content, t, reasonReader)}
+                    </Text>
                   ) : null}
                 </Flex>
               </Flex>
@@ -595,6 +561,8 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
                 isLast
               />
             </Box>
+
+            {extras}
 
             {/* Document Fields */}
 
@@ -670,6 +638,7 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
               <DetailRow label={t('recordView.labels.updatedAt')} value={updatedDate} isLast />
             </Box>
 
+            <OpenInGraphLink recordId={record.id} />
           </Flex>
         </Tabs.Content>
 

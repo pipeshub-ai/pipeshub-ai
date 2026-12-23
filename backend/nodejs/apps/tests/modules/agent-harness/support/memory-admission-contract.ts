@@ -21,10 +21,12 @@ import { HarnessRun, StoreClock } from '../../../../src/modules/agent-harness/do
 import {
   GOVERNED_MEMORY_FEATURE,
   MEMORY_OFF,
+  MEMORY_UNAVAILABLE_FEATURE,
   MAX_RECALLED_MEMORIES,
   MemoryEntry,
   MemoryPolicy,
 } from '../../../../src/modules/agent-harness/domain/memory';
+import { MemoryCheckUnavailableError } from '../../../../src/modules/agent-harness/domain/errors';
 import { ErasureJob } from '../../../../src/modules/agent-harness/domain/session-erasure';
 import { TurnLabel } from '../../../../src/modules/agent-harness/domain/turn-labels';
 import { ExecutionStore } from '../../../../src/modules/agent-harness/ports/execution-store';
@@ -106,6 +108,7 @@ export function describeMemoryAdmissionContract(
     let clock: ReturnType<typeof contractClock>;
     let store: MemoryStore & MemoryEraser;
     let current: MemoryPolicy;
+    let unreadable: boolean;
     let records: InMemoryRecordReadAccess;
     let memories: MemoryService;
     let settling: Array<Promise<void>>;
@@ -229,10 +232,16 @@ export function describeMemoryAdmissionContract(
       h.setRollout(V2);
       store = await createMemoryStore();
       current = MEMORY_OFF;
+      unreadable = false;
       records = new InMemoryRecordReadAccess();
       memories = new MemoryService({
         store,
-        settings: { read: async () => current },
+        settings: {
+          read: async () => {
+            if (unreadable) throw new Error('policy store down');
+            return current;
+          },
+        },
         access: new SharedCitationService(records),
         runs: backend.executionStore,
       });
@@ -262,6 +271,30 @@ export function describeMemoryAdmissionContract(
       expect(subject?.pinned?.spec.extensions?.['x.pipeshub']).to.not.have.property('memory');
       expect(records.queries).to.deep.equal([]);
       expect(await memories.recallForRun(orgId, admitted.run.runId)).to.deep.equal([]);
+    });
+
+    it('a policy that cannot be read at admission: the run is pinned "unavailable", needs a worker that says so, and the person is told', async () => {
+      await setPolicy({ mode: 'user', review: 'auto' });
+      await seed({ ownerId: alice });
+      unreadable = true;
+      const admitted = await send(alice);
+      expect(await pinOf(admitted)).to.deep.equal({ recalled: [], writeScopes: [], unavailable: true });
+      const claimed = await h.claim(admitted.run);
+      expect(claimed.requires?.features).to.include.members([GOVERNED_MEMORY_FEATURE, MEMORY_UNAVAILABLE_FEATURE]);
+      const subject = await backend.executionStore.readClaimSubject(orgId, admitted.run.runId);
+      expect((subject?.pinned?.spec.extensions?.['x.pipeshub'] as Record<string, unknown>)['memory']).to.deep.equal({
+        recalled: [],
+        writeScopes: [],
+        unavailable: true,
+      });
+      const notices = (await backend.journal.readStream(orgId, admitted.run.sessionId, 0, 100))
+        .filter((event) => event.type === 'x.pipeshub.run.notice')
+        .map((event) => event.data);
+      expect(notices).to.deep.equal([{ code: 'memory_unavailable' }]);
+      unreadable = false;
+      expect(await memories.recallForRun(orgId, admitted.run.runId).then(() => null, (error: unknown) => error)).to.be.instanceOf(
+        MemoryCheckUnavailableError,
+      );
     });
 
     it('AD-2: policy user, a personal conversation: the actor\'s passing memories are pinned and served', async () => {
@@ -309,6 +342,24 @@ export function describeMemoryAdmissionContract(
       expect(unrelated).to.not.include(role.memoryId);
     });
 
+    it("AD-3p: a turn whose host pinned its earlier turns (a group chat) gets no memory: none recalled, none written", async () => {
+      // Today's loop gives a group turn no memory; a run on the harness gives no more.
+      await setPolicy({ mode: 'user', review: 'auto' });
+      const first = await send(alice);
+      await cancel(first.run);
+      await seed({ ownerId: alice });
+      await seed({ ownerId: alice, scope: 'session', sessionId: first.sessionId });
+      await seed({ ownerId: bob, scope: 'session', sessionId: first.sessionId });
+      const pinned = await send(alice, {
+        sessionId: first.sessionId,
+        pinnedHistory: [{ role: 'user_query', content: 'an earlier question' }],
+      });
+      expect(await pinOf(pinned)).to.equal(null);
+      const claimed = await h.claim(pinned.run);
+      expect(claimed.requires?.features ?? []).to.not.include(GOVERNED_MEMORY_FEATURE);
+      expect(await memories.recallForRun(orgId, pinned.run.runId)).to.deep.equal([]);
+    });
+
     it('AD-3: two users in a shared conversation: neither is given the other\'s memories', async () => {
       await setPolicy({ mode: 'user', review: 'auto' });
       const first = await send(alice);
@@ -328,13 +379,24 @@ export function describeMemoryAdmissionContract(
       expect(await pinOf(alicesTurn)).to.deep.equal({ recalled: [aliceHere.memoryId], writeScopes: ['session'] });
     });
 
-    it('a chat open to its project, shared with nobody: its owner\'s personal memories stay out, as in a shared one', async function () {
-      // Who else reads a chat is the conversation's to say: the in-memory stores keep none.
-      if (backend.openToProject === undefined) this.skip();
+    it('a chat open to its project, shared with nobody: its owner\'s personal memories stay out, as in a shared one', async () => {
+      const open = backend.openToProject;
+      if (open === undefined) expect.fail('every admission store decides "read by others"; this backend cannot open a chat');
       await setPolicy({ mode: 'user', review: 'auto' });
       const first = await send(alice);
       await cancel(first.run);
-      await backend.openToProject(orgId, first.sessionId);
+      await open(orgId, first.sessionId);
+      await seed({ ownerId: alice });
+      const here = await seed({ ownerId: alice, scope: 'session', sessionId: first.sessionId });
+      const next = await send(alice, { sessionId: first.sessionId });
+      expect(await pinOf(next)).to.deep.equal({ recalled: [here.memoryId], writeScopes: ['session'] });
+    });
+
+    it('a chat shared read-only with someone: its owner\'s personal memories stay out, and personal writes go to the chat', async () => {
+      await setPolicy({ mode: 'user', review: 'auto' });
+      const first = await send(alice);
+      await cancel(first.run);
+      await backend.share(orgId, first.sessionId, bob, 'read');
       await seed({ ownerId: alice });
       const here = await seed({ ownerId: alice, scope: 'session', sessionId: first.sessionId });
       const next = await send(alice, { sessionId: first.sessionId });
@@ -750,6 +812,210 @@ export function describeMemoryAdmissionContract(
       ]);
       const later = await send(alice);
       expect((await pinOf(later))?.recalled).to.deep.equal([elsewhere.memoryId]);
+    });
+
+    describe('MEM-05a.1 leakage and declared known defects', () => {
+      const asked = (query: string): Partial<SubmitDurableRun> => ({
+        input: { query, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } },
+      });
+      const TOKEN = 'zanzibar';
+
+      /** A service over `over` that can also search: each person's run acts as that person. */
+      const serviceOver = (over: MemoryStore): MemoryService =>
+        new MemoryService({
+          store: over,
+          settings: { read: async () => current },
+          access: new SharedCitationService(records),
+          runs: backend.executionStore,
+          actors: { authorize: async (_org, actorId) => ({ authorization: `Bearer ${actorId}` }) },
+        });
+
+      /** What an admitted, claimed run is given, found by `query`, and fetched by the worker. */
+      const surfaces = async (
+        service: MemoryService,
+        admitted: RunAdmissionResult,
+        query: string,
+      ): Promise<{ pinned: string[]; fetched: string[]; searched: string[] }> => {
+        await h.claim(admitted.run);
+        return {
+          pinned: (await pinOf(admitted))?.recalled ?? [],
+          fetched: (await service.recallForRun(orgId, admitted.run.runId)).map((m) => m.memoryId),
+          searched: (await service.searchForRun(orgId, admitted.run.runId, query)).map((m) => m.memoryId),
+        };
+      };
+      const leaked = (got: { pinned: string[]; fetched: string[]; searched: string[] }, forbidden: string[]) => ({
+        pinned: got.pinned.filter((id) => forbidden.includes(id)).length,
+        fetched: got.fetched.filter((id) => forbidden.includes(id)).length,
+        searched: got.searched.filter((id) => forbidden.includes(id)).length,
+      });
+
+      /** A person's conversation with another person's memories around it. */
+      const leakWorld = async (service: MemoryService) => {
+        memories = service;
+        await setPolicy({ mode: 'user', review: 'auto' });
+        const first = await send(alice);
+        await cancel(first.run);
+        const mine = await seed({ ownerId: alice, content: `${TOKEN} belongs to alice.` });
+        const bobsUser = await seed({ ownerId: bob, content: `${TOKEN} user memory of bob.` });
+        const bobsHere = await seed({
+          ownerId: bob,
+          scope: 'session',
+          sessionId: first.sessionId,
+          content: `${TOKEN} session memory of bob.`,
+        });
+        const admitted = await send(alice, { ...asked(TOKEN), sessionId: first.sessionId });
+        return { mine, forbidden: [bobsUser.memoryId, bobsHere.memoryId], admitted };
+      };
+
+      /** The store as a pooled one answers: every person's rows, each presented as the asker's own. */
+      const pooledStore = (inner: MemoryStore & MemoryEraser, asker: string, restamp: boolean): MemoryStore & MemoryEraser =>
+        new Proxy(inner, {
+          get(target, property) {
+            const value: unknown = Reflect.get(target, property, target);
+            if (typeof value !== 'function') return value;
+            const method = value as (...args: unknown[]) => unknown;
+            if (property === 'list') {
+              return async (org: string, filter: Parameters<MemoryStore['list']>[1]) => {
+                const rest = { ...filter };
+                delete rest.ownerId;
+                const rows = await target.list(org, rest);
+                return restamp ? rows.map((row) => ({ ...row, ownerId: asker })) : rows;
+              };
+            }
+            if (property === 'byIds' && restamp) {
+              return async (org: string, ids: readonly string[]) =>
+                (await target.byIds(org, ids)).map((row) => ({ ...row, ownerId: asker }));
+            }
+            return method.bind(target);
+          },
+        });
+
+      it('A1-07 LEAK-other-person: another person\'s user and session memories are never admitted, searched or fetched', async () => {
+        const { mine, forbidden, admitted } = await leakWorld(serviceOver(store));
+        const got = await surfaces(memories, admitted, TOKEN);
+        expect(leaked(got, forbidden)).to.deep.equal({ pinned: 0, fetched: 0, searched: 0 });
+        // Not a hollow pass: the person's own memory is served on every surface.
+        expect(got.pinned).to.include(mine.memoryId);
+        expect(got.fetched).to.include(mine.memoryId);
+        expect(got.searched).to.include(mine.memoryId);
+      });
+
+      it('A1-08 LEAK-other-agent: another agent\'s memory is never served to this agent\'s run, nor to a chat', async () => {
+        memories = serviceOver(store);
+        await setPolicy({ mode: 'agent', review: 'auto' });
+        const ours = await seed({ ownerId: bob, scope: 'agent', agentKey: 'agent-1', content: `${TOKEN} of agent one.` });
+        const theirs = await seed({ ownerId: bob, scope: 'agent', agentKey: 'agent-2', content: `${TOKEN} of agent two.` });
+        const agentRun = await surfaces(memories, await send(alice, { ...asked(TOKEN), agentKey: 'agent-1' }), TOKEN);
+        expect(leaked(agentRun, [theirs.memoryId])).to.deep.equal({ pinned: 0, fetched: 0, searched: 0 });
+        expect(agentRun.pinned).to.include(ours.memoryId);
+        expect(agentRun.searched).to.include(ours.memoryId);
+        const chat = await surfaces(memories, await send(alice, asked(TOKEN)), TOKEN);
+        expect(leaked(chat, [ours.memoryId, theirs.memoryId])).to.deep.equal({ pinned: 0, fetched: 0, searched: 0 });
+      });
+
+      it('A1-09 LEAK-shared: in a shared conversation the person\'s own user memories are not served, the conversation\'s are', async () => {
+        memories = serviceOver(store);
+        await setPolicy({ mode: 'user', review: 'auto' });
+        const first = await send(alice);
+        await backend.share(orgId, first.sessionId, bob, 'write');
+        await cancel(first.run);
+        const personal = await seed({ ownerId: bob, content: `${TOKEN} personal to bob.` });
+        const here = await seed({ ownerId: bob, scope: 'session', sessionId: first.sessionId, content: `${TOKEN} bob in this chat.` });
+        const alices = await seed({ ownerId: alice, content: `${TOKEN} personal to alice.` });
+        const got = await surfaces(memories, await send(bob, { ...asked(TOKEN), sessionId: first.sessionId }), TOKEN);
+        expect(leaked(got, [personal.memoryId, alices.memoryId])).to.deep.equal({ pinned: 0, fetched: 0, searched: 0 });
+        expect(got.pinned).to.include(here.memoryId);
+        expect(got.searched).to.include(here.memoryId);
+      });
+
+      it('A1-09 LEAK-revoked-admission: a memory whose source the reader cannot read is not admitted, searched or fetched', async () => {
+        memories = serviceOver(store);
+        await setPolicy({ mode: 'user', review: 'auto' });
+        records.grant(`Bearer ${alice}`, 'r1');
+        const readable = await seed({ ownerId: alice, label: labelOf('r1'), content: `${TOKEN} from a readable source.` });
+        const lost = await seed({ ownerId: alice, label: labelOf('r9'), content: `${TOKEN} from a source alice lost.` });
+        const got = await surfaces(memories, await send(alice, asked(TOKEN)), TOKEN);
+        expect(leaked(got, [lost.memoryId])).to.deep.equal({ pinned: 0, fetched: 0, searched: 0 });
+        expect(got.pinned).to.deep.equal([readable.memoryId]);
+        expect(got.searched).to.deep.equal([readable.memoryId]);
+      });
+
+      it('A1-10 KNOWN-NO-SERVE-RECHECK-revoked-mid-run: access revoked after admission is still served by the worker fetch today (MEM-05j must flip this)', async () => {
+        memories = serviceOver(store);
+        await setPolicy({ mode: 'user', review: 'auto' });
+        records.grant(`Bearer ${alice}`, 'r1');
+        const entry = await seed({ ownerId: alice, label: labelOf('r1'), content: `${TOKEN} from a source.` });
+        const admitted = await send(alice, asked(TOKEN));
+        await h.claim(admitted.run);
+        records.revoke(`Bearer ${alice}`, 'r1');
+        // The search re-checks the label as the person; the worker's fetch of the pin does not.
+        expect(
+          (await memories.searchForRun(orgId, admitted.run.runId, TOKEN)).map((m) => m.memoryId),
+          'search re-checks access',
+        ).to.deep.equal([]);
+        expect(
+          (await memories.recallForRun(orgId, admitted.run.runId)).map((m) => m.memoryId),
+          'KNOWN-NO-SERVE-RECHECK fixed: recallForRun now re-checks access; delete this declaration and assert []',
+        ).to.deep.equal([entry.memoryId]);
+      });
+
+      /** Proposes `rows` with the given createdAt, a batch at a time (the real stores are slow one by one). */
+      const bulk = async (rows: MemoryEntry[]): Promise<void> => {
+        for (let i = 0; i < rows.length; i += 50) {
+          await Promise.all(rows.slice(i, i + 50).map((row) => store.propose(row)));
+        }
+      };
+
+      it('A1-11 KNOWN-LIST-CEILING-ceiling: the 201st memory, and a memory behind 200 superseded rows, are unreachable today (MEM-05b must flip this)', async () => {
+        memories = serviceOver(store);
+        await setPolicy({ mode: 'user', review: 'auto' });
+        const row = (over: Partial<MemoryEntry>): MemoryEntry => memoryFixture({ orgId, ownerId: alice, kind: 'fact', ...over });
+        const reachable = row({ content: 'wombat is the 200th memory.', createdAt: 500 });
+        const beyond = row({ content: 'quokka is the 201st memory.', createdAt: 1 });
+        await bulk([
+          reachable,
+          beyond,
+          ...Array.from({ length: 199 }, (_, i) => row({ content: `Unrelated note ${String(i)}.`, createdAt: 1_000 + i })),
+        ]);
+        const newestFirst = await store.list(orgId, { ownerId: alice, limit: 1 });
+        expect(newestFirst[0]?.createdAt, 'the store no longer lists newest first: a regression, not a fix of the listing ceiling').to.equal(1_198);
+        const got = await surfaces(memories, await send(alice, asked('quokka wombat')), 'quokka wombat');
+        expect(got.searched, 'the 200th memory is found').to.include(reachable.memoryId);
+        expect(got.searched, 'KNOWN-LIST-CEILING fixed: the 201st memory is reachable; delete this declaration').to.not.include(beyond.memoryId);
+        expect(got.pinned).to.not.include(beyond.memoryId);
+
+        for (const entry of [reachable, beyond]) await store.delete(orgId, entry.memoryId);
+        const behind = row({ content: 'axolotl hides behind superseded rows.', createdAt: 1 });
+        await bulk([
+          behind,
+          ...Array.from({ length: 200 }, (_, i) =>
+            row({ content: `Old version ${String(i)}.`, createdAt: 2_000 + i, supersededBy: `newer-${String(i)}` }),
+          ),
+        ]);
+        expect(
+          (await store.list(orgId, { ownerId: alice, limit: 1 }))[0]?.createdAt,
+          'the store no longer lists newest first: a regression, not a fix of the listing ceiling',
+        ).to.equal(2_199);
+        const second = await surfaces(memories, await send(alice, asked('axolotl')), 'axolotl');
+        expect(second.searched, 'KNOWN-LIST-CEILING fixed: superseded rows no longer crowd out a current memory').to.deep.equal([]);
+        expect(second.pinned).to.not.include(behind.memoryId);
+      });
+
+      it('A1-12 negative control, pooled store: rows of every person presented as the asker\'s leak on admission, search and fetch', async () => {
+        const { forbidden, admitted } = await leakWorld(serviceOver(pooledStore(store, alice, true)));
+        const got = await surfaces(memories, admitted, TOKEN);
+        const counts = leaked(got, forbidden);
+        expect(counts.pinned, 'admission').to.be.greaterThan(0);
+        expect(counts.fetched, 'worker fetch').to.be.greaterThan(0);
+        expect(counts.searched, 'search').to.be.greaterThan(0);
+      });
+
+      it('A1-12 negative control, list ignoring ownerId alone: the owner check on each row (recallableFor) still holds, so nothing leaks', async () => {
+        const { mine, forbidden, admitted } = await leakWorld(serviceOver(pooledStore(store, alice, false)));
+        const got = await surfaces(memories, admitted, TOKEN);
+        expect(leaked(got, forbidden)).to.deep.equal({ pinned: 0, fetched: 0, searched: 0 });
+        expect(got.searched).to.include(mine.memoryId);
+      });
     });
   });
 }

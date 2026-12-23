@@ -27,6 +27,57 @@ const logger = Logger.getInstance({ service: 'FileProcessorService' });
 // parsing cannot clobber it.
 const REJECTED_FILES_KEY = '__fpRejectedFiles';
 
+// 31 December 9999: a later number is not in milliseconds.
+const LATEST_FILE_DATE = 253402300799999;
+
+// Leading bytes of types with a well-known signature, keyed by MIME type.
+// Types without one (txt, csv, md, html, svg, ...) are not checked.
+const startsWith =
+  (...sigs: string[]) =>
+  (b: Buffer): boolean =>
+    sigs.some((s) => b.subarray(0, s.length / 2).equals(Buffer.from(s, 'hex')));
+const ZIP = startsWith('504b0304');
+const OLE = startsWith('d0cf11e0a1b11ae1');
+const ENCRYPTED_PACKAGE = Buffer.from('EncryptedPackage', 'utf16le');
+// With an open password, Office wraps the ZIP in an OLE file that names this stream. Indexing says it needs the password.
+const OOXML = (b: Buffer): boolean =>
+  ZIP(b) || (OLE(b) && b.includes(ENCRYPTED_PACKAGE));
+export const CONTENT_MISMATCH_MESSAGE =
+  "This file's content doesn't match its type. Upload the original file.";
+const CONTENT_SIGNATURES: Record<string, (b: Buffer) => boolean> = {
+  'image/png': startsWith('89504e470d0a1a0a'),
+  'image/jpeg': startsWith('ffd8ff'),
+  'image/gif': startsWith('474946383761', '474946383961'),
+  'image/webp': (b) =>
+    b.subarray(0, 4).toString('latin1') === 'RIFF' &&
+    b.subarray(8, 12).toString('latin1') === 'WEBP',
+  // Readers accept a header anywhere in the first 1 KB.
+  'application/pdf': (b) => b.subarray(0, 1024).includes('%PDF-'),
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+    OOXML,
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': OOXML,
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation':
+    OOXML,
+  'application/msword': OLE,
+  'application/vnd.ms-excel': OLE,
+  'application/vnd.ms-powerpoint': OLE,
+};
+
+/** Whether `mimeType` has a known signature, so `contentMatchesType` really checks it. */
+export const hasContentSignature = (
+  mimeType: string | null | undefined,
+): mimeType is string =>
+  typeof mimeType === 'string' && mimeType in CONTENT_SIGNATURES;
+
+/** Whether `buffer` starts like `mimeType`; true for a type with no known signature. */
+export const contentMatchesType = (
+  buffer: Buffer,
+  mimeType: string | null | undefined,
+): boolean => {
+  const check = mimeType ? CONTENT_SIGNATURES[mimeType] : undefined;
+  return check === undefined || check(buffer);
+};
+
 /**
  * Memory storage that enforces a hard per-file byte ceiling WITHOUT aborting the
  * whole multipart batch.
@@ -87,7 +138,8 @@ function createCappedMemoryStorage(
       stream.on('data', (chunk: Buffer) => {
         if (finished) return;
         size += chunk.length;
-        const requestBytes = (reqState.__cappedRequestBytes ?? 0) + chunk.length;
+        const requestBytes =
+          (reqState.__cappedRequestBytes ?? 0) + chunk.length;
         reqState.__cappedRequestBytes = requestBytes;
 
         if (requestBytes > maxRequestBytes) {
@@ -283,10 +335,34 @@ export class FileProcessorService implements IFileUploadService {
     return resolved || file.mimetype;
   }
 
+  /**
+   * Whether the leading bytes match the type the file is stored and served as
+   * (its stored path's extension, else the MIME this service hands on), and
+   * the type of its own file name, which storage also reads. The client's
+   * MIME alone is not checked: browsers send `application/vnd.ms-excel` for
+   * CSV files, for one.
+   */
+  private contentMatchesClaim(file: Express.Multer.File): boolean {
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a batch can hold holes, as processBufferFiles allows
+    if (!file?.buffer) return true;
+    const resolve = (name: string): string | null | undefined => {
+      const ext = getFileExtension(name);
+      return ext ? this.configuration.resolveMimeType?.(ext) : null;
+    };
+    const filePath = (file as CustomMulterFile).filePath ?? file.originalname;
+    return (
+      contentMatchesType(
+        file.buffer,
+        resolve(filePath) || this.effectiveMimeType(file),
+      ) && contentMatchesType(file.buffer, resolve(file.originalname))
+    );
+  }
+
   private recordRejection(
     req: Request,
     file: Express.Multer.File,
     reason: FileRejectionReason,
+    error?: string,
   ): void {
     const customFile = file as CustomMulterFile;
     const ext = getFileExtension(file.originalname);
@@ -296,7 +372,7 @@ export class FileProcessorService implements IFileUploadService {
       size: file.size ?? 0,
       mimetype: file.mimetype,
       reason,
-      error: this.rejectionMessage(reason, ext),
+      error: error ?? this.rejectionMessage(reason, ext),
     });
   }
 
@@ -360,9 +436,6 @@ export class FileProcessorService implements IFileUploadService {
         try {
           this.processFileMetadata(req, files);
         } catch (metadataError) {
-          logger.error('File metadata processing failed', {
-            error: metadataError,
-          });
           return next(metadataError);
         }
 
@@ -418,8 +491,7 @@ export class FileProcessorService implements IFileUploadService {
     if (req.body.files_metadata) {
       try {
         filesMetadata = JSON.parse(req.body.files_metadata);
-      } catch (error) {
-        logger.error('Failed to parse files_metadata JSON', { error });
+      } catch {
         throw new BadRequestError(
           'Invalid files_metadata format. Expected JSON array.',
         );
@@ -427,10 +499,6 @@ export class FileProcessorService implements IFileUploadService {
 
       // Validate metadata count matches files count
       if (filesMetadata.length !== files.length) {
-        logger.error('Metadata count mismatch', {
-          filesCount: files.length,
-          metadataCount: filesMetadata.length,
-        });
         throw new BadRequestError(
           `Metadata count mismatch: expected ${files.length} entries but got ${filesMetadata.length}`,
         );
@@ -449,7 +517,9 @@ export class FileProcessorService implements IFileUploadService {
       if (metadata?.last_modified) {
         const timestamp = Number(metadata.last_modified);
         customFile.lastModified =
-          !isNaN(timestamp) && timestamp > 0 ? timestamp : Date.now();
+          timestamp > 0 && timestamp <= LATEST_FILE_DATE
+            ? timestamp
+            : Date.now();
       } else {
         customFile.lastModified = Date.now();
       }
@@ -490,6 +560,30 @@ export class FileProcessorService implements IFileUploadService {
           }
         }
         return next();
+      }
+
+      // Partial uploads report this per file in processBufferFiles.
+      if (
+        this.configuration.rejectEmptyFiles &&
+        !this.configuration.partialUpload &&
+        files.some((file) => file.size === 0)
+      ) {
+        return next(
+          new BadRequestError(
+            this.rejectionMessage(FileRejectionReason.EMPTY_FILE, null),
+          ),
+        );
+      }
+
+      // The client's name and MIME type are not proof of what the bytes are.
+      // Partial uploads report this per file in processBufferFiles.
+      if (
+        this.configuration.processingType === FileProcessingType.BUFFER &&
+        this.configuration.checkContent &&
+        !this.configuration.partialUpload &&
+        files.some((file) => !this.contentMatchesClaim(file))
+      ) {
+        return next(new BadRequestError(CONTENT_MISMATCH_MESSAGE));
       }
 
       try {
@@ -536,8 +630,7 @@ export class FileProcessorService implements IFileUploadService {
           files[0]?.buffer?.toString('utf-8') as string,
         );
       }
-    } catch (error) {
-      logger.error('Error parsing JSON file', { error });
+    } catch {
       throw new BadRequestError('Invalid JSON file');
     }
   }
@@ -578,6 +671,18 @@ export class FileProcessorService implements IFileUploadService {
               req,
               file,
               FileRejectionReason.EXCEEDS_SIZE_LIMIT,
+            );
+            return false;
+          }
+          if (
+            this.configuration.checkContent &&
+            !this.contentMatchesClaim(file)
+          ) {
+            this.recordRejection(
+              req,
+              file,
+              FileRejectionReason.UNSUPPORTED_TYPE,
+              CONTENT_MISMATCH_MESSAGE,
             );
             return false;
           }

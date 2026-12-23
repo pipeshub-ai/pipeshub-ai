@@ -50,6 +50,19 @@ export const AI_MODEL_TYPES = [
 
 export type AIModelType = (typeof AI_MODEL_TYPES)[number];
 
+/**
+ * The types the AI service can health-check. Adding, batch-adding and updating
+ * a model save it only after its check passes, so those accept only these types.
+ */
+export const HEALTH_CHECKED_MODEL_TYPES = [
+  'llm',
+  'embedding',
+  'imageGeneration',
+  'tts',
+  'stt',
+  'decision',
+] as const satisfies readonly AIModelType[];
+
 export function isAIModelType(value: string): value is AIModelType {
   return (AI_MODEL_TYPES as readonly string[]).includes(value);
 }
@@ -121,6 +134,11 @@ export interface PlatformFeatureFlagDef {
   requiresAgentHarness?: boolean;
   /** Labs marks it **Beta**: a feature still in beta, whether or not it is the agent harness's. */
   beta?: boolean;
+  /**
+   * Why the feature cannot be used when the documents live in PostgreSQL
+   * (`DOC_STORE=postgres`), as shown in Labs; the flag is then off and locked.
+   */
+  unavailableOnPostgres?: string;
 }
 
 export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
@@ -181,21 +199,25 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
   },
   {
     key: 'ENABLE_CHAT_COMPARE',
-    label: 'Enable Compare Models in Chat (Beta)',
+    label: 'Enable Compare Models in Chat',
     description:
       'Let users send one question to two configured models at once and choose the better answer. Disable to hide Compare models in chat and reject its requests.',
     defaultEnabled: false,
+    beta: true,
+    unavailableOnPostgres:
+      'Not available yet when PipesHub stores its data in PostgreSQL.',
   },
   {
     key: 'ENABLE_PROMPT_LIBRARY',
-    label: 'Enable Prompt Library (Beta)',
+    label: 'Enable Prompt Library',
     description:
       'Let people save prompts and use them again from the chat box, and let admins publish their own to the organization. Disable to hide the prompt library button and reject its requests; saved prompts are kept.',
     defaultEnabled: false,
+    beta: true,
   },
   {
     key: 'ENABLE_SKILLS',
-    label: 'Enable Skills (Beta)',
+    label: 'Enable Skills',
     description:
       'Allow users to create, import and manage Skills (SKILL.md packages) and let agents load them. Disable to hide Skills everywhere and stop agents from loading skill tools.',
     defaultEnabled: true,
@@ -204,8 +226,8 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     key: 'ENABLE_SOFT_DELETE',
     label: 'Move Deleted Records to the Trash',
     description:
-      'When you delete a record, move it to the trash instead of removing it straight away. It disappears from search, chat and lists at once, and its search data is removed, but the record, its file and its sharing are kept. Files and folders deleted from a collection can be restored from its Recently deleted page (or the records API), and a record a connector sync put there comes back when the source has it again; restoring re-indexes it. Every two weeks a cleanup permanently removes records that have been in the trash for at least 14 days, with their files; this cannot be undone. Disable to delete records immediately, as before; records already in the trash are still removed on that schedule.',
-    defaultEnabled: false,
+      'When a connector sync finds an item deleted at the source, move its record to the trash instead of removing it straight away. It disappears from search, chat and lists at once, but the record, its search data and its sharing are kept, and it comes back when the source has it again. Deleting from a collection is always permanent. Every two weeks a cleanup permanently removes records that have been in the trash for at least 14 days; this cannot be undone. Disable to remove such records immediately; records already in the trash are still removed on that schedule.',
+    defaultEnabled: true,
     advanced: true,
   },
   {
@@ -311,6 +333,14 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     description:
       'Store, for each connector, who can see which of its records and how they sort, refreshed after every sync, and build the All Records page from that instead of working out access on every request. The page shows the same records either way. The page is built the usual way for a connector that is syncing or cannot use the cache (permissions set on whole groups, items in several places), and for a search, a filter other than source or connector, or sorting by size or type. Neo4j only. Disable to always build the page on each request.',
     defaultEnabled: false,
+  },
+  {
+    key: 'ENABLE_KNOWLEDGE_GRAPH_VIEW',
+    label: 'Knowledge Graph',
+    description:
+      'Show the Knowledge graph page: explore apps, records, topics, categories, departments, named entities and people as connected nodes, next to the code graph. Each person sees only what they already have permission to open, admins included. While off, neither graph is shown.',
+    defaultEnabled: false,
+    beta: true,
   },
 ];
 

@@ -27,13 +27,6 @@
       "modelInfo": {
         "chatMode": "internal_search"
       },
-      "appliedFilters": {
-        "apps": [],
-        "kb": [],
-        "recordGroups": [],
-        "records": [],
-        "recordsExact": []
-      },
       "sessionId": "oid-3",
       "orgId": "oid-2",
       "seq": 1,
@@ -42,6 +35,7 @@
       "messageType": "user_query",
       "content": "What is the refund policy?",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "parts": [],
       "_id": "oid-4",
       "createdAt": "<timestamp>",
@@ -58,13 +52,6 @@
       "modelInfo": {
         "chatMode": "internal_search"
       },
-      "appliedFilters": {
-        "apps": [],
-        "kb": [],
-        "recordGroups": [],
-        "records": [],
-        "recordsExact": []
-      },
       "sessionId": "oid-3",
       "orgId": "oid-2",
       "seq": 2,
@@ -74,6 +61,7 @@
       "messageType": "bot_response",
       "content": "Refunds are accepted within 30 days of purchase [1](https://pipeshub.test/record/rec-refund/preview#blockIndex=0). The money goes back to the original payment method [2](https://pipeshub.test/record/rec-refund/preview#blockIndex=1).",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "citations": [
         {
           "citationId": "oid-5"

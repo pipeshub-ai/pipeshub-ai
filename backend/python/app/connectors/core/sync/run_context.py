@@ -12,6 +12,8 @@ line reads.
 """
 
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -19,7 +21,7 @@ from enum import StrEnum
 _run_sync_id: ContextVar[str | None] = ContextVar("run_sync_id", default=None)
 
 
-def set_run_sync_id(run_sync_id: str) -> Token:
+def set_run_sync_id(run_sync_id: str | None) -> Token:
     return _run_sync_id.set(run_sync_id)
 
 
@@ -29,6 +31,36 @@ def get_run_sync_id() -> str | None:
 
 def reset_run_sync_id(token: Token) -> None:
     _run_sync_id.reset(token)
+
+
+# The connectors whose permission writes the current scope (a sync run, or a reindex batch) has skipped. Each scope
+# has its own set, shared by the tasks it creates and dropped with it, so overlapping scopes never touch each other.
+_held_permission_skips: ContextVar[set[str] | None] = ContextVar("held_permission_skips", default=None)
+
+
+def open_permission_skip_scope() -> Token:
+    """Start a scope that reads the source and then writes what it read: a permission write skipped in it keeps it
+    skipping to its end (``skips_permission_writes``). Close it with ``close_permission_skip_scope``."""
+    return _held_permission_skips.set(set())
+
+
+def close_permission_skip_scope(token: Token) -> None:
+    _held_permission_skips.reset(token)
+
+
+@contextmanager
+def permission_skip_scope() -> Iterator[None]:
+    """``open_permission_skip_scope`` around a block, such as one reindex batch."""
+    token = open_permission_skip_scope()
+    try:
+        yield
+    finally:
+        close_permission_skip_scope(token)
+
+
+def held_permission_skips() -> set[str] | None:
+    """The current scope's skipped connectors, or None outside a scope (a webhook's write, for instance)."""
+    return _held_permission_skips.get()
 
 
 class RecordOutcome(StrEnum):
@@ -54,6 +86,8 @@ class SyncRunStats:
     records: Counter[RecordOutcome] = field(default_factory=Counter)
     skipped: Counter[SkipReason] = field(default_factory=Counter)
     backoff_wait_s: float = 0.0
+    # Folders, users, items or pages that failed while the run went on (``error_class.log_skipped_part``).
+    parts_failed: int = 0
 
     def add(self, other: "SyncRunStats") -> None:
         """Fold a committed transaction's record counts into this tally."""
@@ -67,6 +101,7 @@ class SyncRunStats:
             "records_skipped": self.skipped.total() or None,
             **{f"skipped_{reason}": self.skipped[reason] or None for reason in SkipReason},
             "backoff_wait_ms": round(self.backoff_wait_s * 1000) or None,
+            "parts_failed": self.parts_failed or None,
         }
 
 
@@ -83,6 +118,13 @@ def current_run_stats() -> SyncRunStats | None:
 
 def reset_run_stats(token: Token) -> None:
     _run_stats.reset(token)
+
+
+def note_skipped_part() -> None:
+    """Count a part of the source this run failed on and went past. Outside a run it does nothing."""
+    stats = _run_stats.get()
+    if stats is not None:
+        stats.parts_failed += 1
 
 
 def note_backoff_wait(seconds: float) -> None:

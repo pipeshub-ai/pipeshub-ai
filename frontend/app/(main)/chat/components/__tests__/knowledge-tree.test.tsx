@@ -22,6 +22,7 @@ vi.mock('@/chat/hooks/use-main-chat-connector-default-hint', () => ({
 }));
 
 import { CollectionsTab } from '../chat-panel/expansion-panels/connectors-collections/collections-tab';
+import { KnowledgeHubViewerContext } from '@/app/(main)/knowledge-base/knowledge-hub-viewer';
 
 const EMPTY: ChatKnowledgeFilters = { apps: [], kb: [] };
 
@@ -431,6 +432,68 @@ describe('Picker tree — searching below the roots', () => {
     expect(await screen.findByText("Couldn't search. Try again.")).toBeTruthy();
   });
 
+  describe('an app or collection past the first page of the list', () => {
+    // As the server does: a search everywhere never returns a root, a search of the roots returns nothing else.
+    const rootsNamed = (...pages: ReturnType<typeof page>[]) =>
+      api.searchNodes.mockImplementation(async ({ flattened, cursor }: { flattened?: boolean; cursor?: string | null }) =>
+        flattened === false ? pages[cursor ? 1 : 0] : page([]),
+      );
+
+    it.each([
+      ['collections', 'COLLECTION', 'KB'],
+      ['connectors', 'CONNECTOR', 'Jira'],
+      [undefined, undefined, 'KB'],
+    ] as const)('is found by name and can be ticked (%s)', async (filterMode, origins, connector) => {
+      rootsNamed(page([{ ...root('late', 'Late arrival', true, origins), connector }]));
+      render(<Host filterMode={filterMode} />);
+      await screen.findByRole('textbox');
+
+      search('late arr');
+
+      fireEvent.click(await screen.findByRole('checkbox', { name: 'Late arrival' }));
+      expect(latest()).toMatchObject({ apps: ['late'] });
+      expect(screen.queryByText(/No (collections|connectors)/i)).toBeNull();
+      const asked = api.searchNodes.mock.calls.map(([params]) => params);
+      expect(asked).toHaveLength(2);
+      expect(asked[0]).toMatchObject({ q: 'late arr', flattened: false, nodeTypes: 'app' });
+      expect(asked.every((params) => params.origins === origins)).toBe(true);
+    });
+
+    it('is found on a later page of the matches', async () => {
+      rootsNamed(page([root('m1', 'Match one', true)], 'more-roots'), page([root('m2', 'Match two', true)]));
+      render(<Host filterMode="collections" />);
+      await screen.findByText('GS-Alpha');
+
+      search('match');
+      await screen.findByText('Match one');
+      fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+
+      expect(await screen.findByText('Match two')).toBeTruthy();
+      expect(api.searchNodes.mock.lastCall?.[0]).toMatchObject({ cursor: 'more-roots', flattened: false, nodeTypes: 'app' });
+    });
+
+    it('is listed once when it is loaded already', async () => {
+      rootsNamed(page([root('alpha', 'GS-Alpha', true)]));
+      render(<Host filterMode="collections" />);
+      await screen.findByText('GS-Alpha');
+
+      search('alpha');
+
+      await waitFor(() => expect(api.searchNodes).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(screen.getAllByText('GS-Alpha')).toHaveLength(1));
+    });
+
+    it('says none was found only when the server has none', async () => {
+      rootsNamed(page([]));
+      render(<Host filterMode="collections" />);
+      await screen.findByText('GS-Alpha');
+
+      search('nowhere');
+
+      expect(await screen.findByText('No collections found')).toBeTruthy();
+    });
+  });
+
   it('does not ask the server for one character', async () => {
     render(<Host filterMode="collections" />);
     await screen.findByText('GS-Alpha');
@@ -469,4 +532,50 @@ describe('Picker tree — collections and connectors tabs', () => {
     await waitFor(() => expect(screen.queryByText('Jira')).toBeNull());
     expect(screen.getByText('GS-Alpha')).toBeTruthy();
   });
+});
+
+describe('Picker tree — browsing as another viewer', () => {
+  // Every listing, expansion and search goes out as the viewer.
+  const VIEWER = { id: 'svc-1', base: '/api/v1/other', params: { as: 'svc-1' } };
+  const asAccount = (ui: React.ReactElement) => (
+    <KnowledgeHubViewerContext.Provider value={VIEWER}>{ui}</KnowledgeHubViewerContext.Provider>
+  );
+
+  it('lists, expands and searches as the viewer', async () => {
+    api.searchNodes.mockResolvedValue(page([]));
+    render(asAccount(<Host />));
+    await screen.findByText('GS-Alpha');
+    expect(api.listCollectionsForChat.mock.calls.every(([params]) => params.viewer === VIEWER)).toBe(true);
+
+    expand('GS-Alpha');
+    await screen.findByText('root.md');
+    expect(api.getNodeChildren).toHaveBeenCalledWith('app', 'alpha', expect.objectContaining({ viewer: VIEWER }));
+
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'budget' } });
+    await waitFor(() => expect(api.searchNodes).toHaveBeenCalled());
+    expect(api.searchNodes.mock.lastCall?.[0]).toMatchObject({ q: 'budget', viewer: VIEWER });
+  });
+
+  it('names no viewer when browsing as yourself', async () => {
+    render(<Host />);
+    await screen.findByText('GS-Alpha');
+    expand('GS-Alpha');
+    await screen.findByText('root.md');
+
+    expect(api.listCollectionsForChat.mock.calls.some(([params]) => 'viewer' in params)).toBe(false);
+    expect(api.getNodeChildren.mock.calls.some(([, , params]) => 'viewer' in params)).toBe(false);
+  });
+});
+
+it('shows a loaded collection the server finds and the match here misses', async () => {
+  const report = root('q3', 'Q3_Report', true);
+  api.listCollectionsForChat.mockResolvedValue({ knowledgeBases: [report], nextCursor: null });
+  api.searchNodes.mockImplementation(async ({ flattened }: { flattened?: boolean }) => page(flattened === false ? [report] : []));
+  render(<Host filterMode="collections" />);
+  await screen.findByText('Q3_Report');
+
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'q3 report' } });
+
+  await waitFor(() => expect(api.searchNodes).toHaveBeenCalledTimes(2));
+  expect(await screen.findByText('Q3_Report')).toBeTruthy();
 });

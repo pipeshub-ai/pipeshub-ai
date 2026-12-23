@@ -71,6 +71,7 @@ class _Gate:
         self.initialize_only = False
         self.forget_sessions = False
         self.redirect_to: str | None = None
+        self.refuse_with: str | None = None
         self.methods: list[str] = []
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:  # noqa: ANN401
@@ -93,6 +94,9 @@ class _Gate:
 
         if self.redirect_to is not None:
             await _respond(send, 307, b"", extra=[(b"location", self.redirect_to.encode())])
+            return
+        if self.refuse_with is not None:
+            await _respond(send, 400, _rpc_error(-32600, self.refuse_with))
             return
         if self.token is not None and headers.get("authorization") != f"Bearer {self.token}":
             await _respond(send, 401, b'{"error": "invalid_token"}', extra=[(b"www-authenticate", b"Bearer")])
@@ -228,6 +232,18 @@ class TestStreamableHttp:
         with pytest.raises(MCPHttpStatusError) as caught:
             await MCPClientManager(_config(MCPTransport.STREAMABLE_HTTP, url), headers=_bearer("stale")).open()
         assert caught.value.status_code == 401
+
+    async def test_a_refusal_that_echoes_the_token_across_the_cut_shows_none_of_it(self, http_server: tuple[_Gate, str]) -> None:
+        gate, url = http_server
+        raw_key = "q7Rz2mXv9LpT4wKsN3bY"
+        # The status line keeps 300 characters of the server's first line: the key starts inside them.
+        gate.refuse_with = f"Bad Request: {'x' * 280} {raw_key} is not a valid key"
+        with pytest.raises(MCPHttpStatusError) as caught:
+            await MCPClientManager(_config(MCPTransport.STREAMABLE_HTTP, url), headers=_bearer(raw_key)).open()
+
+        assert caught.value.status_code == 400
+        assert "xxxx" in str(caught.value)
+        assert raw_key[:4] not in str(caught.value)
 
     async def test_a_session_refused_mid_turn_carries_a_fresh_token_without_reconnecting(self, http_server: tuple[_Gate, str]) -> None:
         gate, url = http_server

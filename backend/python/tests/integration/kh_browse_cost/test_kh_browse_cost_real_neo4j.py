@@ -17,6 +17,7 @@ Runs in permission-conformance.yml (job kh-browse-cost). Environment: NEO4J_IT_U
 from __future__ import annotations
 
 import math
+import re
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -37,6 +38,8 @@ COUNT_MARGIN = 1.25
 DB_HITS_MARGIN = 1.5
 
 # (statements, check ids, db hits) measured on main; a budget is these times the margins above.
+# The flatten entries' statement counts are the branch's (main: 10, 12 for both modes): a flatten reads the App's declared scope and the seeds the
+# open check counts (`_kh_v3_app_seeds`) once each, two statements the check's rule needs; the db hits are main's.
 BUDGETS: dict[str, tuple[int, int, int]] = {
     "split page 1 u0": (25, 70, 134669),
     "split page 1 u2": (26, 1411, 167180),
@@ -46,8 +49,8 @@ BUDGETS: dict[str, tuple[int, int, int]] = {
     "split page 50 u2": (54, 1411, 446784),
     "split sidebar u0": (27, 70, 153653),
     "split sidebar u2": (29, 1411, 184867),
-    "split flatten u0": (10, 10, 64109),
-    "split flatten u2": (12, 9, 88161),
+    "split flatten u0": (13, 10, 64109),
+    "split flatten u2": (15, 9, 88161),
     "legacy page 1 u0": (18, 70, 240186),
     "legacy page 1 u2": (21, 140, 313948),
     "legacy cursor u0": (13, 69, 125794),
@@ -56,12 +59,24 @@ BUDGETS: dict[str, tuple[int, int, int]] = {
     "legacy page 50 u2": (608, 140, 7942250),
     "legacy sidebar u0": (19, 70, 569787),
     "legacy sidebar u2": (21, 140, 601516),
-    "legacy flatten u0": (10, 10, 64109),
-    "legacy flatten u2": (12, 9, 88161),
+    "legacy flatten u0": (13, 10, 64109),
+    "legacy flatten u2": (15, 9, 88161),
     "check diamonds u0": (1, 2, 9097),
     "check diamonds u2": (1, 2, 9223),
     "check diamonds u1": (2, 2, 96066),
 }
+
+# The legacy browse of a viewer reached only through a grant on the folder reads below a seed, which now asks whether the seed is one the open check counts
+# (`_kh_v3_below_a_seed`): measured on the branch (main in BUDGETS above, db hits), with the tighter margin of a measure taken on the branch and not on main.
+BRANCH_MEASURED = {
+    "legacy page 1 u2": 580712,        # main 313948
+    "legacy cursor u2": 299692,        # main 167887
+    "legacy page 50 u2": 14671262,     # main 7942250
+    # the legacy sidebar of a viewer reached through a grant reads the same below-a-seed test as the pages above; measured 873,236 against main's 601,516,
+    # which sat at 97 % of its 1.5 x main limit: held to the measured value with the same margin as the others
+    "legacy sidebar u2": 873236,       # main 601516
+}
+BRANCH_MARGIN = 1.2
 
 KINDS = {
     "page 1": {},
@@ -70,6 +85,10 @@ KINDS = {
     "sidebar": {"only_containers": True},
     "flatten": {"flattened": True},
 }
+
+
+# The EXPLAIN that plans a cold statement before its read (`_kh_explain`): it reads nothing, and PROFILE cannot wrap it.
+_PLAN_ONLY = re.compile(r"^\s*(?:CYPHER replan=\w+\s+)?EXPLAIN\s")
 
 
 class _Sent:
@@ -81,7 +100,8 @@ class _Sent:
         execute, check = hub.graph.client.execute_query, hub.graph.check_access
 
         async def keep(query: str, parameters: dict | None = None, *a: Any, **k: Any) -> Any:  # noqa: ANN401
-            self.statements.append((query, parameters or {}))
+            if not _PLAN_ONLY.match(query):
+                self.statements.append((query, parameters or {}))
             return await execute(query, parameters, *a, **k)
 
         async def count(*a: Any, **k: Any) -> Any:  # noqa: ANN401
@@ -113,10 +133,12 @@ async def _cost(hub: _Hub, monkeypatch: pytest.MonkeyPatch, request: Callable[[]
 def _within(name: str, got: tuple[int, int, int], heaviest: str) -> None:
     print(f"KH-COST {name!r}: {got},")  # the line to paste into BUDGETS
     budget = BUDGETS[name]
-    limits = (math.ceil(budget[0] * COUNT_MARGIN), math.ceil(budget[1] * COUNT_MARGIN), math.ceil(budget[2] * DB_HITS_MARGIN))
+    limits = (math.ceil(budget[0] * COUNT_MARGIN), math.ceil(budget[1] * COUNT_MARGIN), math.ceil(BRANCH_MEASURED[name] * BRANCH_MARGIN if name in BRANCH_MEASURED else budget[2] * DB_HITS_MARGIN))
     over = [f"{what} {g} > {limit} (main {b})" for what, g, limit, b in zip(("statements", "check ids", "db hits"), got, limits, budget,
                                                                             strict=True) if g > limit]
-    assert not over, f"{name}: {', '.join(over)}. If the new cost is intended, set BUDGETS[{name!r}] = {got}.\nHeaviest:\n{heaviest}"
+    where = {"statements": "BUDGETS", "check ids": "BUDGETS", "db hits": "BRANCH_MEASURED" if name in BRANCH_MEASURED else "BUDGETS"}
+    hints = [f"set {where[w]}[{name!r}] = {got[2] if where[w] == 'BRANCH_MEASURED' else got}" for w in ("statements", "check ids", "db hits") if any(o.startswith(w) for o in over)]
+    assert not over, f"{name}: {', '.join(over)}. If the new cost is intended, {' and '.join(dict.fromkeys(hints))}.\nHeaviest:\n{heaviest}"
 
 
 @pytest.fixture(scope="module", autouse=True)

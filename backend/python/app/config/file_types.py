@@ -15,7 +15,7 @@ import json
 import os
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
@@ -23,13 +23,17 @@ from typing import TYPE_CHECKING, Final, Literal
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
-REGISTRY_VERSION: Final = 5
+REGISTRY_VERSION: Final = 7
 # An extension an existing type gained after it was first indexable, with the version that did: the re-queue runs
 # again for it so a record the gate refused before is taken back, with no change to the type's own routing.
 EXTENSION_ADDED_IN: Final = {
     "markdown": 5,
     # The line-based source types a repository reads as line spans: refused before, taken whole now.
     **dict.fromkeys(("m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp"), 5),
+    # A signed envelope: refused before, now judged as the file it holds (`inside_envelope`).
+    "p7m": 6,
+    # Cython, read with the Python grammar.
+    **dict.fromkeys(("pyx", "pxd"), 7),
 }
 TEXT_PLAIN_MIME: Final = "text/plain"
 LINE_SPAN_SERVICE_EXTENSION: Final = "code_lines"
@@ -135,6 +139,12 @@ class FileType:
     # A chat message takes it as an attachment of up to this many bytes. The chat types not yet
     # here (PDF, DOCX, XLSX, CSV, text, images) keep their own lists until they move.
     chat_max_bytes: int | None = None
+    # A repository file of this type read as its own lines is packed by line in the vector store (``source_text``):
+    # data, where per-line points cost ~1 GB a repository. Prose-like markup keeps a point per line for exact lookups.
+    packs_source_lines: bool = False
+    # A signed wrapper around another file (CAdES .p7m). It is no type of its own to the gate or the dispatch: both
+    # judge the file it holds, which the rest of its name names (`inside_envelope`).
+    envelope: bool = False
 
     @property
     def indexable(self) -> bool:
@@ -332,10 +342,11 @@ def _code(key: str, mimes: tuple[str, ...] = (), *, extensions: tuple[str, ...] 
     )
 
 
-def _grammar(key: str, mimes: tuple[str, ...] = (), *, repo_code: bool = True) -> FileType:
+def _grammar(key: str, mimes: tuple[str, ...] = (), *, repo_code: bool = True,
+             extensions: tuple[str, ...] | None = None) -> FileType:
     """A grammar the code parser has; the gate takes it by extension only."""
     return _offer(
-        key=key, format="code", extensions=(key,), mimes=mimes, grammar=True, repo_code=repo_code,
+        key=key, format="code", extensions=extensions or (key,), mimes=mimes, grammar=True, repo_code=repo_code,
         route=Route.CODE, since=2,
     )
 
@@ -349,7 +360,7 @@ def _new(**kw: object) -> FileType:
 
 
 def _repo_text(key: str, mime: str | None = None, *, code_language: str | None = None,
-               extensions: tuple[str, ...] | None = None, fmt: str = "txt") -> FileType:
+               extensions: tuple[str, ...] | None = None, fmt: str = "txt", packs_source_lines: bool = False) -> FileType:
     """A repository source file read as text; only a repository's extension filter offers it.
 
     With *code_language*, a repository file is a CODE_FILE read as line spans (no grammar). Its parse
@@ -358,7 +369,7 @@ def _repo_text(key: str, mime: str | None = None, *, code_language: str | None =
     return FileType(
         key=key, format=fmt, extensions=extensions or (key,),
         mimes=(mime,) if mime else (), repo_code=True, upload=mime is not None, filter=FilterRole.OFFER_REPOSITORY,
-        plain_text=True, code_language=code_language,
+        plain_text=True, code_language=code_language, packs_source_lines=packs_source_lines,
     )
 
 
@@ -377,11 +388,11 @@ def _exclude(key: str, mime: str | None = None, *, alias: str | None = None,
 
 
 def _stored(key: str, mime: str | None = None, *, alias: str | None = None,
-            extensions: tuple[str, ...] | None = None) -> FileType:
+            extensions: tuple[str, ...] | None = None, plain_text: bool = False) -> FileType:
     """A type the Node upload table stores but nothing indexes."""
     return FileType(
         key=key, extensions=extensions or (key,), mimes=(mime,) if mime else (),
-        alias_mime=alias, upload=True,
+        alias_mime=alias, upload=True, plain_text=plain_text,
     )
 
 
@@ -514,7 +525,7 @@ FILE_TYPES: tuple[FileType, ...] = (
     _code("dart", ("application/dart",)),
     _code("sh", ("application/x-sh", "text/x-sh", "text/x-shellscript"), extensions=("sh", "bash"),
           fmt="txt"),
-    _grammar("pyi"),
+    _grammar("pyi", extensions=("pyi", "pyx", "pxd")),
     _grammar("mts", repo_code=False),
     _grammar("cts", repo_code=False),
     _grammar("scala", ("text/x-scala",)),
@@ -528,11 +539,11 @@ FILE_TYPES: tuple[FileType, ...] = (
              filter=FilterRole.OFFER_LEGACY, preview=True, internal=True),
     _offer(key="json", format="json", extensions=("json",), mimes=("application/json",),
            mime_indexable=True, tier="light", mime_tier="light", kind="text", mime_kind="text",
-           route=Route.JSON, legacy_parser=True, file_mime_map=True, upload=True),
+           route=Route.JSON, legacy_parser=True, file_mime_map=True, upload=True, packs_source_lines=True),
     _offer(key="yaml", format="yaml", extensions=("yaml", "yml"),
            mimes=("application/yaml", "application/x-yaml", "text/yaml"), mime_indexable=True,
            tier="light", mime_tier="light", kind="text", mime_kind="text", route=Route.YAML,
-           legacy_parser=True, file_mime_map=True, upload=True, upload_mime="application/x-yaml"),
+           legacy_parser=True, file_mime_map=True, upload=True, upload_mime="application/x-yaml", packs_source_lines=True),
     _new(key="msg", format="msg", extensions=("msg",), mimes=("application/vnd.ms-outlook",),
          tier="light", mime_tier="light", kind="text", mime_kind="text", route=Route.MSG,
          blocks_like="html"),
@@ -613,7 +624,7 @@ FILE_TYPES: tuple[FileType, ...] = (
                               "zsh", "fish", "ps1", "scss", "sass", "less")),
     _repo_text("proto", code_language="protobuf"),
     *(_repo_text(k) for k in ("graphql", "gql", "tf", "tfvars")),
-    _repo_text("css", "text/css"),
+    _repo_text("css", "text/css", packs_source_lines=True),
     _repo_text("sql", "application/sql"),
     # Source with no tree-sitter grammar: a CODE_FILE read as line spans.
     _repo_text("objc", code_language="objective-c", extensions=("m",)),
@@ -624,8 +635,9 @@ FILE_TYPES: tuple[FileType, ...] = (
     _repo_text("pdl", code_language="pdl"),
     _repo_text("grdp", code_language="grdp"),
     # Text the OS mime table guesses a type for that no reader takes.
-    *(_plain(k) for k in ("toml", "patch", "diff", "grd", "bat", "rst", "info", "nc", "webmanifest",
-                          "fbs", "dot", "tpl")),
+    *(_plain(k) for k in ("toml", "grd", "bat", "rst", "info", "nc", "webmanifest", "fbs", "dot", "tpl")),
+    # Stored as uploads too: a coding engine writes its fix as a .patch/.diff under out/, and a refused upload lost it.
+    *(_stored(k, alias="text/plain", plain_text=True) for k in ("patch", "diff")),
     # PipesHub's own types: connectors write these mimes, no file carries them.
     _internal("gmail", "text/gmail_content", "application/vnd.google-apps.gmail", format="html",
               mime_indexable=True, mime_tier="light", route=Route.GMAIL),
@@ -668,6 +680,8 @@ FILE_TYPES: tuple[FileType, ...] = (
     _stored("odp", "application/vnd.oasis.opendocument.presentation"),
     FileType(key="xml", extensions=("xml",), mimes=("application/xml",), file_mime_map=True, upload=True,
              upload_mime="text/xml", plain_text=True),
+    FileType(key="p7m", extensions=("p7m",), mimes=("application/pkcs7-mime", "application/x-pkcs7-mime"),
+             upload=True, envelope=True),
     _stored("appmdx", alias="application/mdx"),
     _stored("zst", "application/zstd"),
     _stored("cab", "application/vnd.ms-cab-compressed"),
@@ -1326,7 +1340,9 @@ def classifies(record_name: object) -> bool:
     """Whether the LLM classifies a record's content: not for a .log/.cfg, whose cost is bounded
     to its embeddings."""
     name = record_name if isinstance(record_name, str) else ""
-    return not is_bounded_text(name.rsplit(".", 1)[-1] if "." in name else None)
+    extension = name.rsplit(".", 1)[-1] if "." in name else None
+    held = inside_envelope(extension, name)  # a signed server.log.p7m is still a .log
+    return not is_bounded_text(held[0] if held is not None else extension)
 
 
 def is_bounded_text(extension: object) -> bool:
@@ -1349,6 +1365,36 @@ class GateDecision:
     # which the gate did not judge. None for anything else. It is the gate's judgement, not always
     # the reader the dispatch picks, so the dispatch uses it only where its own labels name none.
     route: Dispatch | None = None
+    # The extension of the signed envelope the record is, when it is one: everything else here is about the file it
+    # holds. The re-queue's scope is by this extension, the one that was refused before.
+    envelope: str | None = None
+
+
+def _envelope_extension(extension: object, record_name: object) -> str | None:
+    """The record's extension (its own, else its name's) when that is a signed envelope's, lower case."""
+    name = record_name if isinstance(record_name, str) else ""
+    own = extension if isinstance(extension, str) and extension not in ("", "unknown") else name.rpartition(".")[2]
+    wrapper = by_extension(own)
+    return normalize_extension(own) if wrapper is not None and wrapper.envelope else None
+
+
+def inside_envelope(extension: object, record_name: object) -> tuple[str, str] | None:
+    """The ``(extension, mime)`` of the file a signed envelope holds, or None when the labels name no envelope.
+
+    What a .p7m holds is named by the rest of its name: ``contract.pdf.p7m`` holds a PDF, and so does an upload
+    stored as ``contract.pdf`` with the extension ``p7m``. The record's own mime describes the envelope, so the held
+    type's is given. A name that says nothing more answers ``("unknown", "unknown")``.
+    """
+    name = record_name if isinstance(record_name, str) else ""
+    if _envelope_extension(extension, name) is None:
+        return None
+    while (ft := by_extension(name.rpartition(".")[2])) is not None and ft.envelope and "." in name:
+        name = name.rpartition(".")[0]
+    if "." not in name:
+        return "unknown", "unknown"
+    held_ext = normalize_extension(name.rpartition(".")[2])
+    held = by_extension(held_ext)
+    return held_ext, (held.canonical_mime if held is not None else None) or "unknown"
 
 
 def gate_decision(
@@ -1368,8 +1414,20 @@ def gate_decision(
     trusted (repository walkers default it to text/plain), so it is judged on the extension of its
     name alone. A type in *disabled* (judged by the reader the dispatch picks), or a .log/.cfg
     larger than the hard limit (judged by its extension, whatever reads it), is refused before
-    anything is downloaded.
+    anything is downloaded. A signed envelope (.p7m) is judged as the file its name says it holds.
     """
+    held = None if is_code_file else inside_envelope(extension, record_name)
+    if held is not None:
+        envelope = _envelope_extension(extension, record_name)
+        if held[0] == "unknown":
+            # shortcut: an envelope is read only when its name says what it holds; sniff the content after the
+            # download if files named plain `x.p7m` turn out to be common.
+            return GateDecision(False, envelope, None, "type", envelope=envelope)
+        decision = gate_decision(
+            mime=held[1], extension=held[0], record_name=None, is_code_file=False, code_file_extension=None,
+            size_bytes=size_bytes, disabled=disabled,
+        )
+        return replace(decision, envelope=envelope)
     # The size rule follows the file's name when the record has no extension of its own (an
     # event may carry an empty one); the reader is the dispatch's, judged below.
     unlabelled = extension is None or extension in ("", "unknown")

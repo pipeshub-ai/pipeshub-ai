@@ -51,6 +51,7 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.models.entities import resolve_weburl
 from app.models.source_dates import RecordDates
 from app.modules.artifacts.reader import record_artifact_reader
+from app.modules.retrieval.allowed_scope import is_record_level
 from app.modules.retrieval.entity_permissions import (
     SEARCHABLE_ENTITY_TYPES,
     EntityAccessError,
@@ -75,8 +76,10 @@ from app.services.graph_db.taxonomy import (
     TAXONOMY_ENTITY_TYPE_BY_COLLECTION,
 )
 from app.utils.chat_helpers import resolve_frontend_url
+from app.utils.error_class import error_text
 from app.utils.grep_lines import (
     COMPRESSED_MARK,
+    LINE_MATCH_TIMEOUT_SECS,
     ere_prefilter,
     find_matches_bounded,
     literal_prefilter,
@@ -250,10 +253,10 @@ def _grep_command(body: GrepQuery) -> tuple[str, regex.Pattern[str]]:
     that finds the matching lines. 400 for a pattern it will not run.
 
     Python's ``regex`` decides which lines match. Records are stored as one
-    line of JSON, so grep only picks the records worth reading, by a fixed
-    string of plain characters that every match must contain and the storage
-    writer never escapes (see ``ere_prefilter``); a pattern with no such text
-    picks every record.
+    line of JSON, so grep only picks the records worth reading, by text every
+    match must contain, as the storage writer spells it (see
+    ``literal_prefilter`` and ``ere_prefilter``); a regular expression with no
+    such text picks every record.
     """
     if body.regex and (reason := _unsafe_regex(body.pattern)):
         raise HTTPException(status_code=400, detail=reason)
@@ -269,14 +272,21 @@ def _grep_command(body: GrepQuery) -> tuple[str, regex.Pattern[str]]:
             prefilter = literal_prefilter(body.pattern, ignore_case=ignore_case)
     except regex.error as exc:
         raise HTTPException(status_code=400, detail=f"Invalid regular expression: {exc}") from exc
-    # The prefilter has only characters that are plain in an extended regular
-    # expression, so it can be joined with the mark of records stored
-    # compressed (always read, as grep cannot see their text).
-    command = (
-        f"grep -rc{'i' if ignore_case else ''}{'E' if prefilter else 'F'} "
-        f"-e {shlex.quote(f'{prefilter}|{COMPRESSED_MARK}' if prefilter else '')} ."
-    )
+    # The prefilter is an extended regular expression, so it can be joined
+    # with the mark of records stored compressed (always read, as grep cannot
+    # see their text).
+    def build(prefilter: str) -> str:
+        return (
+            f"grep -rc{'i' if ignore_case else ''}{'E' if prefilter else 'F'} "
+            f"-e {shlex.quote(f'{prefilter}|{COMPRESSED_MARK}' if prefilter else '')} ."
+        )
+
+    command = build(prefilter)
     ok, error = validate_pattern_match_command(command)
+    if not ok:
+        # Characters no command may hold: read every record instead.
+        command = build("")
+        ok, error = validate_pattern_match_command(command)
     if not ok:
         raise HTTPException(status_code=400, detail=f"This pattern cannot be searched: {error}")
     return command, compiled
@@ -338,6 +348,13 @@ def _path_matches(globs: list[str] | None, record: dict[str, Any]) -> bool:
     return any(fnmatch.fnmatchcase(n.lower(), g.lower()) for g in globs for n in names if n)
 
 
+def _matches_any(compiled: regex.Pattern[str], *texts: str | None) -> bool:
+    try:
+        return any(compiled.search(text, timeout=LINE_MATCH_TIMEOUT_SECS) for text in texts if text)
+    except TimeoutError:
+        return False
+
+
 async def _load_blocks(blob_store: Any, vrid: str, org_id: str) -> list[dict[str, Any]] | None:  # noqa: ANN401
     """The record's blocks, or None when its stored size says it is too large to read (so it is never loaded into memory)."""
     reader = record_artifact_reader(blob_store)
@@ -390,11 +407,17 @@ async def grep(
                 graph_provider, user_id, org_id, body.filters, limit,
                 too_large="The selection in this request is too large to search.", vector_ready=False,
             )
-        filters = await _reachable_scope(graph_provider, org_id, user_id, bounded, limit_reach)
         found: dict[str, dict[str, Any]] = {}
         coverage = PatternMatchCoverage()
         entries: list[dict[str, Any]] = []
         by_vrid: dict[str, dict[str, Any]] = {}
+        # Grep cannot hold its matches to people: under a people filter it lists nothing rather than records outside
+        # it, and the answer says it is incomplete.
+        if is_record_level(body.filters):
+            coverage.stop("people filters are not applied to exact-text search")
+            filters = None
+        else:
+            filters = await _reachable_scope(graph_provider, org_id, user_id, bounded, limit_reach)
         if filters is not None:
             task = spawn_in_request(run_pattern_match_with_llm_grep(
                 query=body.pattern, config_service=config_service, org_id=org_id, user_id=user_id,
@@ -410,13 +433,10 @@ async def grep(
                 blob_store=retrieval_service.blob_store, graph_provider=graph_provider,
                 is_multimodal_llm=False, logger_instance=log, filters=filters or None,
                 config_service=config_service, coverage=coverage,
-                max_records=MAX_RECORDS_PER_APP if body.paths else body.limit,
+                max_records=MAX_RECORDS_PER_APP,
             )
         kept = [(e["virtual_record_id"], by_vrid[e["virtual_record_id"]]) for e in entries]
         kept = [(v, r) for v, r in kept if _path_matches(body.paths, r)]
-        if len(kept) > body.limit:
-            coverage.records_truncated = True  # readable records only, so this says nothing about the rest
-            kept = kept[: body.limit]
         frontend_url = await resolve_frontend_url(config_service)
         gate = asyncio.Semaphore(_LOAD_CONCURRENCY)
 
@@ -441,6 +461,9 @@ async def grep(
                 )
             if not complete:
                 coverage.stop("some records were not read in full within the time limit")
+            preview = graph_rec.get("_match_snippet")
+            if not total and not _matches_any(compiled, graph_rec.get("recordName"), preview):
+                return None  # grep only picked it as worth reading: nothing in it matches
             record_id = graph_rec.get("_key") or graph_rec.get("id")
             url = None if graph_rec.get("hideWeburl") else resolve_weburl(graph_rec.get("webUrl"), frontend_url)
             for m in matches:
@@ -456,22 +479,34 @@ async def grep(
             }
             if language:
                 item["language"] = language
-            if not total and graph_rec.get("_match_snippet"):
+            if not total and preview:
                 # Matched in the stored file (title or metadata), not in a passage line.
-                item["preview"] = graph_rec["_match_snippet"]
+                item["preview"] = preview
             return item
 
-        records = []
-        size = 0
-        for item in await asyncio.gather(*(one(v, r) for v, r in kept)):
-            if item is None:
-                continue
-            size += len(json.dumps(item))
-            if records and size > MAX_RESPONSE_CHARS:
-                coverage.records_truncated = True
-                coverage.stop("the answer was cut at its size limit")
+        records: list[dict[str, Any]] = []
+        size = read = 0
+        full = False
+        # ``limit`` counts the records that match, so where reading shows that some do not, the next ones are read.
+        while read < len(kept) and len(records) < body.limit and not full:
+            if read and time.monotonic() >= deadline:
+                coverage.stop("some records could not be read in time")
                 break
-            records.append(item)
+            wave = kept[read:read + (max(body.limit - len(records), _LOAD_CONCURRENCY) if read else body.limit)]
+            read += len(wave)
+            for item in await asyncio.gather(*(one(v, r) for v, r in wave)):
+                if item is None:
+                    continue
+                size += len(json.dumps(item))
+                if records and size > MAX_RESPONSE_CHARS:
+                    coverage.stop("the answer was cut at its size limit")
+                    full = True
+                if full or len(records) == body.limit:
+                    coverage.records_truncated = True
+                    break
+                records.append(item)
+        if read < len(kept):
+            coverage.records_truncated = True  # readable records only, so this says nothing about the rest
         note = render_pattern_match_coverage_note(coverage).strip()
         return JSONResponse(content={
             "status": "success",
@@ -484,7 +519,7 @@ async def grep(
     except HTTPException:
         raise
     except Exception as exc:
-        log.error("grep failed: %s", exc, exc_info=True)
+        log.error("grep failed: %s", error_text(exc), exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("run this search")) from exc
 
 

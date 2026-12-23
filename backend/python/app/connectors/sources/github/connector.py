@@ -23,7 +23,7 @@ Overridden here:
   Anyone needing the latter for an org repo should use the team connector.
 - User sync is skipped entirely (no org member enumeration, no email
   resolution phases — there is only one user, the connector creator).
-- Filters: repository filter only.
+- Filters: repository, branch, pinned revisions, updated-since, exclude and include paths, and the indexing switches.
 
 BREAKING CHANGE (pre-release, no migration shipped): re-basing on
 ``GitHubTeamsConnector`` moved external IDs from URL-derived to
@@ -44,10 +44,7 @@ from app.sources.external.github.github_async import GhObject
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors, PermissionModel
 from app.connectors.core.base.connector.connector_service import BaseConnector
-from app.connectors.core.base.connector.failure_notices import (
-    SyncIncompleteError,
-    reports_failed_sync,
-)
+from app.connectors.core.base.connector.failure_notices import reports_failed_sync
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -57,6 +54,8 @@ from app.connectors.core.registry.auth_builder import AuthBuilder, AuthType, OAu
 from app.connectors.core.registry.code_indexing_flags import (
     branch_filter_field,
     exclude_paths_filter_field,
+    include_paths_filter_field,
+    pinned_revisions_filter_field,
 )
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -77,7 +76,12 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.sources.github.common.apps import GithubApp
-from app.connectors.sources.github_teams.connector import AUTHORIZE_URL, TOKEN_URL, GitHubTeamsConnector
+from app.connectors.sources.github_teams.connector import (
+    AUTHORIZE_URL,
+    TOKEN_URL,
+    GitHubSyncIncompleteError,
+    GitHubTeamsConnector,
+)
 from app.connectors.sources.github_teams.common.utils import updated_since_filter_field
 from app.connectors.sources.github_teams.projects import ProjectsSync
 from app.models.permission import Permission
@@ -150,20 +154,20 @@ class GitHubPersonalProjectsSync(ProjectsSync):
             complete = True
             for full_name in repo_in:
                 if "/" not in full_name:
-                    self.logger.error("Skipping malformed repo filter value (expected owner/repo): %s", full_name)
+                    self.logger.warning("Skipping malformed repo filter value (expected owner/repo): %s", full_name)
                     continue
                 owner, name = full_name.split("/", 1)
                 res = await c.runtime.ds_call(c.data_source.get_repo, owner, name)
                 if not res.success or not res.data:
                     complete = complete and res.status_code == 404
-                    self.logger.error("Repository not found or inaccessible: %s (%s)", full_name, res.error)
+                    self.logger.warning("Repository not found or inaccessible: %s (%s)", full_name, res.error)
                     continue
                 by_id[int(res.data.id)] = res.data
             return list(by_id.values()), complete
 
         res = await c.runtime.ds_call(c.data_source.list_user_repos, None, "all")
         if not res.success:
-            self.logger.error("list_user_repos failed: %s", res.error)
+            self.logger.warning("list_user_repos failed: %s", res.error)
             return [], False
         candidates = list(res.data or [])
         if repo_not_in:
@@ -240,6 +244,8 @@ class GitHubPersonalProjectsSync(ProjectsSync):
             filter_type=FilterType.BOOLEAN, category=FilterCategory.INDEXING, default_value=True,
         ))
         .add_filter_field(exclude_paths_filter_field())
+        .add_filter_field(include_paths_filter_field())
+        .add_filter_field(pinned_revisions_filter_field())
         .add_filter_field(FilterField(
             name=IndexingFilterKey.CODE_FILES.value,
             display_name="Index Code Files",
@@ -287,6 +293,7 @@ class GithubConnector(GitHubTeamsConnector):
         # Replace the default ProjectsSync with the personal variant so repo
         # discovery and permission-building route through ConnectorGroup.
         self.projects = GitHubPersonalProjectsSync(self)
+        self.repo_scope.hides_by_grants = False  # app-level: every record is readable to the connector's users
 
     def creator_user_permission(self) -> Permission | None:
         """Override: emit a GROUP permission on the shared ConnectorGroup.
@@ -303,42 +310,39 @@ class GithubConnector(GitHubTeamsConnector):
     @reports_failed_sync("GitHub")
     async def run_sync(self) -> None:
         """Sync every repo the configured account reaches; skip org member/email sync."""
-        try:
-            self.record_sync_point.org_id = self.data_entities_processor.org_id
-            await self.repos.timestamps.cancel()
-            await self.runtime.refresh_token_if_needed()
-            self.logger.info("Starting GitHub Personal sync")
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "github", self.connector_id, self.logger
+        self.record_sync_point.org_id = self.data_entities_processor.org_id
+        await self.repos.timestamps.cancel()
+        await self.runtime.refresh_token_if_needed()
+        self.logger.info("Starting GitHub Personal sync")
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, "github", self.connector_id, self.logger
+        )
+        self.repos.forget_targets()  # the saved pins now apply: an earlier run's targets must not answer reads before each repository runs
+        self._require_scope_filter()
+        # Force a fresh ConnectorGroup upsert each run so re-runs after the
+        # creator email is rotated pick up the new identity instead of
+        # reusing a stale cached permission.
+        self._connector_group_permission = None
+
+        if not self.creator_email and self.created_by:
+            await self._load_creator_email()
+
+        if not self.creator_email:
+            self.logger.warning(
+                "GitHub Personal connector %s: no creator email — "
+                "record groups will sync without user permissions",
+                self.connector_id,
             )
-            self._require_scope_filter()
-            # Force a fresh ConnectorGroup upsert each run so re-runs after the
-            # creator email is rotated pick up the new identity instead of
-            # reusing a stale cached permission.
-            self._connector_group_permission = None
+        else:
+            await self.ensure_creator_user_app_relation()
 
-            if not self.creator_email and self.created_by:
-                await self._load_creator_email()
-
-            if not self.creator_email:
-                self.logger.warning(
-                    "GitHub Personal connector %s: no creator email — "
-                    "record groups will sync without user permissions",
-                    self.connector_id,
-                )
-            else:
-                await self.ensure_creator_user_app_relation()
-
-            self.logger.info("Starting sync of GitHub repositories")
-            await self.projects.sync_all_repos()
-            self.repos.timestamps.schedule()
-            if self.projects.failures:
-                raise SyncIncompleteError(
-                    "GitHub Personal sync did not complete: " + "; ".join(self.projects.failures[:10])
-                )
-        except Exception as e:
-            self.logger.error("Error in GitHub Personal sync: %s", e, exc_info=True)
-            raise
+        self.logger.info("Starting sync of GitHub repositories")
+        await self.projects.sync_all_repos()
+        self.repos.timestamps.schedule()
+        if self.projects.failures:
+            raise GitHubSyncIncompleteError(
+                "GitHub Personal sync did not complete: " + "; ".join(self.projects.failures[:10])
+            )
 
     async def run_incremental_sync(self) -> None:
         await self.run_sync()

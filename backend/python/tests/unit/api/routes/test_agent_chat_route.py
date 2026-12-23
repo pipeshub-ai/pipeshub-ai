@@ -44,6 +44,7 @@ from tests.support.agent_routes import (
     make_client,
     user_key,
 )
+from tests.support.ai_mode_config import resolver_ready
 from tests.unit.harness.credentials.support import owned_toolsets
 
 if TYPE_CHECKING:
@@ -374,6 +375,7 @@ class TestChatStreamToolsets:
             "items": [{
                 "kind": "toolset", "instanceId": "inst-1", "displayName": "Jira", "name": "jira",
                 "problem": "not_configured", "authMode": None, "sharedCredential": False, "userCanConnect": True,
+                "scope": "org",
             }],
             "servers": [],
         }
@@ -445,6 +447,7 @@ class TestChatStreamMcpServers:
         assert details.pop("items") == [{
             "kind": "mcp", "instanceId": "inst-m", "displayName": "GitHub", "name": "github",
             "problem": "not_authenticated", "authMode": "oauth", "sharedCredential": False, "userCanConnect": True,
+            "scope": "org",
         }]
         assert details == {
             "agentId": "private",
@@ -537,6 +540,79 @@ class TestChatStreamMcpServers:
 
         assert error["details"]["serviceAccount"] is True
         assert error["details"]["agentId"] == "sa"
+
+
+class TestChatStreamToolSwitches:
+    """The composer's Actions switch (`agentCapabilities.actions`) covers toolsets, API toolsets and MCP servers:
+    off keeps them all away from the run, whatever `tools` names; on never adds one the org or agent lacks."""
+
+    def _with_both(self, graph: InMemoryGraph, agent: str) -> None:
+        TestChatStreamToolsets()._with_toolset(graph, agent)
+        TestChatStreamMcpServers()._attach(graph, agent)
+
+    @staticmethod
+    def _config(*, actions: bool = True, mcp: bool = True, toolset_connected: bool = True) -> FakeConfigService:
+        from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
+
+        records: dict[str, Any] = {
+            "/services/mcp/instances/inst-m": TestChatStreamMcpServers._instance(),
+            "/services/mcp/credentials/inst-m/u-alice": {"isAuthenticated": True},
+        }
+        if toolset_connected:
+            records["/services/toolsets/inst-1/u-alice"] = {"isAuthenticated": True}
+        records = owned_toolsets(records, org_id="org") if toolset_connected else records
+        return FakeConfigService({
+            PLATFORM_SETTINGS_KEY: {"featureFlags": {"ENABLE_ACTIONS": actions, "ENABLE_MCP": mcp}}, **records,
+        })
+
+    def _run(self, graph: InMemoryGraph, loop: FakeLoop, body: dict, **config: bool) -> dict:
+        self._with_both(graph, "private")
+        c, _ = make_client(graph, self._config(**config))
+        response = _stream(c, "private", "alice", {"query": "hi", **body})
+        assert response.status_code == 200
+        (call,) = loop.calls
+        return call["query_info"]
+
+    def test_on_by_default_keeps_both(self, graph, loop) -> None:
+        query_info = self._run(graph, loop, {})
+        assert [t["instanceId"] for t in query_info["toolsets"]] == ["inst-1"]
+        assert [s["instanceId"] for s in query_info["mcpServers"]] == ["inst-m"]
+
+    def test_actions_off_drops_toolsets_mcp_servers_and_their_credentials(self, graph, loop) -> None:
+        query_info = self._run(graph, loop, {"agentCapabilities": {"actions": False}})
+        assert query_info["toolsets"] == []
+        assert query_info["toolsetConfigs"] == {}
+        assert query_info["apiToolsetTools"] == []
+        assert query_info["mcpServers"] == []
+        assert query_info["mcpServerConfigs"] == {}
+
+    def test_actions_off_wins_over_a_tool_list_that_names_them(self, graph, loop) -> None:
+        query_info = self._run(graph, loop, {
+            "tools": ["jira.search", "mcp_github_list_issues"], "agentCapabilities": {"actions": False},
+        })
+        assert query_info["toolsets"] == []
+        assert query_info["mcpServers"] == []
+
+    def test_a_toolset_switched_off_does_not_stop_the_run_for_missing_credentials(self, graph, loop) -> None:
+        # Not connected: with Actions on this run would stop (`toolset_config_missing`).
+        query_info = self._run(graph, loop, {"agentCapabilities": {"actions": False}}, toolset_connected=False)
+        assert query_info["toolsets"] == []
+
+    def test_switches_on_cannot_turn_on_what_the_org_switched_off(self, graph, loop) -> None:
+        query_info = self._run(
+            graph, loop, {"agentCapabilities": {"actions": True}}, actions=False, mcp=False,
+        )
+        assert query_info["toolsets"] == []
+        assert query_info["mcpServers"] == []
+
+    def test_a_tool_list_naming_tools_the_agent_lacks_adds_nothing(self, graph, loop) -> None:
+        # Guessed names: another toolset instance's tool, and an MCP tool of a server this agent doesn't have.
+        query_info = self._run(graph, loop, {
+            "tools": ["inst-other.jira.search", "mcp_slack_post_message"],
+            "agentCapabilities": {"actions": True},
+        })
+        assert query_info["toolsets"] == []
+        assert query_info["mcpServers"] == []
 
 
 class TestChatStreamProject:
@@ -718,7 +794,7 @@ class TestChatStreamKnowledge:
         tool = StoragePatternMatch({
             "org_id": "org-1", "user_id": call["user_info"]["userId"], "graph_provider": provider,
             "filters": call["query_info"]["filters"], "agent_knowledge": call["query_info"]["knowledge"],
-            "config_service": AsyncMock(), "logger": MagicMock(),
+            "config_service": resolver_ready(AsyncMock()), "logger": MagicMock(),
         })
         # Stops each command where it would open the connector's records: only the scope refuses earlier.
         tool._resolve_connector_path = AsyncMock(return_value=(None, "stopped at the records"))
@@ -1109,9 +1185,27 @@ class TestChatStreamCodeVectorScope:
     """``codeVectorScope`` reaches the agent loop's turn dict (where the prefetch and the search tools read it)."""
 
     @pytest.mark.parametrize("scope", ["summary", "units", None])
-    def test_the_flag_is_in_the_turn_dict(self, graph, loop, scope) -> None:
+    def test_the_flag_is_in_the_turn_dict(self, graph, loop, monkeypatch, scope) -> None:
+        monkeypatch.setattr("app.api.routes.agent.symbol_units_marked", AsyncMock(return_value=True))
         c, _ = make_client(graph)
         body: dict[str, Any] = {"query": "hi", **({"codeVectorScope": scope} if scope else {})}
         _stream(c, "private", "alice", body)
         (call,) = loop.calls
         assert call["query_info"]["codeVectorScope"] == scope
+
+    def test_summary_before_the_symbol_points_are_marked_ends_the_turn_with_the_coded_error_frame(self, graph, loop, monkeypatch) -> None:
+        """What the OpenAPI text says: an error frame whose code is ``code_vector_scope_not_ready``; the model is not called."""
+        monkeypatch.setattr("app.api.routes.agent.symbol_units_marked", AsyncMock(return_value=False))
+        c, _ = make_client(graph)
+        response = _stream(c, "private", "alice", {"query": "hi", "codeVectorScope": "summary"})
+
+        assert "RUN_ERROR" in response.text and "code_vector_scope_not_ready" in response.text
+        assert not loop.calls
+
+    @pytest.mark.parametrize("scope", ["units", None])
+    def test_units_is_not_held_back_by_the_marker(self, graph, loop, monkeypatch, scope) -> None:
+        marked = AsyncMock(return_value=False)
+        monkeypatch.setattr("app.api.routes.agent.symbol_units_marked", marked)
+        c, _ = make_client(graph)
+        _stream(c, "private", "alice", {"query": "hi", **({"codeVectorScope": scope} if scope else {})})
+        assert len(loop.calls) == 1

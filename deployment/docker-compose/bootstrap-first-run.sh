@@ -14,6 +14,7 @@
 #   4. POST /api/v1/configurationManager/ai-models/providers   (LLM)
 #   5. POST /api/v1/personal-access-tokens      (secret → --token-file only)
 #   6. PUT  /api/v1/org/onboarding-status       { status: configured }
+#      then adds the built-in embedding model, which uploads and connectors need
 #   7. PIPESHUB_DEMO_DATA=1 only: create the bundled "Demo" connector (the
 #      Acme Corp sample company) and start its sync, so the instance has
 #      something to search before any real source is connected. With
@@ -453,6 +454,25 @@ PY
 printf '{"status":"configured"}' >"$WORKDIR/onboard.json"
 ph_request PUT "/api/v1/org/onboarding-status" "$WORKDIR/onboard.json" bearer
 
+# Uploads and connectors are refused until an embedding model is saved, and there is no one here to pick one:
+# save the built-in model. A failure leaves the rest of the run usable.
+add_builtin_embedding() {
+  ph_request GET "/api/v1/configurationManager/ai-models/registry?capability=embedding" "" bearer
+  python3 - "$WORKDIR/last.body" "$WORKDIR/embedding.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    providers = json.load(f).get("providers", [])
+model = next((p.get("modelName") for p in providers if p.get("providerId") == "default"), None)
+if not model:
+    raise SystemExit("the registry names no built-in embedding model")
+body = {"modelType": "embedding", "provider": "default", "configuration": {"model": model}, "isDefault": True}
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    json.dump(body, f, separators=(",", ":"))
+PY
+  ph_request POST "/api/v1/configurationManager/ai-models/providers" "$WORKDIR/embedding.json" bearer
+}
+( add_builtin_embedding ) || echo "bootstrap-first-run: could not add the built-in embedding model; add one in Settings > AI Models before uploading." >&2
+
 # --- 7. optional demo data: the bundled Demo connector, synced once ---
 # The people of the demo's default company who sign in (`login: true` in the
 # fixture); test_demo_fixture.py keeps this list and the closing hint's
@@ -461,6 +481,8 @@ DEMO_SIGN_IN=(
   "Alice Chen|alice@acme-demo.example"
   "Bob Okafor|bob@acme-demo.example"
   "Chioma Eze|chioma@acme-demo.example"
+  "Raj Mehta|raj@acme-demo.example"
+  "Tobias Weber|tobias@acme-demo.example"
 )
 if [[ "$DEMO_PERSONAS" == "1" ]]; then
   # The sample employees, created before the sync so the connector's group
@@ -490,7 +512,7 @@ if [[ "$DEMO_DATA" == "1" ]]; then
   # The agent picks which sources to search by their names, so the name says
   # what the sample company's records imitate: every system of the fixture's
   # containers (test_demo_fixture.py keeps the two in step).
-  printf '{"connectorType":"Demo","instanceName":"Acme Corp demo data: GitHub, Jira, Slack, Google Drive, ServiceNow, Zendesk, Confluence, Gmail and Salesforce","scope":"team","authType":"NONE"}' >"$WORKDIR/demo-create.json"
+  printf '{"connectorType":"Demo","instanceName":"Acme Corp demo data: GitHub, Jira, Slack, Google Drive, ServiceNow, Zendesk, Confluence, Gmail, Salesforce and Linear","scope":"team","authType":"NONE"}' >"$WORKDIR/demo-create.json"
   ph_request POST "/api/v1/connectors/" "$WORKDIR/demo-create.json" bearer
   DEMO_CONNECTOR_ID="$(json_str "$WORKDIR/last.body" "connector.connectorId")"
   # Saving any config marks the instance configured, which enabling requires.

@@ -49,6 +49,14 @@ MAX_LINKED_PEOPLE = 100
 # members, so the edge cap alone does not bound the work.
 MAX_PERSON_LOOKUPS = 200
 
+# Roles a record names one person in. The first link in each is kept (a typed field's before the base record's
+# SourcePerson), so a record never holds two people in one; the record query reads someone else in one of these
+# roles as ruling a person out (``record_fields.SINGLE_PERSON_ROLES``).
+SINGLE_PERSON_EDGES: frozenset[EntityRelations] = frozenset({
+    EntityRelations.REPORTED_BY, EntityRelations.CREATED_BY, EntityRelations.AUTHORED_BY,
+    EntityRelations.LAST_MODIFIED_BY, EntityRelations.LEAD_BY,
+})
+
 # Edge types added with this module. During a rolling deploy an older pod can
 # restore an ArangoDB schema whose edge-type enum lacks them; these edges are
 # derived data that a later sync or the backfill repairs, so a rejected write
@@ -84,7 +92,7 @@ class PersonLink:
 
 class PeopleStore(Protocol):
     async def get_users_by_emails(
-        self, emails: list[str], *, raise_on_error: bool = False, org_id: str | None = None,
+        self, emails: list[str], *, raise_on_error: bool = False, org_id: str,
     ) -> dict[str, User]: ...
     async def get_user_by_source_id(
         self, source_user_id: str, connector_id: str, *, raise_on_error: bool = False,
@@ -95,6 +103,7 @@ class PeopleStore(Protocol):
     async def get_person_by_source_key(self, source_key: str, org_id: str) -> Person | None: ...
     async def upsert_person_by_email(self, person: Person, *, raise_on_error: bool = False) -> str | None: ...
     async def upsert_person_by_source_key(self, person: Person, *, raise_on_error: bool = False) -> str | None: ...
+    async def batch_update_nodes(self, nodes: list[dict], collection: str) -> bool | None: ...
     async def replace_record_entity_relations(
         self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
         *, keep_edge_types: Collection[str] = (),
@@ -310,6 +319,8 @@ class _PersonResolver:
             email and await self._store.get_person_by_email(email, org_id, raise_on_error=True)
         ) or (source_key and await self._store.get_person_by_source_key(source_key, org_id))
         if existing:
+            if link.display_name and not existing.full_name:
+                await self._name(existing.id, link.display_name)
             return CollectionNames.PEOPLE.value, existing.id
         person = Person(email=email or None, source_key=source_key, org_id=org_id, full_name=link.display_name)
         try:
@@ -318,14 +329,28 @@ class _PersonResolver:
                 else self._store.upsert_person_by_source_key(person, raise_on_error=True)
             )
         except Exception as exc:
-            if self._must_propagate(exc) or is_programming_error(exc) or self._store.is_transient_error(exc) is True:
-                # A lock held by a concurrent sync, or a failure that ended the
-                # record's transaction: fail the record so it is retried.
+            if self._ends_record(exc):
                 raise
             # Otherwise one person that cannot be written must not drop the others.
             self.failed += 1
             return None
         return (CollectionNames.PEOPLE.value, key) if key else None
+
+    async def _name(self, key: str, name: str) -> None:
+        """Name a person first saved from a link that carried only an id (an attachment's or a comment's author). Written once: a
+        stored name is never changed."""
+        try:
+            await self._store.batch_update_nodes(
+                [{"id": key, "fullName": name, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}], CollectionNames.PEOPLE.value,
+            )
+        except Exception as exc:
+            if self._ends_record(exc):
+                raise
+            # The person is still linked; the next record that names them tries again.
+
+    def _ends_record(self, exc: Exception) -> bool:
+        """A lock held by a concurrent sync, or a failure that ended the record's transaction: the record fails, so it is retried."""
+        return self._must_propagate(exc) or is_programming_error(exc) or self._store.is_transient_error(exc) is True
 
 
 def _rejects_edge_type(exc: Exception) -> bool:
@@ -380,6 +405,8 @@ async def link_record_people(
     if links:
         await resolver.prefetch(links)
     seen: set[tuple[str, str, str]] = set()
+    held: set[EntityRelations] = set()
+    second_in_one_person_role = 0
     edges: list[dict] = []
     now = get_epoch_timestamp_in_ms()
     for link in links:
@@ -394,6 +421,11 @@ async def link_record_people(
         target = await resolver.resolve(link)
         if target is None or (*target, link.edge_type.value) in seen:
             continue
+        if link.edge_type in SINGLE_PERSON_EDGES:
+            if link.edge_type in held:
+                second_in_one_person_role += 1
+                continue
+            held.add(link.edge_type)
         seen.add((*target, link.edge_type.value))
         edge = {
             "_from": f"{CollectionNames.RECORDS.value}/{record.id}",
@@ -408,6 +440,9 @@ async def link_record_people(
             edge["sourceTimestamp"] = link.source_timestamp
         edges.append(edge)
 
+    if second_in_one_person_role:
+        logger.info("Record %s names %d more people in a one-person role; linked the first",
+                    record.id, second_in_one_person_role)
     if resolver.failed:
         logger.warning("Record %s: %d people could not be written", record.id, resolver.failed)
     collections = [CollectionNames.USERS.value, CollectionNames.PEOPLE.value]

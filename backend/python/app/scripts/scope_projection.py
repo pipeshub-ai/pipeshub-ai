@@ -132,10 +132,12 @@ async def _main(argv: list[str]) -> int:
     from app.modules.indexing.vector_membership_backfill import (
         _resolve_indexing_pipeline,
     )
+    from app.plugins import load_plugins
     from app.services.permissions.wiring import register_scope_generation
     from app.services.vector_db.scope_backfill import ScopeBackfill, status
     from app.services.vector_db.scope_view import status_line
 
+    load_plugins("scope_projection")
     container = IndexingAppContainer.init("scope_projection")
     logger = container.logger()
     try:
@@ -195,6 +197,10 @@ async def _main(argv: list[str]) -> int:
         return EXIT_FAILED
     finally:
         await graph_provider.disconnect()
+        # this job's refused-bump counts would die with it: a plug-in hands them to the service's operator metrics
+        from app import platform_events
+
+        platform_events.emit("job.exiting", service="scope_projection")
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   usePathname: () => '/projects',
+  useSearchParams: () => new URLSearchParams(),
 }));
 vi.mock('@/chat/project-api', async (importActual) => ({
   ...(await importActual<typeof import('@/chat/project-api')>()),
@@ -126,5 +127,38 @@ describe('a refused project change', () => {
         ['error', 'Failed to update tools', 'Jira is not connected for this organization. Reference: req-6'],
       ]),
     );
+  });
+});
+
+describe('a project the person cannot open', () => {
+  const refusal = (statusCode: number) => ({
+    type: statusCode === 404 ? 'NOT_FOUND' : statusCode === 403 ? 'AUTHORIZATION_ERROR' : 'SERVER_ERROR',
+    statusCode,
+    message: 'Project not found',
+    requestId: 'req-9',
+  });
+  type Quiet = { suppressErrorToast?: (error: unknown) => boolean };
+
+  it.each([403, 404])('%i: one calm page that names nothing of it, with a way to the projects, and no toast', async (statusCode) => {
+    h.get.mockRejectedValue(refusal(statusCode));
+    h.listConversations.mockRejectedValue(refusal(statusCode));
+    render(<Theme><ProjectWorkspaceRedesigned projectId="p1" /></Theme>);
+
+    expect(await screen.findByText("This project isn't available to you")).toBeTruthy();
+    expect(screen.getByText('It may have been deleted, or you may not have access.')).toBeTruthy();
+    expect(screen.getByText('All projects')).toBeTruthy();
+    expect(screen.queryByText('Failed to load this project')).toBeNull();
+    // The API client's own "Not found / Reference" toast is off for this answer.
+    expect((h.get.mock.calls[0][1] as Quiet).suppressErrorToast?.(refusal(statusCode))).toBe(true);
+    expect((h.listConversations.mock.calls[0][2] as Quiet).suppressErrorToast?.(refusal(statusCode))).toBe(true);
+  });
+
+  it('a server failure still says it failed, and keeps the toast', async () => {
+    h.get.mockRejectedValue(refusal(500));
+    render(<Theme><ProjectWorkspaceRedesigned projectId="p1" /></Theme>);
+
+    expect(await screen.findByText('Failed to load this project')).toBeTruthy();
+    expect(screen.queryByText("This project isn't available to you")).toBeNull();
+    expect((h.get.mock.calls[0][1] as Quiet).suppressErrorToast?.(refusal(500))).toBe(false);
   });
 });

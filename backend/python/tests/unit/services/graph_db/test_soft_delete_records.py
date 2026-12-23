@@ -234,13 +234,13 @@ class TestSyncDeleteByExternalId:
 
 
 class TestFlag:
-    async def test_off_by_default(self) -> None:
+    async def test_on_by_default(self) -> None:
         config = MagicMock()
         config.get_config = AsyncMock(return_value={"featureFlags": {}})
-        assert await is_soft_delete_enabled(config) is False
+        assert await is_soft_delete_enabled(config) is True
 
-    async def test_read_live_from_platform_settings(self) -> None:
+    async def test_read_from_platform_settings_through_the_invalidated_cache(self) -> None:
         config = MagicMock()
         config.get_config = AsyncMock(return_value={"featureFlags": {CONFIG.ENABLE_SOFT_DELETE: True}})
         assert await is_soft_delete_enabled(config) is True
-        assert config.get_config.await_args.kwargs["use_cache"] is False
+        assert config.get_config.await_args.kwargs["use_cache"] is True

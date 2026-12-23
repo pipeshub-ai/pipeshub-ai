@@ -11,6 +11,7 @@ import { shapedForViewer } from '../domain/token-redaction';
 import { ArtifactAccess } from './artifact-access';
 import type { ChildRef } from './child-interactions';
 import { CitationAccess } from './citation-access';
+import type { OwnerRecords } from './owner-records';
 import {
   AguiFrame,
   AGUI,
@@ -102,6 +103,8 @@ export interface ProjectorContext {
   artifacts?: () => ArtifactAccess;
   /** Whether a shared viewer may read the run's answer. Absent: never. */
   answer?: () => AnswerAccess;
+  /** The owner's access to what an ended run's tools read (`owner-records.ts`); absent or null: shown as it is. */
+  owner?: () => OwnerRecords | null;
   /** A child run's parent (P6.1): its snapshots nest under it. */
   parentRunId?: string;
   /**
@@ -173,6 +176,9 @@ export const WAITING_STORE = 'waiting_store';
 /** A run suspended because its engine version was retired (ADR-OPS-01 D6). */
 export const WAITING_ENGINE_VERSION = 'waiting_engine_version';
 const STORE_WAIT: YieldReason = 'store_wait';
+/** The stream status while a pinned tool or connection the run needs is re-checked (PA-7), with `retry_at`. */
+export const WAITING_CAPABILITY = 'waiting_capability';
+const CAPABILITY_WAIT: YieldReason = 'capability_wait';
 export const ENGINE_PROGRESS = 'x.pipeshub.engine.progress';
 const ENGINE_PROGRESS_FRAME = AGUI_CUSTOM.ENGINE_PROGRESS;
 /** `retrieval_context` and `run_usage`, journaled by the worker; owner only (`audiences.ts` admits neither). */
@@ -546,7 +552,8 @@ export class RunProjector {
 
   private forAudience(frame: AguiFrame): AguiFrame | null {
     const audience = this.context.audience;
-    if (audience === 'owner') return frame;
+    if (audience === 'owner')
+      return this.context.owner?.()?.frame(frame) ?? frame;
     const shown = frameFor(audience, frame, {
       checkedCitations: () =>
         this.context.citations?.() ?? CitationAccess.denyRecords(),
@@ -659,6 +666,8 @@ export class RunProjector {
           this.retryWait(data, event.ts, out, WAITING_SANDBOX);
         else if (data['reason'] === STORE_WAIT)
           this.retryWait(data, event.ts, out, WAITING_STORE);
+        else if (data['reason'] === CAPABILITY_WAIT)
+          this.retryWait(data, event.ts, out, WAITING_CAPABILITY);
         return index;
       case 'x.pipeshub.goal.presented':
         this.timeline.apply(event);

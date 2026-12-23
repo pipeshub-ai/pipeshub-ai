@@ -28,8 +28,9 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
+from app import platform_events
 from app.api.middlewares.auth import is_request_admin, require_scopes
-from app.config.configuration_service import delete_config_confirmed
+from app.config.configuration_service import NO_CHANGE, delete_config_confirmed
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes
@@ -85,7 +86,6 @@ from app.core.org_context import OrgContext, bind, current_org_id, spawn_detache
 from app.services.cache.invalidation_hooks import notify_connector_permissions_changed
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider  # noqa: TC001 - FastAPI reads the annotation at runtime
 from app.services.janitor.switches import PER_USER_DISCONNECT_DELETE, load_switches
-from app.telemetry.modules.sync_cleanup_metrics import record_per_user_disconnect_delete
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import (
     await_or_503,
@@ -416,10 +416,11 @@ async def _authorization_url(
         url = await provider.start_authorization(owner="user")
     finally:
         await provider.close()
-    session = sign_in_path(connector_id, user_id)
-    stored = await config_service.get_config(session, use_cache=False, keep_in_cache=False, raise_on_error=True)
-    if isinstance(stored, dict):
-        await config_service.set_config(session, {**stored, "startedAt": started_at}, keep_in_cache=False)
+    await config_service.update_config(
+        sign_in_path(connector_id, user_id),
+        lambda stored: {**stored, "startedAt": started_at} if isinstance(stored, dict) else NO_CHANGE,
+        keep_in_cache=False,
+    )
     parts = urlparse(url)
     query = parse_qs(parts.query)
     query["state"] = [_encode_sign_in_state(query["state"][0], connector_id, user_id if link_user else None)]
@@ -624,7 +625,9 @@ async def _held_records(graph_provider: IGraphDBProvider, connector_id: str, use
         return [str(r["id"]) for r in await graph_provider.get_user_granted_records(connector_id, user_key) if r.get("id")]
     except Exception:
         logger.warning("per_user_disconnect_delete connector=%s outcome=read_failed", connector_id, exc_info=True)
-        record_per_user_disconnect_delete(NOTION_CONNECTOR_TYPE, "read_failed", 0)
+        platform_events.emit(
+            "connector.disconnect_delete.finished", connector=NOTION_CONNECTOR_TYPE, outcome="read_failed", count=0
+        )
         return []
 
 
@@ -646,10 +649,14 @@ async def _delete_records_only_they_held(
             )
             outcome = "dry_run" if switches["dryRun"] else "deleted"
             logger.info("per_user_disconnect_delete connector=%s records=%d outcome=%s", connector_id, len(gone), outcome)
-            record_per_user_disconnect_delete(NOTION_CONNECTOR_TYPE, outcome, len(gone))
+            platform_events.emit(
+                "connector.disconnect_delete.finished", connector=NOTION_CONNECTOR_TYPE, outcome=outcome, count=len(gone)
+            )
         except Exception:
             logger.warning("per_user_disconnect_delete connector=%s outcome=failed", connector_id, exc_info=True)
-            record_per_user_disconnect_delete(NOTION_CONNECTOR_TYPE, "failed", 0)
+            platform_events.emit(
+                "connector.disconnect_delete.finished", connector=NOTION_CONNECTOR_TYPE, outcome="failed", count=0
+            )
 
 
 # ==================== Roster and invites (admin) ====================

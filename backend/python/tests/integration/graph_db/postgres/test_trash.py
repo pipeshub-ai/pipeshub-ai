@@ -310,11 +310,16 @@ async def test_a_push_update_moves_a_record_only_while_it_holds_the_expected_rev
     assert await p.retag_push_record(key="k1", kb_id="kb1", org_id="other", expected_revision="r2", new_revision="r3") is False
 
 
+def not_found(record_id: str) -> dict:
+    """The one answer for an id that does not exist and for a record the person cannot reach."""
+    return {"success": False, "code": 404, "reason": f"Record not found: {record_id}"}
+
+
 async def test_reindex_refuses_a_missing_trashed_or_code_record_and_an_unknown_user(pg_db) -> None:
     p = bound(pg_db)
     await p.batch_upsert_nodes([rec(p.org, "gone", isDeleted=True), rec(p.org, "code", connectorName="GITHUB", recordType="CODE_FILE"),
                                 rec(p.org, "plain", origin="WEIRD")], "records")
-    assert (await p.reindex_single_record("nope", "u", p.org))["code"] == 404
+    assert (await p.reindex_single_record("nope", "u", p.org)) == not_found("nope")
     assert (await p.reindex_single_record("gone", "u", p.org))["code"] == 400
     assert (await p.reindex_single_record("code", "u", p.org))["code"] == 400
     assert (await p.reindex_single_record("plain", "u", p.org))["code"] == 404                                   # no such user
@@ -327,10 +332,11 @@ async def test_reindex_of_a_collection_record_needs_a_role_and_publishes_by_dept
     await p.batch_create_edges([{"from_id": "k1", "from_collection": "records", "to_id": "kb1", "to_collection": "apps"}], "belongsTo")
     await p.batch_upsert_nodes([{"_key": "me", "userId": "ext-me", "orgId": p.org, "email": "me@x.io"}, {"_key": "other", "userId": "ext-other", "orgId": p.org}], "users")
     await p.batch_create_edges([{"from_id": "me", "from_collection": "users", "to_id": "kb1", "to_collection": "apps", "type": "USER", "role": "WRITER"}], "permission")
-    assert (await p.reindex_single_record("k1", "ext-other", p.org))["code"] == 403                              # a user with no role on the collection
+    assert (await p.reindex_single_record("k1", "ext-other", p.org)) == not_found("k1")                              # a user with no role on the collection
     one = await p.reindex_single_record("k1", "ext-me", p.org)
     assert one["success"] and one["userRole"] == "WRITER" and one["eventData"]["topic"] == "record-events" and one["eventData"]["eventType"] == "newRecord"
-    assert (await p.get_document("k1", "records"))["indexingStatus"] == "NOT_STARTED"                           # the terminal status is cleared for the consumer
+    # the provider leaves the status as it was: the route clears it once its own checks admit the reindex (test_reindex_admission.py)
+    assert (await p.get_document("k1", "records"))["indexingStatus"] == "COMPLETED"
     deep = await p.reindex_single_record("k1", "ext-me", p.org, depth=-1, status_filters=["FAILED"])
     assert deep["eventData"]["topic"] == "sync-events" and deep["eventData"]["payload"]["depth"] == 100 and deep["eventData"]["payload"]["statusFilters"] == ["FAILED"]
 
@@ -356,8 +362,8 @@ async def test_reindex_of_a_connector_record_goes_through_the_access_check_and_t
     assert ok["success"] and ok["connector"] == "GITHUB" and ok["useBatchReindex"] is True and ok["userRole"] is None
     assert ok["eventData"]["topic"] == "sync-events" and ok["eventData"]["eventType"] == "github.reindex"
     assert ok["eventData"]["payload"] == {"orgId": p.org, "recordId": "open", "depth": 3, "connectorId": "c1", "connector": "github", "userKey": "me", "statusFilters": ["FAILED"]}
-    assert (await p.reindex_single_record("shut", "ext-me", p.org))["code"] == 403                                 # no grant on the record
-    assert (await p.reindex_single_record("open", "ext-nobody", p.org))["code"] == 403                             # a user with no path to it
+    assert (await p.reindex_single_record("shut", "ext-me", p.org)) == not_found("shut")                                 # no grant on the record
+    assert (await p.reindex_single_record("open", "ext-nobody", p.org)) == not_found("open")                             # a user with no path to it
     await p.batch_update_nodes([{"id": "c1", "isActive": False}], "apps")
     off = await p.reindex_single_record("open", "ext-me", p.org)
     assert off["code"] == 409 and "Git" in off["reason"]                                                          # the connector is disabled
