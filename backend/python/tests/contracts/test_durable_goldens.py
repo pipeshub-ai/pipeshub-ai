@@ -454,11 +454,15 @@ def _requests(transport: ScriptedTransport) -> list[dict[str, Any]]:
 
 
 @pytest.mark.parametrize("scenario", DURABLE_SCENARIOS, ids=[s.name for s in DURABLE_SCENARIOS])
-async def test_hk4_every_model_request_is_the_legacy_request(scenario: Scenario) -> None:
+async def test_hk4_every_model_request_is_the_legacy_request(
+    scenario: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Request parity, call by call (the intent call included): the tools
     offered and the messages sent, after the goal replaces the input, the step
     footers and the PRE_MODEL shapers. The system prompt's parity is PR-2's
     (the two recordings run in different fixture environments)."""
+    # The golden world admits its runs at epoch 0: the legacy request, dated by the clock, is sent on that day too.
+    monkeypatch.setattr("app.utils.time_conversion._utc_reference_now_iso", lambda: "1970-01-01T00:00:00Z")
     legacy: list[ScriptedTransport] = []
     _ = await golden_support.record_stream(scenario, legacy)
     durable: list[ScriptedTransport] = []
