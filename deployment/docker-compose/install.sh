@@ -6612,25 +6612,29 @@ compose_images_and_platforms() {
     END { flush() }' <<<"$config"
 }
 
-# Whether two OS/ARCH[/VARIANT] platforms name the same one: a variant counts only when both give one (Docker records
-# none for most arm64 images), and the kernel's names for an architecture are Docker's.
+# Whether two OS/ARCH[/VARIANT] platforms name the same one. The kernel's names for an architecture are Docker's, and
+# the default variant is dropped as containerd does (amd64 v1, arm64 v8), so an image with no recorded variant is the
+# default one, never any variant: an amd64 image is not amd64/v3.
 platforms_match() { # args: wanted have
-  local w_os w_arch w_var h_os h_arch h_var
-  IFS=/ read -r w_os w_arch w_var <<<"$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
-  IFS=/ read -r h_os h_arch h_var <<<"$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
-  case "$w_arch" in x86_64) w_arch=amd64 ;; aarch64) w_arch=arm64 ;; esac
-  case "$h_arch" in x86_64) h_arch=amd64 ;; aarch64) h_arch=arm64 ;; esac
-  [[ "$w_os" == "$h_os" && "$w_arch" == "$h_arch" ]] && [[ -z "$w_var" || -z "$h_var" || "$w_var" == "$h_var" ]]
+  local p os arch var keys=()
+  for p in "$1" "$2"; do
+    IFS=/ read -r os arch var <<<"$(printf '%s' "$p" | tr '[:upper:]' '[:lower:]')"
+    case "$arch" in x86_64 | x86-64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
+    case "$arch/$var" in amd64/v1 | arm64/8 | arm64/v8 | arm64/v8.0) var="" ;; esac
+    keys+=("$os/$arch/$var")
+  done
+  [[ "${keys[0]}" == "${keys[1]}" ]]
 }
 
 # Whether IMAGE is on this host for PLATFORM (any platform when blank). A tag inspects fine when it holds only another
 # platform's image, which Compose then refuses to start for a service that asks for its own. Docker 28.1 (API 1.49)
-# answers for one platform of a multi-platform image; an older CLI refuses the flag, and the image's own platform is
-# compared instead. args: image platform
+# answers for one platform, and its answer stands. Only a CLI without the flag ("unknown flag") or an engine before
+# API 1.49 ("requires API version") has the image's own platform compared instead. args: image platform
 image_on_host() {
-  local have
+  local have err
   [[ -n "$2" ]] || { docker image inspect "$1" >/dev/null 2>&1; return; }
-  docker image inspect --platform "$2" "$1" >/dev/null 2>&1 && return 0
+  err="$(docker image inspect --platform "$2" "$1" 2>&1 >/dev/null)" && return 0
+  [[ "$err" == *"unknown flag"* || "$err" == *"requires API version"* ]] || return 1
   have="$(docker image inspect --format '{{.Os}}/{{.Architecture}}/{{.Variant}}' "$1" 2>/dev/null)" || return 1
   platforms_match "$2" "$have"
 }

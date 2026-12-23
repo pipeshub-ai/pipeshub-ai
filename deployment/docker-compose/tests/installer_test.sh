@@ -633,8 +633,9 @@ done
 (
   SCRIPT_DIR="$TMP_ROOT/nobuild"; COMPOSE_FILES=(-f docker-compose.yml); PROJECT_NAME=p; ENV_FILE=.env; _PROGRESS=(--progress plain)
   unset DOCKER_DEFAULT_PLATFORM
-  # PRESENT holds IMAGE@PLATFORM for each image on the host. OLD_CLI is a Docker before 28.1, which has no
-  # `image inspect --platform`. The `config` output is Compose's canonical form; the image under networks is no service.
+  # PRESENT holds IMAGE@PLATFORM for each image on the host. OLD_CLI is a Docker CLI before 28.1, which has no
+  # `image inspect --platform`; OLD_ENGINE is a newer CLI on an engine before API 1.49, which refuses it. Both fail with
+  # the CLI's own words. The `config` output is Compose's canonical form; the image under networks is no service.
   docker() {
     local entry
     case "$*" in
@@ -643,7 +644,11 @@ done
         printf '%s\n' "name: p" "services:" "  app:" "    image: app:1" "  builtonly:" "    build:" "      context: ." \
           "  migrate:" "    image: migrate:1" ${MIGRATE_PLATFORM:+"    platform: $MIGRATE_PLATFORM"} "    pull_policy: build" \
           "  postgres:" "    image: pipeshubai/postgres:18-6" "networks:" "  pipeshub:" "    image: not-a-service:1" ;;
-      "image inspect --platform "*) [[ -z "${OLD_CLI:-}" && " $PRESENT " == *" $5@$4 "* ]] ;;
+      "image inspect --platform "*)
+        [[ -z "${OLD_CLI:-}" ]] || { echo "unknown flag: --platform" >&2; return 125; }
+        [[ -z "${OLD_ENGINE:-}" ]] || { echo '"--platform" requires API version 1.49, but the Docker daemon API version is 1.47' >&2; return 1; }
+        [[ " $PRESENT " == *" $5@$4 "* ]] && return 0
+        echo "Error response from daemon: image with reference $5 was found but does not provide the specified platform ($4)" >&2; return 1 ;;
       "image inspect --format "*)
         for entry in $PRESENT; do [[ "${entry%@*}" != "$5" ]] || { printf '%s/\n' "${entry#*@}"; return 0; }; done; return 1 ;;
       "image inspect "*) for entry in $PRESENT; do [[ "${entry%@*}" != "$3" ]] || return 0; done; return 1 ;;
@@ -674,6 +679,16 @@ done
   check_exact "a Docker without image inspect --platform compares the image's own platform (an unrecorded variant matches)" "${_UP_ARGS[*]-}" "--no-build"
   PRESENT="$all"; OLD_CLI=1 MIGRATE_PLATFORM=linux/arm64 no_build_when_images_cached false
   check_exact "and still finds another platform's image missing" "${_UP_ARGS[*]-}" ""
+  PRESENT="app:1$amd p-builtonly$amd pipeshubai/postgres:18-6$amd migrate:1@linux/arm64"
+  OLD_ENGINE=1 MIGRATE_PLATFORM=linux/arm64 no_build_when_images_cached false
+  check_exact "an engine before API 1.49 also compares the image's own platform" "${_UP_ARGS[*]-}" "--no-build"
+  PRESENT="$all"; OLD_CLI=1 MIGRATE_PLATFORM=linux/amd64/v3 no_build_when_images_cached false
+  check_exact "an unrecorded variant is the default one only: an amd64 image is not amd64/v3" "${_UP_ARGS[*]-}" ""
+  PRESENT="$all"; OLD_CLI=1 MIGRATE_PLATFORM=linux/amd64/v1 no_build_when_images_cached false
+  check_exact "and is amd64/v1, the default" "${_UP_ARGS[*]-}" "--no-build"
+  PRESENT="app:1$amd p-builtonly$amd pipeshubai/postgres:18-6$amd migrate:1@linux/arm64"
+  MIGRATE_PLATFORM=linux/arm64/v8 no_build_when_images_cached false
+  check_exact "an engine that answers for the platform is not second-guessed by the image's own platform" "${_UP_ARGS[*]-}" ""
   PRESENT="$all"; DOCKER_DEFAULT_PLATFORM=linux/arm64 no_build_when_images_cached false
   check_exact "DOCKER_DEFAULT_PLATFORM names the platform of a service that sets none" "${_UP_ARGS[*]-}" ""
   PRESENT="app:1@linux/arm64 p-builtonly@linux/arm64 pipeshubai/postgres:18-6@linux/arm64 migrate:1$amd"
