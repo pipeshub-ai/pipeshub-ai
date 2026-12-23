@@ -42,6 +42,8 @@ function filesNotUpToDate(
   project: ProjectDto,
   cause: unknown,
   kbId = project.linkedKnowledgeBaseId,
+  /** Statuses the same caller can't get past by trying again. */
+  refusedWith = [401, 403],
 ): Error {
   logger.error('Access to project files could not be brought up to date', {
     projectId: project._id,
@@ -56,14 +58,20 @@ function filesNotUpToDate(
   const saved =
     'The project was saved, but access to its files may not match it yet.';
   const refused =
-    cause instanceof BaseError && [401, 403].includes(cause.statusCode);
+    cause instanceof BaseError && refusedWith.includes(cause.statusCode);
   return withCause(
     markClientSafe(
       refused
         ? new ForbiddenError(
             `${saved} You can't change that access with this sign-in or token. Make the same change again with one that can.`,
           )
-        : new ServiceUnavailableError(`${saved} Make the same change again.`),
+        : new ServiceUnavailableError(
+            `${saved} Make the same change again.${
+              isRefusal(cause)
+                ? " If that doesn't help, check the project's members for somebody who is no longer in the workspace."
+                : ''
+            }`,
+          ),
     ),
     cause,
   );
@@ -490,23 +498,24 @@ export class ProjectKnowledgeBaseService {
           );
         }
         const wasOwner = (id: string): boolean => has.users.get(id) === 'OWNER';
-        const take = (userIds: string[]): Promise<void> =>
-          this.revokeGrants(appConfig, headers, linked, {
+        const take = async (userIds: string[]): Promise<void> => {
+          await this.revokeGrants(appConfig, headers, linked, {
             userIds,
             teamIds: [],
           });
+        };
         const setReader = (ids: string[]): Promise<void> =>
           this.grantUsers(appConfig, headers, linked, ids, 'READER');
         await each(
           close.userIds.filter((id) => !wasOwner(id)),
           take,
         );
-        await each(close.teamIds, (ids) =>
-          this.revokeGrants(appConfig, headers, linked, {
+        await each(close.teamIds, async (ids) => {
+          await this.revokeGrants(appConfig, headers, linked, {
             userIds: [],
             teamIds: ids,
-          }),
-        );
+          });
+        });
         await each(
           lower.map(([id]) => id).filter((id) => !wasOwner(id)),
           setReader,
@@ -596,7 +605,7 @@ export class ProjectKnowledgeBaseService {
     ];
     for (const body of requests) {
       try {
-        await this.revokeGrants(appConfig, headers, kbId, body);
+        await this.closeTo(appConfig, headers, kbId, body);
       } catch {
         logger.error(
           'Access just given to project files could not be taken back',
@@ -614,7 +623,8 @@ export class ProjectKnowledgeBaseService {
    * the access back. A caller who is not the project's owner, as they left or
    * the project went back to its former owner meanwhile, closes it to the
    * removed member only, never to themselves for having been the owner. A member
-   * who was added again keeps the access.
+   * who was added again keeps the access. A caller who has no access to the
+   * collection any more can't close it: that is an error, not a success.
    */
   static async closeToRemovedMember(
     appConfig: AppConfig,
@@ -636,15 +646,19 @@ export class ProjectKnowledgeBaseService {
           m.principalId === memberId,
       );
       if (isMember || stored?.userId === memberId) return;
-      await this.revokePrincipalPermission(
-        appConfig,
-        headers,
-        stored ?? project,
-        memberId,
-        memberType,
-      );
+      const kbId = (stored ?? project).linkedKnowledgeBaseId;
+      if (!kbId) return;
+      const isTeam = memberType === 'team';
+      const body = {
+        userIds: isTeam ? [] : [memberId],
+        teamIds: isTeam ? [memberId] : [],
+      };
+      // Somebody who left has no access to read the list with, and that is what they asked for.
+      const leaving = !isTeam && memberId === callerUserId;
+      if (leaving) await this.revokeGrants(appConfig, headers, kbId, body);
+      else await this.closeTo(appConfig, headers, kbId, body);
     } catch (error) {
-      throw filesNotUpToDate(project, error);
+      throw filesNotUpToDate(project, error, undefined, [401, 403, 404]);
     }
   }
 
@@ -699,13 +713,37 @@ export class ProjectKnowledgeBaseService {
   /** How long a read or a revoke of the access may wait on the connectors service. */
   static readonly REVOKE_TIMEOUT_MS = 30_000;
 
-  private static async revokeGrants(
+  /**
+   * Takes the access away and makes sure of it: the connector service answers
+   * 404 when nobody named has access, but also when the caller has none.
+   */
+  private static async closeTo(
     appConfig: AppConfig,
     headers: Record<string, string>,
     kbId: string,
     body: { userIds: string[]; teamIds: string[] },
   ): Promise<void> {
-    if (body.userIds.length + body.teamIds.length === 0) return;
+    if (await this.revokeGrants(appConfig, headers, kbId, body)) return;
+    // Only somebody with access can read the list.
+    const has = await this.listGrants(appConfig, headers, kbId);
+    if (
+      body.userIds.some((id) => has.users.has(id)) ||
+      body.teamIds.some((id) => has.teams.has(id))
+    ) {
+      throw new InternalServerError(
+        'The access to a project knowledge base was not taken away',
+      );
+    }
+  }
+
+  /** False when the connector service answers 404. */
+  private static async revokeGrants(
+    appConfig: AppConfig,
+    headers: Record<string, string>,
+    kbId: string,
+    body: { userIds: string[]; teamIds: string[] },
+  ): Promise<boolean> {
+    if (body.userIds.length + body.teamIds.length === 0) return true;
     // Bounded: a user delete waits on this, and an unreachable connectors service must fail the delete so it can be retried.
     const response = await executeConnectorCommand(
       `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
@@ -720,6 +758,7 @@ export class ProjectKnowledgeBaseService {
         'revoke project knowledge base permission',
       );
     }
+    return response.statusCode === 200;
   }
 
   /** Revokes one principal's KB permission. No-op if the project has no linked KB yet, or if the principal never had a KB-level permission (upstream 404). */

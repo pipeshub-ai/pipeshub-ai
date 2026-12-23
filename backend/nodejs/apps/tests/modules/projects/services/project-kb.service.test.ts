@@ -614,7 +614,7 @@ describe('ProjectKnowledgeBaseService', () => {
       unknown.add('gone');
       const error = sinon.stub(Logger.prototype, 'error');
 
-      await expectRejection(sync(), ServiceUnavailableError);
+      await expectRejection(sync(), ServiceUnavailableError, /Make the same change again\. .*no longer in the workspace/);
 
       expect(state()).to.deep.equal({
         users: { [OWNER_ID]: 'OWNER', gone: 'READER', [lowered.id]: 'READER' }, teams: [],
@@ -785,6 +785,24 @@ describe('ProjectKnowledgeBaseService', () => {
       await expectRejection(sync(), ServiceUnavailableError);
 
       expect(users.has(added.id)).to.equal(false);
+    });
+
+    it('says so when it can no longer take back what it added, as the caller lost their own access', async () => {
+      const added = userMember('viewer');
+      stored = project({ members: [added.member] });
+      after = {
+        method: HttpMethod.POST,
+        run: () => {
+          stored = project({ userId: 'restored' });
+          exec.withArgs(permissionsUrl(KB)).resolves(respond(404));
+        },
+      };
+      const error = sinon.stub(Logger.prototype, 'error');
+
+      await expectRejection(sync(), ServiceUnavailableError);
+
+      expect(users.get(added.id)).to.equal('READER');
+      expect(error.getCalls().some((c) => c.args[0].includes('could not be taken back'))).to.equal(true);
     });
 
     it('stops after a bounded number of passes when the access keeps changing', async () => {
@@ -976,6 +994,44 @@ describe('ProjectKnowledgeBaseService', () => {
         stored = project({ members: [back.member] });
         await close(back.id);
         expect(exec.called).to.equal(false);
+      });
+
+      describe('when the connector service answers 404 to the removal', () => {
+        const deleteAnswers404 = () => exec.withArgs(permissionsUrl(KB), HttpMethod.DELETE).resolves(respond(404));
+        const handedBack = () => {
+          stored = project({ userId: 'restored' });
+          users.set('viewer', 'READER');
+        };
+
+        it('is an error when the caller has no access to the files any more: the member may still have theirs', async () => {
+          handedBack();
+          exec.withArgs(permissionsUrl(KB)).resolves(respond(404));
+          const error = sinon.stub(Logger.prototype, 'error');
+
+          await expectRejection(close(OWNER_ID, 'viewer', stored), ForbiddenError, /was saved, but .* You can't change that access/);
+
+          const logged = error.getCalls().find((c) => c.args[0].includes('could not be brought up to date'));
+          expect(logged?.args[1]).to.include({ projectId: PROJECT_ID, knowledgeBaseId: KB, statusCode: 404 });
+        });
+
+        it('is an error when the list still names the member', async () => {
+          handedBack();
+          deleteAnswers404();
+          await expectRejection(close(OWNER_ID, 'viewer', stored), ServiceUnavailableError);
+        });
+
+        it('is done when the list does not name the member', async () => {
+          handedBack();
+          users.delete('viewer');
+          deleteAnswers404();
+          await close(OWNER_ID, 'viewer', stored);
+        });
+
+        it('is done for somebody who left, without reading the list', async () => {
+          deleteAnswers404();
+          await close('left');
+          expect(exec.calledOnce).to.equal(true);
+        });
       });
 
       it('answers an error when their access could not be taken', async () => {
