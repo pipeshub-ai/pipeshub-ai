@@ -109,6 +109,17 @@ describe("a turn whose sender can't open a source of an earlier answer now", () 
     }
   });
 
+  it('a new chat whose question picks sources: the check says which its sender can open, and the run keeps it', async () => {
+    const given = { recordIds: [], unopened: ['kb-1'], complete: true };
+    const check = sinon.stub().resolves({ given });
+    const { submit } = world(check);
+    const { run } = await submit('first', {
+      input: { query: 'first', recordIds: [], filters: { kb: ['kb-1'] }, attachments: [], model: { chatMode: 'auto' } },
+    });
+    expect(check.calledOnceWithExactly({ orgId: 'org-1', actorId: 'user-1', picks: { filters: { kb: ['kb-1'] } } })).to.equal(true);
+    expect(run.sourcesGiven).to.deep.equal(given);
+  });
+
   it('a new chat whose host pinned earlier turns, and a `/run`, say nothing of what they were given', async () => {
     const { submit } = world(sinon.stub().resolves(null));
     const pinned = await submit('first', { pinnedHistory: TURNS });

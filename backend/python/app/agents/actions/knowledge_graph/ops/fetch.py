@@ -564,6 +564,7 @@ async def _execute_fetch_record(
         ImageBudget,
         _renderable_block_indices,
         image_dict_to_part,
+        note_read_neighbours,
         record_image_uris,
         record_to_message_content,
     )
@@ -952,6 +953,8 @@ async def _execute_fetch_record(
                 )
                 if record_key in unread else budget.outcome(record_key)
             )
+            if record_key not in unread:
+                note_read_neighbours(context.tool_state, record)
             # A continuation that rendered nothing (an offset past the end)
             # read nothing, so it cannot finish a record.
             complete = (

@@ -3,7 +3,11 @@ import { quotaCapsOfPin } from '../domain/admission-quotas';
 import { admittedGates, answerGates } from '../domain/run-gates';
 import type { AnsweredRun } from '../domain/answered-run';
 import type { RunPlacement } from '../ports/run-placement';
-import type { SenderHistory, SenderHistoryCheck } from './sender-history';
+import type {
+  SenderHistory,
+  SenderHistoryCheck,
+  SenderHistoryQuery,
+} from './sender-history';
 import { openedByAsker } from '../domain/sources-given';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'perf_hooks';
@@ -225,6 +229,17 @@ type CheckedHistory = Pick<
   | 'historySources'
   | 'sourcesGivenThrough'
 >;
+
+/** What a turn's question picks to search, for the check of what its sender can open; undefined when it picks nothing. */
+const picksOf = ({
+  appliedFilters,
+  filters,
+}: SubmitDurableRun['input']): SenderHistoryQuery['picks'] =>
+  Object.values(appliedFilters ?? filters).some(
+    (list) => Array.isArray(list) && list.length > 0,
+  )
+    ? { ...(appliedFilters !== undefined && { appliedFilters }), filters }
+    : undefined;
 
 /** What admission is built from; everything but the store and the rollout is optional. */
 export interface RunAdmissionServiceOptions {
@@ -625,18 +640,20 @@ export class RunAdmissionService {
     const check = this.senderHistory();
     if (check === undefined) return {};
     const isCommand = turn.input.sandboxCommand !== undefined;
+    const picks = picksOf(turn.input);
     // A new chat: no earlier answer, unless its host pinned some, whose sources nobody told.
     if (turn.sessionId === undefined) {
-      return isCommand || (turn.pinnedHistory?.length ?? 0) > 0
-        ? {}
-        : { sourcesGiven: { recordIds: [], complete: true } };
+      if (isCommand || (turn.pinnedHistory?.length ?? 0) > 0) return {};
+      if (picks === undefined)
+        return { sourcesGiven: { recordIds: [], complete: true } };
     }
     let history: SenderHistory | null;
     try {
       history = await check({
         orgId: turn.orgId,
         actorId: turn.actorId,
-        sessionId: turn.sessionId,
+        ...(turn.sessionId !== undefined && { sessionId: turn.sessionId }),
+        ...(picks !== undefined && { picks }),
         ...(turn.agentKey !== undefined && turn.agentKey !== ''
           ? { agentKey: turn.agentKey }
           : {}),

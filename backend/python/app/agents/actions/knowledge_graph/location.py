@@ -43,6 +43,9 @@ _TYPE_LABELS: dict[str, str] = {
     "record": "Record ID",
 }
 
+# Set on a trail's segments that are placeholders. A person's view of the trail ignores it.
+_PLACEHOLDER = "placeholder"
+
 # Adjacency shape (built by both graph providers):
 #   {"nodes": {id: {"id", "type", "name"}},
 #    "parents": {child_id: [{"parent_id", "parent_type", "via"}, ...]}}
@@ -144,9 +147,12 @@ def keep_inside_limit(
 
 
 def render_trail(segments: Sequence[Mapping[str, Any]]) -> str:
-    """Render ``Name (App ID: id) -> Name (Record Group ID: id) -> Name (Record ID: id)``."""
+    """Render ``Name (App ID: id) -> Name (Record Group ID: id) -> Name (Record ID: id)``. A placeholder is left out:
+    nobody can open it, so no reader could be given its name."""
     parts: list[str] = []
     for seg in segments:
+        if seg.get(_PLACEHOLDER):
+            continue
         seg_id = seg.get("id") or ""
         label = _TYPE_LABELS.get(seg.get("type"), "Record ID")
         name = seg.get("name") or seg_id
@@ -299,6 +305,7 @@ async def resolve_ancestor_trails(
             and (node.get("type") != "app" or any(app not in (None, nid) for app in own.values()))
         ]
         accessible: set[str] = set()
+        placeholders: frozenset[str] = frozenset()
         if candidates:
             if not user_key:
                 logger.warning(
@@ -307,9 +314,9 @@ async def resolve_ancestor_trails(
                 failed.update(ids)
             else:
                 try:
-                    accessible = set((await graph_provider.check_access(
-                        user_key, org_id, node_ids=candidates,
-                    )).node_ids)
+                    check = await graph_provider.check_access(user_key, org_id, node_ids=candidates)
+                    accessible = set(check.node_ids)
+                    placeholders = frozenset(getattr(check, "placeholder_ids", None) or ())
                 except Exception as exc:
                     # Trails lose names, never gain them.
                     log_failure(logger, "search.location_access_failed", exc, include_error_text=False)
@@ -337,7 +344,7 @@ async def resolve_ancestor_trails(
             if connection_limit is not None:
                 shown = keep_inside_limit(shown, connection_limit, _app_of((record_docs or {}).get(rid)))
             if shown:
-                result[rid] = list(shown)
+                result[rid] = [{**seg, _PLACEHOLDER: True} if seg.get("id") in placeholders else seg for seg in shown]
         return result
     except Exception as exc:
         log_failure(logger, "search.location_failed", exc, include_error_text=False)

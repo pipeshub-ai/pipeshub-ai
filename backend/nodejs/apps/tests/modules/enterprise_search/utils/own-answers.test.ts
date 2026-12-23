@@ -377,6 +377,34 @@ describe("the harness's checks of a person's own answers", () => {
       expect(checked?.given.read ?? checked?.given.readCut).to.not.equal(undefined)
     })
 
+    describe('what its question picks', () => {
+      const picks = { filters: { kb: ['kb-1', 'kb-2'] } }
+      const given = async (over: Record<string, unknown>) => (await check(over))?.given
+
+      it('a source closed to its sender now is told apart, in a new chat and in the next turn; one that is open is not', async () => {
+        readable = ['kb-2']
+        rows = []
+        expect(await given({ sessionId: undefined, picks })).to.deep.equal({ ...NONE, unopened: ['kb-1'] })
+        rows = [ask(1, 'hello'), answer(2, 'Hello Dana.', { sourcesRead: NONE, sourcesGiven: NONE })]
+        expect(await given({ picks })).to.deep.equal({ ...NONE, unopened: ['kb-1'] })
+        expect(await given({})).to.deep.equal(NONE)
+      })
+
+      it('a regenerate goes by what its stored question picked', async () => {
+        const appliedFilters = { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb' }] }
+        rows = [ask(1, 'budget?', { appliedFilters }), answer(2, 'Nothing found.', { sourcesRead: NONE, sourcesGiven: { ...NONE, unopened: ['kb-1'] } })]
+        expect((await given({ leaving: rows[1]!._id }))?.unopened).to.deep.equal(['kb-1'])
+        readable = ['kb-1']
+        expect(await given({ leaving: rows[1]!._id })).to.not.have.property('unopened')
+      })
+
+      it('a check that cannot answer says nothing of them, so they count', async () => {
+        accessStatus = 500
+        rows = []
+        expect(await given({ sessionId: undefined, picks })).to.deep.equal(NONE)
+      })
+    })
+
     it('regenerate: the turn it leaves is no earlier turn, but its lost source still ends an engine’s own conversation', async () => {
       rows = [ask(1, 'hello'), answer(2, 'Hello Dana.'), ask(3, 'budget?'), answer(4, FACT, { citations: [cite('rec-1')] })]
       expect(contents(await history({ leaving: rows[3]!._id }))).to.deep.equal(['hello', 'Hello Dana.'])

@@ -6,7 +6,10 @@ import { redactEventData } from '../domain/journal-record-redaction';
 export interface SenderHistoryQuery {
   orgId: string;
   actorId: string;
-  sessionId: string;
+  /** Absent: a new chat, asked only for what its question picks (`picks`). */
+  sessionId?: string;
+  /** The sources the question picks, as its input names them; absent when it picks none. */
+  picks?: { appliedFilters?: Record<string, unknown>; filters?: unknown };
   /** The agent whose chat this is; absent: the person's own chat. */
   agentKey?: string;
   /** Regenerate: this answer and its question leave the chat, so neither is a turn before this one. */
@@ -24,7 +27,7 @@ export interface SenderHistory {
     /** Names what was left out: the same while the same sources are lost, another once that changes. */
     key: string;
   };
-  /** What the answers it is given used (`SourcesGiven`), which its own answer is then judged by too. */
+  /** What the answers it is given used, and what it picks that its sender can't open (`SourcesGiven`): its own answer is then judged by it too. */
   given: SourcesGiven;
   /** The `seq` of the last message the check read, 0 for none: `given` says nothing of one written after it. */
   through?: number;

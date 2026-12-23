@@ -71,6 +71,12 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await verdict(CAROL, settled('rec-1', 'rec-2'), over)).to.equal(undefined)
   })
 
+  it('a record named beside the one it cites counts too: shown only while both can be opened', async () => {
+    const over = { citations: [cite('rec-1')], sourcesRead: { recordIds: ['rec-1', 'rec-2'], complete: true }, sourcesGiven: NONE }
+    expect(await verdict(CAROL, settled('rec-1'), over)).to.deep.equal(LOST)
+    expect(await verdict(CAROL, settled('rec-1', 'rec-2'), over)).to.equal(undefined)
+  })
+
   it('something unnamed among them: hidden from another reader who can open everything named, never from its asker', async () => {
     const over = { sourcesRead: NONE, sourcesGiven: { ...FROM_1, readCut: true } }
     expect(await verdict(CAROL, settled('rec-1'), over)).to.deep.equal(UNCONFIRMED)
@@ -228,6 +234,39 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       expect(await seen({ provenance: { complete: false, direct: { agents: [] } } })).to.equal(undefined)
       expect(await seen({ provenance: { complete: false, direct: { agents: [{ key: 'a', kind: 'config' }] } } })).to.deep.equal(LOST)
       expect(await seen({ sourcesGiven: NONE })).to.deep.equal(LOST)
+    })
+  })
+
+  describe('a source the question picked that was closed to its asker as they asked', () => {
+    const asked = { ...ask(1), appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb' }] } }
+    const CLOSED = { ...NONE, unopened: ['kb-1'] }
+    const seen = async (who: string, known: Readable, over: Record<string, unknown>, ...more: Row[]) =>
+      (await view(who, known, asked, answer(2, { sourcesRead: NONE, ...over }), ...more))
+        .filter((m) => m.messageType !== 'user_query').map((m) => (m as { answerHidden?: unknown }).answerHidden)
+
+    it('gave their answer nothing, so it shows to them; nobody else reads it while that source is closed to them', async () => {
+      expect(await seen(DANA, settled(), { sourcesGiven: CLOSED })).to.deep.equal([undefined])
+      expect(await seen(CAROL, settled(), { sourcesGiven: CLOSED })).to.deep.equal([LOST])
+      expect(await seen(CAROL, settled('kb-1'), { sourcesGiven: CLOSED })).to.deep.equal([undefined])
+    })
+
+    it('one open to them then and lost since, or an answer that does not say, stays hidden', async () => {
+      for (const over of [{ sourcesGiven: NONE }, {}]) expect(await seen(DANA, settled(), over)).to.deep.equal([LOST])
+    })
+
+    it('what the run read or cited counts all the same', async () => {
+      expect(await seen(DANA, settled(), { sourcesGiven: CLOSED, sourcesRead: FROM_1 })).to.deep.equal([LOST])
+      expect(await seen(DANA, settled(), { sourcesGiven: CLOSED, citations: [cite('rec-1')] })).to.deep.equal([LOST])
+      expect(await seen(DANA, settled(), { sourcesGiven: { ...CLOSED, recordIds: ['kb-1'] } })).to.deep.equal([LOST])
+    })
+
+    it('the next answer keeps it apart too, and shows', async () => {
+      const rows = [asked, answer(2, { sourcesRead: NONE, sourcesGiven: CLOSED })]
+      const given = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA })
+      expect(given).to.deep.equal(CLOSED)
+      const next = [ask(3), answer(4, { sourcesRead: NONE, sourcesGiven: given })]
+      expect(await seen(DANA, settled(), { sourcesGiven: CLOSED }, ...next)).to.deep.equal([undefined, undefined])
+      expect(await seen(CAROL, settled(), { sourcesGiven: CLOSED }, ...next)).to.deep.equal([LOST, LOST])
     })
   })
 
@@ -491,6 +530,29 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     })
   })
 
+  describe('what else an answer’s run may have been given', () => {
+    const given = (...rows: Row[]) => sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA })
+    const FIRST = { sourcesRead: FROM_1, sourcesGiven: NONE }
+
+    it('nothing more: the list is whole', async () => {
+      expect(await given(ask(1), answer(2, FIRST))).to.deep.equal({ recordIds: [], read: ['rec-1'], complete: true })
+    })
+
+    it('results an earlier answer was given with no whole list, or a reference no record is known for, are not named', async () => {
+      const noList = answer(2, { sourcesRead: NONE, earlierResults: true })
+      const cutList = answer(2, { sourcesRead: NONE, earlierResults: true, sourcesGiven: { ...NONE, readCut: true } })
+      const reference = answer(2, { ...FIRST, referenceData: [{ name: 'Alpha plan', id: 'a1' }] })
+      for (const row of [noList, cutList, reference]) expect((await given(ask(1), row)).readCut).to.equal(true)
+      const named = answer(2, { ...FIRST, earlierResults: true, referenceData: [{ name: 'Alpha plan', id: 'a1', recordId: 'rec-1' }] })
+      expect(await given(ask(1), named)).to.not.have.property('readCut')
+    })
+
+    it('the file of a question whose answer it is not given counts for others', async () => {
+      const withFile = { ...ask(1), attachments: [{ recordId: 'rec-2' }] } as Row
+      expect(await given(withFile)).to.deep.equal({ recordIds: [], read: ['rec-2'], complete: true })
+    })
+  })
+
   it('which answers name everything they read', () => {
     const named = (over: Record<string, unknown>) => namesAllItRead(answer(2, over))
     const label = (complete: boolean, ...sources: object[]) => ({ complete, sources })
@@ -508,6 +570,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       'a live item': { sourcesRead: { recordIds: ['live:1'], complete: true } },
       'a listing from before its folders were named': { sourcesRead: FROM_1, parts: [step('knowledgegraph__navigate')] },
       'the same from a table': { sourcesRead: FROM_1, sourcesGiven: null, parts: [step('knowledgegraph__search_entities')] },
+      'a search by people from before those it lists were told apart': { sourcesRead: FROM_1, parts: [{ ...step('knowledgegraph__search'), args: '{"query":"plans","people":[{"person":"Priya"}]}' }] },
       'a search that recorded nothing': { parts: [step('knowledgegraph__search')] },
       'a citation with no list': { citations: [cite('rec-1')] },
       'a copy with no label': { copied: true, sourcesRead: NONE },

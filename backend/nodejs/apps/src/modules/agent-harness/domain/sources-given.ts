@@ -12,6 +12,11 @@ export interface SourcesGiven {
   /** What the questions of those turns named as filters, by id: a source picked and deleted since is no access lost. */
   picked?: string[];
   /**
+   * Named as filters too, but not open to the asker when they asked: they gave the answer nothing, so its asker is
+   * judged without them. Everyone else is judged as if they were `picked`.
+   */
+  unopened?: string[];
+  /**
    * Record ids those runs read without using them in what they show, or read as a service agent's own identity: the
    * person who asked reads those answers without them, and so any answer given them. They count for everyone else.
    */
@@ -72,8 +77,16 @@ export function joinSourcesGiven(
   const recordIds = sorted(all.flatMap((part) => part.recordIds));
   const urls = sorted(all.flatMap((part) => part.urls ?? []));
   const picked = sorted(all.flatMap((part) => part.picked ?? []));
+  // One that was open to any of the turns is picked.
+  const wasPicked = new Set(picked);
+  const unopened = sorted(
+    all
+      .flatMap((part) => part.unopened ?? [])
+      .filter((id) => !wasPicked.has(id)),
+  );
   const over =
-    recordIds.length + urls.length + picked.length > MAX_SOURCES_GIVEN;
+    recordIds.length + urls.length + picked.length + unopened.length >
+    MAX_SOURCES_GIVEN;
   const tooMany =
     (over || all.some((part) => part.tooMany === true)) &&
     all.every((part) => part.complete || part.tooMany === true);
@@ -106,6 +119,7 @@ export function joinSourcesGiven(
     recordIds: over ? recordIds.slice(0, MAX_SOURCES_GIVEN) : recordIds,
     ...(!over && urls.length > 0 && { urls }),
     ...(!over && picked.length > 0 && { picked }),
+    ...(!over && unopened.length > 0 && { unopened }),
     ...(kept.length > 0 && { read: kept }),
     ...(mayLack.length > 0 && { mayLack }),
     ...(cut && { readCut: true as const }),
@@ -163,12 +177,14 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
   const recordIds = texts(given.recordIds);
   const urls = texts(given.urls ?? []);
   const picked = texts(given.picked ?? []);
+  const unopened = texts(given.unopened ?? []);
   const read = texts(given.read ?? []);
   const mayLack = texts(given.mayLack ?? []);
   if (
     recordIds === undefined ||
     urls === undefined ||
     picked === undefined ||
+    unopened === undefined ||
     read === undefined ||
     mayLack === undefined
   )
@@ -177,6 +193,7 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
     recordIds,
     ...(urls.length > 0 && { urls }),
     ...(picked.length > 0 && { picked }),
+    ...(unopened.length > 0 && { unopened }),
     ...(read.length > 0 && { read }),
     ...(mayLack.length > 0 && { mayLack }),
     ...(given.readCut === true && { readCut: true as const }),
@@ -185,6 +202,23 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
       given.complete !== true && { tooMany: true as const }),
     complete: given.complete === true,
   };
+}
+
+/** `given` for a turn whose question picked `picks`, of which `closed` were not open to its asker as they asked. */
+export function withPicksClosed(
+  given: SourcesGiven,
+  picks: readonly string[],
+  closed: readonly string[],
+): SourcesGiven {
+  const { unopened, ...rest } = given;
+  const now = new Set(picks);
+  return joinSourcesGiven([
+    {
+      ...rest,
+      // Closed to an earlier turn and open to this one: it counts for this one.
+      unopened: [...(unopened ?? []).filter((id) => !now.has(id)), ...closed],
+    },
+  ]);
 }
 
 /**
@@ -221,6 +255,7 @@ export function sourcesGivenToOthers(value: unknown): SourcesGiven | undefined {
     read,
     readCut,
     namesAll,
+    unopened,
     mayLack: _mayLack,
     tooMany: _tooMany,
     ...rest
@@ -228,6 +263,7 @@ export function sourcesGivenToOthers(value: unknown): SourcesGiven | undefined {
   const known = namesAll === true && { namesAll };
   return joinSourcesGiven([
     { ...rest, ...known },
+    { recordIds: [], picked: unopened ?? [], complete: true },
     { recordIds: read ?? [], complete: readCut !== true, ...known },
   ]);
 }

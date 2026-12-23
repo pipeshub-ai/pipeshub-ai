@@ -22,7 +22,7 @@ import base64
 import binascii
 import logging
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
 from app.modules.retrieval.turn_filters import (
     TURN_DATES_NOTE,
@@ -536,6 +536,33 @@ async def ids_the_user_can_read(
         return set()
     access = await graph_provider.check_access(user_key, org_id, node_ids=ids)
     return set(access.node_ids)
+
+
+NOT_SYNCED = "(not synced)"
+"""What a placeholder is called in a reply: nobody can open it, so its own name is not given."""
+
+
+async def placeholder_ids_among(
+    graph_provider: "IGraphDBProvider", user_key: str, org_id: str, node_ids: Iterable[str],
+) -> set[str]:
+    """Of ``node_ids``, the placeholders."""
+    ids = [node_id for node_id in dict.fromkeys(node_ids) if node_id]
+    if not ids:
+        return set()
+    access = await graph_provider.check_access(user_key, org_id, node_ids=ids)
+    return set(getattr(access, "placeholder_ids", None) or ())
+
+
+def hide_placeholder_names(items: Iterable[Any] | None) -> set[str]:
+    """Take the name and link off the placeholders of a listing, and return their ids. They stay in it, so what is
+    below them can still be reached."""
+    ids: set[str] = set()
+    for item in items or ():
+        if getattr(item, "isPlaceholder", None) is True:
+            item.name = NOT_SYNCED
+            item.webUrl = None
+            ids.add(item.id)
+    return ids
 
 
 async def navigation_nameable_ids(

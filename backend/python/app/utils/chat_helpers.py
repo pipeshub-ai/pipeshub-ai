@@ -52,7 +52,7 @@ from app.models.entities import (
     edition_fields_of,
 )
 from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, epoch_ms
-from app.modules.agents.privacy.ledger import note_shown
+from app.modules.agents.privacy.ledger import note_named, note_shown
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.qna.prompt_templates import (
     agent_block_group_prompt,
@@ -2006,9 +2006,10 @@ async def accessible_node_ids_for_enrichment(
     org_id: str,
 ) -> set[str]:
     """``accessible_node_ids`` for context enrichment, which is optional: when the
-    check cannot answer, no neighbour is named and the turn goes on."""
+    check cannot answer, no neighbour is named and the turn goes on. A placeholder
+    is not named: nobody can open it, so no reader could be given what it says."""
     try:
-        return await accessible_node_ids(graph_provider, node_ids, user_id, org_id, with_placeholders=True)
+        return await accessible_node_ids(graph_provider, node_ids, user_id, org_id)
     except PermissionVerificationUnavailableError as exc:
         logger.warning("Enrichment access check unavailable; naming no neighbours: %s", error_text(exc))
         return set()
@@ -3012,8 +3013,7 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
     for relations in record_id_to_fk_relations.values():
         for key in ("children", "parents"):
             relations[key] = [rel for rel in relations[key] if rel.get("record_id") in allowed]
-    # A placeholder table is named in the relation lists above, but it is not a record to read: its blob, metadata, DDL and
-    # sample rows are not added to the context. A check that cannot answer adds no related content.
+    # Asked again for the content: a check that cannot answer adds no related content.
     try:
         related_record_ids &= await accessible_node_ids(graph_provider, allowed, user_id, org_id)
     except PermissionVerificationUnavailableError:
@@ -6537,14 +6537,96 @@ _FK_RELATION_KEYS = (
 def linked_tables_shown(result: dict[str, Any]) -> None:
     """The tables a SQL record's FK relation lists and shared-concept context name, with their record ids,
     are given to the model with it, so the answer's label names them as shown."""
+    if ids := _linked_table_ids(result):
+        note_shown(records=ids)
+
+
+def _linked_table_ids(result: dict[str, Any]) -> list[str]:
     ids = [
         str(rel["record_id"]) for key in _FK_RELATION_KEYS for rel in result.get(key) or []
         if isinstance(rel, dict) and rel.get("record_id")
     ]
     if result.get("concept_context"):
         ids.extend(str(rid) for rid in result.get("concept_context_record_ids") or [] if rid)
-    if ids:
-        note_shown(records=ids)
+    return ids
+
+
+def _address_link_ids(record: dict[str, Any]) -> list[str]:
+    links = record.get("address_links") or {}
+    return [str(row.get("record_id") or "") for direction, _ in _ADDRESS_LINK_SECTIONS for row in links.get(direction) or []]
+
+
+_LOCATION_LINE = re.compile(r"^Location: ", re.MULTILINE)
+_LOCATION_ID = re.compile(r"\((App ID|Record Group ID|Record ID): ([^()\s]+)\)")
+_OWN_APP_LINE = re.compile(r"^Connector ID: (\S+)$", re.MULTILINE)
+
+
+def _location_ids(record: dict[str, Any]) -> list[str]:
+    """The folders, groups and apps the ``Location:`` line of a record's header names, except the record's own app.
+
+    Read from the header as it is printed: a related record has only that, not the fields it was made from. A record
+    still held as its graph document has no header yet, so its ``location`` is read. From the line to the end of the
+    header, since a folder's name can hold a line break.
+    The line is checked for the asker only, so whoever reads the answer is judged by what it names. This is the one
+    place that says so: if the line stops naming folders, return nothing here."""
+    header = str(record.get("context_metadata") or f"Location: {record.get('location') or ''}")
+    line = _LOCATION_LINE.search(header)
+    if line is None:
+        return []
+    own_app = record.get("connector_id") or record.get("connectorId")
+    if not own_app and (said := _OWN_APP_LINE.search(header)):
+        own_app = said.group(1)
+    return [i for kind, i in _LOCATION_ID.findall(header, line.end()) if kind != "App ID" or i != own_app]
+
+
+def _own_text_ids(record: dict[str, Any]) -> list[str]:
+    """The other records and containers a record's own header names: its location, a deal's products, and the issues a
+    ticket's live fields name. A link's ``Linked Record ID`` is an id with no name or text, so it is not one of them."""
+    return [
+        *_location_ids(record),
+        *_RECORD_REF.findall(str(record.get("context_metadata") or "")),
+        *(record.get("live_issue_ids") or []),
+    ]
+
+
+def note_search_neighbours(
+    state: dict[str, Any] | None, units: Iterable[dict[str, Any]], records: Mapping[str, Any],
+    *, hinted: Iterable[dict[str, Any]] = (),
+) -> None:
+    """The other records a rendered search result names beside its hits (``build_message_content_array``): the record a
+    hit depends on, related and linked records, a table's linked tables, what the headers name (``_own_text_ids``).
+    The answer is judged by them too. ``hinted`` are the entries of the keyword hint, which prints a record's header
+    and nothing else beside it."""
+    ids: list[str] = []
+    seen: set[str] = set()
+    for unit in units:
+        vrid = unit.get("virtual_record_id") or ""
+        record = records.get(vrid)
+        if not isinstance(record, dict):
+            continue
+        parent = unit.get("parent_node_relation") or {}
+        ids.append(str(parent.get("record_id") or ""))
+        ids.extend(_own_text_ids(parent))
+        if unit.get("block_type") == GroupType.TABLE.value:
+            ids.extend(_linked_table_ids(unit))
+        if vrid not in seen:
+            seen.add(vrid)
+            for rel in record.get("node_relations") or []:
+                if isinstance(rel, dict):
+                    ids.extend([str(rel.get("record_id") or ""), *_own_text_ids(rel)])
+            ids.extend(_address_link_ids(record))
+            ids.extend(_own_text_ids(record))
+    for entry in hinted:
+        record = records.get(entry.get("virtual_record_id") or "")
+        if isinstance(record, dict):
+            ids.extend(_own_text_ids(record))
+    note_named(state, records=[i for i in dict.fromkeys(ids) if i])
+
+
+def note_read_neighbours(state: dict[str, Any] | None, record: dict[str, Any]) -> None:
+    """``note_search_neighbours`` for a record read by id (``record_to_message_content``)."""
+    ids = [*_address_link_ids(record), *_linked_table_ids(record), *_own_text_ids(record)]
+    note_named(state, records=[i for i in dict.fromkeys(ids) if i])
 
 
 def build_fk_info(result: dict[str, Any]) -> str:

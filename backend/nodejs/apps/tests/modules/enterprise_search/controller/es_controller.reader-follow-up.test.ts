@@ -9,7 +9,7 @@ import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.se
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
-import { redactConversationFor, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { historyForModel, newReadable, redactConversationFor, sourcesGivenBy, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 
 /**
@@ -33,13 +33,15 @@ const REC_OPEN = 'rec-open'
 const REC_FIRST = 'rec-first-closed'
 const REC_SECOND = 'rec-second-closed'
 const FIRST_SECRET = 'CANARY_FIRST_4417'
+/** A collection picked for a question. */
+const KB_CLOSED = 'kb-closed'
 const SECOND_SECRET = 'CANARY_SECOND_8823'
 
 const OPENS: Record<string, string[]> = {
-  [OWNER]: [REC_OPEN, REC_FIRST, REC_SECOND],
+  [OWNER]: [REC_OPEN, REC_FIRST, REC_SECOND, KB_CLOSED],
   [READER_A]: [REC_OPEN, REC_FIRST],
   [READER_B]: [REC_OPEN],
-  [READER_C]: [REC_OPEN, REC_FIRST, REC_SECOND],
+  [READER_C]: [REC_OPEN, REC_FIRST, REC_SECOND, KB_CLOSED],
 }
 
 const appConfig: any = {
@@ -267,6 +269,88 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
       `It also found ${FIRST_SECRET}.`,
       'That is all.',
     ])
+  })
+
+  describe('and keeps a list of what those results came from', () => {
+    const NONE = { recordIds: [], complete: true }
+    const step = (toolName: string, args = '{}') => ({ type: 'tool_call', toolCallId: `c-${toolName}`, toolName, args, status: 'completed', resultPreview: 'found' })
+    /** What the first turn read beside the open handbook: its row's fields, and its question's. */
+    interface First { read?: string[]; complete?: boolean; steps?: object[]; picked?: string; old?: boolean; copied?: boolean }
+    /** The owner's chat of three turns, the last two given the first one's results, each row as its store gives it back. */
+    const listedChat = async (absent: Record<string, unknown>, first: First): Promise<any[]> => {
+      const rows: any[] = []
+      const add = (row: Record<string, unknown>): void => {
+        const seq = rows.length + 1
+        rows.push({ ...absent, _id: nextId(), sessionId: SESSION, orgId: ORG, seq, createdAt: new Date(Date.UTC(2026, 10, 27, 14, seq)), ...row })
+      }
+      add({ ...question('What does the open handbook say about launches?'), ...(first.picked && { appliedFilters: { kb: [{ id: first.picked, name: 'Plans', nodeType: 'kb' }] } }) })
+      add({
+        ...answer('Launches go out on Tuesdays [1].', [citation(REC_OPEN, 'Tuesdays')]),
+        parts: first.steps ?? [step('search_tools'), step('knowledgegraph__search')],
+        sourcesRead: { recordIds: [REC_OPEN, ...(first.read ?? [])], complete: first.complete ?? true },
+        ...(!first.old && { sourcesGiven: NONE }),
+      })
+      for (const [asked, said] of [['What else did that search find?', `It also found ${FIRST_SECRET}.`], ['Anything else?', 'That is all.']] as const) {
+        const sourcesGiven = await sourcesGivenBy(viewerOf(OWNER, ORG), rows, rows, { ownerId: OWNER })
+        add(question(asked))
+        add({ ...answer(said), earlierResults: true, sourcesRead: NONE, ...(!first.old && { sourcesGiven }) })
+      }
+      return first.copied ? rows.map((row) => ({ ...row, copied: true })) : rows
+    }
+    const contents = async (reader: string) => answersOf(await readAs(reader)).map((m) => (m.answerHidden ? 'hidden' : m.content))
+    const ALL = ['Launches go out on Tuesdays [1].', `It also found ${FIRST_SECRET}.`, 'That is all.']
+
+    for (const [store, absent] of [
+      ['a document', {}],
+      ['a table', { label: null, provenance: null, copied: null, status: null, referenceData: null, appliedFilters: null, activityWithheld: null, sourcesGiven: null }],
+    ] as const) {
+      const chat = (first: First) => listedChat(absent, first)
+
+      it(`shows to a reader who opens all of it, a copy of the chat too (${store})`, async () => {
+        stubAccess()
+        stubChat([])
+        for (const first of [{ read: [REC_FIRST] }, { read: [REC_FIRST], picked: KB_CLOSED }, { read: [REC_FIRST], copied: true }]) {
+          storeReads(await chat(first))
+          expect(await contents(READER_C), JSON.stringify(first)).to.deep.equal(ALL)
+        }
+      })
+
+      it(`is hidden with one of its files or the collection picked closed to the reader (${store})`, async () => {
+        stubAccess()
+        stubChat(await chat({ read: [REC_SECOND] }))
+        expect(await contents(READER_A)).to.deep.equal(['hidden', 'hidden', 'hidden'])
+        expect(await contents(READER_C)).to.deep.equal(ALL)
+        storeReads(await chat({ picked: KB_CLOSED }))
+        expect(await contents(READER_A)).to.deep.equal(['hidden', 'hidden', 'hidden'])
+        expect(await contents(OWNER)).to.deep.equal(ALL)
+      })
+
+      it(`is hidden from everyone but its asker after a step nothing names the sources of, or with no list (${store})`, async () => {
+        stubAccess()
+        stubChat([])
+        for (const first of [
+          { steps: [step('knowledgegraph__search'), step('jira__search_issues')] },
+          { steps: [step('mcp_tracker__list')] },
+          { steps: [step('coding_sandbox__run')] },
+          // Several people of one name were listed: what it read says so itself.
+          { steps: [step('knowledgegraph__navigate')], complete: false },
+          { old: true },
+        ] as First[]) {
+          storeReads(await chat(first))
+          const why = JSON.stringify(first)
+          expect((await contents(READER_C)).slice(1), why).to.deep.equal(['hidden', 'hidden'])
+          expect(await contents(OWNER), why).to.deep.equal(ALL)
+        }
+      })
+
+      it(`gives a reader's own next question nothing of an answer hidden from them (${store})`, async () => {
+        stubAccess()
+        const rows = await chat({ read: [REC_FIRST] })
+        const told = async (who: string) => (await historyForModel(appConfig, viewerOf(who, ORG), rows, newReadable())).map((m) => m.content).join(' ')
+        expect(await told(READER_B)).to.not.contain(FIRST_SECRET)
+        expect(await told(READER_C)).to.contain(FIRST_SECRET)
+      })
+    }
   })
 
   it('stays hidden when it is on an earlier page than the answers that follow it', async () => {

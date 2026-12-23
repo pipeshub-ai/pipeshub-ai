@@ -160,6 +160,7 @@ def _node_item_to_row(item: Any) -> NodeRow:
         node_type=node_type or "record",
         sub_type=sub_type,
         is_record=node_type in ("record", "folder"),
+        is_placeholder=getattr(item, "isPlaceholder", None) is True,
         has_children=getattr(item, "hasChildren", False),
         detail=", ".join(detail_parts) or None,
         web_url=getattr(item, "webUrl", None),

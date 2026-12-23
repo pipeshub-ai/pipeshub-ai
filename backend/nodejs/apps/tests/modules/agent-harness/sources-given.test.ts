@@ -7,6 +7,7 @@ import {
   parseSourcesGiven,
   sourcesGivenToOthers,
   sourcesGivenToRun,
+  withPicksClosed,
   withSourcesLeft,
 } from '../../../src/modules/agent-harness/domain/sources-given';
 
@@ -131,6 +132,19 @@ describe('the sources of the earlier answers an answer was given', () => {
     });
     expect(sourcesGivenToRun({ recordIds: ['a'], readCut: true, complete: true })).to.deep.equal({ recordIds: ['a'], complete: false });
     expect(sourcesGivenToRun({ recordIds: ['a'], complete: false })).to.deep.equal({ recordIds: ['a'], complete: false });
+  });
+
+  it('a picked source closed to the asker as they asked: kept apart, and one like any other for everyone else', () => {
+    const given = withPicksClosed({ recordIds: ['a'], complete: true }, ['kb', 'kb-2'], ['kb']);
+    expect(given).to.deep.equal({ recordIds: ['a'], unopened: ['kb'], complete: true });
+    expect(parseSourcesGiven(JSON.parse(JSON.stringify(given)))).to.deep.equal(given);
+    expect(sourcesGivenToOthers(given)).to.deep.equal({ recordIds: ['a'], picked: ['kb'], complete: true });
+    // Open to one of the turns: it counts.
+    expect(joinSourcesGiven([given, { recordIds: [], picked: ['kb'], complete: true }])).to.deep.equal({ recordIds: ['a'], picked: ['kb'], complete: true });
+    // Asked for again, and open by now: the mark of the earlier turn is not this one's.
+    expect(withPicksClosed(given, ['kb'], [])).to.deep.equal({ recordIds: ['a'], complete: true });
+    expect(joinSourcesGiven([{ recordIds: [], unopened: ids(MAX_SOURCES_GIVEN + 1), complete: true }]).tooMany).to.equal(true);
+    expect(parseSourcesGiven({ recordIds: [], unopened: [1], complete: true })?.complete).to.equal(false);
   });
 
   it('none stored is not known, an empty list is; a malformed one is incomplete', () => {
