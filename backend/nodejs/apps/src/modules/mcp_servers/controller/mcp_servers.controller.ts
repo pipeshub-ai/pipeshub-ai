@@ -164,7 +164,7 @@ function mcpServerFailure(
       : statusCode === 502
         ? new BadGatewayError(message, metadata)
         : new GatewayTimeoutError(message, metadata);
-  // The cause keeps the status Python answered, which a 400 no longer shows.
+  // The status Python answered, as the cause: the log classes the failure by it, not as a bad request.
   return withCause(markClientSafe(error), { status: statusCode });
 }
 

@@ -1574,7 +1574,7 @@ async def _resolve_oauth_client(
             raise _hand_over_mcp_failure(
                 request, e, status=HttpStatusCode.BAD_GATEWAY.value,
                 detail="Dynamic client registration with the OAuth provider failed. Ask an administrator to configure a static OAuth app instead.",
-                reason="dcr_failed", error_class=cls if cls in _UPSTREAM_CLASSES else "misconfigured",
+                reason="dcr_failed", error_class=cls if cls in _UPSTREAM_CLASSES else "misconfigured", coded=True,
             ) from e
         # One shared registration per instance, not one per owner — every subsequent
         # owner (any user/agent) reuses this same client instead of registering their own.
@@ -1654,7 +1654,10 @@ def _registered_auth_method(record: dict[str, Any]) -> str:
 def _sign_in_address_not_web() -> HTTPException:
     return HTTPException(
         status_code=HttpStatusCode.BAD_GATEWAY.value,
-        detail="The server's sign-in address is not a web address, so it can't be opened.",
+        detail={
+            "reasonCode": "sign_in_address_invalid",
+            "message": "The server's sign-in address is not a web address, so it can't be opened.",
+        },
     )
 
 
@@ -1708,7 +1711,10 @@ async def _build_oauth_authorization_url(
     if discovered and discovered.refuses_s256_pkce and authorization_url == discovered.authorization_endpoint:
         raise HTTPException(
             status_code=HttpStatusCode.BAD_GATEWAY.value,
-            detail="The server's sign-in provider doesn't support PKCE with S256, which PipesHub requires, so it can't be used.",
+            detail={
+                "reasonCode": "pkce_unsupported",
+                "message": "The server's sign-in provider doesn't support PKCE with S256, which PipesHub requires, so it can't be used.",
+            },
         )
     # The secret is intentionally discarded here — see the state_record comment below on why
     # it is re-resolved at callback/exchange time instead of being carried through this flow.
@@ -2258,7 +2264,7 @@ async def refresh_oauth_token(request: Request, instance_id: str) -> dict[str, A
         raise _hand_over_mcp_failure(
             request, e, status=HttpStatusCode.BAD_GATEWAY.value,
             detail="Failed to refresh the OAuth token. Please try again or reconnect this MCP server.",
-            reason=reason.value,
+            reason=reason.value, coded=True,
         ) from e
 
     return {"success": True}

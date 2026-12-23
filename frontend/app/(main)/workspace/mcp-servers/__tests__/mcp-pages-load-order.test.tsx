@@ -15,6 +15,7 @@ const mcpApi = vi.hoisted(() => ({
   listInstances: vi.fn(),
   getInstanceTools: vi.fn(),
   getMyToolRules: vi.fn(),
+  removeCredentials: vi.fn(),
 }));
 vi.mock('next/navigation', () => ({ useRouter: () => router, useSearchParams: () => params.current }));
 vi.mock('../api', () => ({ McpServersApi: mcpApi }));
@@ -164,6 +165,27 @@ describe('the team MCP servers page', () => {
     expect(screen.getByText('This address is blocked.')).toBeTruthy();
     expect(screen.getAllByText('Connected')).toHaveLength(1);
     expect(screen.getByRole('radio', { name: 'Unavailable (2)' })).toBeTruthy();
+  });
+
+  it('lists the servers, and frees the page after a disconnect, while one server does not answer', async () => {
+    params.current = new URLSearchParams('serverId=inst-Slow');
+    const slow = server('Slow', { authMode: 'api_token' });
+    mcpApi.listInstances.mockResolvedValue({ instances: [slow] });
+    let answer: (value: { instances: McpMyServerEntry[] }) => void = () => {};
+    mcpApi.getMyMcpServers.mockImplementation((includeTools = true) =>
+      includeTools ? new Promise((resolve) => { answer = resolve; }) : Promise.resolve({ instances: [slow] }),
+    );
+    mcpApi.removeCredentials.mockResolvedValue({ success: true });
+    renderInTheme(<TeamMcpServersPage />);
+
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'More actions' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Disconnect/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Disconnect' }));
+    await waitFor(() => expect(mcpApi.removeCredentials).toHaveBeenCalledWith('inst-Slow'));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Reauthenticate' })).toHaveProperty('disabled', false));
+    await act(async () => answer({ instances: [{ ...slow, toolsErrorCode: 'unreachable', toolsError: 'No answer.' }] }));
+    expect(screen.getByText("Can't reach server")).toBeTruthy();
   });
 
   it('lists every organization server on its own row, and links to the personal page', async () => {

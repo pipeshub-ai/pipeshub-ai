@@ -2,6 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils'
+import { classifyRequestError } from '../../../../src/libs/utils/error-class'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
 import {
   getMcpInstanceTools,
@@ -12,7 +13,7 @@ import {
 async function answerFor(
   python: { statusCode: number; data: unknown },
   factory: (appConfig: any) => any = getMcpInstanceTools,
-): Promise<{ status: number; body: any }> {
+): Promise<{ status: number; body: any; error?: Error }> {
   sinon.stub(connectorUtils, 'executeConnectorCommand').resolves(python as any)
   const req: any = {
     headers: { authorization: 'Bearer t' },
@@ -32,7 +33,7 @@ async function answerFor(
   let forwarded: Error | undefined
   await factory({ connectorBackend: 'http://connector:8088' })(req, res, (e?: Error) => { forwarded = e })
   if (forwarded) ErrorMiddleware.handleError()(forwarded, req, res, sinon.stub())
-  return sent
+  return { ...sent, error: forwarded }
 }
 
 describe('mcp_servers controller: what an upstream failure reaches the browser as', () => {
@@ -88,6 +89,18 @@ describe('mcp_servers controller: what an upstream failure reaches the browser a
 
     expect(status).to.equal(400)
     expect(body.error.message).to.equal(detail)
+  })
+
+  it("logs a 400 for the server's failure as the server's, not as a bad request", async () => {
+    const detail = { reasonCode: 'unreachable', message: 'm' }
+    for (const [statusCode, errorClass] of [[502, 'upstream_5xx'], [504, 'timeout']] as const) {
+      const { status, error } = await answerFor({ statusCode, data: { detail } })
+      expect(classifyRequestError(error, status)).to.equal(errorClass)
+      sinon.restore()
+    }
+    const { status, error } = await answerFor({ statusCode: 400, data: { detail: 'No such setting' } })
+    expect(status).to.equal(400)
+    expect(classifyRequestError(error, status)).to.equal('bad_request')
   })
 
   it('keeps a 504 with no reason a 504', async () => {
