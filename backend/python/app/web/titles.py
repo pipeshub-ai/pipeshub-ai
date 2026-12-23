@@ -31,8 +31,11 @@ def plain_title(title: str) -> str:
                 pieces.append(tag.group(0))
                 continue
             openings = unclosed.get(name)
-            if openings:
-                pieces[openings.pop()] = _gap(name)
+            if not openings:
+                # Nothing it closes: it may be the title's subject ("HTML <b> vs </b>", "List</String>").
+                pieces.append(tag.group(0))
+                continue
+            pieces[openings.pop()] = _gap(name)
             pieces.append(_gap(name))
         elif self_closing or name == "br":
             pieces.append(" " if name == "br" else _gap(name))

@@ -730,7 +730,7 @@ _ABBREVIATION_END_RE = re.compile(
     r'|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.$',
     re.IGNORECASE,
 )
-_SENTENCE_END = ('.', '!', '。')
+_SENTENCE_END = ('.', '!', '?', '。', '！', '？')
 # What follows a link that closes its sentence, line or table cell, or that another link follows.
 _AFTER_LABEL_RE = re.compile(r'[ \t]*(?:$|[\n.,;)|\[])')
 # The same after a finished sentence, without the comma: "[Travel policy](ref1), however, …" opens the next one.

@@ -24,6 +24,10 @@ PLAIN = "METFORMIN tablets, for oral use Initial U.S. Approval: 1995"
         ("<b>Bold <i>and</i> more</b>", "Bold and more"),
         ("<b>Outer <b>inner</b> tail</b>", "Outer inner tail"),
         ("<b>Kept</b> and a <b> left open", "Kept and a <b> left open"),
+        ("HTML vs </b>", "HTML vs </b>"),
+        ("HTML <b> vs </b>", "HTML vs"),
+        ("List</String> and </b>stray", "List</String> and </b>stray"),
+        ("<b>Kept</b> then </b>", "Kept then </b>"),
         ("", ""),
     ],
 )

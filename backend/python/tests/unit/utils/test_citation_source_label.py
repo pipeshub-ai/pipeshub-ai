@@ -47,6 +47,9 @@ def _shown(text: str, *sources: dict[str, Any]) -> str:
         ("Ask your **line manager.** [Travel policy](ref1)", (TRAVEL,), "Ask your **line manager.** [1]"),
         ("There are 60 gowns. [gown inventory note](ref1) The limit is 80.", (GOWNS,), "There are 60 gowns. [1] The limit is 80."),
         ("| Gowns | There are 60. [Gown inventory](ref1) |", (GOWNS,), "| Gowns | There are 60. [1] |"),
+        ("Are the rules enforceable? [FDA guidance](ref1)", (FDA,), "Are the rules enforceable? [1]"),
+        ("规则可以执行吗？ [FDA guidance](ref1)", (FDA,), "规则可以执行吗？ [1]"),
+        ("Keep records! [21 CFR 211.68](ref1)", (CFR,), "Keep records! [1]"),
     ],
 )
 def test_after_a_finished_sentence_only_the_badge_is_left(text: str, sources: tuple[dict[str, Any], ...], shown: str) -> None:
