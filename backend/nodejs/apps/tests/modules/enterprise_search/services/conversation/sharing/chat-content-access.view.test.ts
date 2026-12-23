@@ -27,6 +27,10 @@ const view = (over: Partial<ConversationView> = {}): ConversationView => ({
   ...over,
 })
 
+/** A command as it is sent: the body is JSON text and the header names are lower case. */
+type Sent = { uri: string; headers: Record<string, string>; body: string }
+const bodyOf = (command: Sent) => JSON.parse(command.body) as { userIds?: string[]; recordIds?: string[] }
+
 const timedOut = (): Error => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
 
 describe('a viewer’s file permission syncs', () => {
@@ -82,10 +86,10 @@ describe('a viewer’s file permission syncs', () => {
   it('a chat taken over asks for each owner it had, and a new owner is given what the earlier ones left', async () => {
     const [ann, bob, carol] = ['aaaaaaaaaaaaaaaaaaaaaaaa', 'eeeeeeeeeeeeeeeeeeeeeeee', 'cccccccccccccccccccccccc']
     const sent: Array<[string, string, unknown]> = []
-    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: { uri: string; headers: Record<string, string>; body: { userIds: string[] } }) {
-      const token = this.headers.Authorization!.split('.')[1]!
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: Sent) {
+      const token = this.headers.authorization!.split('.')[1]!
       const { userId } = JSON.parse(Buffer.from(token, 'base64url').toString()) as { userId: string }
-      sent.push([userId, this.uri.split('/').at(-2)!, this.body.userIds])
+      sent.push([userId, this.uri.split('/').at(-2)!, bodyOf(this).userIds])
       return { statusCode: 200, data: {}, msg: '' } as never
     })
     sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').resolves(view().messages as never)
@@ -107,8 +111,8 @@ describe('a viewer’s file permission syncs', () => {
   it('the first page of a chat taken over asks for the attachments of every page, before the files made from them', async () => {
     const [ann, bob] = ['aaaaaaaaaaaaaaaaaaaaaaaa', 'eeeeeeeeeeeeeeeeeeeeeeee']
     const sent: Array<[string, string[] | undefined]> = []
-    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: { uri: string; body: { recordIds?: string[] } }) {
-      sent.push([this.uri.split('/').at(-2)!, this.body.recordIds])
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: Sent) {
+      sent.push([this.uri.split('/').at(-2)!, bodyOf(this).recordIds])
       return { statusCode: 200, data: {}, msg: '' } as never
     })
     const stored = sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords')
