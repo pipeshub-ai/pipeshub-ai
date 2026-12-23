@@ -87,14 +87,22 @@ SHARDS: dict[str, tuple[str, ...]] = {
     "connectors-b": (
         "tests/unit/connectors/sources",
         "tests/unit/modules/named_entities",
-        "tests/unit/modules/code_graph",
         "tests/unit/modules/graph_view",
         "tests/unit/modules/retrieval",
     ),
+    # The code graph's edge builder, bounded build and their equivalence suites: about 9 measured minutes (8.9 with the smaller equivalence worlds, about 14 with the full ones), which took connectors-b past its share.
+    "code-graph": ("tests/unit/modules/code_graph",),
     # google, and the connector tests outside sources/.
     "connectors-c": (
         "tests/unit/connectors",
         "tests/unit/connectors/sources/google",
+    ),
+    # The git-host connectors' suites (GitHub and GitLab, out of connectors-b, which outgrew the bound). They start many git
+    # processes; beside connectors-c they slowed its whole-tree scans past the 60 s test limit.
+    "git-hosts": (
+        "tests/unit/connectors/sources/test_github_teams",
+        "tests/unit/connectors/sources/test_gitlab",
+        "tests/unit/connectors/sources/gitlab_behaviour",
     ),
     # The record consumer's replay and sweep suites, the connector core, the deployment checks and the parsing service.
     "messaging": (

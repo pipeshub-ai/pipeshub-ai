@@ -12,14 +12,14 @@ from uuid import uuid4
 import anyio
 from fastapi import HTTPException
 
+from app import platform_events
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
     PermissionModel,
     ProgressStatus,
 )
-from app.telemetry.event_buffer import record_event
-from app.telemetry.identity import domain_from_email
+from app.utils.email_domain import domain_from_email
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.base.data_processor.permission_sync_gate import (
     PERSONAL_CAP_CHECK_FAILED,
@@ -58,6 +58,8 @@ _KB_REGISTRY_KEY = "Collections"
 
 # Long enough for the writes of one create; a crashed create frees the lock when it runs out.
 _CAP_LOCK_SECONDS = 60
+# Past any list there can be.
+_LAST_PAGE = 1_000_000
 _CAP_LOCK_TRIES = 25
 _CAP_LOCK_WAIT_SECONDS = 0.2
 
@@ -944,7 +946,7 @@ class ConnectorRegistry:
                 return
             facts = install_affected(apps_by_org)
             facts["checkedAt"] = datetime.now(timezone.utc).isoformat()
-            if await self.container.config_service().set_config(INSTALL_AFFECTED_KEY, facts):
+            if await self.container.config_service().update_config(INSTALL_AFFECTED_KEY, lambda _current: facts):
                 return
             self.logger.warning("Could not report whether this install uses licensed features: the store refused it")
         except Exception as e:
@@ -1430,6 +1432,9 @@ class ConnectorRegistry:
             Dictionary with connector instances and pagination info
         """
         graph_provider = await await_or_503(self._get_graph_provider())
+        # Neither can be sent to the database: a number past its integers, a text with the zero character.
+        page = min(page, _LAST_PAGE)
+        search = search.replace("\x00", "") if search else search
 
         # Use graph provider method for filtered query with pagination
         documents, total_count = await await_or_503(graph_provider.get_filtered_connector_instances(
@@ -1869,22 +1874,24 @@ class ConnectorRegistry:
             selected_auth_type=selected_auth_type,
             raise_on_error=raise_on_error,
         )
-        if instance is not None:
+        # The creator's address is read only to announce the connector: skipped when nothing listens.
+        if instance is not None and platform_events.has_listeners("connector.added"):
             email = None
             try:
                 graph_provider = await self._get_graph_provider()
                 user_doc = await graph_provider.get_document(created_by, CollectionNames.USERS.value)
                 email = (user_doc or {}).get("email")
             except Exception as e:
-                self.logger.debug(f"telemetry: could not resolve connector creator email: {e}")
-            record_event("connector_added", {
-                "orgId": org_id,
-                "userId": created_by,
-                "email": email,
-                "domain": domain_from_email(email),
-                "connector": connector_type,
-                "scope": scope,
-            })
+                self.logger.debug(f"connector.added: could not resolve the creator's email: {e}")
+            platform_events.emit(
+                "connector.added",
+                org_id=org_id,
+                user_id=created_by,
+                user_email=email,
+                email_domain=domain_from_email(email),
+                connector=connector_type,
+                scope=scope,
+            )
         return instance
 
     async def update_connector_instance(

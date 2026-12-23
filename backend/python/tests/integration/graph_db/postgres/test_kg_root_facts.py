@@ -8,11 +8,12 @@ import dataclasses
 import os
 import random
 from collections import Counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import asyncpg
 import pytest
 
+from app import platform_events
 from app.services.graph_db.postgres import kh_browse
 from app.services.graph_db.postgres.kg import grant_marks
 from app.services.graph_db.postgres.kg import read as kg_read
@@ -22,6 +23,9 @@ from .pg_support import new_org, statements
 from .test_kg_derivation import ctx, edge
 from .test_kg_grant_marks import _flag, _rec, _shown
 from .test_kg_read import _admin, flip
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 
@@ -104,15 +108,14 @@ async def _uncached(p, org: str, monkeypatch, users: list[str] = VIEWERS, **kw: 
 
 
 @pytest.fixture
-def counted(monkeypatch) -> Counter:
+def counted(monkeypatch) -> Iterator[Counter]:
     """The root facts counter by result, and every validation's differences under ``differ``, with PG_KG_ROOT_FACTS_VALIDATE=1: every kept fact used is read again, and every
     class verdict of the kept index is judged again from the classes read by id. ``indexed``: the roots whose judges a kept class index judged."""
     seen: Counter = Counter()
 
-    class _Count:
-        def inc(self, *labels: str, value: float = 1.0) -> None:
-            seen[labels[0]] += value
-    monkeypatch.setattr(kg_read, "ROOT_FACTS", _Count())
+    def count(_name: str, payload: Any) -> None:  # noqa: ANN401
+        seen[payload["result"]] += payload["count"]
+    unsubscribe = platform_events.on("knowledge_graph.root_facts.looked_up", count)
     monkeypatch.setenv("PG_KG_ROOT_FACTS_VALIDATE", "1")
     real = grant_marks._validate
 
@@ -126,7 +129,8 @@ def counted(monkeypatch) -> Counter:
         seen["indexed"] += kw.get("classes") is not None
         return await decide(*a, **kw)
     monkeypatch.setattr(grant_marks, "decide_sks", decide_sks)
-    return seen
+    yield seen
+    unsubscribe()
 
 
 async def _epoch(db, org: str) -> int:

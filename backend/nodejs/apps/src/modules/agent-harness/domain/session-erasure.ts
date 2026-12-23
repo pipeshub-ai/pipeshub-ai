@@ -48,7 +48,30 @@ export function requestsOrg(
   return orgId;
 }
 
-export type ErasureStatus = 'pending' | 'completed';
+/**
+ * `completed_with_failures`: every step is over but one gave up (its count in `ERASURE_FAILURE_COUNTS`), so data may
+ * remain. It is never plain `completed`: a privacy erasure must not report success for a step that did not run.
+ */
+export type ErasureStatus = 'pending' | 'completed' | 'completed_with_failures';
+
+/** The count a step records when it gave up, by the step it names. */
+export const ERASURE_FAILURE_COUNTS: Readonly<Record<string, ErasureStep>> = {
+  sandboxFoldersFailed: 'sandbox_folders',
+};
+
+/** The steps that gave up, in order, from a finished job's counts. */
+export function failedErasureSteps(counts: ErasureCounts): ErasureStep[] {
+  const failed = Object.entries(ERASURE_FAILURE_COUNTS)
+    .filter(([name]) => (counts[name] ?? 0) > 0)
+    .map(([, step]) => step);
+  return ERASURE_STEPS.filter((step) => failed.includes(step));
+}
+
+/** The status of a job whose last step is over: `completed` only when no step gave up. */
+export const finishedErasureStatus = (counts: ErasureCounts): ErasureStatus =>
+  failedErasureSteps(counts).length === 0
+    ? 'completed'
+    : 'completed_with_failures';
 
 export interface ErasureJob extends ErasureRequest {
   status: ErasureStatus;
@@ -442,7 +465,7 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
     store: 'outbox_events',
     kind: 'mongo',
     coverage: {
-      kept: 'dispatch hints carry run ids only; published rows expire after 7 days',
+      kept: 'dispatch hints and conversation change rows carry ids only (run, session, message); published rows expire after 7 days',
     },
   },
   // Every memory derived from the session, whatever its scope (P7.3).

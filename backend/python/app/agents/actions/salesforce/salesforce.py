@@ -127,6 +127,7 @@ from app.connectors.core.registry.types import DocumentationLink
 from app.connectors.sources.salesforce.common.auth_fields import salesforce_login_url_field
 from app.sources.client.salesforce.salesforce import SalesforceClient, SalesforceResponse
 from app.sources.external.salesforce.salesforce_data_source import SalesforceDataSource
+from app.utils.error_class import error_text
 
 _SF_KEY_ID_SET = frozenset(SF_KEY_ID_LIST)
 logger = logging.getLogger(__name__)
@@ -493,13 +494,13 @@ class Salesforce:
     async def soql_query(self, query: str) -> tuple[bool, str]:
         """Execute a SOQL query."""
         try:
-            logger.info("salesforce.soql_query called with query: %s", query)
+            logger.info("salesforce.soql_query called, query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "soql_query", e)
+            logger.error(ERR_LOG, "soql_query", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -520,13 +521,13 @@ class Salesforce:
     async def sosl_search(self, search: str) -> tuple[bool, str]:
         """Execute a SOSL search."""
         try:
-            logger.info("salesforce.sosl_search called with search: %s", search)
+            logger.info("salesforce.sosl_search called, search of %d characters", len(search))
             response = await self.client.sosl_search(
                 api_version=self.api_version, q=search
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "sosl_search", e)
+            logger.error(ERR_LOG, "sosl_search", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -572,7 +573,7 @@ class Salesforce:
                 sobject=sobject,
             )
         except Exception as e:
-            logger.error(ERR_LOG, "get_record", e)
+            logger.error(ERR_LOG, "get_record", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -622,7 +623,7 @@ class Salesforce:
                 sobject=sobject,
             )
         except Exception as e:
-            logger.error(ERR_LOG, "create_record", e)
+            logger.error(ERR_LOG, "create_record", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -680,7 +681,7 @@ class Salesforce:
                 sobject=sobject,
             )
         except Exception as e:
-            logger.error(ERR_LOG, "update_record", e)
+            logger.error(ERR_LOG, "update_record", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -936,7 +937,7 @@ class Salesforce:
                 default=str,
             )
         except Exception as e:
-            logger.exception(ERR_LOG, "upload_file_to_salesforce", e)
+            logger.exception(ERR_LOG, "upload_file_to_salesforce", error_text(e))
             return False, json.dumps({SF_JSON_ERROR_KEY: str(e)})
 
     async def _with_attachments(self, body: str, record_id: str, attachment_record_ids: list[str]) -> str:
@@ -1018,7 +1019,7 @@ class Salesforce:
                 default=str,
             )
         except Exception as e:
-            logger.error(ERR_LOG, "attach_file_to_record", e)
+            logger.error(ERR_LOG, "attach_file_to_record", error_text(e))
             return False, json.dumps({SF_JSON_ERROR_KEY: str(e)})
 
     # ------------------------------------------------------------------
@@ -1080,7 +1081,7 @@ class Salesforce:
                 response, MSG_SUCCESS
             )
         except Exception as e:
-            logger.error(ERR_LOG, "describe_object", e)
+            logger.error(ERR_LOG, "describe_object", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -1122,7 +1123,7 @@ class Salesforce:
                 response, MSG_SUCCESS
             )
         except Exception as e:
-            logger.error(ERR_LOG, "list_recent_records", e)
+            logger.error(ERR_LOG, "list_recent_records", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -1159,13 +1160,13 @@ class Salesforce:
                 conditions.append(f"Industry = '{self._sanitize_soql_value(industry)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_ACCOUNTS.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_accounts query: %s", query)
+            logger.info("salesforce.search_accounts query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "search_accounts", e)
+            logger.error(ERR_LOG, "search_accounts", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1223,7 +1224,7 @@ class Salesforce:
                 response, MSG_SUCCESS, sobject=SF_SOBJECT_ACCOUNT
             )
         except Exception as e:
-            logger.error(ERR_LOG, "create_account", e)
+            logger.error(ERR_LOG, "create_account", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -1264,13 +1265,13 @@ class Salesforce:
                 conditions.append(f"AccountId = '{self._sanitize_soql_value(account_id)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_CONTACTS.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_contacts query: %s", query)
+            logger.info("salesforce.search_contacts query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "search_contacts", e)
+            logger.error(ERR_LOG, "search_contacts", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1324,7 +1325,7 @@ class Salesforce:
                 response, MSG_SUCCESS, sobject=SF_SOBJECT_CONTACT
             )
         except Exception as e:
-            logger.error(ERR_LOG, "create_contact", e)
+            logger.error(ERR_LOG, "create_contact", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -1365,13 +1366,13 @@ class Salesforce:
                 conditions.append(f"Status = '{self._sanitize_soql_value(status)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_LEADS.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_leads query: %s", query)
+            logger.info("salesforce.search_leads query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "search_leads", e)
+            logger.error(ERR_LOG, "search_leads", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1429,7 +1430,7 @@ class Salesforce:
                 response, MSG_SUCCESS, sobject=SF_SOBJECT_LEAD
             )
         except Exception as e:
-            logger.error(ERR_LOG, "create_lead", e)
+            logger.error(ERR_LOG, "create_lead", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -1470,13 +1471,13 @@ class Salesforce:
                 conditions.append(f"AccountId = '{self._sanitize_soql_value(account_id)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_OPPORTUNITIES.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_opportunities query: %s", query)
+            logger.info("salesforce.search_opportunities query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "search_opportunities", e)
+            logger.error(ERR_LOG, "search_opportunities", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1552,7 +1553,7 @@ class Salesforce:
                 body = await self._with_attachments(body, opp_id, attachment_record_ids)
             return ok, body
         except Exception as e:
-            logger.error(ERR_LOG, "create_opportunity", e)
+            logger.error(ERR_LOG, "create_opportunity", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -1597,13 +1598,13 @@ class Salesforce:
                 conditions.append(f"AccountId = '{self._sanitize_soql_value(account_id)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_CASES.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_cases query: %s", query)
+            logger.info("salesforce.search_cases query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "search_cases", e)
+            logger.error(ERR_LOG, "search_cases", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1674,7 +1675,7 @@ class Salesforce:
                 body = await self._with_attachments(body, case_id, attachment_record_ids)
             return ok, body
         except Exception as e:
-            logger.error(ERR_LOG, "create_case", e)
+            logger.error(ERR_LOG, "create_case", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -1720,13 +1721,13 @@ class Salesforce:
                 conditions.append("IsActive = true")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_PRODUCTS.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_products query: %s", query)
+            logger.info("salesforce.search_products query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "search_products", e)
+            logger.error(ERR_LOG, "search_products", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1779,7 +1780,7 @@ class Salesforce:
                 response, MSG_SUCCESS, sobject=SF_SOBJECT_PRODUCT2
             )
         except Exception as e:
-            logger.error(ERR_LOG, "create_product", e)
+            logger.error(ERR_LOG, "create_product", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1813,13 +1814,13 @@ class Salesforce:
                 conditions.append("IsActive = true")
             where = self._build_soql_conditions(conditions)
             query = SOQL_LIST_PRICEBOOKS.format(where=where, limit=self._search_limit(limit, default=20, maximum=200))
-            logger.info("salesforce.list_pricebooks query: %s", query)
+            logger.info("salesforce.list_pricebooks query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "list_pricebooks", e)
+            logger.error(ERR_LOG, "list_pricebooks", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1862,7 +1863,7 @@ class Salesforce:
                 response, MSG_SUCCESS, sobject=SF_SOBJECT_PRICEBOOK_ENTRY
             )
         except Exception as e:
-            logger.error(ERR_LOG, "create_pricebook_entry", e)
+            logger.error(ERR_LOG, "create_pricebook_entry", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -1920,7 +1921,7 @@ class Salesforce:
                         if records:
                             effective_pricebook_id = records[0].get(SF_FIELD_PRICEBOOK2_ID)
                     except Exception as e:
-                        logger.warning(ERR_LOG, "add_product_to_opportunity opp pricebook lookup", e)
+                        logger.warning(ERR_LOG, "add_product_to_opportunity opp pricebook lookup", error_text(e))
                         effective_pricebook_id = None
                     if not effective_pricebook_id:
                         return self._error_response(ERR_OPP_NO_PRICEBOOK)
@@ -1937,7 +1938,7 @@ class Salesforce:
                     pbe_data = pbe_resp.data if hasattr(pbe_resp, "data") else pbe_resp
                     pbe_records = (pbe_data or {}).get(SF_KEY_RECORDS, [])
                 except Exception as e:
-                    logger.warning(ERR_LOG, "add_product_to_opportunity pricebook entry lookup", e)
+                    logger.warning(ERR_LOG, "add_product_to_opportunity pricebook entry lookup", error_text(e))
                     pbe_records = []
                 if not pbe_records:
                     return self._error_response(ERR_NO_ACTIVE_PBE)
@@ -1968,7 +1969,7 @@ class Salesforce:
                 sobject=SF_SOBJECT_OPPORTUNITY_LINE_ITEM,
             )
         except Exception as e:
-            logger.error(ERR_LOG, "add_product_to_opportunity", e)
+            logger.error(ERR_LOG, "add_product_to_opportunity", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -2022,13 +2023,13 @@ class Salesforce:
                 conditions.append(f"WhoId = '{self._sanitize_soql_value(who_id)}'")
             where = self._build_soql_conditions(conditions)
             query = SOQL_SEARCH_TASKS.format(where=where, limit=self._search_limit(limit))
-            logger.info("salesforce.search_tasks query: %s", query)
+            logger.info("salesforce.search_tasks query of %d characters", len(query))
             response = await self.client.soql_query(
                 api_version=self.api_version, q=query
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "search_tasks", e)
+            logger.error(ERR_LOG, "search_tasks", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -2087,7 +2088,7 @@ class Salesforce:
                 response, MSG_SUCCESS, sobject=SF_SOBJECT_TASK
             )
         except Exception as e:
-            logger.error(ERR_LOG, "create_task", e)
+            logger.error(ERR_LOG, "create_task", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -2119,7 +2120,7 @@ class Salesforce:
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "get_record_chatter", e)
+            logger.error(ERR_LOG, "get_record_chatter", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -2160,7 +2161,7 @@ class Salesforce:
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "post_chatter_comment", e)
+            logger.error(ERR_LOG, "post_chatter_comment", error_text(e))
             return self._error_response(str(e))
 
     @tool(
@@ -2201,7 +2202,7 @@ class Salesforce:
             )
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "post_chatter_to_record", e)
+            logger.error(ERR_LOG, "post_chatter_to_record", error_text(e))
             return self._error_response(str(e))
 
     # ------------------------------------------------------------------
@@ -2227,5 +2228,5 @@ class Salesforce:
             response = await self.client.get_user_info()
             return self._handle_response(response, MSG_SUCCESS)
         except Exception as e:
-            logger.error(ERR_LOG, "get_current_user", e)
+            logger.error(ERR_LOG, "get_current_user", error_text(e))
             return self._error_response(str(e))

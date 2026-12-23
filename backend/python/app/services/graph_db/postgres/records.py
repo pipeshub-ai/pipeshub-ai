@@ -122,6 +122,8 @@ async def _upsert_record_docs(tx: Tx, org: str, docs: list[dict]) -> None:
 
 _RECORD_BY_EXTERNAL_PAGE = 100       # the function's LIMIT
 _RECORD_BY_EXTERNAL = "/* pipeshub:graph.record_by_external */ SELECT node_id, doc FROM graph.record_by_external($1, $2)"       # the vetted read of graph_0004
+_RECORD_BY_REVISION_PAGE = 100       # the function's LIMIT
+_RECORD_BY_REVISION = "/* pipeshub:graph.record_by_external_revision */ SELECT node_id, doc FROM graph.record_by_external_revision($1, $2)"   # graph_0043
 
 
 # The most rows one call of graph.records_waiting_page returns (the range of its p_limit).
@@ -197,6 +199,37 @@ class RecordsMixin(PgBase):
                 raise
             raise GraphQueryError("Could not look up a record by its external id") from e
 
+    async def get_records_by_connector_external_ids(self, connector_id: str, external_ids: list[str], transaction: str | None = None,
+                                                    visibility: RecordVisibility = RecordVisibility.LIVE) -> dict[str, Record]:
+        """``get_record_by_external_id`` for many external ids in one statement: ``{external id: Record}`` for those that exist.
+        A failed read raises ``GraphQueryError``; a missing key means there is no such record."""
+        wanted = _uniq(external_ids)
+        if not wanted:
+            return {}
+        org = current_org_id()
+        try:
+            vis = _vis(visibility)
+            rows = []
+            if 0 < len(connector_id) <= 200 and all(0 < len(x) <= 2000 for x in wanted):      # the vetted read of graph_0044: one index probe per id
+                for i in range(0, len(wanted), 1000):
+                    rows += await self._q(lambda tx, page=wanted[i:i + 1000]: tx.fetch("""/* pipeshub:graph.records_by_external_ids */ SELECT external_id,
+                            (array_agg(doc) FILTER (WHERE $3::int = 0 OR coalesce((doc->>'isDeleted')::boolean, false) = ($3::int = 2)))[1] AS doc, count(*) AS held
+                            FROM graph.records_by_external_ids($1, $2) GROUP BY external_id""", connector_id, page, vis), transaction)
+            else:      # a key the function refuses: the plain statement (row-level security keeps the key's index out of it: it reads the org's records)
+                rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_records_by_connector_external_ids */ SELECT DISTINCT ON (x)
+                        x AS external_id, n.doc FROM unnest($3::text[]) AS x JOIN graph.nodes n ON n.org_id = $1 AND n.coll = 'records'
+                        AND n.doc->>'connectorId' = $2 AND n.doc->>'externalRecordId' = x
+                        WHERE ($4::int = 0 OR coalesce((n.doc->>'isDeleted')::boolean, false) = ($4::int = 2)) ORDER BY x""",
+                                                         org, connector_id, wanted, vis), transaction)
+            found = {r["external_id"]: Record.from_arango_base_record(_arango(_doc(r["doc"]), _RECORDS)) for r in rows if r["doc"] is not None}
+            for r in rows:      # a full probe with no visible record may have left one out: read that id alone
+                if r["doc"] is None and r["held"] >= _RECORD_BY_EXTERNAL_PAGE \
+                        and (one := await self.get_record_by_external_id(connector_id, r["external_id"], transaction, visibility)) is not None:
+                    found[r["external_id"]] = one
+            return found
+        except Exception as e:
+            raise GraphQueryError(f"Could not look up {len(wanted)} records of connector {connector_id}") from e
+
     async def get_record_by_id(self, record_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> Any:  # noqa: ANN401
         """The typed record (with its type document); None when absent or when it will not build, as the Neo4j provider answers.
         ``raise_on_error`` propagates a failed read instead of answering None."""
@@ -267,10 +300,18 @@ class RecordsMixin(PgBase):
                                                  visibility: RecordVisibility = RecordVisibility.LIVE) -> Record | None:
         org = current_org_id()
         try:
-            d = await self._one("""/* pipeshub:graph.get_record_by_external_revision_id */ SELECT doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records'
-                AND n.doc->>'connectorId' = $2 AND n.doc->>'externalRevisionId' = $3
-                AND ($4::int = 0 OR coalesce((n.doc->>'isDeleted')::boolean, false) = ($4::int = 2)) LIMIT 1""",
-                                org, connector_id, external_revision_id, _vis(visibility), transaction=transaction)
+            vis = _vis(visibility)
+            rows = None
+            if isinstance(connector_id, str) and isinstance(external_revision_id, str) and 0 < len(connector_id) <= 200 and 0 < len(external_revision_id) <= 2000:
+                # as get_record_by_external_id: the vetted read returns every record of the pair, the visibility is read off the documents
+                rows = await self._q(lambda tx: tx.fetch(_RECORD_BY_REVISION, connector_id, external_revision_id), transaction)
+            if rows is not None and len(rows) < _RECORD_BY_REVISION_PAGE:
+                d = next((x for x in (_doc(r["doc"]) for r in rows) if vis == 0 or _pgbool(x.get("isDeleted")) == (vis == 2)), None)
+            else:
+                d = await self._one("""/* pipeshub:graph.get_record_by_external_revision_id */ SELECT doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records'
+                    AND n.doc->>'connectorId' = $2 AND n.doc->>'externalRevisionId' = $3
+                    AND ($4::int = 0 OR coalesce((n.doc->>'isDeleted')::boolean, false) = ($4::int = 2)) LIMIT 1""",
+                                    org, connector_id, external_revision_id, vis, transaction=transaction)
             return Record.from_arango_base_record(_arango(d, _RECORDS)) if d else None
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,

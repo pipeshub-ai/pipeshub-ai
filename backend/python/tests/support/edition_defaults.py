@@ -1,6 +1,7 @@
 """Values the shared tests read here instead of hard-coding, where a build of the
 product may differ. A build that differs replaces this one file."""
 
+import inspect
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,6 +10,12 @@ import pytest
 # The keys fetch_full_record gives a SQL table's foreign-key neighbours under.
 FK_PARENT_FIELD = "fk_parent_record_ids"
 FK_CHILD_FIELD = "fk_child_record_ids"
+
+# The field a JSON log line names its level in, and how it writes a warning.
+JSON_LOG_LEVEL = ("level", "warning")
+
+# Where usage data is pushed when the stored settings name no other place.
+DEFAULT_METRICS_PUSH_URL = "https://metrics-collector.intellysense.com/collect-metrics"
 
 
 def postgres_sync_state() -> dict[str, object]:
@@ -101,6 +108,38 @@ def builtin_pack_digests_extra() -> dict[str, dict[str, str]]:
     return {}
 
 
+def optional_plugin_packages() -> tuple[str, ...]:
+    """Every package a build may leave out, relative to ``backend/python``: each plug-in and whatever exists only
+    for one. The plug-in tests delete them all for the build with no plug-in, and let only them hold a client library."""
+    return ("app/plugins/telemetry", "app/plugins/telemetry_push")
+
+
+def default_plugins() -> list[str]:
+    """What the checked-in ``app/plugins_manifest.py`` lists."""
+    return ["app.plugins.telemetry", "app.plugins.telemetry_push"]
+
+
+def extra_platform_events() -> dict[str, object]:
+    """Platform events this build's own modules announce besides ``app.platform_events.catalog``: name -> ``Event``.
+    ``tests/unit/platform_events/test_catalog.py`` checks every emit against both."""
+    return {}
+
+
+def extra_platform_event_fields() -> dict[str, str]:
+    """What the fields of those events mean, where ``catalog.FIELDS`` does not already say: field -> description."""
+    return {}
+
+
+# Catalogued events that no code in this tree announces.
+PLATFORM_EVENTS_NOT_EMITTED_HERE: frozenset[str] = frozenset()
+
+
+def allowed_usage_collection_mentions() -> dict[tuple[str, str], str]:
+    """Lines that still say "telemetry" in a tree built with no plug-in, besides the shared ones in
+    ``tests/unit/plugins/test_stripped_build.py``: (file, text on the line) -> why it stays."""
+    return {}
+
+
 def extension_routers() -> bool:
     """Whether the build mounts routes of its own beside the shared query and entity routers
     (``query_extension_router``, ``entity_extension_router`` in ``app.edition_config``). Here it does not."""
@@ -119,6 +158,12 @@ def permission_edge_delete_exemptions_extra() -> dict[str, str]:
     ``NO_BUMP`` (``path::function`` under ``app/`` -> why it may delete edges there without bumping). Here there are
     none."""
     return {}
+
+
+def http_session_exemptions_extra() -> frozenset[str]:
+    """Modules (paths under ``app/``) that open an aiohttp session without ``aiohttp_tracing``, beside the shared ones
+    ``tests/unit/utils/test_http_client_events.py`` lists: a usage sender's own requests are not usage."""
+    return frozenset()
 
 
 def chat_loop_dirs_extra() -> tuple[str, ...]:
@@ -182,8 +227,8 @@ def golden_contract_patches() -> tuple[tuple[str, object], ...]:
 
 def agent_context_extras(*, owner_key: str) -> dict[str, object]:
     """Fields this build's ``AgentContext`` takes beside the shared ones, for a test that builds one for an agent
-    whose owner is ``owner_key``. Here none."""
-    return {}
+    whose owner is ``owner_key``: the owner, whose live membership in the org gates the skills assigned to the agent."""
+    return {"agent_owner_key": owner_key}
 
 
 # Whether the parsing and extraction services read each requesting org's own settings. Here not: settings belong to the
@@ -239,7 +284,11 @@ def edition_chat_driver() -> None:
 
 def route_config_updates_to_set_config(config_service: object) -> None:
     """For a test that reads a connector's configuration writes off a mocked ``config_service.set_config``: the writes this
-    build makes with ``update_config`` land there too. Here every such write is a ``set_config``."""
+    build makes with ``update_config`` land there too. Here ``update_config`` reads and writes through the mock's
+    ``get_config`` and ``set_config``."""
+    from tests.support.config_double import bridge_cas
+
+    bridge_cas(config_service)
 
 
 def rig_config_nodes_extra() -> dict[str, object]:
@@ -248,10 +297,15 @@ def rig_config_nodes_extra() -> dict[str, object]:
     return {}
 
 
-async def rig_update_config(config: object, key: str, value: object, **_kwargs: object) -> bool:
+async def rig_update_config(config: object, key: str, value: object, *, default: object = None, **_kwargs: object) -> bool:
     """``update_config`` of the rigs' fake configuration service, as this build's ``ConfigurationService.update_config``
-    takes it: here the new value."""
-    return await config.set_config(key, value)  # type: ignore[attr-defined]
+    takes it: here a mutator of the stored value, which may answer ``NO_CHANGE``."""
+    from app.config.configuration_service import NO_CHANGE
+
+    changed = value(await config.get_config(key, default))  # type: ignore[attr-defined, operator]
+    if inspect.isawaitable(changed):
+        changed = await changed
+    return True if changed is NO_CHANGE else await config.set_config(key, changed)  # type: ignore[attr-defined]
 
 
 def rig_unscoped_key(key: str) -> str | None:
@@ -261,8 +315,13 @@ def rig_unscoped_key(key: str) -> str | None:
 
 
 async def compare_and_set_value(store: object, key: str, expected: object, new: object) -> bool:
-    """``new`` under ``key`` only if the stored value still equals ``expected`` (``None``: only if nothing is stored)."""
-    return await store.compare_and_set(key, expected, new)  # type: ignore[attr-defined]
+    """``new`` under ``key`` only if the stored value still equals ``expected`` (``None``: only if nothing is stored). A
+    compare on the decoded value, as ConfigurationService.compare_and_set_config makes it: read the value with the exact
+    bytes it came from, then swap only those bytes (the store's compare-and-set takes the bytes)."""
+    value, raw = await store.get_for_update(key)  # type: ignore[attr-defined]
+    if value != expected:
+        return False
+    return await store.compare_and_set(key, raw, new)  # type: ignore[attr-defined]
 
 
 def raw_llm_readers_extra() -> frozenset[str]:

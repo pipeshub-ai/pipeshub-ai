@@ -24,10 +24,9 @@ from pathlib import Path
 
 import pytest
 
-from db import bootstrap_roles
 from db.locations import extra_locations
 
-from .conftest import EXTENSIONS, VETTED, _drop_roles, run_migrate
+from .conftest import VETTED, fresh_database, run_migrate
 
 PYTHON = Path(__file__).resolve().parents[2] / "python"
 KEY = re.compile(r"^(/services/|/migrations/|state:)")
@@ -54,6 +53,8 @@ NODE_ONLY = ("/services/smtp", "/services/slackBot", "/services/auth/", "/servic
 # the key or the constant that names it. A constant's definition is not a read; a store built at module level around the key is
 # cited by that binding. Reads only; writes are the revision's own allow-lists.
 _META = "re:^/services/connectors/[^/]+/metadataSchemas/"
+_OWN_LEASE = "re:^/services/keyFence/live/[^/]+/indexing-"  # its own lease only (key_fence.lease_key: <fp8>/<service>-<host>-<pid>)
+_PROBE = {_META: "/services/connectors/c1/metadataSchemas/latest", _OWN_LEASE: "/services/keyFence/live/5f5342e2/indexing-h-1"}
 READS = {
     "kv": {
         "/services/aiModels": ("app/embedding_main.py::_local_model_in_use", "config_node_constants.AI_MODELS.value"),         # also utils/llm.py::is_local_cpu_embedding_configured (docling, parsing), extraction/client.py::ExtractionClient._context_length_ceiling
@@ -61,11 +62,13 @@ READS = {
         "/services/aiEndpointCaps": ("app/ai_mode/caps.py::CapsStore.all", "get_config(ENDPOINT_CAPS_KEY"),
         "/services/secretKeys": ("app/api/middlewares/auth.py::isJwtTokenValid", "config_node_constants.SECRET_KEYS.value"),  # parsing and extraction routes; policy_store.py::IdentityPolicyStore.pseudonym_key (pseudonyms)
         "/services/aiGateway/identityPolicy": ("app/services/model_identity/policy_store.py::IdentityPolicyStore._load", "config_node_constants.AI_GATEWAY_IDENTITY_POLICY.value"),  # routes/parsing.py::_parse_file, routes/extraction.py::classify
-        "/services/metricsCollection": ("app/telemetry/pusher.py::MetricsPusher._load_config", "get_config(METRICS_CONFIG_KEY"),  # embedding, docling (pusher bound at start)
+        "/services/metricsCollection": ("app/plugins/telemetry_push/pusher.py::MetricsPusher._load_config", "get_config(METRICS_CONFIG_KEY"),  # embedding, docling (the push plug-in binds the pusher at start; loaded from app/plugins_manifest.py, not imported)
         "/migrations/etcd_to_redis": ("app/config/configuration_service.py::ConfigurationService._start_watch.watch_worker", "_migration_completed(migration_flag_key)"),  # every ConfigurationService
         # parsing and extraction bind the fleet breaker at start (fleet_redis.bind_service_fleet): created if absent, then read
         "/services/indexing/spendGuard/hmacKey": ("app/services/llm_gateway/fleet_breaker.py::load_install_secret", "get_config(INSTALL_HMAC_KEY_PATH"),
         "/services/redis": ("app/config/configuration_service.py::ConfigurationService.get_redis_config", "config_node_constants.REDIS.value"),  # the same: fleet_redis.py::fleet_redis_config
+        # the fleet breaker's key is an encrypted write, and every encrypted write compares the fence (encrypted_store.py)
+        "/services/keyFence": ("app/config/key_fence.py::KeyFence.check", "FENCE_KEY"),
     },
     "indexing": {
         "state:*": ("app/services/pg_state.py::PgState.lock_owner", "fetchval(_GET, LOCK_PREFIX"),
@@ -83,7 +86,7 @@ READS = {
         ),
         "/services/secretKeys": ("app/core/envelope.py::configure_from_config.load", "config_node_constants.SECRET_KEYS.value"),
         "/services/endpoints": ("app/modules/transformers/blob_storage.py::BlobStorage._get_auth_and_config", "config_node_constants.ENDPOINTS.value"),
-        "/services/storage": ("app/modules/transformers/blob_storage.py::BlobStorage._get_auth_and_config", "config_node_constants.STORAGE.value"),
+        "/services/storage": ("app/modules/transformers/blob_storage.py::BlobStorage.storage_type", "config_node_constants.STORAGE.value"),
         "/services/arangodb": ("app/health/health.py::Health.health_check_arango", "config_node_constants.ARANGODB.value"),
         "/services/kafka": ("app/services/messaging/utils.py::MessagingUtils._create_kafka_consumer_config", "config_node_constants.KAFKA.value"),
         "/services/redis": ("app/config/configuration_service.py::ConfigurationService.get_redis_config", "config_node_constants.REDIS.value"),
@@ -96,7 +99,7 @@ READS = {
         "/services/aiEndpointCaps": ("app/ai_mode/caps.py::CapsStore.all", "get_config(ENDPOINT_CAPS_KEY"),
         "/services/aiGateway/identityPolicy": ("app/services/model_identity/policy_store.py::IdentityPolicyStore._load", "config_node_constants.AI_GATEWAY_IDENTITY_POLICY.value"),
         "/services/namedEntities": ("app/modules/named_entities/domain/config.py::load_named_entity_config", "config_node_constants.NAMED_ENTITIES.value"),
-        "/services/metricsCollection": ("app/telemetry/pusher.py::MetricsPusher._load_config", "get_config(METRICS_CONFIG_KEY"),
+        "/services/metricsCollection": ("app/plugins/telemetry_push/pusher.py::MetricsPusher._load_config", "get_config(METRICS_CONFIG_KEY"),
         "/services/platform/settings": ("app/services/featureflag/platform_settings.py::read_platform_feature_flags", "PLATFORM_SETTINGS_KEY"),  # pipeline stages
         "/services/file_types/config": ("app/services/messaging/kafka/handlers/record.py::RecordEventHandler._disabled_file_types", "get_config(file_types.FILE_TYPES_CONFIG_KEY"),  # the record event handler
         "/migrations/kh_listing_state_v1": ("app/services/graph_db/neo4j/neo4j_provider.py::Neo4jProvider._kh_listing_state_ready", "get_config(KH_LISTING_STATE_FLAG"),
@@ -109,6 +112,9 @@ READS = {
         # the record index backfill (app/scripts/record_index_backfill.py, run in indexing's environment): the catalog, and its checkpoints
         "/services/recordIndex/catalog/*": ("app/modules/record_index/stores.py::ConfigCatalogStore.load", "CATALOG_ROOT"),
         "/services/recordIndex/backfill/*": ("app/modules/record_index/stores.py::ConfigCheckpointStore.load", "self._key(org_id, connector_id)"),
+        # the key fence: compared on every encrypted write (encrypted_store.py); its own lease kept at start (boot_keys.py), an upsert
+        "/services/keyFence": ("app/config/key_fence.py::KeyFence.check", "FENCE_KEY"),
+        _OWN_LEASE: ("app/config/key_fence.py::write_lease", "lease_key(fp, instance)"),
         # points repair (indexing_main.py runs it per org): its cursor, read and written (platform_0018), and whether the org's erase was asked for
         "/services/indexing/pointsRepair/*": ("app/modules/indexing/points_repair.py::repair_completed_without_points", "get_config(state_key(org_id)"),
         "/services/janitor/orgPurge/requested/*": ("app/services/principal_lifecycle/purge_results.py::org_purge_requested", "get_config(org_requested_key(org_id)"),
@@ -156,6 +162,8 @@ _COMMON_NOT_READ = {
 }
 NOT_READ = {
     "indexing": {**_COMMON_NOT_READ,
+                 "/services/keyFence/live/*": "other processes' leases: read by the recover command (the Node API's login); "
+                                              "indexing writes its own (READS)",
                  "/services/platform/*": "only settings (READS) and the rollout membership (READS) under it are read",
                  "/services/scopeFields*": "the keys under /services/scopeFields/ are in READS",
                  "/services/recordIndex/catalog": "the root of the catalog's keys: the keys under it are in READS",
@@ -175,6 +183,8 @@ NOT_READ = {
            "/services/kafka": _ENVFB, "/services/qdrant": _ENVFB, "/services/opensearch": _ENVFB,
            "/services/redis-vector": _ENVFB, "/services/pgvector": "the pgvector store: indexing and query",
            "/services/file_types/config": "file-type settings: read by indexing's record event handler only (record.py::RecordEventHandler._disabled_file_types)",
+           "/services/keyFence/live/*": "leases: kept by the services boot_keys.boot_guard starts (connectors, query, indexing mains); "
+                                        "the kv services compare the fence (READS) and keep none",
            "/services/indexing/spendGuard": "the pause caps of stage jobs: read by the indexing pipeline's pause judge only (modules/pipeline/runtime.py::build_pipeline_runtime)",
            "/services/indexing/parseAdmission": "the class admission's numbers: only indexing_main.py::lifespan attaches the store; elsewhere "
                                                 "the wiring's LiveAdmissionConfig(None) reads no key (parse_engine/wiring.py::_Registry)"},
@@ -420,12 +430,7 @@ def test_every_reachable_key_is_classified_as_read_or_not_read(role):
 def matrix(cluster):
     """A database at the heads; yields may(role, key): may that role read the key in enforce."""
     name = "t_kv_access_map"
-    with cluster.admin() as a:
-        a.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
-        _drop_roles(a)
-        a.execute(f"CREATE DATABASE {name}")
-    with cluster.admin(name) as a:
-        bootstrap_roles.bootstrap(a, VETTED, extensions=EXTENSIONS)
+    fresh_database(cluster, name, VETTED)
     assert run_migrate(cluster.url(name, "pipeshub_migrate")).returncode == 0
     with cluster.admin(name) as a:
         def may(role: str, key: str, write: bool = False) -> bool:
@@ -443,7 +448,7 @@ def matrix(cluster):
 @pytest.mark.parametrize("role", sorted(READS))
 def test_the_role_can_read_every_key_it_reads(matrix, role):
     """Under-grant, against the matrix: every READS entry is readable in enforce (a prefix through a key under it)."""
-    probe = {e: (e[:-1] + "x" if e.endswith("*") else ("/services/connectors/c1/metadataSchemas/latest" if e == _META else e)) for e in READS[role]}
+    probe = {e: (e[:-1] + "x" if e.endswith("*") else _PROBE.get(e, e)) for e in READS[role]}
     assert [e for e, k in probe.items() if not matrix(role, k)] == []
 
 

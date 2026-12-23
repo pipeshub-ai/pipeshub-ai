@@ -2,6 +2,10 @@ import type {
   IAppliedFilterNode,
   IAppliedFilters,
 } from '../types/conversation.interfaces';
+import {
+  TURN_DATE_KEYS,
+  turnDatesOf,
+} from '../../../libs/validators/turn-dates';
 
 const SCOPE_KEYS = [
   'apps',
@@ -31,6 +35,44 @@ export const registerScopeFiltersView = (
   return previous;
 };
 
+/** The filter keys that select below app level: the only keys whose ids a project search can carry. */
+export type ProjectSearchSelectionKey =
+  'recordGroups' | 'records' | 'recordsExact';
+
+/** Per selection key, the ids a search run inside a project keeps though the project does not list them. */
+export type ProjectSearchCarriedIds = (
+  filters: Record<string, unknown>,
+) => Partial<Record<ProjectSearchSelectionKey, readonly string[]>>;
+
+let projectSearchCarriedIds: ProjectSearchCarriedIds = () => ({});
+
+/**
+ * Lets an edition keep, on a search run inside a project, ids it added to `filters` for its own search; every other
+ * id the project does not list is dropped. The search route sends no project bound, so name only ids that the search
+ * service removes from the selection before retrieval: an id named here that is a record id would reach past the
+ * project. By default none are kept. Returns the function it replaces.
+ */
+export const registerProjectSearchCarriedIds = (
+  carried: ProjectSearchCarriedIds,
+): ProjectSearchCarriedIds => {
+  const previous = projectSearchCarriedIds;
+  projectSearchCarriedIds = carried;
+  return previous;
+};
+
+/** The ids a project search keeps unlisted (see `registerProjectSearchCarriedIds`), read from a copy the function cannot change. */
+export const projectSearchCarriedIdsOf = (
+  filters: Record<string, unknown>,
+): Partial<Record<ProjectSearchSelectionKey, readonly string[]>> =>
+  projectSearchCarriedIds(
+    Object.fromEntries(
+      Object.entries(filters).map(([key, value]) => [
+        key,
+        Array.isArray(value) ? (value as unknown[]).slice() : value,
+      ]),
+    ),
+  );
+
 /**
  * `filters` as its caller chose them: without the ids a build added for its own search (see `registerScopeFiltersView`).
  * A view claims only ids its build's own search reads and removes before the retrieval scope is built: the ids stay in
@@ -51,15 +93,36 @@ export const chosenFiltersOf = (
 export const storedScopeOf = (body: {
   appliedFilters?: IAppliedFilters;
   filters?: unknown;
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
 }): IAppliedFilters | undefined => {
-  if (body.appliedFilters) return body.appliedFilters;
+  // The date bounds stored are the ones the turn ran with (its own fields), whatever the chips said: a replay
+  // must not show a bound the search never held to, nor lose one it did.
+  const dates = turnDatesOf(body);
+  const hasDates = Object.keys(dates).length > 0;
+  const sent = body.appliedFilters;
+  if (sent) {
+    if (!hasDates && !TURN_DATE_KEYS.some((key) => sent[key] !== undefined)) {
+      return sent;
+    }
+    const {
+      createdAfter: _createdAfter,
+      createdBefore: _createdBefore,
+      modifiedAfter: _modifiedAfter,
+      modifiedBefore: _modifiedBefore,
+      ...rest
+    } = sent;
+    return { ...rest, ...dates };
+  }
   const filters = body.filters;
   if (
     filters === null ||
     typeof filters !== 'object' ||
     Array.isArray(filters)
   ) {
-    return undefined;
+    return hasDates ? { ...dates } : undefined;
   }
   const chosen = scopeFiltersView(filters as Record<string, unknown>);
   const scope: IAppliedFilters = {};
@@ -73,17 +136,26 @@ export const storedScopeOf = (body: {
       .filter((id): id is string => typeof id === 'string' && id !== '')
       .map((id): IAppliedFilterNode => ({ id }));
   }
-  return narrowed ? scope : undefined;
+  Object.assign(scope, dates);
+  return narrowed || hasDates ? scope : undefined;
 };
 
 /** `{ appliedFilters }` for a durable run's question, or nothing when it ran without a scope (see `storedScopeOf`). */
 export const appliedScopeOf = (input: {
   appliedFilters?: Record<string, unknown>;
   filters?: unknown;
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
 }): { appliedFilters?: Record<string, unknown> } => {
   const scope = storedScopeOf({
     appliedFilters: input.appliedFilters,
     filters: input.filters,
+    createdAfter: input.createdAfter,
+    createdBefore: input.createdBefore,
+    modifiedAfter: input.modifiedAfter,
+    modifiedBefore: input.modifiedBefore,
   });
   return scope === undefined
     ? {}

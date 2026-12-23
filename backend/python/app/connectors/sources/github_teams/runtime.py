@@ -34,7 +34,9 @@ from app.connectors.core.base.token_service.oauth_service import (
 from app.connectors.core.sync.run_context import get_run_sync_id, note_backoff_wait
 from app.connectors.core.sync.sync_progress import report_throttled
 from app.sources.client.github.github import GitHubResponse
+from app.utils import error_class
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import classify_error
 
 from .common.utils import listing_payload
@@ -275,6 +277,8 @@ class RuntimeHelper:
                 self.logger.debug("Updating GitHub client with refreshed OAuth token")
                 self._apply_access_token_to_clients(fresh_token)
             return True
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.warning("Could not refresh GitHub token: %s", e)
             return False
@@ -349,6 +353,8 @@ class RuntimeHelper:
                 return RefreshOutcome.CLIENT_REJECTED
             self._cannot_refresh = "GitHub also rejected the refresh token"
             return RefreshOutcome.REJECTED
+        except SecretUnavailable:
+            raise
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
             return RefreshOutcome.UNAVAILABLE
@@ -412,7 +418,7 @@ class RuntimeHelper:
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError:
-            self.logger.error(
+            self.logger.warning(
                 "GitHub op %s exceeded %.0fs wall-clock budget; returning success=False.",
                 label,
                 budget,
@@ -428,7 +434,7 @@ class RuntimeHelper:
             # Data-source methods normally convert exceptions to success=False,
             # but anything raised outside that try (or by a non-data-source op)
             # would otherwise unwind past callers' `if not res.success` fallbacks.
-            self.logger.error("GitHub op %s raised %s: %s", label, type(e).__name__, e, exc_info=True)
+            error_class.log_skipped_failure(self.logger, "github.op_failed", e, op=label)
             return GitHubResponse(
                 success=False,
                 data=None,

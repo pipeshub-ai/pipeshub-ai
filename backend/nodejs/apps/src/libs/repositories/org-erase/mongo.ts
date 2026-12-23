@@ -30,11 +30,11 @@ const SHARED: Readonly<Record<string, Record<string, unknown>>> = {
 };
 
 /**
- * Outbox rows are keyed `user:<org>:<user>`, `org:<org>` or, for the control plane's changes, `cp:<org>`; anchored so
- * no other organisation matches.
+ * Outbox rows are keyed `user:<org>:<user>`, `org:<org>`, for the control plane's changes `cp:<org>`, or for a
+ * conversation's change rows `conversation:<org>:<session>`; anchored so no other organisation matches.
  */
 const outboxFilter = (orgId: string): Record<string, unknown> => ({
-  orderingKey: { $regex: `^(org|user|cp):${orgId}(:|$)` },
+  orderingKey: { $regex: `^(org|user|cp|conversation):${orgId}(:|$)` },
 });
 
 /**
@@ -333,14 +333,14 @@ export class MongoOrgEraseRepository implements OrgEraseRepository {
     note(
       'outbox',
       await deleteBatched(
-        // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- the compile without telemetry needs it
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- the compile without the optional plug-ins needs it
         OutboxEvent as unknown as AnyModel,
         outboxFilter(orgId),
       ),
     );
     note(
       'oauthAgentRegistrationClaimed',
-      // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- the compile without telemetry needs it
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- the compile without the optional plug-ins needs it
       await deleteBatched(OAuthAgentRegistration as unknown as AnyModel, {
         claimedOrgId: orgId,
       }),

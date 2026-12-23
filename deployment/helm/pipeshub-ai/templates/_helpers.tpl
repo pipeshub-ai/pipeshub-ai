@@ -2176,6 +2176,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: TELEMETRY_COLLECTION_FLAG
               value: {{ .Values.telemetry.collection.enabled | quote }}
 {{- end }}
+{{- if ne (toString (.Values.updateCheck).enabled) "" }}
+            - name: UPDATE_CHECK
+              value: {{ .Values.updateCheck.enabled | quote }}
+{{- end }}
             {{- if ne (toString .Values.config.maxConcurrentParsing) "" }}
             - name: MAX_CONCURRENT_PARSING
               value: {{ .Values.config.maxConcurrentParsing | quote }}
@@ -2317,10 +2321,15 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.codeEdgeBuildMaxConcurrent | quote }}
             - name: CODE_EDGE_BUILD_MAX_PER_ORG
               value: {{ .Values.config.codeEdgeBuildMaxPerOrg | quote }}
-            - name: CODE_EDGE_BUILD_MAX_BLOCKS
-              value: {{ .Values.config.codeEdgeBuildMaxBlocks | quote }}
             - name: CODE_EDGE_BUILD_CHUNK_FILES
               value: {{ .Values.config.codeEdgeBuildChunkFiles | quote }}
+            - name: CODE_GRAPH_SCRATCH_DIR
+              value: {{ if (include "pipeshub-ai.codeGraphScratchSize" . | trim) }}"/data/code-graph-scratch"{{ else }}{{ .Values.config.codeGraphScratchDir | quote }}{{ end }}
+            {{- if include "pipeshub-ai.codeGraphScratchSize" . | trim }}
+            # The volume's own limit: the node evicts the pod at it, and the pod cannot see it as free space, so the build admits against it.
+            - name: CODE_GRAPH_SCRATCH_LIMIT
+              value: {{ include "pipeshub-ai.codeGraphScratchSize" . | trim | quote }}
+            {{- end }}
             - name: CODE_EDGE_BUILD_MAX_FAILURES
               value: {{ .Values.config.codeEdgeBuildMaxFailures | quote }}
             - name: CODE_GRAPH_ENABLED
@@ -2394,6 +2403,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             {{- if ne (toString .Values.config.embeddingBatchConcurrency) "" }}
             - name: EMBEDDING_BATCH_CONCURRENCY
               value: {{ .Values.config.embeddingBatchConcurrency | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.indexingLlmMaxConcurrency) "" }}
+            - name: INDEXING_LLM_MAX_CONCURRENCY
+              value: {{ .Values.config.indexingLlmMaxConcurrency | quote }}
             {{- end }}
             {{- if ne (toString .Values.config.maxConcurrentIndexingLlmCalls) "" }}
             - name: MAX_CONCURRENT_INDEXING_LLM_CALLS
@@ -2682,6 +2695,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                   "VECTOR_INDEXING_CONCURRENCY" $vdb.indexingConcurrency
                   "VECTOR_SEARCH_CONCURRENCY" $vdb.searchConcurrency
                   "VECTOR_SLOW_CALL_SECONDS" $vdb.slowCallSeconds
+                  "VECTOR_SLOW_SEARCH_MS" $vdb.slowSearchMs
+                  "VECTOR_SLOW_WRITE_MS" $vdb.slowWriteMs
                   "QDRANT_OVERSAMPLING" $vdb.qdrantOversampling
                   "QDRANT_WAL_CAPACITY_MB" $vdb.qdrantWalCapacityMb
                   "QDRANT_MAX_SEGMENT_SIZE_KB" $vdb.qdrantMaxSegmentSizeKb
@@ -2738,6 +2753,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ (.Values.dataExplorer).enabled | default false | quote }}
             - name: DATA_EXPLORER_SESSION_MAX_MINUTES
               value: {{ (.Values.dataExplorer).sessionMaxMinutes | default 120 | quote }}
+            - name: KB_DIRECT_DOWNLOAD_ENABLED
+              value: {{ (.Values.kbDirectDownload).enabled | default false | quote }}
 {{- end }}
 
 {{/*
@@ -2803,6 +2820,42 @@ The limit is a Kubernetes quantity (a plain number, a decimal or binary suffix, 
 {{- if and (hasKey $env $key) (ne (toString (get $env $key)) "") (not (regexMatch (include "pipeshub-ai.neo4jSizePattern" .) (toString (get $env $key)))) -}}
 {{- fail (printf "neo4j.env.%s %q is not a size Neo4j accepts (digits and k, m, g or t, optionally with iB or B: 2g, 1536m, 2GiB)" $key (toString (get $env $key))) -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The size limit of the code graph's scratch volume, or "" when none is asked for. `codeGraph.scratch.size` (a Kubernetes
+quantity) wins; else blocks x 3,250 bytes rounded up to Gi. Anything that is not a quantity or a whole number of blocks fails
+the render with a message that says which value.
+*/}}
+{{- define "pipeshub-ai.codeGraphScratchSize" -}}
+{{- $scratch := (.Values.codeGraph).scratch | default dict -}}
+{{- $size := toString ($scratch.size | default "") -}}
+{{- if $size -}}
+{{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$" $size) -}}
+{{- fail (printf "codeGraph.scratch.size %q is not a Kubernetes quantity (for example 20Gi, 500Mi, 1Ti, 10G; Kubernetes spells kilo with a lowercase k)" $size) -}}
+{{- end -}}
+{{- $size -}}
+{{- else -}}
+{{- $raw := $scratch.maxBlocks | default 0 -}}
+{{- if not (or (kindIs "string" $raw) (kindIs "float64" $raw) (kindIs "int" $raw) (kindIs "int64" $raw)) -}}
+{{- fail (printf "codeGraph.scratch.maxBlocks %v must be a whole number of blocks, not a %s" $raw (kindOf $raw)) -}}
+{{- end -}}
+{{- if kindIs "string" $raw -}}
+{{- /* a value given with --set arrives as a json.Number on Helm 3.18: a string by kind, not by type, so it is made one first */ -}}
+{{- $text := toString $raw -}}
+{{- if not (regexMatch "^[0-9]+$" $text) -}}
+{{- fail (printf "codeGraph.scratch.maxBlocks %q must be a whole number of blocks" $text) -}}
+{{- end -}}
+{{- /* decimal, whatever the leading zeros: int64 reads 0800000 as an invalid octal number and gives 0 */ -}}
+{{- $raw = int64 (regexReplaceAll "^0+(.)" $text "${1}") -}}
+{{- end -}}
+{{- if or (lt (float64 $raw) (float64 0)) (ne (float64 $raw) (floor (float64 $raw))) -}}
+{{- fail (printf "codeGraph.scratch.maxBlocks %v must be a whole number of blocks" $raw) -}}
+{{- end -}}
+{{- if gt (int64 $raw) 0 -}}
+{{- printf "%dGi" (div (add (mul (int64 $raw) 3250) 1073741823) 1073741824) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -2951,4 +3004,32 @@ does not fit. Takes: opts, limit (a Kubernetes memory quantity), what (for the e
 - name: KAFKA_HEAP_OPTS
   value: "-Xmx{{ div $mib 2 }}m -Xms{{ div $mib 2 }}m"
 {{- end }}
+{{- end -}}
+
+{{/*
+The app's own drain on stop, in seconds: max(40, shutdownTaskTimeout + 20) + 20, the stop sequence of process_monitor.sh.
+shutdownTaskTimeout is read as the monitor reads SHUTDOWN_TASK_TIMEOUT (a float: sign, decimal point, exponent, "_" between
+digits, surrounding ASCII blanks, cut to whole seconds); anything else, or a negative value, is its 20 s default.
+*/}}
+{{- define "pipeshub-ai.appDrainSeconds" -}}
+{{- $t := trimAll " \t\n\r\f\v" (toString .Values.config.shutdownTaskTimeout) -}}
+{{- $d := "[0-9](_?[0-9])*" -}}
+{{- $s := 20 -}}
+{{- if regexMatch (printf "^[+-]?(%s([.](%s)?)?|[.]%s)([eE][+-]?%s)?$" $d $d $d $d) $t -}}
+{{- $f := float64 (replace "_" "" $t) -}}
+{{- if and (ge $f 0.0) (le $f 1e9) -}}{{- $s = int $f -}}{{- else if gt $f 1e9 -}}{{- $s = 1000000000 -}}{{- end -}}
+{{- end -}}
+{{- add (max 40 (add $s 20)) 20 -}}
+{{- end -}}
+
+{{/*
+The app's preStop sleep: preStopSleepSeconds, cut to what the grace period leaves after the app's own drain
+(pipeshub-ai.appDrainSeconds). A values file that keeps an explicit terminationGracePeriodSeconds from an earlier release
+therefore still renders, with the sleep shortened (0 when nothing is left), so the drain is never cut short by the sleep.
+NOTES says when it was shortened.
+*/}}
+{{- define "pipeshub-ai.preStopSleep" -}}
+{{- $drain := include "pipeshub-ai.appDrainSeconds" . | int -}}
+{{- $room := sub (int .Values.terminationGracePeriodSeconds) $drain -}}
+{{- max 0 (min (int .Values.preStopSleepSeconds) $room) -}}
 {{- end -}}

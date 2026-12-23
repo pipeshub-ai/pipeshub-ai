@@ -253,7 +253,7 @@ jobs:
       matrix:
         # Must list exactly the shards in scripts/unit_shards.py, in its order;
         # scripts/test_unit_shards.py checks this.
-        shard: [connectors-a, api, connectors-ms, connectors-b, connectors-c, messaging, sharepoint, agents, pipeline, services, gateway, governor, modules, harness, harness-contracts, core]
+        shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, git-hosts, messaging, sharepoint, agents, pipeline, services, gateway, governor, modules, harness, harness-contracts, core]
 
     steps:
       - name: Checkout code
@@ -412,6 +412,13 @@ jobs:
           # run here. It also brings pytest-xdist and pytest-cov.
           requirements/install.sh dev --project . --editable
 
+      # The legacy skew test (CPD10-83) loads the agent route of the last release before the resolved-turn header from
+      # git; the shallow checkout has no tags. It fails, never skips, without them.
+      # From the public repo by URL, not origin: a copy of this workflow in a repo without the tag (a fork) still works.
+      - name: Fetch the release the legacy skew test loads
+        if: ${{ matrix.shard == 'harness' }}
+        run: git fetch --no-tags --depth=1 https://github.com/pipeshub-ai/pipeshub-ai.git +refs/tags/v1.3.0:refs/tags/v1.3.0
+
       - name: Check whether this shard runs the BM25 golden test
         id: bm25
         working-directory: backend/python
@@ -507,18 +514,20 @@ jobs:
           pip install --require-hashes --no-deps -r requirements-test.lock
           pytest -p no:cacheprovider tests/test_kv_access_map.py -m "not postgres" --timeout=300 -q
 
-      # The real odt and rtf conversions, and the chat .ppt conversions, run again with a report of their
-      # own, so a LibreOffice the runner lost fails the build instead of skipping them.
+      # The real odt and rtf conversions, the chat .ppt conversions and the slide-to-PDF-page check run again
+      # with a report of their own, so a LibreOffice the runner lost fails the build instead of skipping them.
       - name: LibreOffice conversion suite ran in full
         if: ${{ matrix.shard == 'modules' }}
         working-directory: backend/python
         run: |
           pytest -p no:cacheprovider tests/unit/modules/parsers/real_files/test_realfile_libreoffice_types.py \
             tests/unit/modules/parsers/real_files/test_chat_ppt.py \
+            tests/unit/modules/parsers/real_files/test_pptx_slide_numbers.py \
             --timeout=300 --junitxml=junit-libreoffice.xml
           python3 ../../scripts/assert_no_skips.py junit-libreoffice.xml --min-tests 1 \
             --expect-suite 'tests.unit.modules.parsers.real_files.test_realfile_libreoffice_types=15' \
-            --expect-suite 'tests.unit.modules.parsers.real_files.test_chat_ppt=13'
+            --expect-suite 'tests.unit.modules.parsers.real_files.test_chat_ppt=13' \
+            --expect-suite 'tests.unit.modules.parsers.real_files.test_pptx_slide_numbers=3'
 
       # upload-artifact skips dotfiles unless told otherwise, and every coverage
       # data file is one. Not named python-coverage-report-*: weekly-coverage.yml
@@ -1010,6 +1019,9 @@ jobs:
           REDIS_MODE: cluster
           REDIS_CLUSTER_ENDPOINTS: 127.0.0.1:17000,127.0.0.1:17001,127.0.0.1:17002
           TS_NODE_PROJECT: tsconfig.test.json
+          # One process loads every spec (the parallel jobs split them over workers), and its peak is close to
+          # V8's default heap on the runner: the run died at "heap out of memory" near 3.9 GB. The runner has 16 GB.
+          NODE_OPTIONS: --max-old-space-size=8192
         run: npx mocha --no-parallel
 
       - name: Dump Redis Cluster logs

@@ -68,6 +68,7 @@ export function OverviewTab({
   const closeInstancePanel = useConnectorsStore((s) => s.closeInstancePanel);
   const openPanel = useConnectorsStore((s) => s.openPanel);
   const setPanelActiveTab = useConnectorsStore((s) => s.setPanelActiveTab);
+  const instanceConfigs = useConnectorsStore((s) => s.instanceConfigs);
   const setLocalSyncStatus = useConnectorsStore((s) => s.setLocalSyncStatus);
   const addToast = useToastStore((s) => s.addToast);
   const bumpCatalogRefresh = useConnectorsStore((s) => s.bumpCatalogRefresh);
@@ -80,7 +81,10 @@ export function OverviewTab({
   const [isStopBusy, setIsStopBusy] = useState(false);
   const isAdmin = useUserStore(selectIsAdmin);
   const accessCheckKeys = useAccessCheckKeys(instance);
-  const showConnectedUsers = useShowConnectedUsers(instance, connectorConfig);
+  const showConnectedUsers = useShowConnectedUsers(
+    instance,
+    connectorConfig ?? (instance._key ? instanceConfigs[instance._key] : undefined),
+  );
 
   // The panel outlives the run, so a stop the backend could not complete
   // synchronously would otherwise leave this stuck and block the next stop.
@@ -357,14 +361,8 @@ export function OverviewTab({
         }
       />
 
-      {/* keyed by connector: its save feedback and any save still in flight belong to that connector alone */}
-      <PermissionFreshness
-        key={instance._key}
-        instance={instance}
-        onSyncNow={instance.isActive && !syncRunning ? handleOverviewResync : undefined}
-        syncBusy={isHeaderSyncBusy}
-        showProblems={false}
-      />
+      {/* Only when permissions need someone; renders nothing otherwise. */}
+      <PermissionFreshness key={instance._key} instance={instance} />
       {showConnectedUsers && instance._key ? (
         <ConnectedUsers connectorId={instance._key} container={nestedModalHost} />
       ) : null}

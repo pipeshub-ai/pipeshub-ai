@@ -2,7 +2,7 @@
 
 Playwright's Python client runs a bundled Node process (the driver) and the
 browser is a child of it. The driver inherits ``NODE_OPTIONS``. Platforms that
-auto-instrument Node pods (for example the OpenTelemetry operator) set
+auto-instrument Node pods (for example a tracing operator) set
 ``NODE_OPTIONS=--require <agent hook>``. The hook is meant for the app's own
 Node process; loaded into the driver it never finishes starting, so
 ``launch()`` hangs.
@@ -88,6 +88,33 @@ def clean_driver_env(env: Mapping[str, str]) -> dict[str, str]:
     return cleaned
 
 
+# Playwright 1.65 renamed ``_impl/_transport.py`` to ``_impl/transport.py``; older releases (and patchright
+# so far) still use the underscore name. The module that launches the driver is whichever one exists.
+_TRANSPORT_MODULES = ("transport", "_transport")
+
+
+def driver_transport_module(engine: str = "playwright") -> ModuleType:
+    """The ``engine`` module that builds the driver's env and starts it (the one that binds ``get_driver_env``).
+
+    Raises ``ImportError`` if no known layout has it, so a new layout fails loudly instead of leaving the
+    NODE_OPTIONS hang unfixed.
+    """
+    import importlib
+    import importlib.util
+
+    for name in _TRANSPORT_MODULES:
+        qualified = f"{engine}._impl.{name}"
+        try:
+            found = importlib.util.find_spec(qualified)
+        except ModuleNotFoundError:
+            found = None
+        if found is not None:
+            return importlib.import_module(qualified)
+    raise ImportError(
+        f"{engine}._impl has none of {_TRANSPORT_MODULES}; the NODE_OPTIONS fix cannot find the driver launcher"
+    )
+
+
 def install_clean_driver_env(engine: str = "playwright") -> None:
     """Make every driver ``engine`` starts in this process use a cleaned env. Idempotent per engine.
 
@@ -98,14 +125,12 @@ def install_clean_driver_env(engine: str = "playwright") -> None:
     """
     if engine not in _ENGINES:
         raise ValueError(f"unknown browser engine {engine!r}; expected one of {_ENGINES}")
-    import importlib
-
     with _lock:
-        _wrap(importlib.import_module(f"{engine}._impl._transport"))
+        _wrap(driver_transport_module(engine))
 
 
 def _wrap(transport: ModuleType) -> None:
-    original = transport.get_driver_env
+    original = transport.get_driver_env  # AttributeError (loud) if the engine dropped the hook point
     if getattr(original, "_cleans_node_options", False):
         return
 

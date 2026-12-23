@@ -24,6 +24,7 @@ from app.connectors.core.base.connector.source_user_listing import (
     Presence,
     SourceUserListing,
 )
+from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     ConfluenceConnector,
 )
@@ -1100,10 +1101,16 @@ class TestConfluenceDataCenter:
             _user_listing=None,
         )
 
+    @staticmethod
+    async def _read_and_register(conn: MagicMock) -> None:
+        """As run_sync does: the account is read before the users, and registered after them."""
+        account = await ConfluenceDataCenterConnector._read_own_account(conn)
+        await ConfluenceDataCenterConnector._register_authenticated_identity(conn, account)
+
     async def test_registers_the_current_user_by_user_key(self) -> None:
         conn = self._conn(_json_response(200, {"userKey": "8a7f808a", "email": "dev@corp.com"}))
 
-        await ConfluenceDataCenterConnector._register_authenticated_identity(conn)
+        await self._read_and_register(conn)
 
         assert _registered(conn) == ("dev@corp.com", "8a7f808a")
 
@@ -1113,10 +1120,35 @@ class TestConfluenceDataCenter:
             _json_response(200, {"email": " dev@corp.com "}),
         )
 
-        await ConfluenceDataCenterConnector._register_authenticated_identity(conn)
+        await self._read_and_register(conn)
 
         conn._get_fresh_datasource.return_value.get_user_v1.assert_awaited_once_with(username="dev")
         assert _registered(conn) == ("dev@corp.com", "8a7f808a")
+
+    @pytest.mark.parametrize("detail_status", [500, 503, None], ids=["500", "503", "no_answer"])
+    async def test_a_profile_read_that_failed_registers_nothing(self, detail_status: int | None) -> None:
+        """/user/current names the account but not its email; the profile call that carries it did not answer.
+        The email is unknown, not hidden: no id is passed, so the link stays as it is. The key /user/current
+        returned is still this run's account, which the user sync exempts and checks against."""
+        conn = self._conn(
+            _json_response(200, {"userKey": "8a7f808a", "username": "dev"}),
+            _json_response(detail_status, {}) if detail_status else None,
+        )
+
+        await self._read_and_register(conn)
+
+        conn.register_authenticated_source_user.assert_not_awaited()
+        assert conn._authenticated_source_user_id == "8a7f808a"
+
+    async def test_a_profile_that_shows_no_email_registers_the_account_without_one(self) -> None:
+        conn = self._conn(
+            _json_response(200, {"userKey": "8a7f808a", "username": "dev"}),
+            _json_response(200, {"name": "dev"}),
+        )
+
+        await self._read_and_register(conn)
+
+        assert _registered(conn) == (None, "8a7f808a")
 
     @pytest.mark.parametrize("failure", ["refused", "raises"])
     async def test_a_failed_identity_read_still_removes_a_link_the_listing_rules_out(self, failure: str) -> None:
@@ -1125,9 +1157,11 @@ class TestConfluenceDataCenter:
             conn._get_fresh_datasource.return_value.get_current_user_v1.side_effect = OSError("reset")
         conn.drop_authenticator_link_if_listed = AsyncMock()
         conn._user_listing = _cut("dev@corp.com")
+        conn._authenticated_source_user_id = "last-runs-account"
 
-        await ConfluenceDataCenterConnector._register_authenticated_identity(conn)
+        await self._read_and_register(conn)
 
+        assert conn._authenticated_source_user_id is None, "an unread account is not the last run's"
         conn.register_authenticated_source_user.assert_not_awaited()
         conn.drop_authenticator_link_if_listed.assert_awaited_once()
         (listing,) = conn.drop_authenticator_link_if_listed.await_args.args
@@ -1259,11 +1293,15 @@ class TestJiraCloudSyncOrder:
             _deactivated_account_ids=set(), _shown_inactive_ids=set(), _user_listing=None,
             _user_read_unfinished=False, _listed_account_ids={"acc-1"},
         )
-        conn._expire_org_gate = step("gate")
+        conn.scope = ConnectorScope.TEAM.value
         conn.drop_authenticator_link_if_listed = step("drop")
         conn.data_entities_processor = MagicMock(
             get_all_active_users=step("active", active_users), on_new_app_users=step("write"),
+            get_app_user_links=AsyncMock(return_value=[]),
+            withdraw_team_app_edge=step("gate"),
         )
+        conn._stored_app_users = []
+        conn._link_app_users = partial(JiraConnector._link_app_users, conn)
         self.listing = _creator_listing("creator@corp.com")
 
         async def fetch(**_: object) -> list:
@@ -1279,6 +1317,9 @@ class TestJiraCloudSyncOrder:
         conn._unlicensed_ids = MagicMock(return_value=set())
         conn._note_newly_listed = step("noted", set())
         conn._withdraw_ineligible_app_users = step("withdraw")
+        # The link step decides to link (its other outcomes are cases of their own): it registers the account with this sync's listing.
+        conn._link_authenticated_account = partial(JiraConnector._link_authenticated_account, conn)
+        conn._authenticated_link = MagicMock(return_value="link")
         conn.register_authenticated_source_user = step("register", error=_AtlassianStop())
         return conn
 
@@ -1300,7 +1341,7 @@ class TestJiraCloudSyncOrder:
     async def test_the_removal_pass_runs_before_the_org_gate_that_can_raise(self) -> None:
         order: list[str] = []
         conn = self._conn(order, active_users=[MagicMock()])
-        conn._expire_org_gate = AsyncMock(side_effect=RuntimeError("gate read failed"))
+        conn.data_entities_processor.withdraw_team_app_edge = AsyncMock(side_effect=RuntimeError("gate write failed"))
 
         with pytest.raises(RuntimeError):
             await self._run(conn)
@@ -1388,14 +1429,22 @@ class TestJiraDataCenterSyncOrder:
         step = _steps(order)
         conn = _connector(
             JiraDataCenterConnector, data_source=MagicMock(), config_service=MagicMock(), _user_listing=None,
-            _user_read_unfinished=False, _listed_user_keys={"key-1"},
+            _user_read_unfinished=False, _listed_user_keys={"key-1"}, _seen_user_keys={"key-1"},
         )
         conn.drop_authenticator_link_if_listed = step("drop")
         conn._read_own_account = step("own", ("admin@corp.com", "key-admin"))
         conn._read_server_version = step("version")
         conn.data_entities_processor = MagicMock(
             get_all_active_users=step("active", active_users), on_new_app_users=step("write"),
+            get_app_user_links=AsyncMock(return_value=[]),
         )
+        conn._stored_app_users = []
+        conn._link_app_users = partial(JiraDataCenterConnector._link_app_users, conn)
+        conn._without_unproven_handovers = partial(JiraDataCenterConnector._without_unproven_handovers, conn)
+        conn._handovers = partial(JiraDataCenterConnector._handovers, conn)
+        conn._by_address = JiraDataCenterConnector._by_address
+        conn._user_read_complete = partial(JiraDataCenterConnector._user_read_complete, conn)
+        conn._left_addresses = partial(JiraDataCenterConnector._left_addresses, conn)
         self.listing = _creator_listing("creator@corp.com")
 
         async def fetch() -> list:
@@ -1632,7 +1681,9 @@ class TestConfluenceCloudUserListing:
             ConfluenceConnector, _held_back_users=[], _user_listing=None,
             _account_statuses_known=True, _inactive_account_ids=inactive or set(),
         )
+        conn.data_entities_processor = MagicMock(get_app_user_links=AsyncMock(return_value=[]))
         conn._get_fresh_datasource = AsyncMock(return_value=datasource)
+        conn._read_site_listing = partial(ConfluenceConnector._read_site_listing, conn)
         conn._note_problem = MagicMock()
         conn._save_app_users = AsyncMock()
         conn._withdraw_users_gone_from_source = AsyncMock()
@@ -1871,6 +1922,7 @@ class TestConfluenceDataCenterSyncOrder:
         conn.data_entities_processor = MagicMock(org_id="org")
         conn.drop_authenticator_link_if_listed = step("drop")
         conn._open_audit_window = step("audit")
+        conn._read_own_account = step("account")
         conn._sync_users = step("users")
         conn._register_authenticated_identity = step("register", error=_AtlassianStop())
         return conn
@@ -1886,7 +1938,8 @@ class TestConfluenceDataCenterSyncOrder:
             await ConfluenceDataCenterConnector.run_sync(conn)
 
         # The audit window opens before any page is read, so a restriction changed during the sync is read after it.
-        assert order == ["drop", "audit", "users", "register"]
+        # The account is read before the users, whose "Can use" check and withdrawal need this run's account.
+        assert order == ["drop", "audit", "account", "users", "register"]
 
     async def test_a_listing_left_by_an_earlier_run_is_reset_before_the_listing(self) -> None:
         conn = self._conn([])
@@ -1903,21 +1956,16 @@ class TestConfluenceDataCenterSyncOrder:
     async def test_the_full_pass_carries_the_listing(self) -> None:
         listing = _creator_listing("creator@corp.com")
         conn = _connector(ConfluenceDataCenterConnector, data_source=MagicMock(), _user_listing=listing)
-        datasource = MagicMock(get_current_user_v1=AsyncMock(
-            return_value=_json_response(200, {"userKey": "k", "email": "dev@corp.com"})))
-        conn._get_fresh_datasource = AsyncMock(return_value=datasource)
 
-        await ConfluenceDataCenterConnector._register_authenticated_identity(conn)
+        await ConfluenceDataCenterConnector._register_authenticated_identity(conn, ("dev@corp.com", "k"))
 
         assert conn.register_authenticated_source_user.await_args.kwargs == {"listing": listing}
 
     async def test_an_unreadable_account_still_runs_the_removal_pass_with_the_listing(self) -> None:
         listing = _creator_listing("creator@corp.com")
         conn = _connector(ConfluenceDataCenterConnector, data_source=MagicMock(), _user_listing=listing)
-        datasource = MagicMock(get_current_user_v1=AsyncMock(return_value=_json_response(401, {})))
-        conn._get_fresh_datasource = AsyncMock(return_value=datasource)
 
-        await ConfluenceDataCenterConnector._register_authenticated_identity(conn)
+        await ConfluenceDataCenterConnector._register_authenticated_identity(conn, None)
 
         conn.drop_authenticator_link_if_listed.assert_awaited_once_with(listing)
         conn.register_authenticated_source_user.assert_not_awaited()
@@ -1926,7 +1974,7 @@ class TestConfluenceDataCenterSyncOrder:
 class TestConfluenceDataCenterUserListing:
     def _conn(self, pages: list) -> MagicMock:
         conn = _connector(ConfluenceDataCenterConnector, _user_listing=None, _server_version_unreadable=False)
-        # Before 9.3: /rest/api/user/list, with no active list to read instead.
+        # Before 9.2.5: /rest/api/user/list, with no active list and no "Can use" list to filter it by.
         conn._get_server_version = AsyncMock(return_value=(9, 1, 0))
         responses = [SimpleNamespace(status=status, json=lambda body=body: body) for status, body in pages]
         self.datasource_calls = responses
@@ -1934,6 +1982,7 @@ class TestConfluenceDataCenterUserListing:
         conn._get_fresh_datasource = AsyncMock(return_value=datasource)
         conn.data_entities_processor = MagicMock(
             on_new_app_users=AsyncMock(), migrate_group_to_user_by_external_id=AsyncMock(),
+            get_app_user_links=AsyncMock(return_value=[]),
         )
         conn._transform_to_app_user = lambda data: SimpleNamespace(
             source_user_id=data["userKey"], email=data["email"],
@@ -2390,7 +2439,7 @@ class TestGitHubTeamsSyncOrder:
     async def test_the_removal_pass_runs_before_anything_that_can_raise(self) -> None:
         order: list[str] = []
         conn = _connector(GitHubTeamsConnector, record_sync_point=MagicMock(), repos=MagicMock(), runtime=MagicMock())
-        conn.data_entities_processor = MagicMock(org_id="org")
+        conn.data_entities_processor = MagicMock(org_id="org", withdraw_team_app_edge=AsyncMock())
         conn.drop_authenticator_link_if_listed = _steps(order)("drop")
         conn.repos.timestamps.cancel = AsyncMock(side_effect=RuntimeError("down"))
 
@@ -2520,7 +2569,7 @@ class TestUserSyncRaisesNoFullPass:
             GitHubTeamsConnector, record_sync_point=MagicMock(), repos=MagicMock(), runtime=MagicMock(),
             users=MagicMock(), projects=MagicMock(), config_service=MagicMock(),
         )
-        conn.data_entities_processor = MagicMock(org_id="org")
+        conn.data_entities_processor = MagicMock(org_id="org", withdraw_team_app_edge=AsyncMock())
         conn.repos.timestamps.cancel = AsyncMock()
         conn.runtime.refresh_token_if_needed = AsyncMock()
         conn.runtime.log_rate_budget = AsyncMock()
@@ -2553,9 +2602,9 @@ def _unreadable_accounts() -> list:
     servicenow._table_get = AsyncMock(side_effect=_UNREADABLE)
     salesforce = TestSalesforce()._conn({"id": TestSalesforce.IDENTITY_URL})
     salesforce._fetch_first_record = AsyncMock(side_effect=_UNREADABLE)
+    # The Data Center hook is handed the account run_sync read before the users; None is one it could not read
+    # (TestConfluenceDataCenter covers the refused and raising reads).
     confluence = TestConfluenceDataCenter()._conn(_json_response(401, {}))
-    confluence_raises = TestConfluenceDataCenter()._conn(_json_response(200, {}))
-    confluence_raises._get_fresh_datasource.return_value.get_current_user_v1.side_effect = _UNREADABLE
     unread_token = TestGitLab()._conn()
     unread_token._token_account_read = False
     refused_zoom = SimpleNamespace(success=False, data=None, error="denied", message="400")
@@ -2573,8 +2622,7 @@ def _unreadable_accounts() -> list:
         ("github-teams", GitHubTeamsConnector, TestGitHubTeams()._conn(error=_UNREADABLE), ()),
         ("linear", LinearConnector, TestLinear()._conn(error=_UNREADABLE), ()),
         ("linear-malformed", LinearConnector, TestLinear()._conn(viewer_not_a_dict), ()),
-        ("confluence-dc", ConfluenceDataCenterConnector, confluence, ()),
-        ("confluence-dc-raises", ConfluenceDataCenterConnector, confluence_raises, ()),
+        ("confluence-dc", ConfluenceDataCenterConnector, confluence, (None,)),
     ]
     for cls, name in ((GoogleGmailTeamConnector, "gmail"), (GoogleDriveTeamConnector, "drive")):
         cases.append((name, cls, TestGoogleWorkspace()._conn(cls, error=_UNREADABLE), ()))

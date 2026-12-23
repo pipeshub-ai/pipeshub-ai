@@ -47,7 +47,7 @@ export interface Connector {
   /** When the last sync run started and ended, and how it ended. Absent until a run finishes. */
   lastSyncStartedAtTimestamp?: number | null;
   lastSyncFinishedAtTimestamp?: number | null;
-  lastSyncOutcome?: 'succeeded' | 'failed' | 'stopped' | 'skipped' | null;
+  lastSyncOutcome?: 'succeeded' | 'partial' | 'failed' | 'stopped' | 'skipped' | null;
   /** Its first sync has not finished making its content searchable; search and chat say so. */
   awaitingFirstSync?: boolean;
   /** What the last run did, in the connector's own terms (see LastSyncSummary for the web connector's). */
@@ -87,6 +87,7 @@ export interface Connector {
 export interface ConnectorListResponse {
   success: boolean;
   connectors: Connector[];
+  pagination?: { hasNext?: boolean };
 }
 
 // ========================================
@@ -610,6 +611,9 @@ export type CodeGraphStatus =
   | 'retrying'
   | 'failed'
   | 'too_large'
+  | 'partial'
+  | 'waiting_on_memory'
+  | 'deferred_disk'
   | 'unknown';
 
 /** Response from GET /api/v1/connectors/{connectorId}/stats */
@@ -718,7 +722,7 @@ export interface PermissionStatus {
   serving: { current: boolean; served: boolean };
   lastPermissionSync: {
     finishedAt: string | null;
-    outcome: 'succeeded' | 'failed' | 'stopped' | 'skipped' | 'never' | 'running';
+    outcome: 'succeeded' | 'partial' | 'failed' | 'stopped' | 'skipped' | 'never' | 'running';
   };
   pending: { roots: number; unreadable: boolean; oldestChangesAgo: number | null };
   coverage: { records: number | null; stale: number } | null;

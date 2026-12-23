@@ -3,6 +3,7 @@
 import React, { useMemo, useState, useRef, useEffect } from 'react';
 import { Flex, Box, Text, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import {
   SECTION_HEADER_PADDING,
@@ -304,7 +305,7 @@ export function AppSection({
       </Flex>
 
       {/* Children — same tree structure as Collections */}
-      {isExpanded && (hasChildContent || !isLoading) ? (
+      <Fold open={isExpanded && (hasChildContent || !isLoading)}>
       <Box className="no-scrollbar" style={{ overflowX: 'auto', minWidth: 0 }}>
       <Flex direction="column" gap="0">
         {visibleIndentedTree.length > 0 ? (
@@ -373,7 +374,7 @@ export function AppSection({
         ) : null}
       </Flex>
       </Box>
-      ) : null}
+      </Fold>
     </Box>
   );
 }

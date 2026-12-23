@@ -36,6 +36,7 @@ from app.connectors.sources.network_share.record_mapper import (
 )
 from app.models.entities import FileRecord, Record
 from app.models.permission import Permission
+from app.utils.error_class import log_skipped_part
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -213,7 +214,7 @@ class ShareWalker:
                     complete = False
                     ids = ids_of(item)
                     unread.update(ids)
-                    self.logger.exception("Failed to save %s", ids[0])
+                    log_skipped_part(self.logger, exc, "Failed to save %s", ids[0])
             # Nothing of the batch saved: the store is failing, unless it was one
             # record and the store has saved others, which makes it that record.
             # The walk goes on, so a store that recovers saves the rest.
@@ -306,9 +307,9 @@ class ShareWalker:
                     )
                 except NetworkShareAuthError:
                     raise
-                except Exception:
+                except Exception as e:
                     mark_failed(folder.server_path)
-                    self.logger.exception(
+                    log_skipped_part(self.logger, e,
                         "Error writing the folder %s/%s", share, folder.server_path
                     )
 
@@ -467,7 +468,7 @@ class ShareWalker:
                     )
                     return
                 mark_failed(directory_path)
-                self.logger.error(
+                self.logger.warning(
                     "Failed to list %s/%s: not found", share, directory_path
                 )
                 return
@@ -477,8 +478,8 @@ class ShareWalker:
                 # than a folder it lost.
                 if start or leads_to_literal(identity_rel_path(directory_path)):
                     mark_failed(directory_path)
-                    self.logger.error(
-                        "Failed to list %s/%s: %s", share, directory_path, exc
+                    log_skipped_part(
+                        self.logger, exc, "Failed to list %s/%s: %s", share, directory_path, exc
                     )
                     return
                 # Below that it is the folder's own permissions: what the account
@@ -489,8 +490,8 @@ class ShareWalker:
                 return
             except (DirectoryListingError, OSError, ConnectionError) as exc:
                 mark_failed(directory_path)
-                self.logger.error(
-                    "Failed to list %s/%s: %s", share, directory_path, exc
+                log_skipped_part(
+                    self.logger, exc, "Failed to list %s/%s: %s", share, directory_path, exc
                 )
                 return
 
@@ -534,9 +535,9 @@ class ShareWalker:
                     # The server refused the account: every folder after this one fails the
                     # same way, and none of them is a folder that went away.
                     raise
-                except Exception:
+                except Exception as e:
                     mark_failed(join_rel_path(directory_path, entry.name) or directory_path)
-                    self.logger.exception(
+                    log_skipped_part(self.logger, e,
                         "Error processing %s in %s/%s",
                         entry.name,
                         share,
@@ -562,8 +563,8 @@ class ShareWalker:
                     raise
                 except Exception as exc:
                     mark_failed(directory_path)
-                    self.logger.error(
-                        "Failed to stat %s/%s before walking a selected folder: %s",
+                    log_skipped_part(
+                        self.logger, exc, "Failed to stat %s/%s before walking a selected folder: %s",
                         share,
                         path,
                         exc,

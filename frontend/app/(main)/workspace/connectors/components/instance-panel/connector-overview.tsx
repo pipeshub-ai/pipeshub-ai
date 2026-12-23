@@ -18,7 +18,6 @@ import {
 } from '@/app/components/indexing-stats/derive-records-status';
 import { OverviewStatsGridShimmer } from './overview-stats-shimmer';
 import { LastRunSummary, lastRunLines } from './last-run-summary';
-import { PermissionProblemList, permissionProblemCount, usePermissionStatus } from './permission-freshness';
 import { ConnectorProgressLine } from '../connector-progress-line';
 import {
   errorAction,
@@ -224,7 +223,6 @@ export function ConnectorOverview({
   const [allRuns, setAllRuns] = useState(false);
   const [allProblems, setAllProblems] = useState(false);
   const [details, setDetails] = useState(false);
-  const permissions = usePermissionStatus(instance);
 
   const busy = actions?.busy;
   const loading = statsLoading || Boolean(busy?.refresh);
@@ -251,7 +249,6 @@ export function ConnectorOverview({
     attentionGroups = [{ indexingStatus: 'FAILED', reason: null, count: records.failed }];
   }
   const notIndexedGroups = byReason.filter((g) => NOT_INDEXED.includes(g.indexingStatus as IndexingStatus));
-  const permissionProblems = permissionProblemCount(permissions.data);
 
   const failure = !view || view.run ? null
     : view.lastRun?.outcome === 'failed' ? (view.lastRun.error ?? view.lastError ?? { code: 'unknown' })
@@ -285,7 +282,7 @@ export function ConnectorOverview({
     action: rowLink(attentionGroups, g),
   })).sort((a, b) => b.count - a.count);
   const shownProblems = allProblems ? problems : problems.slice(0, ROWS_SHOWN);
-  const hasAttention = problems.length > 0 || permissionProblems > 0;
+  const hasAttention = problems.length > 0;
   const hasDetails = notIndexedGroups.length > 0 || Boolean(classification) || Boolean(!loading && stats?.byRecordType?.length);
 
   return (
@@ -397,12 +394,6 @@ export function ConnectorOverview({
                   {allProblems ? t(`${K}.list.showFewer`) : t(`${K}.list.showAll`, { n: problems.length })}
                 </Button>
               ) : null}
-            </Flex>
-          ) : null}
-          {permissionProblems > 0 && permissions.data ? (
-            <Flex direction="column" gap="2">
-              <SubLabel>{t(`${K}.attention.permissions`)}</SubLabel>
-              <PermissionProblemList data={permissions.data} />
             </Flex>
           ) : null}
         </Section>
@@ -526,7 +517,7 @@ export function ConnectorOverview({
       </Section>
       ) : null}
 
-      {runs.length || (!view?.run && instance.lastSyncOutcome) ? (
+      {runs.length || (!view?.run && lastSyncDetails.length) ? (
         <Section title={t(`${K}.history.title`)}>
           {runs.length ? (
             <Flex direction="column">
@@ -546,7 +537,7 @@ export function ConnectorOverview({
               ) : null}
             </Flex>
           ) : (
-            <LastRunSummary instance={instance} />
+            <LastRunSummary summary={instance.lastSyncSummary} />
           )}
         </Section>
       ) : null}

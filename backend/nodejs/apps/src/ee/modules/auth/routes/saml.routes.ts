@@ -71,15 +71,13 @@ import { getUserRepository } from '../../../../libs/repositories/user';
 import type { UserDto } from '../../../../libs/repositories/user/types';
 import { orgLifecycle } from '../../../../libs/org-lifecycle';
 import { IamService } from '../../../../modules/auth/services/iam.service';
-import {
-  domainFromEmail,
-  recordEvent,
-} from '../../../../libs/services/telemetry/telemetry-impl';
+import { emitPlatformEvent } from '../../../../libs/platform-events';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { EncryptionService } from '../../../../libs/encryptor/encryptor';
 import { loadConfigurationManagerConfig } from '../../../../modules/configuration_manager/config/config';
 import { configPaths } from '../../../../modules/configuration_manager/paths/paths';
 import { auditedConfigStore } from '../../../../modules/configuration_manager/utils/config-audit';
+import { replaceConfig } from '../../../../libs/secrets/updateConfig';
 import { deriveNameFromEmail } from '../../../../utils/generic-functions';
 import type { ICacheService } from '../../../../libs/services/cache/cacheService.interface';
 
@@ -539,13 +537,12 @@ export function createSamlRouter(container: Container): Router {
           throw error;
         });
         const isFirstLogin = !user.hasLoggedIn;
-        recordEvent('login', {
+        emitPlatformEvent('user.signed_in', {
           orgId,
           userId: user._id,
           email: user.email,
-          domain: domainFromEmail(user.email),
-          first_login: isFirstLogin,
-          auth_method: AuthMethodType.SAML_SSO,
+          firstSignIn: isFirstLogin,
+          authMethod: AuthMethodType.SAML_SSO,
         });
         if (isFirstLogin) {
           await container
@@ -725,18 +722,14 @@ export function createSamlConfigRouter(container: Container): Router {
         const body = req.body as z.input<typeof ssoConfigSchema>['body'];
         const { entryPoint, emailKey, enableJit, samlPlatform } = body;
         const certificate = cleanCertificate(body.certificate);
-        await adminStore.set<string>(
-          configPaths.auth.sso,
-          encryption().encrypt(
-            JSON.stringify({
-              certificate,
-              entryPoint,
-              emailKey,
-              enableJit: enableJit ?? true,
-              samlPlatform,
-            }),
-          ),
-        );
+        // A stored value that cannot be read answers 503 instead of being replaced (an admin's explicit replace aside).
+        await replaceConfig(adminStore, encryption(), configPaths.auth.sso, {
+          certificate,
+          entryPoint,
+          emailKey,
+          enableJit: enableJit ?? true,
+          samlPlatform,
+        });
         // Every API process reads the settings per request, so nothing is reloaded here.
         res.status(200).json({ message: 'Sso config created successfully' });
       } catch (error) {

@@ -81,6 +81,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
     name_passes_filter,
 )
+from app.connectors.core.sync.run_context import note_skipped_part
 from app.connectors.sources.azure_blob.common.apps import AzureBlobApp
 from app.models.entities import (
     AppUser,
@@ -103,6 +104,7 @@ from app.connectors.core.base.error.stream_errors import (
     to_stream_error,
 )
 from app.services.notification.types import NotificationSeverity, NotificationType
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
 from fastapi import HTTPException
@@ -553,9 +555,10 @@ class AzureBlobConnector(BaseConnector):
                     self._blob_auth_error = reason
                 else:
                     self._auth_error = reason
-            self.logger.error(f"{what}: {reason}")
+            note_skipped_part()
+            self.logger.warning(f"{what}: {reason}")
             return reason
-        self.logger.error(f"{what}: {error}", exc_info=True)
+        log_skipped_part(self.logger, error, f"{what}: {error}")
         return str(error)
 
     def get_app_users(self, users: list[User]) -> list[AppUser]:
@@ -689,127 +692,122 @@ class AzureBlobConnector(BaseConnector):
 
     async def run_sync(self) -> None:
         """Runs a full synchronization from containers."""
-        try:
-            self.logger.info("Starting Azure Blob full sync.")
+        self.logger.info("Starting Azure Blob full sync.")
 
-            if not self.data_source:
-                raise ConnectionError("Azure Blob connector is not initialized.")
-            self._reset_run_state()
+        if not self.data_source:
+            raise ConnectionError("Azure Blob connector is not initialized.")
+        self._reset_run_state()
 
-            # Reload sync and indexing filters to pick up configuration changes
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, self.filter_key, self.connector_id, self.logger
+        # Reload sync and indexing filters to pick up configuration changes
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, self.filter_key, self.connector_id, self.logger
+        )
+
+        # Get sync filters
+        sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
+
+        # Get container filter if specified
+        selected_containers = included_names(sync_filters, "containers")
+        if self.scope == ConnectorScope.TEAM.value:
+            await self.data_entities_processor.ensure_team_app_edge(
+                self.connector_id
             )
-
-            # Get sync filters
-            sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
-
-            # Get container filter if specified
-            selected_containers = included_names(sync_filters, "containers")
-            if self.scope == ConnectorScope.TEAM.value:
-                await self.data_entities_processor.ensure_team_app_edge(
-                    self.connector_id
-                )
-            else:
-                # Personal: create user-app edge only for the creator
-                if self.created_by:
-                    creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
-                    if creator_user and getattr(creator_user, "email", None):
-                        app_users = self.get_app_users([creator_user])
-                        await self.data_entities_processor.on_new_app_users(app_users)
-                    else:
-                        self.logger.warning(
-                            "Creator user not found or has no email for created_by %s; skipping user-app edges.",
-                            self.created_by,
-                        )
+        else:
+            # Personal: create user-app edge only for the creator
+            if self.created_by:
+                creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
+                if creator_user and getattr(creator_user, "email", None):
+                    app_users = self.get_app_users([creator_user])
+                    await self.data_entities_processor.on_new_app_users(app_users)
                 else:
                     self.logger.warning(
-                        "Personal connector has no created_by; skipping user-app edges."
+                        "Creator user not found or has no email for created_by %s; skipping user-app edges.",
+                        self.created_by,
                     )
-
-            if not self.container_name:
-                await remove_deselected_containers(
-                    self.data_entities_processor, self.config_service, self.connector_id, "containers", sync_filters, self.logger
+            else:
+                self.logger.warning(
+                    "Personal connector has no created_by; skipping user-app edges."
                 )
 
-            # List all containers or use configured container
-            containers_to_sync: list[str] = []
-            containers_list_payload: list[Any] | None = None
-            if self.container_name:
-                containers_to_sync = [self.container_name]
-                self.logger.info(f"Using configured container: {self.container_name}")
-            elif selected_containers:
-                containers_to_sync = selected_containers
-                self.logger.info(f"Using filtered containers: {containers_to_sync}")
-            else:
-                self.logger.info("Listing all containers...")
-                containers_response = await self.data_source.list_containers()
-                if not containers_response.success:
-                    self.logger.error(f"Failed to list containers: {containers_response.error}")
-                    if getattr(containers_response, "error_code", None) in _AUTH_ERROR_CODES:
-                        await self._notify_error(
-                            NotificationType.CONNECTOR_AUTH_ERROR, "Credentials rejected",
-                            f"Azure refused the connector's credentials while listing containers: "
-                            f"{containers_response.error}. Update the credentials or their permissions; "
-                            "nothing was removed.",
-                        )
-                    else:
-                        await self._notify_error(
-                            NotificationType.CONNECTOR_SYNC_ERROR, "Could not list containers",
-                            f"Failed to list Azure Blob containers: {containers_response.error}. "
-                            "Check the credentials and their List permission.",
-                        )
-                    raise ConnectionError(f"Failed to list Azure Blob containers: {containers_response.error}")
-                containers_list_payload = containers_response.data or []
-                containers_to_sync = [
-                    name for name in self._extract_container_names(containers_list_payload)
-                    if name_passes_filter(sync_filters, "containers", name)
-                ]
-                self.logger.info(f"Found {len(containers_to_sync)} container(s) to sync: {containers_to_sync}")
-
-            container_ts_ms, gone = await self._container_timestamps_and_gone(
-                containers_to_sync, containers_list_payload
+        if not self.container_name:
+            await remove_deselected_containers(
+                self.data_entities_processor, self.config_service, self.connector_id, "containers", sync_filters, self.logger
             )
-            if gone:
-                self.logger.info(f"Containers deleted in Azure: {sorted(gone)}")
-                for name in sorted(gone):
-                    await remove_container(
-                        self.data_entities_processor, self.connector_id, name,
-                        f"now that {name} is deleted in Azure", self.logger,
-                    )
-                containers_to_sync = [n for n in containers_to_sync if n not in gone]
 
-            # Create record groups for containers first
-            await self._create_record_groups_for_containers(containers_to_sync, container_ts_ms)
-
-            failed = await self._sync_containers(containers_to_sync)
-            files = self._failed_files_text()
-            if failed:
-                self._sync_incomplete = True
-                names = ", ".join(sorted(failed))
-                if self._auth_error:
+        # List all containers or use configured container
+        containers_to_sync: list[str] = []
+        containers_list_payload: list[Any] | None = None
+        if self.container_name:
+            containers_to_sync = [self.container_name]
+            self.logger.info(f"Using configured container: {self.container_name}")
+        elif selected_containers:
+            containers_to_sync = selected_containers
+            self.logger.info(f"Using filtered containers: {containers_to_sync}")
+        else:
+            self.logger.info("Listing all containers...")
+            containers_response = await self.data_source.list_containers()
+            if not containers_response.success:
+                if getattr(containers_response, "error_code", None) in _AUTH_ERROR_CODES:
                     await self._notify_error(
                         NotificationType.CONNECTOR_AUTH_ERROR, "Credentials rejected",
-                        f"Azure refused the connector's credentials while syncing {names}: {self._auth_error}. "
-                        f"Update the credentials or their permissions; nothing was removed. {files}".rstrip(),
+                        f"Azure refused the connector's credentials while listing containers: "
+                        f"{containers_response.error}. Update the credentials or their permissions; "
+                        "nothing was removed.",
                     )
                 else:
-                    first = min(failed)
                     await self._notify_error(
-                        NotificationType.CONNECTOR_SYNC_ERROR, "Some containers failed to sync",
-                        f"Could not sync {len(failed)} container(s): {names}. {first}: {failed[first]}. "
-                        f"The next sync retries them. {files}".rstrip(),
+                        NotificationType.CONNECTOR_SYNC_ERROR, "Could not list containers",
+                        f"Failed to list Azure Blob containers: {containers_response.error}. "
+                        "Check the credentials and their List permission.",
                     )
-                raise RuntimeError(f"Azure Blob sync failed for container(s): {names}")
-            if self._refused_blob_count:
-                await self._notify_error(NotificationType.CONNECTOR_AUTH_ERROR, "Credentials rejected", files)
-            elif self._failed_blob_count:
-                await self._notify_error(NotificationType.CONNECTOR_SYNC_ERROR, "Some files failed to sync", files)
+                raise ConnectionError(f"Failed to list Azure Blob containers: {containers_response.error}")
+            containers_list_payload = containers_response.data or []
+            containers_to_sync = [
+                name for name in self._extract_container_names(containers_list_payload)
+                if name_passes_filter(sync_filters, "containers", name)
+            ]
+            self.logger.info(f"Found {len(containers_to_sync)} container(s) to sync: {containers_to_sync}")
 
-            self.logger.info("Azure Blob full sync completed.")
-        except Exception as ex:
-            self.logger.error(f"Error in Azure Blob connector run: {ex}", exc_info=True)
-            raise
+        container_ts_ms, gone = await self._container_timestamps_and_gone(
+            containers_to_sync, containers_list_payload
+        )
+        if gone:
+            self.logger.info(f"Containers deleted in Azure: {sorted(gone)}")
+            for name in sorted(gone):
+                await remove_container(
+                    self.data_entities_processor, self.connector_id, name,
+                    f"now that {name} is deleted in Azure", self.logger,
+                )
+            containers_to_sync = [n for n in containers_to_sync if n not in gone]
+
+        # Create record groups for containers first
+        await self._create_record_groups_for_containers(containers_to_sync, container_ts_ms)
+
+        failed = await self._sync_containers(containers_to_sync)
+        files = self._failed_files_text()
+        if failed:
+            self._sync_incomplete = True
+            names = ", ".join(sorted(failed))
+            if self._auth_error:
+                await self._notify_error(
+                    NotificationType.CONNECTOR_AUTH_ERROR, "Credentials rejected",
+                    f"Azure refused the connector's credentials while syncing {names}: {self._auth_error}. "
+                    f"Update the credentials or their permissions; nothing was removed. {files}".rstrip(),
+                )
+            else:
+                first = min(failed)
+                await self._notify_error(
+                    NotificationType.CONNECTOR_SYNC_ERROR, "Some containers failed to sync",
+                    f"Could not sync {len(failed)} container(s): {names}. {first}: {failed[first]}. "
+                    f"The next sync retries them. {files}".rstrip(),
+                )
+            raise RuntimeError(f"Azure Blob sync failed for container(s): {names}")
+        if self._refused_blob_count:
+            await self._notify_error(NotificationType.CONNECTOR_AUTH_ERROR, "Credentials rejected", files)
+        elif self._failed_blob_count:
+            await self._notify_error(NotificationType.CONNECTOR_SYNC_ERROR, "Some files failed to sync", files)
+
+        self.logger.info("Azure Blob full sync completed.")
 
     def _failed_files_text(self) -> str:
         """What this sync's failed files come to, for its closing notice; "" when none failed."""
@@ -1192,7 +1190,7 @@ class AzureBlobConnector(BaseConnector):
                 # The processor returns no record for a real name only on an error.
                 failed = bool(blob_name.lstrip("/"))
             except Exception as e:
-                self.logger.error(f"Error giving {blob_name} the record of its content: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error giving {blob_name} the record of its content: {e}")
                 failed = True
             if failed:
                 self._failed_blob_count += 1
@@ -2011,7 +2009,7 @@ class AzureBlobConnector(BaseConnector):
                     self.logger.warning(f"Not reindexing record {record.id}: {e}")
                     continue
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}", exc_info=True)
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             if updated_records:
@@ -2164,7 +2162,7 @@ class AzureBlobConnector(BaseConnector):
         except _NotReindexable:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def run_incremental_sync(self) -> None:

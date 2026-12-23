@@ -380,6 +380,19 @@ def test_the_search_term_is_matched_literally(
         assert params["kh_norm"] is True, "a spaced term compares names with separators read as spaces"
 
 
+def test_a_whole_file_name_also_matches_the_files_ending_in_both(
+    neo4j: Neo4jProvider, arango: ArangoHTTPProvider
+) -> None:
+    """A record is named without its file's ending; a term with none reads no file."""
+    for name, sigil, build in _builders(neo4j, arango):
+        conditions, params = build(search_query="Report.pdf")
+        text = " ".join(conditions)
+        assert (params["kh_stem"], params["kh_ext"]) == ("report", "pdf"), name
+        assert f"{sigil}kh_stem" in text and f"{sigil}kh_ext" in text, name
+        conditions, params = build(search_query="report")
+        assert "kh_ext" not in params and "extension" not in " ".join(conditions), name
+
+
 def test_only_containers_is_applied_by_both(
     neo4j: Neo4jProvider, arango: ArangoHTTPProvider
 ) -> None:
@@ -679,9 +692,39 @@ def test_builders_emit_author_condition_on_both(neo4j: Neo4jProvider, arango: Ar
 
     p = kgl.Params(["org", 1, None])
     where = kgl.filters_sql({"author_ids": ids}, p)
-    assert "graph.edges e" in where and "e.org_id = r.org_id" in where and "graph.nodes n" in where
+    assert "graph.edges e" in where and "e.org_id = $1" in where and "graph.nodes n" in where
     assert ids in p.values and ["AUTHORED_BY"] in p.values and "priya-1" not in where
     assert "graph.edges" not in kgl.filters_sql({}, kgl.Params(["org", 1, None]))
+
+
+def test_builders_emit_modifier_condition_beside_author(neo4j: Neo4jProvider, arango: ArangoHTTPProvider) -> None:
+    """The Last modified by filter reads the registry's editor edge through its own ``khModifier`` and binds, so with
+    both facets sent a record must match each; one facet never leaks into the other's binds."""
+    from app.services.graph_db.arango.arango_http_provider import _KH_MODIFIER_AQL
+    from app.services.graph_db.neo4j.neo4j_provider import _KH_MODIFIER_CYPHER
+    from app.services.graph_db.postgres.kg import listing as kgl
+
+    ids = ["priya-1", "mei-2"]
+    for provider, expected in (
+        (neo4j._kh_v2_filters_cypher, "(node.nodeType = 'record' AND node.khModifier = true)"),
+        (arango._kh_v2_filters_aql, '(node.nodeType == "record" AND node.khModifier == true)'),
+    ):
+        conditions, params = provider(modifier_ids=ids)
+        assert expected in conditions and not any("khAuthor" in c for c in conditions)
+        assert params["kh_modifier_ids"] == ids and params["kh_modifier_edges"] == ["LAST_MODIFIED_BY"]
+        assert "kh_author_ids" not in params and not any("priya-1" in c for c in conditions)
+        both, both_params = provider(author_ids=["a-1"], modifier_ids=ids)
+        assert sum("khAuthor" in c for c in both) == 1 and sum("khModifier" in c for c in both) == 1
+        assert both_params["kh_author_edges"] == ["AUTHORED_BY"] and both_params["kh_modifier_edges"] == ["LAST_MODIFIED_BY"]
+
+    for text in (_KH_MODIFIER_CYPHER, _KH_MODIFIER_AQL):
+        assert "kh_modifier_ids" in text and "kh_modifier_edges" in text and "org_id" in text and "kh_author" not in text
+
+    p = kgl.Params(["org", 1, None])
+    where = kgl.filters_sql({"modifier_ids": ids}, p)
+    assert "graph.edges e" in where and ids in p.values and ["LAST_MODIFIED_BY"] in p.values and "priya-1" not in where
+    both = kgl.filters_sql({"author_ids": ["a-1"], "modifier_ids": ids}, kgl.Params(["org", 1, None]))
+    assert both.count("graph.edges e") == 2
 
 
 def test_one_rule_for_internal_and_placeholder_records_in_every_author_read() -> None:

@@ -15,6 +15,8 @@ import {
   Response,
   NextFunction,
 } from 'express';
+import { requireFileSetup } from '../../enterprise_search/utils/default-chat-model';
+import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { createHash } from 'node:crypto';
 import { Container } from 'inversify';
 import { z } from 'zod';
@@ -84,6 +86,7 @@ import {
   setMyConnectorReminders,
   proxyUserAccessLink,
   getRecordContent,
+  getRecordBlockPosition,
   navigateKnowledgeGraph,
   lookupRecord,
   cleanupVectorStore,
@@ -390,6 +393,8 @@ const updateConnectorInstanceConfigSchema = z.object({
     sync: z.any().optional(),
     filters: z.any().optional(),
     baseUrl: z.string().optional(),
+    // Explicit replacement of stored settings that cannot be read (admin session only; checked by the connector service).
+    replaceUnreadable: z.boolean().optional(),
   }),
   params: z.object({
     connectorId: z.string().min(1, 'Connector ID is required'),
@@ -403,6 +408,8 @@ const updateConnectorInstanceAuthConfigSchema = z.object({
   body: z.object({
     auth: z.any().optional(),
     baseUrl: z.string().optional(),
+    // Explicit replacement of stored settings that cannot be read (admin session only; checked by the connector service).
+    replaceUnreadable: z.boolean().optional(),
   }),
   params: z.object({
     connectorId: z.string().min(1, 'Connector ID is required'),
@@ -632,6 +639,20 @@ const getConnectorStatsSchema = z.object({
   params: z.object({ connectorId: z.string().min(1) }),
 });
 
+/** A block index is a signed 32-bit integer wherever it is stored or linked. */
+const MAX_BLOCK_INDEX = 2 ** 31 - 1;
+
+/** A block of a record, by its index: where a citation link points (`#blockIndex=N`). */
+export const getRecordBlockPositionSchema = z.object({
+  params: z.object({
+    recordId: z.string().min(1),
+    blockIndex: z.preprocess(
+      (arg) => (arg === '' ? undefined : Number(arg)),
+      z.number().check(integerCheck()).min(0).max(MAX_BLOCK_INDEX),
+    ),
+  }),
+});
+
 /**
  * Schema for getting what a connector is doing now: `summary` for cards,
  * `full` (adds the stats and why records are not searchable) for the panel.
@@ -825,6 +846,9 @@ export function createConnectorRouter(
   bindConnectorLogFields(router);
   let config = container.get<AppConfig>('AppConfig');
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
+  const keyValueStoreService = container.isBound('KeyValueStoreService')
+    ? container.get<KeyValueStoreService>('KeyValueStoreService')
+    : undefined;
   const eventService = container.get<EntitiesEventProducer>('EntitiesEventProducer');
   const scheduler = crawlingContainer.get<CrawlingSchedulerService>(
     CrawlingSchedulerService,
@@ -915,6 +939,7 @@ export function createConnectorRouter(
     // app, takes an interactive session.
     requireSessionAuthExcept(CONNECTOR_CREATE_ALLOWED, EMPTY_CONFIG_AUTH_OK),
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
+    requireFileSetup(keyValueStoreService),
     ValidationMiddleware.validate(createConnectorInstanceSchema),
     createConnectorInstance(config)
   );
@@ -1243,6 +1268,19 @@ export function createConnectorRouter(
   );
 
   /**
+   * GET /record/:recordId/blocks/:blockIndex
+   * Where a block is in its record's file (page, slide, sheet and row, box), so a citation link opens at it
+   */
+  router.get(
+    '/record/:recordId/blocks/:blockIndex',
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- AuthMiddleware binds authenticate in its constructor
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.CONNECTOR_READ),
+    ValidationMiddleware.validate(getRecordBlockPositionSchema),
+    getRecordBlockPosition(config),
+  );
+
+  /**
    * POST /vector-store/cleanup
    * Drop and recreate the shared records vector collection. Admin only.
    */
@@ -1265,6 +1303,7 @@ export function createConnectorRouter(
     requireVectorStoreRebuild(),
     userAdminCheck,
     requireScopes(OAuthScopeNames.CONNECTOR_SYNC),
+    requireFileSetup(keyValueStoreService),
     reindexVectorStore(config),
   );
 
@@ -1278,6 +1317,7 @@ export function createConnectorRouter(
     '/:connectorId/reindex',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONNECTOR_SYNC, OAuthScopeNames.KB_WRITE),
+    requireFileSetup(keyValueStoreService),
     ValidationMiddleware.validate(reindexConnectorSchema),
     reindexConnector(config),
   );
@@ -1290,6 +1330,7 @@ export function createConnectorRouter(
     '/:connectorId/resync',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE, OAuthScopeNames.KB_WRITE),
+    requireFileSetup(keyValueStoreService),
     ValidationMiddleware.validate(resyncConnectorSchema),
     resyncConnectorRecords(recordRelationService, config),
   );
@@ -1460,6 +1501,16 @@ export function createConnectorRouter(
     '/:connectorId/toggle',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONNECTOR_SYNC),
+    // Turning a sync off, or the agent switch, indexes nothing.
+    (req, res, next) => {
+      const body = req.body as { type?: string; enabled?: boolean } | undefined;
+      // Without `enabled` the service flips the state, so it may be turning a sync off.
+      if (body?.type === 'agent' || body?.enabled !== true) {
+        next();
+        return;
+      }
+      void requireFileSetup(keyValueStoreService)(req, res, next);
+    },
     ValidationMiddleware.validate(connectorToggleSchema),
     toggleConnectorInstance(config, scheduler)
   );

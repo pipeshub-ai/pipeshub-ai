@@ -16,8 +16,12 @@ vi.mock('@/config', async (importOriginal) => ({
 const reindexConnector = vi.fn();
 const getConnectorProgress = vi.fn();
 const getPermissionStatus = vi.fn();
+const getUserAccessRoster = vi.fn();
 vi.mock('../../../api', () => ({
-  ConnectorsApi: { reindexConnector: (...args: unknown[]) => reindexConnector(...args) },
+  ConnectorsApi: {
+    reindexConnector: (...args: unknown[]) => reindexConnector(...args),
+    getUserAccessRoster: (...args: unknown[]) => getUserAccessRoster(...args),
+  },
 }));
 const fetchInstanceStats = vi.fn();
 vi.mock('../../../utils/fetch-instance-stats', () => ({
@@ -34,7 +38,7 @@ vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null })
 import { OverviewTab } from '../overview-tab';
 import { useConnectorsStore } from '../../../store';
 import { ConnectorsApi } from '../../../api';
-import type { ConnectorStatsResponse } from '../../../types';
+import type { ConnectorConfig, ConnectorStatsResponse } from '../../../types';
 import type { PermissionStatus } from '../../../types';
 import type { ConnectorProgress, SyncRun } from '../../../utils/connector-progress';
 import {
@@ -107,6 +111,7 @@ beforeEach(() => {
   reindexConnector.mockReset().mockResolvedValue({});
   getConnectorProgress.mockReset().mockRejectedValue(new Error('not in this test'));
   getPermissionStatus.mockReset().mockRejectedValue(new Error('not in this test'));
+  getUserAccessRoster.mockReset().mockResolvedValue({ people: [], total: 0, counts: {}, membersUpdatedAt: null });
   fetchInstanceStats.mockReset().mockResolvedValue(undefined);
   runConnectorResync.mockReset().mockResolvedValue({ kind: 'backend' });
   routerPush.mockReset();
@@ -208,6 +213,21 @@ describe('OverviewTab: record status', () => {
     );
     expect(await screen.findByText('Reading from Drive · 40 found · 5 new or changed')).toBeTruthy();
     expect(screen.getByText('New or changed')).toBeTruthy();
+  });
+
+  it('says why the last sync stopped and what it left out, and nothing for a sync without numbers', () => {
+    const { unmount } = renderInTheme(
+      <OverviewTab
+        instance={makeInstance({ lastSyncSummary: { pagesSaved: 3, robotsSkipped: 1, stopReason: 'max_pages' } })}
+        stats={null}
+      />
+    );
+    expect(screen.getByText('Reached the maximum pages limit')).toBeTruthy();
+    expect(screen.getByText('1 skipped by robots.txt')).toBeTruthy();
+    unmount();
+
+    renderInTheme(<OverviewTab instance={makeInstance({ lastSyncSummary: null })} stats={null} />);
+    expect(screen.queryByText('Last sync')).toBeNull();
   });
 
   it('opens the failed records in the knowledge base', () => {
@@ -342,7 +362,7 @@ describe('OverviewTab: one place for each thing', () => {
     expect(history.getAllByText(/ found · /)).toHaveLength(3);
   });
 
-  it('lists a permission problem under Needs attention and not again under Access', async () => {
+  it('lists a permission problem once, in the permissions notice', async () => {
     signInAs('admin');
     const permission: PermissionStatus = {
       asOf: '2026-11-11T12:00:00+00:00',
@@ -364,9 +384,8 @@ describe('OverviewTab: one place for each thing', () => {
 
     const problem = 'Some items could not be checked by the faster search and are found by the classic search instead.';
     await screen.findByText(problem);
-    expect(section('Needs attention').getByText(problem)).toBeTruthy();
+    expect(within(screen.getByTestId('permission-freshness')).getByText(problem)).toBeTruthy();
     expect(screen.getAllByText(problem)).toHaveLength(1);
-    expect(section('Access').queryByText(/Needs attention/)).toBeNull();
     signOut();
   });
 });
@@ -629,5 +648,48 @@ describe('OverviewTab: actions', () => {
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 1 })} />);
     expect(screen.getByRole('button', { name: "Check someone's access" })).toBeTruthy();
     signOut();
+  });
+});
+
+describe('OverviewTab: connected users', () => {
+  const withSync = (sync: Record<string, unknown>): ConnectorConfig =>
+    ({ config: { auth: {}, sync, filters: {} } }) as unknown as ConnectorConfig;
+
+  afterEach(() => signOut());
+
+  it('does not ask for the roster of a team connector in workspace mode, or before its settings are read', async () => {
+    signInAs('admin');
+    const { unmount } = renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true, type: 'SMB' })} stats={stats({ COMPLETED: 1 })} connectorConfig={withSync({})} />
+    );
+    unmount();
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 1 })} />);
+    await screen.findByRole('button', { name: "Check someone's access" });
+    expect(getUserAccessRoster).not.toHaveBeenCalled();
+  });
+
+  it('does not ask for the roster of a personal connector in per-user mode', async () => {
+    signInAs('admin');
+    renderInTheme(
+      <OverviewTab
+        instance={makeInstance({ isActive: true, scope: 'personal' })}
+        stats={stats({ COMPLETED: 1 })}
+        connectorConfig={withSync({ customValues: { accessMode: 'per_user' } })}
+      />
+    );
+    await screen.findByRole('button', { name: "Check someone's access" });
+    expect(getUserAccessRoster).not.toHaveBeenCalled();
+  });
+
+  it('reads the roster of a team connector in per-user mode', async () => {
+    signInAs('admin');
+    renderInTheme(
+      <OverviewTab
+        instance={makeInstance({ isActive: true, type: 'Notion' })}
+        stats={stats({ COMPLETED: 1 })}
+        connectorConfig={withSync({ customValues: { accessMode: 'per_user' } })}
+      />
+    );
+    await waitFor(() => expect(getUserAccessRoster).toHaveBeenCalledWith('conn-1', { limit: 1 }));
   });
 });

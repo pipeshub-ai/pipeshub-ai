@@ -48,6 +48,16 @@ describe('schema-gated claims: the rule (P1b RU-2)', () => {
     expect(body.workerCapabilities).to.deep.equal(CURRENT_WORKER_CAPABILITIES);
   });
 
+  it("a run holding the chat turn's dates needs turn_dates, so a worker that predates it never lists records outside them", () => {
+    const input = { query: 'q', recordIds: [], filters: {}, attachments: [], model: { chatMode: 'quick' } };
+    const dated = admissionRequirements({ input: { ...input, modifiedBefore: '2025-03-31' } });
+    expect(dated.features).to.include('turn_dates');
+    expect(admissionRequirements({ input }).features).to.not.include('turn_dates');
+    const older = currentWorker({ features: KNOWN_WORKER_FEATURES.filter((f) => f !== 'turn_dates') });
+    expect(missingFor(v2(dated), older)).to.deep.equal(['feature:turn_dates']);
+    expect(missingFor(v2(dated), currentWorker())).to.deep.equal([]);
+  });
+
   it('RU-2c: admission needs this build\'s fold, and chat or caller only when the run has them', () => {
     const input = {
       query: 'q',
@@ -124,6 +134,8 @@ describe('schema-gated claims: the rule (P1b RU-2)', () => {
             // No run admitted before it pinned how its earlier turns are given.
             'answers_only_history',
             'pinned_history',
+            // No run admitted before it pinned memory as unavailable.
+            'memory_unavailable',
             'region_aware',
             'trace_content',
             'resolved_notes',
@@ -166,6 +178,7 @@ describe('schema-gated claims: the rule (P1b RU-2)', () => {
       'feature:steering_by',
       'feature:steering_references',
       'feature:trigger_context',
+      'feature:turn_dates',
       'feature:turn_filters',
       'feature:turn_labels',
       'feature:workspace_forks',

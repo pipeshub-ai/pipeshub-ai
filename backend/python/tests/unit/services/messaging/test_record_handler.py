@@ -6,7 +6,7 @@ import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, PropertyMock, patch
 
 import aiohttp
 import pytest
@@ -50,6 +50,7 @@ from app.services.messaging.kafka.handlers.record import (
 from app.services.vector_db.rebuild_state import PHASE_FAILED, PHASE_READY
 from app.utils import indexing_timing, user_errors
 from app.utils.user_errors import CONNECTOR_OFF
+from tests.support.platform_event_capture import event_calls
 from tests.support.record_handler import make_record_handler
 from tests.support.settle import settle
 from tests.unit.attempt_start import attempt_start_via
@@ -2596,7 +2597,7 @@ class TestAlreadyIndexed:
 
         handler.event_processor.on_event.assert_called_once()
         gp.update_queued_duplicates_status.assert_awaited_once_with(
-            "r1", ProgressStatus.COMPLETED.value, "vr1", entities_owed=False
+            "r1", ProgressStatus.COMPLETED.value, "vr1", entities_owed=False, promoted_ids=ANY
         )
 
 
@@ -4673,7 +4674,7 @@ class TestProcessEventErrors:
             events = await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
 
         gp.update_queued_duplicates_status.assert_awaited_once_with(
-            "r1", ProgressStatus.COMPLETED.value, "vr1", entities_owed=False
+            "r1", ProgressStatus.COMPLETED.value, "vr1", entities_owed=False, promoted_ids=ANY
         )
 
     @pytest.mark.asyncio
@@ -4715,7 +4716,7 @@ class TestProcessEventErrors:
             await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
 
         gp.update_queued_duplicates_status.assert_awaited_once_with(
-            "r1", ProgressStatus.EMPTY.value, "vr1", entities_owed=False
+            "r1", ProgressStatus.EMPTY.value, "vr1", entities_owed=False, promoted_ids=ANY
         )
 
     @pytest.mark.asyncio
@@ -5812,13 +5813,17 @@ class TestFieldsOnlyRecordSkip:
     @pytest.mark.parametrize("event_type", [
         EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value,
     ])
-    async def test_it_is_marked_done_without_running_the_pipeline(self, record_type: str, event_type: str) -> None:
+    # AUTO_INDEX_OFF: the connector's filter left it out and a user chose to index it.
+    @pytest.mark.parametrize("stored_status", [ProgressStatus.NOT_STARTED.value, ProgressStatus.AUTO_INDEX_OFF.value])
+    async def test_it_is_marked_done_without_running_the_pipeline(
+        self, record_type: str, event_type: str, stored_status: str,
+    ) -> None:
         handler = _make_handler()
         gp = handler.event_processor.graph_provider
         record = {
             "_key": "r1",
             "virtualRecordId": "vr1",
-            "indexingStatus": ProgressStatus.NOT_STARTED.value,
+            "indexingStatus": stored_status,
             "recordType": record_type,
             "mimeType": MimeTypes.BLOCKS.value,
         }
@@ -6704,6 +6709,78 @@ class TestOnMessageAbandoned:
         # The broker's own account ("4 transient failures") is logged, not shown.
         assert updates["reason"] == user_errors.RETRIES_EXHAUSTED
 
+    @pytest.mark.parametrize("swapped", [True, False])
+    @pytest.mark.asyncio
+    async def test_a_queued_record_marked_failed_gives_its_next_queued_copy_its_turn(self, swapped) -> None:
+        """A record handed back QUEUED until the backstop (a download that kept stalling) is terminal once marked FAILED:
+        the copies parked behind it get their turn, as after a final failure in the handler. One that moved on first is
+        not ours, and neither are its copies."""
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        gp.get_document = AsyncMock(
+            return_value={"_key": "r1", "indexingStatus": ProgressStatus.QUEUED.value, "virtualRecordId": "v1"}
+        )
+        gp.update_node = AsyncMock(return_value=True)
+        gp.write_attempt_start = attempt_start_via(gp)
+        gp.compare_and_set_indexing_status = AsyncMock(return_value=["r1"] if swapped else [])
+        handler._trigger_next_queued_duplicate = AsyncMock()
+
+        await handler.on_message_abandoned(self._message(), reason="download stalled: handed back 201 times", attempts=1)
+
+        if swapped:
+            handler._trigger_next_queued_duplicate.assert_awaited_once_with("r1", "v1")
+        else:
+            handler._trigger_next_queued_duplicate.assert_not_awaited()
+
+    @pytest.mark.parametrize(("held", "marked"), [(True, False), (False, True)])
+    @pytest.mark.asyncio
+    async def test_a_queued_record_another_delivery_holds_is_left_to_it(self, held, marked) -> None:
+        """A QUEUED record can already be the next delivery's (a dead-lettered PostgreSQL row lets it run, and it writes
+        IN_PROGRESS only after its download): held, it is left alone; free, the lease is taken for the write and given
+        back."""
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        gp.get_document = AsyncMock(return_value={"_key": "r1", "indexingStatus": ProgressStatus.QUEUED.value})
+        gp.update_node = AsyncMock(return_value=True)
+        gp.write_attempt_start = attempt_start_via(gp)
+        gp.compare_and_set_indexing_status = AsyncMock(return_value=["r1"])
+        handler._trigger_next_queued_duplicate = AsyncMock()
+        handler.record_leases = MagicMock(
+            bound=True, claim=AsyncMock(return_value=None if held else "mine-1"), release=AsyncMock()
+        )
+
+        await handler.on_message_abandoned(self._message(), reason="download stalled: handed back 201 times", attempts=1)
+
+        assert gp.compare_and_set_indexing_status.await_count == (1 if marked else 0)
+        if marked:
+            handler.record_leases.release.assert_awaited_once_with("r1", "mine-1")
+        else:
+            handler._trigger_next_queued_duplicate.assert_not_awaited()
+            handler.record_leases.release.assert_not_awaited()
+
+    @pytest.mark.parametrize("step_that_fails", ["status_write", "intent_clear"])
+    @pytest.mark.asyncio
+    async def test_the_next_queued_copy_gets_its_turn_even_when_a_step_after_the_swap_fails(self, step_that_fails) -> None:
+        """Once the swap to FAILED is made the record is terminal: a status write that wrote nothing, or an intent clear
+        that raised, must not leave its copies parked until the stranded-record sweep."""
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        gp.get_document = AsyncMock(
+            return_value={"_key": "r1", "indexingStatus": ProgressStatus.QUEUED.value, "virtualRecordId": "v1"}
+        )
+        gp.update_node = AsyncMock(return_value=step_that_fails != "status_write")
+        gp.write_attempt_start = attempt_start_via(gp)
+        gp.compare_and_set_indexing_status = AsyncMock(return_value=["r1"])
+        handler._trigger_next_queued_duplicate = AsyncMock()
+        if step_that_fails == "intent_clear":
+            handler._clear_intent = AsyncMock(side_effect=ConnectionError("store restarting"))
+        else:
+            handler._RecordEventHandler__update_document_status = AsyncMock(return_value=None)
+
+        await handler.on_message_abandoned(self._message(), reason="download stalled: handed back 201 times", attempts=1)
+
+        handler._trigger_next_queued_duplicate.assert_awaited_once_with("r1", "v1")
+
     @pytest.mark.asyncio
     async def test_a_record_never_admitted_says_the_server_was_busy_not_that_it_failed(self) -> None:
         from app.services.messaging.consumer_concurrency import (
@@ -7210,7 +7287,7 @@ class TestRejectedTooLargeCounter:
         with patch.object(record_module, "generate_jwt", new_callable=AsyncMock, return_value="token"), \
              patch.object(record_module, "make_api_call", new_callable=AsyncMock, return_value={"data": b"%PDF"}), \
              patch.object(record_module.MessageErrorClassifier, "classify_by_exception", return_value=kind), \
-             patch.object(record_module, "record_rejected_too_large", side_effect=counter_error) as counter:
+             event_calls("record.storage.rejected_too_large", "status", to=MagicMock(side_effect=counter_error)) as counter:
             handler.config_service.get_config = AsyncMock(
                 return_value={"connectors": {"endpoint": "http://localhost:8088"}}
             )

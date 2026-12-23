@@ -209,6 +209,16 @@ describe('LocalStorageAdapter', () => {
       expect(read.data?.toString()).to.equal('long name')
     })
 
+    it('answers a file that is gone from the disk as not found, so nobody tries again', async () => {
+      const adapter = adapterOn(mount)
+      const up = await adapter.uploadDocumentToStorageService(payload('org/doc/current/gone.txt', 'x'))
+      await fs.rm(path.join(mount, 'org/doc/current/gone.txt'))
+
+      const error = await adapter.getBufferFromStorageService({ local: { localPath: up.data } } as any).catch((e) => e)
+      expect(error).to.be.instanceOf(StorageNotFoundError)
+      expect(error.statusCode).to.equal(404)
+    })
+
     it('stores the bytes and leaves no temporary file behind', async () => {
       const adapter = adapterOn(mount)
       const result = await adapter.uploadDocumentToStorageService(

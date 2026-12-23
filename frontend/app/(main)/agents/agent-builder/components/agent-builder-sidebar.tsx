@@ -2,10 +2,11 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, Text, TextField, IconButton, ScrollArea } from '@radix-ui/themes';
+import { Box, Flex, Text, TextField, ScrollArea, IconButton, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { ConnectorIcon } from '@/app/components/ui';
-import { CONTENT_PADDING, HEADER_HEIGHT, ICON_SIZE_DEFAULT } from '@/app/components/sidebar';
+import { CONTENT_PADDING } from '@/app/components/sidebar';
 import type { Connector } from '@/app/(main)/workspace/connectors/types';
 import type { SkillForBuilder } from '../../types';
 import type { BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
@@ -30,7 +31,6 @@ import {
   selectActionsEnabled,
   selectSkillsEnabled,
 } from '@/lib/store/feature-flags-store';
-import { BetaBadge } from '@/app/components/ui/beta-badge';
 import { visibleWebSearchProviders } from './sidebar-web-search-section';
 import { AgentBuilderToolsetsSection } from './sidebar-toolsets-section';
 import { AgentBuilderMcpDiscovery } from './sidebar-mcp-discovery';
@@ -46,17 +46,17 @@ import type { McpMyServerEntry } from '../../../workspace/mcp-servers/types';
 import type { McpInstanceIdFlowNode } from '../sidebar-mcp-utils';
 import type { AgentWebSearchAttachment } from '../types';
 
-const PALETTE_ICON_SIZE = 20;
+const PALETTE_ICON_SIZE = 18;
 
 /** Default open state for accordion keys not seeded up front (e.g. `knowledge-connector-*`). */
-const DEFAULT_KNOWLEDGE_NEST_EXPANDED = true;
+const DEFAULT_KNOWLEDGE_NEST_EXPANDED = false;
 
 const paletteRowLabelStyle: React.CSSProperties = {
   flex: 1,
   minWidth: 0,
-  fontSize: 15,
-  fontWeight: 500,
-  lineHeight: '22px',
+  fontSize: 14,
+  fontWeight: 400,
+  lineHeight: '20px',
   color: 'var(--olive-12)',
   whiteSpace: 'normal',
   overflowWrap: 'anywhere',
@@ -105,6 +105,8 @@ export function AgentBuilderSidebar(props: {
   webSearchAttached: AgentWebSearchAttachment | null;
   /** A service agent not bound to a service account: collections are not offered, and the group says why. */
   collectionsNeedBinding?: boolean;
+  /** Hides the palette, from a button in its own header (as the chat sidebar hides). */
+  onHide?: () => void;
 }) {
   const {
     open,
@@ -133,6 +135,7 @@ export function AgentBuilderSidebar(props: {
     webSearchAttached,
     inSheet = false,
     collectionsNeedBinding = false,
+    onHide,
   } = props;
   // Badges for what a run of this agent could not use (CPD-11 U6); a new agent has no key and none.
   const grantable = useGrantable(agentKey);
@@ -153,14 +156,15 @@ export function AgentBuilderSidebar(props: {
     const timer = setTimeout(() => void onSearchCatalogs(query), query === '' ? 0 : PALETTE_SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [search, onSearchCatalogs]);
+  // Sections and the groups inside them start closed, so each level reads as a short list; a search opens every match.
   const { isOpen, toggle: toggleKey, expand } = useSearchAwareExpanded(searching, {
     models: false,
-    knowledge: true,
-    'knowledge-apps': true,
-    'knowledge-collections': true,
-    tools: true,
-    mcpServers: true,
-    skills: true,
+    knowledge: false,
+    'knowledge-apps': false,
+    'knowledge-collections': false,
+    tools: false,
+    mcpServers: false,
+    skills: false,
   });
   const toggle = (key: string) => toggleKey(key, DEFAULT_KNOWLEDGE_NEST_EXPANDED);
   // After adding a server from the catalog: a search could hide it and the sign-in it needs.
@@ -209,7 +213,12 @@ export function AgentBuilderSidebar(props: {
     search,
     [skillsTitle],
     nodeTemplates.filter((t) => t.category === 'skills'),
-    (tmpl) => [tmpl.label, tmpl.description, tmpl.defaultConfig?.skillCategory as string]
+    (tmpl) => [
+      tmpl.label,
+      tmpl.description,
+      tmpl.defaultConfig?.skillCategory as string,
+      tmpl.defaultConfig?.skillName as string,
+    ]
   );
   const toolsSearch = matchesPaletteSearch(search, toolsTitle) ? '' : search;
   const mcpSearch = matchesPaletteSearch(search, mcpTitle) ? '' : search;
@@ -219,7 +228,7 @@ export function AgentBuilderSidebar(props: {
       toolsSearch,
       [webSearchLabel],
       visibleWebSearchProviders(Boolean(isAdmin), webSearchConfig.configuredProviders),
-      (meta) => [meta.label, meta.description]
+      (meta) => [meta.label, t(meta.descriptionKey)]
     ) !== null;
   const mcpHasMatch = mcpServers.some((entry) => filterMcpServerTools(entry, mcpSearch) !== null);
   // While searching, sections with nothing to show are hidden (loading keeps them as skeletons).
@@ -231,6 +240,19 @@ export function AgentBuilderSidebar(props: {
   const showTools = actionsEnabled && showSection(toolsHasMatch);
   const showMcp = mcpEnabled && showSection(mcpHasMatch);
   const showSkills = skillsEnabled && showSection(skillTemplates !== null);
+  // What each closed section holds, so its header says so; nothing while the palette loads.
+  const count = (n: number) => (loading ? undefined : n);
+  const webSearchCount = visibleWebSearchProviders(Boolean(isAdmin), webSearchConfig.configuredProviders).length;
+  const counts = {
+    models: count(llmTemplates?.length ?? 0),
+    knowledge: count(
+      (appGroup ? (visibleConnectors?.length ?? 0) : 0) +
+        (kbGroup ? (searching ? (kbIndividuals?.length ?? 0) : (catalogs?.knowledgeBases.total ?? kbIndividuals?.length ?? 0)) : 0)
+    ),
+    tools: count(toolsets.filter((ts) => filterToolsetTools(ts, toolsSearch) !== null).length + (actionsEnabled ? webSearchCount : 0)),
+    mcpServers: count(mcpServers.filter((entry) => filterMcpServerTools(entry, mcpSearch) !== null).length),
+    skills: count(skillTemplates?.length ?? 0),
+  };
   const nothingMatches = !showModels && !showKnowledge && !showTools && !showMcp && !showSkills;
 
   const SHOW_MORE_LIMIT = 5;
@@ -262,52 +284,52 @@ export function AgentBuilderSidebar(props: {
           background: inSheet ? 'transparent' : 'var(--olive-1)',
         }}
       >
-        <Flex align="start" gap="2" px="2" py="2" style={inSheet ? undefined : { minHeight: HEADER_HEIGHT }}>
-          {inSheet ? null : <Box
-            style={{
-              width: 32,
-              height: 32,
-              borderRadius: 'var(--radius-2)',
-              background: 'var(--gray-3)',
-              border: '1px solid var(--gray-5)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-              marginTop: 2,
-            }}
-          >
-            <MaterialIcon name="account_tree" size={ICON_SIZE_DEFAULT} color="var(--olive-11)" />
-          </Box>}
-          <Box style={{ minWidth: 0, flex: 1, overflow: 'hidden' }}>
-            {inSheet ? null : (
-              <Text size="2" weight="medium" style={{ color: 'var(--olive-12)', lineHeight: 1.25 }}>
+        <Box px="3" pt={inSheet ? '1' : '3'} pb="2" style={{ minWidth: 0 }}>
+          {inSheet ? null : (
+            <Flex align="center" justify="between" gap="2">
+              <Text as="p" size="2" weight="bold" style={{ color: 'var(--olive-12)', lineHeight: '20px' }}>
                 {t('agentBuilder.palette')}
               </Text>
-            )}
-            <Text
-              size="1"
-              style={{
-                display: 'block',
-                color: 'var(--olive-11)',
-                marginTop: inSheet ? 0 : 4,
-                lineHeight: 1.4,
-                whiteSpace: 'normal',
-                overflowWrap: 'anywhere',
-                wordBreak: 'break-word',
-              }}
-            >
-              {paletteStructureLocked
-                ? toolsetsOrgCredentialLocked
-                  ? t('agentBuilder.paletteViewOnlyServiceAgent')
-                  : t('agentBuilder.paletteViewerAuthenticateInTools')
-                : inSheet
-                  ? t('agentBuilder.paletteTapHint')
-                  : t('agentBuilder.paletteDragHint')}
-            </Text>
-          </Box>
-        </Flex>
-        <Box px="2" pb="2" style={inSheet ? undefined : { background: 'var(--olive-1)' }}>
+              {onHide ? (
+                <Tooltip content={t('agentBuilder.hidePalette')} side="right">
+                  <IconButton
+                    type="button"
+                    variant="ghost"
+                    color="gray"
+                    size="1"
+                    className="touch-hit"
+                    aria-label={t('agentBuilder.hidePalette')}
+                    data-palette-toggle="hide"
+                    onClick={onHide}
+                    style={{ margin: 0 }}
+                  >
+                    <MaterialIcon name="left_panel_close" size={16} color="var(--text-secondary)" />
+                  </IconButton>
+                </Tooltip>
+              ) : null}
+            </Flex>
+          )}
+          <Text
+            as="p"
+            size="1"
+            style={{
+              color: 'var(--olive-11)',
+              lineHeight: '16px',
+              whiteSpace: 'normal',
+              overflowWrap: 'anywhere',
+              wordBreak: 'break-word',
+            }}
+          >
+            {paletteStructureLocked
+              ? toolsetsOrgCredentialLocked
+                ? t('agentBuilder.paletteViewOnlyServiceAgent')
+                : t('agentBuilder.paletteViewerAuthenticateInTools')
+              : inSheet
+                ? t('agentBuilder.paletteTapHint')
+                : t('agentBuilder.paletteDragHint')}
+          </Text>
+        </Box>
+        <Box px="3" pb="3" style={inSheet ? undefined : { background: 'var(--olive-1)' }}>
           <TextField.Root
             placeholder={t('agentBuilder.searchNodes')}
             value={search}
@@ -329,7 +351,7 @@ export function AgentBuilderSidebar(props: {
             padding: CONTENT_PADDING,
             display: 'flex',
             flexDirection: 'column',
-            gap: 10,
+            gap: 4,
             overflowX: 'hidden',
             minWidth: 0,
             maxWidth: '100%',
@@ -338,13 +360,14 @@ export function AgentBuilderSidebar(props: {
           {showModels ? (
           <SectionHeader
             title={modelsTitle}
+            count={counts.models}
             icon="auto_awesome"
             open={isSectionOpen('models')}
             onToggle={() => toggle('models')}
           />
           ) : null}
-          {showModels && isSectionOpen('models') ? (
-            loading ? (
+          <Fold open={showModels && isSectionOpen('models')}>
+            {loading ? (
               <Box className="agent-builder-palette-nest">
                 <AgentBuilderPaletteSkeletonList count={5} />
               </Box>
@@ -373,19 +396,20 @@ export function AgentBuilderSidebar(props: {
                   );
                 })}
               </Box>
-            )
-          ) : null}
+            )}
+          </Fold>
 
           {showKnowledge ? (
           <SectionHeader
             title={knowledgeTitle}
+            count={counts.knowledge}
             icon="menu_book"
             open={isSectionOpen('knowledge')}
             onToggle={() => toggle('knowledge')}
           />
           ) : null}
-          {showKnowledge && isSectionOpen('knowledge') ? (
-            loading ? (
+          <Fold open={showKnowledge && isSectionOpen('knowledge')}>
+            {loading ? (
               <Box className="agent-builder-palette-nest">
                 <AgentBuilderPaletteSkeletonList count={7} />
               </Box>
@@ -402,7 +426,7 @@ export function AgentBuilderSidebar(props: {
                   dragType={paletteStructureLocked ? undefined : 'app-group'}
                 >
                   {visibleConnectors.length === 0 ? (
-                    <Text size="1" style={{ color: 'var(--olive-11)', padding: '4px 8px', fontStyle: 'italic' }}>
+                    <Text size="1" style={{ color: 'var(--olive-11)', padding: '4px 8px' }}>
                       {t('agentBuilder.noConnectors')}
                     </Text>
                   ) : (
@@ -491,7 +515,7 @@ export function AgentBuilderSidebar(props: {
                   dragType={paletteStructureLocked || collectionsNeedBinding ? undefined : 'kb-group'}
                 >
                   {kbIndividuals.length === 0 ? (
-                    <Text size="1" style={{ color: 'var(--olive-11)', padding: '4px 8px', fontStyle: 'italic' }}>
+                    <Text size="1" style={{ color: 'var(--olive-11)', padding: '4px 8px' }}>
                       {collectionsNeedBinding
                         ? t('agentBuilder.serviceAgentCollectionsNeedBinding')
                         : t('agentBuilder.noCollections')}
@@ -529,18 +553,19 @@ export function AgentBuilderSidebar(props: {
                 </SidebarCategoryRow>
               ) : null}
             </Box>
-            )
-          ) : null}
+            )}
+          </Fold>
 
           {showTools ? (
             <>
               <SectionHeader
                 title={toolsTitle}
+                count={counts.tools}
                 icon="handyman"
                 open={isSectionOpen('tools')}
                 onToggle={() => toggle('tools')}
               />
-              {isSectionOpen('tools') ? (
+              <Fold open={isSectionOpen('tools')}>
                 <Box className="agent-builder-palette-nest" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <AgentBuilderToolsetsSection
                     toolsets={toolsets}
@@ -563,7 +588,7 @@ export function AgentBuilderSidebar(props: {
                     agentShared={isServiceAccount || shareWithOrg}
                   />
                 </Box>
-              ) : null}
+              </Fold>
             </>
           ) : null}
 
@@ -571,11 +596,12 @@ export function AgentBuilderSidebar(props: {
             <>
               <SectionHeader
                 title={mcpTitle}
+                count={counts.mcpServers}
                 icon="hub"
                 open={isSectionOpen('mcpServers')}
                 onToggle={() => toggle('mcpServers')}
               />
-              {isSectionOpen('mcpServers') ? (
+              <Fold open={isSectionOpen('mcpServers')}>
                 <Box className="agent-builder-palette-nest" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <AgentBuilderMcpSection
                     mcpServers={mcpServers}
@@ -594,7 +620,7 @@ export function AgentBuilderSidebar(props: {
                     grantable={grantable}
                   />
                 </Box>
-              ) : null}
+              </Fold>
             </>
           ) : null}
 
@@ -602,12 +628,12 @@ export function AgentBuilderSidebar(props: {
             <>
               <SectionHeader
                 title={skillsTitle}
+                count={counts.skills}
                 icon="psychology"
                 open={isSectionOpen('skills')}
                 onToggle={() => toggle('skills')}
-                beta
               />
-              {isSectionOpen('skills') ? (
+              <Fold open={isSectionOpen('skills')}>
                 <AgentBuilderSkillsSection
                   availableSkills={availableSkills}
                   skillTemplates={skillTemplates ?? []}
@@ -616,12 +642,12 @@ export function AgentBuilderSidebar(props: {
                   onPaletteStructureDragBlocked={onPaletteDragBlocked}
                   grantable={grantable}
                 />
-              ) : null}
+              </Fold>
             </>
           ) : null}
 
           {nothingMatches ? (
-            <Text size="1" role="status" style={{ color: 'var(--olive-11)', fontStyle: 'italic', padding: '4px 8px' }}>
+            <Text size="1" role="status" style={{ color: 'var(--olive-11)', padding: '4px 8px' }}>
               {t('message.noResults')}
             </Text>
           ) : null}
@@ -649,57 +675,45 @@ function SectionHeader({
   icon,
   open,
   onToggle,
-  beta = false,
+  count,
 }: {
   title: string;
   icon?: string;
+  /** How many items the section holds; shown beside its title. */
+  count?: number;
   open: boolean;
   onToggle: () => void;
-  beta?: boolean;
 }) {
   // One button for the whole row, named by its title and saying whether it is open: a chevron button inside a
   // row that was itself a button nested one control in another (axe `nested-interactive`).
   return (
-    <Flex asChild align="start" justify="between" gap="2" mt="1" className="agent-builder-section-header" style={{ width: '100%', minWidth: 0 }}>
+    <Flex asChild align="center" justify="between" gap="2" className="agent-builder-section-header" style={{ width: '100%', minWidth: 0 }}>
       <button type="button" aria-expanded={open} onClick={onToggle}>
-      <Flex align="start" gap="2" style={{ minWidth: 0, flex: 1 }}>
-        {icon ? (
-          <Box
+        <Flex align="center" gap="2" style={{ minWidth: 0, flex: 1 }}>
+          {icon ? <MaterialIcon name={icon} size={18} color="var(--olive-11)" style={{ flexShrink: 0 }} /> : null}
+          <span
             style={{
-              width: 32,
-              height: 32,
-              borderRadius: 'var(--radius-2)',
-              background: 'var(--olive-2)',
-              border: '1px solid var(--olive-3)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
+              fontSize: 13,
+              fontWeight: 600,
+              lineHeight: '20px',
+              color: 'var(--olive-12)',
+              minWidth: 0,
+              whiteSpace: 'normal',
+              overflowWrap: 'anywhere',
+              wordBreak: 'break-word',
             }}
           >
-            <MaterialIcon name={icon} size={18} color="var(--olive-11)" />
-          </Box>
-        ) : null}
-        <span
-          style={{
-            fontSize: 13,
-            fontWeight: 600,
-            lineHeight: '20px',
-            letterSpacing: '-0.01em',
-            color: 'var(--olive-12)',
-            minWidth: 0,
-            whiteSpace: 'normal',
-            overflowWrap: 'anywhere',
-            wordBreak: 'break-word',
-          }}
-        >
-          {title}
-        </span>
-        {beta ? <BetaBadge /> : null}
-      </Flex>
-      <Flex align="center" justify="center" style={{ width: 32, height: 32, flexShrink: 0 }}>
-        <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={18} color="var(--olive-11)" />
-      </Flex>
+            {title}
+          </span>
+        </Flex>
+        {count !== undefined ? <span className="agent-builder-section-count">{count}</span> : null}
+        <MaterialIcon
+          name="expand_more"
+          size={18}
+          color="var(--olive-11)"
+          className="agent-builder-section-chevron"
+          style={{ flexShrink: 0 }}
+        />
       </button>
     </Flex>
   );
