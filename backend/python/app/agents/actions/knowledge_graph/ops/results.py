@@ -90,23 +90,41 @@ def tool_record_slot(record: Any) -> tuple[bool, str, str] | None:  # noqa: ANN4
     return None if key is None else (LISTED_FACTS_KEY in record, *key)
 
 
+def join_listed_facts(earlier: str, later: str) -> str:
+    """What two listings said about one record, each fact once, the earlier listing's first."""
+    parts = [part for facts in (earlier, later) for part in (facts or "").split(" · ") if part]
+    return " · ".join(dict.fromkeys(parts))
+
+
+def _with_earlier_facts(earlier: Any, row: Any) -> Any:  # noqa: ANN401
+    """A listing's ``row`` quoting the ``earlier`` row's facts too: a citation of either listing keeps its URL and resolves to
+    this one row. ``row`` itself when that changes nothing."""
+    if not isinstance(earlier, dict) or not earlier.get(LISTED_FACTS_KEY):
+        return row
+    joined = join_listed_facts(earlier[LISTED_FACTS_KEY], row.get(LISTED_FACTS_KEY) or "")
+    return row if joined == row.get(LISTED_FACTS_KEY) else {**row, LISTED_FACTS_KEY: joined}
+
+
 def dedupe_append_tool_records(existing: Any, shown: list[Any]) -> list[Any]:  # noqa: ANN401
     """The run's ``tool_records`` after ``shown`` (the records the model was just shown), newest-shown last.
 
-    A record shown again replaces its earlier copy, at the end; a listing's row listed again replaces the earlier row
-    (``tool_record_slot``). A record with no identity is appended. Accumulated state of the wrong shape starts over, as
-    ``dedupe_append_final_results`` does. The citation journal restores ``tool_records`` with this merge too.
+    A record shown again replaces its earlier copy, at the end. A listing's row listed again (``tool_record_slot``) replaces
+    the earlier row too, quoting what both listings said. A record with no identity is appended. Accumulated state of the
+    wrong shape starts over, as ``dedupe_append_final_results`` does. The citation journal restores ``tool_records`` with
+    this merge too.
     """
+    held = existing if isinstance(existing, list) else []
+    rows = {slot: r for r in held if (slot := tool_record_slot(r)) is not None and slot[0]}
     new: dict[tuple[bool, str, str], Any] = {}
     unkeyed: list[Any] = []
     for record in shown:
         slot = tool_record_slot(record)
         if slot is None:
             unkeyed.append(record)
-        else:
-            new.pop(slot, None)
-            new[slot] = record
-    kept = [r for r in (existing if isinstance(existing, list) else []) if tool_record_slot(r) not in new]
+            continue
+        earlier = new.pop(slot, rows.get(slot))
+        new[slot] = _with_earlier_facts(earlier, record) if slot[0] else record
+    kept = [r for r in held if tool_record_slot(r) not in new]
     return [*kept, *new.values(), *unkeyed]
 
 

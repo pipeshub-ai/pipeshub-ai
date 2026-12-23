@@ -213,3 +213,49 @@ async def test_records_that_share_an_id_both_survive_a_journal_round_trip() -> N
     resumed: dict[str, Any] = {}
     await CitationJournal(_context(resumed)).restore(events)
     assert [r["virtual_record_id"] for r in resumed["tool_records"]] == [r["virtual_record_id"] for r in state["tool_records"]] == ["p1", "p2"]
+
+
+def _row(rid: str, facts: str) -> dict[str, Any]:
+    return {"id": rid, "record_name": f"Doc {rid}", LISTED_FACTS_KEY: facts}
+
+
+@pytest.mark.parametrize("child_facts", ["owner: Ann", ""])
+def test_a_childs_listing_of_a_record_the_parent_listed_keeps_both_listings_facts(child_facts: str) -> None:
+    """A citation of the parent's listing row keeps its URL after the child's sources are adopted, so the row it resolves
+    to must still quote what the parent's listing said, joined with what the child's said (as a listing run twice does)."""
+    from app.harness.assembly.deep import _merge  # pyright: ignore[reportPrivateUsage]
+
+    state: dict[str, Any] = {"tool_records": [_row("rec-a", "amount: 10"), _record("b")]}
+    _merge(state, {"toolRecords": [_row("rec-a", child_facts)]})
+    rows = [r for r in state["tool_records"] if LISTED_FACTS_KEY in r]
+    assert [(r["id"], r[LISTED_FACTS_KEY]) for r in rows] == [("rec-a", " · ".join(f for f in ("amount: 10", child_facts) if f))]
+
+
+def test_a_record_shown_again_is_still_replaced_whole() -> None:
+    """Joining is for a listing's facts only: a content record shown again replaces its earlier copy."""
+    older, newer = {**_record("a"), "record_name": "old"}, {**_record("a"), "record_name": "new"}
+    assert dedupe_append_tool_records([older], [newer]) == [newer]
+
+
+async def _search_records(state: dict[str, Any], records: dict[str, dict[str, Any]]) -> None:
+    units = [_unit(v, 0.9 - i / 10) for i, v in enumerate(records)]
+
+    async def flatten(_results, _blob, _org, _mm, vr_map, *_a, **_kw) -> list[dict[str, Any]]:
+        vr_map.update(records)
+        return [dict(u) for u in units]
+
+    with patch(f"{_BUILDER}.get_flattened_results", side_effect=flatten), \
+            patch(f"{_BUILDER}.enrich_records_with_graph_context", new_callable=AsyncMock), \
+            patch(f"{_SEARCH}.BlobStorage"):
+        await execute_search(state, "annual fee")
+
+
+@pytest.mark.asyncio
+async def test_one_search_and_a_later_one_keep_every_record_that_shares_an_id() -> None:
+    """A search shows one record per content id; two of them can carry one id (stored parts of one file)."""
+    state = _state()
+    parts = {v: {**_record(v), "id": "rec-file"} for v in ("p1", "p2")}
+    await _search_records(state, parts)
+    assert sorted(r["virtual_record_id"] for r in state["tool_records"]) == ["p1", "p2"]
+    await _search_records(state, {"p2": parts["p2"]})
+    assert sorted(r["virtual_record_id"] for r in state["tool_records"]) == ["p1", "p2"]
