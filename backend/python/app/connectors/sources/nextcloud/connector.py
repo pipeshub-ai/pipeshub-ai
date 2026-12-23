@@ -1824,6 +1824,7 @@ class NextcloudConnector(BaseConnector):
         await self._retry_pending_changes(sync_point_key, sync_point_data, existing_group.external_group_id)
 
         deadline = time.monotonic() + INCREMENTAL_TIME_BUDGET_SECONDS
+        pages = 0
         while True:
             self.logger.debug(f"📋 [Incremental Sync] Fetching activities since ID: {last_activity_id}")
             response = await self.data_source.get_activities(
@@ -1872,7 +1873,9 @@ class NextcloudConnector(BaseConnector):
             pending_deletes, pending_paths = read_pending_deletes(
                 await self.activity_sync_point.read_sync_point(sync_point_key) or {}
             )
+            pages += 1
             if 'rel="next"' not in headers.get("link", ""):
+                self.logger.info(f"✅ [Incremental Sync] Completed: {pages} page(s) of activity applied")
                 return
             if time.monotonic() > deadline:
                 self.logger.info("[Incremental Sync] Time budget spent; the next sync reads on from here")
@@ -2045,7 +2048,7 @@ class NextcloudConnector(BaseConnector):
             fields["pending_changes"] = parked
         await self.activity_sync_point.update_sync_point(sync_point_key, fields)
 
-        self.logger.info(
+        self.logger.debug(
             f"✅ [Incremental Sync] Completed. Processed {len(modified_paths)} modified files, "
             f"{len(deleted_file_ids)} deletions. Cursor updated to {max_activity_id}"
         )
