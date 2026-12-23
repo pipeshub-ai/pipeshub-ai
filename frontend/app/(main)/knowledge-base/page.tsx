@@ -92,7 +92,7 @@ import { createSizeBatches } from './utils/batch-files';
 import { canDeleteKbTableItem, needsCollectionContext, type KbTableItem } from './utils/kb-table-item-actions';
 import { sidebarNodeChildrenMetaFromResponse } from './utils/sidebar-child-pagination-meta';
 import { refreshKbTree } from './utils/refresh-kb-tree';
-import { collectionNameError, folderNameError } from './utils/name-rules';
+import { collectionNameError, folderNameError, NameRefusedError, renameFailureText } from './utils/name-rules';
 import {
   loadRootAppListFirstPage,
   restoreOpenFoldersInSidebar,
@@ -1814,7 +1814,7 @@ function KnowledgeBasePageContent() {
         ? collectionNameError(newName, useKnowledgeBaseStore.getState().categorizedNodes, t, nodeId)
         : folderNameError(newName, t);
       // The caller's catch shows this message in its "Failed to rename" toast.
-      if (error) throw new Error(error);
+      if (error) throw new NameRefusedError(error);
     },
     [t]
   );
@@ -2844,7 +2844,7 @@ function KnowledgeBasePageContent() {
 
       await refreshData();
     } catch (error: unknown) {
-      toastApiFailure(error, 'Failed to rename', "We couldn't rename it. Please try again in a moment.");
+      toastApiFailure(error, 'Failed to rename', renameFailureText(error));
       throw error;
     }
   }, [selectedKbId, refreshData, canEditCollection, assertRenameAllowed]);
@@ -2887,7 +2887,7 @@ function KnowledgeBasePageContent() {
 
       await refreshData();
     } catch (error: unknown) {
-      toastApiFailure(error, 'Failed to rename', "We couldn't rename it. Please try again in a moment.");
+      toastApiFailure(error, 'Failed to rename', renameFailureText(error));
       throw error;
     }
   }, [selectedKbId, refreshData, assertRenameAllowed]);
