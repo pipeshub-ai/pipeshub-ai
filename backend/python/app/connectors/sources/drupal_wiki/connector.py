@@ -53,6 +53,7 @@ import asyncio
 import hashlib
 import html
 import json
+import logging
 import mimetypes
 from collections.abc import AsyncGenerator, Awaitable
 from dataclasses import dataclass, field
@@ -157,7 +158,7 @@ from app.sources.external.drupal_wiki.graphql import (
     DrupalWikiGraphQLRefusedError,
 )
 from app.utils.api_call import ApiCallError
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import log_failure, log_skipped_part
 from app.utils.streaming import create_stream_record_response
 
 T = TypeVar("T")
@@ -2229,7 +2230,8 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         try:
             probe = await self.data_source.list_spaces(page=0, size=1)
         except Exception as e:
-            self.logger.warning("Drupal Wiki: could not check the token after a refusal: %s", describe_exception(e))
+            # The client's error text can carry the request's headers or URL, so it goes through the redacting line.
+            log_failure(self.logger, "drupal_wiki.access_check.failed", e, level=logging.WARNING)
             return None
         if probe.status in (HttpStatusCode.UNAUTHORIZED.value, HttpStatusCode.FORBIDDEN.value) or (
             probe.status == HttpStatusCode.BAD_REQUEST.value and not self._is_json(probe)

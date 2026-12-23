@@ -365,6 +365,23 @@ class TestUsersAndGroups:
         assert any("token could not be checked" in failure for failure in connector._failures)
 
     @pytest.mark.asyncio
+    async def test_a_failed_token_check_logs_a_redacted_failure_line(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        connector.data_source.list_spaces = AsyncMock(
+            side_effect=ConnectionError("connect failed: Authorization: Bearer abcdef0123456789abcdef")
+        )
+
+        with caplog.at_level(logging.WARNING, logger="test.drupal_wiki"):
+            assert await connector._token_reads_the_wiki() is None
+
+        [record] = [r for r in caplog.records if r.getMessage() == "drupal_wiki.access_check.failed"]
+        assert record.levelno == logging.WARNING
+        assert record.error_type == "ConnectionError"
+        assert "abcdef0123456789abcdef" not in caplog.text
+        assert "abcdef0123456789abcdef" not in str(record.__dict__)
+
+    @pytest.mark.asyncio
     async def test_a_group_refused_with_spaces_refused_too_stops_the_run(
         self, connector: DrupalWikiConnector, processor: MagicMock
     ) -> None:
