@@ -4239,13 +4239,10 @@
         "description": "El chat y el agente global responden en este idioma. Los agentes creados en Agent Builder mantienen sus propias instrucciones.",
         "default": "Igual que la pregunta (predeterminado)"
       },
-      "fileUploadLimitPlaceholder": "max. 1000",
+      "fileUploadLimitPlaceholder": "max. 1024",
       "callout": "Los cambios se aplican de inmediato a todas las subidas de archivos, incluidas las de Knowledge Hub y otras subidas controladas por el backend",
       "toasts": {
-        "saveSuccess": "Límite de subida de archivos guardado",
-        "saveSuccessDescription": "Podrás cambiar el límite más adelante",
-        "languageSaveSuccess": "Idioma de respuesta guardado",
-        "languageSaveSuccessDescription": "Las nuevas respuestas lo usarán desde el próximo mensaje",
+        "saveSuccess": "Ajustes de Labs guardados",
         "saveWarning": "Guardado, con una advertencia",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Cambios descartados",
@@ -4253,8 +4250,9 @@
       },
       "errors": {
         "fileSizeRequired": "Introduce un límite de tamaño de archivo",
-        "fileSizeMax": "El tamaño de archivo no puede ser superior a 1000 MB",
-        "fileSizeMin": "El límite de tamaño de archivo debe ser mayor que 0"
+        "fileSizeMax": "El tamaño de archivo no puede ser superior a 1024 MB",
+        "fileSizeMin": "El límite de tamaño de archivo debe ser mayor que 0",
+        "fileSizeWhole": "Introduce un número entero de MB"
       },
       "discardDialog": {
         "title": "¿Descartar los cambios?",

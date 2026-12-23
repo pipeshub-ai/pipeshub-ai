@@ -32,7 +32,7 @@ import { RESPONSE_LANGUAGES } from './response-languages';
 
 // Radix Select items cannot have an empty value, so "no language set" travels as this.
 const NO_LANGUAGE = '__none__';
-import { LabsApi, bytesToMb, isLabsChanged, mbToBytes, type AvailableFlag } from './api';
+import { LabsApi, MAX_FILE_SIZE_LIMIT_MB, bytesToMb, isLabsChanged, mbToBytes, type AvailableFlag } from './api';
 import { isBetaFlag } from './beta';
 import { LABS_SETTINGS_CHANGED } from '../components/durable-default-notice';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
@@ -416,25 +416,26 @@ export default function LabsPage() {
   const validate = useCallback((): boolean => {
     const newErrors: { fileSizeLimitMb?: string } = {};
     const limit = form.fileSizeLimitMb;
-    if (limit === '' || limit === undefined) {
+    if (!replacing && limit === savedForm.fileSizeLimitMb) {
+      // Not part of this save, so a stored limit this form would refuse cannot block the other settings.
+    } else if (limit === '' || limit === undefined) {
       newErrors.fileSizeLimitMb = t('workspace.labs.errors.fileSizeRequired');
-    } else if (Number(limit) > 1000) {
+    } else if (!Number.isInteger(limit)) {
+      newErrors.fileSizeLimitMb = t('workspace.labs.errors.fileSizeWhole');
+    } else if (limit > MAX_FILE_SIZE_LIMIT_MB) {
       newErrors.fileSizeLimitMb = t('workspace.labs.errors.fileSizeMax');
-    } else if (Number(limit) <= 0) {
+    } else if (limit <= 0) {
       newErrors.fileSizeLimitMb = t('workspace.labs.errors.fileSizeMin');
     }
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
-  }, [form.fileSizeLimitMb, setErrors]);
+  }, [form.fileSizeLimitMb, savedForm.fileSizeLimitMb, replacing, setErrors, t]);
 
   // ── Save ───────────────────────────────────────────────────
   const handleSaveRef = useRef<() => Promise<void>>(async () => {});
 
   const handleSave = useCallback(async () => {
     if (!validate()) return;
-
-    const fileSizeDirty = form.fileSizeLimitMb !== savedForm.fileSizeLimitMb;
-    const languageDirty = form.responseLanguage !== savedForm.responseLanguage;
 
     try {
       // Only what the admin changed: a flag nobody touched keeps following its release default (UX1). A replacement has
@@ -455,20 +456,7 @@ export default function LabsPage() {
       setReplacing(false);
       refreshGlobalFlags();
 
-      if (fileSizeDirty) {
-        addToast({
-          variant: 'success',
-          title: t('workspace.labs.toasts.saveSuccess'),
-          description: t('workspace.labs.toasts.saveSuccessDescription'),
-        });
-      }
-      if (languageDirty) {
-        addToast({
-          variant: 'success',
-          title: t('workspace.labs.toasts.languageSaveSuccess'),
-          description: t('workspace.labs.toasts.languageSaveSuccessDescription'),
-        });
-      }
+      addToast({ variant: 'success', title: t('workspace.labs.toasts.saveSuccess') });
       // Last, so it replaces the success toast (one shows at a time), and as one toast so no warning replaces another.
       if (warnings?.length > 0) {
         addToast({
@@ -530,7 +518,8 @@ export default function LabsPage() {
       setFileSizeLimitMb('');
       return;
     }
-    const num = parseInt(raw, 10);
+    // Number, not parseInt: 1.7 is refused on save instead of being stored as 1.
+    const num = Number(raw);
     if (!isNaN(num)) {
       setFileSizeLimitMb(num);
     }
@@ -620,7 +609,7 @@ export default function LabsPage() {
                         onChange={handleFileSizeLimitChange}
                         color={errors.fileSizeLimitMb ? 'red' : undefined}
                         min={1}
-                        max={1000}
+                        max={MAX_FILE_SIZE_LIMIT_MB}
                       >
                         <TextField.Slot side="right">
                           <Flex

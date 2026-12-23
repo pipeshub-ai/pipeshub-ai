@@ -78,8 +78,8 @@ async function saveThroughPage() {
 
 const saved = {
   variant: 'success',
-  title: i18n.t('workspace.labs.toasts.languageSaveSuccess', { lng: 'en-US' }),
-  description: i18n.t('workspace.labs.toasts.languageSaveSuccessDescription', { lng: 'en-US' }),
+  title: i18n.t('workspace.labs.toasts.saveSuccess', { lng: 'en-US' }),
+  description: undefined,
 };
 
 describe('Labs save warnings', () => {

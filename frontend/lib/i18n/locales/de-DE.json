@@ -4185,13 +4185,10 @@
         "description": "Chat und der globale Agent antworten in dieser Sprache. Im Agent Builder erstellte Agenten behalten ihre eigenen Anweisungen.",
         "default": "An die Frage anpassen (Standard)"
       },
-      "fileUploadLimitPlaceholder": "max. 1000",
+      "fileUploadLimitPlaceholder": "max. 1024",
       "callout": "Änderungen gelten sofort für alle Datei-Uploads, einschließlich Knowledge Hub und andere Backend-durchgesetzte Uploads",
       "toasts": {
-        "saveSuccess": "Datei-Upload-Limit gespeichert",
-        "saveSuccessDescription": "Sie können das Limit später ändern",
-        "languageSaveSuccess": "Antwortsprache gespeichert",
-        "languageSaveSuccessDescription": "Neue Antworten verwenden sie ab der nächsten Nachricht",
+        "saveSuccess": "Labs-Einstellungen gespeichert",
         "saveWarning": "Gespeichert, mit einer Warnung",
         "saveError": "Labs-Einstellungen konnten nicht aktualisiert werden",
         "discardSuccess": "Änderungen verworfen",
@@ -4199,8 +4196,9 @@
       },
       "errors": {
         "fileSizeRequired": "Bitte geben Sie ein Dateigrößenlimit ein",
-        "fileSizeMax": "Dateigröße darf nicht > 1000 MB sein",
-        "fileSizeMin": "Das Dateigrößenlimit muss größer als 0 sein"
+        "fileSizeMax": "Dateigröße darf nicht > 1024 MB sein",
+        "fileSizeMin": "Das Dateigrößenlimit muss größer als 0 sein",
+        "fileSizeWhole": "Geben Sie eine ganze Zahl in MB ein"
       },
       "discardDialog": {
         "title": "Änderungen verwerfen?",

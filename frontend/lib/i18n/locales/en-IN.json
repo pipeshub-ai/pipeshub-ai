@@ -4171,13 +4171,10 @@
         "description": "Chat and the global agent answer in this language. Agents built in Agent Builder keep their own instructions.",
         "default": "Match the question (default)"
       },
-      "fileUploadLimitPlaceholder": "max. 1000",
+      "fileUploadLimitPlaceholder": "max. 1024",
       "callout": "Changes apply immediately to all file uploads including Knowledge Hub and other backend-enforced uploads",
       "toasts": {
-        "saveSuccess": "File upload limit saved",
-        "saveSuccessDescription": "You can change the limit in the future",
-        "languageSaveSuccess": "Response language saved",
-        "languageSaveSuccessDescription": "New answers use it from the next message",
+        "saveSuccess": "Labs settings saved",
         "saveWarning": "Saved, with a warning",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Discarded edits",
@@ -4185,8 +4182,9 @@
       },
       "errors": {
         "fileSizeRequired": "Please enter a file size limit",
-        "fileSizeMax": "File size can't be > 1000 MB",
-        "fileSizeMin": "File size limit must be greater than 0"
+        "fileSizeMax": "File size can't be > 1024 MB",
+        "fileSizeMin": "File size limit must be greater than 0",
+        "fileSizeWhole": "Enter a whole number of MB"
       },
       "discardDialog": {
         "title": "Discard changes?",
