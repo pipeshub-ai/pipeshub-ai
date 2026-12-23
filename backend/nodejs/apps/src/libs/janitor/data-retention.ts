@@ -89,7 +89,6 @@ export const NODE_JANITOR_TASKS: readonly string[] = [
   'userActivities',
   'mailLog',
   'oauthApps',
-  'chatHandOver',
   'userPurge',
   'groupPurge',
   'orgPurge',

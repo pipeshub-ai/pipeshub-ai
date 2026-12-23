@@ -1230,29 +1230,6 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect([...first, ...rest].map((u) => u._id)).to.deep.equal(all.map((u) => u._id));
     });
 
-    it('listChatHandOversDue lists the removed accounts marked for it, of that organisation, by the cutoff; not once restored', async () => {
-      const [org, other] = [await fx.newOrg(), await fx.newOrg()];
-      const by = fx.newId();
-      const [a, b, plain, elsewhere] = [await person(org), await person(org), await person(org), await person(other)];
-      const svc = await users.create(org, { email: svcEmail(org), fullName: 'svc', kind: 'service' });
-      const removed = await users.markDeleted(org, a._id, { heirUserId: by, handOverBy: by });
-      expect(removed!.purge).to.deep.equal({ heirUserId: by, handOverBy: by });
-      expect((await users.markDeleted(org, b._id, { heirUserId: null, handOverBy: by }))!.purge).to.deep.equal({ handOverBy: by });
-      expect((await users.markDeleted(org, svc._id, { onlyLive: true, handOverBy: by }))!.purge).to.deep.equal({ handOverBy: by });
-      await users.markDeleted(org, plain._id, { heirUserId: by });
-      await users.markDeleted(other, elsewhere._id, { handOverBy: by });
-      const later = new Date(Date.now() + 60_000);
-      const due = async () => (await users.listChatHandOversDue(org, later, 10)).map((u) => u._id);
-      expect(await due()).to.have.members([a._id, b._id, svc._id]);
-      expect(await users.listChatHandOversDue(org, later, 2)).to.have.length(2);
-      expect(await users.listChatHandOversDue(org, new Date(Date.now() - 60_000), 10)).to.deep.equal([]);
-      await users.restoreByEmails(org, [a.email]);
-      expect(await due()).to.have.members([b._id, svc._id]);
-      // Removed again without the mark: the one of the first removal means nothing.
-      await users.markDeleted(org, a._id);
-      expect(await due()).to.have.members([b._id, svc._id]);
-    });
-
     it('listPurgeDue includes removed service accounts', async () => {
       const org = await fx.newOrg();
       const s = await users.create(org, { email: svcEmail(org), fullName: 'svc', kind: 'service' });

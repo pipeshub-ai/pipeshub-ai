@@ -532,8 +532,8 @@ export class ServiceAccountsService {
   async remove(orgId: string, id: string, by?: string): Promise<void> {
     const account = await this.findOrThrow(orgId, id);
 
-    // CLEANUP-G2: what the account started goes; what it shares with people moves to an admin, once the account is
-    // removed; with no admin to take it nothing is deleted. Only where a delete erases for the org (ADR-OPS-08);
+    // CLEANUP-G2: what the account started goes; what it shares with people moves to an admin, both with the removal
+    // below; with no admin to take it nothing is deleted. Only where a delete erases for the org (ADR-OPS-08);
     // otherwise its conversations stay as a release without CLEANUP-G2 kept them.
     const chatHandOver = (await erasureOnDelete(orgId))
       ? this.principalDeletion
@@ -551,21 +551,27 @@ export class ServiceAccountsService {
     // its knowledge bases, agents and skills by the event below. No restore gives them back.
     if (by !== undefined) await transferProjects(orgId, idOf(account), by);
 
+    // First, so that nothing acts as the account while its conversations change hands. One issued after this is refused
+    // once the account is removed, and a restore ends them all again.
+    await this.tokenRevoker?.revokeAllForServiceAccount(orgId, idOf(account));
+
     // Of two deletes at once, one removes and announces the account; the other answers as for a removed one.
-    const removed = await getUserRepository().markDeleted(orgId, account._id, {
-      onlyLive: true,
-      ...(chatHandOver ? { handOverBy: by ?? idOf(account) } : {}),
-    });
+    const removal = { onlyLive: true };
+    const removed = chatHandOver
+      ? await chatHandOver.handOverUser(
+          orgId,
+          idOf(account),
+          by ?? idOf(account),
+          removal,
+        )
+      : await getUserRepository().markDeleted(orgId, account._id, removal);
     if (!removed) {
       throw userRefusal(
         new NotFoundError('Service account not found'),
         'not_found',
       );
     }
-    await chatHandOver?.handOverAfterRemoval(removed);
     auditUserChange('service_account.delete', idOf(account));
-
-    await this.tokenRevoker?.revokeAllForServiceAccount(orgId, idOf(account));
 
     await getGroupRepository().removeFromAll(orgId, account._id, {
       everyGroup: true,

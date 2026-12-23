@@ -2818,7 +2818,7 @@ describe('UserController', () => {
     }
 
     for (const refused of [false, true]) {
-      it(`CLEANUP-G2: a hand-over is checked before anything changes and done once the account is removed, before the event is sent${refused ? '; with no admin to take the shared ones nothing is deleted' : ''}`, async () => {
+      it(`CLEANUP-G2: a hand-over is checked before anything changes and done with the removal, before the event is sent${refused ? '; with no admin to take the shared ones nothing is deleted' : ''}`, async () => {
         req.params.id = '507f1f77bcf86cd799439011';
         const mockUser = {
           _id: new mongoose.Types.ObjectId('507f1f77bcf86cd799439011'),
@@ -2841,37 +2841,38 @@ describe('UserController', () => {
           : sinon.stub().callsFake(async () => {
               expect(erasers.calls, 'nothing erased before the check').to.deep.equal([]);
             });
-        const handOverAfterRemoval = sinon.stub().callsFake(async () => {
+        // Removes the account itself, in the transaction it hands the chats over in.
+        const handOverUser = sinon.stub().callsFake(async () => {
           expect(erasers.calls, 'every store before the hand-over').to.have.length(5);
-          expect(mockUser.isDeleted).to.be.true;
           expect(mockEventService.publishEvent.called, 'the event after it').to.be.false;
-          return true;
+          mockUser.isDeleted = true;
+          return { ...mockUser, deletedAt: new Date() };
         });
         const deleting = new UserController(
           mockConfig, mockMailService, mockAuthService, mockLogger, mockEventService, mockNotificationProducer,
-          modelAccounts, schedules, memories, engineSignIns, { handOverAfterRemoval, assertHandOverPossible } as any, personalInstances,
+          modelAccounts, schedules, memories, engineSignIns, { handOverUser, assertHandOverPossible } as any, personalInstances,
         );
 
         await deleting.deleteUser(req, res, next);
 
         expect(assertHandOverPossible.calledOnceWith(req.user.orgId, '507f1f77bcf86cd799439011')).to.be.true;
-        expect(handOverAfterRemoval.callCount).to.equal(refused ? 0 : 1);
+        expect(handOverUser.callCount).to.equal(refused ? 0 : 1);
         if (!refused) {
-          expect(String(handOverAfterRemoval.firstCall.args[0]._id)).to.equal('507f1f77bcf86cd799439011');
-          // Written with the removal, so a hand-over that never ran is found again.
-          expect((removal.firstCall.args as any[])[1].$set.purge).to.deep.include({ handOverBy: req.user.userId });
+          expect(handOverUser.firstCall.args.slice(0, 3).map(String)).to.deep.equal([req.user.orgId, '507f1f77bcf86cd799439011', req.user.userId]);
+          // As the removal without chats: of a member only, and once.
+          expect(handOverUser.firstCall.args[3]).to.deep.include({ onlyMember: true, onlyLive: true, signedOut: true });
           expect(mockEventService.publishEvent.calledOnce).to.be.true;
         }
         expect(mockUser.isDeleted).to.equal(!refused);
-        expect(removal.called).to.equal(!refused);
+        expect(removal.called, 'no removal beside the hand-over').to.equal(false);
         expect(erasers.calls).to.have.length(refused ? 0 : 5);
         if (refused) expect(next.firstCall.args[0]).to.be.instanceOf(NoAdminForHandoverError);
       });
     }
 
-    // What the delete does between the check and the removal, each failing in turn; then the removal itself.
-    for (const stops of ['personalInstances', 'modelAccounts', 'agentSchedules', 'agentMemories', 'engineSignIns', 'inbox', 'removal', 'promoted']) {
-      it(`CLEANUP-G2: a delete that stops leaves the chats as they were (${stops}); tried again it hands them over once`, async () => {
+    // What the delete does between the check and the removal, each failing in turn; then the removal with its hand-over.
+    for (const stops of ['personalInstances', 'modelAccounts', 'agentSchedules', 'agentMemories', 'engineSignIns', 'inbox', 'hand-over', 'promoted']) {
+      it(`CLEANUP-G2: a delete that stops removes nobody and announces nothing (${stops}); tried again it hands the chats over once`, async () => {
         const saved = process.env.PIPESHUB_HARDENED;
         process.env.PIPESHUB_HARDENED = 'true';
         try {
@@ -2896,13 +2897,15 @@ describe('UserController', () => {
               return 0;
             }),
           }) as any;
-          const markDeleted = sinon.stub(MongoUserRepository.prototype, 'markDeleted').callsFake(async (_org, _id, extra) => {
-            if (failing && stops === 'removal') throw new Error('store down');
+          const markDeleted = sinon.stub(MongoUserRepository.prototype, 'markDeleted');
+          const handOverUser = sinon.stub().callsFake(async () => {
+            if (failing && stops === 'hand-over') throw new Error('store down');
             // Made an admin since the check: the conditional write finds no member.
             if (failing && stops === 'promoted') return null;
-            return { ...mockUser, _id: String(mockUser._id), orgId: String(mockUser.orgId), isDeleted: true, deletedAt: new Date(), purge: { handOverBy: extra?.handOverBy } } as any;
+            return { ...mockUser, _id: String(mockUser._id), orgId: String(mockUser.orgId), isDeleted: true, deletedAt: new Date() };
           });
-          const deletion = { assertHandOverPossible: sinon.stub().resolves(), handOverAfterRemoval: sinon.stub().resolves(true) };
+          const deletion = { assertHandOverPossible: sinon.stub().resolves(), handOverUser };
+          const tries = stops === 'hand-over' || stops === 'promoted' ? 1 : 0;
           const deleting = new UserController(
             mockConfig, mockMailService, mockAuthService, mockLogger, mockEventService, mockNotificationProducer,
             eraser('modelAccounts'), eraser('agentSchedules'), eraser('agentMemories'), eraser('engineSignIns'),
@@ -2913,15 +2916,15 @@ describe('UserController', () => {
 
           expect(next.calledOnce, 'the delete failed').to.be.true;
           expect(deletion.assertHandOverPossible.calledOnce).to.be.true;
-          expect(deletion.handOverAfterRemoval.called).to.be.false;
+          expect(handOverUser.callCount).to.equal(tries);
           expect(mockEventService.publishEvent.called).to.be.false;
 
           failing = false;
           await deleting.deleteUser(req, res, next);
 
           expect(next.calledOnce, 'the second delete did not fail').to.be.true;
-          expect(deletion.handOverAfterRemoval.calledOnce).to.be.true;
-          expect(deletion.handOverAfterRemoval.calledAfter(markDeleted)).to.be.true;
+          expect(handOverUser.callCount).to.equal(tries + 1);
+          expect(markDeleted.called, 'no removal beside the hand-over').to.be.false;
           expect(mockEventService.publishEvent.calledOnce).to.be.true;
         } finally {
           if (saved === undefined) delete process.env.PIPESHUB_HARDENED;
@@ -2949,16 +2952,14 @@ describe('UserController', () => {
         stubOAuthAppsForDeletedUser([]);
         sinon.stub(UserCredentials, 'updateOne').resolves({} as any);
         const removal = stubRemovalOf(mockUser);
-        const handOverAfterRemoval = sinon.stub().resolves(true);
+        const handOverUser = sinon.stub().rejects(new NoAdminForHandoverError());
         const assertHandOverPossible = sinon.stub().rejects(new NoAdminForHandoverError());
         const deleting = new UserController(
           mockConfig, mockMailService, mockAuthService, mockLogger, mockEventService, mockNotificationProducer,
-          null, null, null, null, { handOverAfterRemoval, assertHandOverPossible } as any, null,
+          null, null, null, null, { handOverUser, assertHandOverPossible } as any, null,
         );
         await deleting.deleteUser(req, res, next);
-        expect(handOverAfterRemoval.called).to.equal(false);
-        // Nothing to finish later either.
-        expect((removal.firstCall.args as any[])[1].$set.purge ?? {}).to.not.have.property('handOverBy');
+        expect(handOverUser.called).to.equal(false);
         expect(mockUser.isDeleted).to.equal(true);
         expect(removal.calledOnce).to.equal(true);
       } finally {

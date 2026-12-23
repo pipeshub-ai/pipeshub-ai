@@ -143,7 +143,7 @@ for (const bin of pgBins()) {
           await repo.setSharing({ kind: 'chat' }, b._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }] });
           return [a._id, b._id];
         });
-        expect(await inOrg(org, () => service().handOverUser(org, leaving, admin))).to.deep.equal({ erased: 1, transferred: 1 });
+        expect(await inOrg(org, () => service().handOverUser(org, leaving, admin, { onlyLive: true }))).to.include({ _id: leaving, isDeleted: true });
         const sessions = await sql<{ id: string; user_id: string; is_deleted: boolean }>(
           `SELECT id, user_id, is_deleted FROM conversation.chat_sessions WHERE org_id = $1 ORDER BY id`,
           [org],

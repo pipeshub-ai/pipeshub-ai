@@ -32,18 +32,6 @@ describe('MongoUserRepository removal and purge', () => {
     expect(change.$set.purge).to.deep.equal({ heirUserId: 'h1' });
   });
 
-  it('stores whose chats are to be handed over, with an heir or without', async () => {
-    update.returns(answer({ _id: 'u1', isDeleted: true }) as never);
-    await repo.markDeleted('o1', 'u1', { heirUserId: 'h1', handOverBy: 'a1' });
-    await repo.markDeleted('o1', 'u1', { heirUserId: null, handOverBy: 'a1' });
-    await repo.markDeleted('o1', 'u1', { handOverBy: 'a1' });
-    expect(update.getCalls().map((call) => call.args[1].$set.purge)).to.deep.equal([
-      { heirUserId: 'h1', handOverBy: 'a1' },
-      { handOverBy: 'a1' },
-      { handOverBy: 'a1' },
-    ]);
-  });
-
   it('a removal of a removed account keeps its deletedAt and purge state', async () => {
     update.onFirstCall().returns(answer(null) as never);
     update.onSecondCall().returns(answer({ _id: 'u1', isDeleted: true }) as never);

@@ -35,8 +35,6 @@ import {
   EventType,
   type Event,
 } from '../services/entity_events.service';
-import { owesChatHandOver } from '../services/principal-deletion.service';
-import { chatHandOverRuns } from './chat-hand-over.task';
 import {
   pickHeir,
   settleProjectsForDataDelete,
@@ -123,8 +121,6 @@ export interface UserPurgeDeps {
     signal?: AbortSignal,
   ) => Promise<void>;
   hooks: UserPurgeHooks;
-  /** Whether `chatHandOver` runs here: a person whose chats it still has to hand over is not erased before. */
-  chatHandOverRuns: () => boolean;
 }
 
 /** Chats and search history go to their own purge, then activities, the calls made with their tokens, used reset links,
@@ -187,7 +183,6 @@ const defaultDeps = (
   users: getUserRepository,
   eraseDocs: eraseUserDocs,
   hooks: installed,
-  chatHandOverRuns,
 });
 
 /** A stored page position `{deletedAt (ms), id}`; null for anything else. */
@@ -374,8 +369,6 @@ export function createUserPurgeTask(
     const key = purgeResultKey(orgId, userId);
     const result = parseResult(await deps.kv.get<unknown>(key));
     const purge: UserPurgeState = user.purge ?? {};
-    // The erase below deletes every chat they still own, the ones shared with others too.
-    if (owesChatHandOver(purge) && deps.chatHandOverRuns()) return 'waiting';
     const now = ctx.now.getTime();
     stillOurs();
 

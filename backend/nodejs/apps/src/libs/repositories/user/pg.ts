@@ -1021,12 +1021,12 @@ export class PgUserRepository implements UserRepository, Importable {
       handedOverProjects?: string[];
       heirProjectRoles?: HeirProjectRole[];
       deleteData?: boolean;
-      handOverBy?: string;
     },
+    tx?: Tx,
   ): Promise<UserDto | null> {
     const oid = oidOf(id);
     if (oid === undefined) return null;
-    const removed = await inUnit(undefined, { write: true }, async (k) => {
+    const removed = await inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       // Only the removal of a live account starts the grace window and stores the heir (the right side reads the old row).
       const sets = [
@@ -1044,7 +1044,7 @@ export class PgUserRepository implements UserRepository, Importable {
         );
         sets.push(`deleted_by = $${String(values.length)}`);
       }
-      if (extra && ('heirUserId' in extra || extra.handOverBy)) {
+      if (extra && 'heirUserId' in extra) {
         values.push(
           JSON.stringify({
             ...(extra.heirUserId
@@ -1059,7 +1059,6 @@ export class PgUserRepository implements UserRepository, Importable {
                 }
               : {}),
             ...(extra.deleteData ? { deleteData: true } : {}),
-            ...(extra.handOverBy ? { handOverBy: extra.handOverBy } : {}),
           }),
         );
         sets.push(
@@ -1154,20 +1153,6 @@ export class PgUserRepository implements UserRepository, Importable {
           after?.deletedAt ?? null,
           after ? (oidOf(after.id) ?? after.id) : null,
         ],
-      )
-    ).map(dto);
-  }
-
-  async listChatHandOversDue(
-    orgId: string,
-    cutoff: Date,
-    limit: number,
-  ): Promise<UserDto[]> {
-    return (
-      await this.rowsOf(
-        "/* pipeshub:identity.user_list_chat_hand_overs */ SELECT @{COLS} FROM identity.users u WHERE u.org_id = $1 AND u.is_deleted AND u.deleted_at <= $2 AND u.purge->'handOverBy' IS NOT NULL AND u.purge->'restoredAt' IS NULL ORDER BY u.deleted_at, u.id LIMIT $3",
-        orgId,
-        [cutoff, limit],
       )
     ).map(dto);
   }

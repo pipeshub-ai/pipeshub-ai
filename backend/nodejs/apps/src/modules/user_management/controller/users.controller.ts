@@ -2198,7 +2198,7 @@ export class UserController {
       // leave the organisation with none.
       // Only while still live, too: of two deletes at once one removes the account and announces it; the other
       // answers as a delete of a removed account does.
-      const removed = await getUserRepository().markDeleted(orgId, userId, {
+      const removal = {
         signedOut: true,
         deletedBy: req.user?.userId ?? req.user?._id,
         onlyMember: true,
@@ -2207,8 +2207,17 @@ export class UserController {
         handedOverProjects,
         heirProjectRoles,
         deleteData,
-        ...(chatHandOver ? { handOverBy: idOf(actorIdRaw) } : {}),
-      });
+      };
+      // CLEANUP-G2: their private conversations go and the shared ones move to an admin in the transaction that removes
+      // the account, so a delete that stops, or finds them made an admin meanwhile, leaves them both.
+      const removed = chatHandOver
+        ? await chatHandOver.handOverUser(
+            orgId,
+            userId,
+            idOf(actorIdRaw),
+            removal,
+          )
+        : await getUserRepository().markDeleted(orgId, userId, removal);
       if (!removed) {
         if ((await getUserRepository().getAny(orgId, userId))?.isDeleted) {
           throw new NotFoundError('User not found');
@@ -2218,9 +2227,6 @@ export class UserController {
           'not_member',
         );
       }
-      // CLEANUP-G2: their private conversations go, the shared ones move to an admin. Only now: a delete that stops
-      // earlier, or finds them made an admin meanwhile, leaves them their account and their conversations.
-      await chatHandOver?.handOverAfterRemoval(removed);
       auditUserChange('user.delete', userId);
       emitPlatformEvent('user.removed', { orgId, userId });
       void notify(USER_REMOVED, {
