@@ -99,7 +99,7 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       const idsOf = (call: sinon.SinonSpyCall) => (call.args[0] as unknown as { _id: { $in: unknown[] } })._id.$in.map(String);
       const [archive, moved] = updates.getCalls().filter((call) => idsOf(call).includes(String(sharedOne._id)));
       expect(idsOf(archive!)).to.deep.equal([String(sharedOne._id)]);
-      expect(String((archive!.args[0] as Record<string, unknown>)['archivedBy']), 'only what the leaver archived').to.equal(USER);
+      expect(String((archive!.args[0] as unknown as Record<string, unknown>)['archivedBy']), 'only what the leaver archived').to.equal(USER);
       expect(String((archive!.args[1] as { $set: Record<string, unknown> }).$set['archivedBy'])).to.equal(ADMIN);
       expect(idsOf(moved!)).to.deep.equal([String(sharedOne._id)]);
       const [{ $set: change }] = moved!.args[1] as unknown as [{ $set: Record<string, unknown> }];
