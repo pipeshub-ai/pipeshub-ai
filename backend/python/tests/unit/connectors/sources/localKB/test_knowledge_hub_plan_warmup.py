@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Iterator
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -12,6 +13,7 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.core import org_context
+from tests.support.record_access import InMemoryRecordAccess
 
 SAMPLE = {"userId": "u-1", "orgId": "org-1", "appId": "app-1", "groupId": "group-1", "recordId": "record-1"}
 
@@ -139,39 +141,54 @@ async def test_every_read_is_made_inside_the_samples_own_org(service) -> None:
     assert org_context.peek() is None
 
 
+class _Opened(InMemoryRecordAccess):
+    """Notes the org each open is bound to; ``hangs``: the open never answers."""
+
+    hangs = False
+
+    async def check_record_access_with_details(
+        self, user_id: str, org_id: str, record_id: str, transaction: str | None = None
+    ) -> dict[str, Any] | None:
+        self.bound = org_context.current_org_id()
+        if self.hangs:
+            await asyncio.Event().wait()
+        return await super().check_record_access_with_details(user_id, org_id, record_id, transaction)
+
+
+@pytest.fixture
+def opened(service) -> _Opened:
+    access = _Opened()
+    access.readable("u-1", "org-1", "record-1")
+    access.serve(service.graph_provider)
+    return access
+
+
 @pytest.mark.asyncio
-async def test_opening_a_record_is_warmed_in_the_samples_org(service) -> None:
+async def test_opening_a_record_is_warmed_in_the_samples_org(service, opened) -> None:
     """No browse makes the check of opening a record, so the sample's own record is opened for the sample user."""
     service.graph_provider.get_knowledge_hub_warm_samples.return_value = [SAMPLE]
-    bound: list[str | None] = []
-
-    async def opened(*_args: str) -> None:
-        bound.append(org_context.current_org_id())
-
-    service.graph_provider.check_record_access_with_details = AsyncMock(side_effect=opened)
     assert await service.warm_browse_plans() == 7
-    service.graph_provider.check_record_access_with_details.assert_awaited_once_with("u-1", "org-1", "record-1")
-    assert bound == ["org-1"]
+    assert opened.asked_about == [("u-1", "org-1", "record-1")]
+    assert opened.bound == "org-1"
 
 
 @pytest.mark.asyncio
-async def test_a_sample_without_a_record_opens_none_and_a_failing_open_stops_nothing(service) -> None:
-    opened = service.graph_provider.check_record_access_with_details
+async def test_a_sample_without_a_record_opens_none_and_a_failing_open_stops_nothing(service, opened) -> None:
     service.graph_provider.get_knowledge_hub_warm_samples.return_value = [{**SAMPLE, "recordId": None}]
     await service.warm_browse_plans()
-    opened.assert_not_awaited()
+    assert opened.asked_about == []
 
-    opened.side_effect = RuntimeError("graph unavailable")
+    opened.failure = RuntimeError("graph unavailable")
     service.graph_provider.get_knowledge_hub_warm_samples.return_value = [SAMPLE]
     service.get_nodes.reset_mock()
     assert await service.warm_browse_plans() == 7
-    opened.assert_awaited_once()
+    assert len(opened.asked_about) == 1
     assert service.get_nodes.await_count == 7
 
 
 @pytest.mark.asyncio
-async def test_a_record_open_that_never_answers_does_not_hold_up_the_browses(service, monkeypatch) -> None:
+async def test_a_record_open_that_never_answers_does_not_hold_up_the_browses(service, opened, monkeypatch) -> None:
     monkeypatch.setattr(knowledge_hub_service, "WARM_RECORD_OPEN_TIMEOUT_SECONDS", 0.01)
     service.graph_provider.get_knowledge_hub_warm_samples.return_value = [SAMPLE]
-    service.graph_provider.check_record_access_with_details = AsyncMock(side_effect=lambda *_a: asyncio.Event().wait())
+    opened.hangs = True
     assert await service.warm_browse_plans() == 7
