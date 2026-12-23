@@ -63,6 +63,14 @@ export interface SessionForkStore<Tx> {
   commit(fork: ForkCommit, tx: Tx): Promise<void>;
 }
 
+/**
+ * The answers of a chat that its page shows a person now, by row id: a copy takes another person's turn only when they
+ * are shown it there. Throws when the chat can't be read.
+ */
+export type ShownAnswers = (
+  scope: Pick<SessionExecutionScope, 'orgId' | 'sessionId' | 'actorId'>,
+) => Promise<ReadonlySet<string>>;
+
 /** A fork record whose conversation never committed (CLEANUP-G4). */
 export interface AbandonedFork {
   orgId: string;
