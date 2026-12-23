@@ -554,10 +554,12 @@ export const ConnectorsApi = {
 
   /** Fetch indexing stats for a connector instance */
   async getConnectorStats(
-    connectorId: string
+    connectorId: string,
+    options?: { suppressErrorToast?: boolean }
   ): Promise<ConnectorStatsResponse> {
     const { data } = await apiClient.get<ConnectorStatsResponse>(
-      `${BASE_URL}/${connectorId}/stats`
+      `${BASE_URL}/${connectorId}/stats`,
+      { suppressErrorToast: options?.suppressErrorToast }
     );
     return data;
   },

@@ -47,3 +47,6 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
     disconnect() {}
   } as unknown as typeof ResizeObserver;
 }
+
+// Radix Select brings the current item into view as its list opens; jsdom has no layout and no scrollIntoView.
+if (typeof Element !== 'undefined') Element.prototype.scrollIntoView ??= () => {};

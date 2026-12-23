@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
+import { act, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
 
 const api = vi.hoisted(() => ({
@@ -42,6 +42,7 @@ vi.mock('@/app/components/ui/lottie-loader', () => ({
 }));
 vi.mock('@/lib/hooks/use-user-directory-entry', () => ({ useUserDirectoryEntry: () => null }));
 
+import { clearSessionCache } from '@/lib/api/session-cache';
 import PersonalConnectorsPage from '../connectorsPersonalPage';
 import { useConnectorsStore } from '../../store';
 import { useUserStore } from '@/lib/store/user-store';
@@ -68,6 +69,7 @@ const toastTitles = () => toasts().map((t) => t.title);
 
 beforeEach(() => {
   installDomShims();
+  clearSessionCache();
   useConnectorsStore.getState().reset();
   clearToasts();
   signInAs('member');
@@ -89,7 +91,7 @@ describe('Personal connectors page', () => {
     expect(await screen.findByTestId('connector-card-Gmail')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Your connectors' })).toBeTruthy();
     expect(api.getRegistryConnectors).toHaveBeenCalledWith('personal');
-    expect(api.getActiveConnectors).toHaveBeenCalledWith('personal');
+    expect(api.getActiveConnectors).toHaveBeenCalledWith('personal', 1, 100, { suppressErrorToast: true });
     expect(nav.replace).not.toHaveBeenCalled();
   });
 
@@ -133,6 +135,16 @@ describe('Personal connectors page', () => {
         'Local filesystem connector is only available in the PipesHub desktop app. Please use the desktop app to set up this connector.',
     });
     expect(screen.queryByRole('dialog', { name: 'Set up Local Folder' })).toBeNull();
+  });
+
+  it.each(['', 'connectorType=Gmail'])('says it could not load, instead of offering setup again, when only the own list fails (%s)', async (query) => {
+    nav.params = new URLSearchParams(query);
+    api.getActiveConnectors.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down' });
+    renderInTheme(<PersonalConnectorsPage />);
+
+    expect(await screen.findByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(screen.queryByTestId('connector-card-Gmail')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Set up/ })).toBeNull();
   });
 
   it('reports a failure when neither list loads', async () => {
@@ -273,6 +285,54 @@ describe('Personal connectors page', () => {
 
       expect(nav.replace).not.toHaveBeenCalledWith('/workspace/connectors/personal/');
     });
+  });
+});
+
+describe('Personal connectors page: refreshing, as on the team page', () => {
+  const mail = makeInstance({ type: 'Gmail', name: 'Work mail', scope: 'personal', status: 'IDLE' });
+  const openTypePage = (status: string) => {
+    nav.params = new URLSearchParams('connectorType=Gmail');
+    api.getActiveConnectors.mockResolvedValue({ connectors: [{ ...mail, status }] });
+    return renderInTheme(<PersonalConnectorsPage />);
+  };
+  afterEach(() => vi.useRealTimers());
+
+  it('polls a syncing instance less and less often, and keeps the cards on screen', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    api.getConnectorInstance.mockResolvedValue({ ...mail, status: 'SYNCING' });
+    openTypePage('SYNCING');
+    const toggle = await screen.findByRole('switch');
+
+    await act(async () => vi.advanceTimersByTimeAsync(5_500));
+    expect(api.getConnectorInstance).toHaveBeenCalledTimes(1);
+    // The same card, not one rebuilt after a shimmer.
+    expect(screen.getByRole('switch')).toBe(toggle);
+    await act(async () => vi.advanceTimersByTimeAsync(8_000));
+    expect(api.getConnectorInstance).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(3_000));
+    expect(api.getConnectorInstance).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads the list and configs once for a page reopened within a minute', async () => {
+    const first = openTypePage('IDLE');
+    await screen.findByRole('switch');
+    first.unmount();
+    openTypePage('IDLE');
+    await screen.findByRole('switch');
+
+    expect(api.getActiveConnectors).toHaveBeenCalledTimes(1);
+    expect(api.getConnectorConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the list again when the page was left during a sync the cached list does not know of', async () => {
+    const first = openTypePage('IDLE');
+    await screen.findByRole('switch');
+    act(() => useConnectorsStore.getState().upsertConnectorInstance({ ...mail, status: 'SYNCING' }));
+    first.unmount();
+    openTypePage('SYNCING');
+
+    await waitFor(() => expect(useConnectorsStore.getState().activeConnectors[0]?.status).toBe('SYNCING'));
+    expect(api.getActiveConnectors).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -1183,6 +1183,25 @@ class TestGetAllConnectorInstances:
         assert result["pagination"]["totalCount"] == 1
 
     @pytest.mark.asyncio
+    async def test_a_page_or_search_the_database_cannot_take(self) -> None:
+        """A huge page number is a page past the end; the zero character is left out of the search."""
+        registry, container = _make_registry()
+        gp = _make_graph_provider()
+        gp.get_filtered_connector_instances.return_value = ([], 0)
+        mock_data_store = MagicMock()
+        mock_data_store.graph_provider = gp
+        container.data_store = AsyncMock(return_value=mock_data_store)
+
+        result = await registry.get_all_connector_instances(
+            "user-1", "org-1", is_admin=False, page=99999999999999999999, limit=200, search="ji\x00ra",
+        )
+
+        assert result["connectors"] == []
+        sent = gp.get_filtered_connector_instances.await_args.kwargs
+        assert sent["search"] == "jira"
+        assert sent["skip"] < 2**31
+
+    @pytest.mark.asyncio
     async def test_skips_unregistered_types(self):
         """Instances with types not in registry are skipped."""
         registry, container = _make_registry()

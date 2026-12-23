@@ -47,9 +47,15 @@ export interface DisableFirstDialogProps {
 
   /**
    * Short phrase describing what will happen after disabling.
-   * E.g. "remove this connector instance" or "save configuration changes".
+   * E.g. "save configuration changes". Not used when `removes` is set.
    */
-  actionLabel: string;
+  actionLabel?: string;
+
+  /**
+   * Set it when the action is removing the connector: the dialog then says that its
+   * records are deleted for good, and the button is red and names the removal.
+   */
+  removes?: boolean;
 
   /**
    * Source name (e.g. "Slack"). Set it when the connector stays disabled after
@@ -97,6 +103,7 @@ export function DisableFirstDialog({
   connectorId,
   connectorName,
   actionLabel,
+  removes = false,
   disabledNoticeSource,
   forConfigSave = false,
   recordsWhenOff,
@@ -177,7 +184,7 @@ export function DisableFirstDialog({
         <Flex align="center" gap="2" style={{ marginBottom: 'var(--space-2)' }}>
           <MaterialIcon name="warning_amber" size={20} color="var(--amber-11)" />
           <Dialog.Title style={{ color: 'var(--slate-12)', margin: 0 }}>
-            {t('workspace.connectors.disableFirstDialog.title')}
+            {t(removes ? 'workspace.connectors.removeInstanceDialog.title' : 'workspace.connectors.disableFirstDialog.title')}
           </Dialog.Title>
         </Flex>
 
@@ -185,12 +192,14 @@ export function DisableFirstDialog({
           size="2"
           style={{ color: 'var(--slate-11)', lineHeight: '20px', marginTop: 'var(--space-1)' }}
         >
-          {connectorName
-            ? t('workspace.connectors.disableFirstDialog.message', {
-                name: `"${connectorName}"`,
-                action: actionLabel,
-              })
-            : t('workspace.connectors.disableFirstDialog.messageNoName', { action: actionLabel })}
+          {removes
+            ? t('workspace.connectors.disableFirstDialog.removeMessage', { name: `"${connectorName}"` })
+            : connectorName
+              ? t('workspace.connectors.disableFirstDialog.message', {
+                  name: `"${connectorName}"`,
+                  action: actionLabel,
+                })
+              : t('workspace.connectors.disableFirstDialog.messageNoName', { action: actionLabel })}
         </Dialog.Description>
 
         {disabledNoticeSource ? (
@@ -220,12 +229,13 @@ export function DisableFirstDialog({
           <LoadingButton
             type="button"
             variant="solid"
+            color={removes ? 'red' : undefined}
             size="2"
             onClick={() => void handleProceed()}
             loading={isBusy}
             loadingLabel={t('workspace.connectors.disableFirstDialog.proceeding')}
           >
-            {t('workspace.connectors.disableFirstDialog.proceed')}
+            {t(removes ? 'workspace.connectors.removeInstanceDialog.confirm' : 'workspace.connectors.disableFirstDialog.proceed')}
           </LoadingButton>
         </Flex>
       </Dialog.Content>

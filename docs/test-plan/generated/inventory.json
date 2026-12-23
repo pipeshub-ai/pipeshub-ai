@@ -8180,6 +8180,11 @@
      "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-resources-tab.test.tsx",
      "level": "unit",
      "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/version-when.test.ts",
+     "level": "unit",
+     "markers": []
     }
    ]
   },
@@ -15910,6 +15915,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agent_loop_lib/transport/test_openai_raw_chat_stream.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agent_loop_lib/transport/test_openai_responses.py",
      "level": "unit",
      "markers": []
@@ -16551,6 +16561,11 @@
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_search_results.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_search_schema_session_pin.py",
      "level": "unit",
      "markers": []
     },
@@ -17541,6 +17556,11 @@
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_solo_parity_golden.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/agents/adapter/test_spend_callbacks_transport.py",
      "level": "unit",
      "markers": []
     },
@@ -18628,6 +18648,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/middlewares/test_token_policy.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/middlewares/test_turn_gate.py",
      "level": "unit",
      "markers": []
     },
@@ -22213,6 +22238,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/components/message-area/__tests__/use-stream-fade.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/ux1-approval-card.test.tsx",
      "level": "unit",
      "markers": []
@@ -22409,6 +22439,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-position.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-icon.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -23348,6 +23383,11 @@
      "markers": []
     },
     {
+     "path": "frontend/lib/hooks/__tests__/use-poll-while.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/lib/hooks/__tests__/use-reveal-scope.test.ts",
      "level": "unit",
      "markers": []
@@ -24140,6 +24180,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/agents/agent-builder/__tests__/drop-position.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/agents/agent-builder/__tests__/flow-layout.test.ts",
      "level": "unit",
      "markers": []
@@ -24166,6 +24211,11 @@
     },
     {
      "path": "frontend/app/(main)/agents/agent-builder/__tests__/model-display-name.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/agents/agent-builder/__tests__/palette-resize.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -24965,6 +25015,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/workspace/connectors/components/__tests__/setup-form-skeletons.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/workspace/connectors/components/__tests__/vector-store-actions.test.tsx",
      "level": "unit",
      "markers": []
@@ -25160,6 +25215,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/fetch-all-active-connectors.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/folder-path-rules.test.ts",
      "level": "unit",
      "markers": []
@@ -25201,6 +25261,11 @@
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/sync-toggle-feedback.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/team-visibility-warning.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -25645,6 +25710,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/workspace/profile/components/__tests__/password-security-section.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/workspace/profile/components/__tests__/profile-extra-sections.test.tsx",
      "level": "unit",
      "markers": []
@@ -25941,6 +26011,11 @@
     },
     {
      "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-resources-tab.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/version-when.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -27172,6 +27247,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-position.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-icon.test.tsx",
      "level": "unit",
      "markers": []
     },

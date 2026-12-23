@@ -64,6 +64,8 @@ _KB_REGISTRY_KEY = "Collections"
 
 # Long enough for the writes of one create; a crashed create frees the lock when it runs out.
 _CAP_LOCK_SECONDS = 60
+# Past any list there can be.
+_LAST_PAGE = 1_000_000
 _CAP_LOCK_TRIES = 25
 _CAP_LOCK_WAIT_SECONDS = 0.2
 
@@ -1437,6 +1439,9 @@ class ConnectorRegistry:
             Dictionary with connector instances and pagination info
         """
         graph_provider = await await_or_503(self._get_graph_provider())
+        # Neither can be sent to the database: a number past its integers, a text with the zero character.
+        page = min(page, _LAST_PAGE)
+        search = search.replace("\x00", "") if search else search
 
         # Use graph provider method for filtered query with pagination
         documents, total_count = await await_or_503(graph_provider.get_filtered_connector_instances(

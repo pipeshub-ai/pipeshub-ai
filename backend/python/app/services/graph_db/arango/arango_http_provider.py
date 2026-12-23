@@ -227,7 +227,11 @@ from app.services.graph_db.common.chunk_budget import (
     chunk_keys,
 )
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
-from app.services.graph_db.common.name_match import aql_name_key, name_query_params
+from app.services.graph_db.common.name_match import (
+    aql_file_name,
+    aql_name_key,
+    name_query_params,
+)
 from app.services.graph_db.common.org_scope import (
     aql_app_in_org,
     aql_app_org,
@@ -710,6 +714,11 @@ def _kh_check_limits(timeout: float | None) -> dict[str, float]:
     if timeout is None:
         return {}
     return {"max_runtime": timeout, "client_timeout": timeout + _KH_CHECK_CLIENT_GRACE_SECONDS}
+
+
+def _aql_shown_weburl(v: str) -> str:
+    """``v``'s webUrl, or null unless ``hideWeburl`` is absent or false, as ``entities.shown_weburl`` reads a document."""
+    return f"({v}.hideWeburl ? null : {v}.webUrl)"
 
 
 def _aql_access_rule(v: str) -> str:
@@ -5052,20 +5061,21 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if not user_key:
                 return {"success": False, "code": 404, "reason": "User key not found"}
             user_role = None
+            # No access answers as a missing record does, so the answer does not tell that the id exists.
             if origin == OriginTypes.UPLOAD.value:
                 kb_context = await self._get_kb_context_for_record(record_id)
                 if not kb_context:
                     return {
                         "success": False,
                         "code": 404,
-                        "reason": f"Knowledge base context not found for record {record_id}",
+                        "reason": f"Record not found: {record_id}",
                     }
                 user_role = await self.get_user_kb_permission(kb_context.get("kb_id") or kb_context.get("id"), user_key, org_id=org_id)
                 if not user_role:
                     return {
                         "success": False,
-                        "code": 403,
-                        "reason": "Insufficient KB permissions. Required: OWNER, WRITER, READER",
+                        "code": 404,
+                        "reason": f"Record not found: {record_id}",
                     }
             elif origin == OriginTypes.CONNECTOR.value:
                 # Anyone who may access the record may reindex it: connector
@@ -5075,8 +5085,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 )).node_ids:
                     return {
                         "success": False,
-                        "code": 403,
-                        "reason": "You do not have access to this record",
+                        "code": 404,
+                        "reason": f"Record not found: {record_id}",
                     }
                 if connector_id:
                     connector_doc = await self.get_document(connector_id, CollectionNames.APPS.value)
@@ -10500,6 +10510,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         raise_on_error: bool = False,
         org_id: str | None = None,
+        transaction: str | None = None,
     ) -> dict | None:
         """
         Get user by user ID; with ``org_id``, only the user's own node in that organisation (``aql_user_in_org``):
@@ -10520,7 +10531,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             """
             result = await self.http_client.execute_aql(
                 query,
-                bind_vars={"user_id": user_id, **({"org_id": org_id} if scoped else {})}
+                bind_vars={"user_id": user_id, **({"org_id": org_id} if scoped else {})},
+                txn_id=transaction,
             )
             return result[0] if result else None
         except Exception as e:
@@ -12345,6 +12357,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         app_type: str | None = None,
         raise_on_error: bool = False,
         app_ids: list[str] | None = None,
+        transaction: str | None = None,
     ) -> list[dict]:
         """
         Get organization apps. No organization has none (a blank start vertex is an error in AQL).
@@ -12370,7 +12383,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if app_ids is not None:
                 bind_vars["app_ids"] = app_ids
 
-            results = await self.http_client.execute_aql(query, bind_vars=bind_vars)
+            results = await self.http_client.execute_aql(query, bind_vars=bind_vars, txn_id=transaction)
             return results if results else []
         except Exception as e:
             if raise_on_error:
@@ -22470,7 +22483,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
         if search_query:
             params.update(name_query_params(search_query))
-            conditions.append(f"CONTAINS({aql_name_key('node.name')}, @kh_search)")
+            named = f"CONTAINS({aql_name_key('node.name')}, @kh_search)"
+            conditions.append(f"({named} OR {aql_file_name('node.name', 'node.id')})" if "kh_ext" in params else named)
 
         if node_types:
             params["kh_node_types"] = node_types
@@ -22613,7 +22627,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             "sizeInBytes": f"{node_var}.sizeInBytes",
             "mimeType": f"{node_var}.mimeType",
             "extension": f"{node_var}.extension",
-            "webUrl": f"{node_var}.webUrl",
+            "webUrl": _aql_shown_weburl(node_var),
             "sharingStatus": f"{node_var}.sharingStatus",
             "isInternal": f"NOT_NULL({node_var}.isInternal, false)",
             "isPlaceholder": f"{node_var}.isPlaceholder == true",
@@ -23539,7 +23553,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         the listing's name filter reads it, or None past ``_KH_NAME_FIRST_MAX``.
         Any connector may list them: the walks, not the connectorId, place a node."""
         found = await self._kh_v3_run("name_matches", {
-            "org_id": org_id, **name_query_params(search), "kh_cap": self._KH_NAME_FIRST_MAX + 1,
+            "org_id": org_id, "kh_stem": "", "kh_ext": "", **name_query_params(search), "kh_cap": self._KH_NAME_FIRST_MAX + 1,
         }, transaction)
         return None if len(found) > self._KH_NAME_FIRST_MAX else found
 
@@ -24297,6 +24311,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FOR kh_n IN UNION(
                 (FOR x IN {records} FILTER x.orgId == @org_id AND x.isDeleted != true
                     FILTER CONTAINS({aql_name_key("NOT_NULL(x.name, x.recordName, x.groupName)")}, @kh_search)
+                        OR {aql_file_name("NOT_NULL(x.name, x.recordName, x.groupName)", "x._key")}
                     LIMIT @kh_cap
                     RETURN x._id),
                 (FOR x IN {groups} FILTER x.orgId == @org_id AND x.isDeleted != true
@@ -27933,12 +27948,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             result: is_record ? {{
                 id: n._key, name: n.recordName,
                 nodeType: n.mimeType IN @folder_mime_types ? "folder" : "record",
-                subType: n.recordType, connector: n.connectorName, webUrl: n.webUrl,
+                subType: n.recordType, connector: n.connectorName, webUrl: {_aql_shown_weburl("n")},
                 recordType: n.recordType, indexingStatus: n.indexingStatus
             }} : (is_group ? {{
                 id: n._key, name: n.groupName, nodeType: "recordGroup",
                 subType: n.connectorName == "KB" ? "COLLECTION" : NOT_NULL(n.groupType, n.connectorName),
-                connector: n.connectorName, webUrl: n.webUrl,
+                connector: n.connectorName, webUrl: {_aql_shown_weburl("n")},
                 recordType: null, indexingStatus: null
             }} : {{
                 id: n._key, name: n.name, nodeType: "app", subType: n.type,
@@ -28025,7 +28040,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     name: doc.recordName,
                     recordType: doc.recordType,
                     connectorName: doc.connectorName,
-                    webUrl: doc.webUrl,
+                    webUrl: {_aql_shown_weburl("doc")},
                     relationshipType: relationshipType,
                     indexingStatus: doc.indexingStatus,
                     userRole: null

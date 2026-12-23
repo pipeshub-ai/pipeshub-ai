@@ -3,8 +3,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Box, Button, Flex, Text, IconButton } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { pressable } from '@/app/components/ui/pressable';
 import { FileIcon } from '@/app/components/ui/file-icon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { FilePreviewRenderer } from './renderers/file-preview-renderer';
 import { FileDetailsTab } from './file-details-tab';
@@ -27,6 +27,7 @@ import {
   PREVIEW_TOOLBAR_PAGE,
   PREVIEW_TOOLBAR_VALUE,
 } from './preview-toolbar-styles';
+import { PreviewLoader } from './preview-loader';
 
 export function FilePreviewMobile({
   file,
@@ -145,6 +146,7 @@ export function FilePreviewMobile({
 
   return (
     <Box
+      className="fullscreen-view"
       style={{
         position: 'fixed',
         inset: 0,
@@ -301,15 +303,7 @@ export function FilePreviewMobile({
             className="file-preview-scroll-area keep-scrollbar"
           >
             {isLoading ? (
-              <Flex
-                align="center"
-                justify="center"
-                direction="column"
-                gap="3"
-                style={{ height: '100%' }}
-              >
-                <LottieLoader variant="loader" size={40} showLabel />
-              </Flex>
+              <PreviewLoader />
             ) : hasError ? (
               <Flex
                 direction="column"
@@ -495,7 +489,7 @@ export function FilePreviewMobile({
                   zIndex: 20,
                   isolation: 'isolate',
                 }}
-                onClick={() => setShowCitationsSheet(true)}
+                {...pressable(() => setShowCitationsSheet(true))}
               >
                 <Text size="1" style={{ color: 'var(--accent-12)', whiteSpace: 'nowrap' }}>
                   {t('filePreview.viewCitations')}

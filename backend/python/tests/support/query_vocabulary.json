@@ -726,7 +726,8 @@
    "walked_from_app(\"node\")"
   ],
   "get_knowledge_hub_node_access": [
-   "_cypher_by_id(\"n\", \"Record|RecordGroup|App\", \"$node_id\")"
+   "_cypher_by_id(\"n\", \"Record|RecordGroup|App\", \"$node_id\")",
+   "_cypher_by_id(\"n\", \"Record|RecordGroup|App\", \"$node_id\") + \"\"\" WITH n WHERE n.orgId = $org_id OPTIONAL MATCH (kb:App {type: 'KB'}) WHERE kb.id = CASE WHEN n:App THEN n.id ELSE n.connectorId END RETURN CASE WHEN n:Record THEN { id: n.id, name: n.recordName, nodeType: CASE WHEN n.mimeType IN $folder_mime_types THEN 'folder' ELSE 'record' END, subType: n.recordType, connector: n.connectorName, webUrl: \"\"\" + _cypher_shown_weburl(\"n\") + \"\"\", recordType: n.recordType, indexingStatus: n.indexingStatus} WHEN n:RecordGroup THEN { id: n.id, name: n.groupName, nodeType: 'recordGroup', subType: CASE WHEN n.connectorName = 'KB' THEN 'COLLECTION' ELSE coalesce(n.groupType, n.connectorName) END, connector: n.connectorName, webUrl: \"\"\" + _cypher_shown_weburl(\"n\")"
   ],
   "get_knowledge_hub_root_nodes_v2": [
    "\"\\n AND \".join(conditions)",
