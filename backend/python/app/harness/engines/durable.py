@@ -184,6 +184,7 @@ from harness_core.gateway.types import RunAttemptBinding, grant_digest
 from harness_core.ids import RandomIds
 from harness_core.invoker import InvocationScope
 from harness_core.journal.types import (
+    AGENT_READS,
     KNOWLEDGE_EXPORTS,
     PROVENANCE_RECORDS,
     REPOSITORY_FETCHES,
@@ -695,7 +696,9 @@ class PipesHubEngineAssembler:
                     tool_state=env.context.tool_state,
                 )
                 content = await container.content_store()
-                citations = CitationJournal(env.context, registry=registry, log=log)
+                citations = CitationJournal(
+                    env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS)
+                )
                 await citations.restore(await attempt.run_events())
                 memory = await engine_memory(run, claim, log)
                 mounted = await mounted_skills(

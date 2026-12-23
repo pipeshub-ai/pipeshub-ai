@@ -15,6 +15,11 @@ export interface SourcesRead {
   recordIds: string[];
   /** False when the run read something these ids do not name. */
   complete: boolean;
+  /**
+   * The run read all of them as a service agent's own identity, not as the asker: the agent's users read what it
+   * found, so the asker's own answer is judged without them (`readAsAgent`). Another person's is judged by them all.
+   */
+  asAgent?: boolean;
   /** The knowledge limit of the token that asked: the run could reach nothing outside it (`madeWithin`). */
   within?: KnowledgeScope;
 }
@@ -48,6 +53,19 @@ const firstText = (item: Json, keys: readonly string[]): string | undefined => {
 class Collector {
   private readonly ids = new Set<string>();
   private complete = true;
+  /** Whether every id so far was read as the agent, and whether the next ones are. */
+  private asAgent = true;
+  private agentReads = false;
+
+  /** Whether what follows was read as a service agent. */
+  readBy(agent: boolean): void {
+    this.agentReads = agent;
+  }
+
+  private add(id: string): void {
+    this.ids.add(id);
+    if (!this.agentReads) this.asAgent = false;
+  }
 
   /** A record, a block or a tool record, as the citation state holds it (snake or camel case, or under `metadata`). */
   item(value: unknown): void {
@@ -62,11 +80,11 @@ class Collector {
     if (meta.sourceKind === 'web' || meta.origin === 'WEB_SEARCH') return;
     const id = firstText(meta, ['recordId', 'record_id', 'id', '_key']);
     if (id === undefined) this.complete = false;
-    else this.ids.add(id);
+    else this.add(id);
   }
 
   id(value: unknown): void {
-    if (typeof value === 'string' && value !== '') this.ids.add(value);
+    if (typeof value === 'string' && value !== '') this.add(value);
     else this.complete = false;
   }
 
@@ -76,16 +94,20 @@ class Collector {
 
   merge(other: SourcesRead | undefined): void {
     if (other === undefined) return;
-    for (const id of other.recordIds) this.ids.add(id);
+    this.readBy(other.asAgent === true);
+    for (const id of other.recordIds) this.add(id);
     if (!other.complete) this.complete = false;
   }
 
   result(): SourcesRead | undefined {
     if (this.ids.size === 0 && this.complete) return undefined;
     const sorted = [...this.ids].sort();
-    return sorted.length > MAX_SOURCES_READ
-      ? { recordIds: sorted.slice(0, MAX_SOURCES_READ), complete: false }
-      : { recordIds: sorted, complete: this.complete };
+    const asAgent = this.asAgent && sorted.length > 0;
+    return {
+      recordIds: sorted.slice(0, MAX_SOURCES_READ),
+      complete: this.complete && sorted.length <= MAX_SOURCES_READ,
+      ...(asAgent && { asAgent }),
+    };
   }
 }
 
@@ -105,6 +127,7 @@ export function sourcesReadOfRun(
     if (event.type !== CITATIONS_EVENT || event.runId !== runId) continue;
     const data = event.data;
     if (!isObject(data)) continue;
+    out.readBy(data.asAgent === true);
     if (isObject(data.records)) {
       for (const record of Object.values(data.records)) out.item(record);
     }
@@ -152,5 +175,19 @@ export function parseSourcesRead(value: unknown): SourcesRead | undefined {
   return {
     recordIds: recordIds.slice(0, MAX_SOURCES_READ),
     complete,
+    ...(value.asAgent === true && { asAgent: true }),
   };
+}
+
+/** What a stored `sourcesRead` says its run read as a service agent (`SourcesRead.asAgent`); undefined when none. */
+export function readAsAgent(value: unknown): ReadonlySet<string> | undefined {
+  const read = parseSourcesRead(value);
+  return read?.asAgent === true ? new Set(read.recordIds) : undefined;
+}
+
+/** `value` as another person's copy keeps it: their run read as the agent for them, not for the copy's owner. */
+export function withoutReadAsAgent(value: unknown): unknown {
+  if (!isObject(value) || !('asAgent' in value)) return value;
+  const { asAgent: _asAgent, ...rest } = value;
+  return rest;
 }
