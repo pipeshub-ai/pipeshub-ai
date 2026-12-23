@@ -35397,8 +35397,8 @@ paths:
         (types starting with `chat.`), and the other notification routes treat them as not found for it.
         Any other notification that leads to a chat, such as "a chat was shared with you" or "a run finished",
         is returned to it without `message`, `redirectLink`, `dedupeKey` and the `payload` fields that name the
-        chat, and without `title` where that is the chat's own title. The routes that change one
-        notification answer with it in the same form.
+        chat, and without `title` where that is the chat's own title. The routes that mark
+        one read or unread, or archive or unarchive it, answer with it in the same form.
       operationId: listInAppNotifications
       security:
         - bearerAuth: []

@@ -83,11 +83,26 @@ const chatNotices: [
         runId: RUN,
         conversationId: CHAT,
         status: 'completed',
+        costCapIgnored: true,
         digest: { text: TITLE },
       },
     },
     'A scheduled run finished',
-    { scheduleId: 's1', scheduleName: 'Morning brief', status: 'completed' },
+    {
+      scheduleId: 's1',
+      scheduleName: 'Morning brief',
+      status: 'completed',
+      costCapIgnored: true,
+    },
+  ],
+  [
+    {
+      type: 'AGENT_NOTICE',
+      title: TITLE,
+      payload: { sessionId: CHAT, status: 'completed' },
+    },
+    undefined,
+    { status: 'completed' },
   ],
   ...(['accessRemoved', 'archived', 'unarchived', 'deleted'] as const).map(
     (what): (typeof chatNotices)[number] => {

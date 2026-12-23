@@ -75,6 +75,7 @@ const FIXED_TITLE = /^(sharedChat\.|chatShared$|AGENT_SCHEDULE_)/;
 /** The payload fields that name neither the chat nor anything said in it. */
 const NOT_THE_CHAT = new Set([
   'agentKey',
+  'costCapIgnored',
   'cutShort',
   'deadlineAt',
   'finished',
@@ -99,6 +100,7 @@ export function rowForToken(
   const aboutAChat =
     ABOUT_A_CHAT.test(row.type) ||
     fields.includes('conversationId') ||
+    fields.includes('sessionId') ||
     fields.includes('chatTitle') ||
     row.redirectLink?.includes('conversationId=') === true;
   if (!aboutAChat) return row;
