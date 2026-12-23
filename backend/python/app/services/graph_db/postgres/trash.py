@@ -522,30 +522,10 @@ class TrashMixin(PgBase):
 
             # Get record to determine connector type
             record = await self.get_document(record_id, CollectionNames.RECORDS.value)
+            # One answer for a record that is missing and one the caller cannot open.
+            refusal = {"success": False, "code": 404, "reason": f"Record not found: {record_id}"}
             if not record:
-                return {
-                    "success": False,
-                    "code": 404,
-                    "reason": f"Record not found: {record_id}"
-                }
-
-            if record.get("isDeleted"):
-                return {
-                    "success": False,
-                    "code": 400,
-                    "reason": "Cannot reindex deleted record"
-                }
-
-            if is_code_record(record):
-                return {
-                    "success": False,
-                    "code": 400,
-                    "reason": (
-                        "Records from GitHub and GitLab cannot be reindexed individually "
-                        "because they belong to a repository-wide code graph. "
-                        "Run a connector sync instead."
-                    ),
-                }
+                return refusal
 
             connector_name = record.get("connectorName", "")
             connector_id = record.get("connectorId", "")
@@ -556,15 +536,11 @@ class TrashMixin(PgBase):
             # Get user
             user = await self.get_user_by_user_id(user_id, org_id=org_id)
             if not user:
-                return {
-                    "success": False,
-                    "code": 404,
-                    "reason": f"User not found: {user_id}"
-                }
+                return refusal
 
             user_key = user.get('_key') or user.get('id')
             if not user_key:
-                return {"success": False, "code": 404, "reason": "User key not found"}
+                return refusal
 
             user_role = None
 
@@ -600,7 +576,7 @@ class TrashMixin(PgBase):
                     }
 
                 # Check if connector is enabled before allowing reindex
-                if connector_id:
+                if connector_id and not is_code_record(record):
                     connector_doc = await self.get_document(connector_id, CollectionNames.APPS.value)
                     if connector_doc and not connector_doc.get("isActive", False):
                         display_name = connector_doc.get("name", "connector")
@@ -610,12 +586,34 @@ class TrashMixin(PgBase):
                             "reason": f"The connector '{display_name}' is currently disabled. Enable it from Connector Settings and try again."
                         }
             else:
+                if record_id not in (await self.check_access(
+                    user_key, org_id, node_ids=[record_id],
+                )).node_ids:
+                    return refusal
                 return {
                     "success": False,
                     "code": 400,
                     "reason": f"Unsupported record origin: {origin}"
                 }
 
+            # After the access check: only a caller who may open the record is told its state.
+            if record.get("isDeleted"):
+                return {
+                    "success": False,
+                    "code": 400,
+                    "reason": "Cannot reindex deleted record"
+                }
+
+            if is_code_record(record):
+                return {
+                    "success": False,
+                    "code": 400,
+                    "reason": (
+                        "Records from GitHub and GitLab cannot be reindexed individually "
+                        "because they belong to a repository-wide code graph. "
+                        "Run a connector sync instead."
+                    ),
+                }
 
             # Create event data for router to publish
             try:
@@ -740,34 +738,19 @@ class TrashMixin(PgBase):
 
             # Get record group
             record_group = await self.get_document(record_group_id, CollectionNames.RECORD_GROUPS.value)
+            # One answer for a group that is missing and one the caller cannot open.
+            refusal = {"success": False, "code": 404, "reason": f"Record group not found: {record_group_id}"}
             if not record_group:
-                return {
-                    "success": False,
-                    "code": 404,
-                    "reason": f"Record group not found: {record_group_id}"
-                }
+                return refusal
 
             connector_id = record_group.get("connectorId", "")
             connector_name = record_group.get("connectorName", "")
-            if not connector_id or not connector_name:
-                return {
-                    "success": False,
-                    "code": 400,
-                    "reason": "Record group does not have a connector id or name"
-                }
 
             # Get user
             user = await self.get_user_by_user_id(user_id, org_id=org_id)
-            if not user:
-                return {
-                    "success": False,
-                    "code": 404,
-                    "reason": f"User not found: {user_id}"
-                }
-
-            user_key = user.get('_key') or user.get('id')
+            user_key = (user or {}).get("_key") or (user or {}).get("id")
             if not user_key:
-                return {"success": False, "code": 404, "reason": "User key not found"}
+                return refusal
 
             try:
                 allowed = record_group_id in (await self.check_access(
@@ -778,10 +761,13 @@ class TrashMixin(PgBase):
                                         op="reindex_record_group_records")
                 return {"success": False, "code": 500, "reason": action_failed("check access to this record group")}
             if not allowed:
+                return refusal
+
+            if not connector_id or not connector_name:
                 return {
                     "success": False,
-                    "code": 403,
-                    "reason": "You do not have access to this record group"
+                    "code": 400,
+                    "reason": "Record group does not have a connector id or name"
                 }
 
             # After the access check: the 409 names the connector.

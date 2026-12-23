@@ -1096,6 +1096,7 @@ class TestReindexConnectorKbAuth:
         
         registry = AsyncMock()
         registry.get_connector_instance = AsyncMock(return_value=None)  # not creator
+        registry.belongs_to_org = AsyncMock(return_value=True)
         request.app.state.connector_registry = registry
         
         graph_provider = AsyncMock()
@@ -1136,6 +1137,7 @@ class TestReindexConnectorKbAuth:
         
         registry = AsyncMock()
         registry.get_connector_instance = AsyncMock(return_value=None)  # not creator
+        registry.belongs_to_org = AsyncMock(return_value=True)
         request.app.state.connector_registry = registry
         
         graph_provider = AsyncMock()
@@ -1164,7 +1166,7 @@ class TestReindexConnectorKbAuth:
 
     @pytest.mark.asyncio
     async def test_kb_reindex_no_permission_denied(self):
-        """User with no KB role cannot reindex."""
+        """User with no KB role cannot reindex: answered as an unknown id (test_reindex_connector_same_answer.py)."""
         from app.connectors.api.router import reindex_connector
         
         request = MagicMock()
@@ -1175,6 +1177,7 @@ class TestReindexConnectorKbAuth:
         
         registry = AsyncMock()
         registry.get_connector_instance = AsyncMock(return_value=None)
+        registry.belongs_to_org = AsyncMock(return_value=True)
         request.app.state.connector_registry = registry
         
         graph_provider = AsyncMock()
@@ -1197,8 +1200,7 @@ class TestReindexConnectorKbAuth:
                 kafka_service=kafka,
             )
         
-        assert exc.value.status_code == 403
-        assert "Insufficient KB permissions" in exc.value.detail
+        assert exc.value.status_code == 404
 
     @pytest.mark.asyncio
     async def test_non_kb_connector_registry_miss_404(self):
@@ -1213,6 +1215,7 @@ class TestReindexConnectorKbAuth:
         
         registry = AsyncMock()
         registry.get_connector_instance = AsyncMock(return_value=None)
+        registry.belongs_to_org = AsyncMock(return_value=True)
         request.app.state.connector_registry = registry
         
         graph_provider = AsyncMock()

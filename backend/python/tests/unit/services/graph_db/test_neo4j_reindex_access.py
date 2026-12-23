@@ -52,7 +52,7 @@ class TestReindexRecordGroup:
     async def test_an_inaccessible_group_is_refused(self) -> None:
         provider = _provider({"rg-1": GROUP, "app-1": APP}, accessible=set())
         result = await provider.reindex_record_group_records("rg-1", 0, "user-1", "org-1")
-        assert result["success"] is False and result["code"] == 403
+        assert result["success"] is False and result["code"] == 404
 
     @pytest.mark.asyncio
     async def test_an_accessible_group_is_reindexed(self) -> None:

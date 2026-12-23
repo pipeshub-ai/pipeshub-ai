@@ -3829,32 +3829,18 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             elif depth < 0:
                 depth = 0
             record_group = await self.get_document(record_group_id, CollectionNames.RECORD_GROUPS.value)
+            # One answer for a group that is missing and one the caller cannot open.
+            refusal = {"success": False, "code": 404, "reason": f"Record group not found: {record_group_id}"}
             if not record_group:
-                return {
-                    "success": False,
-                    "code": 404,
-                    "reason": f"Record group not found: {record_group_id}",
-                }
+                return refusal
             rg = record_group if isinstance(record_group, dict) else {}
             connector_id = rg.get("connectorId") or rg.get("id") or ""
             connector_name = rg.get("connectorName") or ""
-            if not connector_id or not connector_name:
-                return {
-                    "success": False,
-                    "code": 400,
-                    "reason": "Record group does not have a connector id or name",
-                }
-
             user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
-            if not user:
-                return {
-                    "success": False,
-                    "code": 404,
-                    "reason": f"User not found: {user_id}",
-                }
-            user_key = user.get("_key") or user.get("id")
+            user_key = (user or {}).get("_key") or (user or {}).get("id")
             if not user_key:
-                return {"success": False, "code": 404, "reason": "User key not found"}
+                return refusal
+
             try:
                 allowed = record_group_id in (await self.check_access(
                     user_key, org_id, node_ids=[record_group_id],
@@ -3864,10 +3850,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                         op="reindex_record_group_records")
                 return {"success": False, "code": 500, "reason": action_failed("check access to this record group")}
             if not allowed:
+                return refusal
+
+            if not connector_id or not connector_name:
                 return {
                     "success": False,
-                    "code": 403,
-                    "reason": "You do not have access to this record group",
+                    "code": 400,
+                    "reason": "Record group does not have a connector id or name",
                 }
 
             # After the access check: the 409 names the connector.
@@ -5024,30 +5013,20 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 depth = MAX_REINDEX_DEPTH
 
             record = await self.get_document(record_id, CollectionNames.RECORDS.value)
+            # One answer for a record that is missing and one the caller cannot open.
+            refusal = {"success": False, "code": 404, "reason": f"Record not found: {record_id}"}
             if not record:
-                return {"success": False, "code": 404, "reason": f"Record not found: {record_id}"}
+                return refusal
             rec = record if isinstance(record, dict) else {}
-            if rec.get("isDeleted"):
-                return {"success": False, "code": 400, "reason": "Cannot reindex deleted record"}
-            if is_code_record(rec):
-                return {
-                    "success": False,
-                    "code": 400,
-                    "reason": (
-                        "Records from GitHub and GitLab cannot be reindexed individually "
-                        "because they belong to a repository-wide code graph. "
-                        "Run a connector sync instead."
-                    ),
-                }
             connector_name = rec.get("connectorName", "")
             connector_id = rec.get("connectorId", "")
             origin = rec.get("origin", "")
             user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             if not user:
-                return {"success": False, "code": 404, "reason": f"User not found: {user_id}"}
+                return refusal
             user_key = user.get("_key") or user.get("id")
             if not user_key:
-                return {"success": False, "code": 404, "reason": "User key not found"}
+                return refusal
             user_role = None
             if origin == OriginTypes.UPLOAD.value:
                 kb_context = await self._get_kb_context_for_record(record_id)
@@ -5075,7 +5054,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         "code": 403,
                         "reason": "You do not have access to this record",
                     }
-                if connector_id:
+                if connector_id and not is_code_record(rec):
                     connector_doc = await self.get_document(connector_id, CollectionNames.APPS.value)
                     if connector_doc and not connector_doc.get("isActive", False):
                         display_name = connector_doc.get("name", "connector")
@@ -5085,8 +5064,29 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             "reason": f"The connector '{display_name}' is currently disabled. Enable it from Connector Settings and try again.",
                         }
             else:
-                return {"success": False, "code": 400, "reason": f"Unsupported record origin: {origin}"}
+                if record_id not in (await self.check_access(
+                    user_key, org_id, node_ids=[record_id],
+                )).node_ids:
+                    return refusal
+                return {
+                    "success": False,
+                    "code": 400,
+                    "reason": f"Unsupported record origin: {origin}",
+                }
 
+            # After the access check: only a caller who may open the record is told its state.
+            if rec.get("isDeleted"):
+                return {"success": False, "code": 400, "reason": "Cannot reindex deleted record"}
+            if is_code_record(rec):
+                return {
+                    "success": False,
+                    "code": 400,
+                    "reason": (
+                        "Records from GitHub and GitLab cannot be reindexed individually "
+                        "because they belong to a repository-wide code graph. "
+                        "Run a connector sync instead."
+                    ),
+                }
 
             # Create event data for router to publish
             try:

@@ -315,9 +315,8 @@ async def test_reindex_refuses_a_missing_trashed_or_code_record_and_an_unknown_u
     await p.batch_upsert_nodes([rec(p.org, "gone", isDeleted=True), rec(p.org, "code", connectorName="GITHUB", recordType="CODE_FILE"),
                                 rec(p.org, "plain", origin="WEIRD")], "records")
     assert (await p.reindex_single_record("nope", "u", p.org))["code"] == 404
-    assert (await p.reindex_single_record("gone", "u", p.org))["code"] == 400
-    assert (await p.reindex_single_record("code", "u", p.org))["code"] == 400
-    assert (await p.reindex_single_record("plain", "u", p.org))["code"] == 404                                   # no such user
+    for rid in ("gone", "code", "plain"):                                                                       # no such user: as for a missing record
+        assert await p.reindex_single_record(rid, "u", p.org) == {"success": False, "code": 404, "reason": f"Record not found: {rid}"}
 
 
 async def test_reindex_of_a_collection_record_needs_a_role_and_publishes_by_depth(pg_db) -> None:
@@ -340,10 +339,8 @@ async def test_reindex_of_a_record_group_checks_the_group_the_connector_and_the_
     p = bound(pg_db)
     await p.batch_upsert_nodes([{"_key": "g1", "orgId": p.org, "connectorId": "c1", "connectorName": "GITHUB"}, {"_key": "g2", "orgId": p.org}], "recordGroups")
     await p.batch_upsert_nodes([{"_key": "me", "userId": "ext-me", "orgId": p.org}], "users")
-    assert (await p.reindex_record_group_records("nope", 0, "ext-me", p.org))["code"] == 404
-    assert (await p.reindex_record_group_records("g2", 0, "ext-me", p.org))["code"] == 400                       # no connector on the group
-    assert (await p.reindex_record_group_records("g1", 0, "ext-nobody", p.org))["code"] == 404
-    assert (await p.reindex_record_group_records("g1", 0, "ext-me", p.org))["code"] == 403                       # the user cannot reach the group
+    for gid, user in (("nope", "ext-me"), ("g1", "ext-me"), ("g2", "ext-me"), ("g1", "ext-nobody")):             # missing, out of reach (g2: without a connector), no such user
+        assert await p.reindex_record_group_records(gid, 0, user, p.org) == {"success": False, "code": 404, "reason": f"Record group not found: {gid}"}
 
 
 async def test_reindex_of_a_connector_record_goes_through_the_access_check_and_the_connector_state(pg_db) -> None:
@@ -397,6 +394,30 @@ async def test_reindex_of_a_record_group_returns_the_connector_for_the_caller_to
     assert (await p.reindex_record_group_records("g1", -5, "ext-me", p.org))["depth"] == 0                       # any other negative depth is direct records only
     await p.batch_update_nodes([{"id": "c1", "isActive": False}], "apps")
     assert (await p.reindex_record_group_records("g1", 0, "ext-me", p.org))["code"] == 409
+
+
+async def test_reindex_tells_the_state_of_a_record_only_to_a_user_who_may_open_it(pg_db) -> None:
+    p = bound(pg_db)
+    await kb(p)
+    await p.batch_upsert_nodes([{"_key": "c1", "orgId": p.org, "type": "CONNECTOR", "isActive": True, "name": "Git"}], "apps")
+    await p.batch_upsert_nodes([{"_key": "me", "userId": "ext-me", "orgId": p.org}, {"_key": "other", "userId": "ext-other", "orgId": p.org}], "users")
+    await p.batch_update_nodes([{"id": "k1", "origin": "UPLOAD", "connectorName": "KB", "isDeleted": True}], "records")
+    await p.batch_upsert_nodes([rec(p.org, "code", recordType="CODE_FILE"), rec(p.org, "odd", origin="WEIRD"), rec(p.org, "gone", isDeleted=True), rec(p.org, "live")], "records")
+    await p.batch_create_edges([{"from_id": "k1", "from_collection": "records", "to_id": "kb1", "to_collection": "apps"}], "belongsTo")
+    grants = [("kb1", "apps"), ("c1", "apps"), *((rid, "records") for rid in ("code", "odd", "gone", "live"))]
+    await p.batch_create_edges([{"from_id": "me", "from_collection": "users", "to_id": to, "to_collection": coll, "type": "USER", "role": "READER"}
+                                for to, coll in grants], "permission")
+
+    async def answer(rid: str, user: str) -> tuple[int, str]:
+        got = await p.reindex_single_record(rid, user, p.org)
+        return got["code"], got["reason"].replace(rid, "<id>")
+
+    assert await answer("k1", "ext-me") == (400, "Cannot reindex deleted record")
+    assert (await answer("code", "ext-me"))[0] == 400
+    assert await answer("odd", "ext-me") == (400, "Unsupported record origin: WEIRD")
+    assert await answer("odd", "ext-other") == await answer("nope", "ext-other")
+    assert await answer("code", "ext-other") == await answer("live", "ext-other")
+    assert await answer("gone", "ext-me") == await answer("live", "ext-other")                                   # nobody reaches a synced record in the trash
 
 
 async def test_moving_a_record_to_the_trash_changes_only_the_trash_fields(pg_db) -> None:
