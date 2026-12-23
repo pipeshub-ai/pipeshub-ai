@@ -3043,6 +3043,9 @@
         "deleteTypedConfirmBodyLine1": "確定要刪除 {{name}} 嗎？此操作無法復原。",
         "deleteTypedConfirmBodyLine2": "與此應用程式相關的所有資料都將被永久移除。",
         "deleteTypedConfirmBodyLine3": "這包括用戶端憑證、token 以及所有授權記錄。",
+        "regenerateTypedConfirmBodyLine1": "確定要為 {{name}} 產生新的用戶端密鑰嗎？此操作無法復原。",
+        "regenerateTypedConfirmBodyLine2": "目前的密鑰以及為此應用程式核發的所有存取與重新整理 token 將立即失效。請在您的應用程式中更新為新密鑰。使用者可能需要重新授權。",
+        "regenerateConfirmAction": "產生新密鑰",
         "revokeTypedConfirmTitle": "撤銷所有 token",
         "revokeTypedConfirmBodyLine1": "確定要撤銷 {{name}} 的所有 token 嗎？此操作無法復原。",
         "revokeTypedConfirmBodyLine2": "為此應用程式核發的所有存取與重新整理 token 將立即失效。使用者需要重新授權才能取得新的 token。",
@@ -9306,6 +9309,7 @@
       "title": "記住關於我的事情",
       "description": "開啟：代理程式在你的對話中使用你的記憶並保存新的記憶。關閉：兩者都不做。下方的記憶會一直保留，直到你刪除它們。",
       "unavailable": "目前無法讀取你的記憶設定。請稍後再試。",
+      "unknownState": "暫時無法檢查",
       "failed": "你的記憶設定未能儲存。請稍後再試。"
     },
     "filterLabel": "顯示",
@@ -9826,6 +9830,7 @@
       "credentialMissingMcp": "您的帳戶尚未連接 {{item}}，因此此回答無法使用它。請在 MCP 伺服器中連接後再提問。",
       "connectItem": "連接 {{item}}",
       "signinUnavailable": "此伺服器尚無法使用您的 Claude 帳戶，因此這項工作使用了組織的帳戶。",
+      "memoryUnavailable": "此回答開始時無法檢查您的記憶，因此可能遺漏了您之前告訴過它的內容。",
       "resumed": "此任務曾被中斷（伺服器重新啟動），已從中斷處繼續。",
       "dryRun": "這是一次試執行：此回答中的任何內容都沒有真正被變更、傳送或刪除。",
       "verified": "已檢查：此回答通過了檢查。",
@@ -12110,7 +12115,8 @@
       "createCollectionFirst": "先用「+」建立一個集合，再把檔案上傳到其中。",
       "createSchedule": "點選「新增排程」來建立。",
       "runSchedule": "點選「立即執行」來試試這個排程。",
-      "createScheduleFirst": "先用「新增排程」建立一個排程。"
+      "createScheduleFirst": "先用「新增排程」建立一個排程。",
+      "connectorPanel": "填寫所需內容，然後點擊此按鈕繼續。"
     },
     "back": "返回",
     "goals": {
