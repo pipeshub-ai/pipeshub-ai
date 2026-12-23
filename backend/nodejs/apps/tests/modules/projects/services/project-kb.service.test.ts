@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import mongoose from 'mongoose';
 import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
+import { getProjectRepository } from '../../../../src/libs/repositories/project';
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils';
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum';
 import {
@@ -658,25 +659,34 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(exec.callCount).to.equal(1);
     });
 
-    it('checks each project the caller owns once, and again only after an outage', async () => {
-      const own = { ...project, _id: 'own-listed' };
-      const foreign = { ...project, _id: 'foreign-listed', userId: 'someone-else' };
-      const empty = { ...project, _id: 'no-files-listed', linkedKnowledgeBaseId: undefined };
-      const list = (): Promise<void> =>
-        ProjectKnowledgeBaseService.reconcileOwnedOnce(appConfig, HEADERS, OWNER_ID, [own, foreign, empty] as any);
+    it('checks all projects of the owner once, archived ones too, and again only after an outage', async () => {
+      const list = sinon.stub(getProjectRepository(), 'list');
+      list.callsFake(async (_org, _user, q) => ({
+        rows: (q.skip === 0 ? [{ ...project, linkedKnowledgeBaseId: undefined }] : [project]) as any,
+        total: 101,
+      }));
+      const check = (): Promise<void> =>
+        ProjectKnowledgeBaseService.reconcileOwnedOnce(appConfig, HEADERS, 'org-listed', OWNER_ID);
       sinon.stub(Project, 'findOne').resolves(project);
       stubList(503, []);
-      await list();
+      await check();
       expect(exec.callCount).to.equal(1);
 
       stubList(200, [grant(OWNER_ID, 'OWNER'), grant('stray-1', 'WRITER')]);
-      await list();
-      await list();
+      await check();
+      await check();
 
       expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal([
         { userIds: ['stray-1'], teamIds: [] },
       ]);
-      expect(exec.getCalls().filter((call) => call.args[1] === HttpMethod.GET)).to.have.length(2);
+      expect(list.getCalls().map((call) => call.args[2].skip)).to.deep.equal([0, 100, 0, 100]);
+      expect(list.firstCall.args[2]).to.include({ scope: 'mine', includeArchived: true });
+    });
+
+    it('does not throw when the projects cannot be listed', async () => {
+      sinon.stub(getProjectRepository(), 'list').rejects(new Error('down'));
+      await ProjectKnowledgeBaseService.reconcileOwnedOnce(appConfig, HEADERS, 'org-down', OWNER_ID);
+      expect(exec.called).to.equal(false);
     });
   });
 

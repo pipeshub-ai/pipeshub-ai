@@ -169,7 +169,7 @@ describe('project.controller', () => {
       const body = res.json.firstCall.args[0]
       expect(body.projects).to.equal(rows)
       expect(body.pagination).to.deep.equal({ page: 1, limit: 10, totalCount: 25, totalPages: 3 })
-      expect(reconcile.firstCall.args.slice(2)).to.deep.equal([VALID_OID, rows])
+      expect(reconcile.firstCall.args.slice(2)).to.deep.equal([VALID_OID2, VALID_OID])
     })
 
     it('passes the exact archive filter and the guard list filter through to ProjectService.list', async () => {

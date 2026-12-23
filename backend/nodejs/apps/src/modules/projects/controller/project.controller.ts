@@ -144,8 +144,8 @@ export const listProjects =
       void ProjectKnowledgeBaseService.reconcileOwnedOnce(
         appConfig,
         req.headers as Record<string, string>,
+        orgId,
         userId,
-        projects,
       );
       res.status(200).json({
         projects: await withOpenableSourceNames(

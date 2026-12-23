@@ -27,6 +27,9 @@ const logger = Logger.getInstance({ service: 'FileProcessorService' });
 // parsing cannot clobber it.
 const REJECTED_FILES_KEY = '__fpRejectedFiles';
 
+// 31 December 9999: a later number is not in milliseconds.
+const LATEST_FILE_DATE = 253402300799999;
+
 // Leading bytes of types with a well-known signature, keyed by MIME type.
 // Types without one (txt, csv, md, html, svg, ...) are not checked.
 const startsWith =
@@ -514,7 +517,9 @@ export class FileProcessorService implements IFileUploadService {
       if (metadata?.last_modified) {
         const timestamp = Number(metadata.last_modified);
         customFile.lastModified =
-          !isNaN(timestamp) && timestamp > 0 ? timestamp : Date.now();
+          timestamp > 0 && timestamp <= LATEST_FILE_DATE
+            ? timestamp
+            : Date.now();
       } else {
         customFile.lastModified = Date.now();
       }

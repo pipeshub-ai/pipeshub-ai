@@ -383,33 +383,50 @@ export class ProjectKnowledgeBaseService {
     }
   }
 
-  /** Projects whose grants were checked since this server started. */
-  private static readonly reconciledProjects = new Set<string>();
+  /** Owners whose projects' grants were checked since this server started. */
+  private static readonly reconciledOwners = new Set<string>();
 
   /**
-   * Checks the grants of the caller's own projects, each once per server start.
-   * A grant left by an earlier release would otherwise stay until the owner
-   * opens that project; the owner's list of projects loads with the app.
+   * Checks the grants of all projects of the caller, archived ones too, once
+   * per server start. A grant left by an earlier release would otherwise stay
+   * until the owner opens that project.
    */
   static async reconcileOwnedOnce(
     appConfig: AppConfig,
     headers: Record<string, string>,
+    orgId: string,
     ownerId: string,
-    projects: Pick<ProjectDto, '_id' | 'userId' | 'linkedKnowledgeBaseId'>[],
   ): Promise<void> {
-    for (const project of projects) {
-      if (
-        project.userId !== ownerId ||
-        !project.linkedKnowledgeBaseId ||
-        this.reconciledProjects.has(project._id)
-      ) {
-        continue;
+    const owner = `${orgId}:${ownerId}`;
+    if (this.reconciledOwners.has(owner)) return;
+    this.reconciledOwners.add(owner);
+    let checked = true;
+    try {
+      const limit = 100;
+      for (let skip = 0, total = 1; skip < total; skip += limit) {
+        const page = await getProjectRepository().list(orgId, ownerId, {
+          scope: 'mine',
+          includeArchived: true,
+          teamIds: [],
+          skip,
+          limit,
+        });
+        total = page.total;
+        for (const project of page.rows) {
+          if (!project.linkedKnowledgeBaseId) continue;
+          checked =
+            (await this.reconcileUserGrants(appConfig, headers, project)) &&
+            checked;
+        }
       }
-      this.reconciledProjects.add(project._id);
-      if (!(await this.reconcileUserGrants(appConfig, headers, project))) {
-        this.reconciledProjects.delete(project._id);
-      }
+    } catch (error) {
+      checked = false;
+      logger.warn('Could not list the projects whose grants to check', {
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
+    // An outage: the next list of projects tries again.
+    if (!checked) this.reconciledOwners.delete(owner);
   }
 
   /** Revokes one principal's KB permission — pair with every `ProjectService.removeMember` call so a removed member doesn't keep a stale READER/WRITER edge. No-op if the project has no linked KB yet, or if the principal never had a KB-level permission (upstream 404). */
