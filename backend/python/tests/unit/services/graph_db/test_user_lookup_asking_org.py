@@ -39,7 +39,7 @@ def _neo4j() -> Neo4jProvider:
 def _postgres(row: dict | None = None) -> IdentityMixin:
     p = object.__new__(IdentityMixin)
     p.logger = logging.getLogger("t")
-    p._one = AsyncMock(return_value=row)  # pyright: ignore[reportAttributeAccessIssue]
+    p._q = AsyncMock(return_value=row)  # pyright: ignore[reportAttributeAccessIssue]
     return p
 
 
@@ -76,9 +76,9 @@ class TestEachStoreBindsTheLookupToTheOrg:
         p = _postgres()
         with for_org(ORG, job="t"):
             assert await p.get_user_by_user_id(USER_ID, org_id=OTHER_ORG) is None
-            p._one.assert_not_awaited()
+            p._q.assert_not_awaited()
             await p.get_user_by_user_id(USER_ID, org_id=ORG)
-            p._one.assert_awaited_once()
+            p._q.assert_awaited_once()
 
     @pytest.mark.parametrize("store", ["arango", "neo4j", "postgres"])
     async def test_an_empty_org_matches_no_user_without_a_read(self, store: str) -> None:
@@ -90,7 +90,7 @@ class TestEachStoreBindsTheLookupToTheOrg:
             read = p.client.execute_query
         else:
             p = _postgres({"node_id": "k", "doc": {"userId": USER_ID}})
-            read = p._one
+            read = p._q
         with for_org(ORG, job="t"):
             assert await p.get_user_by_user_id(USER_ID, org_id="") is None
         read.assert_not_awaited()

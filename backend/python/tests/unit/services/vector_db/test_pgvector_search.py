@@ -722,6 +722,26 @@ class _ScriptedDb:
         raise self.errors.pop(0)
 
 
+async def test_the_wait_for_a_connection_is_not_charged_to_a_legs_statement_budget() -> None:
+    """Charged to it, a busy process sent most legs to the degraded path, which needs a connection too."""
+    from app.core import org_context
+    from app.services.vector_db.models import SparseVector
+    from app.services.vector_db.pgvector import lexical
+    from app.services.vector_db.pgvector.tuning import POOL_WAIT_MS
+
+    asked: list[tuple[object, object]] = []
+
+    class Db:
+        async def run(self, fn: object, **opts: object) -> object:
+            asked.append((opts["timeout_ms"], opts["pool_wait_ms"]))
+            raise PoolTimeout("busy")
+
+    with org_context.bind(org_context.OrgContext(ORG, None, "service", "t", "-")):
+        await dense.search(Db(), dense.Sizer(Db(), T), query(), T)
+        await lexical.search(Db(), ORG, 7, SparseVector([4], [1.0]), Scope(), 20, T)
+    assert asked == [(T.e0_timeout_ms * 3, POOL_WAIT_MS), (T.degraded_timeout_ms, POOL_WAIT_MS), (T.h_timeout_ms(20), POOL_WAIT_MS)]
+
+
 def _lost() -> ConnectionLost:
     return ConnectionLost("cannot connect", retry_safe=True)
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import os
 import random
+import shutil
 import threading
 from unittest.mock import AsyncMock, patch
 
@@ -988,6 +989,21 @@ def test_a_status_read_that_meets_a_half_removed_repository_as_an_io_error_is_re
         with store._builds_guard:
             run = store._builds.get(str(world.dir))
         assert run is None or run.done.wait(60)
+
+
+def test_a_build_that_meets_the_folders_of_a_removed_repository_is_reported_as_its_removal(world, monkeypatch):
+    """repo.json went first and the generations after it while the build ran: the pointer names a folder that is not there, which reads as damage."""
+    push(world, **{"a.py": "abc\n"})
+    real_build = store.Repo._build_generation
+
+    def removed_build(self, *args, **kwargs):
+        (self.dir / "repo.json").unlink()
+        shutil.rmtree(self.current_tree())
+        return real_build(self, *args, **kwargs)
+
+    monkeypatch.setattr(store.Repo, "_build_generation", removed_build)
+    with pytest.raises(FileNotFoundError):
+        world.wait_commit(world.request_commit()["requestedEpoch"], 30)
 
 
 @pytest.mark.parametrize("removal", ["whole", "half_made"])

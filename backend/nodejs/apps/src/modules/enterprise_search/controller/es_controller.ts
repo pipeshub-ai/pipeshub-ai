@@ -126,6 +126,7 @@ import {
   withoutErrorStacks,
   withoutErasureMarker,
   savePartialConversation,
+  aliveDuring,
   keepRunAlive,
   reserveRun,
   type RunReservation,
@@ -3434,12 +3435,17 @@ async function regenerateAnswersInternal(
     /** True when the AI backend already sent a terminal error we forwarded and saved */
     let upstreamAiErrorEventForwarded = false;
 
-    const stream = await streamRun.open(() =>
-      startAIStream(
-        aiCommandOptions,
-        'Regenerate Answers Stream',
-        upstreamAbort.signal,
+    const stream = await aliveDuring(
+      streamRun.open(() =>
+        startAIStream(
+          aiCommandOptions,
+          'Regenerate Answers Stream',
+          upstreamAbort.signal,
+        ),
       ),
+      existingConversation._id,
+      reservation?.runId,
+      gate.lease,
     );
 
     if (!stream) {

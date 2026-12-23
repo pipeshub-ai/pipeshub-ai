@@ -20,6 +20,7 @@ from app.modules.retrieval.retrieval_service import (
     PERMISSION_CHECK_UNAVAILABLE_MESSAGE,
     RetrievalService,
 )
+from app.modules.transformers.blob_storage import StorageDocumentNotFoundError
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.services.vector_db.search_retry import VectorSearchUnavailableError
 from app.utils.chat_helpers import attach_connector_instance_names
@@ -2252,6 +2253,34 @@ class TestSearchWithFilters:
         contents = [sr["content"] for sr in result["searchResults"]]
         assert "table row content" in contents
         assert "text result" in contents
+
+    @pytest.mark.asyncio
+    async def test_a_record_whose_stored_file_is_gone_is_left_out(
+        self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock
+    ) -> None:
+        """One lost file must not fail a search for everybody whose hits include that record."""
+        mock_graph_provider.get_accessible_virtual_record_ids.return_value = {"vr1": "rec1", "vr2": "rec2"}
+        mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "u@t.com"}
+        mock_graph_provider.get_records_by_record_ids.return_value = [
+            {"_key": f"rec{n}", "virtualRecordId": f"vr{n}", "origin": "UPLOAD", "recordName": f"Doc {n}",
+             "webUrl": "https://example.com/doc", "mimeType": "application/pdf"}
+            for n in (1, 2)
+        ]
+        retrieval_service._execute_parallel_searches = AsyncMock(return_value=[
+            {"score": 0.9, "content": "gone", "citationType": "vectordb|document",
+             "metadata": {"virtualRecordId": "vr1", "orgId": "o1", "isBlockGroup": True}},
+            {"score": 0.8, "content": "still here", "citationType": "vectordb|document",
+             "metadata": {"virtualRecordId": "vr2", "orgId": "o1", "origin": "UPLOAD", "recordName": "Doc 2",
+                          "recordId": "rec2", "mimeType": "application/pdf"}},
+        ])
+        gone = AsyncMock(side_effect=StorageDocumentNotFoundError("404"))
+        with patch("app.modules.retrieval.retrieval_service.get_record", new=gone):
+            result = await retrieval_service.search_with_filters(
+                queries=["test"], user_id="u1", org_id="o1", knowledge_search=True,
+            )
+        gone.assert_awaited()
+        assert result["status"] == "success"
+        assert [sr["content"] for sr in result["searchResults"]] == ["still here"]
 
     async def _knowledge_search_over_a_thread(
         self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,

@@ -122,6 +122,7 @@ from app.modules.parsers.code_parser.secret_scan import (
 )
 from app.modules.parsers.encryption import raise_if_password_protected_office
 from app.modules.parsers.file_prep import bound_text, needs_preparing, prepare_file
+from app.modules.parsers.pdf.page_ocr import needs_page_ocr_for_a_scan
 from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, inspect_untrusted_pdf
 from app.modules.parsers.plain_table_layout import is_row_cap_note, row_cap_note
 from app.modules.parsers.push_origin import record_is_push_origin
@@ -1284,6 +1285,9 @@ class EventProcessor:
                 "PDF has %d pages, more than Docling takes (%s=%d); using the PdfPlumber+OpenCV processor",
                 inspected.page_count, MAX_PAGES_ENV, docling_max_pages(),
             )
+        elif ocr is None and await needs_page_ocr_for_a_scan(pdf_binary, self.logger):
+            # Docling keeps a scanned page as a picture without its text; the layout parser reads it with page OCR.
+            self.logger.debug("PDF holds a scanned page; using the PdfPlumber+OpenCV processor")
         else:
             docling_attempted = True
             docling_failed = False
@@ -3642,12 +3646,14 @@ class EventProcessor:
             # token and the refused mark are taken here, before the first write that names the vrid. A deferred run opens nothing.
             fresh_token = await membership_seq.open_first_index_token(virtual_record_id, deferred=defer_isolation) if first_index_vrid else None
             if swap_old_vrid and checkpoint is None and not rebuild_shared_vrid:
-                if virtual_record_id == swap_old_vrid and event_type in (
-                    EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value
+                # A Force reindex of a collection file is sent as newRecord, so the request decides, not only the event type.
+                forced = refresh_requested(event_data)
+                if virtual_record_id == swap_old_vrid and (
+                    forced or event_type in (EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value)
                 ):
                     # Kept in place for a diff: only a forced run (it re-embeds everything) and a first pass (no stored
                     # reconciliation metadata to diff against) replace the copy. Both used to purge the old points first.
-                    replace = refresh_requested(event_data)
+                    replace = forced
                     if not replace:
                         blob_storage = getattr(self.sink_orchestrator or getattr(self.processor, "sink_orchestrator", None), "blob_storage", None)
                         if blob_storage is not None:
