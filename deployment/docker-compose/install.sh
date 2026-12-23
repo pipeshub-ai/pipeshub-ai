@@ -82,7 +82,7 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
               LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_API_KEY_FILE LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR \
               LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
-              EMBEDDING_SERVER_THREADS UPDATE_CHECK PIPESHUB_UPDATE_HELPER PIPESHUB_UPDATER_RUN; do
+              EMBEDDING_SERVER_THREADS UPDATE_CHECK PIPESHUB_UPDATE_HELPER PIPESHUB_UPDATER_RUN PIPESHUB_REQUIRE_HEALTHY; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -5123,6 +5123,14 @@ if ${SKIP_WIZARD:-false} && ! $FLAG_PRINT_ENV_ONLY; then
   fi
 fi
 
+# What Compose hands the app service for KEY (an environment name, or image) once every file is read: a later override
+# wins over an earlier one. Nothing when Compose cannot say.
+app_service_config() { # args: key
+  docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config 2>/dev/null | awk -v key="$1:" '
+    /^  [^ ]/ { app = ($1 == "pipeshub-ai:") }
+    app && $1 == key && !found { found = 1; sub(/^[^:]*: */, ""); gsub(/"/, ""); print }' || true
+}
+
 printf "\n"
 printf "  %-22s %s\n" "Compose project:" "$PROJECT_NAME"
 printf "  %-22s %s\n" "Image source:"  "${IMAGE_SOURCE:-prebuilt}"
@@ -6593,6 +6601,52 @@ if project_has_pinned_container_names; then
   warn_pinned_container_rename
 fi
 
+# The app image is neither pulled nor on this machine, so nothing could start: stop before its tag is saved and before
+# anything runs. A .env this run rewrote is put back, as is the digest an earlier run pinned. args: image
+refuse_missing_app_image() {
+  if [[ -n "${_backup:-}" ]]; then
+    cat "$_backup" > "$ENV_FILE" || die "Could not put ${ENV_FILE} back: copy ${_backup} over it."
+    info "${ENV_FILE} is back as it was before this run."
+  else
+    env_file_set PIPESHUB_APP_PINNED "$_app_pin_before"
+    env_file_set PIPESHUB_SANDBOX_PINNED "$_sandbox_pin_before"
+  fi
+  error "The app image $1 could not be pulled and is not on this machine."
+  error "This run started nothing; a stack that is already running keeps its version and your data is untouched."
+  error "What to do: check the version and the network, then run ./install.sh --upgrade --version TAG."
+  error "Tags: https://hub.docker.com/r/pipeshubai/pipeshub-ai/tags. On an air-gapped host, load the image first (docker load) and add --no-pull."
+  exit 1
+}
+
+# Notes the release running now in .pipeshub-image-history before another one replaces it, so that rollback.sh can go
+# back to it (a one-click upgrade does the same in pipeshub-updater.sh). A rolling tag (slim, latest) would not go
+# back, so the release itself is written. Without a running app: the tag still saved in .env.
+record_previous_image() {
+  local cid ref version="" next prev history="${SCRIPT_DIR}/.pipeshub-image-history"
+  local label='{{ index .Config.Labels "org.opencontainers.image.version" }}'
+  prev="$(env_unquoted IMAGE_TAG)"
+  cid="$(docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+    --filter "label=com.docker.compose.service=pipeshub-ai" 2>/dev/null | head -1)" || cid=""
+  if [[ -n "$cid" ]]; then
+    [[ "$(docker inspect "$cid" --format '{{.Image}}' 2>/dev/null)" != "$(docker image inspect "$_APP_IMAGE" --format '{{.Id}}' 2>/dev/null)" ]] || return 0
+    version="$(docker inspect "$cid" --format "$label" 2>/dev/null)" || version=""
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || version=""
+    next="$(docker image inspect "$_APP_IMAGE" --format "$label" 2>/dev/null)" || next=""
+    [[ -z "$version" || "$version" != "$next" ]] || return 0
+    ref="$(docker inspect "$cid" --format '{{.Config.Image}}' 2>/dev/null)" || ref=""
+    ref="${ref%%@*}"
+    if [[ "${ref##*/}" == *:* ]]; then prev="${ref##*:}"; fi
+  fi
+  case "$prev" in
+    slim) prev="${version:+${version}-slim}" ;;
+    latest) prev="$version" ;;
+  esac
+  [[ -n "$prev" && "$prev" != "${IMAGE_TAG:-latest}" ]] || return 0
+  [[ "$(tail -n 1 "$history" 2>/dev/null | cut -d' ' -f2)" != "$prev" ]] || return 0
+  printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$prev" >> "$history" \
+    || warn "Could not write ${history}; ./rollback.sh will need the version to go back to (${prev})."
+}
+
 # MongoDB's one-time fixes, which can stop the app and change its data: run once the images are verified, so a refused
 # image leaves a running deployment and its data as they were (refuse_image says so), and before anything starts.
 prepare_mongo_for_launch() {
@@ -6634,6 +6688,8 @@ if $_USE_BUILD; then
     die "Fix the error above and re-run install.sh."
   fi
 else
+  _app_pin_before="$(env_unquoted PIPESHUB_APP_PINNED)"
+  _sandbox_pin_before="$(env_unquoted PIPESHUB_SANDBOX_PINNED)"
   # The pull must fetch the tag, not the digest an earlier run pinned.
   env_file_set PIPESHUB_APP_PINNED ""
   env_file_set PIPESHUB_SANDBOX_PINNED ""
@@ -6651,6 +6707,9 @@ else
         -p "$PROJECT_NAME" \
         --env-file "$ENV_FILE" \
         pull "${_PULL_SERVICES[@]}" 2>&1; then
+      _app_image_used="$(app_service_config image)"
+      docker image inspect "${_app_image_used:-$_APP_IMAGE}" >/dev/null 2>&1 \
+        || refuse_missing_app_image "${_app_image_used:-$_APP_IMAGE}"
       _cached=true
       docker image inspect "$_APP_IMAGE" >/dev/null 2>&1 || _cached=false
       if [[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]]; then
@@ -6671,6 +6730,13 @@ else
     else
       info "Skipping image refresh; using locally cached images (--no-pull)."
     fi
+    # Compose would pull an absent app image itself while starting; here a pull that fails still leaves everything as it was.
+    _app_image_used="$(app_service_config image)"
+    if ! docker image inspect "${_app_image_used:-$_APP_IMAGE}" >/dev/null 2>&1; then
+      info "The app image ${_app_image_used:-$_APP_IMAGE} is not on this machine; pulling it..."
+      docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" pull pipeshub-ai 2>&1 \
+        || refuse_missing_app_image "${_app_image_used:-$_APP_IMAGE}"
+    fi
   fi
   pin_release_images "$_DO_PULL" "$([[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]] && echo true || echo false)"
   # After the images are verified (a refused image must leave the running deployment and its storage untouched) and
@@ -6679,6 +6745,7 @@ else
   preflight_gvisor_engines
   upgrade_qdrant_storage
   prepare_mongo_for_launch
+  record_previous_image
   persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
@@ -7046,5 +7113,5 @@ if $READY; then
 else
   printf "${BOLD}${YELLOW}%s${RESET}\n\n" "$(printf '━%.0s' {1..64})"
 fi
-# The one-click helper reports success only for an upgrade that came up healthy.
-if [[ "${PIPESHUB_UPDATER_RUN:-}" == 1 ]] && ! $CONTAINER_HEALTHY; then exit 1; fi
+# The one-click helper and rollback.sh (PIPESHUB_REQUIRE_HEALTHY) report success only for a run that came up healthy.
+if [[ "${PIPESHUB_UPDATER_RUN:-}" == 1 || "${PIPESHUB_REQUIRE_HEALTHY:-}" == 1 ]] && ! $CONTAINER_HEALTHY; then exit 1; fi

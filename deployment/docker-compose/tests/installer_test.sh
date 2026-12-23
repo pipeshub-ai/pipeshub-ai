@@ -3497,6 +3497,80 @@ echo "== The Qdrant walk runs after image verification and before anything start
     || fail "the walk runs before MongoDB's fixes in each launch path (walks $walks, mongo $mongos)"
 )
 
+echo "== In-tree installer: a version that can neither be pulled nor found here (stubbed Docker) =="
+(
+  work="$TMP_ROOT/missing-image"; mkdir -p "$work/bin"
+  cp "$INNER_INSTALLER" "$work/install.sh"; cp "$COMPOSE_DIR/docker-compose.yml" "$work/"
+  # Every pull fails; only the images in $HAVE are here; starting anything fails, so a run that goes on stops there.
+  cat >"$work/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+echo "docker $*" >>"$DOCKER_LOG"
+case "$1 $2" in
+  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;
+  "compose version") echo "2.29.0"; exit 0 ;;
+  "volume "*) exit 1 ;;
+  "image inspect") for i in "$@"; do case " $HAVE " in *" $i "*) exit 0 ;; esac; done; exit 1 ;;
+esac
+case " $* " in *" pull "*|*" run "*|*" up "*) exit 1 ;; esac
+exit 0
+STUB
+  chmod +x "$work/bin/docker"
+  export DOCKER_LOG="$work/docker.log" PIPESHUB_IMAGE_CAPABILITIES="sandbox-broker,secret-key-file,agent-harness" PIPESHUB_GVISOR=skip
+  launch() { # launch <images here> <installer args...>
+    local have="$1"; shift; : >"$DOCKER_LOG"; rc=0
+    out="$(cd "$work" && HAVE="$have" PATH="$work/bin:$PATH" bash ./install.sh "$@" --yes </dev/null 2>&1)" || rc=$?
+    started="$(grep -c ' up ' "$DOCKER_LOG" || true)"
+  }
+  val() { grep -E "^$1=" "$work/.env" | tail -1 | cut -d= -f2-; }
+  seed() { printf '%s\n' DEPLOY_TYPE=slim IMAGE_TAG=0.6.0-slim SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789 MONGO_PASSWORD=m REDIS_PASSWORD=r \
+    NEO4J_PASSWORD=n APP_PORT=47392 COMPOSE_PROJECT_NAME=pxh-missing-image DATA_STORE=neo4j KV_STORE_TYPE=redis MESSAGE_BROKER=redis SANDBOX_MODE=docker \
+    COMPOSE_PROFILES=graph-neo4j,sandbox "PIPESHUB_APP_PINNED=pipeshubai/pipeshub-ai:0.6.0-slim@sha256:0a0a" >"$work/.env"; }
+  old="pipeshubai/pipeshub-ai:0.6.0-slim pipeshubai/pipeshub-sandbox:0.6.0-slim"
+  new="pipeshubai/pipeshub-ai:9.9.9 pipeshubai/pipeshub-sandbox:9.9.9"
+  for args in "--upgrade --version 9.9.9" "--upgrade --version 9.9.9 --no-pull" "--reconfigure --version 9.9.9"; do
+    seed; launch "$old" $args
+    check "$args stops when the image is missing" "$rc $out" "The app image pipeshubai/pipeshub-ai:9.9.9 could not be pulled and is not on this machine."
+    check_exact "and exits 1 with nothing started ($args)" "$rc $started" "1 0"
+    check_exact "and .env keeps the version and its pin ($args)" "$(val IMAGE_TAG) $(val PIPESHUB_APP_PINNED)" "0.6.0-slim pipeshubai/pipeshub-ai:0.6.0-slim@sha256:0a0a"
+  done
+  # An air-gapped host: the pull fails, the image is here.
+  seed; launch "$old $new" --upgrade --version 9.9.9
+  check "an image that is here goes on without the registry" "$out" "continuing with cached copies"
+  check_exact "it starts the stack, with the new version saved" "$([[ "$started" -ge 1 ]] && echo started) $(val IMAGE_TAG)" "started 9.9.9"
+  check "and ./rollback.sh can go back to the version before" "$(cat "$work/.pipeshub-image-history" 2>/dev/null)" "Z 0.6.0-slim"
+  seed; launch "pipeshubai/pipeshub-ai:9.9.9" --upgrade --version 9.9.9
+  check_exact "a missing sandbox image alone does not stop it" "$([[ "$started" -ge 1 ]] && echo started)" "started"
+)
+
+echo "== In-tree installer: the release that ran is noted for rollback.sh (real function, stubbed Docker) =="
+(
+  for fn in _unquote env_assignments get_existing_val env_unquoted record_previous_image; do eval "$(extract_fn "$fn" "$INNER_INSTALLER")"; done
+  SCRIPT_DIR="$TMP_ROOT/history"; mkdir -p "$SCRIPT_DIR"; ENV_FILE="$SCRIPT_DIR/.env"; PROJECT_NAME=testproj; H="$SCRIPT_DIR/.pipeshub-image-history"
+  warn() { echo "$*"; }
+  docker() {
+    case "$1 $*" in
+      "ps "*) [[ "$*" == *project=testproj* ]] && echo "$RUNS" ;;
+      "inspect "*".Image}}"*) [[ "$*" == *Config.Image* ]] && echo "$REF" || echo sha256:old ;;
+      "inspect "*image.version*) echo "$WAS" ;;
+      "image "*image.version*) echo "$NEXT" ;;
+      "image "*) echo "$NEW_ID" ;;
+    esac
+  }
+  note() { # note <running image ref, "" for none> <its release label> <tag to start> <its release label> [its id]
+    RUNS="${1:+c1}"; REF="$1" WAS="$2" IMAGE_TAG="$3" NEXT="$4" NEW_ID="${5:-sha256:new}"; _APP_IMAGE="pipeshubai/pipeshub-ai:$3"
+    record_previous_image; cut -d' ' -f2 "$H" 2>/dev/null | tr '\n' ' '
+  }
+  printf 'IMAGE_TAG=slim\n' >"$ENV_FILE"
+  check_exact "a rolling tag is noted as the release it ran" "$(note pipeshubai/pipeshub-ai:slim@sha256:0a 1.3.0 slim 1.4.0)" "1.3.0-slim "
+  check_exact "a run that changes nothing notes nothing" "$(note pipeshubai/pipeshub-ai:slim 1.4.0 slim 1.4.0 sha256:old)" "1.3.0-slim "
+  check_exact "nor does the same release under another image id" "$(note pipeshubai/pipeshub-ai:slim 1.4.0 slim 1.4.0)" "1.3.0-slim "
+  check_exact "a pinned release is noted as it is" "$(note reg.example:5000/pipeshub-ai:1.4.0 "" 1.5.0 1.5.0)" "1.3.0-slim 1.4.0 "
+  check_exact "once" "$(note reg.example:5000/pipeshub-ai:1.4.0 "" 1.5.0 1.5.0)" "1.3.0-slim 1.4.0 "
+  check_exact "a rolling tag that does not say its release is not noted" "$(note pipeshubai/pipeshub-ai:latest "<no value>" 1.5.0 1.5.0)" "1.3.0-slim 1.4.0 "
+  printf 'IMAGE_TAG=1.5.0\n' >"$ENV_FILE"
+  check_exact "with no app running, the saved tag is" "$(note "" "" 1.6.0 1.6.0)" "1.3.0-slim 1.4.0 1.5.0 "
+)
+
 # A getent stand-in for the key-group check, in DIR/bin: group GID is NAME with MEMBERS (comma separated), and the
 # accounts are this user (primary group: the installer's) plus OTHERS (passwd lines). Anything else goes to getent.
 group_shim() { # dir name members [others]
@@ -3582,6 +3656,8 @@ EOF
     printf '#!/bin/sh\necho "docker $*" >>"%s/docker.log"\n' "$work"
     printf 'case "$1 $2" in\n  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
     printf '  "compose version") echo "2.29.0"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
+    # The app image is on this machine, so a pull that fails does not end the run.
+    printf 'case " $* " in *capabilities*) ;; *" image inspect pipeshubai/pipeshub-ai:"*) exit 0 ;; esac\n'
     printf 'case " $* " in *" image inspect "*) exec "%s/docker/bin/docker" "$@" ;; esac\n' "$work"
     printf 'case " $* " in *" run "*|*" up "*|*" pull "*|*" start "*) exit 1 ;; esac\nexit 0\n'
   } >"$work/run/docker"
@@ -4248,6 +4324,8 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
     # The Private mode's models are already in the model volume: the prefetch check finds them and fetches nothing.
     printf 'case " $* " in *"app.ai_mode.prefetch --check"*) exit 0 ;;\nesac\n'
     printf 'case " $* " in *" up "*) echo "up url=$PIPESHUB_LOCAL_LLM_URL key=$LOCAL_LLM_API_KEY private=$PIPESHUB_PRIVATE_AI_MODES model=$LOCAL_LLM_MODEL_FILE" >>"%s/up.log"; exit 1 ;;\n' "$work"
+    # The app image is on this machine, so a pull that fails does not end the run.
+    printf '  *capabilities*) exec "%s/docker/bin/docker" "$@" ;;\n  *" image inspect pipeshubai/pipeshub-ai:"*) exit 0 ;;\n' "$work"
     printf '  *" image inspect "*) exec "%s/docker/bin/docker" "$@" ;;\n' "$work"
     printf '  *" run "*|*" pull "*|*" start "*) exit 1 ;;\nesac\nexit 0\n'
   } >"$work/run/docker"
