@@ -205,14 +205,15 @@ async def page_inside_connection(
     if bound is None:
         return await read(page=page, limit=limit)
     unseen = set(bound.get("apps") or ())
-    kept: list[dict[str, Any]] = []
+    kept: dict[str, dict[str, Any]] = {}  # by id: a row that moved between two batches is listed once
     batch, more = 1, True
     while more:
         result = await read(page=batch, limit=_LISTING_BATCH)
         if key not in result:
             return result  # the read's own refusal
         named = connectors_inside_connection(request, result[key])
-        kept += await keep(named) if keep and named else named
+        rows = await keep(named) if keep and named else named
+        kept |= {str(row.get("_key") or row.get("id") or ""): row for row in rows}
         unseen -= {str(row.get("_key") or row.get("id") or "") for row in named}
         more = bool(unseen and result["pagination"].get("hasNext"))
         batch += 1
@@ -224,7 +225,7 @@ async def page_inside_connection(
     }
     if "nextPage" in paging:
         paging |= {"prevPage": page - 1 if has_prev else None, "nextPage": page + 1 if has_next else None}
-    return {**result, key: kept[end - limit:end], "pagination": paging}
+    return {**result, key: list(kept.values())[end - limit:end], "pagination": paging}
 
 
 async def connector_page_inside_connection(
