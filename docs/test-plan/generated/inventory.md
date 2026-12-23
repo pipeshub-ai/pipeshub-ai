@@ -3820,6 +3820,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_chat_record_access.py` unit
 - `backend/python/tests/unit/api/routes/test_chat_record_access_limit.py` unit
 - `backend/python/tests/unit/api/routes/test_chat_record_access_provenance_isolation.py` unit
+- `backend/python/tests/unit/api/routes/test_chat_record_access_publications.py` unit
 - `backend/python/tests/unit/api/routes/test_chat_share_outage.py` unit
 - `backend/python/tests/unit/api/routes/test_chatbot.py` unit
 - `backend/python/tests/unit/api/routes/test_chatbot_97_coverage.py` unit

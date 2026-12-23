@@ -172,8 +172,8 @@ class LineageTracker:
     async def _given_sources(self, artifact_id: str, org_id: str, provenance: ArtifactProvenance) -> frozenset[str]:
         """What reached the run without it reading a record: the sources of the artifact versions it took in, over
         every step they were made in, and those of the chat's earlier answers. Of these only the ones the artifact's
-        owner can open now, or that are published to them: any other is no access they had to lose, unless they could open it when the run started
-        (`opened_record_ids`) and the record is still there. Of what a service agent's run took in, only what the owner
+        owner can open now, or that are published to them: any other is no access they had to lose, unless they could
+        open it when the run started (`opened_record_ids`) and the record is still there. Of what a service agent's run took in, only what the owner
         of each artifact had to be able to open."""
         as_agent = provenance.read_as_agent
         could_open: frozenset[str] = frozenset() if as_agent else frozenset(provenance.opened_record_ids)
