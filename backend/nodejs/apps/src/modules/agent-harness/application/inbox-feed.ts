@@ -245,8 +245,9 @@ export class InboxFeedService {
     viewer: InboxViewer,
     counts: () => InboxCounts | Promise<InboxCounts>,
   ): Promise<void> {
+    // Not waited for: it counts again while others announce, and it never rejects.
     if (viewer.onlySources !== undefined)
-      await this.announce(viewer.orgId, viewer.userId);
+      void this.announce(viewer.orgId, viewer.userId);
     else this.deps.publisher?.publish(viewer.userId, await counts());
   }
 

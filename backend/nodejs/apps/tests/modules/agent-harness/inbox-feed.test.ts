@@ -284,6 +284,7 @@ describe('G2 the Inbox feed (ADR-INBOX-01)', () => {
     expect((await feed.apply(limited, 'read', { ids: [inside._id] })).counts.unread).to.equal(0);
     expect((await feed.removeArchived(limited, { ids: [old._id] })).counts.unread).to.equal(0);
     await feed.updatePreferences(limited, { pause: { choice: 'off' } });
+    await new Promise(setImmediate); // the answers above do not wait for the last push
     expect(pushed.map(([who, counts]) => [who, counts.unread])).to.deep.equal([['ana', 2], ['ana', 2], ['ana', 2]]);
   });
 });
