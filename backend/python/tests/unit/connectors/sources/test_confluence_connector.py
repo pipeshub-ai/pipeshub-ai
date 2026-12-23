@@ -373,7 +373,8 @@ class TestSyncFolders:
             ):
                 await c._sync_folders("TEST")
 
-        mock_fetch_permissions.assert_called_once_with("folder1")
+        # The listed item goes along, so restrictions the listing carried need no read of their own.
+        mock_fetch_permissions.assert_called_once_with("folder1", listed=_folder_data("folder1", "Folder 1"))
 
         saved_records = c.data_entities_processor.on_new_records.call_args[0][0]
         assert len(saved_records) == 1

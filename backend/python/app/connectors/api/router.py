@@ -178,6 +178,7 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     sync_filter_operator_problems,
     sync_filter_selection_problems,
+    unreadable_sync_filter_problems,
 )
 from app.connectors.core.registry.folder_scope import (
     folder_path_problems,
@@ -2052,6 +2053,9 @@ async def _validate_sync_filter_selections(
     connector_cls = ConnectorFactory.get_connector_class(connector_type.replace(" ", ""))
     if connector_cls is not None:
         problems += connector_cls.sync_filter_problems(sync_values)
+    if new_folder_rules:
+        # Last: every other check says more about what is wrong with the value.
+        problems += unreadable_sync_filter_problems(schema_fields, sync_values, stored_sync_values)
     if problems:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problems[0])
 
@@ -3889,7 +3893,18 @@ async def reindex_single_record(
                             ProgressStatus.QUEUED.value,
                         )
                 except Exception as e:
-                    logger.error(f"❌ Failed to publish event: {str(e)}")
+                    if not event_published:
+                        log_failure(
+                            logger, "reindex.publish_failed", e, include_error_text=False, record_id=record_id,
+                        )
+                        raise HTTPException(
+                            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
+                            detail=action_failed("start reindexing this file"),
+                        ) from e
+                    # Published: indexing sets the status itself, so the file only shows Not started until then.
+                    log_failure(
+                        logger, "reindex.mark_queued_failed", e, include_error_text=False, record_id=record_id,
+                    )
 
             logger.info(f"✅ Successfully initiated reindex for record {record_id} with depth {depth}")
             return {
@@ -10229,17 +10244,28 @@ async def toggle_connector_instance(
                 owner_updates = _local_fs_owner_claim(connector_id, instance, body)
 
             # Initialize connector when enabling (if not already initialized)
-            await _ensure_connector_initialized(
-                container=container,
-                connector_id=connector_id,
-                connector_type=connector_type,
-                connector_registry=connector_registry,
-                graph_provider=graph_provider,
-                user_id=user_id,
-                org_id=org_id,
-                is_admin=is_admin,
-                logger=logger
-            )
+            try:
+                await _ensure_connector_initialized(
+                    container=container,
+                    connector_id=connector_id,
+                    connector_type=connector_type,
+                    connector_registry=connector_registry,
+                    graph_provider=graph_provider,
+                    user_id=user_id,
+                    org_id=org_id,
+                    is_admin=is_admin,
+                    logger=logger
+                )
+            except HTTPException as e:
+                if e.status_code != HttpStatusCode.BAD_GATEWAY.value:
+                    raise
+                # The source did not answer, most often because its address is wrong. A 502 would read
+                # as a fault of ours: its words are replaced on the way to the person who typed it.
+                detail = e.detail if isinstance(e.__cause__, ConnectorInitError) else (
+                    f"Could not reach {instance.get('type') or 'the source'}. Check the address in the connector's "
+                    "settings and that the server is running, then try again."
+                )
+                raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=detail) from e
 
         if toggle_type == "agent" and not current_agent_status:
             # Check if connector supports agent functionality

@@ -218,6 +218,12 @@ describe('openai_compat files, vector stores and projects against a fake collect
       const f = (req.files as Express.Multer.File[])[0]!;
       const id = `rec${++seq}`;
       const dot = f.originalname.lastIndexOf('.');
+      if (f.originalname.endsWith('.exe')) {
+        // As the upload route says it: the reasons are a list.
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end(`event: file:failed\ndata: ${JSON.stringify({ fileName: f.originalname, errors: ['Files of this type are not supported'], stage: 'upload' })}\n\nevent: done\ndata: {}\n\n`);
+        return;
+      }
       records.set(id, { id, kbId: req.params.kbId!, name: f.originalname.slice(0, dot), ext: f.originalname.slice(dot + 1), bytes: f.buffer, mime: f.mimetype, status: 'COMPLETED' });
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       res.end(`event: file:succeeded\ndata: ${JSON.stringify({ recordId: id })}\n\nevent: done\ndata: {}\n\n`);
@@ -301,6 +307,11 @@ describe('openai_compat files, vector stores and projects against a fake collect
     expect((await (await json('GET', `/files/${a.id}`)).json()).filename).to.equal('a.md');
     expect(await (await json('GET', `/files/${a.id}/content`)).text()).to.equal('alpha');
     expect((await json('GET', '/files/not-ours')).status).to.equal(404);
+  });
+
+  it('says why a file was refused', async () => {
+    const refused = await upload('setup.exe', 'x');
+    expect(refused.error.message).to.equal('Files of this type are not supported');
   });
 
   it('copies a file into a new vector store and finds it again by its original id', async () => {

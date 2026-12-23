@@ -210,7 +210,7 @@ function RootPanel({ queryMode, onNavigate, isAgentChat, isProjectChat, showFilt
     <Flex direction="column" gap="5">
       {/* Manage section */}
       <Flex direction="column" gap="3">
-        <Text size="1" weight="medium" style={{ color: 'var(--gray-11)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+        <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
           {t('chat.manage', { defaultValue: 'Manage' })}
         </Text>
         <Flex direction="column" gap="2">

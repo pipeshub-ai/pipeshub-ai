@@ -42,6 +42,7 @@ import * as groupRepo from '../../../src/libs/repositories/group';
 import * as orgRepo from '../../../src/libs/repositories/org';
 import * as activityRepo from '../../../src/libs/repositories/activity';
 import * as pictureRepo from '../../../src/libs/repositories/picture';
+import * as projectRepo from '../../../src/libs/repositories/project';
 import * as oauthAppRepo from '../../../src/libs/repositories/oauth-app';
 import * as seam from '../../../src/libs/services/structured-logging';
 import { FakeBackend, Reply } from '../tokens_manager/routes/connectors-http-harness';
@@ -214,6 +215,8 @@ describe('org, team and service-account audit lines (HTTP)', function () {
     }));
     sinon.stub(activityRepo, 'getActivityRepository').returns(fake('activity', { latestSessionEnding: async () => null, latestPasswordChange: async () => null }));
     sinon.stub(pictureRepo, 'getPictureRepository').returns(fake('picture', { listSet: async () => [] }));
+    // What a deleted account owned goes to the admin who deletes it.
+    sinon.stub(projectRepo, 'getProjectRepository').returns(fake('project', { transferOwner: async () => [] }));
     const tokenApp = { clientId: `svc-system:${orgId}` };
     sinon.stub(oauthAppRepo, 'getOAuthAppRepository').returns(fake('oauth-app', {
       findByClientId: async () => tokenApp,
