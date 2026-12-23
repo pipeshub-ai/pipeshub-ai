@@ -1333,10 +1333,11 @@ async def retrieve(
                     )
                 chunks = _retrieve_chunks(results, body.maxChunksPerRecord)[: body.limit]
                 _announce_search_end(user, "retrieve", started, count=len(chunks))
-                return JSONResponse(status_code=200, content={
-                    "chunks": chunks,
-                    "incomplete": _incomplete(results),
-                })
+                content: dict[str, Any] = {"chunks": chunks, "incomplete": _incomplete(results)}
+                if isinstance(notice := results.get("searchIncomplete"), str):
+                    # Why the chunks may be incomplete (a source that could not be read), said, not only flagged.
+                    content["message"] = notice
+                return JSONResponse(status_code=200, content=content)
     except (HTTPException, asyncio.CancelledError) as e:
         _announce_search_end(user, "retrieve", started, exc=e)
         raise

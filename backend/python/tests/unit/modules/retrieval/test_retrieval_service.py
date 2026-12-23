@@ -18,6 +18,7 @@ from app.modules.retrieval.retrieval_service import (
     ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE,
     DEFAULT_SEARCH_LIMIT,
     PERMISSION_CHECK_UNAVAILABLE_MESSAGE,
+    SEARCH_STORAGE_OUTAGE_MESSAGE,
     SEARCH_STORAGE_UNAVAILABLE_MESSAGE,
     RetrievalService,
 )
@@ -2282,6 +2283,36 @@ class TestSearchWithFilters:
         gone.assert_awaited()
         assert result["status"] == "success"
         assert [sr["content"] for sr in result["searchResults"]] == ["still here"]
+        assert [r["_key"] for r in result["records"]] == ["rec2"], "a left-out record is not listed"
+        assert "searchIncomplete" not in result, "a record the store says is gone is an answer, not an outage"
+
+    @pytest.mark.asyncio
+    async def test_when_storage_can_read_none_of_the_matches_the_search_is_an_outage_not_success(
+        self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock
+    ) -> None:
+        """Every match left out because storage could not say whether it exists: nothing could be read. That is an
+        outage (503, its own status and message), never an empty success that lists the records it could not read."""
+        mock_graph_provider.get_accessible_virtual_record_ids.return_value = {"vr1": "rec1", "vr2": "rec2"}
+        mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "u@t.com"}
+        mock_graph_provider.get_records_by_record_ids.return_value = [
+            {"_key": f"rec{n}", "virtualRecordId": f"vr{n}", "origin": "UPLOAD", "recordName": f"Doc {n}",
+             "webUrl": "https://example.com/doc", "mimeType": "application/pdf"}
+            for n in (1, 2)
+        ]
+        retrieval_service._execute_parallel_searches = AsyncMock(return_value=[
+            {"score": 0.9 - n / 10, "content": f"hit {n}", "citationType": "vectordb|document",
+             "metadata": {"virtualRecordId": f"vr{n}", "orgId": "o1", "isBlockGroup": True}}
+            for n in (1, 2)
+        ])
+        down = AsyncMock(side_effect=StorageLookupUnavailableError("mapping not re-read"))
+        with patch("app.modules.retrieval.retrieval_service.get_record", new=down):
+            result = await retrieval_service.search_with_filters(
+                queries=["test"], user_id="u1", org_id="o1", knowledge_search=True,
+            )
+        assert result["status"] == Status.STORAGE_UNAVAILABLE.value
+        assert result["status_code"] == 503
+        assert result["message"] == SEARCH_STORAGE_OUTAGE_MESSAGE
+        assert result["searchResults"] == [] and result["records"] == []
 
     @pytest.mark.asyncio
     async def test_a_record_whose_storage_cannot_say_is_left_out_and_the_page_says_so(
@@ -2315,7 +2346,9 @@ class TestSearchWithFilters:
         assert result["status"] == "success"
         assert [sr["content"] for sr in result["searchResults"]] == ["still here"]
         assert result["searchIncomplete"] == SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert result["message"] == SEARCH_STORAGE_UNAVAILABLE_MESSAGE, "never 'Relevant records retrieved' when some could not be read"
         assert result["searchDegraded"] is True
+        assert [r["_key"] for r in result["records"]] == ["rec2"], "a left-out record is not listed"
         lines = [r for r in caplog.records if r.getMessage() == "search.record_storage_unavailable"]
         assert [r.levelno for r in lines] == [logging.ERROR]
         assert getattr(lines[0], "record_id", None) == "rec1" or "rec1" in str(lines[0].__dict__)

@@ -101,6 +101,38 @@ class TestRetrieveQueryModel:
         assert RetrieveQuery(query="  rollback  ").query == "  rollback  "
 
 
+class TestRetrieveStorage:
+    """A storage failure is never "success" and never "gone": said on the chunks it left incomplete, and an outage when
+    it could read none of the matches."""
+
+    @pytest.mark.asyncio
+    async def test_chunks_left_incomplete_by_storage_say_so(self) -> None:
+        notice = "Some sources couldn't be read just now, so these results are incomplete."
+        status, body, _, _ = await _retrieve(
+            RetrieveQuery(query="rollback"), _results(_hit("r1", 4, "Roll back."), searchIncomplete=notice),
+        )
+        assert status == 200
+        assert body["incomplete"] is True
+        assert body["message"] == notice
+        assert [c["record"]["recordId"] for c in body["chunks"]] == ["r1"]
+
+    @pytest.mark.asyncio
+    async def test_complete_chunks_carry_no_message(self) -> None:
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="rollback"), _results(_hit("r1", 4, "Roll back.")))
+        assert "message" not in body
+
+    @pytest.mark.asyncio
+    async def test_storage_that_could_read_no_match_is_a_503_never_an_empty_answer(self) -> None:
+        from app.modules.retrieval.retrieval_service import SEARCH_STORAGE_OUTAGE_MESSAGE
+
+        outage = {"searchResults": [], "records": [], "status": Status.STORAGE_UNAVAILABLE.value, "status_code": 503,
+                  "message": SEARCH_STORAGE_OUTAGE_MESSAGE}
+        status, body, _, _ = await _retrieve(RetrieveQuery(query="rollback"), outage)
+        assert status == 503
+        assert body["message"] == SEARCH_STORAGE_OUTAGE_MESSAGE
+        assert "chunks" not in body
+
+
 class TestRetrieve:
     @pytest.mark.asyncio
     async def test_returns_ranked_chunks_with_a_record_and_a_citation_each(self) -> None:

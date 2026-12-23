@@ -614,8 +614,12 @@ SEARCH_PARTIAL_MESSAGE = (
 )
 # ... or storage could not say whether a matching document's stored text exists (its mapping could not be read), so that document is left out.
 SEARCH_STORAGE_UNAVAILABLE_MESSAGE = (
-    "Some matching documents could not be read just now, so they are left out and this search may have "
-    "missed documents."
+    "Some sources couldn't be read just now, so these results are incomplete."
+)
+# Every matching document was left out for that reason: nothing could be read, which is an outage, not "nothing matched". Like the
+# other 503 messages, the Node gateway allowlists it (READER_WRITTEN_MESSAGES in backend/nodejs/apps/src/libs/errors/reader-friendly.ts).
+SEARCH_STORAGE_OUTAGE_MESSAGE = (
+    "The matching documents couldn't be read from storage just now, so no results are shown. Please try again in a minute."
 )
 _STORAGE_UNAVAILABLE = "storage_unavailable"
 _OUT_OF_TIME_REASONS = frozenset({"timeout", "admission", "overload"})
@@ -2298,6 +2302,9 @@ class RetrievalService:
             virtual_record_id_to_record = {}
             new_type_results = []
             final_search_results = []
+            # Records whose stored content was left out: gone (404), or unknown because storage could not say.
+            left_out_record_ids: set[str] = set()
+            storage_unknown_record_ids: set[str] = set()
             for idx, result in enumerate(search_results):
                 if not result or not isinstance(result, dict):
                     continue
@@ -2369,11 +2376,14 @@ class RetrievalService:
                                         # Its stored text is gone (a restored database, a lost file): the other hits still answer.
                                         self.logger.warning("Search left out record %s: its stored content is missing", record_id)
                                         virtual_record_id_to_record[virtual_id] = None
+                                        left_out_record_ids.add(record_id)
                                     except StorageLookupUnavailableError as exc:
                                         # Unknown, not gone: one record's storage outage leaves it out of the page, which says so.
                                         log_failure(self.logger, "search.record_storage_unavailable", exc, level=logging.ERROR,
                                                     include_error_text=False, record_id=record_id)
                                         virtual_record_id_to_record[virtual_id] = None
+                                        left_out_record_ids.add(record_id)
+                                        storage_unknown_record_ids.add(record_id)
                                         plan.degraded = True
                                         plan.degraded_reasons.add(_STORAGE_UNAVAILABLE)
                                         degraded_notice.note(_STORAGE_UNAVAILABLE)
@@ -2681,13 +2691,21 @@ class RetrievalService:
             for result in search_results:
                 first_seen.setdefault((result.get("metadata") or {}).get("recordId"), len(first_seen))
             records.sort(key=lambda rec: (first_seen.get(rec.get("_key"), len(first_seen)), str(rec.get("_key"))))
+            # A record left out with no passage of it on the page is not listed either.
+            records = [rec for rec in records if rec.get("_key") not in left_out_record_ids or rec.get("_key") in first_seen]
+            if storage_unknown_record_ids and not search_results:
+                # Every match was left out because storage could not say whether it exists: an outage, never "nothing matched".
+                return self._create_empty_response(SEARCH_STORAGE_OUTAGE_MESSAGE, Status.STORAGE_UNAVAILABLE)
             if search_results or records:
                 response_data = {
                     "searchResults": search_results,
                     "records": records,
                     "status": Status.SUCCESS.value,
                     "status_code": 200,
-                    "message": "Query processed successfully. Relevant records retrieved.",
+                    "message": (
+                        SEARCH_STORAGE_UNAVAILABLE_MESSAGE if storage_unknown_record_ids
+                        else "Query processed successfully. Relevant records retrieved."
+                    ),
                     "virtual_to_record_map": virtual_to_record_map,
                 }
                 if evidence_plan is not None:
@@ -4490,6 +4508,7 @@ class RetrievalService:
             Status.SELECTION_EMPTY: 404,
             Status.CODE_VECTOR_SCOPE_NOT_READY: 422,  # the message says what to do; the gateway passes it through
             Status.SEARCH_TIMED_OUT: 503,
+            Status.STORAGE_UNAVAILABLE: 503,
         }
 
         status_code = status_code_mapping.get(status, 500)  # Default to 500 for unknown status
