@@ -17,6 +17,9 @@ import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 const FILES_LIST_LIMIT = 100;
 
+/** The list shows a file some seconds after its upload has finished, so it is read again until the new files are in it. */
+const RELOAD_AFTER_UPLOAD_MS = [2_000, 3_000, 5_000, 10_000];
+
 const INDEX_STATUS_COLOR: Record<string, string> = {
   COMPLETED: 'var(--emerald-11)',
   IN_PROGRESS: 'var(--amber-11)',
@@ -94,7 +97,16 @@ export function FilesCard({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [pendingRemove, setPendingRemove] = useState<{ id: string; name: string } | null>(null);
 
-  const load = useCallback(async (kbId: string) => {
+  // The collection on screen; null once the card is gone.
+  const shownKbId = useRef<string | null | undefined>(linkedKnowledgeBaseId);
+  useEffect(() => {
+    shownKbId.current = linkedKnowledgeBaseId;
+    return () => {
+      shownKbId.current = null;
+    };
+  }, [linkedKnowledgeBaseId]);
+
+  const load = useCallback(async (kbId: string): Promise<number> => {
     setIsLoading(true);
     setLoadError(false);
     try {
@@ -103,8 +115,10 @@ export function FilesCard({
         limit: FILES_LIST_LIMIT,
       });
       setItems(res.items ?? []);
+      return res.items?.length ?? 0;
     } catch {
       setLoadError(true);
+      return 0;
     } finally {
       setIsLoading(false);
     }
@@ -133,11 +147,33 @@ export function FilesCard({
     return kbId;
   }, [linkedKnowledgeBaseId, projectId, onKbCreated]);
 
+  const loadUntilShown = useCallback(
+    async (kbId: string, expected: number) => {
+      let shown = await load(kbId);
+      for (const delay of RELOAD_AFTER_UPLOAD_MS) {
+        if (shown >= Math.min(expected, FILES_LIST_LIMIT)) return;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        if (shownKbId.current !== kbId) return;
+        // Quiet: no skeleton over the list, and a failed read leaves it as it is.
+        const res = await KnowledgeHubApi.getNodeChildren('app', kbId, {
+          onlyContainers: false,
+          limit: FILES_LIST_LIMIT,
+        }).catch(() => undefined);
+        if (!res) continue;
+        if (shownKbId.current !== kbId) return;
+        setItems(res.items ?? []);
+        shown = res.items?.length ?? 0;
+      }
+    },
+    [load],
+  );
+
   const { uploadFiles } = useKbStreamUpload({ getKbId, projectId });
 
   const handleFilesSelected = useCallback(
     (fileList: FileList | null) => {
       if (!fileList || fileList.length === 0) return;
+      const expected = items.length + fileList.length;
       void uploadFiles(Array.from(fileList))
         .then((finished) =>
           // Cancelled by a sign-out: reloading would run in the next person's session.
@@ -145,12 +181,12 @@ export function FilesCard({
             ? // Re-resolve the kbId (idempotent — `ensureLinkedKb` short-circuits
               // once linked) since the very first upload creates it mid-flight and
               // this closure's `linkedKnowledgeBaseId` may still be stale.
-              getKbId().then((kbId) => load(kbId))
+              getKbId().then((kbId) => loadUntilShown(kbId, expected))
             : undefined,
         )
         .catch(() => setLoadError(true));
     },
-    [uploadFiles, getKbId, load],
+    [uploadFiles, getKbId, loadUntilShown, items.length],
   );
 
   const confirmRemove = useCallback(
