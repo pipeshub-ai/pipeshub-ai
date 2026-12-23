@@ -2577,7 +2577,7 @@ class KnowledgeBaseService:
         """What ``write`` answers, or a refusal. Changes of owners take the collection's write lock in turn and
         count again under it: two owners who step down at once would else each see the other stay."""
         async def change(tx_store: "TransactionStore") -> object:
-            if not await tx_store.lock_app_if_unchanged(kb_id, {"type": Connectors.KNOWLEDGE_BASE.value}):
+            if not await tx_store.lock_app_if_unchanged(kb_id, {"type": Connectors.KNOWLEDGE_BASE.value}, write_back=True):
                 return {"success": False, "reason": "KB not found", "code": 404}
             return await self._last_owner_refusal(kb_id, owners, tx_store.txn) or await write(tx_store.txn)
 
