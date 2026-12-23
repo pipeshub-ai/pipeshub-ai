@@ -906,11 +906,13 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         try:
             await self._sweep_placeholder_records()
         except Exception as e:
+            self._sync_incomplete = True
             error_class.log_skipped_part(self.logger, e, f"Placeholder sweep failed: {e}")
 
         try:
             await self._retire_leftover_database_records()
         except Exception as e:
+            self._sync_incomplete = True
             error_class.log_skipped_part(self.logger, e, f"Leftover database pass failed: {e}")
 
         if self._failed_pages:
@@ -1399,10 +1401,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 try:
                     await self._refresh_touched_data_sources()
                 except Exception as e:
+                    self._sync_incomplete = True
                     log_skipped_part(self.logger, e, "Re-saving data sources whose rows changed failed: %s", e)
                 try:
                     await self._sweep_placeholder_records()
                 except Exception as e:
+                    self._sync_incomplete = True
                     log_skipped_part(self.logger, e, "Placeholder sweep failed: %s", e)
             except Exception as e:
                 if self._is_unauthorized(e):
@@ -1997,6 +2001,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         try:
             seeds = await self.data_entities_processor.get_placeholder_records(self.connector_id)
         except Exception as e:
+            self._sync_incomplete = True
             error_class.log_skipped_part(self.logger, e, f"Placeholder sweep: could not load placeholders: {e}")
             return
 

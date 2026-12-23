@@ -7176,6 +7176,7 @@ class TestSweepIsWiredIntoSync:
         conn._retire_leftover_database_records.assert_awaited_once()
         assert any("sweep boom" in str(call) for call in warnings_of(conn.logger))
         conn.logger.error.assert_not_called()
+        assert conn.full_sync_coverage().complete is False  # nothing is unlinked after a sweep that failed
 
     @pytest.mark.asyncio
     async def test_leftover_pass_failure_does_not_fail_the_sync(self):
@@ -7193,6 +7194,7 @@ class TestSweepIsWiredIntoSync:
             new=AsyncMock(return_value=(MagicMock(), MagicMock())),
         ):
             await conn.run_sync()
+        assert conn.full_sync_coverage().complete is False
 
 
 class TestRetireDatabaseContainer:
