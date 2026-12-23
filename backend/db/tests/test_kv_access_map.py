@@ -468,11 +468,16 @@ def matrix(cluster):
         a.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
 
 
+def _probe(entry: str) -> str:
+    """A key the entry covers; a "re:" entry has its own even when the pattern ends in "*"."""
+    return _PROBE.get(entry) or (entry[:-1] + "x" if entry.endswith("*") and not entry.startswith("re:") else entry)
+
+
 @pytest.mark.postgres
 @pytest.mark.parametrize("role", sorted(READS))
 def test_the_role_can_read_every_key_it_reads(matrix, role):
     """Under-grant, against the matrix: every READS entry is readable in enforce (a prefix through a key under it)."""
-    probe = {e: (e[:-1] + "x" if e.endswith("*") else _PROBE.get(e, e)) for e in READS[role]}
+    probe = {e: _probe(e) for e in READS[role]}
     assert [e for e, k in probe.items() if not matrix(role, k)] == []
 
 
@@ -516,15 +521,29 @@ def test_the_symbol_unit_kind_backfill_can_read_and_write_its_marker_and_positio
 
 def _named_keys(source: str) -> set[str]:
     """A key for every key, prefix and pattern the matrix's SQL names, for any role."""
+    # A key put together from pieces would be read here as its pieces, so its grant would go unchecked: write it as one literal.
+    assert not re.search(r"\|\||\bconcat(_ws)?\s*\(|\bformat\s*\(", source, re.I), "the matrix builds a key from pieces"
     named = {k.removeprefix("^").replace("[^/]+", "x") for k in re.findall(r"'([^']+)'", source) if not k.startswith("pipeshub_")}
     # A pattern left in a name is no key, so its grant would go unchecked: teach this function the pattern.
     assert [k for k in named if re.search(r"[\\\[\](){}*+?$|^]", k)] == []
     return named
 
 
+def test_a_key_the_matrix_builds_from_pieces_or_leaves_as_a_pattern_is_refused():
+    assert _named_keys("p_key ^@ '/services/a/' OR p_key ~ '^/services/b/[^/]+'") == {"/services/a/", "/services/b/x"}
+    for source in ("p_key ^@ ('/services/a/' || 'b/')", "p_key ^@ concat('/services/a/', 'b/')", "p_key ~ '^/services/(a|b)/'"):
+        with pytest.raises(AssertionError):
+            _named_keys(source)
+
+
+def test_a_pattern_that_ends_in_a_star_is_probed_with_its_own_key(monkeypatch):
+    monkeypatch.setitem(_PROBE, "re:^/services/custom/.*", "/services/custom/x")
+    assert [_probe(e) for e in ("re:^/services/custom/.*", "/services/a/*", "/services/b")] == ["/services/custom/x", "/services/a/x", "/services/b"]
+
+
 @pytest.mark.postgres
 def test_query_writes_exactly_the_listed_keys(matrix):
-    probe = {e: (e[:-1] + "x" if e.endswith("*") else _PROBE.get(e, e)) for e in QUERY_WRITES}
+    probe = {e: _probe(e) for e in QUERY_WRITES}
     assert [e for e, k in probe.items() if not matrix("query", k, write=True)] == [], "grants the matrix lost"
     named = _named_keys(matrix.source) | set(_reachable("query")) | {e.rstrip("*") for e in QUERY_WRITES if not e.startswith("re:")}
     wrong = [(k, got) for k in sorted(named | {k + "x" for k in named} | {k.rstrip("/") + "x" for k in named})
