@@ -188,7 +188,7 @@ function StageStep({
   hintAriaLabel: string;
 }) {
   return (
-    <Flex align="center" gap="1" style={{ minWidth: 0 }}>
+    <Flex align="center" gap="1" wrap="wrap" style={{ minWidth: 0 }}>
       <Text
         size="1"
         weight="medium"
@@ -526,21 +526,22 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
               <DetailRow label={primaryLabel} value={primaryValue} wrap />
               <DetailRow label={t('recordView.labels.recordType')} value={typeDisplay} />
               <DetailRow label={t('recordView.labels.recordId')} value={record.id} monospace />
-              <Flex style={{ ...ROW_STYLE, alignItems: 'center' }}>
+              <Flex style={{ ...ROW_STYLE, alignItems: statusHint?.kind === 'reason' ? 'flex-start' : 'center' }}>
                 <Text size="2" weight="medium" style={LABEL_STYLE}>
                   {t('recordView.labels.indexingStatus')}
                 </Text>
-                <Flex align="center" gap="2" style={{ minWidth: 0, flex: 1 }}>
-                  <IndexingStatusChip status={record.indexingStatus} />
-                  {statusHint ? (
-                    <ReasonHintButton
-                      content={
-                        statusHint.kind === 'reason'
-                          ? indexingReasonFor(statusHint.content, t, reasonReader)
-                          : statusHint.content
-                      }
-                      ariaLabel={t(statusHint.kind === 'note' ? 'recordView.indexingNoteAria' : 'recordView.indexingReasonAria')}
-                    />
+                <Flex direction="column" gap="1" style={{ minWidth: 0, flex: 1 }}>
+                  <Flex align="center" gap="2" wrap="wrap" style={{ minWidth: 0 }}>
+                    <IndexingStatusChip status={record.indexingStatus} />
+                    {statusHint?.kind === 'note' ? (
+                      <ReasonHintButton content={statusHint.content} ariaLabel={t('recordView.indexingNoteAria')} />
+                    ) : null}
+                  </Flex>
+                  {/* Why the file is not indexed is the first thing a reader needs here, so it is shown, not hidden behind an icon. */}
+                  {statusHint?.kind === 'reason' ? (
+                    <Text size="1" style={{ color: 'var(--olive-11)', overflowWrap: 'anywhere' }}>
+                      {indexingReasonFor(statusHint.content, t, reasonReader)}
+                    </Text>
                   ) : null}
                 </Flex>
               </Flex>

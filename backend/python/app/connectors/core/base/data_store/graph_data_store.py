@@ -252,6 +252,18 @@ def will_retry(instance: object, exception: Exception) -> bool:
     )
 
 
+def _timeout_will_retry(store: DataStoreProvider, exception: Exception) -> bool:
+    """``will_retry`` for a timeout, asked by the store whose transaction failed rather than by the object
+    whose method is retried: that caller warns for the retry, and logs an error when none is left."""
+    budget = current_timeout_budget()
+    return (
+        _RETRIES_TIMEOUTS.get() and budget is not None and budget.retries > 0
+        and not _is_deadlock_error(exception)
+        and store.is_transient_error(exception) is not True
+        and store.is_transaction_timeout(exception, explicit=_RETRIED_EXPLICIT.get()) is True
+    )
+
+
 def _retry_reports_conflict(exception: Exception) -> bool:
     """Whether the retry_on_deadlock call this runs in reports this conflict itself. Only a Neo4j
     deadlock or lock timeout with an attempt left: the decorator retries that one whatever it
@@ -2022,9 +2034,10 @@ class GraphDataStore(DataStoreProvider):
                 log = self.logger.info if _retry_reports_conflict(e) else self.logger.warning
                 log("Transaction hit a write conflict, rolling back: %s", _error_kind(e))
             elif isinstance(e, Exception):
-                # The kind only: a driver's text quotes the query's values. An outage is a WARNING (the caller
-                # retries or reports it); anything else, our bug, is an ERROR.
-                self.logger.log(level_for(classify_error(e)), "Transaction failed, rolling back: %s", _error_kind(e))
+                # The kind only: a driver's text quotes the query's values. An outage, or a timeout the call around
+                # this block writes again, is a WARNING (the caller retries or reports it); anything else, our bug, is an ERROR.
+                level = logging.WARNING if _timeout_will_retry(self, e) else level_for(classify_error(e))
+                self.logger.log(level, "Transaction failed, rolling back: %s", _error_kind(e))
             else:
                 self.logger.warning("Transaction interrupted (%s); rolling back", type(e).__name__)
             await self._mark_unsafe_after_failed_block(tx_store)

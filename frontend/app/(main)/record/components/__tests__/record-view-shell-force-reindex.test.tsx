@@ -21,6 +21,7 @@ vi.mock('@/app/components/ui/auth-guard', () => ({ LoadingScreen: () => <div>loa
 vi.mock('@/app/(main)/knowledge-base/api', () => {
   const getRecordDetails = vi.fn(async (..._args: unknown[]) => ({
     record: { id: 'r1', recordName: 'Plan.pdf', recordType: 'FILE', mimeType: 'application/pdf', origin: 'UPLOAD', indexingStatus: env.status },
+    permissions: [{ relationship: 'OWNER' }],
   }));
   return {
     KnowledgeBaseApi: {
@@ -88,6 +89,13 @@ describe('RecordViewShell reindex', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Retry indexing' }));
     await waitFor(() => expect(reindexItem).toHaveBeenCalledTimes(1));
     expect(reindexItem).toHaveBeenCalledWith('r1');
+  });
+
+  it('offers no reindex for a file that can never index, and still offers delete', async () => {
+    env.status = 'FILE_TYPE_NOT_SUPPORTED';
+    renderShell();
+    expect(await screen.findByRole('button', { name: /Delete record/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Retry indexing|Force reindex|Reindex|Start indexing/ })).toBeNull();
   });
 
   it('keeps reading the record while it is queued, until it is done', async () => {

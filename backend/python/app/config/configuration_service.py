@@ -306,7 +306,7 @@ class ConfigurationService:
         # Every service builds this at start-up, so a namespace Redis Cluster cannot hash stops the process here, whatever store it uses.
         key_namespace_from_env()
         self.logger = logger
-        self.logger.debug("🔧 Initializing ConfigurationService")
+        self.logger.debug("Initializing ConfigurationService")
 
         # The platform cipher's key (ADR-KEY-02): HKDF of SECRET_KEY, or of this component's own key on the
         # sandbox plane, which never holds SECRET_KEY.
@@ -324,7 +324,7 @@ class ConfigurationService:
         self.encryption_service = EncryptionService.get_instance(
             "aes-256-gcm", hex_key, logger
         )
-        self.logger.debug("🔐 Initialized EncryptionService")
+        self.logger.debug("Initialized EncryptionService")
 
         # Initialize LRU cache
         # On the PostgreSQL key-value store a change made by another process arrives by NOTIFY. A notification can be lost (a dropped
@@ -349,7 +349,7 @@ class ConfigurationService:
         # that started before another process saved the key would put the old value back with a fresh timestamp.
         self._generation: dict[str, int] = {}
         self._generation_all = 0
-        self.logger.debug("📦 Initialized LRU cache with max size 1000")
+        self.logger.debug("Initialized LRU cache with max size 1000")
 
         self.store = key_value_store
 
@@ -378,7 +378,7 @@ class ConfigurationService:
         # defaulting to a no-op for backends with nothing to notify.
         self._start_watch()
 
-        self.logger.debug("✅ ConfigurationService initialized successfully")
+        self.logger.debug("ConfigurationService initialized successfully")
 
     async def get_config(self, key: str, default: ConfigValue = None, use_cache: bool = False, *, raise_on_error: bool = False, keep_in_cache: bool = True, max_age_seconds: float | None = None) -> ConfigValue:
         """Get a configuration value (see ``_get_config_stored``); the Node-served endpoints follow ``PIPESHUB_NODE_ENDPOINT``."""
@@ -478,7 +478,7 @@ class ConfigurationService:
                         if cached is not None:
                             # Not the key: cached entries hold credentials, and nothing derived
                             # from them belongs in a log line.
-                            self.logger.debug("📦 Config cache hit")
+                            self.logger.debug("Config cache hit")
                             return cached
                         # A remembered absence. A cache that never expires (Redis, etcd) trusts it only so long, in
                         # case the change notification for a write was lost.
@@ -502,12 +502,12 @@ class ConfigurationService:
                 # No key in these two lines either, for the same reason as the
                 # cache hit above.
                 if env_fallback is not None:
-                    self.logger.debug("📦 Using environment variable fallback for a config key")
+                    self.logger.debug("Using environment variable fallback for a config key")
                     with self._cache_lock:
                         self._remember_unless_changed(key, env_fallback, read_from, read_started)
                     return env_fallback
 
-                self.logger.debug("📦 Config cache miss")
+                self.logger.debug("Config cache miss")
                 # Remembered like a value, so a key no one set (an org's own copy of a setting it inherits) is not a
                 # store read on every cached lookup; a write's invalidation drops it the same way.
                 # Only after a read that would have raised: an encrypted store answers None for a failed plain read.
@@ -541,7 +541,7 @@ class ConfigurationService:
             env_fallback = self._get_env_fallback(key)
             if env_fallback is not None:
                 # The error line above already names the key.
-                self.logger.debug("📦 Using environment variable fallback after the error")
+                self.logger.debug("Using environment variable fallback after the error")
                 return env_fallback
             return default
 
@@ -906,7 +906,7 @@ class ConfigurationService:
                 # Publish cache invalidation for other processes (Redis only)
                 await self._publish_cache_invalidation(key)
             else:
-                self.logger.error("❌ Failed to set config for key: %s", key)
+                self.logger.error("Failed to set config for key: %s", key)
 
             return success
 
@@ -915,7 +915,7 @@ class ConfigurationService:
         except Exception as e:
             if raise_on_error:
                 raise
-            self.logger.error("❌ Failed to set config %s: %s", key, str(e))
+            self.logger.error("Failed to set config %s: %s", key, str(e))
             return False
 
     async def create_config_if_absent(
@@ -938,7 +938,7 @@ class ConfigurationService:
         if created:
             with self._cache_lock:
                 self._remember(key, value)
-            self.logger.info("✅ Created config key %s (was absent)", key)
+            self.logger.info("Created config key %s (was absent)", key)
             await self._publish_cache_invalidation(key)
         else:
             # Someone else owns the value; drop any cached guess so the caller's
@@ -1162,7 +1162,7 @@ class ConfigurationService:
             self._evict(key)  # before the publish await below, so no read in between gets the deleted value
 
             if success:
-                self.logger.debug("✅ Successfully deleted config for key: %s", key)
+                self.logger.debug("Successfully deleted config for key: %s", key)
 
                 # Publish cache invalidation for other processes (Redis only)
                 await self._publish_cache_invalidation(key)
@@ -1203,11 +1203,11 @@ class ConfigurationService:
         process). No branching on KV store type needed here.
         """
         try:
-            self.logger.debug("📤 Publishing change notification for key: %s", key)
+            self.logger.debug("Publishing change notification for key: %s", key)
             await self.store.publish_change(key)
         except Exception as e:
             # Log but don't fail the operation - cache will eventually be consistent
-            self.logger.warning("⚠️ Failed to publish cache invalidation for key %s: %s", key, str(e))
+            self.logger.warning("Failed to publish cache invalidation for key %s: %s", key, str(e))
 
     async def close(self) -> None:
         """Shut down the configuration service and release resources."""
@@ -1261,7 +1261,7 @@ class ConfigurationService:
                 self.watch_thread.join(timeout=2.0)
 
             await self.store.close()
-            self.logger.info("✅ ConfigurationService closed successfully")
+            self.logger.info("ConfigurationService closed successfully")
         except Exception as e:
             self.logger.warning("Error closing ConfigurationService: %s", str(e))
 

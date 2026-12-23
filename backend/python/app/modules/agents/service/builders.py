@@ -36,6 +36,7 @@ from app.modules.agents.service.errors import AgentError, InvalidRequestError
 from app.modules.retrieval.selection_scope import max_selection_nodes
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils import error_class
+from app.utils.error_class import error_text
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import is_live_identity
@@ -701,7 +702,7 @@ async def _resolve_mcp_attachments(
         try:
             personal = await _attached_personal_instances(kept, config_service, org_id)
         except Exception as e:
-            logger.error(f"Could not check the MCP servers of agent {agent.get('_key')} before saving it: {e}")
+            logger.error(f"Could not check the MCP servers of agent {agent.get('_key')} before saving it: {error_text(e)}")
             raise _mcp_attachments_unreadable() from e
     for instance_id in kept:
         stored = existing[instance_id]

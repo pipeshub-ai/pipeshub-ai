@@ -300,15 +300,16 @@ export class ProjectKnowledgeBaseService {
    * Collections opened first by someone who was in the project only through a
    * team gave that person a grant of their own, which outlives the team's
    * access. Needs the headers of a collection owner. Never throws: an
-   * unreadable list changes nothing, and the next call tries again.
+   * unreadable list changes nothing, and the next call tries again. Answers
+   * whether the grants were checked.
    */
   static async reconcileUserGrants(
     appConfig: AppConfig,
     headers: Record<string, string>,
-    project: ProjectDto,
-  ): Promise<void> {
+    project: Pick<ProjectDto, '_id' | 'userId' | 'linkedKnowledgeBaseId'>,
+  ): Promise<boolean> {
     const kbId = project.linkedKnowledgeBaseId;
-    if (!kbId) return;
+    if (!kbId) return true;
     const url = `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`;
     const options = {
       timeoutMs: ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS,
@@ -330,12 +331,13 @@ export class ProjectKnowledgeBaseService {
           'Project collection grants could not be read; none revoked',
           { projectId: project._id, kbId, statusCode: listed.statusCode },
         );
-        return;
+        // A refusal stays one until the project's collection is opened again; an outage passes.
+        return listed.statusCode >= 400 && listed.statusCode < 500;
       }
       // Read after the grants: a member is saved before their grant is written,
       // so everyone just added is in here.
       const current = await getProjectRepository().getLive(project._id);
-      if (current?.linkedKnowledgeBaseId !== kbId) return;
+      if (current?.linkedKnowledgeBaseId !== kbId) return true;
       const { editorUserIds, viewerUserIds } = memberGrantBuckets(current);
       const expected = new Set([
         current.userId,
@@ -370,13 +372,61 @@ export class ProjectKnowledgeBaseService {
           .filter((id) => viewerUserIds.includes(id)),
         KB_ROLE_BY_PROJECT_ROLE.viewer,
       );
+      return true;
     } catch (error) {
       logger.error('Failed to reconcile project collection grants', {
         projectId: project._id,
         kbId,
         error: error instanceof Error ? error.message : String(error),
       });
+      return false;
     }
+  }
+
+  /** Owners whose projects' grants were checked since this server started. */
+  private static readonly reconciledOwners = new Set<string>();
+
+  /**
+   * Checks the grants of all projects of the caller, archived ones too, once
+   * per server start. A grant left by an earlier release would otherwise stay
+   * until the owner opens that project.
+   */
+  static async reconcileOwnedOnce(
+    appConfig: AppConfig,
+    headers: Record<string, string>,
+    orgId: string,
+    ownerId: string,
+  ): Promise<void> {
+    const owner = `${orgId}:${ownerId}`;
+    if (this.reconciledOwners.has(owner)) return;
+    this.reconciledOwners.add(owner);
+    let checked = true;
+    try {
+      const limit = 100;
+      for (let skip = 0, total = 1; skip < total; skip += limit) {
+        const page = await getProjectRepository().list(orgId, ownerId, {
+          scope: 'mine',
+          includeArchived: true,
+          teamIds: [],
+          skip,
+          limit,
+        });
+        total = page.total;
+        for (const project of page.rows) {
+          if (!project.linkedKnowledgeBaseId) continue;
+          checked =
+            (await this.reconcileUserGrants(appConfig, headers, project)) &&
+            checked;
+        }
+      }
+    } catch (error) {
+      checked = false;
+      logger.warn('Could not list the projects whose grants to check', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    // An outage: the next list of projects tries again.
+    if (!checked) this.reconciledOwners.delete(owner);
   }
 
   /** Revokes one principal's KB permission — pair with every `ProjectService.removeMember` call so a removed member doesn't keep a stale READER/WRITER edge. No-op if the project has no linked KB yet, or if the principal never had a KB-level permission (upstream 404). */

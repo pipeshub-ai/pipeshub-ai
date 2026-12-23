@@ -107,6 +107,7 @@ import {
   COLLECTION_SHARED,
   notifyAccess,
 } from '../../notification/registry/access-events';
+import { minuteBucket } from '../../notification/registry/audiences';
 import { resolveTeamUserIds } from '../../projects/utils/team-membership';
 import { getCurrentOrgId } from '../../../libs/context/orgContext';
 
@@ -802,6 +803,7 @@ export const deleteKnowledgeBase =
       const told = {
         subjectId: kbId,
         name: typeof name === 'string' ? name : undefined,
+        bucket: minuteBucket(),
       };
       notifyAccess(
         COLLECTION_DELETED,
@@ -2041,6 +2043,7 @@ export const createKBPermission =
 
       const { addedUsers, addedTeams, updatedUsers, ...shown } =
         permissionResult as Record<string, unknown>;
+      const bucket = minuteBucket();
       void collectionShown(req, appConfig, kbId).then(async (shownAs) => {
         const notifyOf = (type: string, people: string[]): void =>
           notifyAccess(
@@ -2048,7 +2051,7 @@ export const createKBPermission =
             getCurrentOrgId(),
             people,
             req.user?.userId,
-            shownAs,
+            { ...shownAs, bucket },
           );
         notifyOf(COLLECTION_SHARED, changedOr(addedUsers, userIds));
         notifyOf(COLLECTION_ACCESS_CHANGED, changedOr(updatedUsers, []));
@@ -2195,6 +2198,7 @@ export const removeKBPermission =
       }
 
       const removeResult = response.data as any;
+      const bucket = minuteBucket();
 
       const removed = removeResult as Record<string, unknown> | undefined;
       void collectionShown(req, appConfig, kbId).then(async ({ name }) => {
@@ -2204,7 +2208,7 @@ export const removeKBPermission =
             getCurrentOrgId(),
             people,
             req.user?.userId,
-            { subjectId: kbId, name },
+            { subjectId: kbId, name, bucket },
           );
         notifyOf(changedOr(removed?.removedUsers, userIds));
         notifyOf(

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlparse
 
 from app.config import file_types
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -496,7 +497,7 @@ def to_llm_image_format(image_uri: str, *, max_long_edge_px: int) -> str | None:
             image.save(buffer, format="PNG")
             png_b64 = base64.b64encode(buffer.getvalue()).decode("ascii")
     except Exception as e:
-        logger.warning("Could not convert %s image to PNG for the LLM: %s", media_type or "svg", e)
+        logger.warning("Could not convert %s image to PNG for the LLM: %s", media_type or "svg", error_text(e))
         return None
     return f"data:image/png;base64,{png_b64}"
 

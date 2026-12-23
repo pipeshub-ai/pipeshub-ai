@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
+import { SessionCheckScreen } from './session-check-screen';
 import { Flex } from '@radix-ui/themes';
 import { useAuthStore } from '@/config';
 import { LoaderMark } from './loader-mark';
@@ -9,6 +10,12 @@ import { getOrgExists } from '@/lib/api/org-exists-public';
 import { forgetReturnTo, rememberReturnTo } from '@/lib/auth/post-sign-in-return';
 
 export function LoadingScreen() {
+  // Said here, so every page that waits for the session behind this screen says it.
+  const sessionCheck = useAuthStore((s) => s.sessionCheck);
+  if (sessionCheck === 'slow' || sessionCheck === 'stopped') {
+    return <SessionCheckScreen checking={sessionCheck === 'slow'} />;
+  }
+
   return (
     <Flex
       align="center"

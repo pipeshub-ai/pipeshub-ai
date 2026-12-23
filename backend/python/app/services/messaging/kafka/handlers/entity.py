@@ -91,6 +91,7 @@ from app.services.principal_lifecycle.user_handover import (
 from app.services.principal_lifecycle.user_purge import PurgeDeps, purge_user
 from app.services.principal_lifecycle.user_transfer import transfer_user_ownership
 from app.utils import error_class
+from app.utils.error_class import error_text
 from app.utils.logging_fields import log_fields
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import CONNECTOR_OFF
@@ -1464,7 +1465,7 @@ class EntityEventService(BaseEventService):
             if mode:
                 self.logger.info("Adopted existing person for user %s (%s)", user_key, mode)
         except Exception as e:
-            self.logger.error("Failed to adopt existing person for user %s: %s", user_key, e, exc_info=True)
+            self.logger.error("Failed to adopt existing person for user %s: %s", user_key, error_text(e), exc_info=True)
 
     async def _start_requeue_of_parked_records(self, connector_id: str) -> None:
         """Queue again, in the background, what was parked while the connector was off.
@@ -1700,7 +1701,7 @@ class EntityEventService(BaseEventService):
             self.logger.info(f"Added user {user_key} to 'All' team for org {org_id}")
         except Exception as e:
             self.logger.error(
-                f"Failed to add user {user_key} to 'All' team for org {org_id}: {str(e)}",
+                f"Failed to add user {user_key} to 'All' team for org {org_id}: {error_text(e)}",
                 exc_info=True
             )
 

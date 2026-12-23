@@ -253,10 +253,21 @@ export function SearchableCheckboxDropdown({
     }
   };
 
+  // Down goes from the search field into the list; Up and Down move in it, and Up from the first row goes back.
+  const handleArrowKeys = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!isOpen || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || e.nativeEvent.isComposing) return;
+    const rows = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="checkbox"]') ?? []);
+    const at = rows.indexOf(e.target as HTMLElement);
+    if (at === -1 && e.target !== inputRef.current) return;
+    e.preventDefault();
+    if (e.key === 'ArrowDown') rows[Math.min(at + 1, rows.length - 1)]?.focus();
+    else (rows[at - 1] ?? inputRef.current)?.focus();
+  };
+
   const selectedOptions = options.filter((o) => selectedIds.includes(o.id));
 
   return (
-    <Box ref={dropdownRef} style={{ position: 'relative' }}>
+    <Box ref={dropdownRef} onKeyDown={handleArrowKeys} style={{ position: 'relative' }}>
       {/* Trigger */}
       <Box
         onClick={handleTriggerClick}

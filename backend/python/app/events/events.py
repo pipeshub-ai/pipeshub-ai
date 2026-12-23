@@ -219,7 +219,7 @@ from app.services.vector_db.strategy import (
     resolve_write_collection_name,
 )
 from app.utils.cpu_offload import offload_if_large
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.file_signatures import SIGNATURE_BYTES, match_metadata_file_signature
 from app.utils.indexing_timing import note, stage
 from app.utils.logging_fields import log_event
@@ -975,7 +975,7 @@ class EventProcessor:
             if await self.graph_provider.update_node_fields_if_match(record_id, CollectionNames.RECORDS.value, fields, match):
                 self.logger.info("Record %s: restored %s after a same-bytes skip", record_id, ", ".join(sorted(fields)))
         except Exception as exc:
-            self.logger.warning("Record %s: could not restore the parsing status and checksum after a same-bytes skip: %s", record_id, exc)
+            self.logger.warning("Record %s: could not restore the parsing status and checksum after a same-bytes skip: %s", record_id, error_text(exc))
 
     async def _release_abandoned_vrid(self, org_id: str, virtual_record_id: str) -> None:
         """Release a copy this run no longer needs: its points, then its stored content, then its mapping row.
@@ -1079,7 +1079,7 @@ class EventProcessor:
                 record_id, CollectionNames.RECORDS.value, {PAGE_COUNT: count}, match
             )
         except Exception as error:  # diagnostic only
-            self.logger.warning("Could not record the page count of %s: %s", record_id, error)
+            self.logger.warning("Could not record the page count of %s: %s", record_id, error_text(error))
 
     async def _finish_stale_fallback_note(self, record_id: str, *, completed: bool) -> None:
         """End of an in-process run that began with a parse's note on the record (read as plain text, or pages not read whole).
@@ -1124,7 +1124,7 @@ class EventProcessor:
                     record_doc.update(shaped)
                     return
             except Exception as error:  # fall back to the plain write
-                self.logger.warning("Could not record the page count of %s with its status: %s", record_id, error)
+                self.logger.warning("Could not record the page count of %s with its status: %s", record_id, error_text(error))
             if note is not None:
                 # The conditional write did not land, so this parse's note is not on the record; the next indexing writes it again.
                 platform_events.emit("record.parse_note.write_failed", site="service")
@@ -1812,7 +1812,7 @@ class EventProcessor:
             if not success:
                 raise
             # The write landed, so a retry sees the new id and cannot redo this; the failed connector stays not current, and the caller still owes the old id's clean-up.
-            self.logger.error("Could not register the records still sharing VRID %s after updating %s: %s", left_vrid, record_id, e)
+            self.logger.error("Could not register the records still sharing VRID %s after updating %s: %s", left_vrid, record_id, error_text(e))
         if not success:
             self.logger.warning(
                 f"Failed to update record {record_id} fields {tuple(fields)}"
@@ -2100,7 +2100,7 @@ class EventProcessor:
                 "Could not resolve a collection for record %s (%s); treating it as "
                 "a different collection so it is indexed rather than skipped",
                 _record_key(record_doc),
-                e,
+                error_text(e),
             )
             return None
 
@@ -2725,7 +2725,7 @@ class EventProcessor:
                         verify_points_in=current_collection if completed and points_expected else None,
                     )
                 except AttachAborted as aborted:
-                    self.logger.warning("Attach of %s to %s aborted: %s; indexing it itself", _record_key(doc), _record_key(twin), aborted)
+                    self.logger.warning("Attach of %s to %s aborted: %s; indexing it itself", _record_key(doc), _record_key(twin), error_text(aborted))
                     return DedupDecision()
             else:
                 # With the old copy kept, the twin's vrid is not taken before the run: that write is what dropped the old copy.
@@ -2968,7 +2968,7 @@ class EventProcessor:
             self.logger.warning(
                 "Entity vector sync failed for duplicate %s (non-fatal): %s",
                 _record_key(doc),
-                exc,
+                error_text(exc),
             )
 
     async def _restore_identity_after_failed_attach(
@@ -3007,7 +3007,7 @@ class EventProcessor:
                     "duplicate attach; it may still hold VRID %s until its retry: %s",
                     record_key,
                     attached_vrid,
-                    e,
+                    error_text(e),
                 )
                 return False
             # The identity is back and only the fence failed, which leaves the connector not current: the re-sync is still owed.
@@ -3015,7 +3015,7 @@ class EventProcessor:
                 "Restored the previous content identity of %s, but could not register the "
                 "records still sharing its VRID: %s",
                 record_key,
-                e,
+                error_text(e),
             )
         if not attached_vrid:
             return False
@@ -3027,7 +3027,7 @@ class EventProcessor:
                 "still list %s until its retry or the next sync of that VRID: %s",
                 attached_vrid,
                 record_key,
-                e,
+                error_text(e),
             )
         return False
 

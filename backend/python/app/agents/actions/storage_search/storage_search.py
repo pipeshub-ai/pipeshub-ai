@@ -57,6 +57,7 @@ from app.core.org_jobs import for_each_org
 from app.modules.agents.qna.chat_state import ChatState, remember_record_ids
 from app.utils.bounded_cache import SizeBoundedCache
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
@@ -2606,7 +2607,7 @@ class StoragePatternMatch:
             )
         except Exception as exc:
             logger.warning(
-                "[storage_pattern_match] permission check failed: %s", exc,
+                "[storage_pattern_match] permission check failed: %s", error_text(exc),
                 exc_info=True,
             )
             return None
@@ -2633,7 +2634,9 @@ class StoragePatternMatch:
 
         filters = self.state.get("filters") or {}
         try:
-            # The turn's people bound which record may be cited, as one more scope.
+            # The turn's people bound which record may be cited, as one more scope. Its records (indexed by the time
+            # it was read) are enough: a stored file is cited only once its record is readable here, which a record
+            # still being indexed is not (``_build_accessible_view``).
             people = await turn_people_scope(self.state)
         except Exception:
             return None

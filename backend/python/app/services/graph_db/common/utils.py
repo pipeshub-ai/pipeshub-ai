@@ -19,6 +19,7 @@ from app.modules.retrieval.record_fields import (
     PERSON_EDGES_TO_PERSON,
 )
 from app.services.graph_db.taxonomy import TAXONOMY_ENTITY_TYPE_BY_COLLECTION
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -1126,7 +1127,7 @@ async def record_taxonomy_refs(
     except Exception as exc:
         logger.warning(
             "Could not read the taxonomy links of %d deleted record(s); their entity points stay: %s",
-            len(keys), exc,
+            len(keys), error_text(exc),
         )
         return {}
     return taxonomy_refs_from_links(links)

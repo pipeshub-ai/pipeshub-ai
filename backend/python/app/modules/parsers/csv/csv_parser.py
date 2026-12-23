@@ -52,7 +52,12 @@ from app.services.parsing.interface import ParseResult
 from app.services.resource_governor.kinds import ParseKind
 from app.utils.aimodels import INDEXING_SDK_RETRIES, coerce_message_content_to_text
 from app.utils.concurrency import max_table_rows_for_llm, table_row_batch_size
-from app.utils.error_class import classify_error, log_failure, model_key_level
+from app.utils.error_class import (
+    classify_error,
+    error_text,
+    log_failure,
+    model_key_level,
+)
 from app.utils.indexing_helpers import deduplicate_headers, generate_simple_row_text
 from app.utils.indexing_metrics import note_rows_over_budget
 from app.utils.is_truncated import is_truncated
@@ -272,7 +277,7 @@ class CSVParser:
                     # Sync CSV scan; keep large files off the event loop.
                     all_rows = await asyncio.to_thread(self.read_raw_rows, io.StringIO(text))
                 except Exception as e:
-                    logger.warning("Could not read rows from CSV %s: %s", record_name, e)
+                    logger.warning("Could not read rows from CSV %s: %s", record_name, error_text(e))
                     all_rows = None
                 # Detect multiple tables
                 tables = await asyncio.to_thread(self.find_tables_in_csv, all_rows) if all_rows else None
@@ -344,7 +349,7 @@ class CSVParser:
                 label=record_name, size=len(content), kind=ParseKind.CSV,
             )
         except DelimitedReadError as e:
-            logger.warning("Could not read rows from CSV %s: %s", record_name, e)
+            logger.warning("Could not read rows from CSV %s: %s", record_name, error_text(e))
             return None
 
     def _build_basic_block_container_from_tables(
@@ -827,7 +832,7 @@ class CSVParser:
         except NonRetryableError:
             raise
         except Exception as e:
-            logger.warning(f"Error in header detection: {e}, defaulting to no headers")
+            logger.warning(f"Error in header detection: {error_text(e)}, defaulting to no headers")
             return CSVHeaderDetection(
                 has_headers=False,
                 num_header_rows=0,
@@ -893,7 +898,7 @@ class CSVParser:
         except NonRetryableError:
             raise
         except Exception as e:
-            logger.warning(f"Error in header generation: {e}, using generic headers")
+            logger.warning(f"Error in header generation: {error_text(e)}, using generic headers")
             return [f"Column_{i+1}" for i in range(column_count)]
 
     async def get_table_summary(self, llm, rows: List[Dict[str, Any]]) -> str:

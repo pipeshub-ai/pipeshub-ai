@@ -154,6 +154,7 @@ import { signInStepsDiffer } from '../../notification/registry/settings-change';
 import {
   AUTH_PASSWORD_CHANGED,
   AUTH_PASSWORD_RESET,
+  AUTH_PASSWORD_SET,
   notifyEachMembership,
 } from '../../notification/registry/security-events';
 
@@ -855,7 +856,7 @@ export class UserAccountController {
     orgId: string,
     newPassword: string,
     ipAddress: string,
-    onPasswordSaved?: (hadPassword: boolean) => void,
+    onPasswordSaved?: (saved: { hadPassword: boolean }) => void,
     beforeSave?: () => Promise<void>,
   ) {
     try {
@@ -898,7 +899,7 @@ export class UserAccountController {
         hashedPassword,
         ipAddress,
       );
-      onPasswordSaved?.(!!userCredentialData?.hashedPassword);
+      onPasswordSaved?.({ hadPassword: !!userCredentialData?.hashedPassword });
 
       await getActivityRepository().record({
         orgId: orgId,
@@ -1245,28 +1246,20 @@ export class UserAccountController {
             'unknown_user',
           );
         }
-        await this.updatePassword(
-          userId,
-          orgId,
-          password,
-          req.ip!,
-          (hadPassword) => {
-            passwordSaved = true;
-            // Once saved, the reset happened, even if recording it fails next.
-            emitPlatformEvent('user.password_reset.completed', {
-              orgId: String(orgId),
-              userId: String(userId),
-            });
-            // A first password, set from an invitation or the profile, replaces nothing: no alarm.
-            if (hadPassword) {
-              notifyEachMembership(
-                (userFindResult.data as { email: string }).email,
-                AUTH_PASSWORD_RESET,
-                { orgId: orgId as string, userId: userId as string },
-              );
-            }
-          },
-        );
+        await this.updatePassword(userId, orgId, password, req.ip!, (saved) => {
+          passwordSaved = true;
+          // Once saved, the reset happened, even if recording it fails next.
+          emitPlatformEvent('user.password_reset.completed', {
+            orgId: String(orgId),
+            userId: String(userId),
+          });
+          notifyEachMembership(
+            (userFindResult.data as { email: string }).email,
+            // The link of an invite sets the first password: that is not a reset.
+            saved.hadPassword ? AUTH_PASSWORD_RESET : AUTH_PASSWORD_SET,
+            { orgId: orgId as string, userId: userId as string },
+          );
+        });
         audit('auth.password_reset.complete', { outcome: 'success' });
       } catch (error) {
         // Until the new password is saved nothing has changed, so the link is
@@ -1756,12 +1749,14 @@ export class UserAccountController {
         res.status(200).json({ user: user, accessToken: accessToken });
         return;
       }
-      const session = await this.rotateSession(req);
+      // Before the refresh token is replaced: a failure here must leave the
+      // caller with a token that still works.
       const accessToken = await generateAuthToken(
         user,
         this.config.jwtSecret,
         req.tokenPayload?.sst as number | undefined,
       );
+      const session = await this.rotateSession(req);
 
       // The replacement goes where the presented token came from: the cookie (or into it, for the
       // localStorage move), else the body, which a bearer client must keep in place of the one it sent.
