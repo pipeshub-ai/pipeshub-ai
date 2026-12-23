@@ -1656,12 +1656,14 @@ export class UserAccountController {
         res.status(200).json({ user: user, accessToken: accessToken });
         return;
       }
-      const session = await this.rotateSession(req);
+      // Before the refresh token is replaced: a failure here must leave the
+      // caller with a token that still works.
       const accessToken = await generateAuthToken(
         user,
         this.config.jwtSecret,
         req.tokenPayload?.sst as number | undefined,
       );
+      const session = await this.rotateSession(req);
 
       // The replacement goes where the presented token came from: the cookie (or into it, for the
       // localStorage move), else the body, which a bearer client must keep in place of the one it sent.

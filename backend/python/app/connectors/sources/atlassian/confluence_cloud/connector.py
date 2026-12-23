@@ -668,11 +668,21 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         self._group_name_to_external_id: dict[str, str] | None = None
         # From the members' accountStatus in the last group sync that read every member list.
         self._inactive_account_ids: set[str] = set()
-        self._active_member_emails: set[str] = set()
+        # Lowercased email -> the active accounts that hold it.
+        self._active_member_emails: dict[str, set[str]] = {}
         # This sync's group read, kept only once it has read every member list.
         self._pending_inactive_ids: set[str] = set()
-        self._pending_active_emails: set[str] = set()
+        self._pending_active_emails: dict[str, set[str]] = {}
+        # Lowercased email -> the stored links (``get_app_user_links`` items), read when the user sync starts.
+        self._linked_users: dict[str, list[Any]] = defaultdict(list)
+        # Lowercased email -> the accounts this run's user search listed with it, on any page.
+        self._listed_accounts: dict[str, set[str]] = defaultdict(set)
+        # Lowercased email -> accountId -> a listed user whose address is linked to another account, linked by
+        # _link_moved_addresses once every page and the group read are in.
+        self._moved_users: dict[str, dict[str, AppUser]] = defaultdict(dict)
         self._group_read_complete = False
+        # This sync's user search read every page, under the search cap.
+        self._user_list_complete = False
         # Until one group read completes (as after a restart) no status is known, so every user waits for it.
         self._account_statuses_known = False
         # Users _sync_users held back; saved if this sync's group read finds them active.
@@ -1386,6 +1396,16 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         try:
             self.logger.info("Starting user synchronization...")
             self._held_back_users = []
+            # Guests too (``get_all_app_users`` lists org members only): an external collaborator's link changes hands
+            # the same way. A failed read raises: read as none, an address given to a new account would keep the old
+            # one's grants.
+            self._linked_users = defaultdict(list)
+            for link in await self.data_entities_processor.get_app_user_links(self.connector_id):
+                if link.email and link.source_user_id and link.id:
+                    self._linked_users[link.email.lower()].append(link)
+            self._listed_accounts = defaultdict(set)
+            self._moved_users = defaultdict(dict)
+            self._user_list_complete = False
             # The user search pages by offset with no snapshot, so a user that shifts between pages is
             # skipped: it can show the authenticator present, never absent.
             listing = self._user_listing = SourceUserListing(includes_inactive=False)
@@ -1443,6 +1463,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     # Skip if no email
                     email = user_data.get("email", "").strip()
                     listing.add_row(email or None, user_data.get("accountId"))
+                    if email and user_data.get("accountId"):
+                        self._listed_accounts[email.lower()].add(user_data["accountId"])
                     if not email:
                         self.logger.warning(f"Skipping user creation with name : {user_data.get('displayName')}, Reason: No email found for the user")
                         total_skipped += 1
@@ -1479,6 +1501,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     "were not added and can't be given access from Confluence"
                 )
             elif user_list_complete and seen_account_ids:
+                self._user_list_complete = True
                 await self._withdraw_users_gone_from_source(seen_account_ids)
             self.logger.info(f"✅ User sync complete. Synced: {total_synced}, Skipped (no email): {total_skipped}")
             await self._settle_authenticator(listing)
@@ -1763,6 +1786,69 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             )
 
     async def _save_app_users(self, app_users: list[AppUser]) -> None:
+        """Link the users. One whose address has one stored link, naming another account, waits for
+        ``_link_moved_addresses``, which sees every page of the user search and the group read first."""
+        moved = []
+        for user in app_users:
+            stored = self._linked_users.get((user.email or "").lower(), [])
+            if user.source_user_id and len(stored) == 1 and stored[0].source_user_id != user.source_user_id:
+                self._moved_users[user.email.lower()][user.source_user_id] = user
+                moved.append(user)
+        await self._link_app_users([u for u in app_users if u not in moved])
+
+    async def _link_moved_addresses(self) -> None:
+        """Link the users ``_save_app_users`` held, and the accounts a complete group read shows on a stored address.
+        An address whose one stored link names another account than the one account this run lists with it (the user
+        search, every page, and a complete group read's members, counted by distinct accountId) was given to a new
+        account (an account can be deleted and its email reassigned, https://support.atlassian.com/user-management/
+        docs/delete-a-managed-account/). That user's grants were written for the old account, and a page naming it is
+        not read again when nothing on it changes, so they go first, by the user's node, and the old account leaves
+        the run's snapshot. A failed removal raises before anything is linked, and the next sync finds the old link
+        and tries again. The link is written by ``on_new_app_users`` as before; groups and space permissions are
+        written again later in the sync, and restrictions that named the new account move to the user on linking."""
+        listed = {email: set(ids) for email, ids in self._listed_accounts.items()}
+        if self._group_read_complete:
+            for email, ids in self._active_member_emails.items():
+                listed.setdefault(email, set()).update(ids)
+        # The reverse: an account whose email changed (permissions stay with the account ID, not the email,
+        # https://support.atlassian.com/atlassian-cloud/kb/change-atlassian-account-email-addresses/) leaves a link at
+        # its old address, which then resolves restrictions naming the account to whoever holds that address. After a
+        # complete user search and group read, a user whose one link names an account shown once, with another
+        # address, while its own address is shown with no account, holds nothing of this connector any more: its
+        # grants and link go together, by node. A failed removal raises and keeps the link for the next sync.
+        if self._user_list_complete and self._group_read_complete:
+            address_of: dict[str, set[str]] = defaultdict(set)
+            for email, ids in listed.items():
+                for account_id in ids:
+                    address_of[account_id].add(email)
+            for email, stored in sorted(self._linked_users.items()):
+                if email not in listed and len(stored) == 1 and len(address_of.get(stored[0].source_user_id, ())) == 1:
+                    await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, stored[0].id)
+                    self._linked_users[email] = []
+        # shortcut: an address held by two accounts on either side is left as it was, since the email upsert cannot
+        # place two accounts on one address; revisit with links keyed by account.
+        replaced: dict[str, tuple[AppUser, AppUser]] = {}
+        for email, stored in self._linked_users.items():
+            accounts = listed.get(email, set())
+            if len(stored) == 1 and len(accounts) == 1 and stored[0].source_user_id not in accounts:
+                (account_id,) = accounts
+                new = self._moved_users.get(email, {}).get(account_id) or AppUser(
+                    app_name=Connectors.CONFLUENCE, connector_id=self.connector_id, source_user_id=account_id,
+                    org_id=self.data_entities_processor.org_id, email=stored[0].email, full_name=stored[0].email,
+                    is_active=False,
+                )
+                replaced[email] = (stored[0], new)
+        for old, _ in replaced.values():
+            await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
+        for email in replaced:
+            self._linked_users[email] = []
+        held = [u for email, users in self._moved_users.items() if email not in replaced for u in users.values()]
+        self._moved_users = defaultdict(dict)
+        await self._link_app_users([new for _, new in replaced.values()] + held)
+
+    async def _link_app_users(self, app_users: list[AppUser]) -> None:
+        if not app_users:
+            return
         await self.data_entities_processor.on_new_app_users(app_users)
         # For each user with email, migrate pseudo-group permissions (Confluence-specific)
         for user in app_users:
