@@ -17933,7 +17933,8 @@ components:
           minLength: 1
           description: |
             Natural language search query. The system understands
-            semantic meaning, not just keywords. A query containing HTML
+            semantic meaning, not just keywords. Surrounding whitespace is
+            trimmed; a blank query is refused with `400`. A query containing HTML
             markup or a printf-style format specifier (`%s`, `%x`, `%n`) is
             refused with `400` `HTTP_BAD_REQUEST`.
           example: "employee onboarding procedures"
@@ -64720,12 +64721,10 @@ paths:
         The action cannot be undone. Searches other users shared with the
         caller are left alone.
 
-        Scoped to the caller's org and limited to rows where
-        `isArchived: false`. The optional `shared`, `startDate` and
-        `endDate` query filters narrow what is deleted; `search` is
-        validated but has no effect. If nothing matches (including the case
-        where every row is already archived), the endpoint returns `404`
-        rather than a successful no-op.
+        Scoped to the caller's org; archived searches are deleted too. The
+        optional `shared`, `startDate` and `endDate` query filters narrow
+        what is deleted; `search` is validated but has no effect. If nothing
+        matches, the endpoint returns `404` rather than a successful no-op.
       operationId: deleteSearchHistory
       x-pipeshub-sdk: true
       security:
@@ -64805,7 +64804,7 @@ paths:
         '404':
           description: |
             No matching rows (`HTTP_NOT_FOUND`, "Search history not found"). Returned when the
-            caller has no owned, unarchived searches that satisfy the filters.
+            caller has no owned searches that satisfy the filters.
           content:
             application/json:
               schema:
@@ -64934,8 +64933,8 @@ paths:
         citation row referenced by its `citationIds`. Only the owner can
         delete it; a user the search was shared with gets `404`.
 
-        Scoped to the caller's org and limited to rows where
-        `isArchived: false`; an archived or already-deleted row is `404`.
+        Scoped to the caller's org. An archived search is deleted too; an
+        already-deleted one is `404`.
         The optional `shared`, `startDate` and `endDate` query filters must
         also match, otherwise `404`; `search` is validated but has no effect.
 
@@ -65032,8 +65031,8 @@ paths:
         '404':
           description: |
             No search matched (`HTTP_NOT_FOUND`, "Search Id not found"). Returned when the id
-            does not exist for this caller, the caller does not own it, the row is archived or
-            already deleted, or a query filter does not match it.
+            does not exist for this caller, the caller does not own it, the row is already
+            deleted, or a query filter does not match it.
           content:
             application/json:
               schema:
@@ -65055,7 +65054,8 @@ paths:
       description: |
         Archive a specific search result. Archived searches are hidden
         from the search history and from `GET /search/{searchId}`, and
-        cannot be shared, unshared or deleted until they are unarchived.
+        cannot be shared or unshared until they are unarchived. They can
+        still be deleted.
 
         Only the owner can archive it; a user the search was shared with
         gets `404`.

@@ -820,6 +820,10 @@ describe('enterprise_search/validators/es_validators', () => {
       expect(result.success).to.be.false
     })
 
+    it('rejects a query of only spaces', () => {
+      expect(enterpriseSearchSearchSchema.safeParse({ body: { query: '  \n ' } }).success).to.be.false
+    })
+
     it('keeps a projectId, so a search can run inside a project', () => {
       const result = enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', projectId: '507f1f77bcf86cd799439011' } })
       expect(result.success && result.data.body.projectId).to.equal('507f1f77bcf86cd799439011')

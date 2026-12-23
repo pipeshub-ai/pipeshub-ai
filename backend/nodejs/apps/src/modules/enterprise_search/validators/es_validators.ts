@@ -1477,6 +1477,7 @@ export const enterpriseSearchSearchSchema = z.object({
     // also refuses a longer query before it gets here.
     query: z
       .string()
+      .trim()
       .min(1, { message: 'Search query is required' })
       .max(100000, {
         message: 'Search query exceeds maximum length of 100000 characters',
