@@ -180,7 +180,7 @@ export function chatsHolding(
           (r) =>
             !(r.cited && attached.has(r.recordId)) &&
             ownerOfFile.get(r.recordId) ===
-            (r.author ?? ownerAt({ ownerId, handedOver }, r.seq)),
+              (r.author ?? ownerAt({ ownerId, handedOver }, r.seq)),
         )
         .map((r) => r.recordId),
       ...files
@@ -197,4 +197,66 @@ export function chatsHolding(
           },
         ];
   });
+}
+
+/** A row that attaches a file, and its chat (none once it is gone), as read to tell whether the file is still needed. */
+export interface CarryingRow extends FileRow {
+  copied?: boolean | null;
+  chat?: { ownerId: string; metadata?: unknown } | null;
+}
+
+/** Whether the chat's row `seq` was copied into it from another chat. */
+function copiedWithChat(
+  metadata: Record<string, unknown>,
+  seq: number,
+): boolean {
+  const { forkedFromConversationId, forkedMessageCount, compareFromSeq } =
+    metadata;
+  if (typeof compareFromSeq === 'number') return seq < compareFromSeq;
+  if (forkedFromConversationId === undefined) return false;
+  return typeof forkedMessageCount !== 'number' || seq <= forkedMessageCount;
+}
+
+/** Whether a row carries a file of `ownerId`'s; null when it names no one and the chat may have been theirs once. */
+function carriesFor(row: CarryingRow, ownerId: string): boolean | null {
+  const { author, copied, chat, seq } = row;
+  if (!chat || copied === true || author === ownerId) return true;
+  const metadata = (chat.metadata ?? {}) as Record<string, unknown>;
+  if (copiedWithChat(metadata, seq)) return true;
+  if (author) return false;
+  const handedOver = metadata[HANDED_OVER];
+  if (ownerAt({ ownerId: chat.ownerId, handedOver }, seq) === ownerId)
+    return true;
+  // A hand-over of theirs is noted, so what was not theirs by then never was.
+  return handOversOf(handedOver).some((h) => h.from === ownerId) ? false : null;
+}
+
+/**
+ * The rows that carry the file they attach: the file's owner put it there, or the row is a copy. Every doubt counts: a
+ * file whose owner `ownerOf` leaves out, a row of a chat that is gone, and a row that names no one when the file's owner
+ * is not among `accounts` any more, since a chat taken over from them may not say so.
+ */
+export async function rowsCarrying(
+  rows: readonly CarryingRow[],
+  ownerOf: ReadonlyMap<string, string>,
+  accounts: (userIds: string[]) => Promise<ReadonlySet<string>>,
+): Promise<CarryingRow[]> {
+  const judged = rows.map((row) => {
+    const ownerId = ownerOf.get(row.recordId);
+    return {
+      row,
+      ownerId,
+      carries: ownerId === undefined ? true : carriesFor(row, ownerId),
+    };
+  });
+  const unsure = new Set(
+    judged.flatMap((j) =>
+      j.carries === null && j.ownerId !== undefined ? [j.ownerId] : [],
+    ),
+  );
+  const known =
+    unsure.size === 0 ? new Set<string>() : await accounts([...unsure]);
+  return judged
+    .filter((j) => j.carries ?? !known.has(j.ownerId ?? ''))
+    .map((j) => j.row);
 }

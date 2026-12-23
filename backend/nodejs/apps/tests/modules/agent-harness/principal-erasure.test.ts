@@ -154,7 +154,7 @@ describe("CLEANUP-G1 (a): destroying an org's data keys drops them from this rep
 /** Every dependency recorded, so a whole job can be walked step by step over fakes. */
 function fullWorld(
   job: PrincipalErasureJob,
-  carriedBy: (orgId: string, ids: readonly string[]) => Promise<Map<string, string>> = () => Promise.resolve(new Map()),
+  carriedBy: (orgId: string, ids: readonly string[], ownerOf?: ReadonlyMap<string, string>) => Promise<Map<string, string>> = () => Promise.resolve(new Map()),
 ) {
   let stored: PrincipalErasureJob | null = { ...job };
   const calls: Array<{ name: string; args: unknown[] }> = [];
@@ -249,16 +249,16 @@ describe('CLEANUP-G2: every step of the user job, over fakes', () => {
     w.named('eraseAttachments').flatMap((call) => (call.args[1] as Array<{ recordId: string }>).map((item) => item.recordId));
 
   it('a file one of their messages carries stays and is marked sent; one no message carries goes', async () => {
-    const asked: Array<[string, readonly string[]]> = [];
-    const w = fullWorld(uploadsJob(), (orgId, ids) => {
-      asked.push([orgId, ids]);
+    const asked: unknown[] = [];
+    const w = fullWorld(uploadsJob(), (orgId, ids, ownerOf) => {
+      asked.push([orgId, ids, [...(ownerOf ?? [])]]);
       return Promise.resolve(new Map(ids.includes('up-1') ? [['up-1', 's-shared']] : []));
     });
     await w.runner.tick(NOW);
     expect(erasedBy(w)).to.deep.equal(['up-3']);
     expect(w.named('markSent').map((call) => call.args)).to.deep.equal([['org-1', 's-shared', ['up-1']]]);
-    // Only their own uploads are asked about, in their organization.
-    expect(asked).to.deep.equal([['org-1', ['up-1']], ['org-1', ['up-3']]]);
+    // Only their own uploads are asked about, as theirs, in their organization.
+    expect(asked).to.deep.equal([['org-1', ['up-1'], [['up-1', 'u-gone']]], ['org-1', ['up-3'], [['up-3', 'u-gone']]]]);
     expect(w.stored()).to.equal(null);
   });
 

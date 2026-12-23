@@ -97,7 +97,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
         >[3],
         turn.command,
       ),
-      ...(turn.filesPutBy ? { filesPutBy: turn.filesPutBy } : {}),
+      ...(turn.filesPutBy?.length ? { filesPutBy: turn.filesPutBy } : {}),
       _id: messageId,
       ...(turn.senderId !== undefined
         ? { senderId: new Types.ObjectId(turn.senderId) }

@@ -1,8 +1,5 @@
 {
- "conversation.attachment_carried": {
-  "conversation.chat_messages": 1
- },
- "conversation.attachment_carrier": {
+ "conversation.attachment_carriers": {
   "conversation.chat_messages": 1
  },
  "conversation.content_candidate_answers": {

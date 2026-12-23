@@ -82,7 +82,7 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         >[3],
         turn.command,
       ),
-      ...(turn.filesPutBy ? { filesPutBy: turn.filesPutBy } : {}),
+      ...(turn.filesPutBy?.length ? { filesPutBy: turn.filesPutBy } : {}),
       ...(turn.senderId !== undefined ? { senderId: turn.senderId } : {}),
     };
     const known = accounted ?? (await lockAccounted(ref, tx));

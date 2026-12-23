@@ -22,9 +22,10 @@ export type MarkAttachmentsRemoved = (
   recordIds: readonly string[],
 ) => Promise<number>;
 
-/** Which of these uploads a message of another live conversation of the org still carries. */
+/** Which of these uploads of `ownerId`'s a message of another live conversation of the org still carries. */
 export type CarriedElsewhere = (
   recordIds: readonly string[],
+  ownerId: string,
 ) => Promise<readonly string[]>;
 
 /**
@@ -42,20 +43,15 @@ export async function eraseConversationAttachments(
   markRemoved: MarkAttachmentsRemoved,
   carriedElsewhere: CarriedElsewhere,
 ): Promise<AttachmentCounts> {
-  const kept = new Set(
-    attachments.length === 0
-      ? []
-      : await carriedElsewhere([
-          ...new Set(attachments.map((a) => a.recordId)),
-        ]),
-  );
-  const unique = [
-    ...new Map(
-      attachments
-        .filter((a) => !kept.has(a.recordId))
-        .map((a) => [JSON.stringify([a.recordId, a.ownerId]), a]),
-    ).values(),
-  ];
+  const byOwner = new Map<string, Set<string>>();
+  for (const { recordId, ownerId } of attachments)
+    byOwner.set(ownerId, (byOwner.get(ownerId) ?? new Set()).add(recordId));
+  const unique: ConversationAttachment[] = [];
+  for (const [ownerId, recordIds] of byOwner) {
+    const kept = new Set(await carriedElsewhere([...recordIds], ownerId));
+    for (const recordId of recordIds)
+      if (!kept.has(recordId)) unique.push({ recordId, ownerId });
+  }
   let erased = 0;
   let blobs = 0;
   let refused = 0;

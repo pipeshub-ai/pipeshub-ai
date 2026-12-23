@@ -276,13 +276,17 @@ export interface UnsentAttachments {
   ): Promise<void>;
 }
 
-/** Which conversation's message carries each upload (CLEANUP-G5); an id no message carries is absent. */
+/**
+ * Which conversation's message carries each upload (CLEANUP-G5); an id no message carries is absent. With its uploader
+ * in `ownerOf`, a message someone else sent does not carry it, unless it is a copy.
+ */
 export interface AttachmentCarriers {
   /** Orgs whose uploads the collector looks at. */
   orgs(): Promise<string[]>;
   carriedBy(
     orgId: string,
     recordIds: readonly string[],
+    ownerOf?: ReadonlyMap<string, string>,
   ): Promise<Map<string, string>>;
 }
 

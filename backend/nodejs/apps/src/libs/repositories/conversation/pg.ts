@@ -62,7 +62,9 @@ import {
   filesPutByAfterEdit,
   HANDED_OVER,
   keepEarlierOwners,
+  rowsCarrying,
   whoPutFiles,
+  type CarryingRow,
   type FileRow,
 } from './chat-files';
 import { cleanCitation, logDroppedCitationFields } from './citation-fields';
@@ -147,6 +149,7 @@ import type { Importable, ImportStats, NeutralDoc } from '../import';
 import { importConversationDocs } from './pg-import';
 import * as answerShares from './answer-shares/pg';
 import { unusedCitationIds } from './citations';
+import { liveAccounts } from './live-accounts';
 import {
   REDACT_PAGE,
   namesGraphRecord,
@@ -4929,26 +4932,66 @@ export class PgConversationRepository
     });
   }
 
+  /** The org's rows that carry one of `recordIds` (`rowsCarrying`), outside `except` when given. */
+  private async carryingRows(
+    orgId: string,
+    recordIds: readonly string[],
+    ownerOf: ReadonlyMap<string, string>,
+    except: string | null = null,
+    liveOnly = false,
+  ): Promise<CarryingRow[]> {
+    const rows = await inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const found: CarryingRow[] = [];
+      // One statement per record keeps each on the attachments index (a containment test per value).
+      for (const recordId of new Set(recordIds)) {
+        const { rows: attaching } = await k.query<{
+          session_id: string;
+          seq: number;
+          author: string | null;
+          copied: boolean;
+          user_id: string | null;
+          metadata: unknown;
+        }>(
+          SQL(`/* pipeshub:conversation.attachment_carriers */ SELECT m.session_id, m.seq,
+               COALESCE((SELECT p->>'userId' FROM jsonb_array_elements(
+                 CASE WHEN jsonb_typeof(m.harness->'filesPutBy') = 'array' THEN m.harness->'filesPutBy' ELSE '[]'::jsonb END) p
+                 WHERE p->>'recordId' = $2::text LIMIT 1), @{WRITER}) AS author,
+               COALESCE(m.harness->>'copied' = 'true', false) AS copied, s.user_id, s.metadata
+             FROM conversation.chat_messages m
+             LEFT JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
+            WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb
+              AND m.attachments @> jsonb_build_array(jsonb_build_object('recordId', $2::text))
+              AND ($3::text IS NULL OR m.session_id <> $3::text)
+              AND (NOT $4::boolean OR (s.id IS NOT NULL AND NOT s.is_deleted))`),
+          [k.orgId, recordId, except, liveOnly],
+        );
+        for (const row of attaching)
+          found.push({
+            sessionId: row.session_id,
+            recordId,
+            seq: row.seq,
+            author: row.author,
+            copied: row.copied,
+            chat:
+              row.user_id === null
+                ? null
+                : { ownerId: row.user_id, metadata: row.metadata },
+          });
+      }
+      return found;
+    });
+    return rowsCarrying(rows, ownerOf, (ids) => liveAccounts(orgId, ids));
+  }
+
   async findAttachmentCarriers(
     orgId: string,
     recordIds: readonly string[],
+    ownerOf: ReadonlyMap<string, string> = new Map(),
   ): Promise<Map<string, string>> {
-    const carried = new Map<string, string>();
-    if (!oidOf(orgId) || recordIds.length === 0) return carried;
-    return inUnit(undefined, { write: false }, async (k) => {
-      assertOrg(k, orgId);
-      for (const recordId of new Set(recordIds)) {
-        const { rows } = await k.query<{ session_id: string }>(
-          `/* pipeshub:conversation.attachment_carrier */ SELECT m.session_id FROM conversation.chat_messages m
-            WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb
-              AND m.attachments @> jsonb_build_array(jsonb_build_object('recordId', $2::text))
-            LIMIT 1`,
-          [k.orgId, recordId],
-        );
-        if (rows[0]) carried.set(recordId, rows[0].session_id);
-      }
-      return carried;
-    });
+    if (!oidOf(orgId) || recordIds.length === 0) return new Map();
+    const rows = await this.carryingRows(orgId, recordIds, ownerOf);
+    return new Map(rows.map((row) => [row.recordId, row.sessionId]));
   }
 
   async listOwnedChatsHolding(
@@ -5357,31 +5400,20 @@ export class PgConversationRepository
     orgId: string,
     recordIds: readonly string[],
     exceptSessionId?: string,
-    opts: { liveOnly?: boolean } = {},
+    opts: { liveOnly?: boolean; ownerOf?: ReadonlyMap<string, string> } = {},
   ): Promise<string[]> {
     const except =
       exceptSessionId !== undefined ? oidOf(exceptSessionId) : null;
     if (!oidOf(orgId) || recordIds.length === 0 || except === undefined)
       return [];
-    return inUnit(undefined, { write: false }, async (k) => {
-      assertOrg(k, orgId);
-      const carried: string[] = [];
-      // One statement per record keeps each on the attachments index (a containment test per value).
-      for (const recordId of new Set(recordIds)) {
-        const { rows } = await k.query(
-          `/* pipeshub:conversation.attachment_carried */ SELECT 1 FROM conversation.chat_messages m
-            WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb
-              AND m.attachments @> jsonb_build_array(jsonb_build_object('recordId', $2::text))
-              AND ($3::text IS NULL OR m.session_id <> $3::text)
-              AND (NOT $4::boolean OR EXISTS (SELECT 1 FROM conversation.chat_sessions s
-                WHERE s.org_id = $1 AND s.id = m.session_id AND NOT s.is_deleted))
-            LIMIT 1`,
-          [k.orgId, recordId, except, opts.liveOnly === true],
-        );
-        if (rows.length > 0) carried.push(recordId);
-      }
-      return carried;
-    });
+    const rows = await this.carryingRows(
+      orgId,
+      recordIds,
+      opts.ownerOf ?? new Map(),
+      except,
+      opts.liveOnly === true,
+    );
+    return [...new Set(rows.map((row) => row.recordId))];
   }
 
   async listUndatedDeleted(

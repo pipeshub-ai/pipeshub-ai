@@ -23,7 +23,11 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 from app.config.configuration_service import delete_config_or_raise
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.core.org_context import for_org, org_of
-from app.services.chat_attachments.abandoned import CarriedLookup, NodeCarriedLookup
+from app.services.chat_attachments.abandoned import (
+    CarriedLookup,
+    NodeCarriedLookup,
+    recorded_uploaders,
+)
 from app.services.janitor.task import BatchResult, JanitorContext
 
 if TYPE_CHECKING:
@@ -158,6 +162,7 @@ async def sweep_upload(
     uploads = _uploads(marker.get("uploads"))
     erasable: list[str] = []
     live: set[str] = set()
+    records: dict[str, dict[str, Any]] = {}
     for record_id, _virtual_record_id, _document_id in uploads:
         # A failed read must raise: read as None it is a record that is gone, and its stored file is purged.
         record = await graph.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
@@ -168,9 +173,10 @@ async def sweep_upload(
             logger.warning("chat_attachment.upload_erase_refused record=%s", record_id)
         else:
             live.add(record_id)
+            records[record_id] = record
     pending = 0
     if live:
-        sent = await carried(org_id, sorted(live))
+        sent = await carried(org_id, sorted(live), recorded_uploaders(records.items()))
         unsent = sorted(live - sent)
         live -= sent
         if unsent_expired:

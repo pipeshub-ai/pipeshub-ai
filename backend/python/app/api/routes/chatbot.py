@@ -2780,7 +2780,9 @@ async def delete_chat_attachment(
             raise HTTPException(status_code=404, detail="Attachment not found")
         # A sent message still shows this attachment; it goes with that conversation's purge.
         try:
-            carried = await NodeCarriedLookup(config_service)(org_id, [record_id])
+            # Theirs: they hold its OWNER edge.
+            uploader = recorded_uploader(record) or str(request.state.user["userId"])
+            carried = await NodeCarriedLookup(config_service)(org_id, [record_id], {record_id: uploader})
         except CarriedLookupError as exc:
             raise HTTPException(status_code=503, detail="Attachment use check unavailable") from exc
         if record_id in carried:

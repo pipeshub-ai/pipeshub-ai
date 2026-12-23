@@ -458,6 +458,11 @@ export class PgRunAdmissionStore
       ...appliedScopeOf(command.input),
       chatMode: command.input.model.chatMode,
       attachments: command.input.attachments,
+      // Said on the question itself: a chat can change hands, and its rows then do not say whose they were.
+      filesPutBy: command.input.attachments.map(({ recordId }) => ({
+        recordId: String(recordId),
+        userId: command.actorId,
+      })),
       ...(command.input.command !== undefined
         ? { command: command.input.command }
         : {}),

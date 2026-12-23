@@ -1941,10 +1941,14 @@ export interface ConversationRepository {
   ): Promise<{ recordIds: string[]; next: string | null }>;
   /** Whether a redaction of the org is unfinished, or finished at or after `sinceMs`. */
   redactionsSince(orgId: string, sinceMs: number): Promise<boolean>;
-  /** For each record id some message of the org attaches, one session whose message does. */
+  /**
+   * For each record id some message of the org carries, one session whose message does. With the file's owner in
+   * `ownerOf`, a message carries it only when they put it there or the message is a copy (`rowsCarrying`).
+   */
   findAttachmentCarriers(
     orgId: string,
     recordIds: readonly string[],
+    ownerOf?: ReadonlyMap<string, string>,
   ): Promise<Map<string, string>>;
   /**
    * The chats, not deleted, that hold one of `files` for its owner now, each with the ones it holds: the owner sent a
@@ -2033,13 +2037,13 @@ export interface ConversationRepository {
   ): Promise<SessionAttachmentRef[]>;
   /**
    * Which of `recordIds` a message of the org carries, deleted sessions (unless `liveOnly`) and unmigrated legacy
-   * chats included, outside `exceptSessionId` when given.
+   * chats included, outside `exceptSessionId` when given. `ownerOf` as in `findAttachmentCarriers`.
    */
   listCarriedAttachments(
     orgId: string,
     recordIds: readonly string[],
     exceptSessionId?: string,
-    opts?: { liveOnly?: boolean },
+    opts?: { liveOnly?: boolean; ownerOf?: ReadonlyMap<string, string> },
   ): Promise<string[]>;
   /** Deleted sessions of every org that carry no `deletedAt`, by id after `after`. */
   listUndatedDeleted(
