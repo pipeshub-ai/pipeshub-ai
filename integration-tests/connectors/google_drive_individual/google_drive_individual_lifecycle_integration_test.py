@@ -28,11 +28,11 @@ from app.sources.external.google.drive.drive import (  # type: ignore[import-not
 )
 from connectors.google_drive_workspace.drive_workspace_test_utils import (  # noqa: E402
     delete_drive_item_permanently,
-    record_absent,
     record_present,
     rename_drive_item,
     sync_until,
     trash_drive_item,
+    trash_lifecycle_file,
 )
 from helper.graph_provider import GraphProviderProtocol  # noqa: E402
 from helper.indexing_wait import wait_until_record_indexing_completed  # noqa: E402
@@ -61,7 +61,7 @@ class TestDriveIndividualLifecycle:
         graph_provider: GraphProviderProtocol,
         vector_store: VectorStoreProbe,
     ) -> None:
-        """TC-DRV-IND-LC-001 (GD N19): trashing a file deletes its record and its vectors."""
+        """TC-DRV-IND-LC-001 (GD N19): trashing a file takes it from its owner: not found, not opened."""
         state = drive_individual_lifecycle_connector
         connector_id = state["connector_id"]
         file_id = state["trash_file_id"]
@@ -70,15 +70,9 @@ class TestDriveIndividualLifecycle:
             timeout=_INDEXING_WAIT_SEC, pipeshub_client=pipeshub_client,
             description="trash-me.txt indexed before trash",
         )
-        await vector_store.assert_embeddings_present(record.virtual_record_id)
-
-        await trash_drive_item(drive_individual_datasource, file_id)
-        await sync_until(
-            pipeshub_client, graph_provider, connector_id,
-            record_absent(graph_provider, connector_id, file_id),
-            description=f"trash-me.txt ({file_id}) removed after trash",
+        await trash_lifecycle_file(
+            drive_individual_datasource, pipeshub_client, graph_provider, vector_store, state, record,
         )
-        await vector_store.assert_embeddings_gone(record.virtual_record_id)
 
     @pytest.mark.order(2)
     async def test_tc_drv_ind_lc_002_restore_resyncs_record(
