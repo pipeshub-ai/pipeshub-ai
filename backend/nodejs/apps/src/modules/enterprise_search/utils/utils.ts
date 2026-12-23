@@ -2525,14 +2525,16 @@ export const buildFiltersMetadata = (
   };
 };
 
+/**
+ * `messages`, a page in stored order, as the client asked. By time is the stored order: a copy keeps its originals'
+ * times, but the stand-in for another person's turn has the copy's own, so their times can't be compared.
+ */
 export const sortMessages = (
   messages: IMessageDocument[],
   sortOptions: { field: keyof IMessage },
 ) => {
+  if (sortOptions.field === 'createdAt') return [...messages];
   return [...messages].sort((a, b) => {
-    if (sortOptions.field === 'createdAt') {
-      return (a.createdAt?.getTime() || 0) - (b.createdAt?.getTime() || 0);
-    }
     // A field may hold an object (e.g. `sourceRemoved`): compare its JSON, not "[object Object]".
     const text = (v: unknown): string =>
       typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v);

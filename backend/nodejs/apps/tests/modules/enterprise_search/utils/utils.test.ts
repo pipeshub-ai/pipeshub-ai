@@ -1288,15 +1288,15 @@ describe('Enterprise Search Utils', () => {
   // sortMessages
   // -----------------------------------------------------------------------
   describe('sortMessages', () => {
-    it('should sort messages by createdAt ascending by default', () => {
+    it('keeps the stored order by default, whatever the times say', () => {
       const messages: any[] = [
         { createdAt: new Date('2024-01-02'), content: 'second' },
         { createdAt: new Date('2024-01-01'), content: 'first' },
       ]
       const result = sortMessages(messages, { field: 'createdAt' })
 
-      expect(result[0]!.content).to.equal('first')
-      expect(result[1]!.content).to.equal('second')
+      expect(result[0]!.content).to.equal('second')
+      expect(result[1]!.content).to.equal('first')
     })
 
     it('should handle empty array', () => {
@@ -3099,14 +3099,14 @@ describe('Enterprise Search Utils - coverage', () => {
   // sortMessages
   // -----------------------------------------------------------------------
   describe('sortMessages', () => {
-    it('should sort by createdAt field', () => {
+    it('keeps the stored order for createdAt', () => {
       const messages = [
         { createdAt: new Date('2024-02-01'), content: 'b' },
         { createdAt: new Date('2024-01-01'), content: 'a' },
       ]
       const result = sortMessages(messages as any, { field: 'createdAt' })
-      expect(result[0]!.content).to.equal('a')
-      expect(result[1]!.content).to.equal('b')
+      expect(result[0]!.content).to.equal('b')
+      expect(result[1]!.content).to.equal('a')
     })
 
     it('should handle null createdAt gracefully', () => {
