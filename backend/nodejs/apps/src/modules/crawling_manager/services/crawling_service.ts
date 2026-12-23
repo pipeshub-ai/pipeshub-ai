@@ -22,7 +22,16 @@ import { inject, injectable } from 'inversify';
 import { RedisConfig } from '../../../libs/types/redis.types';
 import { IRedisConnectionProvider } from '../../../libs/services/redis/connectionProvider.interface';
 import { crawlingQueuePrefix, crawlingRedisProvider } from './crawling_queue';
-import { pgReconcilePending, usesPgScheduler } from './crawling_pg';
+import {
+  pgPausedSchedules,
+  pgReconcilePending,
+  usesPgScheduler,
+} from './crawling_pg';
+import {
+  redisPausedSchedules,
+  type PausedJobInfo,
+  type PausedSchedules,
+} from './paused_schedules';
 import { PgJobQueue } from '../../../libs/services/pg-job-queue.service';
 import {
   CrawlingJobData,
@@ -55,17 +64,6 @@ interface OnceScheduleInput {
   scheduleConfig?: { scheduledTime?: unknown };
 }
 
-// Interface for storing paused job information
-interface PausedJobInfo {
-  connector: string;
-  connectorId: string;
-  scheduleConfig: ICrawlingSchedule;
-  orgId: string;
-  userId: string;
-  options: ScheduleJobOptions;
-  pausedAt: Date;
-}
-
 const CLEAR_IF_UNCHANGED =
   "if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then return redis.call('HDEL', KEYS[1], ARGV[1]) end return 0";
 
@@ -91,7 +89,7 @@ export class CrawlingSchedulerService {
   private queue: Queue;
   private readonly logger: Logger;
   private repeatableJobMap: Map<string, string> = new Map(); // customJobId -> repeatableJobKey
-  private pausedJobs: Map<string, PausedJobInfo> = new Map(); // jobId -> PausedJobInfo
+  private readonly pausedJobs: PausedSchedules; // jobId -> PausedJobInfo
   // undefined when the scheduler runs on PostgreSQL (no Redis at all)
   private readonly provider: IRedisConnectionProvider | undefined;
   // One hash, so it lives in one Redis Cluster slot: connector id -> {orgId, at}.
@@ -111,6 +109,7 @@ export class CrawlingSchedulerService {
     };
     if (usesPgScheduler()) {
       this.provider = undefined;
+      this.pausedJobs = pgPausedSchedules;
       this.queue = new PgJobQueue(
         'crawling-scheduler',
         defaultJobOptions,
@@ -123,6 +122,10 @@ export class CrawlingSchedulerService {
     const provider = crawlingRedisProvider(redisConfig);
     this.provider = provider;
     this.reconcilePendingKey = `${crawlingQueuePrefix(provider)}:schedule-reconcile-pending`;
+    this.pausedJobs = redisPausedSchedules(
+      () => provider.getClient(),
+      `${crawlingQueuePrefix(provider)}:schedule-paused`,
+    );
 
     const queueOptions: QueueOptions = {
       // A dedicated blocking-capable client (never the provider's shared
@@ -395,7 +398,7 @@ export class CrawlingSchedulerService {
     await this.removeJobInternal(connector, connectorId, orgId, {
       freeOnceJobId: scheduleConfig.scheduleType === CrawlingScheduleType.ONCE,
     });
-    this.pausedJobs.delete(jobId);
+    await this.pausedJobs.delete(jobId);
 
     const jobName = this.buildJobName(connector, connectorId);
     const job = await this.queue.add(jobName, jobData, jobOptions);
@@ -652,7 +655,7 @@ export class CrawlingSchedulerService {
     for (const r of stale) {
       await this.removeRepeatableByKey(r.key);
     }
-    this.pausedJobs.delete(jobId);
+    await this.pausedJobs.delete(jobId);
 
     return matching.length === 0 ? 'scheduled' : 'unchanged';
   }
@@ -675,7 +678,7 @@ export class CrawlingSchedulerService {
       await this.removeRepeatableByKey(r.key);
     }
     await this.removeJobInternal(connector, connectorId, orgId);
-    const wasPaused = this.pausedJobs.delete(
+    const wasPaused = await this.pausedJobs.delete(
       this.buildJobId(connector, connectorId, orgId),
     );
     return repeatables.length > 0 || wasPaused;
@@ -701,7 +704,7 @@ export class CrawlingSchedulerService {
     await this.removeJobInternal(connector, connectorId, orgId);
 
     // Also remove from paused jobs if it exists
-    this.pausedJobs.delete(jobId);
+    await this.pausedJobs.delete(jobId);
 
     this.logger.info('Successfully removed crawling job', {
       job_id: jobId,
@@ -733,7 +736,7 @@ export class CrawlingSchedulerService {
         connectorTypes.add(job.data.connector);
       }
     }
-    for (const paused of this.pausedJobs.values()) {
+    for (const [, paused] of await this.pausedJobs.entries()) {
       if (paused.connectorId === connectorId && paused.orgId === orgId) {
         connectorTypes.add(paused.connector);
       }
@@ -797,7 +800,7 @@ export class CrawlingSchedulerService {
     });
 
     // First check if the job is paused
-    const pausedJob = this.pausedJobs.get(jobId);
+    const pausedJob = await this.pausedJobs.get(jobId);
     if (pausedJob) {
       this.logger.debug('Job is paused', {
         job_id: jobId,
@@ -947,7 +950,7 @@ export class CrawlingSchedulerService {
     }
 
     // Add paused jobs for this organization
-    for (const [jobId, pausedJob] of this.pausedJobs) {
+    for (const [jobId, pausedJob] of await this.pausedJobs.entries()) {
       if (pausedJob.orgId === orgId) {
         jobStatuses.push({
           id: jobId,
@@ -1064,7 +1067,7 @@ export class CrawlingSchedulerService {
     // Marked paused only once its runs are gone, so a failed removal
     // leaves a schedule that still runs and says so.
     await this.removeJobInternal(connector, connectorId, orgId);
-    this.pausedJobs.set(jobId, pausedJobInfo);
+    await this.pausedJobs.set(jobId, pausedJobInfo);
 
     this.logger.info('Job paused successfully', {
       job_id: jobId,
@@ -1092,7 +1095,7 @@ export class CrawlingSchedulerService {
     });
 
     // Get the paused job configuration
-    const pausedJobInfo = this.pausedJobs.get(jobId);
+    const pausedJobInfo = await this.pausedJobs.get(jobId);
 
     if (!pausedJobInfo) {
       throw new ConflictError('No paused job found to resume');
@@ -1107,9 +1110,6 @@ export class CrawlingSchedulerService {
       pausedJobInfo.userId,
       pausedJobInfo.options,
     );
-
-    // Remove from paused jobs
-    this.pausedJobs.delete(jobId);
 
     this.logger.info('Job resumed successfully', {
       job_id: jobId,
@@ -1153,8 +1153,8 @@ export class CrawlingSchedulerService {
           this.repeatOptsMatch(job.opts.repeat, repeatableJob),
         ),
     );
-    const paused = [...this.pausedJobs.values()].filter(
-      (pausedJob) => pausedJob.orgId === orgId,
+    const paused = [...(await this.pausedJobs.entries())].filter(
+      ([, pausedJob]) => pausedJob.orgId === orgId,
     ).length;
 
     const stats = {
@@ -1266,13 +1266,13 @@ export class CrawlingSchedulerService {
 
     // Remove all paused jobs for this org
     const pausedJobsToRemove: string[] = [];
-    for (const [jobId, pausedJob] of this.pausedJobs) {
+    for (const [jobId, pausedJob] of await this.pausedJobs.entries()) {
       if (pausedJob.orgId === orgId) {
         pausedJobsToRemove.push(jobId);
       }
     }
 
-    pausedJobsToRemove.forEach((jobId) => this.pausedJobs.delete(jobId));
+    for (const jobId of pausedJobsToRemove) await this.pausedJobs.delete(jobId);
 
     // Clean up mappings for this org
     const keysToDelete: string[] = [];
@@ -1306,7 +1306,6 @@ export class CrawlingSchedulerService {
 
     await this.queue.close();
     this.repeatableJobMap.clear();
-    this.pausedJobs.clear();
     this.logger.info('CrawlingSchedulerService closed successfully');
   }
 
@@ -1334,11 +1333,9 @@ export class CrawlingSchedulerService {
     return new Map(this.repeatableJobMap);
   }
 
-  /**
-   * Get paused jobs information (useful for debugging)
-   */
-  getPausedJobs(): Map<string, PausedJobInfo> {
-    return new Map(this.pausedJobs);
+  /** Every paused schedule, across all orgs, by job id. */
+  async getPausedJobs(): Promise<Map<string, PausedJobInfo>> {
+    return new Map(await this.pausedJobs.entries());
   }
 
   /**
@@ -1351,7 +1348,7 @@ export class CrawlingSchedulerService {
   ): Promise<any> {
     const customJobId = this.buildJobId(connector, connectorId, orgId);
     const repeatableJobKey = this.repeatableJobMap.get(customJobId);
-    const pausedJobInfo = this.pausedJobs.get(customJobId);
+    const pausedJobInfo = await this.pausedJobs.get(customJobId);
 
     const repeatableJobs = await this.queue.getRepeatableJobs();
     const relevantRepeatableJobs = repeatableJobs.filter(
@@ -1376,7 +1373,7 @@ export class CrawlingSchedulerService {
       customJobId,
       repeatableJobKey,
       hasMapping: this.repeatableJobMap.has(customJobId),
-      isPaused: this.pausedJobs.has(customJobId),
+      isPaused: pausedJobInfo !== undefined,
       pausedJobInfo,
       relevantRepeatableJobs,
       matchingJobInstances: matchingJobs.length,
