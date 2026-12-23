@@ -2,6 +2,7 @@
 
 /**
  * Fields an edition adds to the add-model form and its requests (none here). Editions plug in via config.ts.
+ * Shown after the model's capabilities; the edition draws its own card, so an edition that adds nothing leaves no box.
  * `onChange` sets the extra request fields, which are sent with every add request of this dialog (each model of a
  * batch and its retries); `{}` sends none.
  */

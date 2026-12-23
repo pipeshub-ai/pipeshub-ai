@@ -5,6 +5,7 @@ import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 import { PromptLibraryApi } from '@/chat/components/prompt-library/api';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
+import { checkUploadReady, uploadKnownReady } from '@/lib/api/upload-readiness';
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 const streaming = vi.hoisted(() => ({
@@ -1143,6 +1144,29 @@ describe('ChatInput — attachments', () => {
     expect(onUploadFile).toHaveBeenCalledTimes(1);
     expect(screen.getByText('dropped.pdf')).toBeTruthy();
     expect(screen.queryByText('Drop files here')).toBeNull();
+  });
+
+  it('asks about setup at the upload box, and opens the picker only when nothing is missing', async () => {
+    const click = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+    renderInput({ onUploadFile: vi.fn() });
+    openPlusMenu();
+    fireEvent.click(screen.getByText('Attach files'));
+
+    await act(async () => {});
+    // The box itself, below its heading.
+    const box = () => screen.getByText(/^Supports:/);
+    vi.mocked(checkUploadReady).mockClear();
+    vi.mocked(uploadKnownReady).mockReturnValueOnce(false);
+    vi.mocked(checkUploadReady).mockResolvedValueOnce(false);
+    fireEvent.click(box());
+    await act(async () => {});
+    expect(checkUploadReady).toHaveBeenCalledWith('attachment');
+    expect(click).not.toHaveBeenCalled();
+
+    vi.mocked(uploadKnownReady).mockReturnValueOnce(true);
+    fireEvent.click(box());
+    expect(click).toHaveBeenCalledTimes(1);
+    click.mockRestore();
   });
 
   it('opens the upload area from the + menu and shows the attachment limits', () => {
