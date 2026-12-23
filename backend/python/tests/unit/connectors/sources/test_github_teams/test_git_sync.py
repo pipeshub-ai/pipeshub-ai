@@ -653,14 +653,14 @@ async def test_a_dead_dir_of_another_host_is_reclaimed_by_the_second_sweep_of_on
     assert not staging.exists(), "the dir of a host whose counter stood still was not reclaimed"
 
 
-def _api_tree(rig: Rig) -> SimpleNamespace:
-    """The Trees API answer for the seed's head: every path with its blob size."""
-    listing = git("ls-tree", "-r", "-l", "HEAD", cwd=rig.seed)
+def _api_tree(rig: Rig, sha: str = "HEAD", *, recursive: bool = True) -> SimpleNamespace:
+    """The Trees API answer for the seed's head (or one of its trees): every path with its blob size."""
+    listing = git("ls-tree", *(["-r"] if recursive else []), "-l", sha, cwd=rig.seed)
     tree = []
     for line in listing.splitlines():
         meta, path = line.split("\t", 1)
-        mode, kind, sha, size = meta.split()
-        tree.append(SimpleNamespace(path=path, type=kind, sha=sha, size=int(size)))
+        _mode, kind, entry, size = meta.split()
+        tree.append(SimpleNamespace(path=path, type=kind, sha=entry, size=None if size == "-" else int(size)))
     return SimpleNamespace(success=True, data=SimpleNamespace(truncated=False, tree=tree), error=None)
 
 
@@ -676,6 +676,73 @@ async def test_the_size_walk_runs_only_when_the_sizes_it_gives_save_more_than_it
     assert rig.rest.await_count == 1, "one recursive Trees call gives every size and nothing else was asked of REST"
     assert len(blobs(rig.proc)) == N_FILES and repos.git.stats.rest == 0
     assert all(f.size_in_bytes is not None for f in blobs(rig.proc).values())
+
+
+def _sizes(rig: Rig) -> dict[str, int | None]:
+    return {path: record.size_in_bytes for path, record in blobs(rig.proc).items()}
+
+
+async def test_files_read_one_by_one_are_stored_with_their_sizes(rig: Rig) -> None:
+    """The account has a call for each of these files, so the cost rule leaves each to one REST read at index time and nothing is
+    fetched that would measure it. One Trees call does: a file without a size has a blank Size and no size filter finds it."""
+    rig.environ["GITHUB_FULL_SYNC_CONTENT_SOURCE"] = "auto"
+    rig.rest.return_value = _api_tree(rig)
+    repos, _ = rig.repos()
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert repos.git.stats.source == "api", "the scenario did not happen: the content came from git"
+    assert _sizes(rig) == {el.path: el.size for el in _api_tree(rig).data.tree}
+    assert rig.rest.await_count == 1, "one recursive Trees call gives every size and nothing else was asked of REST"
+
+
+async def test_a_tree_too_large_for_one_call_gives_every_size_from_its_folders(rig: Rig) -> None:
+    """GitHub cuts a large recursive answer short: the top level is then listed on its own, and each folder recursively."""
+    rig.environ["GITHUB_FULL_SYNC_CONTENT_SOURCE"] = "auto"
+    head = rig.head()
+
+    async def trees(_method: object, _owner: str, _name: str, sha: str, recursive: bool) -> SimpleNamespace:
+        if sha == head and recursive:
+            return SimpleNamespace(success=True, data=SimpleNamespace(truncated=True, tree=[]), error=None)
+        return _api_tree(rig, sha, recursive=recursive)
+
+    rig.rest.side_effect = trees
+    repos, _ = rig.repos()
+    assert await repos._full_sync(rig.repo(), head) is True
+    assert _sizes(rig) == {el.path: el.size for el in _api_tree(rig).data.tree}
+    assert rig.rest.await_count == 1 + 1 + 40, "the answer cut short, the top level, and its 40 folders"
+
+
+async def test_files_no_indexing_was_asked_for_are_stored_with_their_sizes(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Automatic indexing of code files off: they are saved at once and no content is ever fetched for them."""
+    rig.rest.return_value = _api_tree(rig)
+    repos, _ = rig.repos()
+    monkeypatch.setattr(repos, "_code_files_indexing_enabled", lambda: False)
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert repos.git.stats.source == "none", "the scenario did not happen: files were held for their content"
+    assert _sizes(rig) == {el.path: el.size for el in _api_tree(rig).data.tree}
+    assert rig.rest.await_count == 1, "the sizes are asked for once, not once per saved batch"
+
+
+async def test_a_full_sync_fills_in_the_size_of_a_file_stored_without_one(rig: Rig) -> None:
+    """An unchanged file is not saved again, so a size it was stored without stayed missing for good. The next full sync saves such
+    a file once, with its size and without asking for its content (nothing is indexed again), and the one after saves nothing."""
+    rig.environ["GITHUB_FULL_SYNC_CONTENT_SOURCE"] = "auto"
+    rig.rest.return_value = SimpleNamespace(success=False, data=None, error="502")
+    assert await rig.repos()[0]._full_sync(rig.repo(), rig.head()) is True, "sizes GitHub does not give must not fail the sync"
+    assert set(_sizes(rig).values()) == {None} and len(_sizes(rig)) == N_FILES
+    rig.proc.complete_all()
+    rig.proc.log.clear()
+
+    rig.rest.return_value = _api_tree(rig)
+    repos, _ = rig.repos()
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert _sizes(rig) == {el.path: el.size for el in _api_tree(rig).data.tree}
+    assert repos.git.stats.source == "none", "an unchanged file was held for its content: it would be indexed again"
+    rig.proc.complete_all()
+    rig.proc.log.clear()
+    calls = rig.rest.await_count
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert not [ext for ext, _ in rig.proc.log if ext.startswith("/42/blob/")], "files that have their size are saved again"
+    assert rig.rest.await_count == calls, "and no size was asked for again"
 
 
 async def test_unknown_size_content_is_fetched_when_disk_exceeds_memory(rig: Rig) -> None:

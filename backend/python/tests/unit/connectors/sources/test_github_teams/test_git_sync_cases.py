@@ -61,12 +61,13 @@ async def test_held_records_are_published_only_after_their_chunk_is_in_place_ove
     seeded: dict[str, tuple[str, bool]] = {}  # path -> (status, content changed since)
     head = src.head()
     listing = {line.split("\t")[1]: line.split()[2] for line in git("ls-tree", "-r", head, cwd=src.seed).splitlines()}
+    contents = tree(150)
     for path, sha in listing.items():
         status = rng.choice(["COMPLETED", "QUEUED", "AUTO_INDEX_OFF", "NOT_STARTED", None, None])
         if status is None:
             continue  # not stored at all
         changed = rng.random() < 0.3
-        rec = repos._build_code_file_record(repo, path, "e" * 40 if changed else sha, True, False, commit_sha=head)
+        rec = repos._build_code_file_record(repo, path, "e" * 40 if changed else sha, True, False, size=len(contents[path]), commit_sha=head)
         rec.indexing_status = status
         rig.proc.records[rec.external_record_id] = rec
         seeded[path] = (status, changed)
