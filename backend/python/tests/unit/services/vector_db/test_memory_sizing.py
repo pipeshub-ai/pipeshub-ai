@@ -643,15 +643,22 @@ def _turbo_info(points: int, dim: int, quantization: dict | None) -> dict:
 
 
 class TestQuantizationFollowsTheCollection:
-    def test_a_new_collection_is_sized_the_way_the_app_creates_it(self) -> None:
+    def test_an_empty_collection_created_without_quantization_reports_none(self) -> None:
+        # The app sets quantization_config on every collection it creates with one, so a null one means none.
         from app.services.vector_db.qdrant.memory_sizing import collection_footprint
 
         fp = collection_footprint("records", _turbo_info(0, 384, None))
-        assert fp.quantization == "turbo"
+        assert fp.quantization == "none"
+        assert fp.always_ram is False
+        assert fp.quantized_vectors_bytes == 0
+
+    def test_an_empty_int8_collection_reports_scalar(self) -> None:
+        from app.services.vector_db.qdrant.memory_sizing import collection_footprint
+
+        fp = collection_footprint("records", _turbo_info(0, 384, {"scalar": {"type": "int8", "always_ram": True}}))
+        assert fp.quantization == "scalar"
         assert fp.always_ram is True
-        # 2-bit pinned: 96 bytes per point at 384 dimensions, not the 4-bit 192.
-        grown = collection_footprint("records", _turbo_info(0, 384, None), {"dense": 1000})
-        assert grown.quantization == "none"  # points are held: it exists, so it is sized from its own config
+        assert fp.quantized_vectors_bytes == 0
 
     @pytest.mark.parametrize(
         "quantization,kind,per_point",

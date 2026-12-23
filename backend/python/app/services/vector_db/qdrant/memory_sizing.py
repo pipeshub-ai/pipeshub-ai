@@ -32,7 +32,6 @@ import re
 from collections.abc import Mapping
 from typing import Any, Optional
 
-from app.services.vector_db.layout_autotune.model import BALANCED_QUANTIZATION
 from app.services.vector_db.models import (
     CollectionMemoryFootprint,
     VectorDBMemoryReport,
@@ -70,15 +69,8 @@ MIN_INDEX_BYTES_TO_WARN = 1 * GIB
 _FLOAT32_BYTES = 4
 _BINARY_BITS = {"one_bit": 1.0, "one_and_half_bits": 1.5, "two_bits": 2.0}
 _TURBO_BITS = {"bits1": 1.0, "bits1_5": 1.5, "bits2": 2.0, "bits4": 4.0, "bits8": 8.0}
-# What Qdrant applies to a turbo config that states no bits; an existing collection is sized as it is stored.
+# What Qdrant applies to a turbo config that states no bits.
 _DEFAULT_TURBO_BITS = "bits4"
-# A collection that does not exist yet (no points, no quantization stored) is sized the way the app creates it.
-CREATION_DEFAULT_QUANTIZATION: dict[str, Any] = {
-    "turbo": {
-        "bits": BALANCED_QUANTIZATION.turbo_bits.value,
-        "memory": BALANCED_QUANTIZATION.memory.value,
-    }
-}
 _COLD = "cold"
 _HOT_TIERS = ("pinned", "cached")
 _SIZE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kmgtp]?)(i?)(b?)\s*$", re.IGNORECASE)
@@ -198,8 +190,6 @@ def collection_footprint(
     config = info.get("config") or {}
     params = config.get("params") or {}
     collection_quantization = config.get("quantization_config")
-    if not collection_quantization and points == 0 and not stored_vectors:
-        collection_quantization = CREATION_DEFAULT_QUANTIZATION
     collection_m = (config.get("hnsw_config") or {}).get("m", 16)
 
     collection_hnsw_tier = _memory(config.get("hnsw_config"))
