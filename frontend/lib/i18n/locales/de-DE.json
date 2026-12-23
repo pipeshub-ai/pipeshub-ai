@@ -5936,7 +5936,6 @@
       "passwordSecurity": {
         "title": "Passwort & Sicherheit",
         "accountPassword": "Konto-Passwort",
-        "followEmailDescription": "Bitte folgen Sie den Anweisungen in der E-Mail, um Ihr Passwort festzulegen",
         "changePassword": "Passwort ändern",
         "setPassword": "Passwort festlegen",
         "setPasswordDescription": "Sie haben noch kein Passwort festgelegt. Wir senden Ihnen einen Link per E-Mail, um eines festzulegen. Wenn Ihr Arbeitsbereich es erlaubt, können Sie sich dann auch mit E-Mail und Passwort anmelden.",

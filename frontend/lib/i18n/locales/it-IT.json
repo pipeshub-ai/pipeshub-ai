@@ -6401,7 +6401,6 @@
       "passwordSecurity": {
         "title": "Password e sicurezza",
         "accountPassword": "Password dell'account",
-        "followEmailDescription": "Segui le istruzioni nell'email per completare l'impostazione della password",
         "changePassword": "Cambia password",
         "setPassword": "Imposta password",
         "setPasswordDescription": "Non hai ancora impostato una password. Ti invieremo via email un link per impostarne una, così potrai accedere anche con email e password, se la tua area di lavoro lo consente.",

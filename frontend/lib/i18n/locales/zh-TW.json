@@ -6278,7 +6278,6 @@
       "passwordSecurity": {
         "title": "密碼與安全性",
         "accountPassword": "帳戶密碼",
-        "followEmailDescription": "請依照電子郵件中的指示完成密碼設定",
         "changePassword": "變更密碼",
         "setPassword": "設定密碼",
         "setPasswordDescription": "您尚未設定密碼。我們會以電子郵件寄送設定密碼的連結；若工作區允許，設定後也可以使用電子郵件和密碼登入。",

@@ -6278,7 +6278,6 @@
       "passwordSecurity": {
         "title": "密码与安全",
         "accountPassword": "账户密码",
-        "followEmailDescription": "请按照邮件中的说明完成密码设置",
         "changePassword": "更改密码",
         "setPassword": "设置密码",
         "setPasswordDescription": "您尚未设置密码。我们会通过邮件向您发送设置密码的链接；如果工作区允许，设置后也可以使用邮箱和密码登录。",
