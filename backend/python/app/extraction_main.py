@@ -118,11 +118,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # process and pod sees the same outage.
     fleet_registry = await bind_service_fleet(config_service, app_logger)
 
-    app_logger.info("✅ Extraction Service started")
+    app_logger.info("Extraction Service started")
 
     yield
 
-    app_logger.info("🔄 Extraction Service shutting down")
+    app_logger.info("Extraction Service shutting down")
     bind_fleet_redis(None)
     await fleet_registry.aclose()
     try:

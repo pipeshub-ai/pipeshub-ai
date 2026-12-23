@@ -101,6 +101,36 @@ class TestChain:
         assert EC.classify_error(HTTPException(404)) == "not_found"
 
 
+class TestErrorText:
+    def test_a_blank_message_gives_the_type(self) -> None:
+        assert EC.error_text(TimeoutError()) == "TimeoutError"
+
+    def test_type_and_message_without_the_cause(self) -> None:
+        assert EC.error_text(_chained(RuntimeError("sync failed"), ValueError("driver said x"))) == "RuntimeError: sync failed"
+
+    def test_secrets_and_urls_are_masked_and_the_text_capped(self) -> None:
+        text = EC.error_text(RuntimeError("GET https://h.example/x?key=abc failed " + "x" * 400))
+        assert "h.example" not in text and "key=abc" not in text
+        assert len(text) == 300
+
+    def test_an_error_stamped_hide_text_gives_its_type_only(self) -> None:
+        exc = ValueError("MATCH (n {email: 'a@b.c'})")
+        EC.mark_error(exc, hide_text=True)
+        assert EC.error_text(exc) == "ValueError"
+
+    def test_an_exception_whose_str_raises(self) -> None:
+        class Broken(Exception):
+            def __str__(self) -> str:
+                raise RuntimeError("no")
+
+        assert EC.error_text(Broken()) == "Broken"
+
+    def test_log_failure_names_a_blank_link_by_its_type(self, capture) -> None:
+        logger, records = capture
+        EC.log_failure(logger, "x.end", _chained(RuntimeError("sync failed"), TimeoutError()))
+        assert log_record_fields(records[0])["error_message"] == "RuntimeError: sync failed; caused by TimeoutError"
+
+
 class TestTypes:
     @pytest.mark.parametrize(("exc", "cls"), [
         (asyncio.CancelledError(), "cancelled"),

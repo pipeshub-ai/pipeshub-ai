@@ -204,7 +204,7 @@ from app.utils.embedding_retry import (
     signal_backpressure_if_rate_limited,
 )
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
-from app.utils.error_class import innermost_type, log_failure, mark_error
+from app.utils.error_class import error_text, innermost_type, log_failure, mark_error
 from app.utils.image_utils import normalize_image_to_base64
 from app.utils.indexing_timing import note, note_embed_started, stage
 from app.utils.llm import (
@@ -530,7 +530,7 @@ def _server_counts(
             else:
                 _module_logger.warning(
                     "Embedding server could not count tokens (%s); this call uses cl100k x %s",
-                    exc, _WORST_CASE_TOKEN_RATIO,
+                    error_text(exc), _WORST_CASE_TOKEN_RATIO,
                 )
     return [math.ceil(_token_len(t) * _WORST_CASE_TOKEN_RATIO) + overhead for t in texts]
 
@@ -2073,7 +2073,7 @@ class VectorStore(Transformer):
         except LeaseLost:
             raise  # the delivery is handed back, as for every other write under the lease
         except Exception as e:
-            self.logger.warning(f"Record {record.id}: could not refresh the kept points' position and revision: {e}")
+            self.logger.warning(f"Record {record.id}: could not refresh the kept points' position and revision: {error_text(e)}")
 
     def _record_pointed_blocks(self, ctx: TransformContext) -> None:
         """Write the ids of the blocks that have a point into the metadata saved with the record, so a later verification expects exactly
@@ -2327,7 +2327,7 @@ class VectorStore(Transformer):
         except VectorsNotFetchable:
             return embed_whole_record("unsupported")
         except Exception as e:  # a read that failed or does not verify: embedding the record is always correct
-            self.logger.warning(f"Re-key of {vrid} could not be verified, embedding the record instead: {e}")
+            self.logger.warning(f"Re-key of {vrid} could not be verified, embedding the record instead: {error_text(e)}")
             return embed_whole_record("error")
         for start in range(0, len(old_ids), _REKEY_PAGE):
             await self.delete_blocks_by_ids(set(old_ids[start:start + _REKEY_PAGE]), vrid, collection_name, org_id=org_id)
@@ -2840,7 +2840,7 @@ class VectorStore(Transformer):
             self.logger.warning(
                 "Storage-layout reconcile skipped for %s: %s",
                 collection_name,
-                e,
+                error_text(e),
             )
 
     async def _resync_membership_after_write(

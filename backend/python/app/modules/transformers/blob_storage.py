@@ -62,6 +62,7 @@ from app.services.resource_governor.feedback import get_default_downstream_feedb
 from app.services.vector_db.membership import (
     remaining_record_keys,
 )
+from app.utils.error_class import error_text as _error_text
 from app.utils.error_class import log_failure
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import mint_service_token
@@ -925,7 +926,7 @@ async def get_shared_signed_url_cache(config_service: Any, logger: Any) -> ISign
                 except Exception:
                     pass
             cache = NoopSignedUrlCache()
-            logger.warning("Signed-URL cache unavailable, disabled: %s", str(e))
+            logger.warning("Signed-URL cache unavailable, disabled: %s", _error_text(e))
         _shared_redis[loop] = cache
         return cache
 
@@ -966,7 +967,7 @@ async def _record_redis_client(config_service: Any, logger: Any) -> "tuple[Any, 
                 with contextlib.suppress(Exception):
                     await client.aclose()
             _record_redis[loop] = None
-            logger.warning("Redis record cache unavailable, records are downloaded: %s", str(e))
+            logger.warning("Redis record cache unavailable, records are downloaded: %s", _error_text(e))
         return _record_redis[loop]
 
 
@@ -1115,7 +1116,7 @@ class BlobStorage(Transformer):
             if not use_parallel:
                 raise
             self.logger.warning(
-                "Parallel download failed: %s. Falling back to single download...", str(e)
+                "Parallel download failed: %s. Falling back to single download...", _error_text(e)
             )
             try:
                 data = await _single()
@@ -1146,7 +1147,7 @@ class BlobStorage(Transformer):
         try:
             return await cache.get(self._signed_url_key(org_id, document_id))
         except Exception as e:
-            self.logger.debug("Signed-URL cache read failed: %s", str(e))
+            self.logger.debug("Signed-URL cache read failed: %s", _error_text(e))
             return None
 
     async def _store_signed_url(self, org_id: str, document_id: str, url: str) -> None:
@@ -1158,7 +1159,7 @@ class BlobStorage(Transformer):
                 self._signed_url_key(org_id, document_id), url, signed_url_cache_seconds()
             )
         except Exception as e:
-            self.logger.debug("Signed-URL cache write failed: %s", str(e))
+            self.logger.debug("Signed-URL cache write failed: %s", _error_text(e))
 
     async def _get_auth_and_config(self, org_id: str) -> tuple[dict, str, str]:
         """
@@ -1258,7 +1259,7 @@ class BlobStorage(Transformer):
         try:
             payload = self._compress_record(record)
         except Exception as e:
-            self.logger.warning("Compression failed, uploading uncompressed: %s", str(e))
+            self.logger.warning("Compression failed, uploading uncompressed: %s", _error_text(e))
             return _plain_envelope_bytes(record, None, virtual_record_id), False
         return _compressed_envelope_bytes(payload, virtual_record_id), True
 
@@ -1411,7 +1412,7 @@ class BlobStorage(Transformer):
                 content_length = response.headers.get('Content-Length', None)
                 return int(content_length) if content_length else None
         except Exception as e:
-            self.logger.warning("Failed to get content length: %s", str(e))
+            self.logger.warning("Failed to get content length: %s", _error_text(e))
             return None
 
     async def _download_chunk_with_retry(
@@ -1452,7 +1453,7 @@ class BlobStorage(Transformer):
                     wait_time = 0.5 * (2 ** attempt)  # Exponential backoff
                     self.logger.warning(
                         "Chunk %d download failed (attempt %d/%d): %s. Retrying in %.1fs...",
-                        chunk_index, attempt + 1, max_retries, str(e), wait_time
+                        chunk_index, attempt + 1, max_retries, _error_text(e), wait_time
                     )
                     await asyncio.sleep(wait_time)
                 else:
@@ -1567,7 +1568,7 @@ class BlobStorage(Transformer):
             return path or f"records/{virtual_record_id}"
         except Exception as e:
             self.logger.warning(
-                "Failed to build hierarchical path for record, falling back to flat path: %s", str(e)
+                "Failed to build hierarchical path for record, falling back to flat path: %s", _error_text(e)
             )
             return f"records/{virtual_record_id}"
 
@@ -1661,7 +1662,7 @@ class BlobStorage(Transformer):
                     f"Could not read stored document {document_id}: {e}"
                 ) from e
             self.logger.warning(
-                "Could not fetch current document path for %s: %s", document_id, str(e)
+                "Could not fetch current document path for %s: %s", document_id, _error_text(e)
             )
             return None
 
@@ -1747,7 +1748,7 @@ class BlobStorage(Transformer):
             # Another write owns the mapping now (or the record is gone). Indexing goes
             # on, but this run stored nothing a reader may be handed a set for.
             self.logger.warning(
-                "Stored write of record %s (vrid %s) superseded: %s", record_id, virtual_record_id, superseded,
+                "Stored write of record %s (vrid %s) superseded: %s", record_id, virtual_record_id, _error_text(superseded),
             )
             ctx.settings[RUN_SUPERSEDED] = True
             actual_storage_path = storage_path
@@ -2464,7 +2465,7 @@ class BlobStorage(Transformer):
                 )
                 self.logger.warning(
                     "%s failed (attempt %d/%d): %s; retrying in %.1fs",
-                    what, number, _STORAGE_RETRY_ATTEMPTS, error, delay,
+                    what, number, _STORAGE_RETRY_ATTEMPTS, _error_text(error), delay,
                 )
                 await asyncio.sleep(delay)
         raise AssertionError("unreachable")
@@ -2783,7 +2784,7 @@ class BlobStorage(Transformer):
                     raise
 
         except Exception as e:
-            self.logger.debug("Error in saving record to storage: %s", str(e))
+            self.logger.debug("Error in saving record to storage: %s", _error_text(e))
             raise e
 
     async def save_binary_to_storage(
@@ -2875,7 +2876,7 @@ class BlobStorage(Transformer):
                     return document_id, file_size_bytes
 
         except Exception as e:
-            self.logger.error("Failed to save binary to storage for record %s: %s", record_id, str(e))
+            self.logger.error("Failed to save binary to storage for record %s: %s", record_id, _error_text(e))
             return None, None
 
     async def _relocate_stored_copy(
@@ -2951,7 +2952,7 @@ class BlobStorage(Transformer):
                 )
             )
         except Exception as e:
-            self.logger.warning("Could not list records sharing vrid %s: %s", virtual_record_id, e)
+            self.logger.warning("Could not list records sharing vrid %s: %s", virtual_record_id, _error_text(e))
             return None
 
     async def _keep_owner_identity(
@@ -2984,7 +2985,7 @@ class BlobStorage(Transformer):
         except Exception as e:
             self.logger.warning(
                 "Could not read the stored copy of shared vrid %s; writing it whole: %s",
-                virtual_record_id, e,
+                virtual_record_id, _error_text(e),
             )
             return record_dict
         owner = stored.get("id") if isinstance(stored, dict) else None
@@ -3129,7 +3130,7 @@ class BlobStorage(Transformer):
         except Exception as exc:
             self.logger.warning(
                 "Could not delete replaced storage doc %s (vrid %s): %s",
-                document_id, virtual_record_id, exc,
+                document_id, virtual_record_id, _error_text(exc),
             )
 
     VIRTUAL_RECORD_LOOKUP_CHUNK_SIZE = 500
@@ -3179,7 +3180,7 @@ class BlobStorage(Transformer):
                 if raise_on_error:
                     raise
                 # Degrade to the per-id path for this chunk rather than failing the turn.
-                self.logger.warning("Batch virtual-record lookup failed, falling back: %s", str(e))
+                self.logger.warning("Batch virtual-record lookup failed, falling back: %s", _error_text(e))
                 nodes = []
 
             for node in nodes or []:
@@ -3202,7 +3203,7 @@ class BlobStorage(Transformer):
                     )
                 except Exception as e:
                     self.logger.warning(
-                        "Batch virtual-record lookup by field failed, falling back: %s", str(e)
+                        "Batch virtual-record lookup by field failed, falling back: %s", _error_text(e)
                     )
                     continue
                 for node in nodes or []:
@@ -3279,7 +3280,7 @@ class BlobStorage(Transformer):
                 return await read(cached)
             except Exception as error:
                 # An expired or revoked cached URL: ask the gateway for a fresh one once, as the stored-record reader does.
-                self.logger.debug("Cached signed URL failed for %s, re-signing: %s", document_id, error)
+                self.logger.debug("Cached signed URL failed for %s, re-signing: %s", document_id, _error_text(error))
         data = await self._fetch_record_envelope(session, download_url, headers, virtual_record_id)
         url = data.get("signedUrl")
         if not url:
@@ -3368,7 +3369,7 @@ class BlobStorage(Transformer):
                 try:
                     raw = await client.get(prefix + key)
                 except Exception as e:
-                    self.logger.debug("Redis record cache read failed for %s: %s", virtual_record_id, str(e))
+                    self.logger.debug("Redis record cache read failed for %s: %s", virtual_record_id, _error_text(e))
                     raw = None
                 if raw:
                     try:
@@ -3376,7 +3377,7 @@ class BlobStorage(Transformer):
                         if isinstance(data, dict) and data.get("record"):
                             return self._process_downloaded_record(data)
                     except Exception as e:  # a value this version cannot read: download instead
-                        self.logger.debug("Redis record cache entry unreadable for %s: %s", virtual_record_id, str(e))
+                        self.logger.debug("Redis record cache entry unreadable for %s: %s", virtual_record_id, _error_text(e))
             sizing: dict = {"keep_raw": True}
             record = await self._download_record(
                 virtual_record_id, org_id, lookup_result, head_only=head_only, sizing=sizing,
@@ -3386,7 +3387,7 @@ class BlobStorage(Transformer):
                 try:
                     await redis[0].set(redis[1] + key, raw, ex=int(_RECORD_CACHE_TTL_SECONDS))
                 except Exception as e:
-                    self.logger.debug("Redis record cache write failed for %s: %s", virtual_record_id, str(e))
+                    self.logger.debug("Redis record cache write failed for %s: %s", virtual_record_id, _error_text(e))
             return record
 
         record = await memo(("stored_record", *cache_key, head_only), load)
@@ -3461,7 +3462,7 @@ class BlobStorage(Transformer):
             raise
         except StoredRecordTooLargeError as e:
             # The reader skips this record; an expected refusal, not a fault worth a traceback.
-            self.logger.debug("Skipping stored record %s: %s", virtual_record_id, str(e))
+            self.logger.debug("Skipping stored record %s: %s", virtual_record_id, _error_text(e))
             raise
 
     async def _relookup_after_failed_read(
@@ -3477,7 +3478,7 @@ class BlobStorage(Transformer):
         except Exception as e:
             self.logger.warning(
                 "Re-lookup of virtual_record_id %s after a failed read failed: %s",
-                virtual_record_id, str(e),
+                virtual_record_id, _error_text(e),
             )
             platform_events.emit("record.reader.relooked_up", outcome="lookup_failed", trigger=trigger)
             return None
@@ -3532,7 +3533,7 @@ class BlobStorage(Transformer):
                     raise
                 except Exception as e:
                     self.logger.debug(
-                        "Cached signed URL failed for %s, re-signing: %s", document_id, str(e)
+                        "Cached signed URL failed for %s, re-signing: %s", document_id, _error_text(e)
                     )
 
             # The length sizes the memory cache entry; only the Redis cache (keep_raw)
@@ -3667,7 +3668,7 @@ class BlobStorage(Transformer):
                     return document_id, file_size_bytes
 
         except Exception as e:
-            self.logger.debug("Error uploading next version: %s", str(e))
+            self.logger.debug("Error uploading next version: %s", _error_text(e))
             raise e
 
     async def save_reconciliation_metadata(
@@ -3738,7 +3739,7 @@ class BlobStorage(Transformer):
                 except Exception as e:
                     self.logger.info(
                         "metadata buffer update failed for doc %s, retrying: %s",
-                        existing_metadata_doc_id, str(e),
+                        existing_metadata_doc_id, _error_text(e),
                     )
                     await asyncio.sleep(0.5)
                     try:
@@ -3753,7 +3754,7 @@ class BlobStorage(Transformer):
                             ) from retry_e
                         self.logger.warning(
                             "Retry also failed for metadata doc %s; creating replacement: %s",
-                            existing_metadata_doc_id, str(retry_e),
+                            existing_metadata_doc_id, _error_text(retry_e),
                         )
                         metadata_document_id = await self._create_metadata_document(
                             org_id, record_id, virtual_record_id, metadata_dict, effective_path,
@@ -3782,7 +3783,7 @@ class BlobStorage(Transformer):
             return metadata_document_id
 
         except Exception as e:
-            self.logger.debug("Error saving reconciliation metadata: %s", str(e))
+            self.logger.debug("Error saving reconciliation metadata: %s", _error_text(e))
             raise e
 
     async def _map_reconciliation_document(
@@ -3975,7 +3976,7 @@ class BlobStorage(Transformer):
                     return document_id
 
         except Exception as e:
-            self.logger.debug("Error creating metadata document: %s", str(e))
+            self.logger.debug("Error creating metadata document: %s", _error_text(e))
             raise e
 
 

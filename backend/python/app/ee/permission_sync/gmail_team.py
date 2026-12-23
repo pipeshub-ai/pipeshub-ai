@@ -13,6 +13,7 @@ key a company-wide connector reads no Google groups (the processor's licence gat
 from typing import Dict, List, Optional
 
 from app.models.entities import AppUser, AppUserGroup
+from app.utils.error_class import error_text
 from app.utils.time_conversion import parse_timestamp
 
 
@@ -58,7 +59,7 @@ class GmailWorkspacePermissionsMixin:
                             total_groups_processed += 1
                         except Exception as e:
                             self.logger.error(
-                                f"Error processing group {group.get('id', 'unknown')}: {e}",
+                                f"Error processing group {group.get('id', 'unknown')}: {error_text(e)}",
                                 exc_info=True
                             )
                             self._sync_health.unread_groups.append(group.get("email") or group.get("id", "unknown"))
@@ -77,13 +78,13 @@ class GmailWorkspacePermissionsMixin:
                     self.logger.debug(f"Processed {len(groups_data)} groups (total so far: {total_groups_processed})")
 
                 except Exception as e:
-                    self.logger.error(f"Error fetching groups page: {e}", exc_info=True)
+                    self.logger.error(f"Error fetching groups page: {error_text(e)}", exc_info=True)
                     raise
 
             self.logger.info(f"Successfully synced {total_groups_processed} user groups")
 
         except Exception as e:
-            self.logger.error(f"Error syncing user groups: {e}", exc_info=True)
+            self.logger.error(f"Error syncing user groups: {error_text(e)}", exc_info=True)
             raise
 
     async def _process_group(self, group: Dict) -> None:
@@ -121,7 +122,7 @@ class GmailWorkspacePermissionsMixin:
                 try:
                     source_created_at = parse_timestamp(creation_time)
                 except Exception as e:
-                    self.logger.warning(f"Failed to parse creation time for group {group_id}: {e}")
+                    self.logger.warning(f"Failed to parse creation time for group {group_id}: {error_text(e)}")
 
             user_group = AppUserGroup(
                 source_user_group_id=group_id,
@@ -168,7 +169,7 @@ class GmailWorkspacePermissionsMixin:
                     app_users.append(app_user)
 
                 except Exception as e:
-                    self.logger.error(f"Error processing group member {member.get('id', 'unknown')}: {e}", exc_info=True)
+                    self.logger.error(f"Error processing group member {member.get('id', 'unknown')}: {error_text(e)}", exc_info=True)
                     continue
 
             # Send to processor
@@ -182,7 +183,7 @@ class GmailWorkspacePermissionsMixin:
                 await self.data_entities_processor.note_kept_user_group(self.connector_id, group_id)
 
         except Exception as e:
-            self.logger.error(f"Error processing group {group.get('id', 'unknown')}: {e}", exc_info=True)
+            self.logger.error(f"Error processing group {group.get('id', 'unknown')}: {error_text(e)}", exc_info=True)
             raise
 
     async def _fetch_group_members(self, group_id: str) -> List[Dict]:
@@ -221,7 +222,7 @@ class GmailWorkspacePermissionsMixin:
                     break
 
             except Exception as e:
-                self.logger.error(f"Error fetching members for group {group_id}: {e}", exc_info=True)
+                self.logger.error(f"Error fetching members for group {group_id}: {error_text(e)}", exc_info=True)
                 raise
 
         return members

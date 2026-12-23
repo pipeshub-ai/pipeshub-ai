@@ -66,6 +66,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.notification.types import NotificationSeverity, NotificationType
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 SP_PRINCIPAL_USER = 1
@@ -240,7 +241,7 @@ class SharePointPermissionsMixin:
             return permissions
 
         except Exception as e:
-            self.logger.debug(f"Could not get drive permissions: {e}")
+            self.logger.debug(f"Could not get drive permissions: {error_text(e)}")
             return []
 
     async def _get_item_permissions(self, site_id: str, drive_id: str, item_id: str) -> list[Permission] | None:
@@ -249,7 +250,7 @@ class SharePointPermissionsMixin:
             graph_permissions = await self.msgraph_client.get_file_permission(drive_id, item_id, raise_on_error=True)
             return await self._convert_to_permissions(graph_permissions, site_id=site_id)
         except Exception as e:
-            self.logger.warning(f"Could not read the permissions of item {item_id}: {e}")
+            self.logger.warning(f"Could not read the permissions of item {item_id}: {error_text(e)}")
             self._note_unreadable(e)
             return None
 
@@ -265,7 +266,7 @@ class SharePointPermissionsMixin:
             return []
 
         except Exception as e:
-            self.logger.debug(f"Could not get list permissions: {e}")
+            self.logger.debug(f"Could not get list permissions: {error_text(e)}")
             return []
 
     async def _get_list_item_permissions(self, site_id: str, list_id: str, item_id: str) -> list[Permission]:
@@ -280,7 +281,7 @@ class SharePointPermissionsMixin:
             return []
 
         except Exception as e:
-            self.logger.debug(f"Could not get list item permissions: {e}")
+            self.logger.debug(f"Could not get list item permissions: {error_text(e)}")
             return []
 
     async def _get_page_permissions(self, site_id: str, page_id: str) -> list[Permission]:
@@ -295,7 +296,7 @@ class SharePointPermissionsMixin:
             return []
 
         except Exception as e:
-            self.logger.debug(f"Could not get page permissions: {e}")
+            self.logger.debug(f"Could not get page permissions: {error_text(e)}")
             return []
 
     async def _convert_to_permissions(self, msgraph_permissions: list, site_id: str | None = None) -> list[Permission]:
@@ -361,7 +362,7 @@ class SharePointPermissionsMixin:
 
             except (AttributeError, TypeError, ValueError) as e:
                 # A permission in a shape this code does not know grants nobody here.
-                self.logger.error(f"Error converting permission: {e}", exc_info=True)
+                self.logger.error(f"Error converting permission: {error_text(e)}", exc_info=True)
                 continue
 
         return permissions
@@ -426,7 +427,7 @@ class SharePointPermissionsMixin:
             is_unified = "Unified" in (getattr(graph_group, 'group_types', None) or [])
         except Exception as e:
             self.logger.warning(
-                f"Could not read the type of group {group_id}; its Owners grant is narrowed to the group owners: {e}"
+                f"Could not read the type of group {group_id}; its Owners grant is narrowed to the group owners: {error_text(e)}"
             )
         self._unified_groups[group_id] = is_unified
         return is_unified
@@ -537,7 +538,7 @@ class SharePointPermissionsMixin:
             odata_type = getattr(directory_object, 'odata_type', None)
             object_type = odata_type if isinstance(odata_type, str) else None
         except Exception as e:
-            self.logger.warning(f"Could not resolve directory object {object_id}; treating it as a group: {e}")
+            self.logger.warning(f"Could not resolve directory object {object_id}; treating it as a group: {error_text(e)}")
         self._directory_object_types[object_id] = object_type
         return object_type
 
@@ -592,7 +593,7 @@ class SharePointPermissionsMixin:
         except Exception as e:
             self.logger.warning(
                 f"Could not read unique permissions of {list_url}; new content is saved without inheritance "
-                f"and stored content keeps its access for this run: {e}"
+                f"and stored content keeps its access for this run: {error_text(e)}"
             )
             self._note_unreadable(e)
             return None
@@ -606,7 +607,7 @@ class SharePointPermissionsMixin:
                 )
             return getattr(drive, 'share_point_ids', None)
         except Exception as e:
-            self.logger.warning(f"Could not read the SharePoint ids of drive {drive_id}: {e}")
+            self.logger.warning(f"Could not read the SharePoint ids of drive {drive_id}: {error_text(e)}")
             self._note_unreadable(e)
             return None
 
@@ -670,7 +671,7 @@ class SharePointPermissionsMixin:
                 assignments.extend(body.get('results', []))
             return await self._role_assignments_to_permissions(assignments, site_id)
         except Exception as e:
-            self.logger.warning(f"Could not read role assignments {role_assignments_url}: {e}")
+            self.logger.warning(f"Could not read role assignments {role_assignments_url}: {error_text(e)}")
             self._note_unreadable(e)
             return None
 
@@ -772,13 +773,13 @@ class SharePointPermissionsMixin:
         try:
             await self._sync_azure_ad_groups()
         except Exception as groups_error:
-            self.logger.error(f"Error syncing Azure AD Groups with delta: {groups_error}")
+            self.logger.error(f"Error syncing Azure AD Groups with delta: {error_text(groups_error)}")
             self._health.skipped("Entra groups", groups_error)
         try:
             await self._reread_closed_groups()
         except Exception as reread_error:
             # Nothing was cleared (the count is cleared after the write), so the next sync reads them again.
-            self.logger.error(f"Error writing re-read closed Entra groups: {reread_error}")
+            self.logger.error(f"Error writing re-read closed Entra groups: {error_text(reread_error)}")
             self._health.skipped("re-read closed Entra groups", reread_error)
         await self._sync_site_groups(sites)
 
@@ -1025,7 +1026,7 @@ class SharePointPermissionsMixin:
                     self.logger.warning("Delta initialization: no next_link or delta_link received")
                     return None
         except Exception as e:
-            self.logger.error(f"Error obtaining initial delta link: {e}", exc_info=True)
+            self.logger.error(f"Error obtaining initial delta link: {error_text(e)}", exc_info=True)
             self._health.skipped("Entra group changes", e)
             return None
 
@@ -1076,7 +1077,7 @@ class SharePointPermissionsMixin:
         try:
             return await self._group_with_members(group)
         except Exception as e:
-            self.logger.error(f"Error processing group {getattr(group, 'display_name', group.id)}: {e}")
+            self.logger.error(f"Error processing group {getattr(group, 'display_name', group.id)}: {error_text(e)}")
             return None
 
     async def _containing_groups(self, group_id: str) -> list[object]:
@@ -1154,7 +1155,7 @@ class SharePointPermissionsMixin:
             await self.data_entities_processor.on_new_user_groups([await self._group_with_members(group)])
             return True
         except Exception as e:
-            self.logger.error(f"Error handling group create for {getattr(group, 'id', 'unknown')}: {e}", exc_info=True)
+            self.logger.error(f"Error handling group create for {getattr(group, 'id', 'unknown')}: {error_text(e)}", exc_info=True)
             return False
 
     def _create_app_user_from_member(self, member: object) -> Optional[AppUser]:
@@ -1209,7 +1210,7 @@ class SharePointPermissionsMixin:
             return True
 
         except Exception as e:
-            self.logger.error(f"Error handling group delete for {group_id}: {e}", exc_info=True)
+            self.logger.error(f"Error handling group delete for {group_id}: {error_text(e)}", exc_info=True)
             return False
 
     def _map_group_to_permission_type(self, group_name: str) -> PermissionType:

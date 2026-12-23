@@ -90,6 +90,7 @@ from msgraph.generated.users.item.messages.item.reply_all.reply_all_post_request
 from msgraph.generated.users.item.messages.messages_request_builder import (  # type: ignore
     MessagesRequestBuilder,
 )
+from app.utils.error_class import error_text
 
 
 # Outlook-specific response wrapper
@@ -454,7 +455,7 @@ class OutlookCalendarContactsDataSource:
                 error=error_msg,
             )
         except Exception as e:
-            logger.error(f"Error handling Outlook response: {e}")
+            logger.error(f"Error handling Outlook response: {error_text(e)}")
             return OutlookCalendarContactsResponse(success=False, error=str(e))
 
     def _handle_mail_folders_response(self, response: object) -> OutlookMailFoldersResponse:
@@ -480,7 +481,7 @@ class OutlookCalendarContactsDataSource:
             )
 
         except Exception as e:
-            logger.error(f"Error handling mail folders response: {e}")
+            logger.error(f"Error handling mail folders response: {error_text(e)}")
             return OutlookMailFoldersResponse(success=False, error=str(e))
 
     def get_data_source(self) -> 'OutlookCalendarContactsDataSource':
@@ -7399,7 +7400,7 @@ class OutlookCalendarContactsDataSource:
 
             return self._handle_outlook_response(response)
         except AttributeError as ae:
-            logger.error(f"Attribute error in me_list_messages: {str(ae)}")
+            logger.error(f"Attribute error in me_list_messages: {error_text(ae)}")
             return OutlookCalendarContactsResponse(
                 success=False,
                 error=f"Outlook client configuration error: {str(ae)}. Please verify the client is properly initialized for delegated authentication.",
@@ -22949,7 +22950,7 @@ class OutlookCalendarContactsDataSource:
                         original_end_date = end_obj.date_time[:10]
 
             except Exception as lookup_err:
-                logger.warning(f"Could not verify event type before update: {lookup_err}")
+                logger.warning(f"Could not verify event type before update: {error_text(lookup_err)}")
 
             # 3. Fix Payload Dates (CRITICAL for recurring events)
             if isinstance(body_dict, dict) and is_series_master:
@@ -23033,7 +23034,7 @@ class OutlookCalendarContactsDataSource:
                             )
 
                     except Exception as rec_err:
-                        logger.warning(f"Could not preserve recurrence data: {rec_err}")
+                        logger.warning(f"Could not preserve recurrence data: {error_text(rec_err)}")
 
             config = RequestConfiguration()
             config.headers.try_add("Prefer", "outlook.allow-unsafe-updates")

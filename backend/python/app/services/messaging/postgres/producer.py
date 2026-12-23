@@ -12,6 +12,7 @@ from app.services.messaging import broker_events
 from app.services.messaging.config import RedisStreamsConfig
 from app.services.messaging.interface.producer import IMessagingProducer
 from app.services.messaging.postgres.queue import PgQueue, joined
+from app.utils.error_class import error_text
 from app.utils.request_context import inject_envelope
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -100,7 +101,7 @@ class PgMessagingProducer(IMessagingProducer):
                 "Failed to publish %d messages to queue topic %s: %s",
                 len(messages),
                 topic,
-                e,
+                error_text(e),
             )
             return [False] * len(messages)
 

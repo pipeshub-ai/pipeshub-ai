@@ -12,6 +12,7 @@ from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.iclient import IClient
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 
 
 @dataclass
@@ -206,7 +207,7 @@ class TrelloClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build Trello client from services: {e!s}")
+            logger.error(f"Failed to build Trello client from services: {error_text(e)!s}")
             raise
 
     @staticmethod
@@ -222,5 +223,5 @@ class TrelloClient(IClient):
         except SecretUnavailable:
             raise
         except Exception as e:
-            logger.error(f"Failed to get Trello connector config: {e}")
+            logger.error(f"Failed to get Trello connector config: {error_text(e)}")
             return {}

@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any, Dict, cast
 
 from app.config.constants.ai_models import OCRProvider
 from app.exceptions.indexing_exceptions import DocumentProcessingError
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from pdfplumber.page import Page
@@ -106,7 +107,7 @@ class OCRStrategy(ABC):
             )
 
         except Exception as e:
-            logger.warning(f"❌ Error in needs_ocr function: {str(e)}")
+            logger.warning(f"Error in needs_ocr function: {error_text(e)}")
             return True
 
 
@@ -129,13 +130,13 @@ class OCRHandler:
         self.logger = logger
         self.provider = strategy_type
         self._strategy_kwargs = kwargs
-        self.logger.info("🛠️ Initializing OCR handler with strategy: %s", strategy_type)
+        self.logger.info("Initializing OCR handler with strategy: %s", strategy_type)
         self._ensure_supported(strategy_type)
 
     def _ensure_supported(self, strategy_type: str) -> None:
         if strategy_type == OCRProvider.VLM_OCR.value:
             return
-        self.logger.error(f"❌ Unsupported OCR strategy: {strategy_type}")
+        self.logger.error(f"Unsupported OCR strategy: {strategy_type}")
         raise DocumentProcessingError(
             f"Unsupported OCR strategy: {strategy_type}",
             details={"strategy": strategy_type},
@@ -143,10 +144,10 @@ class OCRHandler:
 
     def _create_strategy(self, strategy_type: str, **kwargs: object) -> OCRStrategy:
         """Factory method to create appropriate OCR strategy"""
-        self.logger.debug(f"🏭 Creating OCR strategy: {strategy_type}")
+        self.logger.debug(f"Creating OCR strategy: {strategy_type}")
         self._ensure_supported(strategy_type)
 
-        self.logger.debug("🤖 Creating VLM OCR strategy")
+        self.logger.debug("Creating VLM OCR strategy")
         from app.modules.parsers.pdf.vlm_ocr_strategy import (
             VLMOCRStrategy,
         )
@@ -171,8 +172,8 @@ class OCRHandler:
         Returns:
             Dict containing extracted text and layout information
         """
-        self.logger.debug("🚀 Starting document processing")
+        self.logger.debug("Starting document processing")
         strategy = self._create_strategy(self.provider, **self._strategy_kwargs)
-        self.logger.debug("📥 Loading document")
+        self.logger.debug("Loading document")
         await strategy.load_document(content)
         return strategy.document_analysis_result
