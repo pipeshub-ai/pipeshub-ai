@@ -453,7 +453,8 @@
       "shared": "Geteilt"
     },
     "share": {
-      "title": "Artefakt teilen"
+      "title": "Artefakt teilen",
+      "sharedHint": "Diese Personen können die Datei nur öffnen, wenn wir bestätigen können, dass sie Zugriff auf alles haben, was für die Datei verwendet wurde."
     },
     "emptyShared": "Noch nichts mit Ihnen geteilt",
     "emptySharedHint": "Artefakte, die Ihre Teammitglieder mit Ihnen teilen, erscheinen hier.",

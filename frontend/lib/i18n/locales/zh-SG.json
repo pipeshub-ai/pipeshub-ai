@@ -469,7 +469,8 @@
       "shared": "共享"
     },
     "share": {
-      "title": "分享产物"
+      "title": "分享产物",
+      "sharedHint": "只有在我们能确认对方有权访问生成此文件所用的全部内容时，对方才能打开它。"
     },
     "emptyShared": "暂无与你共享的内容",
     "emptySharedHint": "队友与你共享的产物会显示在这里。",

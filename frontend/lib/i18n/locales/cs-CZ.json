@@ -490,7 +490,8 @@
       "shared": "Sdílené"
     },
     "share": {
-      "title": "Sdílet artefakt"
+      "title": "Sdílet artefakt",
+      "sharedHint": "Soubor otevřou jen tehdy, když můžeme potvrdit, že mají přístup ke všemu, z čeho byl vytvořen."
     },
     "emptyShared": "Zatím s vámi nikdo nic nesdílel",
     "emptySharedHint": "Artefakty, které s vámi sdílejí vaši kolegové, se zobrazí zde.",
