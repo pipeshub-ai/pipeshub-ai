@@ -10,8 +10,6 @@ from pathlib import Path
 
 import pytest
 
-import pytest
-
 from app.agents.agent_loop.hooks.citations import CitationCollector
 from app.agents.agent_loop.protocol.formatter import AGUIFormatter, LegacyFormatter
 from app.agents.agent_loop.respond import AnswerFinalizer
