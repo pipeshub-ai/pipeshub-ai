@@ -16154,6 +16154,10 @@ components:
         reasoning, tools and parts are empty. The user's own question is kept.
         Ask the question again to get an answer built from what the reader can
         read now.
+
+        A token limited to some knowledge is held closer: an answer it did not
+        ask for with that same limit is judged by every record its run read,
+        cited or not, and one that names no source is withheld.
       required:
         - redacted
         - reason
@@ -64381,6 +64385,10 @@ paths:
         `pagination.totalCount` (and with it `totalPages` and `hasNextPage`)
         counts the searches the listing itself holds: the caller's own and those
         shared with them in their organization.
+
+        For a token limited to some knowledge, `query` is a short notice in
+        place of the search text, unless the search found something and the
+        token can reach all of it. `GET /search/{searchId}` does the same.
       operationId: searchHistory
       x-pipeshub-sdk: true
       security:
