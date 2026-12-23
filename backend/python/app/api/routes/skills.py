@@ -1069,12 +1069,12 @@ async def expand_command(request: Request, name: str, payload: ExpandRequest) ->
         )
     except SkillUntrusted as e:
         if e.undecided:
-            raise HTTPException(status_code=503, detail=f"/{name} can't be checked right now. Try again shortly.") from e
+            raise HTTPException(status_code=503, detail="This command can't be checked right now. Try again shortly.") from e
         raise HTTPException(
             status_code=422,
             detail={
                 "code": "command_not_approved",
-                "message": f"/{name} can't be used: the safety check held it back. Its owner can see why on the Skills page.",
+                "message": "This command can't be used: the safety check held it back. Its owner can see why on the Skills page.",
                 "names": [],
             },
         ) from e
