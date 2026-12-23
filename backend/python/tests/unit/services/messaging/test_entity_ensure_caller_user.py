@@ -648,6 +648,30 @@ async def test_an_update_overtaken_by_the_release_of_the_address_does_not_write_
     assert (graph.users["old-key"]["email"], graph.users["old-key"]["fullName"]) == (released, "Before")
 
 
+async def test_a_repeated_removal_overtaken_by_the_release_of_the_address_does_not_write_it_back() -> None:
+    graph = _Graph()
+    graph.users["old-key"] = {"id": "old-key", "userId": "someone-before", "orgId": ORG, "email": "admin@example.com",
+                              "isActive": False, "kind": "human"}
+    svc = _readding_service(graph)
+    read = graph.get_user_by_user_id
+    released = "removed+someone-before@removed.invalid"
+
+    async def read_then_released(user_id: str, *, raise_on_error: bool = False, org_id: str | None = None) -> dict | None:
+        found = dict(await read(user_id, raise_on_error=raise_on_error, org_id=org_id) or {})
+        graph.users["old-key"]["email"] = released
+        return found
+
+    graph.get_user_by_user_id = read_then_released  # type: ignore[method-assign]
+    for step in ("_unlink_source_accounts", "_remove_mcp_data", "_remove_personal_toolsets", "_remove_api_toolset_data",
+                 "_remove_personal_oauth_apps", "_after_user_deactivated"):
+        setattr(svc, step, AsyncMock())
+    event = {"orgId": ORG, "userId": "someone-before", "email": "admin@example.com", "reason": "suspend"}
+    with patch("app.services.messaging.kafka.handlers.entity.notify_principals_changed", AsyncMock()):
+        assert await svc.process_event("userDeleted", event) is True
+
+    assert (graph.users["old-key"]["email"], graph.users["old-key"]["isActive"]) == (released, False)
+
+
 @pytest.mark.parametrize("event_type", ["userAdded", "userUpdated"])
 async def test_an_account_that_never_stops_changing_fails_the_event_for_a_redelivery(event_type: str) -> None:
     graph = _Graph()

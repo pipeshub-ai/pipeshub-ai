@@ -960,8 +960,8 @@ class EntityEventService(BaseEventService):
             error_class.log_failure(self.logger, "entity_event.failed", e, level=logging.WARNING, target_user_id=payload.get("userId"))
             raise
 
-    async def _deleted_user_key(self, payload: dict) -> tuple[str | None, str]:
-        """The graph key and address of the user a userDeleted or userPurged event names (key None: no such user)."""
+    async def _deleted_user_key(self, payload: dict) -> str | None:
+        """The graph key of the user a userDeleted or userPurged event names, or None: no such user."""
         org_id = payload["orgId"]
         user_id = payload.get("userId")
         # The user the event names, by its userId first: the address may belong to a user added since (another userId, and
@@ -969,11 +969,11 @@ class EntityEventService(BaseEventService):
         # another org's user or one that carries another userId. raise_on_error: a failed read must not read as "no such user".
         by_user_id = await self.graph_provider.get_user_by_user_id(user_id, org_id=org_id, raise_on_error=True) if user_id else None
         if by_user_id:      # a userId is one account, of one org (as userAdded resolves it)
-            return by_user_id.get("id") or by_user_id.get("_key"), by_user_id.get("email") or payload["email"]
+            return by_user_id.get("id") or by_user_id.get("_key")
         existing_user = await self.graph_provider.get_user_by_email(payload["email"], raise_on_error=True, org_id=org_id)
         if existing_user is not None and user_id and existing_user.user_id not in (None, "", user_id):
             existing_user = None
-        return (existing_user.id if existing_user else None), payload["email"]
+        return existing_user.id if existing_user else None
 
     async def _handle_user_deleted(self, payload: dict) -> bool:
         """Handle user deletion event"""
@@ -981,15 +981,15 @@ class EntityEventService(BaseEventService):
             self.logger.debug("Processing user deleted event for user %s", payload.get("userId"))
             org_id = payload["orgId"]
             user_id = payload.get("userId")
-            existing_user_id, email = await self._deleted_user_key(payload)
+            existing_user_id = await self._deleted_user_key(payload)
             if not existing_user_id:
                 self.logger.error("No graph user is the deleted user (user %s)", user_id)
                 return False
 
+            # Without the address: it stays as it is stored, also when it is given up while this event is handled.
             user_data = {
                 "id": existing_user_id,
                 "orgId": org_id,
-                "email": email,
                 "isActive": False,
                 "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
             }
@@ -1129,7 +1129,7 @@ class EntityEventService(BaseEventService):
         from app.modules.transformers.blob_storage import BlobStorage
 
         org_id, user_id = payload["orgId"], payload["userId"]
-        user_key, _ = await self._deleted_user_key(payload)
+        user_key = await self._deleted_user_key(payload)
         config_service = self.app_container.config_service()
 
         async def erase_user_kv() -> None:
