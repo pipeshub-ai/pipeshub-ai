@@ -1605,6 +1605,57 @@ class TestUpdateRecord:
         assert result["code"] == 409
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("is_file", "name", "reason"), [
+        (True, "n" * 256, "This name is too long. Use at most 255 characters."),
+        (True, "\x07", "Record name cannot be empty"),
+        (False, "n" * 256, "This name is too long. Use at most 255 characters."),
+        (False, "a/b", 'Folder names cannot contain "/" or "\\".'),
+        (False, "a\\b", 'Folder names cannot contain "/" or "\\".'),
+        (False, " .. ", 'Folder names cannot be ".", ".." or only whitespace.'),
+    ])
+    async def test_a_name_a_create_refuses_is_refused(
+        self, service: KnowledgeBaseService, *, is_file: bool, name: str, reason: str
+    ) -> None:
+        _setup_writer(service)
+        service.graph_provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
+        service.graph_provider.get_document = AsyncMock(side_effect=[{}, {"recordName": "old"}, {"isFile": is_file}])
+
+        result = await service.update_record("user1", "rec1", {"recordName": name})
+
+        assert result == {"success": False, "code": 400, "reason": reason}
+        service.processor_for_kb.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_folder_renamed_to_a_sibling_folders_name_is_refused(self, service: KnowledgeBaseService) -> None:
+        _setup_writer(service)
+        service.graph_provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
+        service.graph_provider.get_document = AsyncMock(side_effect=[{}, {"recordName": "old"}, {"isFile": False}])
+        service.graph_provider.get_record_parent_info = AsyncMock(return_value={"id": "parent1", "type": "record"})
+        service.graph_provider.find_folder_by_name_in_parent = AsyncMock(return_value={"id": "other"})
+
+        result = await service.update_record("user1", "folder1", {"recordName": "Taken"})
+
+        assert (result["success"], result["code"]) == (False, 409)
+        assert service.graph_provider.find_folder_by_name_in_parent.await_args.kwargs["parent_folder_id"] == "parent1"
+        service.processor_for_kb.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_file_name_keeps_its_slash_and_loses_its_control_characters(self, service: KnowledgeBaseService) -> None:
+        _setup_writer(service)
+        service.graph_provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
+        service.graph_provider.get_document = AsyncMock(
+            side_effect=[{}, {"recordName": "old"}, {"isFile": True}, {"recordName": "Q1/Q2"}]
+        )
+        service.graph_provider.find_file_by_name_in_parent = AsyncMock(return_value=None)
+        stored = MagicMock()
+        service.graph_provider.get_file_record_by_id = AsyncMock(return_value=stored)
+
+        result = await service.update_record("user1", "rec1", {"recordName": "Q1/\x07Q2"})
+
+        assert result["success"] is True
+        assert stored.record_name == "Q1/Q2"
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("taken", [True, False])
     async def test_check_only_answers_for_the_name_and_saves_nothing(self, service: KnowledgeBaseService, *, taken: bool) -> None:
         _setup_writer(service)

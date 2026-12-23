@@ -52732,7 +52732,9 @@ paths:
 
         **Renaming:**
 
-        Send `recordName` as a multipart field or in a JSON body. There is no length limit.
+        Send `recordName` as a multipart field or in a JSON body, at most 255 characters. When the
+        record is a folder, the name follows the rules of the folder routes: no `/` or `\`, not
+        `.` or `..`, and not the name of another folder in the same place (`409`).
         A request with no body, an empty JSON object or an empty `recordName` changes nothing
         and still answers `200`. In a JSON body the name is trimmed first (so a blank name is
         read as empty and changes nothing); in a multipart form it is not, and a blank name
@@ -52793,6 +52795,7 @@ paths:
               properties:
                 recordName:
                   type: string
+                  maxLength: 255
                   description: |
                     New name for the record. Without it, a new `file` names the record. Must not contain
                     HTML, an inline event handler or a printf-style format specifier.
@@ -52806,6 +52809,7 @@ paths:
               properties:
                 recordName:
                   type: string
+                  maxLength: 255
                   description: New name for the record (rename only; a file needs the multipart form).
           application/x-www-form-urlencoded:
             schema:
@@ -52813,6 +52817,7 @@ paths:
               properties:
                 recordName:
                   type: string
+                  maxLength: 255
                   description: New name for the record (rename only; a file needs the multipart form).
       responses:
         '200':
@@ -52824,6 +52829,7 @@ paths:
         '400':
           description: |
             - JSON body: `recordName` is not a string, or the body is not an object (`VALIDATION_ERROR`)
+            - `recordName` is longer than 255 characters, or is not allowed as a folder name when the record is a folder
             - `recordName` contains HTML, an inline event handler or a format specifier such as `%s`
             - Multipart `recordName` is only whitespace (`Record name cannot be empty`)
             - A file sent under a field name other than `file`

@@ -82,7 +82,7 @@ export const downloadRecordWithTokenSchema = z.object({
 export const updateRecordSchema = z.object({
   body: z.object({
     fileBuffer: z.any().optional(),
-    recordName: z.string().optional(),
+    recordName: z.string().max(255).optional(),
   }),
   params: z.object({
     recordId: z.string(),
