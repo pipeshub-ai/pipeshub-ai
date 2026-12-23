@@ -1144,7 +1144,11 @@ const SLACK_BOT_AGENT_TIMEOUT_MS = 10_000;
  */
 export const requireSlackBotAgent =
   (keyValueStoreService: KeyValueStoreService, appConfig: AppConfig) =>
-  async (req: AuthenticatedUserRequest, _res: Response, next: NextFunction) => {
+  async (
+    req: AuthenticatedUserRequest,
+    _res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
     try {
       const { agentId } = req.body as { agentId?: string };
       if (!agentId) {

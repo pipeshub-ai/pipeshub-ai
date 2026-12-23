@@ -2045,7 +2045,7 @@ export const createKBPermission =
         permissionResult as Record<string, unknown>;
       const bucket = minuteBucket();
       void collectionShown(req, appConfig, kbId).then(async (shownAs) => {
-        const notifyOf = (type: string, people: string[]) =>
+        const notifyOf = (type: string, people: string[]): void =>
           notifyAccess(
             type,
             getCurrentOrgId(),
@@ -2202,7 +2202,7 @@ export const removeKBPermission =
 
       const removed = removeResult as Record<string, unknown> | undefined;
       void collectionShown(req, appConfig, kbId).then(async ({ name }) => {
-        const notifyOf = (people: string[]) =>
+        const notifyOf = (people: string[]): void =>
           notifyAccess(
             COLLECTION_ACCESS_REMOVED,
             getCurrentOrgId(),
