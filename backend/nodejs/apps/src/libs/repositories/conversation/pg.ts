@@ -135,6 +135,8 @@ import type {
   ConversationListQuery,
   ConversationListSection,
   ContentCandidates,
+  ContentSearchLimits,
+  SessionPlaces,
   ListAccess,
   ListScope,
 } from './types';
@@ -1645,7 +1647,7 @@ export class PgConversationRepository
   async findContentCandidates(
     q: Parameters<ConversationRepository['findContentCandidates']>[0],
     escapedSearch: string,
-    limits: { sessions: number; answers: number },
+    limits: ContentSearchLimits,
   ): Promise<ContentCandidates> {
     const none: ContentCandidates = {
       sessionIds: [],
@@ -1710,26 +1712,24 @@ export class PgConversationRepository
       const answers = await k.query<{
         id: string;
         session_id: string;
-        message_type: string;
-        requested_by: string | null;
-        label_ver: string | null;
-        content: string;
-        parts: unknown[];
+        seq: number;
       }>(
-        `/* pipeshub:conversation.content_candidate_answers */ SELECT m.id, m.session_id, m.message_type, m.requested_by, m.label_ver,
-            m.content, m.parts FROM conversation.chat_messages m
-          WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.removed_at IS NULL
-            AND (m.author_user_id IS NULL OR m.author_user_id = $3::text) AND (m.requested_by IS NULL OR m.requested_by = $3::text)
-            AND (m.sender_id IS NULL OR m.sender_id = $3::text)
-            AND m.message_type IN ('bot_response', 'error') AND m.content ILIKE $4
-            AND ${NAMED_OR_OWNERS}
-          ORDER BY m.id DESC LIMIT $5`,
+        `/* pipeshub:conversation.content_candidate_answers */ SELECT a.id, a.session_id, a.seq FROM (
+            SELECT m.id, m.session_id, m.seq, row_number() OVER (PARTITION BY m.session_id ORDER BY m.id DESC) AS nth
+            FROM conversation.chat_messages m
+            WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.removed_at IS NULL
+              AND (m.author_user_id IS NULL OR m.author_user_id = $3::text) AND (m.requested_by IS NULL OR m.requested_by = $3::text)
+              AND (m.sender_id IS NULL OR m.sender_id = $3::text)
+              AND m.message_type IN ('bot_response', 'error') AND m.content ILIKE $4
+              AND ${NAMED_OR_OWNERS}
+          ) a WHERE a.nth <= $6 ORDER BY a.id DESC LIMIT $5`,
         [
           k.orgId,
           ids.filter((id) => !matched.has(id)),
           owner,
           like,
           limits.answers,
+          limits.answersPerSession,
         ],
       );
       return {
@@ -1738,11 +1738,7 @@ export class PgConversationRepository
         answers: answers.rows.map((r) => ({
           _id: r.id,
           sessionId: r.session_id,
-          messageType: r.message_type,
-          ...(r.requested_by !== null && { requestedBy: r.requested_by }),
-          ...(r.label_ver !== null && { labelVer: r.label_ver }),
-          content: r.content,
-          parts: r.parts,
+          seq: r.seq,
         })),
       };
     });
@@ -3713,17 +3709,26 @@ export class PgConversationRepository
 
   async listMessagesOfSessions(
     sessionIds: string[],
-    q: { orgId: string; withCitations?: boolean },
+    q: { orgId: string; withCitations?: boolean; places?: SessionPlaces[] },
   ): Promise<Map<string, MessageRow[]>> {
     const out = new Map<string, MessageRow[]>();
     const ids = oidsOf(sessionIds);
-    if (!ids.length) return out;
+    const { places } = q;
+    if (!ids.length || places?.length === 0) return out;
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, q.orgId);
       const { rows } = await k.query<MessageSqlRow>(
         SQL(`/* pipeshub:conversation.list_messages_of_sessions */ SELECT @{M} FROM conversation.chat_messages m
-          WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND @{LIVE} ORDER BY m.seq`),
-        [k.orgId, ids],
+          WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND @{LIVE}
+            AND ($3::text[] IS NULL OR EXISTS (SELECT 1 FROM unnest($3::text[], $4::bigint[], $5::bigint[]) AS p(session_id, from_seq, to_seq)
+              WHERE p.session_id = m.session_id AND m.seq BETWEEN p.from_seq AND p.to_seq)) ORDER BY m.seq`),
+        [
+          k.orgId,
+          ids,
+          places?.map((p) => p.sessionId) ?? null,
+          places?.map((p) => p.fromSeq) ?? null,
+          places?.map((p) => p.toSeq) ?? null,
+        ],
       );
       const docs = q.withCitations
         ? await citationDocs(k, citationIdsOf(rows))

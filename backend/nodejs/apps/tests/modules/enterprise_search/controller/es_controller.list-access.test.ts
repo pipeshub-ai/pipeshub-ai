@@ -430,6 +430,25 @@ describe('es_controller list surfaces', () => {
 
       expect(out.body.conversations.map((c) => c.title)).to.deep.equal(['my notes'])
     })
+
+    it('lists and counts a chat whose answer alone holds the words only while its page shows that answer', async () => {
+      const store = new InMemoryChatStore()
+      store.install()
+      new FakeAIBackend().install()
+      const closed = { appliedFilters: { apps: [], kb: [{ name: 'Restricted source', redacted: true }] } }
+      for (const [title, question] of [['open', {}], ['closed', closed]] as const) {
+        const chat = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title })
+        store.addMessage(chat, { messageType: 'user_query', content: 'What is the code?', authorUserId: OWNER, ...question })
+        store.addMessage(chat, { messageType: 'bot_response', content: 'It is needle.', requestedBy: OWNER })
+      }
+      sinon.stub(ChatSessionMessage, 'aggregate').resolves([])
+      const handler = withListScope(controller.getAllConversations as JsonHandler, 'chat', chatListScope, DEFAULT_SCOPE)
+
+      const { body } = await call<{ conversations: Row[]; pagination: { totalCount: number } }>(handler, OWNER, { query: { search: 'needle' } })
+
+      expect(titles(body.conversations)).to.deep.equal(['open'])
+      expect(body.pagination.totalCount).to.equal(1)
+    })
   })
 
 

@@ -33,6 +33,8 @@ import type {
   AgentArchiveGroup,
   ChatSessionDto,
   ContentCandidates,
+  ContentSearchLimits,
+  MatchingAnswer,
   ConversationListFilter,
   ConversationListPart,
   ConversationListQuery,
@@ -396,10 +398,34 @@ export async function listConversations(
   return { rows: toPlain<ChatSessionDto[]>(rows).map(withoutHandOvers), total };
 }
 
+/** The newest answers `filter` matches, newest first: at most `answersPerSession` of a session and `answers` in all. */
+export async function newestMatchingAnswers(
+  filter: QueryFilter<IChatSessionMessageDocument>,
+  limits: Pick<ContentSearchLimits, 'answers' | 'answersPerSession'>,
+): Promise<MatchingAnswer[]> {
+  const out: MatchingAnswer[] = [];
+  if (limits.answers <= 0) return out;
+  const taken = new Map<string, number>();
+  const rows = ChatSessionMessage.find(filter)
+    .sort({ _id: -1 })
+    .select('_id sessionId seq')
+    .lean()
+    .cursor();
+  for await (const row of rows) {
+    const sessionId = String(row.sessionId);
+    const n = taken.get(sessionId) ?? 0;
+    if (n >= limits.answersPerSession) continue;
+    taken.set(sessionId, n + 1);
+    out.push({ _id: String(row._id), sessionId, seq: row.seq });
+    if (out.length >= limits.answers) break;
+  }
+  return out;
+}
+
 export async function findContentCandidates(
   q: { orgId: string; userId: string; parts: readonly ConversationListPart[] },
   escapedSearch: string,
-  limits: { sessions: number; answers: number },
+  limits: ContentSearchLimits,
 ): Promise<ContentCandidates> {
   const none: ContentCandidates = {
     sessionIds: [],
@@ -457,22 +483,18 @@ export async function findContentCandidates(
   const sessionIds = rows.slice(0, limits.sessions).map((r) => String(r._id));
   // A chat its question already matched needs no answer: the answer cap is spent on the other chats only.
   const matched = new Set(sessionIds);
-  const answers = await ChatSessionMessage.find(
+  const answers = await newestMatchingAnswers(
     asQueryFilter<IChatSessionMessageDocument>({
       ...matching,
       sessionId: { $in: own.filter((id) => !matched.has(String(id))) },
       messageType: { $in: ANSWER_ROW_TYPES },
     }),
-  )
-    .sort({ _id: -1 })
-    .limit(limits.answers)
-    .select('_id sessionId messageType requestedBy labelVer content parts')
-    .lean()
-    .exec();
+    limits,
+  );
   return {
     sessionIds,
     truncated: scanCut || rows.length > limits.sessions,
-    answers: toPlain<ContentCandidates['answers']>(answers),
+    answers,
   };
 }
 

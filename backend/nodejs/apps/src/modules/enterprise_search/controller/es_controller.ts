@@ -5056,7 +5056,11 @@ export const searchArchivedConversations =
       const contentMatchIds = await findSessionIdsMatchingContent(
         orgId,
         escapedSearch,
-        { ownerId: String(userId), parts: [assistantPart, agentPart] },
+        {
+          ownerId: String(userId),
+          parts: [assistantPart, agentPart],
+          identity: callerIdentityOf(req),
+        },
       );
       const search = { escaped: escapedSearch, contentMatchIds };
       const {

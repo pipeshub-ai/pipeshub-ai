@@ -72,6 +72,7 @@ const savePartialConversation = onDoc(utilsModule.savePartialConversation)
 import { InternalServerError, BadRequestError } from '../../../../src/libs/errors/http.errors'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
+import { settlesAt } from '../../../helpers/settles-at'
 import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { labelContentHash } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
@@ -4279,17 +4280,25 @@ describe('chatSessions helpers', () => {
     return { chain, find: sinon.stub(ChatSession, 'find').returns(chain) }
   }
 
-  /** `ChatSessionMessage.find` as the content search reads the caller's own matching answers: these rows. */
-  const answerMatches = (rows: unknown[] = []): sinon.SinonStub => {
+  /** `ChatSessionMessage.find` as the content search reads the caller's own matching answers (`rows`), then their turns. */
+  const answerMatches = (rows: unknown[] = [], turns: unknown[] = rows): sinon.SinonStub => {
     const chain: any = {
       sort: sinon.stub().returnsThis(),
       limit: sinon.stub().returnsThis(),
       select: sinon.stub().returnsThis(),
+      populate: sinon.stub().returnsThis(),
       lean: sinon.stub().returnsThis(),
-      exec: sinon.stub().resolves(rows),
+      cursor: async function* () {
+        yield* rows
+      },
+      exec: sinon.stub().resolves(turns),
     }
     return sinon.stub(ChatSessionMessage, 'find').returns(chain)
   }
+
+  /** The chats as the reader check reads them: the caller's own. */
+  const chatsOf = (fields: Record<string, unknown> = {}) => async (orgId: string, ids: readonly string[]) =>
+    new Map(ids.map((id) => [id, { _id: id, orgId, userId: VALID_OID, ...fields }]))
 
   /** A list part the content search narrows: the caller's own chats, under the default policy. */
   const OWN_PART = {
@@ -4371,6 +4380,7 @@ describe('chatSessions helpers', () => {
       return {
         _id: new mongoose.Types.ObjectId(),
         sessionId,
+        seq: 1,
         messageType: 'bot_response',
         requestedBy: new mongoose.Types.ObjectId(owner),
         labelVer,
@@ -4386,6 +4396,7 @@ describe('chatSessions helpers', () => {
     const rows = [row(kept, 'rec-open'), row(lost, 'rec-lost')]
     answerMatches(rows)
     configureVisibility({
+      chats: chatsOf(),
       labelRule: async () => true,
       labels: async (_org, ids) => new Map(rows.filter((r) => ids.includes(String(r._id))).map((r) => [String(r._id), r as any])),
       readable: async (_reader, ids) => ({
@@ -4401,6 +4412,96 @@ describe('chatSessions helpers', () => {
       expect(ids.map(String)).to.deep.equal([String(kept), String(lost)])
     } finally {
       resetVisibility()
+    }
+  })
+
+  describe('findSessionIdsMatchingContent finds words of an answer only where its page shows them', () => {
+    const OPEN = 'rec-open'
+    const CLOSED = 'rec-closed'
+    const cites = (recordId: string) => [{ citationId: { _id: new mongoose.Types.ObjectId(), content: 'c', metadata: { recordId } } }]
+    const source = (id: string) => ({ id, name: 'A source', nodeType: 'kb', connector: 'KB' })
+
+    interface Turn {
+      answer?: Record<string, unknown>
+      question?: Record<string, unknown>
+    }
+    /** A chat of one turn whose answer alone holds the words. */
+    const turnOfChat = ({ answer, question }: Turn) => {
+      const sessionId = new mongoose.Types.ObjectId()
+      const owner = new mongoose.Types.ObjectId(VALID_OID)
+      return {
+        sessionId,
+        rows: [
+          { _id: new mongoose.Types.ObjectId(), sessionId, seq: 1, messageType: 'user_query', content: 'What is the code?', authorUserId: owner, ...question },
+          { _id: new mongoose.Types.ObjectId(), sessionId, seq: 2, messageType: 'bot_response', content: 'It is HERON-1.', requestedBy: owner, ...answer },
+        ],
+      }
+    }
+    /** What the search for the answer's words finds, per turn given. */
+    const finds = async (
+      turns: Turn[],
+      { chat = {}, archived = 'any', labelRule = false, check }: {
+        chat?: Record<string, unknown>
+        archived?: 'any' | 'only' | 'no'
+        labelRule?: boolean
+        check?: () => Promise<never>
+      } = {},
+    ): Promise<boolean[]> => {
+      const chats = turns.map(turnOfChat)
+      ownChats(...chats.map((c) => c.sessionId))
+      ;(ChatSessionMessage.find as sinon.SinonStub).restore()
+      answerMatches(chats.map((c) => c.rows[1]), chats.flatMap((c) => c.rows))
+      sinon.stub(ChatSessionMessage, 'aggregate').resolves([])
+      configureVisibility({
+        chats: chatsOf(chat),
+        labelRule: async () => labelRule,
+        labels: async () => new Map(),
+        // The one access check of the search: what it settles is all the views ask.
+        perRecordView: async (_reader, rows, _owner, { known }) => {
+          if (check) return check()
+          for (const id of [OPEN, CLOSED]) known!.asked.add(`i:${id}`)
+          known!.ids.add(OPEN)
+          return [...rows]
+        },
+      })
+      const found = await findSessionIdsMatchingContent(VALID_OID2, 'heron', { ownerId: VALID_OID, parts: [{ ...OWN_PART, archived }] })
+      return chats.map((c) => found.includes(String(c.sessionId)))
+    }
+    afterEach(() => resetVisibility())
+
+    for (const labelRule of [false, true]) {
+      const rule = `label rule ${labelRule ? 'on' : 'off'}`
+
+      it(`an own answer whose source is open, and not one whose source is closed (${rule})`, async () => {
+        const turns = [{}, { answer: { citations: cites(OPEN) } }, { answer: { citations: cites(CLOSED) } }]
+        expect(await finds(turns, { labelRule })).to.deep.equal([true, true, false])
+      })
+
+      it(`an answer judged by what its question names (${rule})`, async () => {
+        const naming = (kb: unknown) => ({ question: { appliedFilters: { apps: [], kb: [kb] } } })
+        // The last one is a copy: its question keeps that a source could not be opened.
+        const turns = [naming(source(OPEN)), naming(source(CLOSED)), naming({ name: 'Restricted source', redacted: true })]
+        expect(await finds(turns, { labelRule })).to.deep.equal([true, false, false])
+      })
+
+      for (const [name, chat, archived] of [
+        ['a chat handed over to the caller', { initiator: VALID_OID2, metadata: { handedOver: [{ from: VALID_OID2, seq: 0 }] } }, 'no'],
+        ['an archived chat', { isArchived: true }, 'only'],
+        ["an agent's chat", { sessionType: 'agent', agentKey: 'helper' }, 'no'],
+      ] as const) {
+        it(`${name} (${rule})`, async () => {
+          const turns = [{ answer: { citations: cites(OPEN) } }, { answer: { citations: cites(CLOSED) } }]
+          expect(await finds(turns, { chat, archived, labelRule })).to.deep.equal([true, false])
+        })
+      }
+
+      it(`no answer when the access check fails, or has not answered after two seconds (${rule})`, async () => {
+        const turns = [{ answer: { citations: cites(OPEN) } }]
+        expect(await finds(turns, { labelRule, check: () => Promise.reject(new Error('down')) })).to.deep.equal([false])
+        sinon.restore()
+        const late = await settlesAt(2000, () => finds(turns, { labelRule, check: () => new Promise<never>(() => undefined) }))
+        expect(late).to.deep.equal([false])
+      })
     }
   })
 

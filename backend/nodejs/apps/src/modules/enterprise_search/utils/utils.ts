@@ -29,7 +29,6 @@ import {
   idOf as idOfValue,
   isWithheld,
   readerView,
-  visibleRows,
   VIA_SHARE,
   WITHHELD,
   rememberAnswerClosures,
@@ -75,6 +74,8 @@ import {
   type SessionListQuery,
 } from '../../../libs/repositories/conversation';
 import { isValidId, newObjectId } from '../../../libs/repositories/ids';
+import { callerIdentityOf } from '../../../libs/types/caller-identity';
+import { chatsShowingWords, SEARCHED_ANSWERS } from './shown-matches';
 import { IAIResponse } from '../types/conversation.interfaces';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
@@ -301,11 +302,6 @@ export const validateAndEscapeSearch = (
  * newest `limit` of those chats that `sessionFilter` also accepts, so matches
  * elsewhere can never crowd them out of the capped result.
  */
-/** A search checks this many of the caller's newest matching answers. */
-const SEARCH_ANSWERS_CHECKED = 200;
-/** The search's reader check gives up after this; what it could not check does not match. */
-const SEARCH_CHECK_TIMEOUT_MS = 1000;
-
 export const findSessionIdsMatchingContent = async (
   orgId: string,
   escapedSearch: string,
@@ -313,11 +309,14 @@ export const findSessionIdsMatchingContent = async (
     ownerId,
     parts,
     limit = 10000,
+    identity,
   }: {
     ownerId: string;
     /** The list the search narrows, its own search left out: only sessions it reaches match. */
     parts: readonly ConversationListPart[];
     limit?: number;
+    /** What the check of an answer calls out as (`Reader.identity`). */
+    identity?: unknown;
   },
 ): Promise<string[]> => {
   if (!isValidId(ownerId)) {
@@ -326,7 +325,7 @@ export const findSessionIdsMatchingContent = async (
   const found = await getConversationRepository().findContentCandidates(
     { orgId, userId: ownerId, parts },
     escapedSearch,
-    { sessions: limit, answers: SEARCH_ANSWERS_CHECKED },
+    { sessions: limit, ...SEARCHED_ANSWERS },
   );
   if (found.truncated) {
     logger.warn(
@@ -335,23 +334,14 @@ export const findSessionIdsMatchingContent = async (
     );
   }
   const sessions = new Set(found.sessionIds);
-  // An answer matches only when the reader check shows it to the searcher (it never hides one from its own asker).
-  // The newest matches are checked; past them, fewer hits, never more.
-  const unseen = found.answers.filter((a) => !sessions.has(a.sessionId));
-  if (unseen.length > 0) {
-    const verdicts = await visibleRows(
-      { userId: ownerId, orgId, member: true },
-      { userId: ownerId, orgId },
-      unseen,
-      { member: true, ownerId, timeoutMs: SEARCH_CHECK_TIMEOUT_MS },
-    );
-    for (const answer of unseen) {
-      const verdict = verdicts.get(answer._id)?.verdict;
-      if (verdict === 'visible' || verdict === 'consented') {
-        sessions.add(answer.sessionId);
-      }
-    }
-  }
+  // An answer matches only where the words stand in it as the caller's page shows it now. The newest matches are
+  // checked; past them, fewer hits, never more.
+  const shown = await chatsShowingWords(
+    { orgId, userId: ownerId, identity },
+    escapedSearch,
+    found.answers.filter((a) => !sessions.has(a.sessionId)),
+  );
+  for (const sessionId of shown) sessions.add(sessionId);
   return [...sessions].slice(0, limit);
 };
 
@@ -2200,6 +2190,7 @@ export const buildListQuery = async (
       contentMatchIds: await findSessionIdsMatchingContent(o.orgId, escaped, {
         ownerId: String(req.user?.userId ?? ''),
         parts: [part],
+        identity: callerIdentityOf(req),
       }),
     };
   }

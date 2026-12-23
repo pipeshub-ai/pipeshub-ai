@@ -1092,6 +1092,11 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(grouped.get(s._id)).to.deep.equal(single);
       }
       expect((await repo.listMessagesOfSessions([], { orgId: org })).size).to.equal(0);
+      // Only the messages at the places asked for, of that org.
+      const places = [{ sessionId: a._id, fromSeq: 2, toSeq: 9 }, { sessionId: other._id, fromSeq: 1, toSeq: 9 }];
+      const at = await repo.listMessagesOfSessions([a._id, b._id, other._id], { orgId: org, places });
+      expect([...at].map(([id, rows]) => [id, rows.map((row) => row.dto.content)])).to.deep.equal([[a._id, ['A2']]]);
+      expect((await repo.listMessagesOfSessions([a._id], { orgId: org, places: [] })).size).to.equal(0);
     });
 
     it('populates citations on request and leaves ids otherwise', async () => {
@@ -1997,7 +2002,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.countByProject(org, reader, [project], reach)).get(project)).to.equal(1);
       const projectOnly = { access: access({ kind: 'any', owned: false, shareRows: false, projectIds: [project] }) };
       expect(titles((await list(org, reader, { scope: projectOnly, archived: 'any' })).rows)).to.deep.equal(['project live']);
-      const words = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [{ scope: projectOnly, archived: 'any' }] }, 'hi', { sessions: 10, answers: 10 });
+      const words = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [{ scope: projectOnly, archived: 'any' }] }, 'hi', { sessions: 10, answers: 10, answersPerSession: 3 });
       expect(words.sessionIds).to.deep.equal([live._id]);
       // The owner still lists their own archived chats.
       expect(titles((await list(org, owner, { scope: { access: access({ kind: 'any' }) }, archived: 'only' })).rows)).to.deep.equal([
@@ -2094,13 +2099,13 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const archivedChat = await open(org, owner, {}, userMsg('budget archived'));
       await repo.setArchived(CHAT, archivedChat._id, org, { by: owner });
       const part: ConversationListPart = { scope: { access: access({ kind: 'any', shareRows: true }) }, archived: 'no' };
-      const found = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'budget', { sessions: 10, answers: 10 });
+      const found = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'budget', { sessions: 10, answers: 10, answersPerSession: 3 });
       expect(found.sessionIds).to.deep.equal([mine._id]);
       expect(found.truncated).to.equal(false);
-      expect(found.answers.map((x) => [x._id, x.sessionId, x.messageType])).to.deep.equal([[a!._id, answered._id, 'bot_response']]);
-      const capped = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [{ ...part, archived: 'any' }] }, 'budget', { sessions: 1, answers: 10 });
+      expect(found.answers).to.deep.equal([{ _id: a!._id, sessionId: answered._id, seq: a!.seq }]);
+      const capped = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [{ ...part, archived: 'any' }] }, 'budget', { sessions: 1, answers: 10, answersPerSession: 3 });
       expect(capped.sessionIds).to.have.length(1);
-      expect((await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'absent', { sessions: 10, answers: 10 })).sessionIds).to.deep.equal([]);
+      expect((await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'absent', { sessions: 10, answers: 10, answersPerSession: 3 })).sessionIds).to.deep.equal([]);
     });
 
     it('findContentCandidates: a participant\'s harness turn (named by senderId alone) is never the owner\'s words or answer (NB-16)', async () => {
@@ -2111,7 +2116,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
         botMsg('the gate code is HERON-5151', { senderId: other }),
       ]);
       const part: ConversationListPart = { scope: { access: access({ kind: 'any' }) }, archived: 'no' };
-      const found = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'HERON-5151', { sessions: 10, answers: 10 });
+      const found = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'HERON-5151', { sessions: 10, answers: 10, answersPerSession: 3 });
       expect(found.sessionIds).to.deep.equal([]);
       expect(found.answers).to.deep.equal([]);
     });
@@ -2121,12 +2126,28 @@ export function describeConversationContract(fx: ConversationFixture): void {
       await open(org, owner, { title: 'Other' }, { ...userMsg('budget one'), authorUserId: owner });
       await open(org, owner, { title: 'Other too' }, { ...userMsg('budget two'), authorUserId: owner });
       const part: ConversationListPart = { scope: { access: access({ kind: 'any' }) }, archived: 'no', search: { escaped: 'budget', contentMatchIds: [] } };
-      const capped = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'budget', { sessions: 1, answers: 10 });
+      const capped = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'budget', { sessions: 1, answers: 10, answersPerSession: 3 });
       expect(capped.sessionIds).to.have.length(1);
       expect(capped.truncated).to.equal(true);
-      const all = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'budget', { sessions: 10, answers: 10 });
+      const all = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'budget', { sessions: 10, answers: 10, answersPerSession: 3 });
       expect(all.sessionIds).to.have.length(2);
       expect(all.truncated).to.equal(false);
+    });
+
+    it('findContentCandidates gives the newest matching answers, at most so many of one chat', async () => {
+      const org = fx.newId(), owner = fx.newId();
+      const part: ConversationListPart = { scope: { access: access({ kind: 'any' }) }, archived: 'no' };
+      const answersIn = async (n: number): Promise<string[]> => {
+        const chat = await open(org, owner, {}, userMsg('nothing here'));
+        const rows = await repo.appendMessages(chat._id, org, Array.from({ length: n }, (_, i) => botMsg(`budget ${i}`, { requestedBy: owner })));
+        return rows.map((row) => row._id);
+      };
+      const older = await answersIn(1);
+      const newer = await answersIn(4);
+      const find = async (answers: number) =>
+        (await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'budget', { sessions: 10, answers, answersPerSession: 3 })).answers.map((a) => a._id);
+      expect(await find(10)).to.deep.equal([newer[3], newer[2], newer[1], older[0]]);
+      expect(await find(2)).to.deep.equal([newer[3], newer[2]]);
     });
 
     it('findContentCandidates spends the answer cap only on chats their question did not match', async () => {
@@ -2136,7 +2157,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const asked = await open(org, owner, {}, { ...userMsg('budget please'), authorUserId: owner });
       await repo.appendMessages(asked._id, org, [botMsg('budget: 9', { requestedBy: owner })]);
       const part: ConversationListPart = { scope: { access: access({ kind: 'any' }) }, archived: 'no' };
-      const found = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'budget', { sessions: 10, answers: 1 });
+      const found = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'budget', { sessions: 10, answers: 1, answersPerSession: 3 });
       expect(found.sessionIds).to.deep.equal([asked._id]);
       expect(found.answers.map((x) => x._id)).to.deep.equal([older!._id]);
     });
@@ -3104,7 +3125,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
           scope: { access: { kind: 'any', owned: true, shareRows: false, projectIds: [] } },
           archived: 'no',
         };
-        const find = (word: string) => repo.findContentCandidates({ orgId: org, userId: ann, parts: [part] }, word, { sessions: 10, answers: 10 });
+        const find = (word: string) => repo.findContentCandidates({ orgId: org, userId: ann, parts: [part] }, word, { sessions: 10, answers: 10, answersPerSession: 3 });
         expect(await find('bobs')).to.deep.include({ sessionIds: [], answers: [] });
         expect((await find('anns')).sessionIds).to.deep.equal([chat._id]);
         // Answers are asked about only in the chats no question matched: words that only the answer holds.
@@ -3124,7 +3145,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
             { scope: { access: { kind: 'agent', owned: true, shareRows: false, projectIds: [] } }, archived },
           ];
           const find = async (userId: string, word: string) => {
-            const found = await repo.findContentCandidates({ orgId: org, userId, parts }, word, { sessions: 10, answers: 10 });
+            const found = await repo.findContentCandidates({ orgId: org, userId, parts }, word, { sessions: 10, answers: 10, answersPerSession: 3 });
             return { chats: found.sessionIds, answers: found.answers.map((a) => a.sessionId) };
           };
           for (const [ref, over] of [[CHAT, {}], [{ kind: 'agent', agentKey: 'helper' } as SessionScope, { sessionType: 'agent', agentKey: 'helper' }]] as const) {

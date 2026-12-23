@@ -297,22 +297,31 @@ export interface ConversationListQuery extends ConversationListPart {
   editionSelect?: string;
 }
 
+/** How much a content search reads: sessions, answers in all, and the newest answers of one session. */
+export interface ContentSearchLimits {
+  sessions: number;
+  answers: number;
+  answersPerSession: number;
+}
+
+/** An answer whose stored text matches a search, by its place: its text is read for the reader check. */
+export interface MatchingAnswer {
+  _id: string;
+  sessionId: string;
+  seq: number;
+}
+
 /** Sessions of a list whose owner's own words match a search, and the answers the reader check decides on. */
 export interface ContentCandidates {
   /** Sessions where a question or note of the caller's matched, at most the limit. */
   sessionIds: string[];
   /** More sessions matched than the limit: older matches may be missing. */
   truncated: boolean;
-  /** The caller's newest matching answers (and failed answers) outside those sessions, for the reader check. */
-  answers: Array<{
-    _id: string;
-    sessionId: string;
-    messageType: string;
-    requestedBy?: string;
-    labelVer?: string;
-    content: string;
-    parts?: unknown[];
-  }>;
+  /**
+   * The caller's newest matching answers (and failed answers) outside those sessions, newest first and of each session
+   * its newest few (`answersPerSession`), for the reader check.
+   */
+  answers: MatchingAnswer[];
 }
 
 /** An access policy's own change to a session (an edition's archive for one member), in the document store's terms. */
@@ -697,6 +706,13 @@ export interface VisibleSummaryRow {
   agentKey?: string;
   projectId?: string;
   isArchived?: boolean;
+}
+
+/** The messages of a session from one place (`seq`) to another, both included. */
+export interface SessionPlaces {
+  sessionId: string;
+  fromSeq: number;
+  toSeq: number;
 }
 
 export interface ContentMatches {
@@ -1136,7 +1152,7 @@ export interface ConversationRepository {
       parts: readonly ConversationListPart[];
     },
     escapedSearch: string,
-    limits: { sessions: number; answers: number },
+    limits: ContentSearchLimits,
   ): Promise<ContentCandidates>;
   /** The projection the conversation page needs, for what the user can see. */
   findVisibleSummary(q: SessionListQuery): Promise<SessionSummary | null>;
@@ -1621,10 +1637,13 @@ export interface ConversationRepository {
     },
     tx?: Tx,
   ): Promise<MessageRow[]>;
-  /** One page of sessions' messages in a single read, grouped by session, oldest first. */
+  /**
+   * One page of sessions' messages in a single read, grouped by session, oldest first; with `places`, only the messages
+   * at them.
+   */
   listMessagesOfSessions(
     sessionIds: string[],
-    q: { orgId: string; withCitations?: boolean },
+    q: { orgId: string; withCitations?: boolean; places?: SessionPlaces[] },
   ): Promise<Map<string, MessageRow[]>>;
   /**
    * The text of the owner's own live messages up to `lastSeq` that carry an artifact marker (`::artifact[`), for a
