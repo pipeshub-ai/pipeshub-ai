@@ -4460,17 +4460,19 @@ class DataSourceEntitiesProcessor:
         # its permissions each time. A metadata or content update carries no
         # permissions (or a single fallback grant) and must leave them alone.
         # The write that brings a record back from the trash replaces them in any
-        # sync: nothing followed its sharing there, so one revoked meanwhile would
-        # come back with it.
+        # sync, even when it only adds (`adds_permissions`): nothing followed its
+        # sharing there, so one revoked meanwhile would come back with it.
         # replace_permissions is the caller's full list, including none, so a
         # record that only inherits can drop grants an earlier sync wrote.
         replace = replace_permissions or (
             permissions_fetched
             and existing_record is not None
-            and not record.adds_permissions
             and (
                 restored_from_trash
-                or self._first_full_sync_visit(record.connector_id, PERMISSIONS_REWRITTEN, record.id)
+                or (
+                    not record.adds_permissions
+                    and self._first_full_sync_visit(record.connector_id, PERMISSIONS_REWRITTEN, record.id)
+                )
             )
         )
         await self._handle_record_permissions(record, permissions, tx_store, replace=replace)

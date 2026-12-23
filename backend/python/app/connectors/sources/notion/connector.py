@@ -3321,9 +3321,6 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             existing = await self.data_entities_processor.get_record_by_external_id(
                 self.connector_id, record.external_record_id,
             )
-            if in_connector_trash(existing):
-                # Back in Notion: its grants start over from this one, as nobody's was checked while it was gone.
-                record.adds_permissions = False
             carry_stored_version(record, existing)
             routed.append(synced(record, permissions, existing))
         await save_synced_records(self.data_entities_processor, routed)

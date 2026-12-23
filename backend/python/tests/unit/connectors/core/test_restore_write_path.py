@@ -395,11 +395,15 @@ class TestARestoreSetsTheGrants:
         await trash.processor.on_new_records([(_incoming(), self._read(self.DANA))])
         assert trash.readers("ext-1") == {self.CAROL, self.DANA}
 
-    async def test_a_write_that_says_it_only_adds_keeps_the_stored_grants(self) -> None:
+    async def test_a_write_that_only_adds_does_not_bring_the_old_grants_back(self) -> None:
+        """Such a write names some of the readers: one user's view of the item, or the part of its list that was read.
+        The first one starts the grants over, the ones after it add."""
         trash = await self._trashed_with_grants(self.BOB)
         await trash.processor.on_new_records([(_incoming(adds_permissions=True), self._read(self.CAROL))])
         assert trash.where("ext-1") == LIVE
-        assert trash.readers("ext-1") == {self.BOB, self.CAROL}
+        assert trash.readers("ext-1") == {self.CAROL}
+        await trash.processor.on_new_records([(_incoming(adds_permissions=True), self._read(self.DANA))])
+        assert trash.readers("ext-1") == {self.CAROL, self.DANA}
 
 
 @pytest.mark.parametrize(
