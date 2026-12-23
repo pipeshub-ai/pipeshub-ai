@@ -11,6 +11,7 @@ import {
   sha256Hex,
   writePlan,
 } from '../import';
+import { cleanStoredCitation } from './citation-fields';
 import { shapeHarnessFields } from './pg-schema';
 
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
@@ -212,7 +213,9 @@ export function messageRow(d: NeutralDoc): Row | null {
 }
 
 /** The organisation of a citation is the one inside its metadata (the document has no other). */
-export function citationRow(d: NeutralDoc): Row | null {
+export function citationRow(raw: NeutralDoc): Row | null {
+  // The rules every citation write keeps: a row a raw MongoDB write left unclean is not copied so.
+  const d = cleanStoredCitation(raw).doc;
   const id = idText(d._id);
   const meta = obj(d.metadata);
   const org = idText(meta?.orgId);

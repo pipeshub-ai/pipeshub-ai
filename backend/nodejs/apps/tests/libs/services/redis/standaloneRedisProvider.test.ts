@@ -44,6 +44,14 @@ describe('StandaloneRedisProvider', () => {
     delete require.cache[providerPath];
   });
 
+  it('listens for the errors of every client it makes, so ioredis does not print each failed reconnect', () => {
+    const provider = new StandaloneRedisProvider(config());
+    provider.createClient();
+    expect(capture.lastRedisClient!.listenerCount('error')).to.equal(1);
+    provider.getClient();
+    expect(capture.lastRedisClient!.listenerCount('error')).to.equal(1);
+  });
+
   it('creates a fresh client on every createClient call', () => {
     const provider = new StandaloneRedisProvider(config());
     provider.createClient();

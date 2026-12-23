@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 
 class DiscordResponse(BaseModel):
@@ -153,7 +154,7 @@ class DiscordClient(IClient):
                     raise ValueError(f"Invalid auth type: {auth_type}")
             return cls(client)
         except Exception as e:
-            logger.error(f"Failed to build Discord client from services: {str(e)}")
+            logger.error(f"Failed to build Discord client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -165,5 +166,5 @@ class DiscordClient(IClient):
                 raise ValueError(f"Failed to get Discord connector configuration for instance {connector_instance_id}")
             return config
         except Exception as e:
-            logger.error(f"Failed to get Discord connector config: {e}")
+            logger.error(f"Failed to get Discord connector config: {error_text(e)}")
             raise ValueError(f"Failed to get Discord connector configuration for instance {connector_instance_id}")

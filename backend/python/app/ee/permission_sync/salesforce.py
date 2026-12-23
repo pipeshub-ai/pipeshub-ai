@@ -40,6 +40,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.cache.invalidation_hooks import notify_connector_permissions_changed
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.connectors.core.base.data_store.data_store import TransactionStore
@@ -142,7 +143,7 @@ class SalesforcePermissionsMixin:
                             yield rec_id, user_email, access_level
             except Exception as e:
                 self.logger.error(
-                    f"Error processing access batch {i} for user {user_id}: {e}",
+                    f"Error processing access batch {i} for user {user_id}: {error_text(e)}",
                     exc_info=True
                 )
             if incomplete is not None and any(sub["referenceId"] not in answered for sub in batch):
@@ -193,7 +194,7 @@ class SalesforcePermissionsMixin:
             self.logger.info("Finished syncing %d Salesforce roles", total_roles)
 
         except Exception as e:
-            self.logger.error(f"Error syncing roles: {e}", exc_info=True)
+            self.logger.error(f"Error syncing roles: {error_text(e)}", exc_info=True)
             raise
 
     async def _sync_user_groups(
@@ -269,7 +270,7 @@ class SalesforcePermissionsMixin:
             )
 
         except Exception as e:
-            self.logger.error(f"Error syncing user groups: {e}", exc_info=True)
+            self.logger.error(f"Error syncing user groups: {error_text(e)}", exc_info=True)
             raise
 
     async def _sync_permissions_edges(self, api_version: str) -> None:
@@ -672,7 +673,7 @@ class SalesforcePermissionsMixin:
                 upgrade_only=True,
             )
         except Exception as e:
-            self.logger.error(f"Failed to sync record group permissions: {str(e)}", exc_info=True)
+            self.logger.error(f"Failed to sync record group permissions: {error_text(e)}", exc_info=True)
             raise
 
     async def salesforce_permissions_sync(
@@ -718,7 +719,7 @@ class SalesforcePermissionsMixin:
                 f"Created/updated permission for user {user.id} on record {record_external_id} to {access_level.value}"
             )
         except Exception as e:
-            self.logger.error(f"Failed to sync permissions: {str(e)}", exc_info=True)
+            self.logger.error(f"Failed to sync permissions: {error_text(e)}", exc_info=True)
             raise
 
     def _flatten_single_group_members(
@@ -818,5 +819,5 @@ class SalesforcePermissionsMixin:
             return flattened_result
             
         except Exception as e:
-            self.logger.error(f"Error flattening group members: {e}", exc_info=True)
+            self.logger.error(f"Error flattening group members: {error_text(e)}", exc_info=True)
             return {}

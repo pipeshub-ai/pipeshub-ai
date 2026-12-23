@@ -7,6 +7,7 @@ import * as controller from '../../../../src/modules/enterprise_search/controlle
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import { Project } from '../../../../src/modules/projects/schema/project.schema'
+import { ProjectsFeature } from '../../../../src/modules/projects/utils/projects-feature'
 import {
   addComputedFields,
   buildFilter,
@@ -125,6 +126,11 @@ const shapeOf = (row: Row, withKeys: boolean): Record<string, unknown> => ({
 })
 
 describe('es_controller list surfaces', () => {
+  let projectsEnabled: sinon.SinonStub
+  beforeEach(() => {
+    projectsEnabled = sinon.stub(ProjectsFeature, 'isEnabled').resolves(true)
+  })
+
   afterEach(() => {
     sinon.restore()
   })
@@ -159,8 +165,8 @@ describe('es_controller list surfaces', () => {
           seedWorld()
           const handler = withListScope(controller.getAllConversations as JsonHandler, 'chat', chatListScope, DEFAULT_SCOPE)
           const out = await call<{ conversations: Row[] }>(handler, actor.id, { query: { source: 'shared' } })
-          // The shared list leaves a project's chats to the project's own list.
-          const filter = { ...buildFilter(req(actor.id), org, user, undefined, false, true), ...EXCLUDE_AGENT, projectId: null }
+          // The shared list leaves the chats of a project the caller can open to that project's own list.
+          const filter = { ...buildFilter(req(actor.id), org, user, undefined, false, true), ...EXCLUDE_AGENT, projectId: { $nin: projects } }
           expectSame(out.body.conversations, await legacy(filter, actor.id, true))
         })
 
@@ -232,6 +238,23 @@ describe('es_controller list surfaces', () => {
       expect(titles(member.body.conversations)).to.deep.equal([])
       const reader = await call<{ conversations: Row[] }>(list, READER, { query: { source: 'shared' } })
       expect(titles(reader.body.conversations)).to.deep.equal(['shared'])
+    })
+
+    it('a direct reader who cannot open the project gets the chat shared with them, and nothing else of the project', async () => {
+      seed()
+      const outsider = withListScope(controller.getAllConversations as JsonHandler, 'chat', chatListScope, { projectIds: [] })
+      const reader = await call<{ conversations: Row[] }>(outsider, READER, { query: { source: 'shared' } })
+      expect(titles(reader.body.conversations)).to.deep.equal(['project shared', 'shared'])
+      expect((await call<{ conversations: Row[] }>(outsider, PMEMBER, { query: { source: 'shared' } })).body.conversations).to.deep.equal([])
+    })
+
+    it('with Projects off nothing is left out, as the project has no list to show them', async () => {
+      seed()
+      projectsEnabled.resolves(false)
+      const reader = await call<{ conversations: Row[] }>(list, READER, { query: { source: 'shared' } })
+      expect(titles(reader.body.conversations)).to.include.members(['project shared', 'shared'])
+      const member = await call<{ conversations: Row[] }>(list, PMEMBER, { query: { source: 'shared' } })
+      expect(titles(member.body.conversations)).to.deep.equal(['project', 'project shared'])
     })
 
     it('the list of the project still has them', async () => {

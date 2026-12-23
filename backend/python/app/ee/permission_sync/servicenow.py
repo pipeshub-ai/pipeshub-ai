@@ -56,6 +56,7 @@ from app.sources.external.servicenow.models import (
     SysUserRoleContains,
     TableAPIRecord,
 )
+from app.utils.error_class import error_text
 from app.utils.time_conversion import datetime_to_epoch_ms
 
 # The name prefixes of the user groups that stand for a company, department or location
@@ -679,7 +680,7 @@ class ServiceNowPermissionsMixin:
             await self._fetch_user_criteria(sorted({c for kinds in by_kb.values() for ids in kinds.values() for c in ids}))
         except ServiceNowAPIError as e:
             _raise_if_run_stop(e)
-            self.logger.warning(f"Could not read the knowledge bases' criteria at once; reading them one by one: {e}")
+            self.logger.warning(f"Could not read the knowledge bases' criteria at once; reading them one by one: {error_text(e)}")
             self._kb_mtom = None
 
     async def _kb_criteria(self, kb_sys_id: str) -> dict[str, list[str]]:
@@ -742,7 +743,7 @@ class ServiceNowPermissionsMixin:
         except _CriteriaUnreadable:
             raise
         except Exception as e:
-            self.logger.error(f"Failed to process criteria permissions: {e}", exc_info=True)
+            self.logger.error(f"Failed to process criteria permissions: {error_text(e)}", exc_info=True)
             raise _CriteriaUnreadable(str(e)) from e
 
     async def _fetch_deny_records(self, deny_ids: list[str]) -> list[TableAPIRecord]:
@@ -1172,7 +1173,7 @@ class ServiceNowPermissionsMixin:
                 )
             except ServiceNowAPIError as e:
                 _raise_if_run_stop(e)
-                self.logger.warning(f"Could not read whether {ServiceNowDefaults.EXPLICIT_ROLES_PLUGIN} is active: {e}")
+                self.logger.warning(f"Could not read whether {ServiceNowDefaults.EXPLICIT_ROLES_PLUGIN} is active: {error_text(e)}")
                 return None
             if plugin.total_count is None or (plugin.total_count and not plugin.result):
                 return None  # hidden from this account
@@ -1234,7 +1235,7 @@ class ServiceNowPermissionsMixin:
             return user_group
 
         except Exception as e:
-            self.logger.error(f"Error transforming group {getattr(group_data, 'sys_id', 'unknown')}: {e}", exc_info=True)
+            self.logger.error(f"Error transforming group {getattr(group_data, 'sys_id', 'unknown')}: {error_text(e)}", exc_info=True)
             self._sync_read_incomplete = True
             return None
 
@@ -1288,7 +1289,7 @@ class ServiceNowPermissionsMixin:
 
         except Exception as e:
             self.logger.error(
-                f"Error transforming organizational entity {getattr(entity_data, 'sys_id', 'unknown')}: {e}",
+                f"Error transforming organizational entity {getattr(entity_data, 'sys_id', 'unknown')}: {error_text(e)}",
                 exc_info=True,
             )
             self._sync_read_incomplete = True

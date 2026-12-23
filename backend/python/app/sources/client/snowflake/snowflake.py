@@ -26,6 +26,7 @@ from app.sources.client.snowflake.keypair import (
     account_host_label,
     load_private_key,
 )
+from app.utils.error_class import error_text
 from app.utils.sql_limits import SQL_QUERY_TIMEOUT_S
 
 logger = logging.getLogger(__name__)
@@ -347,7 +348,7 @@ class SnowflakeClient(IClient):
                 f"/services/connectors/{connector_instance_id}/config"
             )
         except Exception as e:
-            logger.error(f"Failed to get Snowflake connector config{instance_msg}: {e}")
+            logger.error(f"Failed to get Snowflake connector config{instance_msg}: {error_text(e)}")
             raise ValueError(f"Failed to get Snowflake connector configuration{instance_msg}") from e
         if not config:
             raise ValueError(f"Failed to get Snowflake connector configuration{instance_msg}")
@@ -525,7 +526,7 @@ class SnowflakeSDKClient:
             try:
                 self._connection.close()
             except Exception as e:
-                logger.warning(f"Failed to close Snowflake connection gracefully: {e}")
+                logger.warning(f"Failed to close Snowflake connection gracefully: {error_text(e)}")
             finally:
                 self._connection = None
 

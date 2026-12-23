@@ -7,6 +7,7 @@ import {
   silentHarnessLogger,
 } from '../application/harness-log';
 import type { ConversationRunState } from '../domain/run-lists';
+import { orgHarnessTurnedOff } from '../config';
 import { identityString } from './request-identity';
 
 /** The field each conversation of the caller's list carries (`conversation-run-state.schema.json`). */
@@ -17,11 +18,13 @@ export const HARNESS_STATE_FIELD = 'harnessState';
  * (`GET /api/v1/conversations`, `GET /api/v1/agents/:agentKey/conversations`): working now, needs the caller, finished
  * since they last opened it. The states are the caller's (their asks, their runs, their mark); a list read while the
  * harness is off, or whose states cannot be read, is answered as it was, never refused (L-21).
+ * An org that turned its harness off has no card to answer, so no conversation of it says it needs the caller.
  */
 export function conversationRunStatesMiddleware(
   service: () => RunListService | null,
   enabled: () => boolean,
   logger: HarnessLogger = silentHarnessLogger,
+  turnedOff: (orgId: string) => Promise<boolean> = orgHarnessTurnedOff,
 ): RequestHandler {
   return (req: Request, res: Response, next: NextFunction): void => {
     const runs = enabled() ? service() : null;
@@ -39,7 +42,16 @@ export function conversationRunStatesMiddleware(
       if (ids.length === 0 || res.statusCode >= 300) return json(body);
       runs
         .conversationStates({ orgId, actorId }, ids)
-        .then((states) => json(withStates(body, states)))
+        .then(async (states) =>
+          json(
+            withStates(
+              body,
+              states.some((s) => s.needsYou) && (await turnedOff(orgId))
+                ? states.map(withoutAsk)
+                : states,
+            ),
+          ),
+        )
         .catch((error: unknown) => {
           logger.warn(
             'run.list_states_failed',
@@ -58,6 +70,11 @@ export function conversationRunStatesMiddleware(
     next();
   };
 }
+
+const withoutAsk = (state: ConversationRunState): ConversationRunState =>
+  state.needsYou
+    ? { ...state, activeRun: null, runState: null, needsYou: false }
+    : state;
 
 const conversationsOf = (body: unknown): Array<Record<string, unknown>> => {
   const list = (body as { conversations?: unknown } | null)?.conversations;
