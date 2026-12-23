@@ -1446,23 +1446,16 @@ describe('project.controller', () => {
           await args[6](matched)
           throw refused
         }) as any)
-        // A failure here must not hide the refusal.
-        const syncStub = sinon.stub(ProjectKnowledgeBaseService, 'syncMemberPermissions').rejects(new Error('down'))
+        const syncStub = sinon.stub(ProjectKnowledgeBaseService, 'syncMemberPermissions').resolves()
         const next = createMockNext()
         await removeProjectMember(createMockAppConfig())(
           createMockRequest({ params: { projectId: PROJECT_ID, memberUserId } }), createMockResponse(), next,
         )
-        return { matched, next, syncStub }
+        return { next, syncStub }
       }
 
-      it('gives the person, who is still a member, the access back', async () => {
-        const { matched, next, syncStub } = await remove(VALID_OID, VALID_OID2, async () => {})
-        expect(next.calledOnceWith(refused)).to.be.true
-        expect(syncStub.calledOnceWith(sinon.match.any, sinon.match.any, matched)).to.be.true
-      })
-
-      it('leaves it to the owner when somebody was leaving', async () => {
-        const { next, syncStub } = await remove(VALID_OID2, VALID_OID, async () => {})
+      it('opens nothing again, since another removal may have finished meanwhile', async () => {
+        const { next, syncStub } = await remove(VALID_OID, VALID_OID2, async () => {})
         expect(next.calledOnceWith(refused)).to.be.true
         expect(syncStub.called).to.be.false
       })

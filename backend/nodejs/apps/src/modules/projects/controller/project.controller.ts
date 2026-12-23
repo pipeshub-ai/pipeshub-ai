@@ -12,7 +12,9 @@ import {
   BadGatewayError,
   BadRequestError,
   ForbiddenError,
+  ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
+import { BaseError, withCause } from '../../../libs/errors/base.error';
 import {
   markClientSafe,
   serverFailureMessage,
@@ -874,7 +876,8 @@ export const removeProjectMember =
       const effectivePrincipalType = principalType ?? 'user';
       const callerTeamIds = await resolveCallerTeamIds(req, appConfig);
       const headers = req.headers as Record<string, string>;
-      let closed: ProjectDto | undefined;
+      // When the removal can't be saved after the files were closed, the access is not given back here: another removal
+      // may have finished meanwhile. The owner's next opening of the project does it, if they are still a member.
       const { project, removed } = await ProjectService.removeMember(
         orgId,
         userId,
@@ -890,19 +893,8 @@ export const removeProjectMember =
             memberUserId,
             effectivePrincipalType,
           );
-          closed = matched;
         },
-      ).catch(async (error: unknown) => {
-        // Still a member, so they get their access back; a failure is logged there. Only the owner can give it.
-        if (closed?.userId === userId) {
-          await ProjectKnowledgeBaseService.syncMemberPermissions(
-            appConfig,
-            headers,
-            closed,
-          ).catch(() => undefined);
-        }
-        throw error;
-      });
+      );
       // Before anyone is told.
       await closeFilesToRemoved(
         appConfig,
