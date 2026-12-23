@@ -323,4 +323,25 @@ check "a COMPOSE_FILE in .env is left to Compose" "$(restore_files)" ""
 printf 'COMPOSE_PROJECT_NAME=pipeshub-ai\n' > "$work/install/.env"
 check "a .env with neither key: pg-restore.sh goes on to Compose" \
   "$(cd "$work/install" && env -u COMPOSE_FILE PATH="$work:$PATH" bash scripts/pg-restore.sh latest 2>&1 | grep -c 'docker called')" 1
+# a stand-in stack whose `pgbackrest restore` fails: the volume the script made is removed, and no other
+cat > "$work/docker" <<'EOF'
+#!/bin/sh
+echo "$*" >> "$STUB_LOG"
+case "$*" in
+  "compose config") echo "name: qa" ;;
+  "compose config --services") echo pg-backup ;;
+  "volume inspect "*) [ -n "${STUB_VOLUME_EXISTS:-}" ] ;;
+  *" pgbackrest restore"*) echo "stand-in: restore failed" >&2; exit 42 ;;
+esac
+EOF
+restore_volumes() { # NAME=value... command -> "<exit code>:<volumes made and removed>"
+  local rc=0; : > "$work/log"
+  (cd "$work/install" && env -u COMPOSE_FILE PATH="$work:$PATH" STUB_LOG="$work/log" "$@" >"$work/out" 2>&1) || rc=$?
+  echo "$rc:$(grep -E '^volume (create|rm)' "$work/log" | tr '\n' ' ')"
+}
+check "a failed restore into a new volume removes that volume and keeps the exit code" \
+  "$(restore_volumes bash scripts/pg-restore.sh latest --into copy1)" "42:volume create copy1 volume rm copy1 "
+check "a failed restore in place removes no volume" "$(restore_volumes bash scripts/pg-restore.sh latest --in-place)" "42:"
+check "a volume that already exists is refused and kept" \
+  "$(restore_volumes STUB_VOLUME_EXISTS=1 bash scripts/pg-restore.sh latest --into copy1)" "3:"
 exit $fail
