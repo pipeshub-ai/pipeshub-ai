@@ -57,11 +57,19 @@ describe('sourcesRead: what a durable run read', () => {
     it('a run that named no record read none only where its journal can say so', () => {
       const event = (type: string, data: Record<string, unknown> = {}, runId = 'r') => ({ type, runId, data }) as never;
       const none = { recordIds: [], complete: true };
-      const call = event('tool.intent');
+      const call = event('tool.intent', { invocationId: 't1.0' });
+      const other = event('tool.intent', { invocationId: 't1.1' });
+      const web = (callId?: string) => recorded('r', { webRecords: [], ...(callId !== undefined && { callId }) });
       const ended = (complete?: boolean) =>
         event('x.pipeshub.answer.finalized', complete === undefined ? {} : { label: { complete, sources: [] } });
       expect(readNothingOf([ended()], 'r')).to.deep.equal(none);
-      expect(readNothingOf([call, recorded('r', { webRecords: [] }), ended(false)], 'r')).to.deep.equal(none);
+      expect(readNothingOf([call, web('call-1'), ended(false)], 'r')).to.deep.equal(none);
+      expect(readNothingOf([call, other, web('call-1'), web('call-2'), ended(false)], 'r')).to.deep.equal(none);
+      // One call's record says nothing of the call beside it, nor of one it names twice.
+      expect(readNothingOf([call, other, web('call-1'), web('call-1'), ended(false)], 'r')).to.equal(undefined);
+      expect(readNothingOf([call, other, web('call-1'), ended(true)], 'r')).to.deep.equal(none);
+      // What a message brought is no call's.
+      expect(readNothingOf([call, web(), ended(false)], 'r')).to.equal(undefined);
       expect(readNothingOf([call, ended(true)], 'r')).to.deep.equal(none);
       expect(readNothingOf([call, ended(false)], 'r')).to.equal(undefined);
       expect(readNothingOf([call, ended()], 'r')).to.equal(undefined);
