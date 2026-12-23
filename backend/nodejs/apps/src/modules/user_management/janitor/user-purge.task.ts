@@ -199,9 +199,13 @@ const parseResult = (raw: unknown): PurgeResult | null => {
   if (raw === null || raw === undefined || raw === '') return null;
   try {
     const value = parseStored(raw); // the connectors service has stored it encoded twice too
-    return value && typeof value === 'object' && 'state' in value
-      ? (value as PurgeResult)
-      : null;
+    if (!value || typeof value !== 'object' || !('state' in value)) return null;
+    // Answers stored twice could not be read before, so one that names no request can be older than the request that
+    // waits now. It counts as missing and the purge is asked for again. A preview erases nothing: it stays readable.
+    const twice = typeof raw === 'string' && typeof JSON.parse(raw) === 'string';
+    if (twice && !('requestedAt' in value) && value.state !== 'dryRun')
+      return null;
+    return value as PurgeResult;
   } catch {
     return null;
   }

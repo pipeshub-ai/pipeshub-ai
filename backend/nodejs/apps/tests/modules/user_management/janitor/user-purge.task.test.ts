@@ -234,6 +234,16 @@ describe('userPurge janitor task', () => {
     expect(w.kv.has(key)).to.equal(false);
   });
 
+  it('an answer stored encoded twice that names no request does not complete the request that waits', async () => {
+    const w = world();
+    await w.task.runBatch(ctx());
+    w.kv.set(key, JSON.stringify(JSON.stringify({ state: 'done', counts: {} })));
+    expect((await w.task.runBatch(ctx())).deleted).to.equal(0);
+    expect(w.calls).to.not.include('hardDelete');
+    w.kv.set(key, JSON.stringify({ state: 'done', counts: {} }));
+    expect((await w.task.runBatch(ctx())).deleted, 'the control: stored once, it counts').to.equal(1);
+  });
+
   it('an answer that is not JSON counts as no answer', async () => {
     const w = world();
     await w.task.runBatch(ctx());
