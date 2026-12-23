@@ -2,13 +2,14 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import winston from 'winston'
+import { EventEmitter } from 'node:events'
 import { AxiosError } from 'axios'
 import { Logger, formatTextValue } from '../../../src/libs/services/logger.service'
 import * as seam from '../../../src/libs/services/structured-logging'
 import { bindLogContext, runWithRequestContext, setContextIdentity } from '../../../src/libs/context/request-context'
 import { NotFoundError } from '../../../src/libs/errors/http.errors'
 import { PgError } from '../../../src/libs/db/errors'
-import { mochaHooks } from '../../helpers/logger-isolation-global'
+import { mochaGlobalSetup, mochaHooks } from '../../helpers/logger-isolation-global'
 
 const MESSAGE = Symbol.for('message')
 const ORG = '64f0c0ffee0000000000000a'
@@ -138,6 +139,25 @@ describe('Logger: per-module service, error fields and log context', () => {
         /leaky\.test\.ts left a shared logger root at level "error"/,
       )
       expect(winstonRoot.level).to.equal(level)
+    })
+
+    it('in a serial run the isolation hook puts the level back when the leaking file ends, before the next file', () => {
+      const winstonRoot = (Logger.getInstance() as any).logger
+      const level = winstonRoot.level
+      const runner = Object.assign(new EventEmitter(), { isParallelMode: () => false }) as any
+      mochaGlobalSetup.call(runner)
+      const root = { root: true, suites: [] as any[] }
+      const [leakyA, leakyB, next] = ['leaky.test.ts', 'leaky.test.ts', 'next.test.ts'].map((file) => ({ file, parent: root }))
+      root.suites.push(leakyA, leakyB, next)
+      runner.emit('suite', leakyA)
+      Logger.getInstance({ service: 'test', level: 'error' })
+      runner.emit('suite end', leakyA)
+      expect(winstonRoot.level).to.equal('error')
+      runner.emit('suite end', leakyB)
+      expect(winstonRoot.level).to.equal(level)
+      expect(() => mochaHooks.afterAll.call(fileEnd('next.test.ts'))).to.throw(
+        /^leaky\.test\.ts left a shared logger root at level "error"[^\n]*$/,
+      )
     })
 
     it('the isolation hook passes a file that puts the level back', () => {

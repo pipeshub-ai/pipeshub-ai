@@ -11,7 +11,8 @@
  * holding that root. Left changed, it drops later files' lines; and once a later file replaces the root, a module that kept
  * the old one (`ErrorMiddleware`'s logger) stays at that level out of reach of a test that raises the new root's. A root
  * that was current when a file started or ended must be at the run's level when the file ends; one that is not is named,
- * put back, and fails the run the same way.
+ * put back, and fails the run the same way. A parallel worker runs root `afterAll` after each file; a serial run runs it
+ * once, at its end, so there `mochaGlobalSetup` checks at each file's last top-level suite end instead.
  */
 import path from 'node:path';
 
@@ -43,6 +44,33 @@ const fileOf = (ctx?: Mocha.Context): string => {
   return files.size === 1 ? String([...files][0]) : 'a test file of this run';
 };
 
+const checkLevels = (file: string): void => {
+  noteCurrentRoot();
+  for (const winstonRoot of sharedRoots) {
+    if (runLevel === undefined || winstonRoot.level === runLevel) continue;
+    offenders.push(
+      `${file} left a shared logger root at level "${winstonRoot.level}" (the run's is "${runLevel}"); ` +
+        'put the level back in an after hook, or capture lines with captureLogRecords instead of raising the level',
+    );
+    winstonRoot.level = runLevel;
+  }
+};
+
+// Runs in the main process only (workers skip global fixtures), with the runner as `this`.
+export function mochaGlobalSetup(this: Mocha.Runner): void {
+  if (this.isParallelMode()) return;
+  this.on('suite', (suite: Mocha.Suite) => {
+    if (suite.parent?.root) noteCurrentRoot();
+  });
+  // Emitted after the suite's own `after` hooks, so a leak from a describe-level `after()` is caught too.
+  this.on('suite end', (suite: Mocha.Suite) => {
+    const siblings = suite.parent?.root ? suite.parent.suites : undefined;
+    if (siblings && siblings[siblings.indexOf(suite) + 1]?.file !== suite.file) {
+      checkLevels(suite.file ?? 'a test file of this run');
+    }
+  });
+}
+
 export const mochaHooks = {
   beforeAll(): void {
     noteCurrentRoot();
@@ -68,15 +96,7 @@ export const mochaHooks = {
     }
   },
   afterAll(this: Mocha.Context): void {
-    noteCurrentRoot();
-    for (const winstonRoot of sharedRoots) {
-      if (runLevel === undefined || winstonRoot.level === runLevel) continue;
-      offenders.push(
-        `${fileOf(this)} left a shared logger root at level "${winstonRoot.level}" (the run's is "${runLevel}"); ` +
-          'put the level back in an after hook, or capture lines with captureLogRecords instead of raising the level',
-      );
-      winstonRoot.level = runLevel;
-    }
+    checkLevels(fileOf(this));
     if (offenders.length === 0) return;
     throw new Error(offenders.splice(0).join('\n'));
   },
