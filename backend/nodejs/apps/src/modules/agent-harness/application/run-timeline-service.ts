@@ -4,7 +4,8 @@ import {
   jobGoalChanges,
 } from '../projection/job-brief-history';
 import { HarnessNotFoundError } from '../domain/errors';
-import { HarnessRun } from '../domain/execution';
+import { withTimeout } from '../../../libs/services/cache/fail-fast-cache';
+import { HarnessRun, TERMINAL_RUN_STATUSES } from '../domain/execution';
 import { Followup } from '../domain/followups';
 import { RecalledMemoryView, recalledMemoryView } from '../domain/memory';
 import { JournalEvent } from '../domain/journal';
@@ -25,6 +26,7 @@ import {
   Timeline,
 } from '../projection/timeline';
 import { buildParts, finalAnswer, MessagePart } from '../projection/transcript';
+import { CitationAccess } from '../projection/citation-access';
 import {
   answerCitations,
   type RunAnswerView,
@@ -136,6 +138,12 @@ export interface RunTimelineView {
    */
   answer?: RunAnswerView;
 }
+
+/**
+ * How long the timeline of a run still going waits for the check of what it read: a chat that is opened again reads it
+ * before it follows the run on.
+ */
+export const LIVE_CHECK_WAIT_MS = 2000;
 
 const ENDED: ReadonlySet<string> = new Set([
   'completed',
@@ -389,7 +397,7 @@ export class RunTimelineService {
         read.push(...(cited as unknown[]));
       }
     }
-    const access = await this.citations.decide(
+    const check = this.citations.decide(
       {
         authorization,
         orgId: run.orgId,
@@ -399,6 +407,11 @@ export class RunTimelineService {
       },
       ownerSources(read),
     );
+    const access = TERMINAL_RUN_STATUSES.has(run.status)
+      ? await check
+      : await withTimeout(check, LIVE_CHECK_WAIT_MS).catch(() =>
+          CitationAccess.denyRecords(true),
+        );
     return new OwnerRecords(access, reads);
   }
 

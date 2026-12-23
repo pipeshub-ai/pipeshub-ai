@@ -13,7 +13,7 @@ import {
 import { RunActivityService } from '../../../../src/modules/agent-harness/application/run-activity-service';
 import { RunFollowupsService } from '../../../../src/modules/agent-harness/application/run-followups-service';
 import { RunListService } from '../../../../src/modules/agent-harness/application/run-lists';
-import { RunTimelineService } from '../../../../src/modules/agent-harness/application/run-timeline-service';
+import { LIVE_CHECK_WAIT_MS, RunTimelineService } from '../../../../src/modules/agent-harness/application/run-timeline-service';
 import { SharedCitationService } from '../../../../src/modules/agent-harness/application/shared-citations';
 import { InMemoryRecordReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-record-access';
 import { HarnessNotFoundError } from '../../../../src/modules/agent-harness/domain/errors';
@@ -190,8 +190,13 @@ describe("a finished run's views follow the answer its actor's chat shows", () =
     },
     journals: { resolve: async (all: ActivityJournal['events']) => all } as never,
   });
-  const timeline = (hidden: boolean, readable: string[] = [], status = 'completed', failWith?: 'unavailable') => {
-    const records = new InMemoryRecordReadAccess();
+  const timeline = (
+    hidden: boolean,
+    readable: string[] = [],
+    status = 'completed',
+    failWith?: 'unavailable',
+    records = new InMemoryRecordReadAccess(),
+  ) => {
     if (failWith !== undefined) records.failWith = failWith;
     for (const id of readable) records.grant('Bearer owner', id);
     return new RunTimelineService({
@@ -224,6 +229,23 @@ describe("a finished run's views follow the answer its actor's chat shows", () =
       }
     });
   }
+
+  it("a running run's timeline does not wait for a check that hangs: it answers as when the check can't be made", async () => {
+    const failed = await timeline(false, ['rec-1'], 'running', 'unavailable');
+    const clock = sinon.useFakeTimers();
+    const hanging = new InMemoryRecordReadAccess();
+    sinon.stub(hanging, 'decide').returns(new Promise(() => undefined));
+    const reading = timeline(false, ['rec-1'], 'running', undefined, hanging);
+    await clock.tickAsync(LIVE_CHECK_WAIT_MS);
+    expect(await Promise.race([reading, Promise.resolve('still waiting')])).to.deep.equal(failed);
+    expect(clock.countTimers()).to.equal(0);
+
+    // One that has ended waits for its check, as before.
+    let ended = false;
+    void timeline(false, ['rec-1'], 'completed', undefined, hanging).then(() => (ended = true));
+    await clock.tickAsync(LIVE_CHECK_WAIT_MS * 2);
+    expect(ended).to.equal(false);
+  });
 
   it('its steps and command logs are not found once hidden', async () => {
     const service = new RunActivityService({
