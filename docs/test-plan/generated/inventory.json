@@ -10146,6 +10146,11 @@
      ]
     },
     {
+     "path": "backend/python/tests/unit/harness/sandbox_broker/test_docker_erase_fresh_daemon.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/sandbox_broker/test_docker_networks.py",
      "level": "unit",
      "markers": []
