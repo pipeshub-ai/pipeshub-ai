@@ -212,7 +212,10 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
     }
   }
 
-  async deleteRevokedAccessForUser(orgId: string, userId: string): Promise<number> {
+  async deleteRevokedAccessForUser(
+    orgId: string,
+    userId: string,
+  ): Promise<number> {
     const { deletedCount } = await OAuthAccessToken.deleteMany({
       orgId: { $eq: oid(orgId) },
       userId: { $eq: oid(userId) },

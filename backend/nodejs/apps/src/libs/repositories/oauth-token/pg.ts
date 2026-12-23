@@ -553,7 +553,10 @@ export class PgOAuthTokenRepository
     });
   }
 
-  async deleteRevokedAccessForUser(orgId: string, userId: string): Promise<number> {
+  async deleteRevokedAccessForUser(
+    orgId: string,
+    userId: string,
+  ): Promise<number> {
     const org = id24(orgId);
     const u = id24(userId);
     if (!org || !u) return 0;
