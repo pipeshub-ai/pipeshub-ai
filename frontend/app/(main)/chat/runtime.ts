@@ -37,7 +37,7 @@ import {
   type StreamChatRequest,
   type ToolApprovalAnswer,
 } from './types';
-import { hasAnyFilter } from './utils/tree-selection';
+import { hasAnyFilter, openSources } from './utils/tree-selection';
 import { withMentionedIds } from './utils/node-mentions';
 import {
   composerFiltersOffered,
@@ -79,6 +79,7 @@ import type { HistoryLoadOptions, RowCustom } from './chat-extension';
 import { parseUnavailableTools } from './unavailable-tools';
 import { ANSWER_FAILED } from './stream-error';
 import { resendScope } from './utils/restore-applied-filters';
+import { getCurrentUserId } from './utils/current-user-id';
 
 /** Non-empty query required by the chat API when the user sends attachments only (matches Slack bot). */
 export const ATTACHMENT_ONLY_STREAM_QUERY = 'See below attached file(s).';
@@ -320,11 +321,13 @@ export function buildStreamChatRequestForSlot(
     isAgent && knowledgeScope === null ? knowledgeDefaults : knowledgeScope;
 
   const isWebSearch = currentState.settings.queryMode === 'web-search' && !isUniversalAgentMode;
-  const resolvedScopedKnowledge = isAgent
+  const scopedKnowledge = isAgent
     ? resolvedAgentKnowledge
     : projectScope && !isWebSearch
       ? (currentState.projectKnowledgeScope ?? projectScope.knowledgeDefaults)
       : null;
+  // The composer lists the project's sources the person can't open; a question never carries their stand-ins.
+  const resolvedScopedKnowledge = scopedKnowledge && openSources(scopedKnowledge);
 
   const chatFilters: ChatKnowledgeFilters = resolvedScopedKnowledge
     ? {
@@ -392,7 +395,7 @@ export function buildStreamChatRequestForSlot(
     Boolean(projectScope) &&
     !isWebSearch &&
     mentionIds.size === 0 &&
-    (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(projectPick)));
+    (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(openSources(projectPick))));
   const buildAppliedFilterNodes = (ids: string[]): AppliedFilterNode[] =>
     ids
       .filter((id) => id.trim().length > 0)
@@ -1004,8 +1007,10 @@ export function loadHistoricalMessages(
         lastUnansweredCard = askCard;
       }
 
-      // Each rating is appended to `feedback`, so the last entry is the one the user chose.
-      const feedbackHistory = (msg.feedback as Array<{ isHelpful?: boolean }> | undefined) ?? [];
+      // Each rating is appended to `feedback`, so the last entry is the one the user chose. Everyone who can read a
+      // shared chat may rate its answers: only this person's own rating counts (an entry without a name is theirs).
+      const feedbackHistory = ((msg.feedback as Array<{ isHelpful?: boolean; feedbackProvider?: string }> | undefined) ?? [])
+        .filter((entry) => !entry.feedbackProvider || entry.feedbackProvider === getCurrentUserId());
       const feedbackEntry = feedbackHistory[feedbackHistory.length - 1];
       const feedbackInfo = feedbackEntry?.isHelpful === true
         ? { value: 'like' as const }
@@ -1294,7 +1299,7 @@ export function loadHistoricalMessages(
       metadata: {
         custom: {
           createdAt: msg.createdAt,
-          ...(msg.appliedFilters ? { appliedFilters: msg.appliedFilters } : {}),
+          ...(msg.appliedFilters ? { appliedFilters: openSources(msg.appliedFilters) } : {}),
           ...(msg.withheldSources?.length ? { withheldSources: msg.withheldSources } : {}),
           ...(msg.attachments?.length ? { attachments: msg.attachments } : {}),
           ...(sentCommand ? { command: sentCommand } : {}),

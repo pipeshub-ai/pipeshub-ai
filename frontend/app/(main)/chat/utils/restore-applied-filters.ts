@@ -1,4 +1,5 @@
 import { useChatStore } from '@/chat/store';
+import { isHiddenSource } from '@/chat/project-types';
 import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters, CollectionMeta } from '@/chat/types';
 import { BELOW_APP_KEYS, bucketFor, SELECTION_KEYS } from '@/chat/utils/tree-selection';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
@@ -12,17 +13,20 @@ const LEGACY_COLLECTIONS_APP_PREFIX = 'knowledgeBase_';
 
 // Someone a chat was shared with gets a node they cannot read as
 // `{ redacted, reason, name }`, with no id: there is nothing to select again.
-const hasId = (node: AppliedFilterNode | null | undefined): node is AppliedFilterNode =>
-  typeof node?.id === 'string' && node.id !== '';
+// Nor is there in a source that was deleted since.
+const selectable = (node: AppliedFilterNode | null | undefined): node is AppliedFilterNode =>
+  typeof node?.id === 'string' && node.id !== '' && node.deleted !== true;
 
 // A source the question named with @ scoped that question only: it was never part of the chat's selection.
-const selected = (nodes: AppliedFilterNode[]): AppliedFilterNode[] => nodes.filter((node) => node.mentioned !== true);
+const selected = (nodes: AppliedFilterNode[]): AppliedFilterNode[] =>
+  // Nor is there anything to select in the stand-in of a source the person can't open.
+  nodes.filter((node) => node.mentioned !== true && !isHiddenSource(node.id));
 
 function restorable(applied: AppliedFilters): AppliedFilters {
   const kept = { ...applied };
   for (const bucket of BUCKETS) {
     const nodes = applied[bucket];
-    if (nodes) kept[bucket] = selected(nodes.filter(hasId));
+    if (nodes) kept[bucket] = selected(nodes.filter(selectable));
   }
   return {
     ...kept,

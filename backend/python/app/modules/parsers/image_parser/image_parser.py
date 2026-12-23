@@ -11,6 +11,7 @@ from app.utils.image_utils import (
     INDEX_RECORD_IMAGE_BYTES,
     fit_image_for_index,
     get_extension_from_mimetype,
+    see_through_to_white_png,
 )
 from app.utils.public_http import (
     PublicFetchError,
@@ -75,7 +76,11 @@ class ImageParser:
                     details={"error": str(e)},
                 ) from e
         else:
-            base64_image = f"data:image/{extension};base64,{base64_encoded_content}"
+            on_white = see_through_to_white_png(image_content)
+            if on_white is not None:
+                base64_image = f"data:image/png;base64,{base64.b64encode(on_white).decode('ascii')}"
+            else:
+                base64_image = f"data:image/{extension};base64,{base64_encoded_content}"
 
         self.logger.debug(f"Base64 image: {base64_image[:100]}")
 

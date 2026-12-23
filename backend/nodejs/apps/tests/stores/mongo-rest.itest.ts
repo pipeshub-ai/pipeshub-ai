@@ -121,11 +121,12 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
   describe('organisation create on a failed write', () => {
     const orgs = new MongoOrgRepository();
     const uow = new MongoUnitOfWork(rsAvailable);
-    const create = (ids: { orgId: string; adminUserId: string }) =>
+    const create = (ids: { orgId: string; adminUserId: string }, onlyOrg = false) =>
       uow.run((tx) =>
         orgs.createWithAdmin(
           {
             ids,
+            onlyOrg,
             org: { registeredName: 'Lost', domain: 'lost.example.com', contactEmail: `${randomUUID()}@lost.example.com`, accountType: 'business' },
             admin: { fullName: 'Lost', email: `${randomUUID()}@lost.example.com` },
             passwordHash: 'hash-value',
@@ -155,6 +156,31 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
       await create(ids).catch((e: Error) => (message = e.message));
       expect(message).to.equal('reply lost');
       expect(await leftOf(ids)).to.deep.equal(none);
+    });
+
+    it('of several creations of the only organisation at the same moment, never more than one succeeds', async () => {
+      const live = (await Org.find({ isDeleted: { $ne: true } }, { _id: 1 }).lean()).map((o) => o._id);
+      await Org.updateMany({ _id: { $in: live } }, { $set: { isDeleted: true } });
+      try {
+        const ids = [0, 1, 2].map(() => orgs.allocateIds());
+        const made = await Promise.allSettled(ids.map((i) => create(i, true)));
+        const won = made.filter((m) => m.status === 'fulfilled').length;
+        // On a single server nothing holds the others back, so they may all be refused; then the next one goes through.
+        if (rsAvailable) expect(won).to.equal(1);
+        expect(won).to.be.at.most(1);
+        for (const [i, m] of made.entries()) {
+          if (m.status === 'fulfilled') continue;
+          expect((m.reason as Error).message).to.equal('There is already an organization');
+          expect(await leftOf(ids[i]!)).to.deep.equal(none);
+        }
+        expect(await orgs.countLive()).to.equal(won);
+        if (won === 0) await create(orgs.allocateIds(), true);
+        const late = await create(orgs.allocateIds(), true).catch((e: Error) => e);
+        expect((late as Error).message).to.equal('There is already an organization');
+        expect(await orgs.countLive()).to.equal(1);
+      } finally {
+        await Org.updateMany({ _id: { $in: live } }, { $set: { isDeleted: false } });
+      }
     });
 
     // The driver can reject a write the server still applies later, after the cleanup ran: that write must not make the

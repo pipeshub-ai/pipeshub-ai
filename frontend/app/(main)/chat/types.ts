@@ -13,6 +13,7 @@ import type {
   NotApprovableReason,
   RuleLayer,
 } from '@/lib/contracts/harness/generated/core/enums';
+import { openSources } from './utils/tree-selection';
 import type { TurnGatesRequest } from './run-gates';
 import type { ResolvedRunConfig } from '@/lib/contracts/control-plane/generated/resolved-run-config';
 import type { RepoActivity } from './repository-steps';
@@ -410,6 +411,8 @@ export interface AppliedFilterNode {
    * An empty name without this flag means the check could not answer.
    */
   unavailable?: boolean;
+  /** The source was deleted since the question was asked. */
+  deleted?: boolean;
 }
 
 export interface AppliedFilters {
@@ -436,8 +439,9 @@ export interface AppliedPeopleClause {
   labels: string[];
 }
 
-/** Shallow copy for stream/search payloads (keeps a stable object shape for callers). */
-export function buildAssistantApiFilters(filters: ChatKnowledgeFilters): ChatKnowledgeFilters {
+/** Shallow copy for stream/search payloads (keeps a stable object shape for callers), of what can be searched. */
+export function buildAssistantApiFilters(selection: ChatKnowledgeFilters): ChatKnowledgeFilters {
+  const filters = openSources(selection);
   return {
     apps: [...(filters.apps ?? [])],
     kb: [...(filters.kb ?? [])],
@@ -1815,6 +1819,7 @@ export interface MessagePart {
    * `TEXT_MESSAGE_END` alone does NOT settle the part — at that point it's
    * still ambiguous whether narration (tool call/reasoning follows) or the
    * final answer (`RUN_FINISHED` follows) is next.
+   * A `reasoning` part is `settled` at `REASONING_MESSAGE_END`.
    */
   settled?: boolean;
 }

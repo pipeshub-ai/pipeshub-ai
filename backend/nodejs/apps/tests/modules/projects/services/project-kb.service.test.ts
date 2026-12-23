@@ -8,6 +8,7 @@ import {
 } from '../../../../src/modules/projects/services/project-kb.service';
 import { Logger } from '../../../../src/libs/services/logger.service';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
+import { getProjectRepository } from '../../../../src/libs/repositories/project';
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils';
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum';
 import {
@@ -242,7 +243,7 @@ describe('ProjectKnowledgeBaseService', () => {
     });
 
     it(
-      'grants the caller as WRITER even when their member row is viewer',
+      'keeps a direct viewer who opens first at READER, whatever a team gives them',
       async () => {
       const viewerCaller = userMember('viewer');
       const otherViewer = userMember('viewer');
@@ -263,7 +264,6 @@ describe('ProjectKnowledgeBaseService', () => {
         HEADERS,
         ORG_ID,
         PROJECT_ID,
-        viewerCaller.id,
       );
 
       expect(bodiesSentTo(exec, `${KB_URL}/`, HttpMethod.POST)).to.deep.equal([
@@ -271,8 +271,7 @@ describe('ProjectKnowledgeBaseService', () => {
           name: `project:${PROJECT_ID}`,
           isHidden: true,
           ownerUserId: OWNER_ID,
-          writerUserIds: [viewerCaller.id],
-          readerUserIds: [otherViewer.id],
+          readerUserIds: [viewerCaller.id, otherViewer.id],
         },
       ]);
     });
@@ -797,6 +796,76 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER', 'first-opener': 'OWNER' });
       await sync();
       expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
+    });
+
+    describe('reconcileOwnedOnce', () => {
+      const check = (orgId: string) =>
+        ProjectKnowledgeBaseService.reconcileOwnedOnce(appConfig, HEADERS, orgId, OWNER_ID);
+      const reads = () => exec.getCalls().filter((c) => c.args[1] === HttpMethod.GET).length;
+      const stubProjects = () =>
+        sinon.stub(getProjectRepository(), 'list').callsFake(async (_org, _user, q) => ({
+          rows: q.skip === 0 ? [makeProject()] : [stored],
+          total: 101,
+        }));
+
+      beforeEach(() => {
+        users.set('outsider', 'WRITER');
+        teams.add('team-x').add(ALL);
+      });
+
+      it('takes a person, a team and the organization off a private project, once for all projects of the owner', async () => {
+        const list = stubProjects();
+
+        await check('org-listed');
+
+        expect(state()).to.deep.equal({ users: { [OWNER_ID]: 'OWNER' }, teams: [] });
+        expect(list.getCalls().map((c) => c.args[2].skip)).to.deep.equal([0, 100]);
+        expect(list.firstCall.args.slice(0, 2)).to.deep.equal(['org-listed', OWNER_ID]);
+        expect(list.firstCall.args[2]).to.include({ scope: 'mine', includeArchived: true });
+        await check('org-listed');
+        expect(list.callCount, 'not asked again').to.equal(2);
+      });
+
+      for (const status of [403, 503]) {
+        it(`tries again at the next list after a ${status}`, async () => {
+          stubProjects();
+          let refusing = true;
+          exec.withArgs(permissionsUrl(KB), HttpMethod.DELETE).callsFake(async (_uri, _method, _headers, body: any) => {
+            if (refusing) return respond(status);
+            body.userIds.forEach((id: string) => users.delete(id));
+            body.teamIds.forEach((id: string) => teams.delete(id));
+            return respond(200);
+          });
+
+          await check(`org-${status}`);
+
+          expect(state().teams).to.deep.equal([ALL, 'team-x'].sort());
+          refusing = false;
+          await check(`org-${status}`);
+          expect(state()).to.deep.equal({ users: { [OWNER_ID]: 'OWNER' }, teams: [] });
+          const asked = reads();
+          await check(`org-${status}`);
+          expect(reads()).to.equal(asked);
+        });
+      }
+
+      it('one project that is refused does not hold up the next one', async () => {
+        const other = '507f1f77bcf86cd799439099';
+        sinon.stub(getProjectRepository(), 'list').resolves({
+          rows: [project({ _id: other }), stored], total: 2,
+        });
+        exec.onFirstCall().resolves(respond(403));
+
+        await check('org-two');
+
+        expect(state()).to.deep.equal({ users: { [OWNER_ID]: 'OWNER' }, teams: [] });
+      });
+
+      it('does not throw when the projects cannot be listed', async () => {
+        sinon.stub(getProjectRepository(), 'list').rejects(new Error('down'));
+        await check('org-down');
+        expect(exec.called).to.equal(false);
+      });
     });
 
     describe('closeToRemovedMember', () => {

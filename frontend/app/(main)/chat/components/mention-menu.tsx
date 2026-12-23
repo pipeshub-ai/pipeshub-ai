@@ -907,7 +907,7 @@ function RetryButton({
         padding: minSize ? '0 var(--space-2)' : '0 2px',
         // A button does not take the page's font by itself.
         fontFamily: 'inherit',
-        fontSize: 13,
+        fontSize: 14,
         cursor: 'pointer',
         color: 'var(--accent-11)',
         flexShrink: 0,

@@ -18,6 +18,9 @@ export const PROJECT_ID_UNASSIGNED = 'unassigned';
  */
 export const HIDDEN_NODE_TYPE = 'hidden';
 
+/** Whether a source id is such a stand-in. It names nothing to search or look up, so it is never sent as an id. */
+export const isHiddenSource = (id: string): boolean => id.startsWith('hidden-');
+
 /** Whether a project's tool is a stand-in: one that is not among the person's own, sent without its name. */
 export const isHiddenTool = (tool: string): boolean => tool.startsWith('hidden-');
 

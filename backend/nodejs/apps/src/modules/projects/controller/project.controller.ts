@@ -233,6 +233,13 @@ export const listProjects =
         },
         callerTeamIds,
       );
+      // In the background: it never throws, and the list must not wait for it.
+      void ProjectKnowledgeBaseService.reconcileOwnedOnce(
+        appConfig,
+        req.headers as Record<string, string>,
+        orgId,
+        userId,
+      );
       res.status(200).json({
         projects: await shownProjects(appConfig, req, orgId, projects),
         pagination: {
@@ -262,6 +269,15 @@ export const getProjectById =
         'viewer',
         callerTeamIds,
       );
+      // The Files area opens with the project. In the background: the owner must
+      // not wait for it, and a failure is logged there.
+      if (role === 'owner') {
+        void ProjectKnowledgeBaseService.syncMemberPermissions(
+          appConfig,
+          req.headers as Record<string, string>,
+          project,
+        ).catch(() => undefined);
+      }
       res.status(200).json({
         project: await shownProject(appConfig, req, orgId, project, role),
       });

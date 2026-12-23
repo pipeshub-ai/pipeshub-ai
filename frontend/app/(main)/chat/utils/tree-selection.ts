@@ -1,4 +1,5 @@
 import type { ChatKnowledgeFilters } from '@/chat/types';
+import { isHiddenSource } from '@/chat/project-types';
 
 /** The filter key a node is sent under. */
 export type SelectionBucket = 'apps' | 'recordGroups' | 'records';
@@ -51,6 +52,25 @@ export function hasAnyFilter(
   filters: Partial<Record<(typeof BUCKETS)[number], readonly unknown[]>> | null | undefined
 ): boolean {
   return BUCKETS.some((bucket) => (filters?.[bucket]?.length ?? 0) > 0);
+}
+
+/**
+ * A selection as it can be searched: without the stand-ins of the project sources the person can't open. The composer
+ * keeps those, so they can be seen and taken off; a request, a search and a stored question never carry one. Takes
+ * chat filters and the stored `appliedFilters` of a message; the same object when there is nothing to leave out.
+ */
+export function openSources<T extends Partial<Record<(typeof BUCKETS)[number], readonly unknown[]>>>(filters: T): T {
+  const hidden = (item: unknown): boolean => {
+    const id = typeof item === 'string' ? item : (item as { id?: unknown } | null)?.id;
+    return typeof id === 'string' && isHiddenSource(id);
+  };
+  if (!BUCKETS.some((bucket) => filters[bucket]?.some(hidden))) return filters;
+  const next: Partial<Record<(typeof BUCKETS)[number], readonly unknown[]>> = { ...filters };
+  for (const bucket of BUCKETS) {
+    const items = filters[bucket];
+    if (items) next[bucket] = items.filter((item) => !hidden(item));
+  }
+  return next as T;
 }
 
 export function checkStateOf(

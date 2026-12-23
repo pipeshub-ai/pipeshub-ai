@@ -12,7 +12,7 @@ import { KB_MIN_SEARCH_QUERY_LENGTH } from '@/app/(main)/knowledge-base/utils';
 import type { KnowledgeHubNode, NodeType } from '@/app/(main)/knowledge-base/types';
 import { KbNodeNameIcon } from '@/app/(main)/knowledge-base/utils/kb-node-name-icon';
 import { useChatStore } from '@/chat/store';
-import { HIDDEN_NODE_TYPE } from '@/chat/project-types';
+import { HIDDEN_NODE_TYPE, isHiddenSource } from '@/chat/project-types';
 import type { ChatKnowledgeFilters, CollectionMeta } from '@/chat/types';
 import { BELOW_APP_KEYS, bucketFor, checkStateOf, selectedIds, toggleNode } from '@/chat/utils/tree-selection';
 import { useRecordPickLockOf } from '@/chat/utils/record-pick-lock-of';
@@ -597,7 +597,7 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): N
   // outside React, and a key read from it during a render React throws away would never change again.
   const unplaced = nodes
     // A stand-in for a source you can't open names nothing to look up.
-    .filter(({ id, nodeType }) => nodeType !== HIDDEN_NODE_TYPE && metaCache[id]?.nodeType !== HIDDEN_NODE_TYPE)
+    .filter(({ id, nodeType }) => !isHiddenSource(id) && nodeType !== HIDDEN_NODE_TYPE && metaCache[id]?.nodeType !== HIDDEN_NODE_TYPE)
     // Your own refusal (unavailable, no place) does not answer for another viewer.
     .filter(({ id }) => !metaCache[id]?.ancestorIds || (viewer && metaCache[id]?.unavailable))
     .map(({ id, nodeType }) => `${id}:${nodeType}`)

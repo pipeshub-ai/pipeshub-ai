@@ -2,11 +2,10 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { Box, Button, Callout, DropdownMenu, Flex, Text } from '@radix-ui/themes';
+import { Box, Button, Callout, DropdownMenu, Flex, IconButton, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { UserAvatar } from '@/app/components/ui/user-avatar';
 import { ShareSidebar } from '@/app/components/share';
@@ -44,6 +43,7 @@ import { AboutCard } from './about-card';
 import { ProjectSharingSettings } from './project-sharing-settings';
 import { createSerialSaver } from '../utils/serial-saver';
 import { hasDirectMembership } from '../utils/membership';
+import { SettingsPageSkeleton } from '@/app/components/data-display/page-skeletons';
 
 interface ProjectWorkspaceRedesignedProps {
   projectId: string;
@@ -54,11 +54,10 @@ type SuggestionKey = 'summarise' | 'plan' | 'instructions';
 function SuggestionPill({ icon, label, onClick }: { icon: string; label: string; onClick: () => void }) {
   return (
     <Button
-      variant="soft"
+      variant="surface"
       color="gray"
       size="2"
       onClick={onClick}
-      style={{ border: '1px solid var(--olive-3)', borderRadius: 'var(--radius-2)', background: 'var(--olive-2)' }}
     >
       <Flex align="center" gap="2">
         <MaterialIcon name={icon} size={14} color="var(--slate-11)" />
@@ -146,17 +145,21 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   const removedSourcesRef = useRef(new Set<string>());
   /** The same for tools that are not the person's own. */
   const removedToolsRef = useRef(new Set<string>());
-  /** Edits made so far, so a reload can tell a list the person changed while it was on its way. */
-  const editsRef = useRef({ tools: 0, scope: 0 });
+  /** Edits and finished saves so far, so a reload can tell that a list has changed here since it was asked for. */
+  const changesRef = useRef({ tools: 0, scope: 0 });
+  /** Whether a save of the list is under way: what a reload answers may be from before it. */
+  const savingRef = useRef({ tools: false, scope: false });
+  /** Reloads asked for so far, and the newest one shown. */
+  const reloadsRef = useRef({ asked: 0, shown: 0 });
 
-  /** Shows `detail` as saved. A list in `edited` is left to its own save: the person changed it after `detail` was asked for. */
+  /** Shows `detail` as saved. A list in `changed` stays as it is here: it is newer than `detail`. */
   const showDetail = useCallback(
-    (detail: ProjectDetail, edited: { tools?: boolean; scope?: boolean } = {}) => {
-      if (!edited.tools) {
+    (detail: ProjectDetail, changed: { tools?: boolean; scope?: boolean } = {}) => {
+      if (!changed.tools) {
         toolsRef.current = detail.tools ?? [];
         confirmedToolsRef.current = detail.tools ?? [];
       }
-      if (!edited.scope) {
+      if (!changed.scope) {
         const scope: ScopePatch = {
           knowledgeScope: detail.knowledgeScope ?? { apps: [], kb: [] },
           appliedFilters: detail.appliedFilters ?? { apps: [], kb: [] },
@@ -166,8 +169,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       }
       setProject({
         ...detail,
-        ...(edited.tools && { tools: toolsRef.current }),
-        ...(edited.scope && scopeRef.current),
+        ...(changed.tools && { tools: toolsRef.current }),
+        ...(changed.scope && scopeRef.current),
       });
     },
     [setProject],
@@ -178,12 +181,14 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
     async (error: unknown) => {
       // 503: the access check, or a server that stopped answering, may have changed what a source or tool here is sent as.
       if (!isProcessedError(error) || ![409, 503].includes(error.statusCode ?? 0)) return;
-      const before = { ...editsRef.current };
+      const before = { ...changesRef.current };
+      const reload = ++reloadsRef.current.asked;
       const detail = await ProjectApi.get(projectId, { suppressErrorToast: true }).catch(() => null);
-      if (!detail) return;
+      if (!detail || reload < reloadsRef.current.shown) return;
+      reloadsRef.current.shown = reload;
       showDetail(detail, {
-        tools: editsRef.current.tools !== before.tools,
-        scope: editsRef.current.scope !== before.scope,
+        tools: savingRef.current.tools || changesRef.current.tools !== before.tools,
+        scope: savingRef.current.scope || changesRef.current.scope !== before.scope,
       });
     },
     [projectId, showDetail],
@@ -292,10 +297,14 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       createSerialSaver<ScopePatch, ProjectDetail>({
         save: async (patch) => {
           const removeSources = [...removedSourcesRef.current];
+          savingRef.current.scope = true;
           const updated = await ProjectApi.update(projectId, {
             ...patch,
             ...(removeSources.length > 0 && { removeSources }),
+          }).finally(() => {
+            savingRef.current.scope = false;
           });
+          changesRef.current.scope += 1;
           for (const id of removeSources) removedSourcesRef.current.delete(id);
           confirmedScopeRef.current = {
             knowledgeScope: updated.knowledgeScope ?? { apps: [], kb: [] },
@@ -352,7 +361,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
 
   const handleScopeChange = useCallback(
     (patch: ScopePatch) => {
-      editsRef.current.scope += 1;
+      changesRef.current.scope += 1;
       const kept = new Set(patch.knowledgeScope.records);
       for (const id of kept) removedSourcesRef.current.delete(id);
       for (const node of scopeRef.current?.appliedFilters.records ?? []) {
@@ -381,10 +390,14 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       createSerialSaver<string[], ProjectDetail>({
         save: async (tools) => {
           const removeTools = [...removedToolsRef.current];
+          savingRef.current.tools = true;
           const updated = await ProjectApi.update(projectId, {
             tools,
             ...(removeTools.length > 0 && { removeTools }),
+          }).finally(() => {
+            savingRef.current.tools = false;
           });
+          changesRef.current.tools += 1;
           for (const tool of removeTools) removedToolsRef.current.delete(tool);
           confirmedToolsRef.current = updated.tools ?? [];
           return updated;
@@ -407,7 +420,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
 
   const handleToolsChange = useCallback(
     (update: (previous: string[]) => string[]) => {
-      editsRef.current.tools += 1;
+      changesRef.current.tools += 1;
       const next = update(toolsRef.current);
       for (const tool of toolsRef.current) {
         if (isHiddenTool(tool) && !next.includes(tool)) removedToolsRef.current.add(tool);
@@ -573,9 +586,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
 
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ width: '100%', padding: 'var(--space-8) 0' }}>
-        <LottieLoader autoplay loop style={{ width: 48, height: 48 }} />
-      </Flex>
+      <SettingsPageSkeleton />
     );
   }
 
@@ -599,7 +610,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   if (loadError || !project) {
     return (
       <Flex direction="column" align="center" style={{ width: '100%', padding: 'var(--space-6) 0' }}>
-        <Text size="2" style={{ color: '#ef4444' }}>
+        <Text size="2" style={{ color: 'var(--red-11)' }}>
           {t('chat.projects.workspace.failedToLoad')}
         </Text>
       </Flex>
@@ -654,25 +665,17 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
           )}
           <DropdownMenu.Root>
             <DropdownMenu.Trigger>
-              <button
+              <IconButton
                 type="button"
                 className="touch-hit"
+                variant="ghost"
+                color="gray"
+                size="2"
                 aria-label={t('projects.actionsLabel')}
-                style={{
-                  appearance: 'none',
-                  border: 'none',
-                  background: 'transparent',
-                  borderRadius: 'var(--radius-1)',
-                  padding: 4,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  ...touchTarget(!canHover),
-                }}
+                style={{ margin: 0, ...touchTarget(!canHover) }}
               >
                 <MaterialIcon name="more_horiz" size={20} color="var(--slate-11)" />
-              </button>
+              </IconButton>
             </DropdownMenu.Trigger>
             <DropdownMenu.Content align="end">
               {isOwner && isMobile && (
@@ -709,7 +712,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
               )}
             </DropdownMenu.Content>
           </DropdownMenu.Root>
-          <Link href="/workspace/profile/" aria-label={t('workspace.sidebar.nav.profile')} style={{ lineHeight: 0 }}>
+          <Link href="/workspace/profile/" aria-label={t('workspace.sidebar.nav.profile')} style={{ lineHeight: 0, textDecoration: 'none' }}>
             <UserAvatar
               fullName={profile?.fullName}
               firstName={profile?.firstName}
@@ -777,7 +780,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
               </Callout.Root>
             )}
             <Flex direction="column" gap="1" style={{ marginBottom: 'var(--space-5)' }}>
-              <Text size="6" weight="bold" style={{ color: 'var(--slate-12)' }}>
+              <Text as="p" size="6" weight="medium" style={{ color: 'var(--slate-12)' }}>
                 {t('chat.projects.workspace.heroTitle', { defaultValue: 'What should we work on?' })}
               </Text>
               <Text size="2" style={{ color: 'var(--slate-11)' }}>
@@ -805,7 +808,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
                     variant="ghost"
                     color="gray"
                     onClick={() => setEditOpen(true)}
-                    style={{ alignSelf: 'flex-start', margin: 'var(--space-2) 0 0' }}
+                    // Pulled out by its padding, so the icon starts under the heading's first letter
+                    style={{ alignSelf: 'flex-start', margin: 'var(--space-2) 0 0 calc(var(--space-2) * -1)' }}
                   >
                     <MaterialIcon name="add" size={14} />
                     {t('chat.projects.workspace.addDescription')}

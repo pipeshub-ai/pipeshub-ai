@@ -155,6 +155,7 @@ describe('project.controller', () => {
       stubNoTeamMemberships()
       const rows = [makeProjectDoc()]
       sinon.stub(ProjectService, 'list').resolves({ projects: rows as any, totalCount: 25 })
+      const reconcile = sinon.stub(ProjectKnowledgeBaseService, 'reconcileOwnedOnce').resolves()
 
       const req = createMockRequest({
         query: { page: 1, limit: 10, scope: 'mine', includeArchived: false },
@@ -170,6 +171,7 @@ describe('project.controller', () => {
       const body = res.json.firstCall.args[0]
       expect(body.projects).to.equal(rows)
       expect(body.pagination).to.deep.equal({ page: 1, limit: 10, totalCount: 25, totalPages: 3 })
+      expect(reconcile.firstCall.args.slice(2)).to.deep.equal([VALID_OID2, VALID_OID])
     })
 
     it('passes the exact archive filter and the guard list filter through to ProjectService.list', async () => {
@@ -253,6 +255,20 @@ describe('project.controller', () => {
       expect(body.project.role).to.equal('editor')
       expect(body.project.name).to.equal('Shared Project')
     })
+
+    for (const [role, calls] of [['owner', 1], ['editor', 0]] as const) {
+      it(`${calls ? 'brings' : 'does not bring'} the access to the files up to date when the ${role} opens the project`, async () => {
+        stubNoTeamMemberships()
+        sinon.stub(ProjectService, 'assertAccess').resolves({ role, project: makeProjectDoc({ linkedKnowledgeBaseId: 'kb-1' }) })
+        const syncStub = sinon.stub(ProjectKnowledgeBaseService, 'syncMemberPermissions').rejects(new Error('refused'))
+
+        await getProjectById(createMockAppConfig())(
+          createMockRequest({ params: { projectId: PROJECT_ID } }), createMockResponse(), createMockNext(),
+        )
+
+        expect(syncStub.callCount).to.equal(calls)
+      })
+    }
 
     it('forwards NotFoundError/ForbiddenError from assertAccess to next', async () => {
       stubNoTeamMemberships()
