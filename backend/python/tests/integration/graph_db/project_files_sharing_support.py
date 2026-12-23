@@ -36,7 +36,7 @@ async def check_only_the_project_shares_its_files(graph: IGraphDBProvider, servi
               "updatedAtTimestamp": 1}], TEAMS)
         files = await service.create_knowledge_base(
             user_id=opener, org_id=org_id, name=f"project:{run}", is_hidden=True, owner_user_id=owner,
-            reader_user_ids=[viewer], team_ids=[team])
+            writer_user_ids=[opener], reader_user_ids=[viewer], team_ids=[team])
         assert files.get("success"), files
         made.append(files["id"])
         plain = await service.create_knowledge_base(user_id=owner, org_id=org_id, name=f"plain {run}")

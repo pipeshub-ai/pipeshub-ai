@@ -234,7 +234,7 @@ async def check_hidden_kb_opened_through_a_team(
             assert (await service.delete_knowledge_base(kb, member.user_id, org_id))["success"] is True
             deleted.assert_awaited_once()
 
-        assert (await service.remove_kb_permission(kb, owner_id, [], [team]))["success"] is True
+        assert (await service.remove_kb_permission(kb, owner_id, [], [team], by_project=True))["success"] is True
         read = await service.get_knowledge_base(kb, member.user_id)
         # No files: the check of the caller's role comes before any of them.
         upload = await service.upload_records_to_kb(kb, member.user_id, org_id, [], {})
