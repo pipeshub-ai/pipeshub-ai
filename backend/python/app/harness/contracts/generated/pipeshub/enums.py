@@ -20,6 +20,22 @@ INBOX_ITEM_KINDS: Final[tuple[InboxItemKind, ...]] = ("approval", "question", "s
 WorkerFeature = Literal["agent_code", "answers_only_history", "approval_edits", "assistant_agent", "caller", "chat", "child_asks", "child_models", "child_runs", "code_task_tool", "command_input", "compact_request", "deep_mode", "deliverable_pin", "descriptor_pins", "engine_inputs", "environment_pin", "executor_engine", "governed_memory", "inherited_grants", "inherited_labels", "keyword_search_budget", "knowledge_selection", "mcp_carried_pins", "mcp_first_use", "model_fallback", "output_locale", "pinned_history", "region_aware", "release_pin", "resolved_config", "resolved_notes", "run_gates", "run_surface", "sandbox_command", "session_roles", "steering", "steering_by", "steering_references", "trace_content", "trigger_context", "turn_dates", "turn_filters", "turn_labels", "vendor_signin", "workspace_forks"]
 KNOWN_WORKER_FEATURES: Final[tuple[WorkerFeature, ...]] = ("agent_code", "answers_only_history", "approval_edits", "assistant_agent", "caller", "chat", "child_asks", "child_models", "child_runs", "code_task_tool", "command_input", "compact_request", "deep_mode", "deliverable_pin", "descriptor_pins", "engine_inputs", "environment_pin", "executor_engine", "governed_memory", "inherited_grants", "inherited_labels", "keyword_search_budget", "knowledge_selection", "mcp_carried_pins", "mcp_first_use", "model_fallback", "output_locale", "pinned_history", "region_aware", "release_pin", "resolved_config", "resolved_notes", "run_gates", "run_surface", "sandbox_command", "session_roles", "steering", "steering_by", "steering_references", "trace_content", "trigger_context", "turn_dates", "turn_filters", "turn_labels", "vendor_signin", "workspace_forks")
 
+# Where an item's text came from: typed, pasted or attached by the person, imported history, derived from what a run read, or unknown where the entry point sends no paste marks.
+MemoryItemOrigin = Literal["typed", "pasted", "attached", "imported", "derived", "unknown"]
+MEMORY_ITEM_ORIGINS: Final[tuple[MemoryItemOrigin, ...]] = ("typed", "pasted", "attached", "imported", "derived", "unknown")
+
+# The one status of a claim or kept memory (design 3.3). superseded is derived per reader, never stored; outdated-but-once-true is kept with a closed validTo, not a status.
+MemoryItemStatus = Literal["proposed", "kept", "hidden", "superseded", "stale", "unverified", "suspended", "erased"]
+MEMORY_ITEM_STATUSES: Final[tuple[MemoryItemStatus, ...]] = ("proposed", "kept", "hidden", "superseded", "stale", "unverified", "suspended", "erased")
+
+# The kinds of place a memory item can live in.
+MemoryScopeKind = Literal["person", "conversation", "agent", "project", "team", "product", "org"]
+MEMORY_SCOPE_KINDS: Final[tuple[MemoryScopeKind, ...]] = ("person", "conversation", "agent", "project", "team", "product", "org")
+
+# How an item would leave memory: pushed into a run (hook), by a call the model made (tool), or the person's own export and Memories page, which feed no model (export).
+MemoryServePath = Literal["hook", "tool", "export"]
+MEMORY_SERVE_PATHS: Final[tuple[MemoryServePath, ...]] = ("hook", "tool", "export")
+
 # A stored account: a user's own key, or an org's cloud account.
 ModelAccountKind = Literal["user_api_key", "org_cloud"]
 MODEL_ACCOUNT_KINDS: Final[tuple[ModelAccountKind, ...]] = ("user_api_key", "org_cloud")
@@ -40,4 +56,4 @@ TERMINAL_EXECUTION_STATUSES: Final[tuple[TerminalExecutionStatus, ...]] = ("comp
 WorkspaceMount = Literal["/workspace", "/session", "/inputs", "/knowledge", "/skills", "/artifacts", "/tool-results"]
 WORKSPACE_MOUNTS: Final[tuple[WorkspaceMount, ...]] = ("/workspace", "/session", "/inputs", "/knowledge", "/skills", "/artifacts", "/tool-results")
 
-__all__ = ["ANSWER_ERROR_CODES", "AnswerErrorCode", "EXECUTION_STATUSES", "ExecutionStatus", "INBOX_ITEM_KINDS", "InboxItemKind", "KNOWN_WORKER_FEATURES", "WorkerFeature", "MODEL_ACCOUNT_KINDS", "ModelAccountKind", "ROW_OUTCOMES", "RowOutcome", "RUN_OUTCOMES", "RunOutcome", "TERMINAL_EXECUTION_STATUSES", "TerminalExecutionStatus", "WORKSPACE_MOUNTS", "WorkspaceMount"]
+__all__ = ["ANSWER_ERROR_CODES", "AnswerErrorCode", "EXECUTION_STATUSES", "ExecutionStatus", "INBOX_ITEM_KINDS", "InboxItemKind", "KNOWN_WORKER_FEATURES", "WorkerFeature", "MEMORY_ITEM_ORIGINS", "MemoryItemOrigin", "MEMORY_ITEM_STATUSES", "MemoryItemStatus", "MEMORY_SCOPE_KINDS", "MemoryScopeKind", "MEMORY_SERVE_PATHS", "MemoryServePath", "MODEL_ACCOUNT_KINDS", "ModelAccountKind", "ROW_OUTCOMES", "RowOutcome", "RUN_OUTCOMES", "RunOutcome", "TERMINAL_EXECUTION_STATUSES", "TerminalExecutionStatus", "WORKSPACE_MOUNTS", "WorkspaceMount"]

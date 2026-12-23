@@ -9,47 +9,19 @@
  */
 import type { AudienceDescriptor } from '../../../libs/repositories/conversation';
 
-export const SCOPE_KINDS = [
-  'person',
-  'conversation',
-  'agent',
-  'project',
-  'team',
-  'product',
-  'org',
-] as const;
-export type ScopeKind = (typeof SCOPE_KINDS)[number];
+import type {
+  MemoryItemOrigin,
+  MemoryItemStatus,
+  MemoryScopeKind,
+  MemoryServePath,
+} from '../contracts/generated/ext/pipeshub/enums';
+import type { PipeshubMemoryScopeRef } from '../contracts/generated/ext/pipeshub';
 
-/** Bound in an edition that keeps shared scopes; this edition serves none of them. */
-export const SHARED_SCOPE_KINDS: readonly ScopeKind[] = [
-  'team',
-  'product',
-  'org',
-];
-
-export interface ScopeRef {
-  kind: ScopeKind;
-  id: string;
-}
-
-/** Hook: pushed into a run. Tool: a call the model made. Export: the person's own data, fed to no model. */
-export type ServePath = 'hook' | 'tool' | 'export';
-
-/** The one status enum over claims and kept memories (design 3.3). */
-export const MEMORY_ITEM_STATUSES = [
-  'proposed',
-  'kept',
-  'hidden',
-  'superseded',
-  'stale',
-  'unverified',
-  'suspended',
-  'erased',
-] as const;
-export type MemoryItemStatus = (typeof MEMORY_ITEM_STATUSES)[number];
-
-export type MemoryItemOrigin =
-  'typed' | 'pasted' | 'attached' | 'imported' | 'derived' | 'unknown';
+export { MEMORY_ITEM_STATUSES } from '../contracts/generated/ext/pipeshub/enums';
+export type { MemoryItemOrigin, MemoryItemStatus };
+export type ScopeKind = MemoryScopeKind;
+export type ScopeRef = PipeshubMemoryScopeRef;
+export type ServePath = MemoryServePath;
 
 /** The run a memory would be served into. */
 export interface ServeSubject {
