@@ -52,6 +52,8 @@ if TYPE_CHECKING:
 
 ORG, OTHER_ORG = "org-1", "org-2"
 NAME = "deploy-service"
+# The person whose run reads the pins: with no agent, a run is offered its person's own skills.
+_RUNNER = ("user-1",)
 _PPTX = b"PK\x03\x04" + bytes(range(256)) * 16  # not UTF-8
 _FILES: dict[str, str | bytes] = {"notes.md": "reviewed", "assets/template.pptx": _PPTX}
 _SKILLS, _VERSIONS = "agentSkills", "agentSkillVersions"
@@ -169,7 +171,7 @@ class _Current:
 
 
 def _loop_manager(graph: FakeGraphProvider, pin: str, org: str = ORG) -> LabelledSkillManager:
-    pinned = PinnedSkillManager(_Current(), PinnedSkills(graph, org, None), {NAME: pin})  # type: ignore[arg-type]
+    pinned = PinnedSkillManager(_Current(), PinnedSkills(graph, org, None, viewers=_RUNNER), {NAME: pin})  # type: ignore[arg-type]
     return LabelledSkillManager(pinned, {"skill_labels": []})
 
 
@@ -220,7 +222,7 @@ class TestStorageFaultsDuringARun:
         skill_blobs.documents[notes] = b"tampered secret words"
 
         with pytest.raises(SkillFilesUnreadable) as refused:
-            await PinnedSkills(graph, ORG, None).files(NAME, pin)  # type: ignore[arg-type]
+            await PinnedSkills(graph, ORG, None, viewers=_RUNNER).files(NAME, pin)  # type: ignore[arg-type]
         assert "tampered" not in str(refused.value)
         # Retrying can't help a file that no longer matches its hash: the model is told so.
         with pytest.raises(RegistryError, match="missing or damaged"):
@@ -264,7 +266,7 @@ class TestPinsAcrossTheMoveToBlobStorage:
         for version in graph._col(_VERSIONS).values():  # pyright: ignore[reportPrivateUsage]
             _make_legacy(version, files)
         current_pin, archived_pin = await _pin(graph), await _pin(graph, version="1.0.0")
-        early_reader = PinnedSkills(graph, ORG, None)  # type: ignore[arg-type]  # a run admitted before the move
+        early_reader = PinnedSkills(graph, ORG, None, viewers=_RUNNER)  # type: ignore[arg-type]  # a run admitted before the move
 
         migrator = GraphSkillStore(graph, ORG, "migration", visibility=SkillVisibility.everyone())
         assert (await migrator.move_inline_files(NAME)).moved == 2
@@ -290,7 +292,7 @@ class TestOrgs:
         assert pin_1 == pin_2  # equal content: equal digests, as every org's builtins have
         reads = _counting(skill_blobs)
 
-        files = await PinnedSkills(graph, OTHER_ORG, None).files(NAME, pin_1)  # type: ignore[arg-type]
+        files = await PinnedSkills(graph, OTHER_ORG, None, viewers=_RUNNER).files(NAME, pin_1)  # type: ignore[arg-type]
 
         assert files["assets/template.pptx"] == _PPTX
         other_docs = set(graph._col(_SKILLS)[f"{OTHER_ORG}_{NAME}"]["resourceDocIds"])  # pyright: ignore[reportPrivateUsage]
@@ -309,7 +311,7 @@ class TestOrgs:
         _owner_checked(skill_blobs)
 
         with pytest.raises(SkillFilesUnreadable):
-            await PinnedSkills(graph, OTHER_ORG, None).files(NAME, pin)  # type: ignore[arg-type]
+            await PinnedSkills(graph, OTHER_ORG, None, viewers=_RUNNER).files(NAME, pin)  # type: ignore[arg-type]
         with pytest.raises(SkillBundleUnavailable):
             await _engine(graph).resolve(_scope(OTHER_ORG), SkillPin(NAME, pin))
 
@@ -317,7 +319,7 @@ class TestOrgs:
         graph = FakeGraphProvider()
         pin = await _skill(graph, org=ORG)
         with pytest.raises(SkillWithdrawn):
-            await PinnedSkills(graph, OTHER_ORG, None).head(NAME, pin)  # type: ignore[arg-type]
+            await PinnedSkills(graph, OTHER_ORG, None, viewers=_RUNNER).head(NAME, pin)  # type: ignore[arg-type]
         with pytest.raises(SkillBundleUnavailable):
             await GraphSkillSource(graph).pinned_files(OTHER_ORG, SkillPin(NAME, pin))
 
@@ -332,7 +334,7 @@ class TestWithdrawnAndLegacyPins:
         pin = await _skill(graph)
         assert await _writer(graph).delete_skill(NAME)
 
-        reader = PinnedSkills(graph, ORG, None)  # type: ignore[arg-type]
+        reader = PinnedSkills(graph, ORG, None, viewers=_RUNNER)  # type: ignore[arg-type]
         with pytest.raises(SkillWithdrawn):
             await reader.files(NAME, pin)
         with pytest.raises(SkillWithdrawn):
@@ -341,12 +343,12 @@ class TestWithdrawnAndLegacyPins:
         async def graph_now() -> object:
             return graph
 
-        assert not await SkillReader(graph_now, None).holds(ORG, NAME, pin)
+        assert not await SkillReader(graph_now, None, viewers=_RUNNER).holds(ORG, NAME, pin)
         # A skill of the same name made again holds other content: the old pin is never served from it (its own
         # archived content, or a refusal).
         await _writer(graph).create_skill(NAME, _SKILL_MD, resources={"notes.md": "someone else's"})
         try:
-            files = await PinnedSkills(graph, ORG, None).files(NAME, pin)  # type: ignore[arg-type]
+            files = await PinnedSkills(graph, ORG, None, viewers=_RUNNER).files(NAME, pin)  # type: ignore[arg-type]
         except SkillBundleUnavailable:
             return
         assert files["notes.md"] == b"reviewed"
@@ -358,14 +360,14 @@ class TestWithdrawnAndLegacyPins:
         graph = FakeGraphProvider()
         pin = await _skill(graph)
         reads = _counting(skill_blobs)
-        first = PinnedSkills(graph, ORG, None)  # type: ignore[arg-type]
+        first = PinnedSkills(graph, ORG, None, viewers=_RUNNER)  # type: ignore[arg-type]
         assert (await first.files(NAME, pin))["notes.md"] == b"reviewed"
         assert len(reads) == 2
 
         assert await _admin(graph).set_skill_status(NAME, SkillStatus.DISABLED, from_status=SkillStatus.ACTIVE)
 
         with pytest.raises(SkillWithdrawn):
-            await PinnedSkills(graph, ORG, None).files(NAME, pin)  # type: ignore[arg-type]
+            await PinnedSkills(graph, ORG, None, viewers=_RUNNER).files(NAME, pin)  # type: ignore[arg-type]
         with pytest.raises(SkillWithdrawn):
             await first.files(NAME, pin)  # the run's cache does not outlive the skill being in force
         assert len(reads) == 2
@@ -379,7 +381,7 @@ class TestWithdrawnAndLegacyPins:
         )
         legacy = legacy_skill_pin_digest(NAME, "1.0.0")
         reads = _counting(skill_blobs)
-        reader = PinnedSkills(graph, ORG, None)  # type: ignore[arg-type]
+        reader = PinnedSkills(graph, ORG, None, viewers=_RUNNER)  # type: ignore[arg-type]
 
         head = await reader.head(NAME, legacy)
         assert reads == []
@@ -387,7 +389,7 @@ class TestWithdrawnAndLegacyPins:
         assert b"Push it hard." not in head.skill_md
         files = await reader.files(NAME, legacy)
         assert files["notes.md"] == b"reviewed" and files["assets/template.pptx"] == _PPTX
-        manager = PinnedSkillManager(_Current(), PinnedSkills(graph, ORG, None), {NAME: legacy})  # type: ignore[arg-type]
+        manager = PinnedSkillManager(_Current(), PinnedSkills(graph, ORG, None, viewers=_RUNNER), {NAME: legacy})  # type: ignore[arg-type]
         skill = await manager.activate_skill(NAME)
         assert "Push it hard." not in skill.body
         assert await manager.load_resource(NAME, "assets/template.pptx") == _PPTX
@@ -442,7 +444,7 @@ class TestBuiltinPins:
         await BuiltinSkillSeeder(str(tmp_path / "v2")).sync(store)
 
         assert (await store.get_resources("pack-a")) == {"scripts/run.py": "print(2)"}
-        files = await PinnedSkills(graph, ORG, None).files("pack-a", old_pin)  # type: ignore[arg-type]
+        files = await PinnedSkills(graph, ORG, None, viewers=_RUNNER).files("pack-a", old_pin)  # type: ignore[arg-type]
         assert files["scripts/run.py"] == b"print(1)"
 
     async def test_a_pack_whose_files_could_not_be_stored_is_seeded_on_the_next_reconcile(
@@ -564,7 +566,7 @@ class TestImportedTemplatesAndTheTrustCheck:
         # The code's own CPU time, which a busy runner doesn't inflate: well under 1 s; a scan of the binary's bytes
         # as text would take far longer.
         with thread_cpu() as spent:
-            head = await PinnedSkills(graph, ORG, None, trust=SkillTrust(None)).head(NAME, pin)  # type: ignore[arg-type]
+            head = await PinnedSkills(graph, ORG, None, viewers=_RUNNER, trust=SkillTrust(None)).head(NAME, pin)  # type: ignore[arg-type]
         assert spent.seconds < 30
         assert head.paths == ("assets/template.pptx",)
 
@@ -579,12 +581,12 @@ class TestImportedTemplatesAndTheTrustCheck:
         pin = await _imported(graph, flagged, {"assets/template.pptx": _PPTX})
 
         with pytest.raises(SkillUntrusted):
-            await PinnedSkills(graph, ORG, None, trust=SkillTrust(None)).files(NAME, pin)  # type: ignore[arg-type]
+            await PinnedSkills(graph, ORG, None, viewers=_RUNNER, trust=SkillTrust(None)).files(NAME, pin)  # type: ignore[arg-type]
 
         async def graph_now() -> object:
             return graph
 
-        assert not await SkillReader(graph_now, None).holds(ORG, NAME, pin)
+        assert not await SkillReader(graph_now, None, viewers=_RUNNER).holds(ORG, NAME, pin)
 
     def test_an_ascii_only_binary_the_size_of_the_cap_is_scanned_in_time(self) -> None:
         from harness_core.supply_chain.skill_scan import scan_skill

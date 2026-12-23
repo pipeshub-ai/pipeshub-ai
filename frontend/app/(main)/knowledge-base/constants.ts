@@ -31,6 +31,7 @@ export const PERSONAL_MORE_CONNECTORS: MoreConnectorLink[] = [
   { id: 'gmail-link', name: 'Gmail', type: 'gmail', connectorTypeParam: 'Gmail' },
   { id: 'outlook-personal-link', name: 'Outlook Personal', type: 'outlook', connectorTypeParam: 'Outlook Personal' },
   { id: 'dropbox-personal-link', name: 'Dropbox Personal', type: 'dropbox', connectorTypeParam: 'Dropbox Personal' },
+  { id: 'box-personal-link', name: 'Box Personal', type: 'box', connectorTypeParam: 'Box Personal' },
   { id: 'nextcloud-link', name: 'Nextcloud', type: 'nextcloud', connectorTypeParam: 'Nextcloud' },
 ];
 

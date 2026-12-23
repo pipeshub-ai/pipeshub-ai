@@ -90,10 +90,7 @@ from app.agents.agent_loop.compact_prompt import (
     CompactPromptBuilder,
     grant_profile_tools,
 )
-from app.agents.agent_loop.direct_transport import (
-    build_direct_transport,
-    meters_spend_through_callbacks,
-)
+from app.agents.agent_loop.direct_transport import build_direct_transport
 from app.agents.agent_loop.domain_agents import (
     plan_domain_agents,
     register_domain_agents,
@@ -283,6 +280,7 @@ def _register_final_answer_if_enabled(tool_registry: "ToolRegistry") -> None:
 from app.modules.agents.qna.tool_system import code_execution_enabled  # noqa: E402
 from app.modules.agents.qna.turn_outcome import (  # noqa: E402
     FAILED,
+    SOURCE_REMOVED,
     STOPPED,
     UNANSWERED_ANSWER,
     replayed_answer,
@@ -416,18 +414,6 @@ def _transport_provider() -> str:
     if raw and raw != LANGCHAIN_TRANSPORT and log_once("agent_wiring.unknown_transport"):
         log_event(logger, "agent_transport.unknown", level=logging.WARNING, using=LANGCHAIN_TRANSPORT)
     return LANGCHAIN_TRANSPORT
-
-def _direct_skipped_for_metering(llm: Any) -> bool:  # noqa: ANN401
-    """True when `llm` has a callback that must see every call (`meters_spend_through_callbacks`),
-    which the direct transport would skip: the call then goes through LangChain, and the log says why once."""
-    if not meters_spend_through_callbacks(llm):
-        return False
-    if log_once("agent_wiring.direct_transport_metered"):
-        log_event(
-            logger, "agent_transport.direct_skipped", level=logging.WARNING,
-            reason="model_usage_metered_by_langchain_callbacks", using=LANGCHAIN_TRANSPORT,
-        )
-    return True
 
 
 # Phase-1 auto-compact (gentle): protects up to 70% of budget in the tail,
@@ -666,7 +652,7 @@ class PipesHubAgentFactory:
         # any LLMTransport, only build_langchain_opik_callbacks is LangChain-
         # specific, so leaving this bare simply lost the spans.
         def _direct_or_langchain() -> "LLMTransport":
-            direct = None if _direct_skipped_for_metering(llm) else build_direct_transport(
+            direct = build_direct_transport(
                 llm, model_name=model_name, model_key=model_key,
                 cache_settings=cache_settings, cache_scope=cache_scope,
             )
@@ -1397,7 +1383,7 @@ class PipesHubAgentFactory:
         # After visibility mutations — prompt builder reads bound_tool_names.
         hooks.on(HookEvent.PRE_TURN).use(sync_visible_tools_for_prompt(context))
 
-        # Recovers from empty model responses (no text, no tool calls).
+        # Recovers from replies that end the run with no answer: empty, or only "I am searching ...".
         hooks.on(HookEvent.POST_MODEL).use(completion_gate(context))
         from app import edition_services
 
@@ -1699,11 +1685,11 @@ async def history_messages(
     statuses = [turn.get("status") for turn in previous_conversations if turn.get("role") == "bot_response"]
     logger.info(
         "history_seeded run_id=%s conversation_id=%s turns=%d exchanges=%d whole=%d reduced=%d omitted=%d "
-        "messages=%d tokens=%d share=%d failed=%d stopped=%d unanswered=%d "
+        "messages=%d tokens=%d share=%d failed=%d stopped=%d source_removed=%d unanswered=%d "
         "attachment_chars=%d attachments_truncated=%d attachments_named=%d",
         context.run_id, context.conversation_id, len(previous_conversations), len(exchanges),
         len(plan.whole), plan.reduced, plan.omitted, len(history), count_tokens(history), history_tokens,
-        statuses.count(FAILED), statuses.count(STOPPED), unanswered,
+        statuses.count(FAILED), statuses.count(STOPPED), statuses.count(SOURCE_REMOVED), unanswered,
         attachments.chars_rendered(plan.whole), attachments.truncated(plan.whole),
         attachments.named,
     )

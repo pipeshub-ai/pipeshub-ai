@@ -153,6 +153,66 @@ describe('user lifecycle service', () => {
     }
   });
 
+  it('settleProjectsForDataDelete starts no further project write once its signal aborts', async () => {
+    const before = new AbortController();
+    before.abort(new Error('batch took too long'));
+    const calls = install([{ _id: A1, createdAt: new Date(1) }]);
+    const marked = sinon.stub(ProjectService, 'markDeletedFor').resolves(true);
+    try {
+      let failed = false;
+      await settleProjectsForDataDelete(ORG, U, A1, before.signal).catch(() => {
+        failed = true;
+      });
+      expect(failed).to.equal(true);
+      expect(calls).to.deep.equal([]);
+      expect(marked.called).to.equal(false);
+
+      // Given up while the shared projects were handed over: the private ones are not deleted.
+      const during = new AbortController();
+      setProjectRepository({
+        transferOwner: async (_o: string, _f: string, _t: string, onlyIds?: string[]) => {
+          during.abort(new Error('batch took too long'));
+          return onlyIds ?? [];
+        },
+        list: async (_o: string, _u: string, q: { scope: string; skip: number }) => ({
+          rows: q.scope === 'mine' && q.skip === 0 ? OWNED : [],
+          total: OWNED.length,
+        }),
+      } as never);
+      failed = false;
+      await settleProjectsForDataDelete(ORG, U, A1, during.signal).catch(() => {
+        failed = true;
+      });
+      expect(failed).to.equal(true);
+      expect(marked.called).to.equal(false);
+    } finally {
+      marked.restore();
+    }
+  });
+
+  it('settleProjectsForDataDelete hands its signal to the transfer of the shared projects', async () => {
+    install([{ _id: A1, createdAt: new Date(1) }]);
+    const marked = sinon.stub(ProjectService, 'markDeletedFor').resolves(true);
+    const handed: Array<AbortSignal | undefined> = [];
+    setProjectRepository({
+      transferOwner: async (_o: string, _f: string, _t: string, onlyIds?: string[], signal?: AbortSignal) => {
+        handed.push(signal);
+        return onlyIds ?? [];
+      },
+      list: async (_o: string, _u: string, q: { scope: string; skip: number }) => ({
+        rows: q.scope === 'mine' && q.skip === 0 ? OWNED : [],
+        total: OWNED.length,
+      }),
+    } as never);
+    try {
+      const batch = new AbortController();
+      await settleProjectsForDataDelete(ORG, U, A1, batch.signal);
+      expect(handed).to.deep.equal([batch.signal]);
+    } finally {
+      marked.restore();
+    }
+  });
+
   it('giveBackProjects hands the recorded projects back from the heir, and does nothing without a record', async () => {
     const calls = install([]);
     expect(await giveBackProjects(ORG, U, { heirUserId: A1, handedOverProjects: ['p1', 'p2'] })).to.deep.equal(['p1', 'p2']);

@@ -72,6 +72,15 @@ async def test_a_hook_that_claims_no_key_binds_no_org_in_any_unit() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_batch_read_binds_each_key_as_its_own_read_would() -> None:
+    rt = _Runtime()
+    with patch.object(edition, "kv_key_binds_org", lambda key: key.startswith(f"{ORG}/")):
+        got = await _store(rt).get_keys([f"{ORG}/services/aiModels", "/services/aiModels", f"{ORG}/services/x"])
+    assert got == dict.fromkeys([f"{ORG}/services/aiModels", "/services/aiModels", f"{ORG}/services/x"])
+    assert sorted(rt.units) == [(False, False), (False, True)]
+
+
+@pytest.mark.asyncio
 async def test_a_key_the_hook_claims_binds_the_ambient_org_and_others_do_not() -> None:
     rt = _Runtime()
     with patch.object(edition, "kv_key_binds_org", lambda key: key.startswith(f"{ORG}/")):

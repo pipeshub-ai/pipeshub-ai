@@ -19,7 +19,7 @@ Section 3 is the contract every change must keep; the tests in §7 enforce it.
 ```mermaid
 flowchart LR
   UI[Web UI / API] --> Node[Node API<br/>formatPreviousConversations]
-  Node -->|previousConversations<br/>failed / stopped turns marked| Route[Python route<br/>/chat/stream, agent routes]
+  Node -->|previousConversations<br/>failed / stopped / removed turns marked| Route[Python route<br/>/chat/stream, agent routes]
   Route --> Factory[PipesHubAgentFactory.create]
   Factory -->|mode != quick| Intent[intent: interpretation only]
   Factory --> Window[HistoryWindow<br/>bounded replay, ≤30% of budget]
@@ -83,7 +83,7 @@ At 8K with 4K-char results the summariser ran 26 times before and 16 after.
 | I5 | Shaping is deterministic, and a sent prefix stays stable unless budget pressure forces a change; that change comes in batches (§2). |
 | I6 | A request fits the window, or the call stops with `ContextBudgetExceeded`. `Agent.step` ends the run without a model call, and the user sees `request_too_large` ("This conversation is too long…"). |
 | I7 | Protected content is never summarised or shortened. That covers the current request, `pinned` messages, system messages, and tool groups of the profile's `protected_tools` (`fetch_record`, web search/fetch, plans). Citations resolve only to content shown in the current request. |
-| I8 | Replayed history is bounded and faithful: failed and stopped turns are marked, and attachments are budgeted. |
+| I8 | Replayed history is bounded and faithful: failed, stopped and removed turns are marked, and attachments are budgeted. |
 | I9 | Every layer that acts logs one INFO line: layer, action, tokens before→after, low-water mark, run_id, turn, budget. Repairs log at ERROR (`context_invariant_repaired`). Logs never carry content. |
 
 **Durable notes** (`harness_core/context/notes.py`, context compiler only). A host's `HostBands.notes` are journaled once as text, where they first apply. `HostBands.resolved_notes` are journaled as `context.noted` with a key, references and a hash, never text; every request asks the kernel's `NoteResolver` for the references' text, so a reference it no longer answers for renders as a marker at the next request. A key is journaled again only when its hash changes or a compaction covered it; the earlier note of that key then renders as replaced, and a summary never reads a resolved note's text. A run takes the per-request tail instead (journaling nothing) when it is pinned below fold version 9 or its claim does not name `resolved_notes`, which Node names only while every live worker advertises the feature: one worker that cannot fold the event would strand every run of the session. Only the notes a run renders are resolved (never another participant's, never an earlier run's in answers-only or pinned history). A resolver error renders every item as unavailable and the run goes on; a malformed note is dropped with a marker before any model call. A note's message carries its references (`UserMessage.note_refs`, never serialised). Every trace sink that receives that in-process message (Opik, and the Model Gateway's GenAI content for in-process callers) and the run's final transcript keep the references, never the text. The tag does not survive a wire hop: a request that reaches the Model Gateway as HTTP JSON (an engine's) carries plain text, so before engines are given resolved notes the references must travel beside it, or content capture must stay off for those calls.
@@ -115,14 +115,14 @@ In a Private mode (`app/agents/chat_modes/private_mode.py::ChatProfile`, read on
 
 ## 4. One turn, end to end
 
-1. **Node** (`formatPreviousConversations`) sends the saved rows. A failed turn becomes `{role: bot_response, content: "", status: failed}`, and a stopped answer carries `status: stopped`.
+1. **Node** (`formatPreviousConversations`) sends the saved rows. A failed turn becomes `{role: bot_response, content: "", status: failed}`, and a stopped answer carries `status: stopped`. An answer removed because a file it used was deleted (`sourceRemoved` on the row) goes as `{role: bot_response, content: "", status: source_removed}`, and `turn_outcome.replayed_answer` gives the model only its marker (the answer is gone; do not rely on it or reconstruct it), never an empty answer or any text that reached it.
 2. **Factory.**
    - In non-`quick` modes the intent step produces an **interpretation**. It goes into the system prompt as "How the request was interpreted" and never replaces the person's words.
    - The goal carries `user_message` (verbatim), `interpretation` and `attachment_text`.
 3. **HistoryWindow** (`agents/agent_loop/history_window.py`).
    - Replays at most `HISTORY_SHARE = 0.30` of the message budget.
    - The newest exchanges stay whole; older ones are reduced to the question, the opening of the answer and the tools used. The rest are dropped behind one note.
-   - Placeholders close failed, stopped or unanswered turns, so two human turns are never adjacent.
+   - Placeholders close failed, stopped, removed or unanswered turns, so two human turns are never adjacent.
    - Earlier attachments render within half the history share; cut records name `knowledgegraph__fetch_record`.
 4. **Current-turn attachments** render within `CURRENT_ATTACHMENT_SHARE = 0.40` of the budget, minus the person's words. Their images go through the request's `ImageAdmission` and are tagged `user_attached`, so the transport image cap keeps them before fetched figures.
 5. **`Agent.run`** adds `goal.request_text()` as the current `UserMessage`.

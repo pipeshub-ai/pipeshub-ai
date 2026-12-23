@@ -646,6 +646,14 @@ describe('configuration_manager/validator/validators', () => {
     })
   })
 
+  it('update: a flag that was not sent is not filled in', () => {
+    const { body } = updateProviderRequestSchema.parse({
+      params: { modelType: 'llm', modelKey: 'k' },
+      body: { provider: 'openAI', configuration: { model: 'm' } },
+    })
+    expect(body).to.not.have.any.keys('isDefault', 'isMultimodal', 'isReasoning', 'contextLength')
+  })
+
   // Embedding models only: nothing is stored for another type that PipesHub does not act on.
   describe('rateLimit model type', () => {
     const limit = { requestsPerMinute: 5000 }
@@ -756,5 +764,21 @@ describe('configuration_manager/validator/validators', () => {
         `body.models.0.configuration.rateLimit.requestsPerMinute: rateLimit.requestsPerMinute must be a whole number from 1 to ${RATE_LIMIT_MAX}, or null for no limit.`,
       ])
     })
+  })
+
+  it('refuses a display name over 100 characters when adding, editing and adding several', () => {
+    const accepted = (length: number): boolean[] => {
+      const configuration = { model: 'm', modelFriendlyName: 'n'.repeat(length) }
+      const body = { modelType: 'llm', provider: 'openAI', configuration }
+      return [
+        addProviderRequestSchema.safeParse({ body }).success,
+        updateProviderRequestSchema.safeParse({ params: { modelType: 'llm', modelKey: 'k' }, body }).success,
+        batchAddModelsRequestSchema.safeParse({
+          body: { ...body, configuration: {}, models: [{ model: 'm', modelFriendlyName: configuration.modelFriendlyName }] },
+        }).success,
+      ]
+    }
+    expect(accepted(100)).to.deep.equal([true, true, true])
+    expect(accepted(101)).to.deep.equal([false, false, false])
   })
 })

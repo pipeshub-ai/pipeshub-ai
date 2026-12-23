@@ -170,6 +170,21 @@ describe('org data of the org erasure on a MongoDB replica set', function () {
       expect(await new MongoOrgData().eraseStores(org)).to.deep.equal({});
     });
 
+    it("removes the org's conversation change rows, delivered or not, and keeps another org's", async () => {
+      const [org, other] = [oid(), oid()];
+      const change = (o: string, status: string) => ({
+        topic: 'conversation-changes',
+        key: 's',
+        orderingKey: `conversation:${o}:s`,
+        value: JSON.stringify({ eventType: 'conversation.changed', payload: { orgId: o, sessionId: 's', kind: 'messages.added', messageIds: [] } }),
+        status,
+      });
+      await insert('outbox_events', [change(org, 'pending'), change(org, 'published'), change(other, 'pending')]);
+      expect(await new MongoOrgData().eraseStores(org)).to.deep.equal({ outbox_events: 2 });
+      expect(await count('outbox_events', { orderingKey: `conversation:${org}:s` })).to.equal(0);
+      expect(await count('outbox_events', { orderingKey: `conversation:${other}:s` })).to.equal(1);
+    });
+
     it('removes more than one batch, and a plan over several orgs keeps the other orgs', async () => {
       const [org, other] = [oid(), oid()];
       await insert('agentDispatchOutbox', Array.from({ length: 501 }, () => ({ orgId: org })));
