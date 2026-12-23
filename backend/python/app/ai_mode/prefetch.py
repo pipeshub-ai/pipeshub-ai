@@ -34,12 +34,14 @@ import contextlib
 import json
 import os
 import posixpath
+import signal
 import subprocess
 import sys
 import threading
 import uuid
+from enum import Enum
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 from app.ai_mode.contract import InvalidAiModeEnv
 from app.config.constants.ai_models import (
@@ -97,6 +99,24 @@ UNRESOLVED_EXIT: Final = 2
 # The check loads Docling's PDF models once from the directory it reads them from: a damaged file passes the size check,
 # and an offline install cannot repair it later. Loading takes seconds to a minute on a CPU; this bounds a hung load.
 DOCLING_LOAD_TIMEOUT_SECONDS: Final = 600
+# The exit status when Docling's PDF models do not load and fetching the models cannot change that: the operator's
+# DOCLING_ARTIFACTS_PATH (Docling reads it and nothing else), or a load that ran out of memory or did not finish, which
+# the parser does not answer by switching to the model cache. The installer stops on it instead of fetching.
+DOCLING_UNFIXABLE_EXIT: Final = 3
+
+
+class DoclingLoad(Enum):
+    """How a child's load of Docling's PDF pipeline ended."""
+
+    LOADED = "loaded"
+    REJECTED = "rejected"            # the models failed to load: the parser gives up that directory and reads the cache
+    TIMED_OUT = "timed_out"          # the parser has no such limit: it would keep waiting on the directory
+    OUT_OF_MEMORY = "out_of_memory"  # the parser raises this again rather than switching to the cache
+
+
+class DoclingProblem(NamedTuple):
+    message: str
+    fetch_helps: bool  # whether filling the model cache lets Docling read its models
 
 
 class UnresolvedSettings(RuntimeError):
@@ -367,10 +387,12 @@ def _docling_disk_directory() -> tuple[str, str] | None:
     return (directory, "image") if directory is not None else None
 
 
-def _load_docling(directory: str | None) -> bool | None:
+def _load_docling(directory: str | None) -> DoclingLoad:
     """Loads Docling's PDF pipeline from *directory* (the model cache when ``None``) in a child process, with downloads
-    off: whether it loaded, or ``None`` when it did not finish within ``DOCLING_LOAD_TIMEOUT_SECONDS``. The child's
-    output is not shown: the model loader's text can quote file content."""
+    off, within ``DOCLING_LOAD_TIMEOUT_SECONDS``. The child's output is not shown: the model loader's text can quote
+    file content. A child the kernel killed (SIGKILL, as the out-of-memory killer does) ran out of memory too."""
+    from app.modules.parsers.pdf.docling_models import LOAD_OUT_OF_MEMORY_EXIT
+
     env = {**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
     # The child starts in another directory: a relative path would name a different directory there.
     where = [] if directory is None else [os.path.abspath(directory)]
@@ -381,40 +403,63 @@ def _load_docling(directory: str | None) -> bool | None:
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return None
-    return done.returncode == 0
+        return DoclingLoad.TIMED_OUT
+    if done.returncode == 0:
+        return DoclingLoad.LOADED
+    if done.returncode in (LOAD_OUT_OF_MEMORY_EXIT, -signal.SIGKILL):
+        return DoclingLoad.OUT_OF_MEMORY
+    return DoclingLoad.REJECTED
 
 
-def docling_load_problem() -> str | None:
-    """The message for Docling's PDF models that are in the directory Docling reads but do not load; ``None`` when they
-    load, or when Docling reads the cache. A damaged image directory with the models also in the cache is only noted:
-    the parser falls back to the cache, as it does at run time."""
+_DOCLING_LOAD_FAILURE = {
+    DoclingLoad.REJECTED: "did not load",
+    DoclingLoad.TIMED_OUT: f"did not load within {DOCLING_LOAD_TIMEOUT_SECONDS} seconds",
+    DoclingLoad.OUT_OF_MEMORY: "ran out of memory while loading",
+}
+
+
+def docling_load_problem() -> DoclingProblem | None:
+    """What is wrong with Docling's PDF models that are in the directory Docling reads but do not load; ``None`` when
+    they load, or when Docling reads the cache. A damaged image directory whose models the cache also holds, and loads,
+    is only noted: the parser falls back to the cache when the directory fails to load. It does not when the load runs
+    out of memory or never finishes, so those fail the check whatever the cache holds."""
     found = _docling_disk_directory()
     if found is None:
         return None
     directory, source = found
     loaded = _load_docling(directory)
-    if loaded:
+    if loaded is DoclingLoad.LOADED:
         return None
-    what = "did not load" if loaded is False else f"did not load within {DOCLING_LOAD_TIMEOUT_SECONDS} seconds"
+    what = _DOCLING_LOAD_FAILURE[loaded]
     if source == "operator":
-        return (
-            f"Docling's PDF models in {directory} (DOCLING_ARTIFACTS_PATH) {what}: a file there is damaged or "
-            f"unreadable, and Docling reads that directory only. To fix: {docling_fix()}"
+        cause = "a file there is damaged or unreadable" if loaded is DoclingLoad.REJECTED else "it did not load"
+        return DoclingProblem(
+            f"Docling's PDF models in {directory} (DOCLING_ARTIFACTS_PATH) {what}: {cause}, and Docling reads that "
+            f"directory only. To fix: {docling_fix()}",
+            fetch_helps=False,
+        )
+    if loaded is not DoclingLoad.REJECTED:
+        remedy = "give the app more memory" if loaded is DoclingLoad.OUT_OF_MEMORY else "check the disk that holds it"
+        return DoclingProblem(
+            f"Docling's PDF models in the image's directory {directory} {what}. The parser reads that directory at run "
+            f"time and does not switch to the model cache for this, so PDF parsing may stall or fail. To fix: {remedy}, "
+            f"or set PIPESHUB_DOCLING_MODELS_DIR=off and run: {PREFETCH_COMMAND}",
+            fetch_helps=False,
         )
     # The parser falls back to the cache copy at run time: it must load, not only be there.
     cached = all(_cached(repo, revision, f) for repo, (revision, files) in DOCLING_FILES.items() for f in files)
-    if cached and _load_docling(None):
+    if cached and _load_docling(None) is DoclingLoad.LOADED:
         print(  # noqa: T201 - CLI
             f"NOTE Docling's PDF models in the image's directory {directory} {what}; the copy in the model cache "
             "(HF_HOME) is used instead. Pull the app image again to repair it",
             file=sys.stderr,
         )
         return None
-    return (
+    return DoclingProblem(
         f"Docling's PDF models in the image's directory {directory} {what}: a file there is damaged, and the model "
         f"cache (HF_HOME) has no copy that loads to use instead. To fix: pull the app image again, or set "
-        f"PIPESHUB_DOCLING_MODELS_DIR=off and run: {PREFETCH_COMMAND}"
+        f"PIPESHUB_DOCLING_MODELS_DIR=off and run: {PREFETCH_COMMAND}",
+        fetch_helps=True,
     )
 
 
@@ -472,13 +517,15 @@ def main(argv: list[str]) -> int:
         gaps = missing(used)
         for repo in gaps:
             print(missing_model_message(repo), file=sys.stderr)  # noqa: T201 - CLI
+        unfixable = False
         if not any(repo in DOCLING_REPOS for repo in gaps) and (problem := docling_load_problem()):
-            print(problem, file=sys.stderr)  # noqa: T201 - CLI
+            print(problem.message, file=sys.stderr)  # noqa: T201 - CLI
             gaps.append("docling")
+            unfixable = not problem.fetch_helps
         ocr = ocr_gaps()
         for name in ocr:
             print(ocr_missing_message(name), file=sys.stderr)  # noqa: T201 - CLI
-        return _done([*gaps, *ocr], unresolved=unresolved)
+        return DOCLING_UNFIXABLE_EXIT if unfixable else _done([*gaps, *ocr], unresolved=unresolved)
     from app.utils.env_utils import hf_hub_offline
 
     if hf_hub_offline():

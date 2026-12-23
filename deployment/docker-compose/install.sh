@@ -1257,6 +1257,13 @@ prefetch_private_models() {
     success "AI mode ${mode}: its models are already in the model volume"
     return 0
   fi
+  # Exit 3: Docling's PDF models are where Docling reads them but do not load, and a fetch cannot change that (the
+  # operator's DOCLING_ARTIFACTS_PATH, or a load that ran out of memory or did not finish): say so now, fetch nothing.
+  if [[ "$rc" == 3 ]]; then
+    [[ -z "$checked" ]] || printf '%s\n' "$checked" >&2
+    die "AI mode ${mode}: Docling's PDF models do not load, and fetching the models would not change that; the stack was not started.
+  Fix what the message above names, then re-run install.sh."
+  fi
   if [[ "$rc" != 2 ]]; then
     info "AI mode ${mode}: fetching its models into the model volume (about 3 to 5 GB, once)..."
     rc=0

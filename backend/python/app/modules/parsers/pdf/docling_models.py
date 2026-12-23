@@ -379,9 +379,13 @@ def _fill() -> int:
     return 0
 
 
+# ``load``'s exit status when the pipeline ran out of memory while loading.
+LOAD_OUT_OF_MEMORY_EXIT = 3
+
+
 def load(directory: str | None) -> int:
     """Builds Docling's PDF pipeline from *directory* once, or from the Hugging Face cache when it is ``None``: 0 when
-    it loads, 1 when it does not. ``complete`` checks names and sizes only, and the cache check only that files are
+    it loads, 1 when it does not (``LOAD_OUT_OF_MEMORY_EXIT`` when it ran out of memory). ``complete`` checks names and sizes only, and the cache check only that files are
     there, so a damaged file passes those and fails here. The Private-mode check (``ai_mode/prefetch.py``) runs this
     in a child process with downloads off, so neither reaches the Hub."""
     import importlib
@@ -397,7 +401,8 @@ def load(directory: str | None) -> int:
     except Exception as error:
         # The model loader's text can quote file content: the line carries the class only.
         log_failure(logging.getLogger(__name__), "docling.models.load_failed", error, include_error_text=False)
-        return 1
+        # The parser raises a lack of memory again instead of giving up the directory: the check must tell it apart.
+        return LOAD_OUT_OF_MEMORY_EXIT if docling_processor._is_out_of_memory(error) else 1
     return 0
 
 

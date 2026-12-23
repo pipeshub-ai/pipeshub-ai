@@ -971,7 +971,7 @@ def test_a_damaged_image_directory_with_the_models_in_the_cache_passes_with_a_no
     _fill(hub)
     _bake_docling(baked)
     calls: list[str | None] = []
-    monkeypatch.setattr(prefetch, "_load_docling", lambda directory: calls.append(directory) or directory is None, raising=False)
+    monkeypatch.setattr(prefetch, "_load_docling", lambda directory: calls.append(directory) or (prefetch.DoclingLoad.LOADED if directory is None else prefetch.DoclingLoad.REJECTED), raising=False)
     assert prefetch.main(["--check"]) == 0
     assert "the copy in the model cache (HF_HOME) is used instead" in capsys.readouterr().err
     assert calls == [str(baked), None]  # the cache copy is loaded, not only found
@@ -981,10 +981,57 @@ def test_a_damaged_image_directory_and_a_cache_copy_that_does_not_load_fail_the_
     """Every cached file is there, but the copy does not load: the parser's run-time fallback would fail too."""
     _fill(hub)
     _bake_docling(baked)
-    monkeypatch.setattr(prefetch, "_load_docling", lambda directory: False, raising=False)
+    monkeypatch.setattr(prefetch, "_load_docling", lambda directory: prefetch.DoclingLoad.REJECTED, raising=False)
     assert prefetch.main(["--check"]) == 1
     err = capsys.readouterr().err
     assert "has no copy that loads to use instead" in err and "is used instead" not in err
+
+
+@pytest.mark.parametrize("outcome", ["TIMED_OUT", "OUT_OF_MEMORY"])
+def test_a_load_the_parser_does_not_fall_back_from_fails_the_check_whatever_the_cache_holds(
+    hub, baked, monkeypatch, capsys, outcome: str,
+) -> None:
+    """The parser switches to the cache only when the image's directory fails to load: it raises a lack of memory again
+    and waits on a load that does not finish. So a cache copy that loads covers neither, and a fetch cannot help."""
+    _fill(hub)
+    _bake_docling(baked)
+    failed = prefetch.DoclingLoad[outcome]
+    monkeypatch.setattr(prefetch, "_load_docling", lambda directory: prefetch.DoclingLoad.LOADED if directory is None else failed, raising=False)
+    assert prefetch.main(["--check"]) == prefetch.DOCLING_UNFIXABLE_EXIT
+    err = capsys.readouterr().err
+    assert "is used instead" not in err and "does not switch to the model cache" in err
+
+
+def test_an_operators_directory_that_does_not_load_is_not_left_to_a_fetch(hub, baked, monkeypatch) -> None:
+    """Docling reads DOCLING_ARTIFACTS_PATH and nothing else: filling the cache cannot change it, so the installer must not
+    fetch and then load that directory again with no time limit."""
+    _fill(hub)
+    _bake_docling(baked)
+    monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", str(baked))
+    for outcome in (prefetch.DoclingLoad.REJECTED, prefetch.DoclingLoad.TIMED_OUT):
+        monkeypatch.setattr(prefetch, "_load_docling", lambda directory, o=outcome: o, raising=False)
+        assert prefetch.main(["--check"]) == prefetch.DOCLING_UNFIXABLE_EXIT
+
+
+@pytest.mark.parametrize(("returncode", "outcome"), [(0, "LOADED"), (1, "REJECTED"), (3, "OUT_OF_MEMORY"), (-9, "OUT_OF_MEMORY")])
+def test_the_load_childs_exit_says_how_the_load_ended(monkeypatch, returncode: int, outcome: str) -> None:
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, returncode, b"", b""))
+    assert prefetch._load_docling(None) is prefetch.DoclingLoad[outcome]
+
+
+def test_the_load_child_reports_a_lack_of_memory_apart(monkeypatch) -> None:
+    from app.modules.parsers.pdf import docling_models, docling_processor
+
+    class Converter:
+        def __init__(self, error: Exception) -> None:
+            self.error = error
+
+        def initialize_pipeline(self, _format: object) -> None:
+            raise self.error
+
+    for error, code in ((MemoryError(), docling_models.LOAD_OUT_OF_MEMORY_EXIT), (ValueError("bad weights"), 1)):
+        monkeypatch.setattr(docling_processor, "_build_converter", lambda choice, e=error: Converter(e))
+        assert docling_models.load(None) == code
 
 
 def test_the_load_child_gets_an_absolute_directory(hub, baked, monkeypatch) -> None:
@@ -997,8 +1044,8 @@ def test_the_load_child_gets_an_absolute_directory(hub, baked, monkeypatch) -> N
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.chdir(baked.parent)
-    assert prefetch._load_docling(baked.name) is True
-    assert prefetch._load_docling(None) is True
+    assert prefetch._load_docling(baked.name) is prefetch.DoclingLoad.LOADED
+    assert prefetch._load_docling(None) is prefetch.DoclingLoad.LOADED
     assert seen[0][-1] == str(baked) and seen[1][-1] == "load"
 
 
@@ -1030,8 +1077,8 @@ def test_a_damaged_operators_directory_fails_the_check_whatever_the_cache_holds(
     _fill(hub)
     _bake_docling(baked)
     monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", str(baked))
-    monkeypatch.setattr(prefetch, "_load_docling", lambda directory: False, raising=False)
-    assert prefetch.main(["--check"]) == 1
+    monkeypatch.setattr(prefetch, "_load_docling", lambda directory: prefetch.DoclingLoad.REJECTED, raising=False)
+    assert prefetch.main(["--check"]) == prefetch.DOCLING_UNFIXABLE_EXIT
     err = capsys.readouterr().err
     assert f"Docling's PDF models in {baked} (DOCLING_ARTIFACTS_PATH) did not load" in err
     assert f"fill the directory DOCLING_ARTIFACTS_PATH names ({baked}) or unset it" in err
@@ -1048,14 +1095,14 @@ def test_a_load_that_does_not_finish_fails_the_check_at_the_constant_timeout(hub
         raise subprocess.TimeoutExpired(cmd, cast("float", kwargs["timeout"]))
 
     monkeypatch.setattr(subprocess, "run", hung)
-    assert prefetch.main(["--check"]) == 1
+    assert prefetch.main(["--check"]) == prefetch.DOCLING_UNFIXABLE_EXIT
     assert seen["timeout"] == prefetch.DOCLING_LOAD_TIMEOUT_SECONDS
     assert f"did not load within {prefetch.DOCLING_LOAD_TIMEOUT_SECONDS} seconds" in capsys.readouterr().err
 
 
 def test_models_that_load_pass_and_the_cache_alone_is_not_loaded(hub, baked, monkeypatch) -> None:
     calls: list[str] = []
-    monkeypatch.setattr(prefetch, "_load_docling", lambda directory: calls.append(directory) or True, raising=False)
+    monkeypatch.setattr(prefetch, "_load_docling", lambda directory: calls.append(directory) or prefetch.DoclingLoad.LOADED, raising=False)
     _fill(hub)
     assert prefetch.main(["--check"]) == 0  # a bare image directory: Docling reads the cache, nothing to load
     assert calls == []
