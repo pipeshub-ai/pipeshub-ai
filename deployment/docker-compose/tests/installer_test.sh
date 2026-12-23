@@ -2786,11 +2786,77 @@ STUB
   check "once the image has the broker, asking for the harness moves it" "$out" "moving to the sandbox broker"
 )
 
+echo "== A project without a mongodb service leaves an old MongoDB volume alone; a Compose error is named =="
+(
+  for fn in _unquote env_assignments get_existing_val env_unquoted project_has_mongodb mongo_auth_enforced mongo_root_user_state \
+            ensure_mongo_root_user migrate_mongo_to_replset; do
+    extract_fn "$fn" "$INNER_INSTALLER"
+  done >"$TMP_ROOT/mongo-less.sh"
+  printf 'MONGO_PASSWORD=\n' >"$TMP_ROOT/mongo-less.env"
+  # Runs one function as install.sh does (set -e, pipefail) with the MongoDB volume of an earlier install present.
+  # SERVICES is what Compose lists; BROKEN makes every Compose command fail.
+  run() {
+    bash -c 'set -euo pipefail; source "$1"
+      die() { echo "x $*"; exit 1; }; info() { :; }; warn() { :; }; error() { :; }; success() { :; }
+      volume_exists() { return 0; }; mongo_container_ids() { :; }; mongo_probe_name() { echo probe; }; stop_mongo_probe() { :; }
+      start_mongo_probe() { echo "probe $2"; exit 0; }
+      docker() {
+        [[ -z "${BROKEN:-}" ]] || return 1
+        case "$*" in
+          *"config --services") printf "%s\n" $SERVICES ;;
+          *"config --images mongodb") [[ " $SERVICES " == *" mongodb "* ]] || return 1; echo mongo:test ;;
+        esac
+      }
+      PROJECT_NAME=p; ENV_FILE="$2"; COMPOSE_FILE=c.yml; COMPOSE_FILES=(-f c.yml); FLAG_YES=true
+      "$3"; echo returned' _ "$TMP_ROOT/mongo-less.sh" "$TMP_ROOT/mongo-less.env" "$1" 2>&1
+  }
+  for fn in migrate_mongo_to_replset ensure_mongo_root_user; do
+    check_exact "$fn: no mongodb service, nothing to do" "$(SERVICES="postgres pipeshub-ai" run "$fn")" "returned"
+    check_exact "$fn: with one, the volume is opened" "$(SERVICES="mongodb pipeshub-ai" run "$fn")" "probe mongo:test"
+    check_exact "$fn: a Compose error is not silent" "$(BROKEN=1 run "$fn")" "x Could not resolve the MongoDB image from c.yml."
+  done
+  check_exact "the hardened check of a reused .env passes too" "$(SERVICES="postgres pipeshub-ai" run mongo_root_user_state)" "$(printf 'none\nreturned')"
+)
+
+echo "== The installer says that backups are off, and where to turn them on =="
+(
+  eval "$(extract_fn backup_notice "$INNER_INSTALLER")"
+  BOLD=""; YELLOW=""; RESET=""; COMPOSE_PROFILES=graph-neo4j,sandbox; PIPESHUB_COMPOSE_OVERRIDES=""
+  out="$(backup_notice)"
+  check "a default install is told" "$out" "Backups are off:"
+  check "and where to read on" "$out" "ADVANCED_DEPLOYMENT.md#backups"
+  check "the section exists" "$(cat "$COMPOSE_DIR/ADVANCED_DEPLOYMENT.md")" $'\n## Backups\n'
+  check "PostgreSQL only is sent to its backups" "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml backup_notice)" "postgres/README.md"
+  check "so is the postgres profile" "$(COMPOSE_PROFILES=graph-neo4j,postgres backup_notice)" "postgres/README.md"
+  check_exact "nothing is said once the backup file is in use" \
+    "$(PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml:docker-compose.postgres-backup.yml backup_notice)" ""
+  check_exact "the end of the install prints it" "$(grep -c '^backup_notice$' "$INNER_INSTALLER")" "1"
+)
+
+echo "== PostgreSQL and its helpers have the app's log limit =="
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  : >"$TMP_ROOT/pgbackrest.env"
+  for v in ADMIN NODE CONNECTORS INDEXING QUERY JOBS MIGRATE BACKUP KV; do echo "PG_${v}_PASSWORD=x"; done >"$TMP_ROOT/log-limit.env"
+  printf 'LOG_MAX_SIZE=7m\nLOG_MAX_FILE=3\nPGBACKREST_ENV_FILE=%s\n' "$TMP_ROOT/pgbackrest.env" >>"$TMP_ROOT/log-limit.env"
+  limits="$(cd "$COMPOSE_DIR" && env -i PATH="$PATH" HOME="${HOME:-/tmp}" COMPOSE_PROFILES='*' docker compose --env-file "$TMP_ROOT/log-limit.env" -p logs \
+    -f docker-compose.yml -f docker-compose.postgres-only.yml -f docker-compose.postgres-backup.yml config --format json | python3 -c '
+import json, sys
+for name, s in json.load(sys.stdin)["services"].items():
+    log = s.get("logging") or {}; opt = log.get("options") or {}
+    print(name, log.get("driver"), opt.get("max-size"), opt.get("max-file"))')"
+  for svc in pipeshub-ai postgres pgbouncer pipeshub-migrate pipeshub-placement pipeshub-fold pipeshub-upkeep postgres-exporter \
+             pgbouncer-exporter pg-backup; do
+    check_exact "$svc" "$(grep "^$svc " <<<"$limits")" "$svc local 7m 3"
+  done
+else
+  pass "log limits (skipped: no docker compose here)"
+fi
+
 echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root user (mocked docker) =="
 (
   for fn in get_existing_val _unquote env_unquoted persist_env_var gen_secret generate_mongo_password volume_exists mongo_container_ids \
             mongo_probe_name stop_mongo_probe start_mongo_probe mongo_user_count mongo_auth_enforced \
-            mongo_root_user_state ensure_mongo_root_user; do
+            project_has_mongodb mongo_root_user_state ensure_mongo_root_user; do
     eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
   done
   die() { printf 'x %s\n' "$*" >&2; exit 1; }

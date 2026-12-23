@@ -74,6 +74,14 @@ x-read-only-root: &read-only-root
   tmpfs:
     - /tmp:size=64m,mode=1777
 
+# The app's log limit (LOG_MAX_SIZE, LOG_MAX_FILE) for the PostgreSQL services: Docker's default keeps a container's log
+# without a limit.
+x-log-limit: &log-limit
+  driver: local
+  options:
+    max-size: "${LOG_MAX_SIZE:-20m}"
+    max-file: "${LOG_MAX_FILE:-15}"
+
 # What the sandbox broker and egress proxy need to read their own credential and
 # /services/endpoints. They face sandbox code, so they hold no SECRET_KEY and no
 # Redis password (ADR-KEY-02, SEC-D-03): each has its own key (PIPESHUB_COMPONENT_KEY,
@@ -1169,6 +1177,7 @@ services:
           pids: 4096
         reservations:
           memory: 1G
+    logging: *log-limit
     networks:
       - pipeshub
     healthcheck:
@@ -1215,6 +1224,7 @@ services:
         condition: service_healthy
         # A recreated server may have rewritten the verifier file (an upgrade that adds the metrics login): read it again.
         restart: true
+    logging: *log-limit
     networks:
       - pipeshub
     healthcheck:
@@ -1254,6 +1264,7 @@ services:
         limits:
           memory: ${PG_MIGRATE_MEMORY_LIMIT:-1G}
           pids: 512
+    logging: *log-limit
     networks:
       - pipeshub
 
@@ -1289,6 +1300,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    logging: *log-limit
     networks:
       - pipeshub
 
@@ -1310,6 +1322,7 @@ services:
     depends_on:
       pgbouncer:
         condition: service_healthy
+    logging: *log-limit
     networks:
       - pipeshub
 

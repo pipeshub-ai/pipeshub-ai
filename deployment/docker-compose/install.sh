@@ -2991,6 +2991,14 @@ mongo_container_ids() {
     --filter "label=com.docker.compose.service=mongodb" 2>/dev/null
 }
 
+# Whether this project has a mongodb service: docker-compose.postgres-only.yml removes it, and a MongoDB volume left by an
+# earlier install is then not this project's to open. Yes when Compose cannot say, so that a caller stops on the error.
+project_has_mongodb() {
+  local services
+  services="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config --services 2>/dev/null)" || return 0
+  [[ -z "$services" ]] || grep -qx mongodb <<<"$services"
+}
+
 MONGO_PROBE_WAIT_SECS=60
 
 mongo_probe_name() { printf '%s-mongodb-rs-migrate' "$PROJECT_NAME"; }
@@ -3034,7 +3042,7 @@ mongo_user_count() {
 mongo_root_user_state() {
   local volume="${PROJECT_NAME}_mongodb_data" user id image count=""
   user="$(env_unquoted MONGO_USERNAME admin)"
-  if [[ -n "$(env_unquoted MONGO_PASSWORD)" || -n "${MONGO_URI:-}" ]] || ! volume_exists "$volume"; then
+  if [[ -n "$(env_unquoted MONGO_PASSWORD)" || -n "${MONGO_URI:-}" ]] || ! volume_exists "$volume" || ! project_has_mongodb; then
     echo none; return 0
   fi
   id="$(docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
@@ -4345,6 +4353,7 @@ if ! ${SKIP_WIZARD:-false}; then
     if [[ -n "$_derived_app_mem_mb" ]] && (( _derived_app_mem_mb > 0 )); then
       APP_MEMORY_LIMIT="$(( _derived_app_mem_mb / 1024 ))G"
       info "Sizing app container memory: APP_MEMORY_LIMIT=${APP_MEMORY_LIMIT} (reserving $(( _SIBLING_MEMORY_RESERVE_MB / 1024 ))G for the datastores and OS). Override by setting APP_MEMORY_LIMIT before running, or edit .env."
+      info "The memory limits of all containers can add up to more than this machine has: each is a maximum, not memory set aside."
       if [[ -z "$APP_MEMSWAP_LIMIT" ]]; then
         APP_MEMSWAP_LIMIT="$(( (_derived_app_mem_mb + _APP_SWAP_HEADROOM_MB) / 1024 ))G"
       fi
@@ -5416,13 +5425,15 @@ ensure_mongo_root_user() {
     if mongo_auth_enforced "${PIPESHUB_HARDENED:-false}"; then generate_mongo_password; fi
     return 0
   fi
+  project_has_mongodb || return 0
   user="${MONGO_USERNAME:-admin}"
   info "MONGO_PASSWORD is empty and MongoDB holds data: creating its root user '${user}' so it can require a login"
   info "(R50OFF-FU-2). The data is not changed."
   if [[ -n "$(mongo_container_ids)" ]]; then
     "${compose_cmd[@]}" stop pipeshub-ai mongodb >/dev/null 2>&1 || true
   fi
-  image="$("${compose_cmd[@]}" config --images mongodb 2>/dev/null | head -1)"
+  # || true: a Compose error must reach the message below, not end the installer silently (set -e, pipefail).
+  image="$("${compose_cmd[@]}" config --images mongodb 2>/dev/null | head -1)" || true
   [[ -n "$image" ]] || die "Could not resolve the MongoDB image from ${COMPOSE_FILE}."
   probe="$(mongo_probe_name)"
   if ! start_mongo_probe "$volume" "$image"; then
@@ -5466,6 +5477,7 @@ migrate_mongo_to_replset() {
   local backup="" do_backup=true reply
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
   volume_exists "$volume" || return 0
+  project_has_mongodb || return 0
 
   id="$(mongo_container_ids | head -1)"
   if [[ -n "$id" ]]; then
@@ -5478,7 +5490,8 @@ migrate_mongo_to_replset() {
     "${compose_cmd[@]}" stop pipeshub-ai mongodb >/dev/null 2>&1 || true
   fi
 
-  image="$("${compose_cmd[@]}" config --images mongodb 2>/dev/null | head -1)"
+  # || true: a Compose error must reach the message below, not end the installer silently (set -e, pipefail).
+  image="$("${compose_cmd[@]}" config --images mongodb 2>/dev/null | head -1)" || true
   [[ -n "$image" ]] || die "Could not resolve the MongoDB image from ${COMPOSE_FILE}."
   probe="$(mongo_probe_name)"
   if ! start_mongo_probe "$volume" "$image"; then
@@ -6902,6 +6915,18 @@ fi
 # Set up only after a healthy start; turned off whatever happened.
 if $CONTAINER_HEALTHY; then update_helper; else update_helper --remove-if-off; fi
 
+# Backups are opt-in and cover PostgreSQL only (docker-compose.postgres-backup.yml), so an install without them says so.
+backup_notice() {
+  local docs="https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose" overrides="${PIPESHUB_COMPOSE_OVERRIDES:-}"
+  [[ "$overrides" != *docker-compose.postgres-backup.yml* ]] || return 0
+  printf "\n  ${YELLOW}Backups are off:${RESET} nothing copies your data on a schedule.\n"
+  if [[ "$overrides" == *docker-compose.postgres-* || ",${COMPOSE_PROFILES:-}," == *,postgres,* ]]; then
+    printf "  To turn them on for PostgreSQL, see \"Backups and point-in-time restore\" in\n  %s/postgres/README.md\n" "$docs"
+  else
+    printf "  To back up your data, see \"Backups\" in\n  %s/ADVANCED_DEPLOYMENT.md#backups\n" "$docs"
+  fi
+}
+
 # ==============================================================================
 # 17. FINAL STATUS BANNER
 # Ready only when services are healthy AND the app answers from the host.
@@ -6951,6 +6976,8 @@ if $_ENGINES_ON; then
     info "Check coding engines once PipesHub is healthy: ./install.sh --doctor"
   fi
 fi
+
+backup_notice
 
 printf "\n  ${BOLD}Useful commands${RESET}\n"
 printf "  ${DIM}%s${RESET}\n\n" "$(printf '─%.0s' {1..53})"

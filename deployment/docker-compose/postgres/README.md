@@ -107,7 +107,7 @@ Changing a password later: `ALTER ROLE` as the administrative login, update `.en
 
 ## Backups and point-in-time restore (`docker-compose.postgres-backup.yml`)
 
-Opt-in. The backup is physical and covers the whole cluster (one database, `pipeshub`), so every schema, role and extension comes back together and at the same instant. What the application keeps there depends on the stores moved to PostgreSQL:
+Off until you turn it on: no backup of the database runs before that. The backup is physical and covers the whole cluster (one database, `pipeshub`), so every schema, role and extension comes back together and at the same instant. What the application keeps there depends on the stores moved to PostgreSQL:
 
 - with `docker-compose.postgres-docstore.yml` (the commands below; `DOC_STORE=postgres` only): the document store (schemas `identity`, `oauth`, `conversation`, `content`, `integrations`). The graph stays in Neo4j (`neo4j_data`), vectors in Qdrant (`qdrant_storage`), configuration, cache and queues in Redis (`redis_data`);
 - with every store on PostgreSQL (`DOC_STORE`, `DATA_STORE`, `KV_STORE_TYPE`, `MESSAGE_BROKER` set to `postgres`, `VECTOR_DB_TYPE=pgvector`): also the graph (`graph`, `kg`), the vectors (`retrieval`), and the key-value store, queue, outbox and scheduled jobs (`platform`).

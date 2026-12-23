@@ -89,6 +89,12 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # The limit of the other PostgreSQL services (docker-compose.yml, x-log-limit).
+    logging:
+      driver: local
+      options:
+        max-size: "${LOG_MAX_SIZE:-20m}"
+        max-file: "${LOG_MAX_FILE:-15}"
     networks:
       - pipeshub
     healthcheck:

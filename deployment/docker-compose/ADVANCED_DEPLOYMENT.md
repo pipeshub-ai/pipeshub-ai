@@ -14,6 +14,7 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 - [Upgrading an existing Compose install](#upgrading-an-existing-compose-install)
 - [One-click upgrades from the update notice](#one-click-upgrades-from-the-update-notice)
 - [MongoDB replica set](#mongodb-replica-set)
+- [Backups](#backups)
 - [Qdrant storage upgrades](#qdrant-storage-upgrades)
 - [A second instance on the same host](#a-second-instance-on-the-same-host)
 - [Manual deployment with Compose profiles](#manual-deployment-with-compose-profiles)
@@ -156,6 +157,12 @@ APP_MEMORY_LIMIT=24G APP_MEMSWAP_LIMIT=30G ./install.sh --yes
 
 An existing `.env` value always wins, so `--reconfigure` never resizes a tuned
 deployment.
+
+The memory limits of all containers together can be higher than the memory of the
+machine. That is on purpose: each limit is the most one container may use, not
+memory set aside for it, and the containers do not normally reach their limits at
+the same time. If the machine itself runs out of memory, lower `APP_MEMORY_LIMIT`
+in `.env` first.
 
 This is the most effective throughput knob in the stack. The resource governor
 sizes indexing and parsing concurrency from the container's cgroup limit, so a
@@ -343,6 +350,18 @@ about the replica-set config and runs without transactions).
   your secret store. A single-node set starts with a new key if the volume is
   lost, but every member of a multi-node set must share the same key.
 - Back up `.env` (it holds `MONGO_PASSWORD`).
+
+## Backups
+
+Backups are off after an install: nothing copies your data on a schedule, and `install.sh` says so when it ends.
+
+- **PostgreSQL:** add `docker-compose.postgres-backup.yml`, as described in
+  [Backups and point-in-time restore](postgres/README.md#backups-and-point-in-time-restore-docker-composepostgres-backupyml).
+- **MongoDB, Neo4j, ArangoDB, Qdrant, Redis, etcd, Kafka and uploaded files:** there is no built-in backup. Stop PipesHub
+  with `./install.sh --stop`, copy its Docker volumes (`docker volume ls --filter name=<project>_`) and `.env` to another
+  machine, and start it again with `./install.sh --no-pull`. Do this on your own schedule.
+
+Keep `.env` with every copy: it holds the encryption key and the passwords the data needs.
 
 ## Qdrant storage upgrades
 
