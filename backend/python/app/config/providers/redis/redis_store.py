@@ -36,6 +36,7 @@ _GLOB_SPECIAL = re.compile(r"([\\*?\[\]])")
 # Redis' default of 10 made every directory listing one round trip per 10 keys in it, which
 # took seconds on a shared Redis.
 _SCAN_COUNT = 1000
+_CLOSE_ELSEWHERE_TIMEOUT_S = 5.0  # for a client that another thread's event loop has to close
 
 # Compare-and-set in one round trip. ARGV[3] = "1" means "only if the key is absent". KEEPTTL: a swap
 # must not make an expiring key permanent. With a guard (KEYS[2], its bytes in ARGV[4]) the write also needs the
@@ -600,13 +601,37 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         with self._clients_lock:
             clients_to_close = list(self._clients.items())
             self._clients.clear()
-        for thread_id, (client, _loop) in clients_to_close:
-            try:
-                await client.close()
-                logger.debug("Closed Redis client for thread %s", thread_id)
-            except Exception as e:
-                logger.warning("Error closing Redis client for thread %s: %s", thread_id, error_text(e))
+        for thread_id, (client, owner) in clients_to_close:
+            await self._close_client(thread_id, client, owner)
         logger.debug("Redis store closed successfully")
+
+    async def _close_client(
+        self, thread_id: int, client: "RedisClient", owner: Optional[asyncio.AbstractEventLoop],
+    ) -> None:
+        """Close one client on the event loop that opened its connections; from any other loop the close fails
+        ("attached to a different loop") and the connections stay open. Never raises.
+
+        A loop that has stopped can run no close, and its connections cannot be used again: the client is only dropped.
+        """
+        elsewhere = owner is not None and owner is not asyncio.get_running_loop()
+        if elsewhere and not owner.is_running():
+            logger.debug("Dropped the Redis client of thread %s: its event loop has stopped", thread_id)
+            return
+        try:
+            if elsewhere:
+                closing = client.close()
+                try:
+                    handed = asyncio.run_coroutine_threadsafe(closing, owner)
+                except RuntimeError:  # the loop closed since the check
+                    closing.close()
+                    return
+                # Bounded: a loop that is busy, or stops before it runs the close, must not hold up the shutdown.
+                await asyncio.wait_for(asyncio.wrap_future(handed), _CLOSE_ELSEWHERE_TIMEOUT_S)
+            else:
+                await client.close()
+            logger.debug("Closed Redis client for thread %s", thread_id)
+        except Exception as e:
+            logger.warning("Error closing Redis client for thread %s: %s", thread_id, error_text(e))
 
     # -------------------------------------------------------------------------
     # Pub/Sub methods for cache invalidation across processes

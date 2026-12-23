@@ -1,7 +1,9 @@
 """Tests for app.config.providers.redis.redis_store — RedisDistributedKeyValueStore."""
 
 import asyncio
+import contextlib
 import json
+import logging
 import threading
 from unittest.mock import AsyncMock, MagicMock, patch, PropertyMock
 
@@ -421,6 +423,60 @@ class TestClose:
         mock.close = AsyncMock(side_effect=Exception("close error"))
         # Should not raise
         await store.close()
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _loop_in_another_thread():  # noqa: ANN205
+        loop = asyncio.new_event_loop()
+        thread = threading.Thread(target=loop.run_forever, daemon=True)
+        thread.start()
+        try:
+            yield loop, thread
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(5)
+            loop.close()
+
+    @pytest.mark.asyncio
+    async def test_a_client_of_another_running_loop_is_closed_on_that_loop(self):
+        store = _make_store()
+        closed_on = []
+
+        async def close():
+            closed_on.append(asyncio.get_running_loop())
+
+        with self._loop_in_another_thread() as (loop, thread):
+            store._clients[thread.ident] = (MagicMock(close=close), loop)
+            await store.close()
+            assert closed_on == [loop]
+
+    @pytest.mark.asyncio
+    async def test_a_client_whose_loop_has_stopped_is_dropped_without_a_warning(self, caplog):
+        store = _make_store()
+        loop = asyncio.new_event_loop()
+        loop.close()
+        client = MagicMock(close=AsyncMock(side_effect=RuntimeError("Event loop is closed")))
+        store._clients[1] = (client, loop)
+        with caplog.at_level(logging.WARNING):
+            await store.close()
+        client.close.assert_not_called()
+        assert store._clients == {} and not caplog.records
+
+    @pytest.mark.asyncio
+    async def test_a_busy_loop_does_not_hold_up_the_close_and_the_other_clients_are_still_closed(self, monkeypatch):
+        monkeypatch.setattr("app.config.providers.redis.redis_store._CLOSE_ELSEWHERE_TIMEOUT_S", 0.05)
+        store = _make_store()
+        release = threading.Event()
+        with self._loop_in_another_thread() as (loop, thread):
+            loop.call_soon_threadsafe(release.wait, 10)
+            store._clients[thread.ident] = (MagicMock(close=AsyncMock()), loop)
+            own = _mock_client(store)
+            try:
+                await asyncio.wait_for(store.close(), 5)
+                assert not release.is_set()
+            finally:
+                release.set()
+        own.close.assert_awaited_once()
 
 
 class TestClientProperty:
