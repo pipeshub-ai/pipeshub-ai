@@ -19,6 +19,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.sources.client.freshdesk.freshdesk import FreshDeskClient, FreshDeskResponse
 from app.sources.external.freshdesk.freshdesk import FreshdeskDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +145,7 @@ class FreshDesk:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"FreshDesk shutdown encountered an issue: {exc}")
+            logger.warning(f"FreshDesk shutdown encountered an issue: {error_text(exc)}")
 
     def _handle_response(
         self,
@@ -274,7 +275,7 @@ class FreshDesk:
             response = self._run_async(self.client.create_ticket(**ticket_data))
             return self._handle_response(response, "Ticket created successfully")
         except Exception as e:
-            logger.error(f"Error creating ticket: {e}")
+            logger.error(f"Error creating ticket: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -295,7 +296,7 @@ class FreshDesk:
             response = self._run_async(self.client.get_ticket(id=ticket_id, include=include))
             return self._handle_response(response, "Ticket retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting ticket: {e}")
+            logger.error(f"Error getting ticket: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -374,7 +375,7 @@ class FreshDesk:
             )
             return self._handle_response(response, "Ticket updated successfully")
         except Exception as e:
-            logger.error(f"Error updating ticket: {e}")
+            logger.error(f"Error updating ticket: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -395,7 +396,7 @@ class FreshDesk:
             response = self._run_async(self.client.delete_ticket(id=ticket_id))
             return self._handle_response(response, "Ticket deleted successfully")
         except Exception as e:
-            logger.error(f"Error deleting ticket: {e}")
+            logger.error(f"Error deleting ticket: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -449,7 +450,7 @@ class FreshDesk:
             )
             return self._handle_response(response, "Note created successfully")
         except Exception as e:
-            logger.error(f"Error creating note: {e}")
+            logger.error(f"Error creating note: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -503,7 +504,7 @@ class FreshDesk:
             )
             return self._handle_response(response, "Reply created successfully")
         except Exception as e:
-            logger.error(f"Error creating reply: {e}")
+            logger.error(f"Error creating reply: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -602,7 +603,7 @@ class FreshDesk:
             response = self._run_async(self.client.create_agent(**agent_data))
             return self._handle_response(response, "Agent created successfully")
         except Exception as e:
-            logger.error(f"Error creating agent: {e}")
+            logger.error(f"Error creating agent: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -647,5 +648,5 @@ class FreshDesk:
             response = self._run_async(self.client.filter_tickets(**search_params))
             return self._handle_response(response, "Ticket search completed successfully")
         except Exception as e:
-            logger.error(f"Error searching tickets: {e}")
+            logger.error(f"Error searching tickets: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

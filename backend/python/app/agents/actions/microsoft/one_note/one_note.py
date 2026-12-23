@@ -8,6 +8,7 @@ from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
 from app.sources.client.microsoft.microsoft import MSGraphClient
 from app.sources.external.microsoft.one_note.one_note import OneNoteDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ class OneNote:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error in get_notebooks: {e}")
+            logger.error(f"Error in get_notebooks: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -95,7 +96,7 @@ class OneNote:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error in get_notebook: {e}")
+            logger.error(f"Error in get_notebook: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -135,7 +136,7 @@ class OneNote:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error in get_sections: {e}")
+            logger.error(f"Error in get_sections: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -183,7 +184,7 @@ class OneNote:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error in get_pages: {e}")
+            logger.error(f"Error in get_pages: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -217,7 +218,7 @@ class OneNote:
                 "details": "Add me_onenote_pages_get(page_id) to OneNoteDataSource and call it here",
             })
         except Exception as e:
-            logger.error(f"Error in get_page: {e}")
+            logger.error(f"Error in get_page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -287,7 +288,7 @@ class OneNote:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error in create_page: {e}")
+            logger.error(f"Error in create_page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -331,7 +332,7 @@ class OneNote:
                 "details": "Use me_onenote_pages_onenote_page_onenote_patch_content with proper IDs",
             })
         except Exception as e:
-            logger.error(f"Error in update_page: {e}")
+            logger.error(f"Error in update_page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -383,5 +384,5 @@ class OneNote:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error in delete_page: {e}")
+            logger.error(f"Error in delete_page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

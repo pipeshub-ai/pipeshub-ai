@@ -21,6 +21,7 @@ from app.connectors.core.base.sync_point.sync_point import (
 from app.connectors.sources.slack.common.rate_limits import Tier
 from app.models.entities import Record, RecordType
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.utils.error_class import log_skipped_part
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -160,10 +161,9 @@ class SlackFullSyncKeepMixin:
                         pending_threads.remove(ts)
                 except Exception as exc:
                     incomplete_threads += 1
-                    self.logger.error(
-                        f"[DeferredThread] Thread processing FAILED for ts={ts}, "
+                    log_skipped_part(
+                        self.logger, exc, f"[DeferredThread] Thread processing FAILED for ts={ts}, "
                         f"channel={dt.ctx.channel_id}: {exc}",
-                        exc_info=True,
                     )
 
         if not history_error and channel_id not in self._kept_channel_ids:
@@ -384,7 +384,9 @@ class SlackFullSyncKeepMixin:
             )
         path = self._pending_threads_path(channel_id)
         if pending or not self._delete_empty_pending_threads:
-            saved = await self.config_service.set_config(path, {"thread_ts": pending}, keep_in_cache=False)
+            value = {"thread_ts": pending}
+            # update_config: a connector key is written only by compare-and-set.
+            saved = await self.config_service.update_config(path, lambda _current: value, keep_in_cache=False)
         else:
             saved = await delete_config_confirmed(self.config_service, path)
         if not saved:
@@ -426,8 +428,8 @@ class SlackFullSyncKeepMixin:
             return result is True
         except Exception as exc:
             self._full_sync_read_failed = True
-            self.logger.error(
-                f"Retry of thread ts={ts} in {channel_id} failed: {exc}", exc_info=True
+            log_skipped_part(
+                self.logger, exc, f"Retry of thread ts={ts} in {channel_id} failed: {exc}"
             )
             return False
 

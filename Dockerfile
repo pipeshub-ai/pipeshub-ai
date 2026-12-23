@@ -3,7 +3,8 @@
 # Override with local tags if registry images are missing:
 #   docker build --build-arg PYTHON_DEPS_IMAGE=myreg/python-deps --build-arg RUNTIME_BASE_IMAGE=myreg/runtime .
 # Slim app image (no pre-baked BGE; ~1.3 GB smaller — model downloads on first use):
-#   docker build --build-arg PYTHON_DEPS_IMAGE=pipeshubai/pipeshub-ai-base:python-deps-slim -t pipeshubai/pipeshub-ai:slim .
+#   docker build --build-arg PYTHON_DEPS_IMAGE=pipeshubai/pipeshub-ai-base:python-deps-slim --build-arg IMAGE_VARIANT=slim \
+#     -t pipeshubai/pipeshub-ai:slim .
 ARG PYTHON_DEPS_IMAGE=pipeshubai/pipeshub-ai-base:python-deps
 ARG RUNTIME_BASE_IMAGE=pipeshubai/pipeshub-ai-base:runtime
 
@@ -138,6 +139,7 @@ ARG FRONTEND_BUILD_HEAP_MB=4096
 # Force static export for container builds by setting the env flag that
 # `frontend-new/next.config.mjs` already uses to enable `output: 'export'`.
 RUN NODE_OPTIONS="--max-old-space-size=${FRONTEND_BUILD_HEAP_MB}" ELECTRON_STATIC=1 npm run build && \
+    node scripts/compress-static.mjs out && \
     mkdir -p /out && \
     cp -a out/. /out/
 
@@ -279,8 +281,11 @@ LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,eng
 # variables are empty and the services report null.
 ARG APP_VERSION=""
 ARG GIT_COMMIT=""
+# "slim" on the slim release image: the update notice's upgrade command keeps a slim install on X.Y.Z-slim.
+ARG IMAGE_VARIANT=""
 ENV APP_VERSION=${APP_VERSION} \
-    GIT_COMMIT=${GIT_COMMIT}
+    GIT_COMMIT=${GIT_COMMIT} \
+    PIPESHUB_IMAGE_VARIANT=${IMAGE_VARIANT}
 LABEL org.opencontainers.image.version=${APP_VERSION} \
       org.opencontainers.image.revision=${GIT_COMMIT}
 

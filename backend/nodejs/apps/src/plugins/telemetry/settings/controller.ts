@@ -1,20 +1,18 @@
 import { NextFunction, Response } from 'express';
 import { getCurrentOrgId } from '../../../libs/context/orgContext';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
-import { safeCause } from '../../../libs/errors/backend-error';
 import type { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { emitPlatformEvent } from '../../../libs/platform-events';
 import { COLLECTION_NEEDS_CONSENT } from '../../../edition';
 import { getCapability } from '../../../libs/plugins/capabilities';
+import {
+  NO_CHANGE,
+  readConfig,
+  updateConfig,
+} from '../../../libs/secrets/updateConfig';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
-import { Logger } from '../../../libs/services/logger.service';
 import { loadConfigurationManagerConfig } from '../../../modules/configuration_manager/config/config';
 import { configPaths } from '../../../modules/configuration_manager/paths/paths';
-
-// The service these routes have always logged under.
-const logger = Logger.getInstance({
-  service: 'ConfigurationManagerController',
-});
 
 /** The stored setting: every value is the string the write routes stored. */
 type StoredSetting = Record<string, unknown>;
@@ -33,59 +31,34 @@ const cipher = (): EncryptionService => {
   );
 };
 
+/**
+ * Absent is {}. A stored value that cannot be read raises SecretUnavailable (503); plaintext is tolerated for this one
+ * key only, until the startup re-encryption has run.
+ */
 const getMetricsCollectionConfig = async (
   keyValueStoreService: KeyValueStoreService,
 ): Promise<StoredSetting> => {
-  const encrypted = await keyValueStoreService.get<string>(
+  const { value } = await readConfig<StoredSetting>(
+    keyValueStoreService,
+    cipher(),
     configPaths.metricsCollection,
   );
-  if (encrypted === null || encrypted === '') {
-    return {};
-  }
-  let decrypted: string;
-  try {
-    decrypted = cipher().decrypt(encrypted);
-  } catch {
-    // Value may predate encryption (migration/local dev); try it as-is.
-    decrypted = encrypted;
-  }
-  try {
-    const parsed: unknown = JSON.parse(decrypted);
-    return parsed !== null && typeof parsed === 'object'
-      ? (parsed as StoredSetting)
-      : {};
-  } catch (error) {
-    logger.warn(
-      'Failed to parse metrics collection config, using empty config',
-      { error: safeCause(error) },
-    );
-    return {};
-  }
+  return value !== null && typeof value === 'object' ? value : {};
 };
 
-const setMetricsCollectionConfig = async (
-  keyValueStoreService: KeyValueStoreService,
-  config: StoredSetting,
-): Promise<void> => {
-  await keyValueStoreService.set<string>(
-    configPaths.metricsCollection,
-    cipher().encrypt(JSON.stringify(config)),
-  );
-};
-
-/** Stores one field of the setting, if it changed. */
-const storeField = async (
+/** Stores one field of the setting, if it changed: written only if nobody changed the key since it was read. */
+const storeField = (
   keyValueStoreService: KeyValueStoreService,
   field: string,
   value: unknown,
-): Promise<void> => {
-  const metricsCollection =
-    await getMetricsCollectionConfig(keyValueStoreService);
-  if (value !== metricsCollection[field]) {
-    metricsCollection[field] = value;
-    await setMetricsCollectionConfig(keyValueStoreService, metricsCollection);
-  }
-};
+): Promise<void> =>
+  updateConfig<StoredSetting>(
+    keyValueStoreService,
+    cipher(),
+    configPaths.metricsCollection,
+    (current) =>
+      value === current?.[field] ? NO_CHANGE : { ...current, [field]: value },
+  );
 
 export const toggleMetricsCollection =
   (keyValueStoreService: KeyValueStoreService): SettingsHandler =>

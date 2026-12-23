@@ -93,6 +93,9 @@ def log_turn_end(
         level = logging.INFO
     else:
         level = _end_level(stop_reason, fields)
+    # A turn that ended in error is a failure whatever the line's level (a WARN line defaults to success).
+    if stop_reason == "error":
+        fields.setdefault("outcome", "failure")
     log_event(log, "agent_turn.end", level=level, stop_reason=stop_reason, **fields)
     if kind is not None:
         _announce_turn_end(kind, stop_reason, user or {}, fields, provider, time_to_first_token_ms)

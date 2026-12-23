@@ -174,13 +174,14 @@ const CONTENT_OF: Record<string, string> = {
 
 /**
  * One relay per stream: it keeps the answer sanitiser's state for each text message the stream writes.
- * `keptAsCard` names the custom events the edition stores as cards; the asker's client draws those as they come.
+ * `forwardsToo` names the custom events the turn extension forwards besides the shared list: those it stores as cards and
+ * those its client acts on, drawn as they come.
  */
 export class StreamRelay {
   private readonly deltas = new Map<string, AnswerDeltaState>();
 
   constructor(
-    private readonly keptAsCard: (eventName: string) => boolean = () => false,
+    private readonly forwardsToo: (eventName: string) => boolean = () => false,
   ) {}
 
   /** The frames the browser gets for one AI-backend frame: '' when none. */
@@ -227,7 +228,7 @@ export class StreamRelay {
     const { name } = frame;
     if (
       typeof name !== 'string' ||
-      !(RELAYED_CUSTOM_EVENTS.has(name) || this.keptAsCard(name))
+      !(RELAYED_CUSTOM_EVENTS.has(name) || this.forwardsToo(name))
     ) {
       return '';
     }

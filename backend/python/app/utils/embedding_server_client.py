@@ -34,6 +34,7 @@ from app.utils.encryption.secret_key_ring import (
 from app.utils.logger import create_logger
 from app.utils.model_call_events import awaits_tokens, embedding_call, note_tokens
 from app.utils.precision_witness import get_precision_witness
+from app.utils.request_context import stamp_request, stamp_request_async
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
 if TYPE_CHECKING:
@@ -176,8 +177,12 @@ class EmbeddingServerEmbeddings(Embeddings):
         self._precision_stale = False
         # When /v1/models last showed whether this server announces its precision, and the answer.
         self._announcement: tuple[float, bool] | None = None
-        self._http = httpx.Client(timeout=self.timeout, event_hooks={"response": [_note_response]})
-        self._http_async = httpx.AsyncClient(timeout=self.timeout, event_hooks={"response": [_note_response_async]})
+        self._http = httpx.Client(
+            timeout=self.timeout, event_hooks={"request": [stamp_request], "response": [_note_response]}
+        )
+        self._http_async = httpx.AsyncClient(
+            timeout=self.timeout, event_hooks={"request": [stamp_request_async], "response": [_note_response_async]}
+        )
         _guard_server_clients(self._http, self._http_async)
         # Falls back to the process-wide default so this shares a pause
         # signal with ParsingClient/DoclingClient in the same indexing
@@ -232,6 +237,8 @@ class EmbeddingServerEmbeddings(Embeddings):
                 default_headers={PARSE_CLASS_HEADER: cls.value},
             )
             _guard_server_clients(*_sdk_http_clients(inner))
+            for client in _sdk_http_clients(inner):
+                client.event_hooks["request"].append(stamp_request_async if isinstance(client, httpx.AsyncClient) else stamp_request)
         return inner
 
     def bulk_gate(self) -> BulkGate:

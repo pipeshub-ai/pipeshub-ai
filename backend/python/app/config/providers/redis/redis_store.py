@@ -7,10 +7,16 @@ import uuid
 from collections.abc import Collection
 from typing import TYPE_CHECKING, Callable, Generic, List, Optional, TypeVar
 
-from app.config.key_value_store import KeyValueStore, decode_for_compare
+from app.config.key_value_store import (
+    KeyValueStore,
+    RawBytes,
+    StoredValueUnreadable,
+    WriteGuard,
+)
 from app.core.org_context import spawn_detached
 from app.services.redis.config import ClientOptions, RedisConnectionConfig
 from app.services.redis.connection_provider_factory import get_redis_provider
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -26,21 +32,41 @@ T = TypeVar("T")
 # Characters SCAN MATCH reads as a glob.
 _GLOB_SPECIAL = re.compile(r"([\\*?\[\]])")
 
-# A script runs with every other command blocked, so the compare and the SET are one step
-# (https://redis.io/docs/latest/develop/programmability/eval-intro/: "Redis guarantees the
-# script's atomic execution"). The key is passed in KEYS so a cluster routes it to its slot.
-_SET_IF_UNCHANGED = """
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-  redis.call('SET', KEYS[1], ARGV[2])
-  return 1
-end
-return 0
-"""
-
 # Keys SCAN examines per round trip. SCAN walks the whole database whatever MATCH is, and
 # Redis' default of 10 made every directory listing one round trip per 10 keys in it, which
 # took seconds on a shared Redis.
 _SCAN_COUNT = 1000
+
+# Compare-and-set in one round trip. ARGV[3] = "1" means "only if the key is absent". KEEPTTL: a swap
+# must not make an expiring key permanent. With a guard (KEYS[2], its bytes in ARGV[4]) the write also needs the
+# guard key to hold exactly those bytes, in the same script: answers 2 when it does not.
+_CAS_SCRIPT = """
+if #KEYS > 1 then
+  local g = redis.call('GET', KEYS[2])
+  if (not g) or g ~= ARGV[4] then return 2 end
+end
+local cur = redis.call('GET', KEYS[1])
+if ARGV[3] == '1' then
+  if cur then return 0 end
+elseif (not cur) or cur ~= ARGV[1] then
+  return 0
+end
+redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL')
+return 1
+"""
+
+_CAS_DELETE_SCRIPT = """
+if #KEYS > 1 then
+  local g = redis.call('GET', KEYS[2])
+  if (not g) or g ~= ARGV[2] then return 2 end
+end
+local cur = redis.call('GET', KEYS[1])
+if (not cur) or cur ~= ARGV[1] then
+  return 0
+end
+redis.call('DEL', KEYS[1])
+return 1
+"""
 
 # Retry configuration
 RETRY_BASE_DELAY = 0.5  # seconds
@@ -206,7 +232,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             result = await self._get_client().ping()
             return result is True
         except Exception as e:
-            logger.error("Redis health check failed: %s", str(e))
+            logger.error("Redis health check failed: %s", error_text(e))
             return False
 
     async def wait_for_connection(self, timeout: float = 60.0) -> bool:
@@ -241,7 +267,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 logger.warning(
                     "Redis connection attempt %d failed: %s. Retrying in %.1f seconds...",
                     retry_count,
-                    str(e),
+                    error_text(e),
                     min(delay, remaining),
                 )
                 await asyncio.sleep(min(delay, remaining))
@@ -333,40 +359,102 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 # never sees them. Empty bytes are how None is stored, and stay
                 # absent.
                 if deserialized is None and value_bytes and raise_on_error:
-                    raise ValueError("Stored value could not be decoded")
+                    raise StoredValueUnreadable("Failed to get key: stored value could not be decoded")
                 return deserialized
             except json.JSONDecodeError as e:
                 # A stored value that cannot be read is not an absent one.
                 # Surfaces as ConnectionError via the handler below, as every
                 # failed read from this store does.
                 if raise_on_error:
-                    raise
-                logger.error("Failed to deserialize value: %s", str(e))
+                    raise StoredValueUnreadable("Failed to get key: stored value could not be decoded") from e
+                logger.error("Failed to deserialize value: %s", error_text(e))
                 return None
 
+        except StoredValueUnreadable:
+            raise
         except Exception as e:
             raise ConnectionError(f"Failed to get key: {e}") from e
 
-    async def compare_and_set(self, key: str, expected: Optional[T], new: T) -> bool:
+    async def get_keys(self, keys: list[str]) -> "dict[str, Optional[T]]":
+        """All of ``keys`` in one round trip: a pipeline of GETs, not MGET, which a cluster refuses across slots (CROSSSLOT)."""
+        wanted = list(dict.fromkeys(keys))
+        if not wanted:
+            return {}
+        try:
+            async with self._get_client().pipeline(transaction=False) as pipe:
+                for key in wanted:
+                    pipe.get(self._build_key(key))
+                values = await pipe.execute()
+        except Exception as e:
+            raise ConnectionError(f"Failed to get keys: {e}") from e
+        found: dict[str, Optional[T]] = {}
+        for key, value_bytes in zip(wanted, values):
+            try:
+                found[key] = None if value_bytes is None else self.deserializer(value_bytes)
+            except json.JSONDecodeError:
+                logger.error("Failed to deserialize value")
+                found[key] = None
+        return found
+
+    async def get_raw(self, key: str) -> Optional[bytes]:
+        try:
+            return await self._get_client().get(self._build_key(key))
+        except Exception as e:
+            raise ConnectionError(f"Failed to read key: {e}") from e
+
+    async def _guard_keys(self, client: object, guard: Optional[WriteGuard]) -> "tuple[list[str], list[bytes]] | None":
+        """The guard's extra key and argument for the scripts; ``None`` when the guard no longer holds.
+
+        On Redis Cluster the guard key is in another hash slot, so a two-key script is refused (CROSSSLOT): there the
+        guard is read just before the single-key script, which leaves a window of one round trip (recorded with the
+        key fence's limits). Standalone Redis checks it inside the script."""
+        if guard is None:
+            return [], []
+        if self._provider.is_cluster:
+            current = await client.get(self._build_key(guard[0]))
+            return ([], []) if current == guard[1] else None
+        return [self._build_key(guard[0])], [guard[1]]
+
+    async def compare_and_set(
+        self, key: str, expected_raw: Optional[bytes], new_value: T, *, guard: Optional[WriteGuard] = None
+    ) -> bool:
         full_key = self._build_key(key)
         try:
-            raw = await self._get_client().get(full_key)
-        except Exception as e:
-            raise ConnectionError(f"Failed to read key for compare-and-set: {e}") from e
-        current = decode_for_compare(self.deserializer, raw) if raw else None
-        if current != expected:
-            return False
-        data = self.serializer(new)
-        try:
-            if raw is None:
-                swapped = bool(await self._get_client().set(full_key, data, nx=True))
-            else:
-                swapped = bool(await self._get_client().eval(_SET_IF_UNCHANGED, 1, full_key, raw, data))
+            client = self._get_client()
+            extra = await self._guard_keys(client, guard)
+            if extra is None:
+                return False
+            result = await client.register_script(_CAS_SCRIPT)(
+                keys=[full_key, *extra[0]],
+                args=[
+                    expected_raw if expected_raw is not None else b"",
+                    bytes(new_value) if isinstance(new_value, RawBytes) else self.serializer(new_value),
+                    "1" if expected_raw is None else "0",
+                    *extra[1],
+                ],
+            )
         except Exception as e:
             raise ConnectionError(f"Failed to compare-and-set key: {e}") from e
-        if swapped:
-            await self._notify_watchers(key, new)
-        return swapped
+        if int(result) != 1:
+            return False
+        await self._notify_watchers(key, new_value)
+        return True
+
+    async def compare_and_delete(self, key: str, expected_raw: bytes, *, guard: Optional[WriteGuard] = None) -> bool:
+        try:
+            client = self._get_client()
+            extra = await self._guard_keys(client, guard)
+            if extra is None:
+                return False
+            result = await client.register_script(_CAS_DELETE_SCRIPT)(
+                keys=[self._build_key(key), *extra[0]], args=[expected_raw, *extra[1]],
+            )
+        except Exception as e:
+            raise ConnectionError(f"Failed to compare-and-delete key: {e}") from e
+        if int(result) != 1:
+            return False
+        await self._notify_watchers(key, None)
+        return True
 
     async def delete_key(self, key: str) -> bool:
         """Delete a key from Redis."""
@@ -412,7 +500,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 try:
                     callback(value)
                 except Exception as e:
-                    logger.error("Error in watcher callback: %s", str(e))
+                    logger.error("Error in watcher callback: %s", error_text(e))
 
     async def watch_key(
         self,
@@ -517,7 +605,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 await client.close()
                 logger.debug("Closed Redis client for thread %s", thread_id)
             except Exception as e:
-                logger.warning("Error closing Redis client for thread %s: %s", thread_id, str(e))
+                logger.warning("Error closing Redis client for thread %s: %s", thread_id, error_text(e))
         logger.debug("Redis store closed successfully")
 
     # -------------------------------------------------------------------------
@@ -551,7 +639,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                         "Failed to publish cache invalidation for key %s after %d attempts: %s",
                         key,
                         max_retries,
-                        str(e),
+                        error_text(e),
                     )
                     return
                 delay = base_delay * (2 ** (retry_count - 1))
@@ -559,7 +647,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                     "Publish cache invalidation failed for key %s, retrying in %.1fs: %s",
                     key,
                     delay,
-                    str(e),
+                    error_text(e),
                 )
                 await asyncio.sleep(delay)
 
@@ -615,7 +703,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                                 try:
                                     callback(CLEAR_ALL)
                                 except Exception as e:
-                                    logger.error("Error in cache invalidation callback: %s", str(e))
+                                    logger.error("Error in cache invalidation callback: %s", error_text(e))
                             subscribed_before = True
                         elif message["type"] == "message":
                             key = message["data"]
@@ -625,7 +713,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                             try:
                                 callback(key)
                             except Exception as e:
-                                logger.error("Error in cache invalidation callback: %s", str(e))
+                                logger.error("Error in cache invalidation callback: %s", error_text(e))
 
                 except asyncio.CancelledError:
                     logger.debug("Cache invalidation subscription cancelled")
@@ -642,7 +730,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
 
                     logger.warning(
                         "Redis Pub/Sub connection lost: %s. Reconnecting in %.1f seconds (attempt %d)...",
-                        str(e),
+                        error_text(e),
                         delay,
                         retry_count,
                     )

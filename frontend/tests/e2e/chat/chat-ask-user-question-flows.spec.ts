@@ -639,7 +639,9 @@ test.describe('Ask user question — journeys', () => {
         }),
       });
     });
-    const regen = page.getByRole('button', { name: 'Regenerate', exact: true });
+    // Regenerate is behind the answer's ⋯.
+    await page.getByTestId('answer-more').last().click();
+    const regen = page.getByRole('menuitem', { name: 'Regenerate', exact: true });
     await expect(regen).toBeVisible({ timeout: 8_000 });
     await regen.click();
     await expect(page.getByText('Regenerate response')).toBeVisible({ timeout: 5_000 });

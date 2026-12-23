@@ -1,4 +1,4 @@
-"""SharePoint and Outlook: a deleted account loses the connector; an uncertain listing withdraws nobody."""
+"""SharePoint and Outlook: a deleted account loses the connector; an uncertain listing alone withdraws nobody."""
 
 import logging
 from types import SimpleNamespace
@@ -16,6 +16,9 @@ from app.connectors.sources.microsoft.outlook.connector import OutlookConnector
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     SharePointConnector,
 )
+from app.connectors.sources.microsoft.sharepoint_online.created_by_scope import (
+    CreatedByScope,
+)
 from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SharePointSyncIncomplete,
 )
@@ -23,6 +26,7 @@ from app.models.entities import AppUser
 from app.sources.external.microsoft.users_groups.users_groups import (
     UsersGroupsDataSource,
 )
+from tests.support.log_capture import logged_line
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
     stub_source_accounts,
 )
@@ -151,36 +155,44 @@ async def test_outlook_restored_account_gets_access_back() -> None:
     [_page([_graph_user("a")], count=3)],  # the directory counts more users than the list holds (next link dropped)
     [_page([_graph_user("a")], count=None)],  # no count at all
 ])
-async def test_outlook_uncertain_listing_syncs_but_withdraws_nobody(pages: list) -> None:
-    """None of these pages lists a disabled account, so nobody is withdrawn."""
-    c, stored = _outlook(["a", "b", "c"], pages)
+async def test_outlook_uncertain_listing_syncs_and_withdraws_only_whom_a_read_finds_gone(pages: list) -> None:
+    c, stored = _outlook(["a", "b", "c"], pages, status="present")
     await c._sync_users()
     c.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
     c.data_entities_processor.on_new_app_users.assert_awaited_once()
     assert set(stored) == {"a", "b", "c"}
+    c, stored = _outlook(["a", "b", "c"], pages, status="gone")
+    listed = {u.id for p in pages if p.data for u in p.data.value}
+    await c._sync_users()
+    assert set(stored) == listed & {"a", "b", "c"}
 
 
 @pytest.mark.asyncio
 async def test_outlook_uncertain_listing_still_withdraws_an_account_it_lists_disabled() -> None:
     """The directory counts more users than were read: nobody is taken for gone (b stays), but off is listed
     disabled, which is stated, so it is withdrawn."""
-    c, stored = _outlook(["a", "b", "off"], [_page([_graph_user("a"), _graph_user("off", enabled=False)], count=5)])
+    c, stored = _outlook(["a", "b", "off"], [_page([_graph_user("a"), _graph_user("off", enabled=False)], count=5)], status="present")
     await c._sync_users()
     assert set(stored) == {"a", "b"}
 
 
 @pytest.mark.asyncio
-async def test_outlook_failed_page_still_raises_and_withdraws_nobody() -> None:
-    c, stored = _outlook(["a", "b"], [_page([_graph_user("a")], "https://next", count=2), _page([], success=False)])
+async def test_outlook_failed_page_still_raises_and_withdraws_only_whom_a_read_finds_gone() -> None:
+    pages = [_page([_graph_user("a")], "https://next", count=2), _page([], success=False)]
+    c, stored = _outlook(["a", "b"], pages, status="present")
     with pytest.raises(Exception, match="Failed to fetch users"):
         await c._sync_users()
     c.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
     assert set(stored) == {"a", "b"}
+    c, stored = _outlook(["a", "b"], list(pages), status="gone")
+    with pytest.raises(Exception, match="Failed to fetch users"):
+        await c._sync_users()
+    assert set(stored) == set()
 
 
 @pytest.mark.asyncio
-async def test_outlook_empty_listing_withdraws_nobody() -> None:
-    c, stored = _outlook(["a", "b"], [_page([])])
+async def test_outlook_empty_listing_withdraws_nobody_a_read_finds() -> None:
+    c, stored = _outlook(["a", "b"], [_page([])], status="present")
     await c._sync_users()
     assert set(stored) == {"a", "b"}
 
@@ -199,10 +211,11 @@ async def test_outlook_user_without_source_id_is_not_withdrawn() -> None:
 async def test_outlook_read_failure_of_stored_users_withdraws_nobody(caplog: pytest.LogCaptureFixture) -> None:
     c, stored = _outlook(["a", "gone"], [_page([_graph_user("a")])])
     c.data_entities_processor.get_app_user_links = AsyncMock(side_effect=RuntimeError("db down"))
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.WARNING):
         await c._sync_users()
     c.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
-    assert any("db down" in r.message and r.levelno == logging.ERROR for r in caplog.records)
+    logged_line(caplog.records, logging.WARNING, "Could not read the stored users", "db down")
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert set(stored) == {"a", "gone"}
 
 
@@ -212,19 +225,20 @@ async def test_outlook_withdrawal_uses_the_syncs_own_listing_not_an_overlapping_
     refresh that finishes before the withdrawal runs must not change what the sync withdraws."""
     c, stored = _outlook(["a", "gone"], [_page([_graph_user("a")]), _page([_graph_user("a")], count=5)])
     syncs_listing = await c._get_all_users_external()
-    refresh = await c._get_all_users_external()  # incomplete: no user loses access on this one
-    assert refresh.complete is False and not refresh.listed_ids
+    refresh = await c._get_all_users_external()  # incomplete
+    assert refresh.complete is False
     await c._withdraw_disabled_app_users(syncs_listing)
     assert set(stored) == {"a"}
 
 
 @pytest.mark.asyncio
-async def test_outlook_an_incomplete_listing_hands_the_withdrawal_no_ids() -> None:
+async def test_outlook_an_incomplete_listing_vouches_for_its_ids_and_the_others_are_read() -> None:
     c, stored = _outlook(["a", "gone"], [_page([_graph_user("a")], count=5)])
     listing = await c._get_all_users_external()
-    assert not listing.listed_ids and not listing.disabled_ids
-    await c._withdraw_disabled_app_users(listing)
-    assert set(stored) == {"a", "gone"}
+    assert listing.listed_ids == {"a"} and listing.complete is False
+    assert await c._withdraw_disabled_app_users(listing) is False
+    assert set(stored) == {"a"}
+    assert [call.args[0] for call in c.external_users_client.client.users.by_user_id.call_args_list] == ["gone"] * 3
 
 
 @pytest.mark.asyncio
@@ -278,12 +292,27 @@ def _sharepoint(stored_ids: list[str], listing: object, complete: bool = True, s
 
 
 @pytest.mark.asyncio
-async def test_sharepoint_deleted_account_and_one_listed_disabled_are_withdrawn() -> None:
-    """Linked before it was disabled, the account keeps no grant, as in OneDrive; no direct read is needed."""
+async def test_sharepoint_deleted_and_blocked_accounts_are_withdrawn_and_the_blocked_one_is_not_saved() -> None:
     c, stored = _sharepoint(["a", "gone", "blocked"], [_app_user("a"), _app_user("blocked", active=False)])
     await c._sync_users()
     assert set(stored) == {"a"}
-    c.msgraph_client.get_user_status.assert_awaited_once_with("gone")
+    saved = {u.source_user_id for u in c.data_entities_processor.on_new_app_users.await_args.args[0]}
+    assert saved == {"a"}
+    c.msgraph_client.get_user_status.assert_awaited_once_with("gone")  # the listing already says "blocked" is disabled
+
+
+@pytest.mark.asyncio
+async def test_sharepoint_created_by_still_names_a_blocked_account_it_does_not_save() -> None:
+    c, stored = _sharepoint(["a", "blocked"], [_app_user("a"), _app_user("blocked", active=False)])
+    await c._sync_users()
+    assert set(stored) == {"a"}
+    c.data_entities_processor.get_all_app_users = AsyncMock(return_value=list(stored.values()))
+    c.config_service = MagicMock(get_config=AsyncMock(return_value=None), set_config=AsyncMock(return_value=True),
+                                 update_config=AsyncMock(return_value=True))
+    c._tell_creators_not_found = AsyncMock()
+    c._created_by = CreatedByScope(frozenset({"email:blocked@x.com"}))
+    await c._prepare_created_by()
+    assert not c._created_by.held  # the files a blocked person created are still theirs
 
 
 @pytest.mark.asyncio
@@ -336,24 +365,37 @@ async def test_sharepoint_restored_account_gets_access_back() -> None:
 async def test_sharepoint_incomplete_listing_takes_nobody_for_gone_but_withdraws_whom_it_lists_disabled() -> None:
     """b is missing from the cut listing and stays; off is listed disabled ("accountEnabled": false), which is
     stated, not inferred, so it is withdrawn."""
-    c, stored = _sharepoint(["a", "b", "off"], [_app_user("a"), _app_user("off", active=False)], complete=False)
+    c, stored = _sharepoint(["a", "b", "off"], [_app_user("a"), _app_user("off", active=False)], complete=False,
+                            status="present")
     await c._sync_users()
     c.data_entities_processor.on_new_app_users.assert_awaited_once()
     assert set(stored) == {"a", "b"}
 
 
 @pytest.mark.asyncio
-async def test_sharepoint_failed_listing_withdraws_nobody() -> None:
-    c, stored = _sharepoint(["a", "b"], RuntimeError("throttled"))
-    with pytest.raises(RuntimeError):
-        await c._sync_users()
-    c.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
+async def test_sharepoint_incomplete_listing_syncs_and_withdraws_nobody_a_read_finds() -> None:
+    c, stored = _sharepoint(["a", "b"], [_app_user("a")], complete=False, status="present")
+    await c._sync_users()
+    c.data_entities_processor.on_new_app_users.assert_awaited_once()
     assert set(stored) == {"a", "b"}
 
 
 @pytest.mark.asyncio
-async def test_sharepoint_empty_listing_withdraws_nobody() -> None:
-    c, stored = _sharepoint(["a", "b"], [])
+async def test_sharepoint_failed_listing_withdraws_only_whom_a_read_finds_gone() -> None:
+    c, stored = _sharepoint(["a", "b"], RuntimeError("throttled"), status="present")
+    with pytest.raises(RuntimeError):
+        await c._sync_users()
+    c.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
+    assert set(stored) == {"a", "b"}
+    c, stored = _sharepoint(["a", "b"], RuntimeError("throttled"), status="gone")
+    with pytest.raises(RuntimeError):
+        await c._sync_users()
+    assert set(stored) == set()
+
+
+@pytest.mark.asyncio
+async def test_sharepoint_empty_listing_withdraws_nobody_a_read_finds() -> None:
+    c, stored = _sharepoint(["a", "b"], [], status="present")
     await c._sync_users()
     assert set(stored) == {"a", "b"}
 
@@ -372,12 +414,24 @@ async def test_sharepoint_user_without_source_id_is_not_withdrawn() -> None:
 async def test_sharepoint_read_failure_of_stored_users_withdraws_nobody(caplog: pytest.LogCaptureFixture) -> None:
     c, stored = _sharepoint(["a", "gone"], [_app_user("a")])
     c.data_entities_processor.get_app_user_links = AsyncMock(side_effect=RuntimeError("db down"))
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.WARNING):
         await c._sync_users()
     c.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
-    assert any("db down" in r.message and r.levelno == logging.ERROR for r in caplog.records)
+    logged_line(caplog.records, logging.WARNING, "Could not read the stored users", "db down")
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert set(stored) == {"a", "gone"}
 
+
+
+@pytest.mark.asyncio
+async def test_sharepoint_failed_withdrawal_keeps_a_trusted_listing_and_the_run_going() -> None:
+    c, stored = _sharepoint(["a", "gone"], [_app_user("a")])
+    c.data_entities_processor.withdraw_app_user_access = AsyncMock(side_effect=RuntimeError("db down"))
+    # Complete, and the one account it leaves out is confirmed gone: the failed write does not make it untrusted.
+    assert await c._withdraw_unlisted_app_users(UserListing([_app_user("a")])) is True
+    await c._sync_users()  # goes on to the group rewrites
+    assert set(stored) == {"a", "gone"}
+    assert c._listing_trusted is True
 
 # --------------------------------------------------- the shared listing
 
@@ -485,6 +539,20 @@ async def test_status_read_is_a_definite_404_or_it_raises() -> None:
     assert await read_user_status(found, "u") == "present"
     found.users.by_user_id.return_value.get = AsyncMock(return_value=MagicMock(account_enabled=False))
     assert await read_user_status(found, "u") == "disabled"
+
+
+@pytest.mark.asyncio
+async def test_status_read_of_a_user_returned_with_a_deleted_date_is_gone() -> None:
+    from datetime import datetime, timezone
+
+    from app.connectors.sources.microsoft.common.msgraph_client import read_user_status
+
+    found = MagicMock()
+    found.users.by_user_id.return_value.get = AsyncMock(
+        return_value=MagicMock(account_enabled=True, deleted_date_time=datetime(2026, 11, 1, tzinfo=timezone.utc)))
+    assert await read_user_status(found, "u") == "gone"
+    config = found.users.by_user_id.return_value.get.await_args.args[0]
+    assert set(config.query_parameters.select) == {"id", "accountEnabled", "deletedDateTime"}
 
 
 def _graph_answering(*answers: object) -> MagicMock:
@@ -746,7 +814,7 @@ async def test_outlook_empty_page_then_users_with_a_matching_count_is_complete_a
 async def test_outlook_empty_page_with_lost_users_is_untrusted_through_the_count() -> None:
     c, stored = _outlook(["a", "gone"], [_page([_graph_user("a")], "https://next", count=3), _page([], "https://next2"), _page([_graph_user("b")])])
     await c._sync_users()
-    assert set(stored) == {"a", "gone"} and c._users_trusted is False
+    assert set(stored) == {"a"} and c._users_trusted is False  # the read confirmed "gone"; the listing stays untrusted
 
 
 @pytest.mark.asyncio
