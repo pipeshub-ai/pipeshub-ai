@@ -678,6 +678,7 @@ class TestFetchThreadRecordsImplAccess:
         ))
         graph.get_records_by_record_group = AsyncMock(return_value=[{"id": "by-them"}, {"id": "by-another"}])
         graph.get_nodes_by_field_in = AsyncMock(side_effect=lambda _c, _f, ids, **_: [{"id": i, "isFile": True} for i in ids])
+        graph.org_node_kinds = AsyncMock(side_effect=lambda org, ids: {i: "records" for i in ids if org == "org1"})
         retrieval = MagicMock()
         mine = {"v-rid": "rid", "v-them": "by-them"}
         retrieval.allowed_scope = AsyncMock(return_value=frozen_scope(checked=mine, accessible=mine, record_level=True))

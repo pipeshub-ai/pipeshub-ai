@@ -7,6 +7,7 @@ import {
 import { Logger } from '../../../libs/services/logger.service';
 import { ProjectService } from '../../projects/services/project.service';
 import { CONVERSATION_STATUS } from '../constants/constants';
+import { withoutReadAsAgent } from '../../agent-harness/domain/sources-read';
 import { FOREIGN_TURN_STUB } from '../../agent-harness/domain/session-audience';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import type {
@@ -242,12 +243,24 @@ const WRITTEN_ROWS = new Set(['user_query', 'note']);
  * The copy of a row that is `authorId`'s own keeps them as its author. The server reads a row with no author as the
  * chat owner's, which the copier is; a client matching a card's answer to the person it was put to reads only the
  * stored author, so an answer copied without one answers no card and the card opens again.
+ *
+ * Another person's row keeps what its run read, never that it was read as a service agent (`withoutReadAsAgent`): the
+ * copy is judged as its new owner's answer, who has to be able to open those records.
  */
 function withOwnAuthor(
   message: IMessage,
   authorId: string | undefined,
 ): IMessage {
-  return authorId !== undefined && WRITTEN_ROWS.has(message.messageType)
+  if (authorId === undefined)
+    return message.sourcesRead == null
+      ? message
+      : {
+          ...message,
+          sourcesRead: withoutReadAsAgent(
+            message.sourcesRead,
+          ) as IMessage['sourcesRead'],
+        };
+  return WRITTEN_ROWS.has(message.messageType)
     ? { ...message, authorUserId: authorId }
     : message;
 }
@@ -279,14 +292,18 @@ export interface ForkChatSessionResult {
 
 /**
  * The source's project, or undefined when the caller can no longer see it: a
- * fork must not put a new chat into a project the caller lost access to.
+ * fork must not put a new chat into a project the caller lost access to. An
+ * agent chat's fork never goes in a project: agent chats can't be in one.
  */
 export async function resolveForkProjectId(
-  source: { projectId?: { toString(): string } | null },
+  source: {
+    projectId?: { toString(): string } | null;
+    sessionType?: 'chat' | 'agent';
+  },
   orgId: string,
   userId: string,
 ): Promise<string | undefined> {
-  if (!source.projectId) {
+  if (!source.projectId || source.sessionType === 'agent') {
     return undefined;
   }
   // A stored chat holds a driver id, a repository row a string.
@@ -1101,6 +1118,9 @@ export async function redactMarkedCitationRows(
   sessionId: string,
   orgId: string,
   repo: ConversationRepository = getConversationRepository(),
+  // Every step of a record delete for a caller that has them (an admitted run's history check); else the rows'.
+  redact: (orgId: string, recordIds: string[]) => Promise<unknown> = (o, ids) =>
+    repo.redactRecordText(o, ids),
 ): Promise<void> {
   const named = new Set<string>();
   for (let skip = 0; ; skip += FORK_COPY_BATCH_SIZE) {
@@ -1137,7 +1157,7 @@ export async function redactMarkedCitationRows(
   }
   if (named.size === 0) return;
   const requested = await repo.listRedactedRecordIds(orgId, [...named]);
-  if (requested.length > 0) await repo.redactRecordText(orgId, requested);
+  if (requested.length > 0) await redact(orgId, requested);
 }
 
 /**

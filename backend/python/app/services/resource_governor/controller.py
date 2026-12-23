@@ -280,7 +280,7 @@ class ResourceGovernor:
         self._registry = LimitRegistry(self._start_limits)
         self._state = start_state(self._start_limits, warm_start_limits(self._ceilings))
         self._container = (
-            auto.link(container_fleet, self._ceilings, self._logger, initial_snapshot, self._policy_working_set()) if auto is not None and not remote_parse_slots else None
+            auto.link(container_fleet, self._ceilings, self._logger, initial_snapshot, self._policy_working_set(), self._resident_lane_workers) if auto is not None and not remote_parse_slots else None
         )
 
         # Adaptive record concurrency (``None`` sources: static limits, exactly what the policy alone sets). The tick raises the index
@@ -490,6 +490,15 @@ class ResourceGovernor:
                         plan_refresh=lambda: plan_for_governor(self, effective_cpu_count()),
                     )
             return self._lanes
+
+    def _resident_lane_workers(self) -> int:
+        """The parse workers resident in this memory domain (running or warm), for the memory baseline. Zero without lanes.
+
+        One try at each lane mutex: ``TimeoutError`` when another process holds one (the caller treats that as not known)."""
+        if parse_lanes_mode() != "on":
+            return 0
+        lanes = self.lanes
+        return 0 if lanes is None else lanes.held_count(0.0)[1]
 
     @property
     def fleet_ceilings(self) -> Ceilings:
@@ -724,7 +733,11 @@ class ResourceGovernor:
             self._logger.info(
                 "ResourceGovernor record limits changed: %s (%s)",
                 ", ".join(f"{pool.value}:{old}->{new}" for pool, old, new in changed),
-                ", ".join(f"{pool.value}={result.reasons[pool]}" for pool, _, _ in changed),
+                ", ".join(
+                    f"{pool.value}={result.reasons[pool]}"
+                    + (f" in_use={loads[pool].in_use} {result.memory[pool].describe()}" if pool in result.memory else "")
+                    for pool, _, _ in changed
+                ),
             )
 
     def _apply_record_policy(

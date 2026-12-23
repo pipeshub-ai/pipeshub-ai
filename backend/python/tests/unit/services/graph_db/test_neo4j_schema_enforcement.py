@@ -233,6 +233,7 @@ CLASSIFICATION: dict[str, str] = {
     "record_purge_failure": _T, "increment_node_field": _T, "take_back_kept_record_group": _T,
     # ---- edges
     "batch_create_edges": _E, "create_edges_if_absent": _E, "batch_create_entity_relations": _E, "replace_record_entity_relations": _E,
+    "replace_records_entity_relations": _E,
     "batch_upsert_node_relations": _E, "batch_create_user_app_edges": _E, "update_edge": _E,
     "upsert_authenticated_as": _E, "set_directory_link": _E, "ensure_app_membership": _E, "ensure_taxonomy_hierarchy_edge": _E,
     "ensure_team_app_edge": _E, "create_record_relation": _E, "create_record_group_relation": _E,
@@ -1049,6 +1050,7 @@ COVERAGE_GAPS: dict[str, str] = {
           "batch_upsert_user_groups"), "typed model in, delegates to batch_upsert_nodes; pin through the T3 converters"),
         (("write_attempt_start",), "records only; pinned in test_write_attempt_start.py"),
         (("update_node_if_unchanged",), "delegates to update_node_fields_if_match on Neo4j, which is driven above"),
+        (("replace_records_entity_relations",), "the interface default on Neo4j: one replace_record_entity_relations per record, which is driven above"),
         (("upsert_sync_point", "update_sync_point_if", "create_sync_point_if_absent", "store_page_token"), "schema-less collections today"),
         (("stamp_external_org_parents",), "stamps parentOrgId from its org_id argument, which is a plain string no caller can make invalid; it validates {parentOrgId: org_id}"),
         (("update_agent", "update_agent_template", "update_knowledge_base"),

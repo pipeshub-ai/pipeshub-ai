@@ -35,6 +35,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app.utils.error_class import error_text
+
 if TYPE_CHECKING:
     from app.agent_loop_lib.hooks.middleware.context import TurnContext
     from app.agent_loop_lib.hooks.middleware.pipeline import Middleware, Next
@@ -155,7 +157,7 @@ async def resolve_attachments_for_goal(
             acl_version=context.acl_version,
         )
     except Exception as exc:
-        log.warning("Failed to resolve attachments: %s", exc)
+        log.warning("Failed to resolve attachments: %s", error_text(exc))
         if own:
             state["resolved_attachment_blocks"] = []
         return "", []
@@ -373,7 +375,7 @@ async def _rehydrate_citation_maps(
         except Exception as exc:
             logger.warning(
                 "Failed to rehydrate attachment %s (vrid=%s): %s",
-                att.get("recordName", "unknown"), vrid, exc,
+                att.get("recordName", "unknown"), vrid, error_text(exc),
             )
 
     return resolved_ids

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AlertDialog, Box, Flex, Text, IconButton, Button, Tooltip } from '@radix-ui/themes';
 import { useThemeAppearance } from '@/app/components/theme-provider';
@@ -25,12 +25,13 @@ import type { RecordRangeSource } from '@/lib/record-content/pdf-range-transport
 import { openPreviewRange } from '@/lib/record-content/open-preview-range';
 import { openRecordContent, PartyLeftError, SessionEndedError, type Pending, type RecordLease, type Variant, type Grant } from '@/lib/record-content';
 import {
-  canShowReindexMenu,
+  getReindexMenuOptions,
   getReindexNodeFromHubItem,
   isRecordReindexBlocked,
   requiresForceReindexConfirmation,
 } from '@/app/(main)/knowledge-base/utils/reindex-label';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { isProcessedError } from '@/lib/api/api-error';
 import { asSentence, describeFailure } from '@/lib/api/error-description';
 import { NoAccessPage } from '@/app/components/feedback';
@@ -38,10 +39,13 @@ import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
 import { DeleteConfirmationDialog } from '@/app/(main)/knowledge-base/components/dialogs/delete-confirmation-dialog';
 import { ReindexBlockedDialog } from '@/app/(main)/knowledge-base/components/dialogs/reindex-blocked-dialog';
 import { RecordMetadataPanel } from './record-metadata-panel';
+import { useSharedCitation } from '../hooks/use-shared-citation';
 import { ZoomActionBar } from './zoom-action-bar';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { canGoBackInApp } from '@/lib/electron';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { usePollWhile } from '@/lib/hooks/use-poll-while';
+import { hasIndexingInFlight } from '@/app/(main)/knowledge-base/hooks/use-preparing-retry';
 import { touchTarget } from '@/app/components/ui/responsive';
 
 const ZOOM_MIN = 0.25;
@@ -94,6 +98,9 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
   const [metadataOpen, setMetadataOpen] = useState(false);
   const { appearance } = useThemeAppearance();
   const previewHostRef = useRef<HTMLDivElement>(null);
+  const sharedCitation = useSharedCitation(recordId);
+  // One array per citation: a new one each render would send the PDF back to the cited page on every page turn or zoom.
+  const sharedCitations = useMemo(() => (sharedCitation ? [sharedCitation] : undefined), [sharedCitation]);
 
   const [recordDetails, setRecordDetails] = useState<RecordDetailsResponse | null>(null);
   const [fileName, setFileName] = useState('');
@@ -425,6 +432,19 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
     }
   };
 
+  const watchIndexing = usePollWhile(
+    hasIndexingInFlight([
+      { indexingStatus: recordDetails?.record?.indexingStatus },
+      { indexingStatus: recordDetails?.record?.extractionStatus },
+      ...(recordDetails?.stageStates ?? []).map((stage) => ({ indexingStatus: stage.status })),
+    ]),
+    async () => {
+      const updated = await KnowledgeBaseApi.getRecordDetails(recordId, { suppressErrorToast: true });
+      // The page may have moved to another record while this was read.
+      setRecordDetails((shown) => (shown?.record.id === updated.record.id ? updated : shown));
+    },
+  );
+
   // ``force`` is what the dialog displayed when it opened (a Force reindex of an indexed file): the status is not read
   // again here, so a reload while the dialog is open cannot turn a confirmed Force reindex into a plain one.
   const handleForceReindex = async (force: boolean) => {
@@ -437,6 +457,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
         success: t('recordView.reindexSuccess'),
         error: (err) => refusalMessage(err) ?? t('recordView.reindexError'),
       });
+      watchIndexing();
       const updated = await KnowledgeBaseApi.getRecordDetails(recordId);
       setRecordDetails(updated);
     } catch {
@@ -460,6 +481,8 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
       await KnowledgeBaseApi.deleteRecord(recordId);
       setIsDeleteOpen(false);
       goBack();
+    } catch (e) {
+      toastApiFailure(e, t('recordView.deleteFailed'));
     } finally {
       setIsDeleting(false);
     }
@@ -482,15 +505,19 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
   };
 
   const reindexButtonLabel = getReindexButtonLabel(indexingStatus);
-  const showReindexButton = canShowReindexMenu(
-    getReindexNodeFromHubItem({
-      nodeType: 'record',
-      indexingStatus,
-      hasChildren: false,
-    }),
-  );
+  // Same rule as the file list's menu: no reindex for a file that cannot be indexed (an unsupported type or over the page limit).
+  const showReindexButton =
+    getReindexMenuOptions(
+      getReindexNodeFromHubItem({
+        nodeType: 'record',
+        indexingStatus,
+        hasChildren: false,
+      }),
+    ).length > 0;
 
   const isConnectorRecord = recordDetails?.record?.origin === 'CONNECTOR';
+  // The server lets only owners and editors of the collection delete.
+  const canDelete = !isConnectorRecord && ['OWNER', 'WRITER'].includes(recordDetails?.permissions?.[0]?.relationship ?? '');
   const isAttachment = recordDetails?.record?.connectorName?.toUpperCase() === 'ATTACHMENTS';
 
   const canPreview = recordDetails
@@ -579,7 +606,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                 {!isMobile && reindexButtonLabel}
               </Button>
               )}
-              {!isConnectorRecord && (
+              {canDelete && (
                 <Button
                   variant="outline"
                   color="red"
@@ -652,7 +679,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                   </Text>
                 </Flex>
                 {hasDownloadableFile && (
-                  <Button variant="solid" color="jade" size="3" onClick={handleDownload}>
+                  <Button variant="solid" size="2" onClick={handleDownload}>
                     <MaterialIcon name="download" size={18} />
                     {t('recordView.download')}
                   </Button>
@@ -718,14 +745,14 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                       padding: '2px var(--space-2)',
                     }}
                   >
-                    <Text size="1" weight="medium" style={{ color: 'var(--gray-11)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                    <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
                       {recordDetails?.record.recordType ?? ''}
                     </Text>
                   </Box>
                 </Flex>
 
                 {webUrl ? (
-                  <Button variant="solid" color="jade" size="3" onClick={handleOpenExternal}>
+                  <Button variant="solid" size="2" onClick={handleOpenExternal}>
                     <MaterialIcon name="open_in_new" size={18} />
                     {t('recordView.openExternal')}
                   </Button>
@@ -756,6 +783,8 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                   rangeSource={rangeSource}
                   webUrl={webUrl}
                   pagination={paginationControls}
+                  citations={sharedCitations}
+                  activeCitationId={sharedCitation?.id ?? null}
                 />
               </div>
             )}

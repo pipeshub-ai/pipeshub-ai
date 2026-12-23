@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import uuid
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
@@ -109,7 +110,8 @@ async def test_cursor_pages_of_a_large_connector_stay_within_the_memory_bound(
     original = g.client.execute_query
 
     async def profiled(query: str, parameters: dict | None = None, **kw: Any) -> list[dict]:  # noqa: ANN401
-        if "UNWIND allNodes" not in query:
+        # The EXPLAIN that plans a cold statement before its read (`_kh_explain`) reads nothing, and PROFILE is refused on it.
+        if "UNWIND allNodes" not in query or re.match(r"^\s*(?:CYPHER replan=\w+\s+)?EXPLAIN\s", query):
             return await original(query, parameters=parameters, **kw)
         # PROFILE whatever the provider's optional query prefix: without a profile the memory bound would measure nothing.
         text = "PROFILE " + query.replace("CYPHER replan=skip", "", 1).lstrip()

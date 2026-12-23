@@ -13,8 +13,10 @@ import {
   assertServiceAccountRole,
 } from '../../../modules/user_management/constants/service-account.constants';
 import { asQueryFilter } from '../../utils/mongo-filter';
+import { lastActiveTimes } from '../activity/mongo';
 import { mapMongoError, sessionOf } from '../mongo';
 import { ServiceUnavailableError } from '../../errors/http.errors';
+import { UniqueConstraintError } from '../errors';
 import { Logger } from '../../services/logger.service';
 import { toPlain } from '../plain';
 import type { Tx } from '../uow';
@@ -529,6 +531,8 @@ export class MongoUserRepository implements UserRepository {
     const hasLoggedInFilter = q.hasLoggedIn !== undefined;
     const isBlockedFilter = q.blocked !== undefined;
 
+    // Status conditions of which one is enough.
+    const anyOf: Record<string, unknown>[] = [];
     if (isBlockedFilter) {
       // Resolve blocked user IDs once and apply blocked/non-blocked constraint.
       const blockedCreds = await UserCredentials.find({
@@ -546,21 +550,18 @@ export class MongoUserRepository implements UserRepository {
       );
 
       if (q.blocked) {
-        const statusConditions: Record<string, unknown>[] = [];
         if (hasLoggedInFilter) {
-          statusConditions.push({ hasLoggedIn: q.hasLoggedIn });
+          anyOf.push({ hasLoggedIn: q.hasLoggedIn });
         }
         // Always include the blocked constraint when blocked is asked for; an
         // empty $in correctly matches nothing so "Blocked" with zero blocked
         // users returns an empty list rather than the entire org.
-        statusConditions.push({ _id: { $in: blockedIds } });
-        // Merge with any existing $or (search) using $and
-        if (filter.$or !== undefined) {
-          filter.$and = [{ $or: filter.$or }, { $or: statusConditions }];
-          delete filter.$or;
-        } else {
-          filter.$or = statusConditions;
-        }
+        anyOf.push({ _id: { $in: blockedIds } });
+      } else if (q.disabled === true) {
+        anyOf.push({
+          ...(hasLoggedInFilter && { hasLoggedIn: q.hasLoggedIn }),
+          _id: { $nin: blockedIds },
+        });
       } else {
         if (hasLoggedInFilter) {
           filter.hasLoggedIn = q.hasLoggedIn;
@@ -570,7 +571,20 @@ export class MongoUserRepository implements UserRepository {
         }
       }
     } else if (hasLoggedInFilter) {
-      filter.hasLoggedIn = q.hasLoggedIn;
+      if (q.disabled === true) anyOf.push({ hasLoggedIn: q.hasLoggedIn });
+      else filter.hasLoggedIn = q.hasLoggedIn;
+    }
+    if (q.disabled === true) anyOf.push({ isDisabled: true });
+    else if (q.disabled === false) filter.isDisabled = { $ne: true };
+
+    if (anyOf.length > 0) {
+      // Merge with any existing $or (search) using $and
+      if (filter.$or !== undefined) {
+        filter.$and = [{ $or: filter.$or }, { $or: anyOf }];
+        delete filter.$or;
+      } else {
+        filter.$or = anyOf;
+      }
     }
 
     // Restrict to people in any of the given groups.
@@ -589,14 +603,20 @@ export class MongoUserRepository implements UserRepository {
       filter._id = { ...(filter._id as object), $in: userIdsInGroups };
     }
 
-    for (const field of ['createdAt', 'updatedAt'] as const) {
-      const range = q[field];
-      if (!range || (range.from === undefined && range.to === undefined))
-        continue;
-      filter[field] = {
-        ...(range.from !== undefined && { $gte: range.from }),
-        ...(range.to !== undefined && { $lt: range.to }),
+    const joined = q.createdAt;
+    if (joined?.from !== undefined || joined?.to !== undefined) {
+      filter.createdAt = {
+        ...(joined.from !== undefined && { $gte: joined.from }),
+        ...(joined.to !== undefined && { $lt: joined.to }),
       };
+    }
+
+    if (q.lastActive?.from !== undefined || q.lastActive?.to !== undefined) {
+      const active = await lastActiveTimes(orgId, { range: q.lastActive });
+      filter.$and = [
+        ...((filter.$and as object[] | undefined) ?? []),
+        { _id: { $in: active.map((a) => a._id) } },
+      ];
     }
 
     const [rows, total] = await Promise.all([
@@ -847,15 +867,23 @@ export class MongoUserRepository implements UserRepository {
       );
     }
     const session = sessionOf(tx);
-    const docs = rows.map((r) => ({ ...r, orgId }));
+    const docs = rows.map((r) => ({
+      _id: new mongoose.Types.ObjectId(),
+      ...r,
+      orgId,
+    }));
     try {
-      // In a transaction the saves must not run in parallel on one session.
-      const created = session
-        ? await Users.create(docs, { session, ordered: true })
-        : await Users.create(docs);
+      // One after the other: a transaction's session takes no parallel saves,
+      // and without one nothing is still being written when a row is refused.
+      const created = await Users.create(docs, { session, ordered: true });
       return created.map(dto);
     } catch (error) {
-      throw mapMongoError(error);
+      const mapped = mapMongoError(error);
+      // An address was taken meanwhile: none of the batch stays, as above.
+      if (!session && mapped instanceof UniqueConstraintError) {
+        await Users.deleteMany({ _id: { $in: docs.map((d) => d._id) } });
+      }
+      throw mapped;
     }
   }
 

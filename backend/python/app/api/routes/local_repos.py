@@ -408,13 +408,14 @@ async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bo
     # lastSyncOutcome is the last run that *ended*: while this commit's run is going, it is still the previous run's.
     # So the run counts only once it has both started after the commit and finished after it started.
     covers_commit = committed_at > 0 and started >= committed_at and finished >= started
-    out["syncedGeneration"] = generation if covers_commit and outcome == "succeeded" else int(meta.get("syncedGeneration", 0))
+    synced = covers_commit and outcome in ("succeeded", "partial")
+    out["syncedGeneration"] = generation if synced else int(meta.get("syncedGeneration", 0))
     if generation == 0:
         out["state"] = "empty"
     elif covers_commit and outcome == "failed":
         out["state"] = "failed"
         out["error"] = "the last sync of this repository failed"
-    elif not (covers_commit and outcome == "succeeded"):
+    elif not synced:
         out["state"] = "syncing"
         dispatcher = get_dispatcher()
         running = dispatcher is not None and await dispatcher.is_running(meta["connectorId"])
