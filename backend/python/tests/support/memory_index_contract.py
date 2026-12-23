@@ -18,9 +18,10 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.core.org_context import OrgContext, for_org, spawn_detached
-from app.modules.memory_index.index import MemoryIndex, Outcome
+from app.modules.memory_index.index import MemoryIndex, Outcome, SaidRange
 from app.modules.memory_index.items import MemoryItem, PartitionKey
 from app.modules.memory_index.projector import MemoryProjector, PassResult
+from app.modules.memory_index.search import MemorySearch, SearchOutcome
 from app.modules.memory_index.wakeup import MemoryWakeUpHandler
 from app.modules.memory_index.watermarks import ProjectionWatermarks
 from app.services.messaging.config import StreamMessage
@@ -31,6 +32,7 @@ from app.services.vector_db.collections import CollectionType
 from app.services.vector_db.models import CollectionConfig, HybridSearchRequest
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from tests.support.embedding_config import config_service as kv_config_service
+from tests.support.log_capture import failure_line
 from tests.support.memory_authority import InMemoryMemoryAuthority
 
 if TYPE_CHECKING:
@@ -1071,3 +1073,111 @@ class MemoryIndexContract:
         per_org = getattr(world.service.get_capabilities(), "spaces_per_org", False) is True
         assert managed[world.index.collection] == (CollectionType.MEMORY.value, None if per_org else MODEL)
 
+
+
+DAY_MS = 86_400_000
+
+
+class MemorySearchContract:
+    """The memory search scenarios (V1.4, T-9 and V1-F1): the same answers on every store."""
+
+    @pytest.fixture
+    async def world(self, vector_service: IVectorDBService):  # noqa: ANN201
+        w = World(vector_service, "search")
+        yield w
+        await w.drop()
+
+    @staticmethod
+    async def _days(world: World, *days: int, partition: PartitionKey = PERSON) -> None:
+        """One part a day: part ``n`` said on day ``days[n-1]`` after ``SAID_AT_MS``, with its own words."""
+        for n, day in enumerate(days, start=1):
+            world.authority.put(world.org, world.item(partition, n, canonical_line=f"note {n} about topic {n * 7}",
+                                                      said_at_ms=SAID_AT_MS + day * DAY_MS))
+        await world.run(world.projector().catch_up(world.org, partition))
+        with for_org(world.org, job="test"):
+            await world.service.make_searchable(world.index.collection)
+
+    async def _search(self, world: World, query: str, *, partition: PartitionKey = PERSON, seq: int | None = None, **kw: object):  # noqa: ANN202
+        head = world.authority.head(world.org, partition) if seq is None else seq
+        with for_org(world.org, job="test"):
+            return await MemorySearch(world.index, world.embedder, logger).search(world.org, partition, query, authority_seq=head, **kw)  # type: ignore[arg-type]
+
+    async def test_v14_the_range_filter_is_closed_open_on_the_said_time(self, world: World) -> None:
+        await self._days(world, 0, 1, 2, 3)
+        start, end = SAID_AT_MS + 1 * DAY_MS, SAID_AT_MS + 3 * DAY_MS  # part 2 said exactly at start, part 4 exactly at end
+        with for_org(world.org, job="test"):
+            flt = await world.service.filter_collection(
+                must={"metadata.orgId": world.org, "metadata.partitionKey": str(PERSON)}, ranges={"metadata.saidAt": (start, end)})
+            page = await world.service.scroll(world.index.collection, flt, 100)
+            open_end = await world.service.filter_collection(
+                must={"metadata.orgId": world.org, "metadata.partitionKey": str(PERSON)}, ranges={"metadata.saidAt": (start, None)})
+            later = await world.service.scroll(world.index.collection, open_end, 100)
+        assert {p.payload["metadata"]["itemId"] for p in page.points} == {"item-2", "item-3"}
+        assert {p.payload["metadata"]["itemId"] for p in later.points} == {"item-2", "item-3", "item-4"}
+
+    async def test_v14_one_hit_per_part_and_the_exact_words_rank_first(self, world: World) -> None:
+        await self._days(world, 0, 1, 2)
+        # The stub embedder hashes text: the words of one span are the only query that is certainly nearest it.
+        answer = await self._search(world, "2 about topic 14", limit=5)
+        assert answer.outcome is SearchOutcome.RESULTS and answer.reasons == ()
+        ids = [f.hit.part_id for f in answer.items]
+        assert ids[0] == "item-2" and sorted(ids) == ["item-1", "item-2", "item-3"]
+        first = answer.items[0].hit
+        assert (first.span, first.text, first.said_at_ms) == ((5, 21), "2 about topic 14", SAID_AT_MS + 1 * DAY_MS)
+
+    async def test_v14_a_time_filter_puts_its_period_first_and_never_empties_a_result(self, world: World) -> None:
+        await self._days(world, 0, 10, 20, 30)
+        period = SaidRange(SAID_AT_MS + 9 * DAY_MS, SAID_AT_MS + 21 * DAY_MS)
+        answer = await self._search(world, "topic", limit=4, said=period)
+        inside = [f.hit.part_id for f in answer.items if not f.outside_period]
+        outside = [f.hit.part_id for f in answer.items if f.outside_period]
+        assert sorted(inside) == ["item-2", "item-3"] and sorted(outside) == ["item-1", "item-4"]
+        assert [f.outside_period for f in answer.items] == [False, False, True, True]
+        # a period nothing was said in: the nearest parts still come back, every one marked
+        empty = SaidRange(SAID_AT_MS + 100 * DAY_MS, SAID_AT_MS + 101 * DAY_MS)
+        answer = await self._search(world, "topic", limit=2, said=empty)
+        assert answer.outcome is SearchOutcome.RESULTS and len(answer.items) == 2 and all(f.outside_period for f in answer.items)
+
+    async def test_v14_none_only_once_the_index_has_caught_up(self, world: World) -> None:
+        answer = await self._search(world, "anything", seq=0)
+        assert (answer.outcome, answer.reasons, answer.items) == (SearchOutcome.NONE, (), ())
+        world.authority.put(world.org, world.item(PERSON, 1))  # said, not yet projected
+        answer = await self._search(world, "anything")
+        assert (answer.outcome, answer.reasons) == (SearchOutcome.INCOMPLETE, ("index_lagging",))
+
+    async def test_v14_lagging_results_say_so(self, world: World) -> None:
+        await self._days(world, 0)
+        answer = await self._search(world, "note 1", seq=world.authority.head(world.org, PERSON) + 1)
+        assert answer.outcome is SearchOutcome.RESULTS and answer.reasons == ("index_lagging",)
+
+    async def test_v14_an_embedder_that_fails_is_dense_unavailable_never_none(self, world: World, caplog: pytest.LogCaptureFixture) -> None:
+        echo = "-".join(("SECRET", "query", "echo"))  # never a literal: the traceback shows this source line
+
+        async def down() -> None:
+            raise _Crash(echo)
+
+        world.embedder.before_embed = down
+        with caplog.at_level(logging.DEBUG):
+            answer = await self._search(world, "anything", seq=0)
+        assert (answer.outcome, answer.reasons, answer.items) == (SearchOutcome.INCOMPLETE, ("dense_unavailable",), ())
+        failure_line(caplog.records, "memory_search.dense_unavailable", "internal", logging.ERROR, "SECRET-query-echo")
+
+    async def test_v14_another_partition_or_org_is_never_found(self, world: World) -> None:
+        await self._days(world, 0, partition=OTHER)
+        await self._days(world, 0, partition=TEAM_SAME_ID)
+        answer = await self._search(world, "note 1", seq=0)
+        assert answer.items == ()
+        mine = world.org
+        world.org = uuid.uuid4().hex[:24]
+        await self._days(world, 0)
+        world.org = mine
+        assert (await self._search(world, "note 1", seq=0)).items == ()
+
+    async def test_v14_kinds_narrow_the_search(self, world: World) -> None:
+        world.authority.put(world.org, world.item(PERSON, 1, kind="part"))
+        world.authority.put(world.org, world.item(PERSON, 2, kind="kept"))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        with for_org(world.org, job="test"):
+            await world.service.make_searchable(world.index.collection)
+        answer = await self._search(world, "line", kinds=("kept",))
+        assert [f.hit.part_id for f in answer.items] == ["item-2"]

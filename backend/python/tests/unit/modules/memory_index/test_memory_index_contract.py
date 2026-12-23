@@ -4,10 +4,13 @@ from __future__ import annotations
 import pytest
 
 from tests.support.in_memory_vector_db import InMemoryVectorDBService
-from tests.support.memory_index_contract import MemoryIndexContract
+from tests.support.memory_index_contract import (
+    MemoryIndexContract,
+    MemorySearchContract,
+)
 
 
-class TestInMemory(MemoryIndexContract):
+class TestInMemory(MemoryIndexContract, MemorySearchContract):
     @pytest.fixture
     def vector_service(self) -> InMemoryVectorDBService:
         return InMemoryVectorDBService()

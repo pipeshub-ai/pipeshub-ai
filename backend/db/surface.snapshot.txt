@@ -1460,6 +1460,7 @@ column retrieval.points.owner_id type=text notnull=false identity= generated= de
 column retrieval.points.partition_key type=text notnull=false identity= generated= default=-
 column retrieval.points.point_id type=uuid notnull=true identity= generated= default=-
 column retrieval.points.point_sk type=bigint notnull=true identity=a generated= default=-
+column retrieval.points.said_at type=bigint notnull=false identity= generated= default=-
 column retrieval.points.space_id type=smallint notnull=true identity= generated= default=-
 column retrieval.points.vrid type=text notnull=false identity= generated= default=-
 column retrieval.postings.collection_id type=smallint notnull=true identity= generated= default=-
@@ -2971,6 +2972,7 @@ index retrieval.points_block on retrieval.points unique=false exclusion=false va
 index retrieval.points_entity on retrieval.points unique=false exclusion=false valid=true def=8828af5e42df037067b630f17e6815d0
 index retrieval.points_group on retrieval.points unique=false exclusion=false valid=true def=2a611b704bcbd2521520ffb21b0b2e2e
 index retrieval.points_memory on retrieval.points unique=false exclusion=false valid=true def=16baba43045a9e959aa5fa8c37169945
+index retrieval.points_memory_said_at on retrieval.points unique=false exclusion=false valid=true def=69579b026721ab5bbb34d8a6a0d1a9f3
 index retrieval.points_org_id_collection_id_space_id_point_id_key on retrieval.points unique=true exclusion=false valid=true def=2531d16bb575a37478769b2b742c354d
 index retrieval.points_pkey on retrieval.points unique=true exclusion=false valid=true def=c8de9f68c7fde00d2dd3757beacd9dda
 index retrieval.postings_pkey on retrieval.postings unique=true exclusion=false valid=true def=0e878a8544bc82103056102494590f81

@@ -83,12 +83,21 @@ class FieldCondition:
     ``recordGroupIds``), and only ever valid in a MUST clause — callers apply
     the bound conjunctively, so under ``must_not`` it would come back with its
     meaning inverted.
+
+    ``gte`` / ``lt`` bound an integer field to the closed-open range ``[gte, lt)``
+    (either end may be open); built only by ``filter_collection(ranges=...)``,
+    always in MUST. A point without the field does not match.
     """
 
     key: str
     value: FilterValue | None = None
     values: list[str | int | float | bool] | None = None
     values_count_lte: int | None = None
+    gte: int | None = None
+    lt: int | None = None
+
+    def is_range(self) -> bool:
+        return self.gte is not None or self.lt is not None
 
 
 @dataclass

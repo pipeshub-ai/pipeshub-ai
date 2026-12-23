@@ -17,6 +17,7 @@ from qdrant_client.http.models import (  # type: ignore
     PayloadField,
     QuantizationSearchParams,
     QueryRequest,
+    Range,
     SearchParams,
     ValuesCount,
 )
@@ -256,6 +257,8 @@ class QdrantUtils:
 
     @staticmethod
     def _generic_to_qdrant(cond: GenericFieldCondition) -> FieldCondition:
+        if cond.is_range():
+            return FieldCondition(key=cond.key, range=Range(gte=cond.gte, lt=cond.lt))
         if cond.values_count_lte is not None:
             # Qdrant expresses an array-length bound natively, alongside an
             # optional match on the same key.

@@ -27,14 +27,16 @@ from app.services.vector_db.collections import CollectionType
 from app.services.vector_db.const.const import EMBED_EPOCH_FIELD, ORG_ID_FIELD
 from app.services.vector_db.memory_fields import (
     MEMORY_ITEM_ID_FIELD,
+    MEMORY_ITEM_KIND_FIELD,
     MEMORY_ITEM_LAYOUT_FIELD,
     MEMORY_ITEM_VERSION_FIELD,
     MEMORY_OWNER_ID_FIELD,
     MEMORY_PARTITION_KEY_FIELD,
     MEMORY_RECORD_ID_FIELD,
+    MEMORY_SAID_AT_FIELD,
     MEMORY_SCOPE_FIELD,
 )
-from app.services.vector_db.models import VectorPoint
+from app.services.vector_db.models import HybridSearchRequest, VectorPoint
 from app.services.vector_db.strategy import RecordContext
 
 if TYPE_CHECKING:
@@ -48,6 +50,9 @@ if TYPE_CHECKING:
 _SCROLL_PAGE = 512
 # Ids per delete request: a filter's IN-list stays well under every store's limit.
 _DELETE_BATCH = 256
+# A search reads this many span hits per part asked for, at most ``_MAX_SPAN_HITS``.
+_SPANS_PER_PART = 4
+_MAX_SPAN_HITS = 400
 
 
 class Outcome(str, Enum):
@@ -61,6 +66,41 @@ class Coverage:
 
     outcome: Outcome
     reason: str | None = None
+
+
+@dataclass(frozen=True)
+class SaidRange:
+    """When a part was said, as a closed-open range of epoch milliseconds UTC; ``None`` leaves that end open."""
+
+    start_ms: int | None = None
+    end_ms: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.start_ms is None and self.end_ms is None:
+            raise ValueError("a said-time range names a start, an end or both")
+        if any(v is not None and (type(v) is not int or v < 0) for v in (self.start_ms, self.end_ms)):
+            raise ValueError("a said-time range is in epoch milliseconds")
+        if self.start_ms is not None and self.end_ms is not None and self.start_ms >= self.end_ms:
+            raise ValueError("a said-time range is not empty")
+
+    def holds(self, said_at_ms: int) -> bool:
+        return (self.start_ms is None or said_at_ms >= self.start_ms) and (self.end_ms is None or said_at_ms < self.end_ms)
+
+
+@dataclass(frozen=True)
+class MemoryHit:
+    """A part found by a search: its best-ranked span (the span's text and ``[start, end)`` in the part's canonical line).
+    A candidate only: the serve gate decides whether anyone may read it."""
+
+    part_id: str
+    item_kind: str
+    said_at_ms: int
+    span: tuple[int, int]
+    text: str
+    scope: str
+    status: str
+    record_id: str | None = None
+    block_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -256,6 +296,33 @@ class MemoryIndex:
         missing = {item_id for p, item_id in by_point.items() if p not in there}
         return {i.item_id for i in items} - missing
 
+    async def nearest(
+        self, org_id: str, partition: PartitionKey, vector: Sequence[float], *, limit: int,
+        said: SaidRange | None = None, kinds: Sequence[str] = (),
+    ) -> list[MemoryHit]:
+        """The partition's parts nearest ``vector`` under the current epoch, best first, one hit per part (its best span).
+        ``said`` keeps the parts said inside the range, ``kinds`` the item kinds named. One single-leg request: memory fuses its
+        own legs (``MemorySearch``), so no store's server-side fusion or score scale decides an order."""
+        if limit <= 0:
+            raise ValueError("a search asks for at least one part")
+        if not await self._db.collection_exists(self.collection):
+            return []
+        fence = await self.fence()
+        narrow = {MEMORY_ITEM_KIND_FIELD: sorted(set(kinds))} if kinds else {}
+        ranges = {MEMORY_SAID_AT_FIELD: (said.start_ms, said.end_ms)} if said else None
+        flt = await self._db.filter_collection(must=_pin(org_id, partition, **{EMBED_EPOCH_FIELD: fence.token}, **narrow), ranges=ranges)
+        # Spans of one part compete for places: ask for more than ``limit`` so enough distinct parts come back.
+        request = HybridSearchRequest(dense_query=list(vector), filter=flt, limit=min(limit * _SPANS_PER_PART, _MAX_SPAN_HITS))
+        [results] = await self._db.query_nearest_points(self.collection, [request])
+        hits: dict[str, MemoryHit] = {}
+        for result in results:
+            hit = _hit((result.payload or {}), said)
+            if hit is not None and hit.part_id not in hits:
+                hits[hit.part_id] = hit
+                if len(hits) == limit:
+                    break
+        return list(hits.values())
+
     async def partitions_held(self, org_id: str) -> set[PartitionKey]:
         """Every partition the org has points in (the owner sweep's listing: the only call without a partition)."""
         if not org_id:
@@ -277,3 +344,31 @@ class MemoryIndex:
             offset = page.next_offset
             if not offset or not page.points:
                 return held
+
+
+def _hit(payload: dict, said: SaidRange | None) -> MemoryHit | None:
+    """A span point's payload as a hit; ``None`` for a point that does not say which part it is or when it was said, or (a store
+    that filtered loosely) one outside the range asked."""
+    meta = payload.get("metadata") or {}
+    part_id = meta.get("partId") or meta.get("itemId")
+    said_at, start, end = (_whole(meta.get(k)) for k in ("saidAt", "spanStart", "spanEnd"))
+    if not isinstance(part_id, str) or not part_id or said_at is None or start is None or end is None:
+        return None
+    if said is not None and not said.holds(said_at):
+        return None
+    return MemoryHit(
+        part_id=part_id, item_kind=str(meta.get("itemKind") or ""), said_at_ms=said_at, span=(start, end),
+        text=str(payload.get("page_content") or ""), scope=str(meta.get("scope") or ""), status=str(meta.get("status") or ""),
+        record_id=meta.get("recordId") or None, block_id=meta.get("blockId") or None,
+    )
+
+
+def _whole(value: object) -> int | None:
+    """An integer payload value as the stores return it (an int, a whole float, or digits where a store keeps text)."""
+    if type(value) is int:
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None

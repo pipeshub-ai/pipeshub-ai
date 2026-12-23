@@ -46,7 +46,7 @@ MEMBERSHIP_KEYS = (CONNECTOR_IDS_FIELD, RECORD_GROUP_IDS_FIELD, ROOT_RECORD_GROU
 # group-level too: the permission scope fields of a virtual record, written with the membership arrays behind the same fence
 GROUP_KEYS = (*MEMBERSHIP_KEYS, *SCOPE_KEYS)
 # metadata keys that live in columns: a payload merge must not change them (the columns would go stale)
-PROMOTED_METADATA = ("orgId", "virtualRecordId", "blockId", "entityType", "entityId", "kind", "level", "partitionKey", "ownerId", "itemId", "status")
+PROMOTED_METADATA = ("orgId", "virtualRecordId", "blockId", "entityType", "entityId", "kind", "level", "partitionKey", "ownerId", "itemId", "status", "saidAt")
 # The change in a collection's point count is a row of ``lexical_df_delta`` under this term (term ids are never negative); the fold
 # job compacts them and the search adds the unfolded ones.
 COUNT_TERM = -1
@@ -69,6 +69,7 @@ class Prepared:
     item_ids: list[str | None]
     partition_keys: list[str | None]
     statuses: list[str | None]
+    said_ats: list[int | None]
     embeddings: list[str]
     dims: list[int]
     models: list[str | None]
@@ -108,7 +109,7 @@ def prepare(points: list[VectorPoint]) -> Prepared:
         except ValueError as e:
             raise PgVectorError(f"point id {p.id!r} is not a UUID") from e
     org: str | None = None
-    out = Prepared("", [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], {})
+    out = Prepared("", [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], {})
     for pid, p in by_id.items():
         payload = p.payload or {}
         meta = payload.get("metadata") or {}
@@ -131,6 +132,8 @@ def prepare(points: list[VectorPoint]) -> Prepared:
         out.item_ids.append(_text(meta.get("itemId")))
         out.partition_keys.append(_text(meta.get("partitionKey")))
         out.statuses.append(_text(meta.get("status")))
+        said_at = meta.get("saidAt")
+        out.said_ats.append(said_at if type(said_at) is int else None)
         out.embeddings.append(halfvec_text(p.dense_vector))
         out.dims.append(len(p.dense_vector))
         out.models.append(_text(meta.get("embeddingModel")))
@@ -161,9 +164,9 @@ def wrap(col: str) -> str:
 _INCOMING = """incoming AS (
           SELECT * FROM unnest($4::uuid[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[],
                                $12::text[], $13::int[], $14::int[], $17::text[], $18::text[], $19::text[], $20::text[],
-                               $21::text[], $22::text[])
+                               $21::text[], $22::text[], $24::bigint[])
             AS t(point_id, group_key, vrid, block_id, ent_type, ent_id, ent_kind, ent_level, emb, ts, te, payload, content, owner_id, item_id,
-                 partition_key, item_status)
+                 partition_key, item_status, said_at)
           WHERE t.point_id = ANY($23::uuid[]))"""
 _NEW_TERMS = "($15::bigint[])[i.ts + 1 : i.te]"
 _TERMS_OF = f"unnest({_NEW_TERMS}, ($16::real[])[i.ts + 1 : i.te]) AS t(term, w)"
@@ -176,10 +179,10 @@ _INSERT_NEW = f"""/* pipeshub:pgvector.upsert_new */
         WITH {_INCOMING},
         ins AS (
           INSERT INTO retrieval.points AS pts (org_id, collection_id, space_id, point_id, group_key, vrid, block_id, ent_type, ent_id,
-                                               ent_kind, ent_level, owner_id, item_id, partition_key, item_status, embedding,
+                                               ent_kind, ent_level, owner_id, item_id, partition_key, item_status, said_at, embedding,
                                                embedding_dim, lex_terms)
           SELECT $1, $2, $3, i.point_id, i.group_key, i.vrid, i.block_id, i.ent_type, i.ent_id, i.ent_kind, i.ent_level, i.owner_id, i.item_id,
-                 i.partition_key, i.item_status,
+                 i.partition_key, i.item_status, i.said_at,
                  i.emb::ext.halfvec, ext.vector_dims(i.emb::ext.halfvec)::smallint, CASE WHEN i.te > i.ts THEN {_NEW_TERMS} END
           FROM incoming i ORDER BY i.point_id       -- one order for every writer, so two batches of the same new points cannot deadlock
           ON CONFLICT (org_id, collection_id, space_id, point_id) DO NOTHING
@@ -213,14 +216,14 @@ _UPDATE_OLD = f"""/* pipeshub:pgvector.upsert_existing */
           UPDATE retrieval.points p
              SET group_key = i.group_key, vrid = i.vrid, block_id = i.block_id, ent_type = i.ent_type, ent_id = i.ent_id,
                  ent_kind = i.ent_kind, ent_level = i.ent_level, owner_id = i.owner_id, item_id = i.item_id,
-                 partition_key = i.partition_key, item_status = i.item_status, embedding = i.emb::ext.halfvec,
+                 partition_key = i.partition_key, item_status = i.item_status, said_at = i.said_at, embedding = i.emb::ext.halfvec,
                  embedding_dim = ext.vector_dims(i.emb::ext.halfvec)::smallint, lex_terms = CASE WHEN i.te > i.ts THEN {_NEW_TERMS} END
             FROM incoming i
            WHERE p.org_id = $1 AND p.collection_id = $2 AND p.space_id = $3 AND p.point_id = i.point_id AND p.point_id = ANY($23::uuid[])
              AND ((p.group_key, p.vrid, p.block_id, p.ent_type, p.ent_id, p.ent_kind, p.ent_level, p.owner_id, p.item_id, p.partition_key,
-                   p.item_status, p.lex_terms)
+                   p.item_status, p.said_at, p.lex_terms)
                   IS DISTINCT FROM (i.group_key, i.vrid, i.block_id, i.ent_type, i.ent_id, i.ent_kind, i.ent_level, i.owner_id, i.item_id,
-                                    i.partition_key, i.item_status,
+                                    i.partition_key, i.item_status, i.said_at,
                                     CASE WHEN i.te > i.ts THEN {_NEW_TERMS} END)
                   OR CASE WHEN p.embedding_dim = ext.vector_dims(i.emb::ext.halfvec)       -- halfvec has no equality: zero distance is equal
                           THEN (p.embedding OPERATOR(ext.<->) i.emb::ext.halfvec) <> 0 ELSE true END)
@@ -305,12 +308,12 @@ async def upsert(tx: Tx, collection_id: int, space_id: int, b: Prepared, compute
         await write_groups(tx, b.org, collection_id, b.groups, computed_at, allow_empty=False)
     todo = list(b.point_ids)
     for _ in range(4):
-        made = {r["point_id"] for r in await tx.fetch(_INSERT_NEW, *args, todo)}
+        made = {r["point_id"] for r in await tx.fetch(_INSERT_NEW, *args, todo, b.said_ats)}
         todo = [i for i in todo if i not in made]
         if not todo:
             break
         await tx.fetch(_LOCK_OLD, b.org, collection_id, space_id, todo)
-        done = {r["point_id"] for r in await tx.fetch(_UPDATE_OLD, *args, todo)}
+        done = {r["point_id"] for r in await tx.fetch(_UPDATE_OLD, *args, todo, b.said_ats)}
         todo = [i for i in todo if i not in done]
         if not todo:
             break

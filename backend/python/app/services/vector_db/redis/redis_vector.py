@@ -790,6 +790,7 @@ class RedisVectorService(IVectorDBService):
         must_not: dict[str, FilterValue] | None = None,
         min_should_match: int | None = None,
         max_values: dict[str, int] | None = None,
+        ranges: Mapping[str, tuple[int | None, int | None]] | None = None,
         **kwargs: FilterValue,
     ) -> FilterExpression:
         # Redis does not support min_should_match — reject early before the
@@ -809,7 +810,7 @@ class RedisVectorService(IVectorDBService):
             should=should,
             must_not=must_not,
             min_should_match=None,
-            max_values=max_values,
+            max_values=max_values, ranges=ranges,
             extra_kwargs=kwargs or None,
             build_conditions=_build_generic_conditions,
         )
