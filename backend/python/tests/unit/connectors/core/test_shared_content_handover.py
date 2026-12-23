@@ -434,8 +434,44 @@ class TestConnectorDelete:
         assert set(docs.values()) <= set(node.docs)
         assert [k for k in config.kv if "storageRelease" in k]
 
-    async def test_a_failed_graph_delete_leaves_its_intent_to_the_reconciler_to_drop(self, node):
+    async def test_a_delete_that_was_put_back_is_done_and_owes_no_release(self, node) -> None:
         from app.connectors.services.storage_release import (
+            list_pending_storage_releases,
+        )
+
+        graph, docs = _world(node)
+        graph.apps["conn-a"]["status"] = "DELETING"
+        graph.delete_connector_instance = AsyncMock(return_value={"success": False, "error": "boom"})
+        config = FakeConfig(node.endpoint)
+        config.kv[CREDENTIALS] = {"auth": {"token": "t"}}
+        service, _ = _event_service(graph, config)
+
+        assert await _delete_connector(service, "conn-a") is True, "a redelivery would delete the connector that was kept"
+
+        assert graph.apps["conn-a"]["status"] is None
+        assert await list_pending_storage_releases(config) == []
+        assert set(docs.values()) <= set(node.docs) and CREDENTIALS in config.kv
+
+    async def test_a_partly_deleted_connector_is_not_put_back_by_a_later_attempt_that_fails_early(self, node, monkeypatch) -> None:
+        # Each attempt records an entry of its own (an entry is created, never replaced).
+        ids = iter(f"r{n}" for n in range(100))
+        monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex=next(ids)))
+        graph, _ = _world(node)
+        graph.apps["conn-a"]["status"] = "DELETING"
+        service, _ = _event_service(graph, FakeConfig(node.endpoint))
+
+        with patch.object(graph, "delete_connector_instance", AsyncMock(return_value={"success": False, "partial": True, "error": "boom"})):
+            assert await _delete_connector(service, "conn-a") is False
+        with patch.object(graph, "get_nodes_by_filters", AsyncMock(side_effect=RuntimeError("timeout"))):
+            assert await _delete_connector(service, "conn-a") is False
+        assert graph.apps["conn-a"]["status"] == "DELETING", "a connector without its grants was shown as active"
+
+        assert await _delete_connector(service, "conn-a") is True
+        assert "conn-a" not in graph.apps
+
+    async def test_a_put_back_connector_whose_intent_was_not_cleared_has_it_dropped_by_the_reconciler(self, node):
+        from app.connectors.services.storage_release import (
+            PENDING_DIRECTORY,
             STALE_MS,
             list_pending_storage_releases,
         )
@@ -444,10 +480,12 @@ class TestConnectorDelete:
         graph.delete_connector_instance = AsyncMock(return_value={"success": False, "error": "boom"})
         config = FakeConfig(node.endpoint)
         config.kv[CREDENTIALS] = {"auth": {"token": "t"}}
+        config.refuse_delete.add(f"{PENDING_DIRECTORY}{ORG}/conn-a/r")
         service, _ = _event_service(graph, config)
 
-        assert await _delete_connector(service, "conn-a") is False
+        assert await _delete_connector(service, "conn-a") is True
 
+        config.refuse_delete.clear()
         assert set(docs.values()) <= set(node.docs)
         assert graph.apps["conn-a"]["status"] is None
         (intent,) = await list_pending_storage_releases(config)

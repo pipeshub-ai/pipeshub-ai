@@ -82,6 +82,8 @@ from app.connectors.services.paid_results_cleanup import (
 )
 from app.connectors.services.reindex_force import forced_by_user, user_forced_intent_id
 from app.connectors.services.storage_release import (
+    clear_pending_storage_release,
+    read_pending_storage_release,
     record_pending_storage_release,
     release_connector_storage,
 )
@@ -2080,6 +2082,16 @@ class EventService:
         except Exception as e:
             self.logger.warning(f"Could not cancel the token refresh of connector {connector_id}: {e}")
 
+    async def _pending_delete_intent(self, org_id: str, connector_id: str) -> dict[str, Any] | None:
+        """The storage-release intent a delete of this connector left, or None when there is none or it cannot be read."""
+        try:
+            return await read_pending_storage_release(self.app_container.config_service(), org_id, connector_id)
+        except Exception as e:
+            self.logger.warning(
+                "Storage release intent not read | org=%s connector=%s error=%s", org_id, connector_id, type(e).__name__,
+            )
+            return None
+
     async def _handle_delete(self, connector_name: str, payload: dict[str, Any]) -> bool:
         """
         Handle the async connector deletion event.
@@ -2087,7 +2099,10 @@ class EventService:
         Flow:
         1. Call delete_connector_instance on the graph DB
         2. On success: publish bulkDeleteRecords for Qdrant cleanup, delete etcd config
-        3. On failure: revert status to null so the connector is not stuck
+        3. On failure before any data went: revert status to null so the connector is not stuck, and return True. Whoever
+           asked is told it was kept, so a redelivery must not delete it
+        4. On failure once data may have gone, in this attempt or an earlier one: leave it DELETING and return False, so a
+           redelivery finishes it
         """
         org_id = payload.get("orgId")
         connector_id = payload.get("connectorId")
@@ -2100,6 +2115,9 @@ class EventService:
         self.logger.info(f"Processing async deletion for {connector_name} connector {connector_id}")
 
         graph_deleted = False
+        # The intent is recorded before the graph delete and cleared by a revert, so one that is already there is from an
+        # attempt that stopped without putting the connector back: part of its data may be gone.
+        may_be_part_deleted = await self._pending_delete_intent(org_id, connector_id) is not None
         owner_id: str | None = None
         current: dict | None = None
         try:
@@ -2214,12 +2232,13 @@ class EventService:
             await settle_after_delete(config_service, self.graph_provider, self.logger, redaction_keys)
 
             if not result.get("success"):
+                # Before anything below can raise: a partly deleted connector is never put back.
+                may_be_part_deleted = may_be_part_deleted or bool(result.get("partial"))
                 # What this attempt did delete: the retry lists only what is left.
                 await purge_paid_results_of_gone(
                     self.graph_provider, config_service, self.logger, org_id, paid_result_record_ids,
                 )
-                # The intent stays either way: the reconciler drops it once stale
-                # if the connector does still exist.
+                # The intent stays unless the connector is put back below.
                 if await self.graph_provider.get_document(
                     connector_id, CollectionNames.APPS.value, raise_on_error=True
                 ) is None:
@@ -2303,6 +2322,12 @@ class EventService:
                 # Nothing to revert; the reconciler owns the storage release and
                 # the credentials, and a redelivery would re-record its intent.
                 return True
+            if may_be_part_deleted:
+                self.logger.warning(
+                    f"Connector {connector_id} may be partly deleted; it is not put back and its delete is retried"
+                )
+                return False
+            reverted = False
             try:
                 # An upsert would recreate a connector that is already gone
                 # (MERGE on Neo4j), and the reconciler would then treat its owed
@@ -2313,6 +2338,8 @@ class EventService:
                 if app is None or held_by_another_org(app, org_id):
                     self.logger.warning(f"Connector {connector_id} is not in this org's graph; nothing to revert")
                     return False
+                # Read while it is still DELETING, when no new delete can start: only this delete's intent is cleared.
+                intent = await self._pending_delete_intent(org_id, connector_id)
                 await self.graph_provider.batch_upsert_nodes(
                     [{
                         "id": connector_id,
@@ -2322,12 +2349,21 @@ class EventService:
                     }],
                     CollectionNames.APPS.value
                 )
+                reverted = True
                 self.logger.info(f"Reverted status for connector {connector_id}")
+                if intent is not None and not await clear_pending_storage_release(
+                    self.app_container.config_service(), intent
+                ):
+                    self.logger.warning("Storage release intent not cleared | org=%s connector=%s", org_id, connector_id)
                 await self._clear_cache_marks(org_id, connector_id)
                 await self._delete_notices().reverted(org_id, app, payload.get("initiatedBy"))
             except Exception as revert_err:
-                self.logger.error(
-                    f"Failed to revert status for connector {connector_id}: {revert_err}. "
-                    f"Connector may be stuck in DELETING state."
-                )
-            return False
+                if reverted:
+                    self.logger.error(f"Connector {connector_id} was put back, but a step after it failed: {revert_err}")
+                else:
+                    self.logger.error(
+                        f"Failed to revert status for connector {connector_id}: {revert_err}. "
+                        f"Connector may be stuck in DELETING state."
+                    )
+            # Put back: the event is done. Delivered again, it would delete a connector reported as kept.
+            return reverted

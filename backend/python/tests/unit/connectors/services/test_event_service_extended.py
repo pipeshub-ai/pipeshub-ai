@@ -548,7 +548,7 @@ class TestHandleDelete:
              patch.object(store.shutil, "rmtree", side_effect=PermissionError("denied")):
             mock_rtm.cancel_by_prefix = AsyncMock()
             result = await service._handle_delete("localrepository", {"orgId": "org1", "connectorId": "c1", "connectorType": "Local Repository"})
-        assert result is False
+        assert result is True
         service.graph_provider.delete_connector_instance.assert_not_awaited()  # the connector is still there
         service.graph_provider.batch_upsert_nodes.assert_awaited()  # its status is reverted from DELETING
         assert any("could not be removed" in str(c) for c in mock_logger.error.call_args_list)
@@ -725,7 +725,7 @@ class TestHandleDelete:
                 "previousIsActive": True,
             })
 
-        assert result is False
+        assert result is True
         # Should have tried to revert status
         service.graph_provider.batch_upsert_nodes.assert_awaited()
 
