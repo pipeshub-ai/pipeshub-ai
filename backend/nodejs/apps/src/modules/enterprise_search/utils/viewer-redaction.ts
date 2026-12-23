@@ -1243,10 +1243,39 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       : undefined;
   };
 
+  // The viewer's own answer to the question that opened its turn, when that is another person's: its run was given none of
+  // the picks and references the viewer can't open (`questionAskedAgain`). Only a row that names its asker and that
+  // question says so; a copy's answers were made for someone else.
+  const openedBy = new Map<M, M>();
+  messages.reduce<M | undefined>((opener, m) => {
+    if (startsTurn(m)) return m;
+    if (opener !== undefined) openedBy.set(m, opener);
+    return opener;
+  }, undefined);
+  const isAskedAgain = (m: M): boolean => {
+    const row = m as {
+      copied?: unknown;
+      requestedBy?: unknown;
+      inReplyTo?: unknown;
+    };
+    const question = openedBy.get(m);
+    return (
+      isAnswer(m) &&
+      !judgedWhole(m) &&
+      row.copied !== true &&
+      idOfValue(row.requestedBy) === viewer.userId &&
+      question !== undefined &&
+      isOthers(question) &&
+      idOfValue(row.inReplyTo) !== undefined &&
+      idOfValue(row.inReplyTo) === idOfValue(question._id)
+    );
+  };
+  const storedReadOf = (m: M): unknown =>
+    (m as { sourcesRead?: unknown }).sourcesRead;
   // What another person's run read, cited or not: the answer may state any of it (`SourcesRead`).
   const readOf = (m: M): { ids: string[]; unknown: boolean } => {
     if (!isAnswer(m) || !judgedWhole(m)) return { ids: [], unknown: false };
-    const stored = (m as { sourcesRead?: unknown }).sourcesRead;
+    const stored = storedReadOf(m);
     if (stored === undefined || stored === null)
       return { ids: [], unknown: false };
     const read = parseSourcesRead(stored);
@@ -1259,6 +1288,18 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       ids: read.recordIds.filter((id) => !id.startsWith(LIVE_RECORD_ID_PREFIX)),
       unknown: live || !read.complete,
     };
+  };
+
+  // All that the run of such an answer read; undefined when the row doesn't say it for certain.
+  const readAgain = (m: M): string[] | undefined => {
+    const read = isAskedAgain(m)
+      ? parseSourcesRead(storedReadOf(m))
+      : undefined;
+    return read?.complete === true &&
+      read.asAgent !== true &&
+      !read.recordIds.some((id) => id.startsWith(LIVE_RECORD_ID_PREFIX))
+      ? read.recordIds
+      : undefined;
   };
 
   // A deleted record whose redaction finished everywhere removed the answer that used it (`sourceRemoved`): that is
@@ -1298,6 +1339,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     viewer,
     checked.flatMap((m) => [
       ...readOf(m).ids,
+      ...(readAgain(m) ?? []),
       ...(decided(m) ? [] : (m.citations ?? []).map(recordIdOf)),
       ...(m.attachments ?? []).map((a) => a?.recordId),
       ...(m.referenceData ?? []).flatMap((e) => {
@@ -1420,6 +1462,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         ),
       ]),
     );
+  // The same as `turnDeps`, without what another person's question that opened the turn picked and referred to; its files count.
+  const againDeps: Array<{ ids: string[]; urls: string[]; denied: boolean }> = [
+    { ids: [], urls: [], denied: false },
+  ];
   let turn = 0;
   const addTo = (
     into: typeof turnDeps,
@@ -1437,6 +1483,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       turnDeps[turn] = { ids: [], urls: [], denied: false };
       namedDeps[turn] = { ids: [], urls: [], denied: false };
       ownDeps[turn] = { ids: [], urls: [], denied: false };
+      againDeps[turn] = { ids: [], urls: [], denied: false };
     }
     if (m.messageType === 'user_query') {
       const all = usedBy(m);
@@ -1445,6 +1492,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         appliedFilters: withoutDeleted(namedByAsker(m.appliedFilters)),
       });
       addTo(turnDeps, all);
+      addTo(
+        againDeps,
+        startsTurn(m) && isOthers(m)
+          ? usedBy({ ...m, appliedFilters: undefined, referenceData: [] })
+          : all,
+      );
       addTo(
         ownDeps,
         usedBy({ ...m, appliedFilters: withoutDeleted(m.appliedFilters) }),
@@ -1481,7 +1534,18 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const named =
       agentRead !== undefined || (opts.agentChat === true && !judgedWhole(m));
     const askerDeps = judgedWhole(m) ? turnDeps : ownDeps;
-    const deps = (named ? namedDeps : askerDeps)[t];
+    const strict = judgedBy(m, own, (named ? namedDeps : askerDeps)[t]);
+    const read = strict === ANSWER_LOST ? readAgain(m) : undefined;
+    const again = againDeps[t];
+    return read === undefined || again === undefined
+      ? strict
+      : judgedBy(m, own, { ...again, ids: [...again.ids, ...read] });
+  };
+  const judgedBy = (
+    m: M,
+    own: ReturnType<typeof usedBy>,
+    deps: (typeof turnDeps)[number] | undefined,
+  ): HiddenMarker | null => {
     const ids = [...own.ids, ...(deps?.ids ?? [])];
     const urls = [...own.urls, ...(deps?.urls ?? [])];
     // A settled denial hides the answer whatever else could not be checked.
