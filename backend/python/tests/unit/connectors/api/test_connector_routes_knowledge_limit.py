@@ -20,7 +20,10 @@ import pytest
 from fastapi import FastAPI, HTTPException, Request
 
 import app.edition_config  # noqa: F401 - the routers load cleanly only after this
-from app.api.connection_limit import refuse_any_connection_limit
+from app.api.connection_limit import (
+    CANNOT_ADD_SOURCE_MESSAGE,
+    refuse_any_connection_limit,
+)
 from app.api.middlewares.auth import AuthTokenType
 from app.config.constants.service import OAuthScopes
 from app.connectors.api import router as routes
@@ -209,14 +212,23 @@ async def _listing(*_: object, page: int, limit: int, key: str = "connectors", *
     }}
 
 
-async def _page_of(name: str, limit: dict[str, list[str]] | None, page: int) -> tuple[list[str], dict[str, Any]]:
+async def _page_of(
+    name: str, limit: dict[str, list[str]] | None, page: int, reads: list[int] | None = None,
+) -> tuple[list[str], dict[str, Any]]:
+    """A page of the listing; ``reads`` collects the page number of every read made for it."""
     paged = {"page": page, "limit": 2, "search": None}
-    read = AsyncMock(side_effect=_listing)
+
+    async def listing(*args: object, page: int, limit: int, **kwargs: object) -> dict[str, Any]:
+        if reads is not None:
+            reads.append(page)
+        return await _listing(*args, page=page, limit=limit, **kwargs)
+
+    read = AsyncMock(side_effect=listing)
     request = _request(limit, get_all_connector_instances=read, get_configured_connector_instances=read,
                        get_active_agent_connector_instances=read)
     if name == "collections":
         request.app.state.graph_provider = _graph()
-        service = MagicMock(list_user_knowledge_bases=AsyncMock(side_effect=partial(_listing, key="knowledgeBases")))
+        service = MagicMock(list_user_knowledge_bases=AsyncMock(side_effect=partial(listing, key="knowledgeBases")))
         answer = await list_user_knowledge_bases(
             request=request, **paged, permissions=None, sort_by="name", sort_order="asc", kb_service=service)
         return [c["id"] for c in answer["knowledgeBases"]], answer["pagination"]
@@ -249,6 +261,22 @@ async def test_a_paged_list_pages_and_counts_only_what_the_limit_names(name: str
     assert (paging["totalCount"], paging["hasNext"], paging["prevPage"], paging["nextPage"]) == (3, False, 1, None)
 
 
+@pytest.mark.usefixtures("_collections_in_the_graph")
+@pytest.mark.parametrize("name", PAGED)
+@pytest.mark.parametrize(("limit", "shown", "batches"), [
+    ({"apps": ["c-005", "c-150"], "recordGroups": [], "records": []}, ["c-005", "c-150"], [1, 2]),
+    ({"apps": ["c-005", "c-gone"], "recordGroups": [], "records": []}, ["c-005"], [1, 2, 3]),
+    ({"apps": [], "recordGroups": ["group-in-c-005"], "records": ["folder-in-c-150"]}, [], [1]),
+], ids=["every one found", "one that is not in the listing", "none named whole"])
+async def test_a_paged_list_reads_no_further_than_what_the_limit_names(
+    name: str, limit: dict[str, list[str]], shown: list[str], batches: list[int],
+) -> None:
+    reads: list[int] = []
+    rows, paging = await _page_of(name, limit, 1, reads)
+    assert (rows, paging["totalCount"], paging["totalPages"], paging["hasNext"]) == (shown, len(shown), bool(shown), False)
+    assert reads == batches
+
+
 @pytest.mark.parametrize("name", PAGED)
 async def test_a_paged_list_without_a_limit_is_the_read_itself(name: str) -> None:
     rows, paging = await _page_of(name, None, 2)
@@ -272,6 +300,26 @@ async def test_my_per_user_connectors_names_only_what_the_limit_names(
     with bind(OrgContext("o1", "u1", "user", "jwt", "-")):
         answer = await user_access_router.list_my_per_user_connectors(request, graph)
     assert [c["connectorId"] for c in answer["connectors"]] == shown
+
+
+async def test_my_per_user_connectors_finds_a_named_one_past_the_first_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    (kind,) = user_access_router._SUPPORTED_TYPES
+    documents = [{**(_doc(OTHER) or {}), "_key": f"c-{i:03}", "id": f"c-{i:03}", "type": kind} for i in range(250)]
+
+    async def instances(*, skip: int = 0, limit: int, **_: object) -> tuple[list[dict[str, Any]], int]:
+        return documents[skip:skip + limit], len(documents)
+
+    request, graph = _request({**LIMIT, "apps": ["c-240"]}), AsyncMock()
+    graph.get_user_by_user_id.return_value = {"_key": "uk1", "userId": "u1", "email": "u@example.com"}
+    graph.get_filtered_connector_instances.side_effect = instances
+    request.app.container.config_service.return_value = AsyncMock()
+    monkeypatch.setattr(user_access_router, "is_per_user", lambda _: True)
+    monkeypatch.setattr(user_access_router, "has_oauth_app", lambda _: True)
+    monkeypatch.setattr(user_access_router, "get_connection", AsyncMock(return_value=None))
+    monkeypatch.setattr(user_access_router, "get_invite", AsyncMock(return_value=None))
+    with bind(OrgContext("o1", "u1", "user", "jwt", "-")):
+        answer = await user_access_router.list_my_per_user_connectors(request, graph)
+    assert [c["connectorId"] for c in answer["connectors"]] == ["c-240"]
 
 
 @pytest.mark.parametrize("own_account", [False, True], ids=["the connector's sign-in", "a person's own sign-in"])
@@ -323,3 +371,24 @@ async def test_a_connection_test_does_not_use_the_saved_settings_of_a_connector_
 def test_a_job_over_every_connector_refuses_a_limited_token(job: str) -> None:
     (route,) = [r for _, r in _mounted_routes() if r.path == f"/api/v1/connectors/vector-store/{job}"]
     assert refuse_any_connection_limit in [d.dependency for d in route.dependencies]
+
+
+@pytest.mark.parametrize("limit", [LIMIT, FOLDER_LIMIT], ids=["a collection", "a folder"])
+async def test_a_limited_token_creates_no_connector(limit: dict[str, list[str]]) -> None:
+    (route,) = [r for _, r in _mounted_routes() if r.path == "/api/v1/connectors/" and "POST" in r.methods]
+    body = {"connectorType": "Web", "instanceName": "Site", "scope": "personal"}
+
+    async def create(token_limit: dict[str, list[str]] | None) -> tuple[httpx.Response, Service]:
+        service = Service(token_limit)
+        service.registry.get_connector_metadata = AsyncMock(return_value=None)
+        service.mount(route)
+        transport = httpx.ASGITransport(app=service.app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.post(route.path, json=body), service
+
+    refused, service = await create(limit)
+    assert (refused.status_code, refused.json()) == (403, {"detail": CANNOT_ADD_SOURCE_MESSAGE})
+    assert service.nothing_was_asked()
+    reached, service = await create(None)
+    assert reached.status_code == 404  # the handler's own answer for a type it does not have
+    service.registry.get_connector_metadata.assert_awaited_once()

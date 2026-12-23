@@ -247,28 +247,6 @@ describe('Crawling Manager Controller', () => {
       expect(response.data).to.have.length(2)
     })
 
-    for (const [name, user, shown] of [
-      ['a personal access token with a knowledge limit', { knowledgeLimit: { apps: ['c-1'] } }, ['c-1']],
-      ['an OAuth app token with a knowledge limit', { oauthAppKnowledgeLimit: { apps: ['c-1'] } }, ['c-1']],
-      ['a limit that names only folders', { knowledgeLimit: { records: ['f-1'] } }, []],
-      ['a token without a limit', { knowledgeLimit: null }, ['c-1', 'c-2']],
-    ] as const) {
-      it(`should list the connectors ${name} reaches`, async () => {
-        const mockService = createMockCrawlingService()
-        mockService.getAllJobs.resolves([
-          { id: '1', data: { connectorId: 'c-1' } },
-          { id: '2', data: { connectorId: 'c-2' } },
-        ])
-        const req = createMockRequest({ user: { userId: 'user-1', orgId: 'org-1', ...user } })
-        const res = createMockResponse()
-
-        await getAllCrawlingJobStatus(mockService)(req, res, createMockNext())
-
-        const { data } = res.json.firstCall.args[0]
-        expect(data.map((job: any) => job.data.connectorId)).to.deep.equal(shown)
-      })
-    }
-
     it('should return empty array when no jobs exist', async () => {
       const mockService = createMockCrawlingService()
       mockService.getAllJobs.resolves([])
@@ -413,7 +391,7 @@ describe('Crawling Manager Controller', () => {
 
       await handler(createMockRequest({ user: { userId: 'user-1', orgId: 'org-7' } }), createMockResponse(), createMockNext())
 
-      expect(mockService.getQueueStats.calledOnceWithExactly('org-7')).to.be.true
+      expect(mockService.getQueueStats.calledOnceWithExactly('org-7', undefined)).to.be.true
     })
 
     it('should call next on error', async () => {

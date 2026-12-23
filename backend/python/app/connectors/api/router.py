@@ -72,6 +72,7 @@ from app.api.connection_limit import (
     keep_path_inside_connection,
     named_inside_connection,
     refuse_any_connection_limit,
+    refuse_new_source_with_connection_limit,
     refuse_outside_connection,
     root_lists_what_the_limit_names,
 )
@@ -6072,7 +6073,7 @@ async def _prepare_connector_config(
     return prepared_config
 
 
-@router.post("/api/v1/connectors/", dependencies=[Depends(require_interactive_session_except(_CONNECTOR_CREATE_ALLOWED, _EMPTY_CONFIG_AUTH_OK)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.post("/api/v1/connectors/", dependencies=[Depends(require_interactive_session_except(_CONNECTOR_CREATE_ALLOWED, _EMPTY_CONFIG_AUTH_OK)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(refuse_new_source_with_connection_limit)])
 async def create_connector_instance(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider)

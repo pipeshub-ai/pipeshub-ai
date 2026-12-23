@@ -86,6 +86,15 @@ function publicJobData(data: CrawlingJobData): CrawlingJobData {
   return rest;
 }
 
+/** Whether a queued or paused job is the organization's and, when `connectorIds` is given, one of theirs. */
+const isJobOf = (
+  job: { orgId: string; connectorId: string },
+  orgId: string,
+  connectorIds?: string[],
+): boolean =>
+  job.orgId === orgId &&
+  (!connectorIds || connectorIds.includes(job.connectorId));
+
 @injectable()
 export class CrawlingSchedulerService {
   private queue: Queue;
@@ -889,9 +898,13 @@ export class CrawlingSchedulerService {
   }
 
   /**
-   * Get all jobs for an organization (limited to last 10 per connector type)
+   * Get all jobs for an organization (limited to last 10 per connector type),
+   * or only those of `connectorIds` when it is given
    */
-  async getAllJobs(orgId: string): Promise<JobStatus[]> {
+  async getAllJobs(
+    orgId: string,
+    connectorIds?: string[],
+  ): Promise<JobStatus[]> {
     this.logger.debug('Getting all jobs for organization', { org_id: orgId });
 
     // Exclude 'completed' for the same reason as getJobStatus: after a
@@ -904,8 +917,10 @@ export class CrawlingSchedulerService {
       'failed',
     ]);
 
-    // Filter jobs by orgId
-    const orgJobs = jobs.filter((job) => job.data.orgId === orgId);
+    // Filter before the newest 10 are taken, so other connectors' jobs do not push these out
+    const orgJobs = jobs.filter((job) =>
+      isJobOf(job.data, orgId, connectorIds),
+    );
 
     // Group jobs by connector type
     const jobsByConnector = new Map<string, Job<CrawlingJobData>[]>();
@@ -948,7 +963,7 @@ export class CrawlingSchedulerService {
 
     // Add paused jobs for this organization
     for (const [jobId, pausedJob] of this.pausedJobs) {
-      if (pausedJob.orgId === orgId) {
+      if (isJobOf(pausedJob, orgId, connectorIds)) {
         jobStatuses.push({
           id: jobId,
           name: this.buildJobName(pausedJob.connector, pausedJob.connectorId),
@@ -1121,14 +1136,14 @@ export class CrawlingSchedulerService {
   }
 
   /**
-   * Get queue statistics
+   * Get queue statistics for an organization, or only for `connectorIds` when it is given
    */
-  async getQueueStats(orgId: string): Promise<any> {
+  async getQueueStats(orgId: string, connectorIds?: string[]): Promise<any> {
     this.logger.debug('Getting queue statistics', { org_id: orgId });
 
     const ofOrg = (jobs: Job[]): Job<CrawlingJobData>[] =>
-      (jobs as Job<CrawlingJobData>[]).filter(
-        (job) => job.data.orgId === orgId,
+      (jobs as Job<CrawlingJobData>[]).filter((job) =>
+        isJobOf(job.data, orgId, connectorIds),
       );
     const waiting = ofOrg(await this.queue.getWaiting());
     const active = ofOrg(await this.queue.getActive());
@@ -1153,8 +1168,8 @@ export class CrawlingSchedulerService {
           this.repeatOptsMatch(job.opts.repeat, repeatableJob),
         ),
     );
-    const paused = [...this.pausedJobs.values()].filter(
-      (pausedJob) => pausedJob.orgId === orgId,
+    const paused = [...this.pausedJobs.values()].filter((pausedJob) =>
+      isJobOf(pausedJob, orgId, connectorIds),
     ).length;
 
     const stats = {

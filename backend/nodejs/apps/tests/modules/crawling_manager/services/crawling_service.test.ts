@@ -2,6 +2,10 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { CrawlingSchedulerService } from '../../../../src/modules/crawling_manager/services/crawling_service'
+import {
+  getAllCrawlingJobStatus,
+  getQueueStats,
+} from '../../../../src/modules/crawling_manager/controller/cm_controller'
 import { CrawlingScheduleType } from '../../../../src/modules/crawling_manager/schema/enums'
 import { BadRequestError, ConflictError, NotFoundError } from '../../../../src/libs/errors/http.errors'
 
@@ -1165,6 +1169,70 @@ describe('CrawlingSchedulerService - additional coverage', () => {
       const result = await service.getAllJobs('org-1')
       // Should only return 10 (limited per connector)
       expect(result.length).to.equal(10)
+    })
+  })
+
+  // Through the controllers, on the real service: only the queue is a stand-in.
+  describe('a token with a knowledge limit', () => {
+    const daily = { pattern: '0 2 * * *', tz: 'UTC' }
+    const job = (n: number, orgId = 'org-1') => ({
+      data: { connector: 'google', connectorId: `c-${n}`, orgId },
+      id: `job-${n}`,
+      name: `crawl-google-c-${n}`,
+      timestamp: n,
+      opts: { repeat: daily },
+      getState: sinon.stub().resolves('waiting'),
+    })
+    // c-1 is the oldest of 15 connectors of one type; another organization has a job under the same id.
+    const jobs = [...Array.from({ length: 15 }, (_, i) => job(i + 1)), job(1, 'org-2')]
+
+    const answer = async (handler: any, user: object): Promise<any> => {
+      const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub() }
+      const next = sinon.stub()
+      await handler(service)({ user: { userId: 'u', orgId: 'org-1', ...user } }, res, next)
+      expect(next.called).to.equal(false)
+      return res.json.firstCall.args[0].data
+    }
+
+    beforeEach(() => {
+      const queue = (service as any).queue
+      for (const read of ['getJobs', 'getWaiting', 'getActive', 'getCompleted', 'getFailed', 'getDelayed']) {
+        sinon.stub(queue, read).resolves(jobs)
+      }
+      sinon.stub(queue, 'getRepeatableJobs').resolves(
+        jobs.slice(0, 15).map(({ name }) => ({ key: name, name, ...daily })),
+      )
+      for (const [connectorId, orgId] of [['c-1', 'org-1'], ['c-2', 'org-1'], ['c-1', 'org-2']] as const) {
+        ;(service as any).pausedJobs.set(`${connectorId}-${orgId}`, {
+          connector: 'google', connectorId, orgId, userId: 'u', scheduleConfig: {}, options: {}, pausedAt: new Date(0),
+        })
+      }
+    })
+
+    for (const [name, user, listed, counted] of [
+      ['a personal access token', { knowledgeLimit: { apps: ['c-1'] } }, ['c-1', 'c-1'], 1],
+      ['an OAuth app token', { oauthAppKnowledgeLimit: { apps: ['c-1'] } }, ['c-1', 'c-1'], 1],
+      ['a limit that names only folders', { knowledgeLimit: { records: ['f-1'] } }, [], 0],
+    ] as const) {
+      it(`lists the jobs of the connectors it names, however many others are newer (${name})`, async () => {
+        const shown = await answer(getAllCrawlingJobStatus, user)
+        expect(shown.map((j: any) => j.data.connectorId)).to.deep.equal(listed)
+        expect(shown.every((j: any) => j.data.orgId === 'org-1')).to.equal(true)
+      })
+
+      it(`counts the jobs of the connectors it names (${name})`, async () => {
+        expect(await answer(getQueueStats, user)).to.deep.equal({
+          waiting: counted, active: counted, completed: counted, failed: counted, delayed: counted,
+          paused: counted, repeatable: counted, total: 6 * counted,
+        })
+      })
+    }
+
+    it('changes nothing for a token without a limit', async () => {
+      const user = { knowledgeLimit: null }
+      expect(await answer(getAllCrawlingJobStatus, user)).to.have.length(10 + 2)
+      const stats = await answer(getQueueStats, user)
+      expect([stats.waiting, stats.paused, stats.repeatable]).to.deep.equal([15, 2, 15])
     })
   })
 

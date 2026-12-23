@@ -70329,7 +70329,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |-
-            Team scope needs an admin, or a missing scope.
+            Team scope needs an admin, or a missing scope, or the caller is a connected app with a knowledge limit: such an app cannot add a source.
 
             Also returned when the bearer token is an OAuth access token, a personal access token or a service token and the body contains any key other than `connectorType`, `instanceName`, `scope`, `authType` and `config` holding only `sync` and `filters`, even with an empty value; `config.auth` may be sent only when empty (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"). An interactive user session is not restricted.
           content:
@@ -71388,7 +71388,8 @@ paths:
       description: |
         The caller's organization's active team connectors in per-user mode, each with whether
         the caller has connected their own account. Only ids, names and types are returned. Any
-        member of the organization may call it.
+        member of the organization may call it. A connected app with a knowledge limit gets only
+        the connectors its limit names.
       operationId: listMyPerUserConnectors
       security:
         - bearerAuth: []
@@ -81358,7 +81359,7 @@ paths:
         '401':
           description: Unauthorized
         '403':
-          description: The token lacks the required scope
+          description: The token lacks the required scope, or it is limited to some connections and the repository would be a new one or is outside its limit. Such a token cannot add a source.
         '409':
           description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`), or its stored state is damaged (`state_unreadable`). The refusal names which in `detail.reasonCode` (`repository_deleting`, `repository_limit`, `state_unreadable`)
           content:
@@ -81445,7 +81446,7 @@ paths:
         '403':
           description: The token lacks the required scope
         '404':
-          description: No such repository for this user
+          description: No such repository for this user, or one outside the token's connection limit
         '500':
           description: The repository was removed from the index but its files could not be removed from the server
   /local-repos/{repoKey}/manifest:
@@ -81534,7 +81535,7 @@ paths:
         '403':
           description: The token lacks the required scope
         '404':
-          description: No such repository for this user
+          description: No such repository for this user, or one outside the token's connection limit
         '409':
           description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
           content:
@@ -81618,7 +81619,7 @@ paths:
         '403':
           description: The token lacks the required scope
         '404':
-          description: No such repository for this user
+          description: No such repository for this user, or one outside the token's connection limit
         '409':
           description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
           content:
@@ -81711,7 +81712,7 @@ paths:
         '403':
           description: The token lacks the required scope
         '404':
-          description: No such repository for this user
+          description: No such repository for this user, or one outside the token's connection limit
         '409':
           description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
           content:
@@ -93933,7 +93934,8 @@ paths:
         Retrieve statistics for the crawling job queue including active, waiting, and completed job counts.
         Counts cover only the caller's organization.
         Any member of the organization can call this, not only admins, and gets the counts for
-        the whole organization. Query parameters are ignored.
+        the whole organization. A connected app with a knowledge limit gets the counts of the
+        connectors its limit names. Query parameters are ignored.
       operationId: getQueueStats
       security:
         - bearerAuth: []

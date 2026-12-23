@@ -30,7 +30,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from app import platform_events
 from app.api.connection_limit import (
-    connector_outside_connection,
+    connector_page_inside_connection,
     keep_connector_inside_connection,
 )
 from app.api.middlewares.auth import is_request_admin, require_scopes
@@ -235,16 +235,19 @@ async def list_my_per_user_connectors(
     config_service = _config_service(request)
     out: list[dict[str, Any]] = []
     for connector_type in sorted(_SUPPORTED_TYPES):
-        documents, _ = await await_or_503(graph_provider.get_filtered_connector_instances(
-            collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value,
-            org_id=org_id, user_id=user_id, scope=ConnectorScope.TEAM.value, limit=200,
-            is_admin=True, is_active=True, connector_type_filter=connector_type, raise_on_error=True,
-            # every per-user connector, linked or not; a limited one only to whom its limit admits, all of them to an admin
-            apply_access_limit=not is_admin,
-        ))
-        for app in documents:
+        async def read(*, page: int, limit: int, connector_type: str = connector_type) -> dict[str, Any]:
+            documents, total = await await_or_503(graph_provider.get_filtered_connector_instances(
+                collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value,
+                org_id=org_id, user_id=user_id, scope=ConnectorScope.TEAM.value, skip=(page - 1) * limit, limit=limit,
+                is_admin=True, is_active=True, connector_type_filter=connector_type, raise_on_error=True,
+                # every per-user connector, linked or not; a limited one only to whom its limit admits, all of them to an admin
+                apply_access_limit=not is_admin,
+            ))
+            return {"connectors": documents, "pagination": {"hasNext": page * limit < total}}
+
+        for app in (await connector_page_inside_connection(request, read, page=1, limit=200))["connectors"]:
             connector_id = str(app.get("_key") or app.get("id") or "")
-            if not connector_id or app.get("type") != connector_type or connector_outside_connection(request, connector_id):
+            if not connector_id or app.get("type") != connector_type:
                 continue
             config = await config_service.get_config(f"/services/connectors/{connector_id}/config", raise_on_error=True)
             if not is_per_user(config if isinstance(config, dict) else None):

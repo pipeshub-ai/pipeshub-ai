@@ -163,6 +163,19 @@ async def keep_connector_inside_connection(connector_id: str, request: Request) 
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
 
 
+CANNOT_ADD_SOURCE_MESSAGE = (
+    "This connected app is limited to some of your sources, so it cannot add a new one. "
+    "Add it in PipesHub, or use a token without a limit."
+)
+
+
+async def refuse_new_source_with_connection_limit(request: Request) -> None:
+    """Route dependency for a route that creates a connector: a limit names only
+    what exists, so an app with one could not reach what it had just made."""
+    if connection_limit(request.state.user) is not None:
+        raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=CANNOT_ADD_SOURCE_MESSAGE)
+
+
 def connectors_inside_connection(request: Request, connectors: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """The connector instances of a listing that the calling app's limit names; all of them without a limit."""
     return [c for c in connectors if not connector_outside_connection(request, str(c.get("_key") or c.get("id") or ""))]
@@ -174,26 +187,34 @@ _LISTING_BATCH = 100
 async def page_inside_connection(
     request: Request,
     read: Callable[..., Awaitable[dict[str, Any]]],
-    keep: Callable[[list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]],
+    keep: Callable[[list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]] | None = None,
     *,
     key: str,
     page: int,
     limit: int,
 ) -> dict[str, Any]:
-    """One page of a listing whose rows are under ``key`` of what ``read(page=,
-    limit=)`` answers. For a calling app with a limit the page and the totals
-    cover only the rows ``keep`` returns, so the whole listing is read and paged
-    here; without a limit it is the read itself."""
-    if connection_limit(request.state.user) is None:
+    """One page of a listing of connectors or collections, whose rows are under
+    ``key`` of what ``read(page=, limit=)`` answers; without a limit it is the
+    read itself. For a calling app with a limit the page and the totals cover
+    only the rows its limit names whole (and ``keep``, when given, returns).
+
+    A connector or collection is inside a limit only when ``apps`` names it: it
+    lies in no record group or folder. So the listing is read until every named
+    one was seen, and only once, for its shape, when the limit names none."""
+    bound = connection_limit(request.state.user)
+    if bound is None:
         return await read(page=page, limit=limit)
+    unseen = set(bound.get("apps") or ())
     kept: list[dict[str, Any]] = []
     batch, more = 1, True
     while more:
         result = await read(page=batch, limit=_LISTING_BATCH)
         if key not in result:
             return result  # the read's own refusal
-        kept += await keep(result[key])
-        more = bool(result["pagination"].get("hasNext"))
+        named = connectors_inside_connection(request, result[key])
+        kept += await keep(named) if keep and named else named
+        unseen -= {str(row.get("_key") or row.get("id") or "") for row in named}
+        more = bool(unseen and result["pagination"].get("hasNext"))
         batch += 1
     end = page * limit
     has_prev, has_next = page > 1, end < len(kept)
@@ -210,10 +231,7 @@ async def connector_page_inside_connection(
     request: Request, read: Callable[..., Awaitable[dict[str, Any]]], *, page: int, limit: int,
 ) -> dict[str, Any]:
     """``page_inside_connection`` for a listing of connector instances."""
-    async def keep(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return connectors_inside_connection(request, rows)
-
-    return await page_inside_connection(request, read, keep, key="connectors", page=page, limit=limit)
+    return await page_inside_connection(request, read, key="connectors", page=page, limit=limit)
 
 
 #: Path parameters that name a knowledge base, record group, folder or record.

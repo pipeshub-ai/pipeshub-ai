@@ -25,7 +25,7 @@ from fastapi.routing import APIRoute
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.api.connection_limit import connection_apps
+from app.api.connection_limit import connection_apps, refuse_new_source_with_connection_limit
 from app.api.middlewares.auth import connection_limit, require_scopes
 from app.config.constants.service import OAuthScopes
 from app.connectors.api.router import (
@@ -250,9 +250,10 @@ def _repo(request: Request, key: str) -> store.Repo:
         raise HTTPException(status_code=400, detail=f"Invalid repository key ({exc.reason}): use 8-64 letters, digits, - or _") from exc
 
 
-def _existing(request: Request, key: str) -> store.Repo:
+async def _existing(request: Request, key: str) -> store.Repo:
+    """The caller's repository, or 404: one a connected app's limit leaves out answers as one that does not exist."""
     repo = _repo(request, key)
-    if not repo.exists():
+    if not repo.exists() or await _outside_limit(repo, await _connectors_in_limit(request)):
         raise HTTPException(status_code=404, detail="Repository not found")
     return repo
 
@@ -529,6 +530,8 @@ async def _graph_status(graph: Any, org_id: str, user_id: str, connector_id: str
 async def register(request: Request, repo_key: str, body: RegisterBody | None = None) -> JSONResponse:
     repo = _repo(request, repo_key)
     org_id, user_id = _caller(request)
+    if await _outside_limit(repo, await _connectors_in_limit(request)):  # a new repository, or one the limit leaves out: one answer for both
+        await refuse_new_source_with_connection_limit(request)
     name = (body.name if body and body.name else None) or "local-repository"
     # Connector names are unique per user; two clones with one folder name must both register.
     instance_name = f"{name} [{hashlib.sha256(repo_key.encode()).hexdigest()[:10]}]"  # of the whole key: keys may share a prefix
@@ -541,6 +544,8 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
         if instance is not None and instance.get("status") == "DELETING":
             raise HTTPException(status_code=409, detail={"reasonCode": "repository_deleting", "message": "This repository is being deleted"})
         created = instance is None
+        if created:  # a repository the limit names whose connector is gone: the connector made for it would be a new one
+            await refuse_new_source_with_connection_limit(request)
         if created and not repo.exists() and await asyncio.to_thread(repo.user_repos) >= repo.limits["maxReposPerUser"]:
             raise HTTPException(status_code=409, detail={"reasonCode": "repository_limit", "limit": repo.limits["maxReposPerUser"],
                                                          "message": f"You already have {repo.limits['maxReposPerUser']} repositories on this server, the most one person may keep. Remove one first."})
@@ -567,7 +572,7 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
 
 @router.post("/{repo_key}/manifest", dependencies=[WRITE])
 async def manifest(request: Request, repo_key: str, body: ManifestBody) -> dict[str, Any]:
-    repo = _existing(request, repo_key)
+    repo = await _existing(request, repo_key)
     if len(body.files) > repo.limits["maxManifestEntries"]:
         raise HTTPException(status_code=413, detail={"reasonCode": "too_many_entries", "limit": repo.limits["maxManifestEntries"],
                                                      "message": f"At most {repo.limits['maxManifestEntries']} manifest entries per call"})
@@ -583,7 +588,7 @@ async def manifest(request: Request, repo_key: str, body: ManifestBody) -> dict[
 
 @router.put("/{repo_key}/files", dependencies=[WRITE])
 async def upload(request: Request, repo_key: str, body: UploadBody) -> dict[str, Any]:
-    repo = _existing(request, repo_key)
+    repo = await _existing(request, repo_key)
     lim = repo.limits
     size = sum(len(f.content.encode("utf-8", "replace")) for f in body.files)
     # One file may be as large as the body allows (a data file that no parser limits); a batch of several is held to the batching advice.
@@ -601,7 +606,7 @@ async def upload(request: Request, repo_key: str, body: UploadBody) -> dict[str,
 
 @router.post("/{repo_key}/commit", dependencies=[WRITE])
 async def commit(request: Request, repo_key: str, body: CommitBody | None = None) -> JSONResponse:
-    repo = _existing(request, repo_key)
+    repo = await _existing(request, repo_key)
     org_id, _ = _caller(request)
     once = _Kick()
     # The repository this call commits: one removed and registered again under the key meanwhile is another, and this call answers 404 rather
@@ -645,15 +650,18 @@ async def _connectors_in_limit(request: Request) -> frozenset[str] | None:
 async def _outside_limit(repo: store.Repo, visible: frozenset[str] | None) -> bool:
     """Whether a limit hides the repository. Its status counts its whole connector, so only a limit that names that
     connector whole shows it."""
+    if visible is None:
+        return False
     # the connector is named by repo.json: no database is opened, so a damaged manifest cannot hide a repository from the limit's list
-    return visible is not None and (await asyncio.to_thread(store.read_json_object, repo.dir / "repo.json")).get("connectorId") not in visible
+    try:
+        return (await asyncio.to_thread(store.read_json_object, repo.dir / "repo.json")).get("connectorId") not in visible
+    except store.StoreError:
+        return True  # no connector can be named, so no limit names it
 
 
 @router.get("/{repo_key}", dependencies=[READ])
 async def status(request: Request, repo_key: str) -> dict[str, Any]:
-    repo = _existing(request, repo_key)
-    if await _outside_limit(repo, await _connectors_in_limit(request)):
-        raise HTTPException(status_code=404, detail="Repository not found")
+    repo = await _existing(request, repo_key)
     return await _status(request, repo, failed_files=True)
 
 
@@ -702,6 +710,8 @@ async def list_repos(request: Request) -> dict[str, Any]:
 @router.delete("/{repo_key}", dependencies=[Depends(require_scopes(OAuthScopes.CODE_WRITE))])
 async def remove(request: Request, repo_key: str) -> JSONResponse:
     repo = _repo(request, repo_key)
+    if await _outside_limit(repo, await _connectors_in_limit(request)):
+        raise HTTPException(status_code=404, detail="Repository not found")
     if not repo.exists():
         if not await asyncio.to_thread(repo.dir.exists):
             raise HTTPException(status_code=404, detail="Repository not found")

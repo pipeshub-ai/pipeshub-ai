@@ -156,10 +156,10 @@ export const getAllCrawlingJobStatus =
     const { orgId } = req.user as { orgId: string };
 
     try {
-      const limit = connectionLimitOf(req.user);
-      const jobStatuses = (await crawlingService.getAllJobs(orgId)).filter(
-        // A token with a knowledge limit lists only the connectors it names.
-        (job) => !limit || limit.apps.includes(job.data.connectorId),
+      // A token with a knowledge limit lists only the connectors it names.
+      const jobStatuses = await crawlingService.getAllJobs(
+        orgId,
+        connectionLimitOf(req.user)?.apps,
       );
 
       res.status(HTTP_STATUS.OK).json({
@@ -242,7 +242,11 @@ export const getQueueStats =
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     const { orgId } = req.user as { orgId: string };
     try {
-      const stats = await crawlingService.getQueueStats(orgId);
+      // A token with a knowledge limit counts only the connectors it names.
+      const stats = await crawlingService.getQueueStats(
+        orgId,
+        connectionLimitOf(req.user)?.apps,
+      );
 
       res.status(HTTP_STATUS.OK).json({
         success: true,
