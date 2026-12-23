@@ -133,7 +133,6 @@
   "app/agents/mcp/token_refresh.py": 1,
   "app/agents/openapi/service.py": 1,
   "app/agents/toolset_store.py": 6,
-  "app/api/agent_knowledge_limit.py": 1,
   "app/api/connection_limit.py": 1,
   "app/api/middlewares/admin_gate.py": 1,
   "app/api/middlewares/identified_caller.py": 1,

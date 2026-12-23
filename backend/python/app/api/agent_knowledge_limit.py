@@ -17,6 +17,7 @@ from app.api.connection_limit import connection_apps, ids_outside_connection
 from app.api.middlewares.auth import connection_limit
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.http_status_code import HttpStatusCode
+from app.core.org_context import org_of
 from app.modules.agents.knowledge_scope import _narrowed_to, _without_titles
 from app.modules.agents.service.errors import InvalidRequestError
 from app.utils.user_lookup import read_or_503
@@ -95,7 +96,7 @@ async def _nodes_by_source(graph_provider: IGraphDBProvider, node_ids: Iterable[
         return lying
     for collection in (CollectionNames.RECORD_GROUPS.value, CollectionNames.RECORDS.value):
         for node in await read_or_503(graph_provider.get_nodes_by_field_in(collection, "id", ids, raise_on_error=True)):
-            if node.get("orgId") == org_id:
+            if org_of(node) == org_id:
                 lying.setdefault(str(node.get("connectorId")), set()).add(str(node.get("id") or node.get("_key")))
     return lying
 
