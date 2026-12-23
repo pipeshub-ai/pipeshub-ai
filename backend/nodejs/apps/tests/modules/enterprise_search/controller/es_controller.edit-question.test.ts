@@ -1081,7 +1081,7 @@ describe('es_controller editing the last question', () => {
         await end(run)
 
         expect(lastRow(run, 'user_query')).to.deep.equal({ content: 'What changed in v2?', author: String(OWNER), asker: null })
-        expect(lastQuestionPutBy(run)).to.deep.equal([{ recordId: 'rec-a', userId: BOB }])
+        expect(lastQuestionPutBy(run)).to.deep.equal([{ recordId: 'rec-a', userId: BOB, assumed: true }])
         expect(lastRow(run, 'bot_response')).to.deep.equal({ content: 'Two things.', author: null, asker: String(OWNER) })
       })
 
