@@ -2,7 +2,9 @@
 
 A version is given only while its reader can open every record its run is known to have read. Its
 owner is no exception: a file repeats what its sources said, so it opens and closes with them, as the
-answer it came with does. A deleted source is one nobody can open; access given back opens the
+answer it came with does. A record published to its owner counts for it while the publication holds, since
+the owner's own run read it; for anyone else, and for a copy of another person's file, only a record they
+can open counts. A deleted source is one nobody can open; access given back opens the
 version again. Each version is judged by its own sources (`ArtifactProvenance`).
 
 A version no known source was recorded for is not withheld here. That covers a file made from no
@@ -62,6 +64,7 @@ async def withheld_versions(
 
     # (artifact, version) -> what its owner, and anyone else, must be able to open.
     needs: dict[tuple[str, int], tuple[frozenset[str], frozenset[str]]] = {}
+    from_another: set[tuple[str, int]] = set()
     for artifact_id, doc in docs.items():
         if doc.get("lifecycleStatus") == LifecycleStatus.SOURCE_REMOVED.value:
             # Its content went with the deleted record: what is left only says so, and its owner is told.
@@ -71,27 +74,31 @@ async def withheld_versions(
             everything = every_source(entry)
             if everything:
                 needs[artifact_id, entry.version] = (owner_sources(entry, agent_made=agent_made), everything)
+                if entry.made_for_another:
+                    from_another.add((artifact_id, entry.version))
     if not needs:
         return {}
 
     from app.services.record_content.authorizer import TieredRecordAuthorizer
 
     named = sorted({rid for _, everything in needs.values() for rid in everything})
-    opened = await TieredRecordAuthorizer(graph_provider).openable_sources(actor, named)
+    authorizer = TieredRecordAuthorizer(graph_provider)
+    opened = await authorizer.openable_sources(actor, named)
+
+    closed = {key: owner_needs for key, (owner_needs, everything) in needs.items() if not everything <= opened}
+    if not closed:
+        return {}
+    owned = await AccessPolicy(graph_provider).owned_by(actor, sorted({aid for aid, _ in closed}))
+    missing = {
+        rid for key, owner_needs in closed.items() if key[0] in owned and key not in from_another
+        for rid in owner_needs - opened
+    }
+    published = await authorizer.published_sources(actor, missing) if missing else set()
 
     withheld: dict[str, set[int]] = {}
-    # Withheld from anyone but the owner: only then does it matter which of them is asking.
-    unless_owner: list[tuple[str, int]] = []
-    for (artifact_id, version), (owner_needs, everything) in needs.items():
-        if everything <= opened:
-            continue
-        if owner_needs <= opened:
-            unless_owner.append((artifact_id, version))
-        else:
+    for key, owner_needs in closed.items():
+        artifact_id, version = key
+        theirs = opened if key in from_another else opened | published
+        if artifact_id not in owned or not owner_needs <= theirs:
             withheld.setdefault(artifact_id, set()).add(version)
-    if unless_owner:
-        owned = await AccessPolicy(graph_provider).owned_by(actor, sorted({aid for aid, _ in unless_owner}))
-        for artifact_id, version in unless_owner:
-            if artifact_id not in owned:
-                withheld.setdefault(artifact_id, set()).add(version)
     return {artifact_id: frozenset(versions) for artifact_id, versions in withheld.items()}

@@ -52,7 +52,7 @@ from .models import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from app.harness.knowledge.service import KnowledgePublications
     from app.services.artifact_registry.models import Actor
@@ -169,6 +169,14 @@ class TieredRecordAuthorizer:
         a version names the sources of what it was made from itself."""
         readable, _, _ = await self._check(actor, source_ids, as_sources=True)
         return readable
+
+    async def published_sources(self, actor: Actor, source_ids: Iterable[str]) -> set[str]:
+        """The records among `source_ids` a live publication discloses to `actor` now. It opens none of them: it
+        counts for what a run read with the actor's own rights made from one. I/O errors propagate."""
+        from app.harness.knowledge.service import KnowledgePublications
+
+        publications = KnowledgePublications(self._graph, getattr(self._graph, "config_service", None))
+        return await publications.disclosed(actor.user_id, actor.org_id, sorted(source_ids))
 
     async def decide(
         self,

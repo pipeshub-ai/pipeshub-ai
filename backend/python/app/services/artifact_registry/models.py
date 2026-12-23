@@ -194,6 +194,8 @@ class ArtifactProvenance(BaseModel):
     input_artifacts: list[ArtifactVersionPin] = Field(default_factory=list)
     source_record_ids: list[str] | None = None
     named_record_ids: list[str] | None = None
+    # A copy of a file made for someone else, whose rights its run read with: its owner must open every source.
+    made_for_another: bool = False
     recorded_at: int | None = None
     # For the write alone, never stored. `opened_record_ids`: what the artifact's owner could open when the run started
     # or while it worked (its chat's earlier answers, its session), what was used first. One they can't open now was

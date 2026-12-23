@@ -143,6 +143,7 @@ class LineageTracker:
             "version": version,
             "source_record_ids": sources,
             "named_record_ids": None,
+            "made_for_another": provenance.made_for_another or (earlier is not None and earlier.made_for_another),
             "recorded_at": provenance.recorded_at or get_epoch_timestamp_in_ms(),
         })
         if len(named) > MAX_PROVENANCE_SOURCES:
@@ -224,15 +225,17 @@ class LineageTracker:
         return found
 
     async def opened_sources(self, actor: Actor, pins: Iterable[tuple[str, int]]) -> frozenset[str]:
-        """The records the artifact versions `pins` names were made from that `actor` can open now. I/O errors
-        propagate."""
+        """The records the artifact versions `pins` names were made from that `actor` can open now, or that are
+        published to them: what is made from the file closes with either. I/O errors propagate."""
         entries = await self._entries_of(actor.org_id, set(pins))
         sources = sorted({rid for entry, _ in entries for rid in every_source(entry)})
         if not sources:
             return frozenset()
         from app.services.record_content.authorizer import TieredRecordAuthorizer
 
-        return frozenset(await TieredRecordAuthorizer(self._graph_provider).openable_sources(actor, sources))
+        authorizer = TieredRecordAuthorizer(self._graph_provider)
+        opened = await authorizer.openable_sources(actor, sources)
+        return frozenset(opened | await authorizer.published_sources(actor, set(sources) - opened))
 
     async def provenance_of(self, artifact_id: str) -> list[ArtifactProvenance]:
         # A failed read raises: an empty provenance would let a copy lose what a record redaction finds it by.
@@ -315,13 +318,18 @@ def copied(entry: ArtifactProvenance, *, version: int, owned: bool, agent_made: 
     """The entry for `version` of a copy. A copy made by someone who doesn't own the original (`owned` False) asks of
     them, now its owner, what the original did: they were given it for being able to open every source."""
     named = owner_sources(entry, agent_made=agent_made) if owned else every_source(entry)
-    return entry.model_copy(update={"version": version, "named_record_ids": sorted(named)})
+    return entry.model_copy(update={
+        "version": version, "named_record_ids": sorted(named),
+        "made_for_another": entry.made_for_another or not owned,
+    })
 
 
 def _stored(entry: ArtifactProvenance) -> dict[str, Any]:
     wire = entry.model_dump(mode="json", by_alias=True)
     if entry.named_record_ids is None:
         _ = wire.pop("namedRecordIds", None)
+    if not entry.made_for_another:
+        _ = wire.pop("madeForAnother", None)
     return wire
 
 

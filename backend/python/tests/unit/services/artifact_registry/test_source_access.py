@@ -40,11 +40,14 @@ from app.services.artifact_registry.source_access import withheld_versions
 from app.services.artifact_registry.viewer_access import artifact_viewer_access
 from app.services.record_content.authorizer import TieredRecordAuthorizer
 from app.services.record_content.models import RecordAccessDeniedError
+from tests.support.knowledge_publications import NOW, publications_over, publish
 
 from .fakes import FakeBlobStore, FakeGraphProvider
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import AsyncIterator, Iterator
+
+    from app.harness.knowledge.service import KnowledgePublications
 
 ORG = "org-1"
 MAKER = Actor(org_id=ORG, user_id="maker")
@@ -538,6 +541,83 @@ async def test_a_failed_owner_read_is_not_an_answer_and_no_copy_is_made_on_it(
         await copy()
     monkeypatch.setattr(world.graph, "get_edge", read)
     assert await world.opens((await copy()).artifact_id)
+
+
+# ---- a source published to the maker ----
+
+
+@pytest.fixture
+async def published(world: World) -> AsyncIterator[KnowledgePublications]:
+    """`src` is closed to the maker and to the reader, and published to both of them for answers only."""
+    service = publications_over(world.graph, {"apps/kb-1": {"src"}})
+    await publish(service, "apps/kb-1", {"maker", "reader"}, "answer_only", pid="p1")
+    world.lose()
+    world.lose(user_id="reader")
+    with patch("app.harness.knowledge.service.KnowledgePublications", return_value=service):
+        yield service
+
+
+async def test_a_file_made_from_a_published_record_is_its_maker_s_while_the_publication_holds(
+    world: World, published: KnowledgePublications,
+) -> None:
+    report = await world.make(["src"])
+    assert await world.opens(report)
+    assert [i.artifact_id for i in (await world.gallery.list(MAKER, ArtifactListQuery())).items] == [report]
+    # The record itself stays closed.
+    assert await TieredRecordAuthorizer(world.graph).readable(MAKER, ["src"]) == set()
+    await published.directory.revoke(ORG, "p1", by="owner", now_ms=NOW)
+    assert not await world.opens(report)
+
+
+async def test_another_reader_it_is_published_to_as_well_does_not_get_the_file(
+    world: World, published: KnowledgePublications,
+) -> None:
+    report = await world.make(["src"])
+    await world.give(report)
+    assert not await world.opens(report, READER)
+    assert (await world.viewer.decide(READER, [report]))[report] == "denied"
+
+
+async def test_a_source_that_is_not_published_still_closes_it(world: World, published: KnowledgePublications) -> None:
+    report = await world.make(["src", "other"])
+    assert await world.opens(report)
+    world.lose("other")
+    assert not await world.opens(report)
+
+
+async def test_a_copy_of_another_person_s_file_takes_the_right_to_open_its_sources(
+    world: World, published: KnowledgePublications,
+) -> None:
+    world.restore()
+    world.restore(user_id="reader")
+    report = await world.make(["src"])
+    await world.give(report)
+    refs = [CopyRequest(report, 1)]
+    [theirs] = await world.copier.copy(actor=READER, from_conversation_id=CHAT, to_conversation_id="conv-2", refs=refs)
+    [own] = await world.copier.copy(actor=MAKER, from_conversation_id=CHAT, to_conversation_id="conv-3", refs=refs)
+    for copy, user in ((theirs, "reader"), (own, "maker")):
+        world.graph.access.grant(str(copy.copy_id), user=user, role="OWNER")
+    assert await world.opens(str(theirs.copy_id), READER)
+    world.lose()
+    world.lose(user_id="reader")
+    assert not await world.opens(str(theirs.copy_id), READER)
+    assert await world.opens(str(own.copy_id), MAKER)
+
+
+async def test_publications_that_cannot_be_read_are_no_answer(world: World, published: KnowledgePublications) -> None:
+    report = await world.make(["src"])
+    published.principal = AsyncMock(side_effect=ConnectionError("down"))  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        await world.content(report)
+
+
+async def test_what_is_made_from_the_file_next_names_the_published_source(
+    world: World, published: KnowledgePublications,
+) -> None:
+    report = await world.make(["src"])
+    assert await world.registry.lineage.opened_sources(MAKER, [(report, 1)]) == {"src"}
+    await published.directory.revoke(ORG, "p1", by="owner", now_ms=NOW)
+    assert await world.registry.lineage.opened_sources(MAKER, [(report, 1)]) == set()
 
 
 # ---- deleted sources, and versions ----
