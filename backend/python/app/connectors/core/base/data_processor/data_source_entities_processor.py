@@ -376,6 +376,19 @@ def _count_deleted(result: dict | None) -> None:
     _stats_sink().records[RecordOutcome.DELETED] += len((result or {}).get("deleted_records") or [])
 
 
+def _merged_delete_results(results: list[dict]) -> dict:
+    """One answer for a delete whose trashed and live roots were handled apart; a failure of either is the answer."""
+    failed = next((r for r in results if not (r or {}).get("success", False)), None)
+    if failed is not None or len(results) == 1:
+        return results[0] if failed is None else failed
+    merged = {k: v for r in results for k, v in r.items()}
+    for key in ("deleted_records", "failed_records"):
+        merged[key] = [row for r in results for row in r.get(key) or []]
+    for key in ("total_requested", "successfully_deleted", "failed_count"):
+        merged[key] = sum(r.get(key) or 0 for r in results)
+    return merged
+
+
 class RestoreRefused(Exception):
     """A restore that would break something, so nothing was restored.
 
@@ -5659,7 +5672,7 @@ class DataSourceEntitiesProcessor:
 
     @retry_on_deadlock()
     async def on_record_deleted(self, record_id: str) -> bool:
-        """Delete one connector record; True when it went to the trash instead.
+        """Delete one connector record; True when it is in the trash instead.
 
         On True a caller that also removes the record's stored file must keep
         it: the file belongs to the trash entry until the purge removes both.
@@ -5713,18 +5726,9 @@ class DataSourceEntitiesProcessor:
                 await self._reparent_orphans(tx_store, orphans)
                 published = await self._publish_with_commit(tx_store, self._delete_messages((result or {}).get("eventData")))
         if trashed:
-            # The single-record delete leaves a record in the trash where it is,
-            # and a connector removes what the source no longer has wherever it
-            # is. The cascade takes a trashed root and publishes its cleanup.
-            result = await self.on_records_deleted_cascade(
-                [record_id], existing.get("connectorId"),
-                cascade_children=False, include_trashed_roots=True,
-            )
-            if not (result or {}).get("success", False):
-                raise RuntimeError(
-                    f"Deleting record {record_id} failed: {(result or {}).get('reason')}"
-                )
-            return False
+            # Turning the trash off changes new deletes only: what is already
+            # there stays for the purge, on its schedule.
+            return True
         _count_deleted(result)
         await self._publish_delete_events((result or {}).get("eventData"), published=published)
         # A record that was never indexed has no deleteRecord event, but has a title point.
@@ -6004,9 +6008,10 @@ class DataSourceEntitiesProcessor:
         ``deleted_by_user_id`` say who sent it there. A root already in the
         trash stays there for the purge, and is reported in ``failed_records``
         unless *include_trashed_roots*: then its live descendants are trashed
-        too and it counts as done.
+        too and it counts as done. With the flag off such a root is handled the
+        same way, and only the live ones are deleted.
         A caller that has already read the flag passes it as *soft_delete*, so
-        both act on the same answer.
+        both act on the same answer; ``False`` then takes trashed roots too.
         """
         if not record_ids:
             return {
@@ -6019,6 +6024,23 @@ class DataSourceEntitiesProcessor:
             }
         if soft_delete is None:
             soft_delete = await is_soft_delete_enabled(self.config_service)
+            if not soft_delete and include_trashed_roots:
+                async with self.data_store_provider.transaction() as tx_store:
+                    rows = await tx_store.get_nodes_by_field_in(
+                        CollectionNames.RECORDS.value, "id", list(record_ids),
+                        return_fields=["id", "isDeleted"], raise_on_error=True,
+                    )
+                trashed = {str(r.get("id") or r.get("_key")) for r in rows if not is_live_record(r)}
+                if trashed:
+                    results = []
+                    for in_trash in (True, False):
+                        ids = [i for i in record_ids if (i in trashed) is in_trash]
+                        if ids:
+                            results.append(await self.on_records_deleted_cascade(
+                                ids, connector_id, cascade_children, within_folder_id, delete_source=delete_source,
+                                deleted_by_user_id=deleted_by_user_id, include_trashed_roots=True, soft_delete=in_trash,
+                            ))
+                    return _merged_delete_results(results)
         # Roots only: a code file under a deleted folder is not read here, and its
         # delete event asks for a full code edge build.
         await self._remember_deleted_code_files(list(record_ids))

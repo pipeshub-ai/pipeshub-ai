@@ -5894,9 +5894,8 @@ class TestOnRecordMetadataUpdateAndDelete:
         assert proc.messaging_producer.send_message.await_args[0][1]["eventType"] == "deleteRecord"
 
     @pytest.mark.asyncio
-    async def test_record_deleted_removes_a_record_in_the_trash(self) -> None:
-        """The single-record delete skips a trashed record, and a removal scan
-        must still delete one the source no longer has."""
+    async def test_record_deleted_leaves_a_record_in_the_trash_for_the_purge(self) -> None:
+        """Also with the trash turned off: that changes new deletes only."""
         proc = _make_processor()
         tx_store = _make_tx_store()
         tx_store.get_record_by_key = AsyncMock(return_value={
@@ -5905,11 +5904,9 @@ class TestOnRecordMetadataUpdateAndDelete:
         proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
         proc.on_records_deleted_cascade = AsyncMock(return_value={"success": True})
 
-        await proc.on_record_deleted("rec-1")
+        assert await proc.on_record_deleted("rec-1") is True, "the caller keeps its file"
 
-        proc.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-1"], "conn-1", cascade_children=False, include_trashed_roots=True,
-        )
+        proc.on_records_deleted_cascade.assert_not_awaited()
         tx_store.delete_single_record.assert_not_awaited()
 
     @pytest.mark.asyncio
