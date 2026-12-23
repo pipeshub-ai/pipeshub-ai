@@ -5372,6 +5372,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/docker-compose/tests/offline_bundle_test.sh` deployment
 - `deployment/docker-compose/tests/pg_backup_metrics_test.sh` deployment
 - `deployment/docker-compose/tests/pg_backup_schedule_test.sh` deployment
+- `deployment/docker-compose/tests/pg_drill_exec_target_test.sh` deployment
 - `deployment/docker-compose/tests/pg_entrypoint_layout_test.sh` deployment
 - `deployment/docker-compose/tests/pg_fault_soak.sh` deployment
 - `deployment/docker-compose/tests/pg_fault_soak_guard_test.sh` deployment

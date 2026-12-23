@@ -26715,6 +26715,11 @@
      "markers": []
     },
     {
+     "path": "deployment/docker-compose/tests/pg_drill_exec_target_test.sh",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/docker-compose/tests/pg_entrypoint_layout_test.sh",
      "level": "deployment",
      "markers": []
