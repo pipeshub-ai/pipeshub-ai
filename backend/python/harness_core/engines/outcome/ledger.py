@@ -9,6 +9,7 @@ from these facts and the pinned ``Deliverable``: nothing parses the request agai
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Literal, cast
@@ -226,6 +227,10 @@ def workspace_artifacts(
     return found
 
 
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
 def fact_wire(fact: Fact) -> dict[str, JsonValue]:
     """One fact as ``x.pipeshub.outcome.recorded`` carries it."""
     match fact:
@@ -236,8 +241,10 @@ def fact_wire(fact: Fact) -> dict[str, JsonValue]:
             }
         case SourceGathered():
             return {
-                "kind": fact.kind, "ref": fact.ref[:MAX_REF_CHARS], "tool": fact.tool,
-                # Left out when too long: a cut link opens another page.
+                "kind": fact.kind,
+                # A ref may be a link, and a cut link opens another page: too long, it is the tool and a digest.
+                "ref": fact.ref if len(fact.ref) <= MAX_REF_CHARS else f"{fact.tool}:{_digest(fact.ref)}",
+                "tool": fact.tool,
                 **({"url": fact.url} if fact.url is not None and len(fact.url) <= MAX_REF_CHARS else {}),
                 **({"title": fact.title[:300]} if fact.title is not None else {}),
             }

@@ -5,6 +5,7 @@ typed outcome read from it (ADR-RUN-01 D1)."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -159,6 +160,14 @@ def test_a_source_s_link_is_kept_whole_or_left_out_never_cut() -> None:
     assert kept["url"] == link[:2048]
     left_out = fact_wire(SourceGathered("web|1", "web", link[:2049], "A page"))
     assert "url" not in left_out and (left_out["ref"], left_out["title"]) == ("web|1", "A page")
+
+
+def test_a_source_s_ref_is_kept_whole_or_becomes_the_tool_and_a_digest() -> None:
+    link = "https://example.com/?q=" + "x" * 2048
+    whole = fact_wire(SourceGathered(link[:2048], "web", link[:2048]))
+    assert whole["ref"] == link[:2048]
+    refs = [fact_wire(SourceGathered(link + end, "web", link + end))["ref"] for end in ("a", "b")]
+    assert all(re.fullmatch(r"web:[0-9a-f]{64}", str(ref)) for ref in refs) and refs[0] != refs[1]
 
 
 def test_run01_d1_outcome_2_the_settled_and_recorded_events_match_their_schemas() -> None:
