@@ -60101,8 +60101,9 @@ paths:
         one that cannot be shown to be the caller's upload. A file uploaded
         but never sent is removed by a separate clean-up. A normal
         conversation answers `400`. Used when the user leaves a temporary
-        chat. An answer still being written is stopped first, and the request
-        waits a few seconds for it to end. If deleting a file fails, the
+        chat. The request asks for an answer still being written to stop and
+        waits a few seconds for it to end; if it does not, the chat is
+        deleted all the same. If deleting a file fails, the
         request fails and the chat stays, so it can be sent again; a sweeper
         also deletes the chat after `expiresAt`, and tries again while a file
         fails.

@@ -492,6 +492,25 @@ describe('es_controller temporary chat', () => {
       expect(list.called).to.equal(false)
     })
 
+    it('deletes nothing more once the runner has given the batch up', async () => {
+      const repo = getConversationRepository()
+      sinon.stub(repo, 'isConnected').returns(true)
+      sinon.stub(repo, 'listExpiredTemporary').resolves([expiredRow, { ...expiredRow, id: 's2' }])
+      const hard = sinon.stub(repo, 'hardDeleteTemporary').resolves(true)
+      const stop = new AbortController()
+      outputs.callsFake(async () => {
+        stop.abort()
+        return { remaining: true }
+      })
+
+      const passed = await task().runBatch({ ...(ctx() as object), signal: stop.signal } as never).then(() => true, () => false)
+
+      expect(passed).to.equal(false)
+      expect(outputs.callCount).to.equal(1)
+      expect(folders.called || hard.called).to.equal(false)
+      expect(files.callCount).to.equal(1)
+    })
+
     it('deletes expired rows after cleaning their files', async () => {
       const repo = getConversationRepository()
       sinon.stub(repo, 'isConnected').returns(true)
