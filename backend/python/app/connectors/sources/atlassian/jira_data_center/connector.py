@@ -93,6 +93,7 @@ from app.ee.permission_sync.jira_data_center import JiraDataCenterPermissionsMix
 from app.ee.permission_sync.jira_issue_security import (
     HOLDER_USER,
     ROLE_LIST_MAX_AGE_MS,
+    UNREADABLE_VIEWERS_VERSION,
     IssueSecurityContext,
     SchemeKnowledge,
     apply_issue_access,
@@ -353,6 +354,7 @@ ADMITTED_WITHOUT_EMAIL_KEY: str = "admitted_without_email"
 # Stored in a project's checkpoint once every stored issue was read with ``level IS EMPTY`` naming
 # the ones with no level. A project with a scheme synced before that has them stored closed.
 NO_LEVEL_READ: str = "level-is-empty"
+VIEWERS_MARKER: str = "viewers"  # the level map of a project whose leveled issues are granted to their viewers
 
 
 @(
@@ -649,13 +651,17 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         self._issues_failed_to_build: set[str] = set()
         # Issues given up on, id -> the ``updated`` value seen then; skipped until it changes.
         self._given_up_issues: dict[str, str] = {}
-        # Issue security per project id for the current sync, the level members of each scheme
-        # read this sync, and project key -> why its levels could not be applied.
+        # Issue security per project id for the current sync, and project key -> why its levels could not be applied.
         self._issue_security: dict[str, IssueSecurityContext] = {}
-        self._scheme_members: dict[str, tuple[bool, dict[str, list[dict[str, Any]]]]] = {}
         # Project key -> its Browse holders that name people per issue; absent when unread.
         self._browse_issue_holders: dict[str, list[dict[str, Any]]] = {}
         self._unreadable_security: dict[str, str] = {}
+        # Issue ids whose viewers read failed for now: the write keeps their stored rule and grants.
+        self._viewers_kept: set[str] = set()
+        # True once Jira confirmed the sign-in after a viewers read answered 401; None until it did.
+        self._viewers_sign_in: bool | None = None
+        # Whether an issue built since the last write closed on a 401 read with that kept answer.
+        self._closed_on_kept_sign_in = False
         self._never_tightened_security: set[str] = set()
         self._skipped_holders_logged: set[tuple[str, str | None, str]] = set()
         self._app_roles_mapping: dict[str, list[dict[str, Any]]] = {}
@@ -2666,10 +2672,11 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         self._issue_security = {}
         self._people_read_due = []
         self._unreadable_security = {}
+        self._viewers_kept = set()
+        self._viewers_sign_in, self._closed_on_kept_sign_in = None, False
         self._never_tightened_security = set()
         self._skipped_holders_logged = set()
         self._parent_levels = {}
-        self._scheme_members = {}
         self._sprints_seen.clear()
 
         for project, _ in projects:
@@ -2803,8 +2810,14 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         self._issue_build_failures = 0
         self._holders_unresolved = False
         self._reread_whole_project = False
-        readable = security.knowledge == SchemeKnowledge.PRESENT and security.members_readable
-        if (reason := unreadable_reason(security)) is not None:
+        readable = security.knowledge == SchemeKnowledge.PRESENT and (security.members_readable or security.viewers)
+        if security.viewers:
+            reason = None
+        elif security.knowledge == SchemeKnowledge.PRESENT and security.level_names and not security.members_readable:
+            reason = UNREADABLE_VIEWERS_VERSION
+        else:
+            reason = unreadable_reason(security)
+        if reason is not None:
             self._unreadable_security[project_key] = reason
         try:
             stored_levels = json.loads((project_sync_data or {}).get("security_levels"))
@@ -2825,9 +2838,21 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             # still has the older generation when it is back.
             stored_levels = {**stored_levels, "*": "retry"}
             await self._record_security_levels(project_key, stored_levels, force=True)
-        reread, changed_levels, levels_to_save = plan_level_reread(
-            security, stored_levels, is_new_project=is_new_project, app_roles_mapping=self._level_roles,
-        )
+        if security.viewers:
+            # No documented route names a level's holders, so nothing shows a holder added to or taken off a level, and
+            # no issue's `updated` moves when one is: every leveled issue's viewers are read again each sync. A first
+            # sync in this mode after level digests were kept reads every issue, one that lost its level included.
+            # shortcut: one viewers read per leveled issue per sync; upgrade when Jira documents a signal of a level's
+            # holders changing.
+            levels_to_save, changed_levels = {"*": VIEWERS_MARKER}, None
+            reread = None if is_new_project else "project" if set(stored_levels or {}) - {"*"} else "leveled"
+        elif security.defer_checkpoint and (stored_levels or {}).get("*") == VIEWERS_MARKER:
+            # Viewer grants are each issue's own: a read that may pass keeps them, and the next sync reads every leveled issue.
+            reread, changed_levels, levels_to_save = None, None, stored_levels
+        else:
+            reread, changed_levels, levels_to_save = plan_level_reread(
+                security, stored_levels, is_new_project=is_new_project, app_roles_mapping=self._level_roles,
+            )
         # A change of who the Browse holders name on each issue moves no issue's `updated`.
         stored_browse = (project_sync_data or {}).get("browse_holders") or ""
         if security.browse_holders is None and not stored_browse and not is_new_project:
@@ -2851,7 +2876,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         if levels_to_save.get("*") == "held":
             self._never_tightened_security.add(project_key)  # hidden meanwhile, not kept as stored
         unreadable = not readable and security.knowledge != SchemeKnowledge.NONE
-        if security.defer_checkpoint or (unreadable and reread):
+        if (security.defer_checkpoint or (unreadable and reread)) and (stored_levels or {}).get("*") != VIEWERS_MARKER:
             # Saved before the walk: a page that fails later leaves issues written with their
             # level unapplied behind the advanced cursor, and only this marker reads them again.
             retry = pre_walk_marker(stored_levels)
@@ -3028,7 +3053,9 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             "is_new_project": is_new_project,
             # Any second pass rewrote leveled issues, so their stubs are re-secured too.
             # The naming pass for admitted accounts rewrote issues too, and their stubs may name those accounts.
-            "leveled_reread": reread is not None or (owed and bool(security.browse_holders)),
+            # The per-sync viewers pass rewrites no stub's level, so it does not ask for the sweep.
+            "leveled_reread": (reread is not None and not (security.viewers and reread == "leveled" and not owed))
+            or (owed and bool(security.browse_holders)),
         }
 
     async def _reread_stored_issues(
@@ -3450,6 +3477,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         issues = {r.external_record_id: r for r, _ in sorted_records if isinstance(r, TicketRecord)}
 
         batch_size = BATCH_PROCESSING_SIZE
+        await self._confirm_sign_in_before_write()
         others = [x for x in sorted_records if not isinstance(x[0], CommentRecord)]
         batches = [part[i:i + batch_size] for part in (others, comments) for i in range(0, len(part), batch_size)]
 
@@ -4460,10 +4488,13 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         A sub-task with no level leaves its parent only where such a holder may read it alone, and only
         when its parent has no level either; while the holders are unread a stored one stays where it was
         (``stored``, ``stored_parent``) and a new one under its parent. A sub-task whose level cannot be
-        applied is closed wherever it is filed, so it stays under its parent.
+        applied is closed wherever it is filed, so it stays under its parent. With per-issue viewers (``viewers``) a
+        leveled issue is read by whoever Jira lists, who need not read its parent, so it is never filed under one.
         """
         if security is None or not security.enforce:
             return True
+        if security.viewers and read_security_level(fields)[1] is not None:
+            return False
         if is_subtask:
             present, level_id = read_security_level(fields)
             if level_id is not None:
@@ -4830,7 +4861,13 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     issue_record.related_external_records = related_external_records
                     self.logger.debug(f"🔗 Issue {issue_key} has {len(related_external_records)} linked issues")
 
-                if security is not None:
+                if security is not None and security.viewers and read_security_level(fields)[1] is not None:
+                    permissions = await self._viewer_grants(
+                        issue_record, str(issue_key),
+                        (fields.get("project") or {}).get("key") or str(issue_key).rsplit("-", 1)[0], level_users,
+                        stored=existing_record if existing_record and not existing_record.is_placeholder
+                        and not is_issue_changed and not self._rereading_children else None)
+                elif security is not None:
                     issue_project_key = (fields.get("project") or {}).get("key") or str(issue_key).rsplit("-", 1)[0]
                     permissions, skipped_holders = apply_issue_access(
                         issue_record,
@@ -4880,10 +4917,13 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 if (
                     (self._collect_parents or (not stored_only and not is_new_project)) and not issue_data["is_subtask"]
                     and (read_security_level(fields)[1] is not None
-                         or (existing_record is not None and existing_record.access_rule == AccessRule.RESTRICTED))
+                         or (existing_record is not None and (existing_record.access_rule == AccessRule.RESTRICTED
+                                                               or (security is not None and security.viewers))))
                 ):
                     # Only an incremental batch names parents, and only one that has a level now or had one:
-                    # a full read reaches every child itself, and a parent that never had one changes none.
+                    # a full read reaches every child itself, and a parent that never had one changes none. A leveled
+                    # issue granted to its viewers is stored OPEN, as one with no level is, so with viewers any stored
+                    # parent may have lost a level.
                     self._batch_parents[str(issue_id)] = issue_key if issue_data["is_epic"] else None
 
                 # Attachments follow their issue
@@ -4904,6 +4944,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                         all_records.extend(attachment_records)
                 except Exception as e:
                     self.logger.error(f"❌ Failed to fetch attachments for issue {issue_key}: {e}")
+            except ReconnectRequiredError:
+                raise  # a dead sign-in stops the run: nothing written, nothing given up on
             except Exception as e:
                 if isinstance(issue, dict) and (failed_id := str(issue.get("id") or "")):
                     self._issues_not_written.add(failed_id)
@@ -5521,8 +5563,9 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 backoff = 0.5 * (2 ** attempt)  # 0.5s, 1.0s, ...
                 self.logger.warning(
                     "Transient transport error fetching issue %s "
-                    "(attempt %s/%s): %s — retrying in %.1fs",
-                    issue_id, attempt + 1, max_attempts, e, backoff,
+                    # The type too: httpx timeouts usually carry no text.
+                    "(attempt %s/%s): %s: %s — retrying in %.1fs",
+                    issue_id, attempt + 1, max_attempts, type(e).__name__, e, backoff,
                 )
                 await asyncio.sleep(backoff)
 
@@ -6292,6 +6335,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 return
 
             self.logger.info(f"Starting reindex for {len(record_results)} Jira records")
+            # A sync's sign-in answer does not hold here: the sign-in may have died since.
+            self._viewers_sign_in, self._closed_on_kept_sign_in = None, False
 
             # Ensure external clients are initialized
             if not self.data_source:
@@ -6328,6 +6373,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
             # Update DB only for records that changed at source
             if updated_records:
+                await self._confirm_sign_in_before_write()
                 await self.data_entities_processor.on_new_records(updated_records)
                 self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
 
@@ -6479,8 +6525,10 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             project_ref = project.get("key") or project_id
             security = (security_by_project or {}).get(project_ref)
             if security is None:
+                if self._dc_version is None:
+                    await self._read_server_version()  # the version decides whether its viewers are read
                 security = await self._attach_browse_holders(
-                    await self._load_issue_security(project_ref, cached=False), project_ref, fresh=True,
+                    await self._load_issue_security(project_ref), project_ref, fresh=True,
                 )
                 if security_by_project is not None:
                     security_by_project[project_ref] = security
@@ -6560,6 +6608,11 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 # another role or group meanwhile does not keep its old audience.
                 issue_record.source_updated_at = getattr(record, "source_updated_at", None) or 0
 
+            if security is not None and security.viewers and read_security_level(fields)[1] is not None:
+                permissions = await self._viewer_grants(
+                    issue_record, str(issue.get("key") or issue_id), str(project.get("key") or project_ref), synced_users)
+                # Every sync reads its viewers again, so a change after this read (or a failed read) is applied then.
+                return (issue_record, permissions)
             permissions, skipped_holders, settled = apply_issue_access_settled(
                 issue_record,
                 fields,

@@ -63,6 +63,11 @@ export interface PreviewCitation {
   paragraphNumbers?: number[];
   /** Bounding box for highlighting the cited region (normalized 0-1 coordinates) */
   boundingBox?: Array<{ x: number; y: number }>;
+  /** Spreadsheet: the sheet the cited row is on, by name and by 1-based position. */
+  sheetName?: string;
+  sheetNum?: number;
+  /** Presentation: the cited slide (1-based); the preview is the deck as a PDF, one page per slide. */
+  slideNumber?: number;
 }
 
 /**

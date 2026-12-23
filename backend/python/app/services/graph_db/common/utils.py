@@ -877,6 +877,7 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "propsSrc",
     "propsVer",
     "pendingVirtualRecordId",
+    "indexedRevisionId",
     "indexedParser",
     "indexedParserAt",
     "indexedParserVrid",
