@@ -1389,7 +1389,7 @@ def type_name(record_name: object) -> str:
         return "file"
     extension = normalize_extension(extension)
     held = inside_envelope(extension, name)
-    if held is not None and held[0] != "unknown":
+    if held is not None and _ext_type(held[0]) is not None:
         return f"file.{held[0]}.{extension}"
     return f"file.{extension}"
 
