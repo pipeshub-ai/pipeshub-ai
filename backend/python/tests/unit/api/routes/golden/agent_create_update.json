@@ -6585,28 +6585,6 @@
     {}
    ],
    [
-    "update_agent",
-    [
-     "private",
-     {
-      "apiToolsetTools": [],
-      "shareWithOrg": true
-     },
-     "k-alice",
-     "org-1"
-    ],
-    {}
-   ],
-   [
-    "check_agent_permission",
-    [
-     "private",
-     "k-alice",
-     "org-1"
-    ],
-    {}
-   ],
-   [
     "begin_transaction",
     [
      "<collections>"
@@ -6628,6 +6606,28 @@
     "get_agent",
     [
      "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "update_agent",
+    [
+     "private",
+     {
+      "apiToolsetTools": [],
+      "shareWithOrg": true
+     },
+     "k-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_agent_permission",
+    [
+     "private",
+     "k-alice",
      "org-1"
     ],
     {}
@@ -8207,6 +8207,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "batch_create_edges",
     [
      [
@@ -8274,13 +8300,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -8405,20 +8424,6 @@
     {}
    ],
    [
-    "commit_transaction",
-    [
-     "txn-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
-    ],
-    {}
-   ],
-   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -8488,39 +8493,6 @@
     {}
    ],
    [
-    "commit_transaction",
-    [
-     "txn-2"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
-    ],
-    {}
-   ],
-   [
-    "update_node",
-    [
-     "private",
-     "agentInstances",
-     {
-      "updatedAtTimestamp": "<ts>"
-     }
-    ],
-    {}
-   ],
-   [
-    "get_agent",
-    [
-     "private",
-     "org-1"
-    ],
-    {}
-   ],
-   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -8579,20 +8551,6 @@
     {}
    ],
    [
-    "commit_transaction",
-    [
-     "txn-3"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
-    ],
-    {}
-   ],
-   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -8645,7 +8603,7 @@
    [
     "commit_transaction",
     [
-     "txn-4"
+     "txn-1"
     ],
     {}
    ],
@@ -8700,7 +8658,7 @@
     {}
    ]
   ],
-  "committed": 4,
+  "committed": 1,
   "edges": {
    "agentHasKnowledge": [
     {
@@ -9278,27 +9236,6 @@
     {}
    ],
    [
-    "update_agent",
-    [
-     "private",
-     {
-      "knowledge": []
-     },
-     "k-alice",
-     "org-1"
-    ],
-    {}
-   ],
-   [
-    "check_agent_permission",
-    [
-     "private",
-     "k-alice",
-     "org-1"
-    ],
-    {}
-   ],
-   [
     "begin_transaction",
     [
      "<collections>"
@@ -9320,6 +9257,27 @@
     "get_agent",
     [
      "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "update_agent",
+    [
+     "private",
+     {
+      "knowledge": []
+     },
+     "k-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_agent_permission",
+    [
+     "private",
+     "k-alice",
      "org-1"
     ],
     {}
@@ -9648,31 +9606,6 @@
     {}
    ],
    [
-    "update_agent",
-    [
-     "private",
-     {
-      "knowledge": [
-       {
-        "connectorId": "c1"
-       }
-      ]
-     },
-     "k-alice",
-     "org-1"
-    ],
-    {}
-   ],
-   [
-    "check_agent_permission",
-    [
-     "private",
-     "k-alice",
-     "org-1"
-    ],
-    {}
-   ],
-   [
     "begin_transaction",
     [
      "<collections>"
@@ -9694,6 +9627,31 @@
     "get_agent",
     [
      "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "update_agent",
+    [
+     "private",
+     {
+      "knowledge": [
+       {
+        "connectorId": "c1"
+       }
+      ]
+     },
+     "k-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_agent_permission",
+    [
+     "private",
+     "k-alice",
      "org-1"
     ],
     {}
@@ -9820,8 +9778,7 @@
      "systemPrompt": "old prompt",
      "tags": [
       "a"
-     ],
-     "updatedBy": "k-alice"
+     ]
     },
     "sa": {
      "_key": "sa",
@@ -9983,31 +9940,6 @@
     {}
    ],
    [
-    "update_agent",
-    [
-     "private",
-     {
-      "knowledge": [
-       {
-        "connectorId": "c1"
-       }
-      ]
-     },
-     "k-alice",
-     "org-1"
-    ],
-    {}
-   ],
-   [
-    "check_agent_permission",
-    [
-     "private",
-     "k-alice",
-     "org-1"
-    ],
-    {}
-   ],
-   [
     "begin_transaction",
     [
      "<collections>"
@@ -10029,6 +9961,31 @@
     "get_agent",
     [
      "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "update_agent",
+    [
+     "private",
+     {
+      "knowledge": [
+       {
+        "connectorId": "c1"
+       }
+      ]
+     },
+     "k-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_agent_permission",
+    [
+     "private",
+     "k-alice",
      "org-1"
     ],
     {}
@@ -10178,8 +10135,7 @@
      "systemPrompt": "old prompt",
      "tags": [
       "a"
-     ],
-     "updatedBy": "k-alice"
+     ]
     },
     "sa": {
      "_key": "sa",
@@ -10353,6 +10309,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -10379,32 +10361,6 @@
     [
      "private",
      "k-alice",
-     "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
-    ],
-    {}
-   ],
-   [
-    "update_node",
-    [
-     "private",
-     "agentInstances",
-     {
-      "updatedAtTimestamp": "<ts>"
-     }
-    ],
-    {}
-   ],
-   [
-    "get_agent",
-    [
-     "private",
      "org-1"
     ],
     {}

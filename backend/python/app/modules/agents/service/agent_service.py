@@ -131,6 +131,12 @@ class AgentWriteHooks:
     check_limits: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
 
 
+@dataclass
+class _HeldAgent:
+    """The transaction that holds the agent while it is saved, or None."""
+    transaction: str | None = None
+
+
 class AgentService:
     spec_model: ClassVar[type[AgentSpec]] = AgentSpec
 
@@ -622,12 +628,20 @@ class AgentService:
                 await asyncio.sleep(_LOCK_DELAY_SECONDS * 2 ** attempt)
             # explicit: without a real transaction Neo4j holds nothing between two statements
             transaction_id = await self._graph.begin_transaction(
-                read=[],
+                read=[CollectionNames.AGENT_SKILLS.value],
                 write=[
                     CollectionNames.AGENT_INSTANCES.value,
                     CollectionNames.AGENT_HAS_KNOWLEDGE.value,
                     CollectionNames.AGENT_KNOWLEDGE.value,
                     CollectionNames.PERMISSION.value,
+                    CollectionNames.AGENT_HAS_TOOLSET.value,
+                    CollectionNames.AGENT_TOOLSETS.value,
+                    CollectionNames.TOOLSET_HAS_TOOL.value,
+                    CollectionNames.AGENT_HAS_MCP_SERVER.value,
+                    CollectionNames.AGENT_MCP_SERVERS.value,
+                    CollectionNames.MCP_SERVER_HAS_TOOL.value,
+                    CollectionNames.AGENT_TOOLS.value,
+                    CollectionNames.AGENT_HAS_SKILL.value,
                 ],
                 explicit=True,
             )
@@ -653,6 +667,25 @@ class AgentService:
         agent_id: str,
         patch: AgentPatch,
     ) -> dict[str, Any]:
+        held = _HeldAgent()
+        try:
+            result = await self._update(actor, agent_id, patch, held)
+            if held.transaction:
+                await self._graph.commit_transaction(held.transaction)
+        except BaseException:  # a cancelled request too: the agent must not stay locked
+            if held.transaction:
+                try:
+                    await self._graph.rollback_transaction(held.transaction)
+                except Exception as abort_error:
+                    _rollback_failed(self._logger, abort_error)
+            raise
+        return result
+
+    async def _update(
+        self, actor: AgentActor, agent_id: str, patch: AgentPatch, held: _HeldAgent,
+    ) -> dict[str, Any]:
+        """``held``: a save that depends on what the agent is now writes everything in the transaction kept there, so a
+        refused one leaves nothing; any other save has one transaction for each part."""
         graph_provider = self._graph
         logger = self._logger
         user_key = actor.user_key
@@ -855,6 +888,23 @@ class AgentService:
         # After every validation, before the first other write.
         await self._before_update_write(agent, agent_id, actor, body)
 
+        account_fields = {"isServiceAccount", "serviceAccountUserId"}
+        rebinding = "serviceAccountUserId" in body and _account(body) != _account(agent)
+        # The checks above hold for the agent as it was read, so it is read again here, where
+        # no other save can change it before this one commits.
+        if "knowledge" in body or converting or rebinding:
+            held.transaction = await self._lock_agent(agent_id)
+            current = await graph_provider.get_agent(
+                agent_id, org_key, transaction=held.transaction, raise_on_error=True,
+            )
+            if (
+                not current
+                or bool(current.get("isServiceAccount")) != bool(agent.get("isServiceAccount"))
+                or _account(current) != _account(agent)
+                or (final_service_account and _knowledge_keys(current) != _knowledge_keys(agent))
+            ):
+                raise AgentChangedError
+
         # Handle shareWithOrg flag changes
         org_permission_edge: dict[str, Any] | None = None
         if "shareWithOrg" in body:
@@ -874,10 +924,10 @@ class AgentService:
                     "createdAtTimestamp": time,
                     "updatedAtTimestamp": time,
                 }
-                # An agent that becomes a service agent is shared below, once its sources are known to be unchanged.
+                # An agent that becomes a service agent is shared below, together with what it becomes.
                 if not converting:
                     await graph_provider.batch_create_edges(
-                        [org_permission_edge], CollectionNames.PERMISSION.value
+                        [org_permission_edge], CollectionNames.PERMISSION.value, transaction=held.transaction,
                     )
                     self._add_log(shared_with_org=True)
 
@@ -898,6 +948,7 @@ class AgentService:
                         "to_collection": CollectionNames.AGENT_INSTANCES.value,
                     }],
                     CollectionNames.PERMISSION.value,
+                    transaction=held.transaction,
                 )
                 self._add_log(shared_with_org=False)
 
@@ -910,10 +961,9 @@ class AgentService:
         # Persist update (use original body to avoid changing storage format)
         # What the agent is and which account it searches as are written below, with its sources. Saying again what
         # is stored writes nothing: a save that read a plain agent must not turn it back.
-        account_fields = {"isServiceAccount", "serviceAccountUserId"}
-        rebinding = "serviceAccountUserId" in body and _account(body) != _account(agent)
         result = await graph_provider.update_agent(
             agent_id, {k: v for k, v in body.items() if k not in account_fields}, user_key, org_key,
+            transaction=held.transaction,
         )
         if not result:
             raise HTTPException(status_code=500, detail="Failed to update agent")
@@ -933,7 +983,7 @@ class AgentService:
             new_tool_keys: list[str] = []
             unlinked_old_ids: list[str] = []
             try:
-                transaction_id = await graph_provider.begin_transaction(
+                transaction_id = held.transaction or await graph_provider.begin_transaction(
                     read=[],
                     write=[
                         CollectionNames.AGENT_HAS_TOOLSET.value,
@@ -1026,11 +1076,13 @@ class AgentService:
                     )
 
 
-                await graph_provider.commit_transaction(transaction_id)
+                if not held.transaction:
+                    await graph_provider.commit_transaction(transaction_id)
                 transaction_id = None
 
             except Exception:
                 if transaction_id:
+                    held.transaction = None
                     try:
                         await graph_provider.rollback_transaction(transaction_id)
                     except Exception as abort_error:
@@ -1063,7 +1115,7 @@ class AgentService:
             new_tool_keys: list[str] = []
             unlinked_old_ids: list[str] = []
             try:
-                transaction_id = await graph_provider.begin_transaction(
+                transaction_id = held.transaction or await graph_provider.begin_transaction(
                     read=[],
                     write=[
                         CollectionNames.AGENT_HAS_MCP_SERVER.value,
@@ -1104,10 +1156,12 @@ class AgentService:
                         old_server_keys, CollectionNames.AGENT_MCP_SERVERS.value, transaction=transaction_id,
                     )
 
-                await graph_provider.commit_transaction(transaction_id)
+                if not held.transaction:
+                    await graph_provider.commit_transaction(transaction_id)
                 transaction_id = None
             except Exception:
                 if transaction_id:
+                    held.transaction = None
                     try:
                         await graph_provider.rollback_transaction(transaction_id)
                     except Exception as abort_error:
@@ -1126,8 +1180,6 @@ class AgentService:
                 raise
 
         # Update knowledge if provided in request (even if empty array - means delete all).
-        # The checks above hold for the agent as it was read, so it is read again here, where
-        # no other save can change it before this one commits.
         if "knowledge" in body or converting or rebinding:
             transaction_id = None
             new_knowledge_keys: list[str] = []
@@ -1136,17 +1188,7 @@ class AgentService:
             knowledge_keys: list[str] = []
             knowledge_full_ids: list[str] = []
             try:
-                transaction_id = await self._lock_agent(agent_id)
-                current = await graph_provider.get_agent(
-                    agent_id, org_key, transaction=transaction_id, raise_on_error=True,
-                )
-                if (
-                    not current
-                    or bool(current.get("isServiceAccount")) != bool(agent.get("isServiceAccount"))
-                    or _account(current) != _account(agent)
-                    or (final_service_account and _knowledge_keys(current) != _knowledge_keys(agent))
-                ):
-                    raise AgentChangedError
+                transaction_id = held.transaction
                 if converting and org_permission_edge:
                     ensure_written(await graph_provider.batch_create_edges(
                         [org_permission_edge], CollectionNames.PERMISSION.value, transaction=transaction_id,
@@ -1202,11 +1244,9 @@ class AgentService:
                         transaction=transaction_id
                     )
 
-                await graph_provider.commit_transaction(transaction_id)
-                transaction_id = None
-
             except BaseException:  # a cancelled request too: the agent must not stay locked
                 if transaction_id:
+                    held.transaction = None
                     try:
                         await graph_provider.rollback_transaction(transaction_id)
                     except Exception as abort_error:
@@ -1232,7 +1272,7 @@ class AgentService:
             agent_full_id = f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}"
             transaction_id = None
             try:
-                transaction_id = await graph_provider.begin_transaction(
+                transaction_id = held.transaction or await graph_provider.begin_transaction(
                     read=[CollectionNames.AGENT_SKILLS.value],
                     write=[CollectionNames.AGENT_HAS_SKILL.value],
                 )
@@ -1257,10 +1297,12 @@ class AgentService:
                         already_linked={edge.get("skillName"): edge for edge in linked},
                         earlier_creations=earlier,
                     )
-                await graph_provider.commit_transaction(transaction_id)
+                if not held.transaction:
+                    await graph_provider.commit_transaction(transaction_id)
                 transaction_id = None
             except Exception:
                 if transaction_id:
+                    held.transaction = None
                     try:
                         await graph_provider.rollback_transaction(transaction_id)
                     except Exception as abort_error:

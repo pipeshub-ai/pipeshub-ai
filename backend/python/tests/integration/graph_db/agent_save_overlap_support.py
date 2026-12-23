@@ -28,6 +28,7 @@ AGENTS, KNOWLEDGE, HAS_KNOWLEDGE = (
     CollectionNames.AGENT_INSTANCES.value, CollectionNames.AGENT_KNOWLEDGE.value, CollectionNames.AGENT_HAS_KNOWLEDGE.value,
 )
 ORGS, USERS, PERMISSION = CollectionNames.ORGS.value, CollectionNames.USERS.value, CollectionNames.PERMISSION.value
+TOOLSETS, HAS_TOOLSET = CollectionNames.AGENT_TOOLSETS.value, CollectionNames.AGENT_HAS_TOOLSET.value
 LIMITED = {"records": ["f1"]}
 
 
@@ -187,6 +188,38 @@ async def check_a_conversion_shares_the_agent_only_when_it_is_saved(agent: Agent
     await agent.update({"knowledge": []})
     await agent.update({"isServiceAccount": True})
     assert await stored() == (True, True)
+
+
+async def check_a_refused_save_changes_nothing(agent: Agent) -> None:
+    await agent.seed(service=False)
+    toolset, now = f"toolset-{agent.key}", get_epoch_timestamp_in_ms()
+    await agent.graph.batch_upsert_nodes(
+        [{"_key": toolset, "name": "slack", "displayName": "Slack", "type": "app", "userId": f"uid-{agent.owner}",
+          "createdBy": agent.owner, "createdAtTimestamp": now, "updatedAtTimestamp": now}], TOOLSETS)
+    await agent.graph.batch_create_edges(
+        [{"_from": f"{AGENTS}/{agent.key}", "_to": f"{TOOLSETS}/{toolset}", "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        HAS_TOOLSET)
+
+    async def stored() -> tuple[Any, ...]:
+        found = await agent.graph.get_agent(agent.key, agent.org, raise_on_error=True)
+        assert found
+        links = await agent.graph.get_edges_from_node(f"{AGENTS}/{agent.key}", HAS_TOOLSET)
+        return found["name"], found["description"], bool(found.get("tags")), bool(found.get("shareWithOrg")), [e["_to"] for e in links]
+    body = {"name": "renamed", "description": "new", "tags": ["t"], "shareWithOrg": True, "toolsets": [], "knowledge": []}
+
+    async def convert() -> None:
+        assert await agent.graph.update_node(agent.key, AGENTS, {"isServiceAccount": True})
+    try:
+        with _before_the_sources_are_written(agent.graph, convert), pytest.raises(AgentChangedError):
+            await agent.update(body)
+        assert await stored() == ("agent", "d", False, False, [f"{TOOLSETS}/{toolset}"])
+        assert await agent.limits() == [{}]
+
+        await agent.update(body)      # the same save, checked against the agent as it is now, stores all of it
+        assert await stored() == ("renamed", "new", True, True, [])
+        assert await agent.limits() == []
+    finally:
+        await agent.graph.delete_nodes_and_edges([toolset], TOOLSETS)
 
 
 async def check_the_later_save_waits_and_reads_what_the_earlier_one_left(agent: Agent) -> None:

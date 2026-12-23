@@ -4,6 +4,7 @@ limit, narrows it or removes the source; anything else gets one answer, the same
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 from typing import TYPE_CHECKING, Any
@@ -288,6 +289,21 @@ def test_a_save_under_way_does_not_undo_a_limit_set_meanwhile(
 
     if owners is not None:
         assert _save(client, agent, source, owners)[0] == 200
+
+
+def test_a_refused_save_changes_nothing(client: TestClient, graph: InMemoryGraph) -> None:
+    agent = _agent(graph, "plain", "drive-bob", STORED)
+    graph.add_node("agentToolsets", {"_key": "ts-old", "name": "slack"})
+    graph.add_edge("agentHasToolset", {"_from": f"{AGENTS}/{agent}", "_to": "agentToolsets/ts-old"})
+    before = copy.deepcopy((graph.nodes, graph.edges))
+    _meanwhile(graph, lambda: graph.nodes[AGENTS][agent].update(isServiceAccount=True))
+
+    assert _save(
+        client, agent, "drive-bob", {}, name="renamed", description="new", tags=["t"], shareWithOrg=True, toolsets=[],
+    ) == CHANGED
+
+    before[0][AGENTS][agent]["isServiceAccount"] = True
+    assert (graph.nodes, graph.edges) == before
 
 
 @pytest.mark.parametrize("fields", [{}, {"isServiceAccount": False}], ids=["sources alone", "with what it was"])

@@ -48,5 +48,9 @@ async def test_a_conversion_shares_the_agent_only_when_it_is_saved(agent: cases.
     await cases.check_a_conversion_shares_the_agent_only_when_it_is_saved(agent)
 
 
+async def test_a_refused_save_changes_nothing(agent: cases.Agent) -> None:
+    await cases.check_a_refused_save_changes_nothing(agent)
+
+
 async def test_the_later_save_waits_and_reads_what_the_earlier_one_left(agent: cases.Agent) -> None:
     await cases.check_the_later_save_waits_and_reads_what_the_earlier_one_left(agent)
