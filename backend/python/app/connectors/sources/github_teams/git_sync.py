@@ -1175,11 +1175,12 @@ class GitSync:
                     if external.startswith(tree_prefix):
                         folders[path] = rec.id
                         continue
-                    rows.append(
-                        StoredRow.from_record(
-                            rec, path.encode("utf-8"), org_id=org, external_id=blob_external_id(repo.id, path)
-                        )
-                    )
+                    row = StoredRow.from_record(rec, path.encode("utf-8"), org_id=org, external_id=blob_external_id(repo.id, path))
+                    if getattr(rec, "size_in_bytes", None) is None:
+                        # An unchanged file is not saved, so one stored without its size would never get it. With no stored sha to
+                        # match it is saved once more; ``revision`` still matches, so it is not indexed again.
+                        row = dataclasses.replace(row, sha=None)
+                    rows.append(row)
                 index.add_stored(rows)
                 if len(page) < 500:
                     break
@@ -1231,27 +1232,43 @@ class GitSync:
         build = self._incoming(repo, head_sha, code_on=code_on, tests_on=tests_on)
         now: list[KeptEntry] = []
         ok = True
+        walked = False
+
+        async def measure() -> None:
+            """The sizes from the Trees API, asked for at most once. A git fetch measures what it brings; a file that no fetch
+            brings would be stored without a size."""
+            nonlocal walked
+            if not walked:
+                walked = True
+                await self._size_walk(repo, head_sha, index, run, watchdog)
+
+        async def save_now() -> bool:
+            await measure()
+            await self._gate(run, watchdog)
+            sizes = index.sizes([k.sha for k in now])
+            return await r._process_records([build(k, sizes.get(k.sha)) for k in now])
+
         for decision, item in index.classify(would_publish_for(build)):
             if decision is Decision.PERSIST_NOW:
                 assert isinstance(item, KeptEntry)
                 now.append(item)
                 if len(now) >= self.c.batch_size * 4:
-                    await self._gate(run, watchdog)
-                    ok = await r._process_records([build(k) for k in now]) and ok
+                    ok = await save_now() and ok
                     now = []
         if now:
-            await self._gate(run, watchdog)
-            ok = await r._process_records([build(k) for k in now]) and ok
+            ok = await save_now() and ok
         n_need, n_known, known_bytes = index.held_stats()
         if n_need == 0:
             return ok
-        if n_need > n_known and await self._size_walk_pays(n_need - n_known, self._top_folders.get(key, 1)):
-            await self._size_walk(repo, head_sha, index, run, watchdog)
+        if n_need > n_known and not walked and await self._size_walk_pays(n_need - n_known, self._top_folders.get(key, 1)):
+            await measure()
             n_need, n_known, known_bytes = index.held_stats()
         source = await self._choose(repo, key, index, n_need, n_known, known_bytes)
         self.stats.source = source
         logger.info("github.git_sync.content_source source=%s held=%d", source, n_need)
         if source == "api":
+            if n_need > n_known:
+                await measure()
             for batch in index.iter_held_paths():
                 await self._gate(run, watchdog)
                 ok = await r._process_records(self._held_records(build, batch)) and ok
