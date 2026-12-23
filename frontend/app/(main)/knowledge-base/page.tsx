@@ -13,6 +13,7 @@ import {
   MoveFolderSidebar,
   CreateFolderDialog,
   UploadDataSidebar,
+  readDroppedItems,
   ReplaceFileDialog,
   // KB components (mode-aware)
   Header,
@@ -572,6 +573,7 @@ function KnowledgeBasePageContent() {
 
   // Upload sidebar state
   const [isUploadSidebarOpen, setIsUploadSidebarOpen] = useState(false);
+  const [droppedItems, setDroppedItems] = useState<UploadFileItem[]>();
   const [isUploading, setIsUploading] = useState(false);
 
   // Replace file dialog state
@@ -1662,6 +1664,15 @@ function KnowledgeBasePageContent() {
     console.log('✅ Data refresh complete');
   }, [refetchMainTableForCurrentRoute]);
 
+  // A refresh that failed while the network was away (after an upload, for one) is made up for once it is back.
+  useEffect(() => {
+    const refreshAgain = () => {
+      refreshData().catch(() => {});
+    };
+    window.addEventListener('online', refreshAgain);
+    return () => window.removeEventListener('online', refreshAgain);
+  }, [refreshData]);
+
   /** After deletes (or store-driven refresh with deleted ids), navigate to parent/root or full refresh. */
   const refreshDataAfterDelete = useCallback(
     async (deletedIds?: string[]) => {
@@ -1876,6 +1887,30 @@ function KnowledgeBasePageContent() {
     if (!canEditCollection) return;
     setIsUploadSidebarOpen(true);
   }, [canEditCollection]);
+
+  // Files dropped on the page go to the upload panel where the person may upload; anywhere else, only keep the browser from opening them.
+  const canDropFiles =
+    !isAllRecordsMode && !!selectedKbId && canEditCollection && tableData?.permissions?.canUpload !== false;
+  const handleFileDrag = (event: React.DragEvent) => {
+    if (event.defaultPrevented || !event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    // An open dialog's events arrive here too, from outside this element.
+    if (!canDropFiles || !event.currentTarget.contains(event.target as Node)) {
+      event.dataTransfer.dropEffect = 'none';
+      return;
+    }
+    if (event.type !== 'drop') return;
+    void readDroppedItems(event.dataTransfer).then((items) => {
+      if (items.length === 0) return;
+      setDroppedItems(items);
+      setIsUploadSidebarOpen(true);
+    });
+  };
+
+  // Taken by the panel once: what was dropped before must not come back when it is opened again.
+  useEffect(() => {
+    if (!isUploadSidebarOpen) setDroppedItems(undefined);
+  }, [isUploadSidebarOpen]);
 
   const uploadExtras = useKbUploadExtras(selectedKbId);
   const { onUploadStart, onFileSucceeded, onUploadEnd } = uploadExtras;
@@ -3446,7 +3481,7 @@ function KnowledgeBasePageContent() {
   const previewShown = useLingeringValue(previewFile);
 
   return (
-    <Flex style={{ height: '100%', width: '100%' }}>
+    <Flex style={{ height: '100%', width: '100%' }} onDragOver={handleFileDrag} onDrop={handleFileDrag}>
       {/* Main Content */}
       <Flex
         direction="column"
@@ -3748,6 +3783,7 @@ function KnowledgeBasePageContent() {
             isSaving={isUploading}
             remainingFolderLevels={remainingFolderLevels}
             maxFolderDepth={maxFolderDepth}
+            droppedItems={droppedItems}
             extras={uploadExtras.panel}
           />
 
