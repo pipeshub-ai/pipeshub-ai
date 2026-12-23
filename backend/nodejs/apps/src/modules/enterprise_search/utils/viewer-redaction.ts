@@ -805,6 +805,9 @@ interface PartEntry {
   runId?: string;
   parentRunId?: string;
   parts?: unknown[];
+  /** `user_input`: the files the message named, and whether the run took it. */
+  attachments?: Array<AttachmentEntry | null>;
+  consumed?: boolean;
 }
 /**
  * A background job's card: a durable child run, named by its parent. A viewer
@@ -1310,14 +1313,27 @@ const readableAsAgents = async (
   return asAgents;
 };
 
-/** Everything the askers of a chat brought to it before place `before`; undefined when it can't be read. */
+/** What the askers of `rows` brought (`broughtByAsker`), each with the first place it was brought at. */
+const broughtPlaces = (
+  rows: readonly ViewerMessage[],
+  out = new Map<string, number>(),
+): Map<string, number> => {
+  for (const row of rows) {
+    const place = seqOf(row) ?? Number.NEGATIVE_INFINITY;
+    for (const id of broughtByAsker([row]))
+      out.set(id, Math.min(out.get(id) ?? place, place));
+  }
+  return out;
+};
+
+/** Everything the askers of a chat brought to it before place `before`, with its place; undefined when it can't be read. */
 const broughtBefore = async (
   sessionId: string,
   before: number,
   rowsBefore: RowsBefore,
   deadline: number,
-): Promise<ReadonlySet<string> | undefined> => {
-  const out = new Set<string>();
+): Promise<ReadonlyMap<string, number> | undefined> => {
+  const out = new Map<string, number>();
   let at = before;
   try {
     for (let step = 0; step < CHAT_READ_STEPS; step += 1) {
@@ -1325,7 +1341,7 @@ const broughtBefore = async (
         deadline,
         rowsBefore(sessionId, at, CHAT_READ_ROWS),
       );
-      for (const id of broughtByAsker(batch)) out.add(id);
+      broughtPlaces(batch, out);
       if (batch.length < CHAT_READ_ROWS) return out;
       at = Math.min(at, ...batch.map((row) => seqOf(row) ?? at));
     }
@@ -1354,9 +1370,14 @@ export const agentReadsCheck = async (
     AgentChatOf & { known: Readable },
 ): Promise<ReadonlyMap<ViewerMessage, HiddenMarker>> => {
   const out = new Map<ViewerMessage, HiddenMarker>();
-  const brought = broughtByAsker(rows);
+  const places = broughtPlaces(rows);
   const reads = new Map(
     rows.flatMap((m) => {
+      // What a later question brings says nothing of an answer already given.
+      const at = seqOf(m) ?? Number.POSITIVE_INFINITY;
+      const brought = new Set(
+        [...places].flatMap(([id, place]) => (place <= at ? [id] : [])),
+      );
       const of = agentReadsOf(m, brought, opts);
       return of.length === 0 ? [] : [[m, of] as const];
     }),
@@ -1380,9 +1401,10 @@ export const agentReadsCheck = async (
   for (const { validUntil } of byAgent.values())
     if (validUntil !== undefined)
       known.validUntil = Math.min(known.validUntil ?? validUntil, validUntil);
-  const earlier = new Map<string, Promise<ReadonlySet<string> | undefined>>();
+  const unknown = new Set<ViewerMessage>();
+  /** The answers that miss something, by chat: each may rest on what an earlier question, off this page, brought. */
+  const missing = new Map<string, Array<{ m: ViewerMessage; ids: string[] }>>();
   for (const [m, of] of reads) {
-    let isUnknown = false;
     const lost: string[] = [];
     for (const r of of) {
       const answers = r.agents.map((key) => byAgent.get(key));
@@ -1400,31 +1422,40 @@ export const agentReadsCheck = async (
         const isCleared =
           (m as { sourceRemoved?: unknown }).sourceRemoved === true &&
           (m.content ?? '') === '';
-        if (!isSettled) isUnknown = true;
+        if (!isSettled) unknown.add(m);
         else if (!isDeleted || (r.named.has(id) && !isCleared)) lost.push(id);
       }
     }
     const sessionId =
       idOfValue((m as { sessionId?: unknown }).sessionId) ?? opts.sessionId;
     if (lost.length > 0 && opts.whole !== true && sessionId !== undefined) {
-      // A file an earlier question brought, off this page, is its asker's and not the agent's to open.
-      const before = seqOf(m) ?? Number.MAX_SAFE_INTEGER;
-      const key = `${sessionId}:${String(before)}`;
-      const reading =
-        earlier.get(key) ??
-        broughtBefore(
-          sessionId,
-          before,
-          opts.rowsBefore ?? storedRowsBefore(viewer.orgId),
-          deadline,
-        );
-      earlier.set(key, reading);
-      const theirs = await reading;
-      if (theirs === undefined) isUnknown = true;
-      else if (lost.some((id) => !theirs.has(id))) out.set(m, ANSWER_LOST);
+      const ofChat = missing.get(sessionId) ?? [];
+      ofChat.push({ m, ids: lost });
+      missing.set(sessionId, ofChat);
     } else if (lost.length > 0) out.set(m, ANSWER_LOST);
-    if (isUnknown && !out.has(m)) out.set(m, ANSWER_UNCONFIRMED);
   }
+  const placeOf = (m: ViewerMessage): number =>
+    seqOf(m) ?? Number.MAX_SAFE_INTEGER;
+  await Promise.all(
+    [...missing].map(async ([sessionId, answers]) => {
+      // Read once, from the newest of them back: a file an earlier question brought is its asker's, not the agent's.
+      const theirs = await broughtBefore(
+        sessionId,
+        answers.reduce((at, { m }) => Math.max(at, placeOf(m)), 0),
+        opts.rowsBefore ?? storedRowsBefore(viewer.orgId),
+        deadline,
+      );
+      for (const { m, ids } of answers)
+        if (theirs === undefined) unknown.add(m);
+        else if (
+          ids.some(
+            (id) => (theirs.get(id) ?? Number.POSITIVE_INFINITY) >= placeOf(m),
+          )
+        )
+          out.set(m, ANSWER_LOST);
+    }),
+  );
+  for (const m of unknown) if (!out.has(m)) out.set(m, ANSWER_UNCONFIRMED);
   return out;
 };
 
@@ -3201,19 +3232,29 @@ export const namesAllItRead = (row: object): boolean => {
   });
 };
 
-/** What the askers of `rows` brought to the chat themselves, with @ or as a file: it counts whoever a later run read it as. */
+/**
+ * What the askers of `rows` brought to the chat themselves, with @ or as a file, a file sent while a run worked included
+ * (kept only among its answer's parts): it counts whoever a later run read it as.
+ */
 export const broughtByAsker = (
   rows: readonly ViewerMessage[],
 ): ReadonlySet<string> =>
   new Set(
-    rows
-      .filter((m) => m.messageType === 'user_query')
-      .flatMap((m) => [
-        ...attachedIds(m),
-        ...filterLists(namedByAsker(m.appliedFilters) as object).flatMap(
-          ([, list]) => list.flatMap(refIds),
-        ),
-      ]),
+    rows.flatMap((m) => [
+      ...(m.parts ?? []).flatMap((part) =>
+        part?.type === 'user_input' && part.consumed !== false
+          ? attachedIds(part)
+          : [],
+      ),
+      ...(m.messageType === 'user_query'
+        ? [
+            ...attachedIds(m),
+            ...filterLists(namedByAsker(m.appliedFilters) as object).flatMap(
+              ([, list]) => list.flatMap(refIds),
+            ),
+          ]
+        : []),
+    ]),
   );
 
 /** Whether a reference names something the access check can be asked about: a record or an address. */
@@ -3283,7 +3324,7 @@ const readUnshown = (
   return agentChat && !saysWhoRead(m) ? [] : ids;
 };
 
-const attachedIds = (m: ViewerMessage): string[] =>
+const attachedIds = (m: Pick<ViewerMessage, 'attachments'>): string[] =>
   (m.attachments ?? []).flatMap((a) =>
     (a?.recordId ?? '') === '' ? [] : [a?.recordId as string],
   );

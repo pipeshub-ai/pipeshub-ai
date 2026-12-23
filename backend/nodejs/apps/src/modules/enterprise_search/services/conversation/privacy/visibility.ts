@@ -6814,7 +6814,7 @@ export async function readerView<M extends object>(
     rows.filter(
       (_m, i) =>
         !viewedByRecord.has(i) || asRows[i]?.messageType === 'user_query',
-    ) as unknown as ViewerMessage[],
+    ),
     {
       ...chat,
       known,
