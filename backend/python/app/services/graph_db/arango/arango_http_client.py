@@ -60,6 +60,7 @@ DEFAULT_POOL_LIMIT = 100
 # ArangoDB errorNum values a caller may treat as "another writer won" rather than as an outage.
 ARANGO_CONFLICT = 1200
 ARANGO_UNIQUE_CONSTRAINT_VIOLATED = 1210
+ARANGO_DATABASE_NOT_FOUND = 1228
 
 
 class ArangoQueryError(Exception):
@@ -401,7 +402,10 @@ class ArangoHTTPClient:
                     version_info = await resp.json()
                     self.logger.info(f"Connected to ArangoDB {version_info.get('version')}")
                     return True
-                if resp.status == HttpStatusCode.NOT_FOUND.value:
+                # Only ArangoDB's own "database not found" body counts: a proxy's empty or HTML 404 is no server.
+                if resp.status == HttpStatusCode.NOT_FOUND.value and ArangoQueryError(
+                    "Connect", resp.status, await resp.text()
+                ).error_num == ARANGO_DATABASE_NOT_FOUND:
                     self.logger.info("Connected to ArangoDB; database '%s' does not exist yet", self.database)
                     return True
                 else:

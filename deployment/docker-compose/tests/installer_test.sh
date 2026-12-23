@@ -3478,6 +3478,8 @@ docker_shim() { # dir
     # DOCKER_SHIM_VOLUMES (unset: every volume exists) lists the volume names, without the project, that exist.
     printf '  "volume inspect") [ -z "${DOCKER_SHIM_VOLUMES+x}" ] && exit 0; for v in $DOCKER_SHIM_VOLUMES; do case "$3" in *"_$v") exit 0 ;; esac; done; exit 1 ;;\n'
     printf 'esac\n'
+    # DOCKER_SHIM_ENV (unset: nothing) names a file that gets the environment of the last `docker compose` call.
+    printf '[ -n "${DOCKER_SHIM_ENV:-}" ] && [ "$1" = compose ] && env >"$DOCKER_SHIM_ENV"\n'
     printf 'case " $* " in\n'
     printf '  *" image inspect "*ai.pipeshub.capabilities*) echo "${DOCKER_SHIM_CAPABILITIES-%s}"; exit 0 ;;\n' "$caps"
     printf '  *" image inspect "*|*" run "*|*" up "*|*" pull "*|*" start "*) exit 1 ;;\n'
@@ -3549,6 +3551,13 @@ echo "== The stores' own logins: a new install has them, an upgrade only with --
   check_exact "and .env still sources" "$(env -i bash -c 'set -a; . "$1" && echo "$MONGO_APP_PASSWORD"' _ "$work/.env" 2>/dev/null)" "two words"
   run "mongodb_data neo4j_data" --store-users
   check_exact "and --store-users" "$(val MONGO_APP_PASSWORD)" "'two words'"
+  # Compose prefers the exported value to --env-file's: an upgrade must hand it the value, not the quotes around it.
+  (cd "$work" && DOCKER_SHIM_VOLUMES="mongodb_data neo4j_data" DOCKER_SHIM_ENV="$work/compose.env" \
+    bash ./install.sh --yes --upgrade --no-pull >"$work/out.txt" 2>&1)
+  check_exact "an upgrade's Compose gets the saved passwords without their quotes" \
+    "$(grep -E '^(MONGO_APP_PASSWORD|NEO4J_MIGRATOR_PASSWORD)=' "$work/compose.env" 2>/dev/null | sort | tr '\n' ';')" \
+    "MONGO_APP_PASSWORD=two words;NEO4J_MIGRATOR_PASSWORD=m two;"
+  check_exact "while .env keeps them quoted" "$(val MONGO_APP_PASSWORD):$(val NEO4J_MIGRATOR_PASSWORD)" "'two words':'m two'"
   # An .env from before DATA_STORE on an ArangoDB volume: the repair picks ArangoDB, and --store-users gives it its logins.
   printf "${base/DATA_STORE=neo4j/ARANGO_PASSWORD=a}" >"$work/.env"
   run "mongodb_data arango_data" --store-users

@@ -243,9 +243,20 @@ class TestConnect:
     async def test_connect_before_the_database_exists(self, client) -> None:
         # an administrator's login on a new server: the provider creates the database next
         mock_session = MagicMock()
-        mock_session.get.return_value = MockResponse(404)
+        mock_session.get.return_value = MockResponse(
+            404, text_data='{"code":404,"error":true,"errorNum":1228,"errorMessage":"database not found"}'
+        )
         with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
             assert await client.connect() is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", ["", "<html><body>404 Not Found</body></html>", '{"errorNum":1203}'])
+    async def test_connect_404_not_from_arango_fails(self, client, body) -> None:
+        # a reverse proxy's 404, or any other ArangoDB error, is not "the database does not exist yet"
+        mock_session = MagicMock()
+        mock_session.get.return_value = MockResponse(404, text_data=body)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=mock_session):
+            assert await client.connect() is False
 
     @pytest.mark.asyncio
     async def test_connect_failure(self, client):

@@ -4974,6 +4974,8 @@ if ${SKIP_WIZARD:-false}; then
     persist_env_var "$_k" "${!_k}"
     [[ "$_k" != *_PASSWORD ]] || _added+=" $_k"
   done
+  # .env keeps the saved form (quotes too); Compose prefers the exported value to --env-file's, so it gets the decoded one.
+  for _k in "${STORE_USER_ENV_KEYS[@]}"; do printf -v "$_k" '%s' "$(_unquote "${!_k}")"; export "${_k?}"; done
   [[ -z "$_added" ]] || info "Generated${_added} in ${ENV_FILE}: the stores' own logins are written at this start."
   [[ -n "$MONGO_APP_PASSWORD" || -n "${MONGO_URI:-}" ]] || \
     info "The app signs in to its stores as their administrator; ./install.sh --upgrade --store-users gives it logins of its own."
