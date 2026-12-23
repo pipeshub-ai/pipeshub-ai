@@ -14,7 +14,7 @@ export const PART_RECONCILE_INTERVAL_MS = 60 * 60 * 1000;
 const LEASE_NAME = 'memory-part-reconciler';
 const LEASE_MS = 10 * 60 * 1000;
 const PAGE = 100;
-/** A stop comes before the running answers are saved, so it waits no longer than this for the conversation under way. */
+/** A stop comes before the running answers are saved, so it takes no longer than this, whatever the store does. */
 const STOP_WAIT_MS = 2_000;
 
 export interface PartReconcileReport {
@@ -65,18 +65,26 @@ export class PartReconciler {
     spawnDetached(() => void this.tick());
   }
 
-  /** The pass ends after the conversation it is at: what it leaves, the pass at the next start brings in line. */
+  /** The pass ends after the conversation it is at: what it leaves, the next pass brings in line. */
   async stop(): Promise<void> {
     this.stopping = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    let waited: NodeJS.Timeout | undefined;
+    let timeUp: NodeJS.Timeout | undefined;
     await Promise.race([
-      this.running?.catch(() => undefined),
+      Promise.resolve(this.running)
+        .catch(() => undefined)
+        .then(() => this.giveUpLease()),
       new Promise<void>((resolve) => {
-        waited = setTimeout(resolve, STOP_WAIT_MS);
+        timeUp = setTimeout(() => {
+          void this.giveUpLease();
+          resolve();
+        }, STOP_WAIT_MS);
       }),
-    ]).finally(() => clearTimeout(waited));
+    ]).finally(() => clearTimeout(timeUp));
+  }
+
+  private async giveUpLease(): Promise<void> {
     await this.deps.lease
       .release(LEASE_NAME, this.deps.holderId)
       .catch(() => undefined);
@@ -99,6 +107,11 @@ export class PartReconciler {
         ))
       )
         return null;
+      // Taken only after the stop had given it up: nobody else would release it.
+      if (this.stopping) {
+        await this.giveUpLease();
+        return null;
+      }
       const orgs = only ?? (await this.deps.orgs());
       const total: PartReconcileReport = {
         sessions: 0,

@@ -1736,8 +1736,7 @@ async function stopBackgroundServicesOnce(container: Container): Promise<void> {
   }
   if (container.isBound(AGENT_HARNESS_MEMORY_PARTS)) {
     const parts = container.get<MemoryPartServices>(AGENT_HARNESS_MEMORY_PARTS);
-    await parts.consumer.stop();
-    await parts.reconciler.stop();
+    await Promise.all([parts.consumer.stop(), parts.reconciler.stop()]);
   }
   if (container.isBound(AGENT_HARNESS_ERASURE_WORKER)) {
     await container
