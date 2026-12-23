@@ -763,12 +763,11 @@ class IGraphDBProvider(ABC):
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
-        own = list(vars(cls))
         # Applied inside out, so the org check runs first and capture records the call it let through.
         stamp_generic_record_group_writes(cls)  # a generic write that sets a record's recordGroupId stamps the group's repoKey
         if cls.captures_writes:
             install_capture(cls)
-        instrument_org_methods(cls, own)  # shadow/enforce check of every org_id argument the class defines itself
+        instrument_org_methods(cls)  # shadow/enforce check of every org_id argument the class defines itself
 
 
     # ==================== Methods callers use that were once only on the concrete providers ====================

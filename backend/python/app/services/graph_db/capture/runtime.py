@@ -6,13 +6,18 @@ call of the process reads the switch (``ControlSource``) before it goes on; with
 A switch that cannot be read refuses the call, and the next call reads it again: silence is never taken for "off".
 
 Nothing arms in this build: a switch that says ``armed`` while ``REGISTRY_COMPLETE`` is false refuses every call instead, because this
-build cannot tell which calls write.
+build cannot tell which calls write. ``REGISTRY_COMPLETE`` may be set only once every precondition listed under "Arming" in
+``graph_db/AGENTS.md`` holds.
+
+A marker for a write that already landed is never an error for that write: one that cannot be recorded is kept in memory and written
+again before the next captured write, and until it is written every captured write is refused.
 """
 from __future__ import annotations
 
 import contextvars
 import functools
 import inspect
+import threading
 from collections.abc import Callable, Sequence
 from enum import Enum
 from typing import Any
@@ -35,7 +40,18 @@ REGISTRY_COMPLETE = False
 
 T_WRITE_SECONDS = 300.0
 _TRANSACTION_ENDS = frozenset({"commit_transaction", "rollback_transaction"})
-_in_captured_call: contextvars.ContextVar[bool] = contextvars.ContextVar("graph_capture_in_call", default=False)
+
+
+class _Call:
+    """The captured provider call this context runs in. A task spawned in it inherits it, so it counts only while the call is open."""
+
+    __slots__ = ("open", "unsure")
+
+    def __init__(self) -> None:
+        self.open, self.unsure = True, False
+
+
+_current_call: contextvars.ContextVar[_Call | None] = contextvars.ContextVar("graph_capture_call", default=None)
 
 Spec = Callable[[dict[str, Any]], Sequence[Intent]]
 
@@ -55,6 +71,7 @@ _SWITCH = {s.value: s for s in (State.OFF, State.PLANNED, State.ARMED, State.RET
 class CaptureRuntime:
     def __init__(self) -> None:
         self._observing = False
+        self._pending_lock = threading.Lock()
         self.reset()
 
     def reset(
@@ -64,6 +81,7 @@ class CaptureRuntime:
         self.source, self.sink, self.strict = source, sink, strict
         self.ledger = Ledger(t_write, clock) if clock else Ledger(t_write)
         self.epoch = 0
+        self._pending: list[tuple[list[str], str]] = []  # markers of writes that landed, not recorded yet
         self.state = State.OFF if source is None else State.UNKNOWN
         self._observe(on=False)
 
@@ -100,16 +118,20 @@ class CaptureRuntime:
         intents = list(spec(arguments))
         if not intents:
             return await fn(*args, **kwargs)
+        if not await self._flush():
+            raise GraphCaptureUnavailable("graph writes are refused: the capture marker of an earlier write is not recorded yet")
         ticket = await self.record(arguments.get("org_id") or bound_org_id(), intents, arguments.get("transaction"))
-        token = _in_captured_call.set(True)
+        call = _Call()
+        token = _current_call.set(call)
         try:
             result = await fn(*args, **kwargs)
         except BaseException:
             self.settle(ticket, "unknown")
             raise
         finally:
-            _in_captured_call.reset(token)
-        self.settle(ticket, "done")
+            call.open = False
+            _current_call.reset(token)
+        self.settle(ticket, "unknown" if call.unsure else "done")  # a statement whose outcome the store could not tell
         return result
 
     async def record(self, org_id: str | None, intents: Sequence[Intent], txn: str | None) -> Ticket:
@@ -144,17 +166,44 @@ class CaptureRuntime:
             self.ledger.end_transaction(txn, "done")
         return result
 
-    async def observe(self, store: str, collections: Sequence[str], ddl: bool) -> None:  # noqa: FBT001
-        """Called by a store client after a statement that wrote (registered only while armed)."""
+    async def observe(self, store: str, collections: Sequence[str], ddl: bool, *, unsure: bool = False) -> None:  # noqa: FBT001
+        """Called by a store client after a statement that wrote, or that failed and may have written (``unsure``); registered only while
+        armed. Never raises for the write: a marker that cannot be recorded is kept and refuses later writes until it is."""
         if self.state is not State.ARMED:
             return
+        call = _current_call.get()
+        inside = call is not None and call.open
+        if inside and unsure:
+            call.unsure = True  # its ticket is held for the write timeout
         if ddl:
-            await self.sink.markers(list(collections), "ddl")  # type: ignore[union-attr]
-        elif not _in_captured_call.get():
+            await self._mark(collections, "ddl")
+        elif not inside:
             if self.strict:
                 raise UncapturedGraphWrite(f"a {store} write outside a captured provider call")
-            await self.sink.markers(list(collections) or ["*"], "bypass")  # type: ignore[union-attr]
+            await self._mark(list(collections) or ["*"], "bypass")
 
+    async def _mark(self, collections: Sequence[str], reason: str) -> None:
+        with self._pending_lock:
+            self._pending.append((list(collections), reason))
+        if not await self._flush() and self.strict:
+            raise GraphCaptureUnavailable("a capture marker could not be recorded")
+
+    async def _flush(self) -> bool:
+        """Record the markers kept from earlier writes; False when they still cannot be recorded (they are kept)."""
+        with self._pending_lock:
+            batch, self._pending = self._pending, []
+        done = 0
+        try:
+            for collections, reason in batch:
+                await self.sink.markers(collections, reason)  # type: ignore[union-attr]
+                done += 1
+        except BaseException as e:
+            with self._pending_lock:
+                self._pending[:0] = batch[done:]
+            if not isinstance(e, Exception):
+                raise
+            return False
+        return True
 
 RUNTIME = CaptureRuntime()
 

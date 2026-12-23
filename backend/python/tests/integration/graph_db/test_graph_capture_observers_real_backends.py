@@ -60,8 +60,8 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
 
     calls: list[tuple] = []
 
-    async def observer(store: str, collections: list[str], *, ddl: bool) -> None:
-        calls.append((store, tuple(collections), ddl))
+    async def observer(store: str, collections: list[str], *, ddl: bool, unsure: bool = False) -> None:
+        calls.append((store, tuple(collections), ddl) + (("unsure",) if unsure else ()))
 
     monkeypatch.setattr(Neo4jClient, "write_observer", observer)
     monkeypatch.setattr(ArangoHTTPClient, "write_observer", observer)
@@ -99,10 +99,37 @@ async def test_arango_reports_a_collection_dropped_through_the_client_as_ddl(ara
     assert seen == [("arangodb", ("capdropped",), True)]
 
 
-async def test_with_no_observer_nothing_is_reported(arango: ArangoHTTPClient, neo4j: Neo4jClient) -> None:
-    from app.services.graph_db.arango.arango_http_client import ArangoHTTPClient
+async def test_neo4j_reports_a_statement_that_failed_as_a_possible_write(neo4j: Neo4jClient, seen: list[tuple]) -> None:
+    from neo4j.exceptions import Neo4jError
+
+    with pytest.raises(Neo4jError):
+        await neo4j.execute_query("UNWIND [1, 0] AS x CREATE (:CaptureProbe {v: 1 / x})")
+    with pytest.raises(Neo4jError):
+        await neo4j.execute_query("UNWIND [1, 0] AS x RETURN 1 / x AS v")
+    assert seen == [("neo4j", ("*",), False, "unsure")]  # a failed read is not a write
+
+
+async def test_arango_reports_a_writing_query_that_failed_as_a_possible_write(arango: ArangoHTTPClient, seen: list[tuple]) -> None:
+    key = uuid.uuid4().hex
+    await arango.execute_aql("INSERT {_key: @k} INTO capnodes", {"k": key})
+    from app.services.graph_db.arango.arango_http_client import ArangoQueryError
+
+    with pytest.raises(ArangoQueryError):  # a unique key violation
+        await arango.execute_aql("INSERT {_key: @k} INTO capnodes", {"k": key})
+    with pytest.raises(ArangoQueryError):
+        await arango.execute_aql("RETURN DOCUMENT('capnodes', 1 / 0 == 0 ? 'x' : FAIL('read failed'))")
+    assert seen == [("arangodb", ("*",), False), ("arangodb", ("*",), False, "unsure")]  # a failed read is not a write
+
+
+async def test_neo4j_with_no_observer_nothing_is_reported(neo4j: Neo4jClient) -> None:
     from app.services.graph_db.neo4j.neo4j_client import Neo4jClient
 
-    assert Neo4jClient.write_observer is None and ArangoHTTPClient.write_observer is None
-    await arango.execute_aql("INSERT {} INTO capnodes")
+    assert Neo4jClient.write_observer is None
     await neo4j.execute_query("CREATE (:CaptureProbe) WITH 1 AS x MATCH (n:CaptureProbe) DETACH DELETE n")
+
+
+async def test_arango_with_no_observer_nothing_is_reported(arango: ArangoHTTPClient) -> None:
+    from app.services.graph_db.arango.arango_http_client import ArangoHTTPClient
+
+    assert ArangoHTTPClient.write_observer is None
+    await arango.execute_aql("INSERT {} INTO capnodes")
