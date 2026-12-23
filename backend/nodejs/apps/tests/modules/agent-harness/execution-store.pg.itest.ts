@@ -106,6 +106,7 @@ import {
 import { fixedRollout, HARNESS_ENABLED } from './support/rollout';
 import { agentDefinition, grantingAccess } from './support/agent-definition';
 import { testModelAccess } from './support/model-access';
+import { withShare, withoutShare } from './support/conversation-shares';
 import { testCipher, testRunKeys } from './support/data-protection';
 import {
   PgStack,
@@ -321,30 +322,10 @@ for (const bin of pgBins()) {
           // NextRunQueue and NextRunEraser are served by the production admission store.
           admissionStore: base.admissionStore as PgRunAdmissionStore,
           roles: boundStore(new PgHarnessSessionRoles()),
-          // The share route's write, on main's rows: the participant row and the conversation's shared flag.
-          share: async (orgId, sessionId, userId, accessLevel) => {
-            await stack.admin(async (c) => {
-              await c.query(
-                `INSERT INTO conversation.chat_session_members (org_id, session_id, user_id, access_level, pos, entry_id)
-                SELECT $1::text, $2::conversation.oid24, $3::conversation.oid24, $4::text, count(*)::int,
-                       $5::conversation.oid24
-                  FROM conversation.chat_session_members WHERE org_id = $1::text AND session_id = $2::conversation.oid24`,
-                [orgId, sessionId, userId, accessLevel, newObjectId()],
-              );
-              await c.query(
-                `UPDATE conversation.chat_sessions SET is_shared = true WHERE org_id = $1 AND id = $2`,
-                [orgId, sessionId],
-              );
-            });
-          },
-          unshare: async (orgId, sessionId, userId) => {
-            await stack.admin((c) =>
-              c.query(
-                `DELETE FROM conversation.chat_session_members WHERE org_id = $1 AND session_id = $2 AND user_id = $3`,
-                [orgId, sessionId, userId],
-              ),
-            );
-          },
+          share: (orgId, sessionId, userId, accessLevel) =>
+            inOrg(orgId, () => withShare(getConversationRepository(), sessionId, userId, accessLevel)),
+          unshare: (orgId, sessionId, userId) =>
+            inOrg(orgId, () => withoutShare(getConversationRepository(), sessionId, userId)),
           openToProject: async (orgId, sessionId) => {
             await stack.admin((c) =>
               c.query(

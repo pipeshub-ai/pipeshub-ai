@@ -60,6 +60,7 @@ import {
   type StoredMessage,
   describeSessionForkContract,
 } from './support/session-fork-contract';
+import { withoutShare } from './support/conversation-shares';
 import { testCipher } from './support/data-protection';
 import {
   PgStack,
@@ -194,12 +195,9 @@ for (const bin of pgBins()) {
             return (await inOrg(orgId, () => repo().findHarnessSession(sessionId, orgId)))?.memoryOff === true;
           },
           unshare: async (sessionId, userId) => {
-            await stack.admin((c) =>
-              c.query(`DELETE FROM conversation.chat_session_members WHERE session_id = $1 AND user_id = $2`, [
-                sessionId,
-                userId,
-              ]),
-            );
+            const orgId = await orgOf(sessionId);
+            if (orgId === null) throw new Error(`no conversation ${sessionId}`);
+            await inOrg(orgId, () => withoutShare(repo(), sessionId, userId));
           },
           conversation: async (sessionId) => {
             const orgId = await orgOf(sessionId);
