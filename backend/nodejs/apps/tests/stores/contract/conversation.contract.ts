@@ -1581,6 +1581,15 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.listMessageLabels(fx.newId(), [a._id])).to.have.property('size', 0);
     });
 
+    it('a reference a copy could not open is stored as one', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      const reference = { name: 'Restricted source', redacted: true };
+      await repo.appendMessages(s._id, org, [{ ...userMsg('q'), referenceData: [reference] } as NewMessage]);
+      const row = (await repo.listMessages(s._id, { orgId: org })).at(-1)!.dto;
+      expect(row.referenceData).to.deep.equal([reference]);
+    });
+
     it('listMessagesOfRuns finds nothing for a run no message of the chats carries, and reads only the org asked for', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);

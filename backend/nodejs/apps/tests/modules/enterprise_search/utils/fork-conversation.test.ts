@@ -35,6 +35,7 @@ import { labelContentHash, labelStateOf } from '../../../../src/modules/enterpri
 import { configureVisibility, rememberAnswerClosures, resetVisibility, visibleRows, type ReaderRow } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { memoryClosureStore, type Row } from '../services/conversation/privacy/closure-world'
 import { conversationExtensions, useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
+import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import type { ChatSessionDto } from '../../../../src/libs/repositories/conversation/types'
 import { asRequestUser } from '../../../helpers/request-org-context'
 
@@ -734,7 +735,7 @@ describe('copySessionUpToMessage', () => {
       const other = oid()
       const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat', isShared: false })
       const by = (field: 'authorUserId' | 'requestedBy') => (whose === 'member' ? { [field]: other } : {})
-      store.addMessage(source, { messageType: 'user_query', content: 'What is the code?', attachments: [{ recordId: 'att-1', recordName: 'plan.pdf' }], referenceData: [{ name: 'Budget 2031', recordId: 'ref-1', webUrl: 'https://files/budget' }], ...by('authorUserId') } as never)
+      store.addMessage(source, { messageType: 'user_query', content: 'What is the code?', attachments: [{ recordId: 'att-1', recordName: 'plan.pdf' }], referenceData: [{ name: 'Budget 2031', metadata: { recordId: 'ref-1' }, webUrl: 'https://files/budget' }], ...by('authorUserId') } as never)
       store.addMessage(source, { messageType: 'tool_call', content: 'CANARY-HERON-1', ...by('requestedBy') } as never)
       const theirs = store.addMessage(source, {
         messageType: 'bot_response',
@@ -788,10 +789,20 @@ describe('copySessionUpToMessage', () => {
   it('a thread longer than a copy may be is refused, and no branch of it is kept', async () => {
     const store = new InMemoryChatStore()
     store.install()
-    const { source, rows, owner, orgId } = seed(store, SESSION_FORK_MAX_MESSAGES + 2)
-    const question = rows[SESSION_FORK_MAX_MESSAGES + 1]! as unknown as { _id: unknown; seq: number }
+    const { source, owner, orgId } = seed(store, 1)
+    // A store whose chat never ends, read page by page.
+    const repo = new Proxy(getConversationRepository(), {
+      get: (target, prop) => {
+        if (prop === 'listMessages')
+          return async (_id: string, { skip = 0, limit = 0 }: { skip?: number; limit?: number }) =>
+            Array.from({ length: limit }, (_, i) => ({ dto: { _id: String(oid()), seq: skip + i + 1, messageType: 'user_query', content: 'q', authorUserId: String(owner) } }))
+        const value: unknown = Reflect.get(target, prop, target)
+        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
+      },
+    })
+    const question = { _id: String(oid()), seq: SESSION_FORK_MAX_MESSAGES + 2 }
     await asRequestUser({ orgId: String(orgId) }, () =>
-      createCompareBranch(source as unknown as ChatSessionDto, { _id: String(question._id), seq: question.seq }, String(owner), String(orgId)),
+      createCompareBranch(source as unknown as ChatSessionDto, question, String(owner), String(orgId), null, repo),
     ).then(
       () => expect.fail('expected a refusal'),
       (error: { statusCode?: number }) => expect(error.statusCode).to.equal(409),

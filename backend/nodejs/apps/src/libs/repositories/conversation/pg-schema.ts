@@ -124,7 +124,7 @@ export function shapeHarnessFields(m: unknown): Obj | null {
 }
 
 export const shapeReference = (r: unknown): Obj =>
-  pick(r, ['name', 'id', 'type', 'app', 'webUrl', 'metadata']);
+  pick(r, ['name', 'id', 'type', 'app', 'webUrl', 'metadata', 'redacted']);
 
 export const shapeTool = (t: unknown): Obj =>
   pick(t, ['toolName', 'toolResult']);

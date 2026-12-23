@@ -98,6 +98,8 @@ export interface IReferenceDataItem {
   webUrl?: string; // Web URL to open the item in the browser
   /** App-specific fields (e.g. key for Jira, siteId for SharePoint) — extend without schema churn */
   metadata?: Record<string, string>;
+  /** In a copy of another person's question: a reference its copier could not open, with no id and no link. */
+  redacted?: boolean;
 }
 
 /**
