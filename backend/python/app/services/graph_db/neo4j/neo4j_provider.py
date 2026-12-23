@@ -24328,7 +24328,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         n = len(value)
         return n if n <= 1 else 10 ** math.ceil(math.log10(n))
 
-    def _kh_seen(self, key: str, query: str, parameters: dict[str, Any]) -> None:
+    def _kh_seen(self, key: str, query: str, parameters: dict[str, Any]) -> list[Any]:
         # One entry per size class as well: a search string of another length is another cached plan, kept fresh on its own.
         sizes = sorted((k, c) for k, v in parameters.items() if (c := self._kh_size_class(v)) is not None)
         if sizes:
@@ -24337,10 +24337,36 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         entry = seen.get(key)
         if entry is not None:
             entry[3] = now
-            return
+            return entry
         if len(seen) >= self._KH_PLANNED_MAX:
             del seen[min(seen, key=lambda k: seen[k][3])]
-        seen[key] = [query, self._kh_plan_parameters(parameters), now, now]
+        entry = seen[key] = [query, self._kh_plan_parameters(parameters), now, now]
+        return entry
+
+    # The plan keeper runs in the services that list the knowledge hub. A process without one (the query service) runs these statements
+    # too, and a kept plan (`replan=skip`) is never made again on its own: one made on very different data would stay.
+    # So a statement in use whose plan has gone this many refresh ages without being renewed is renewed by its next use.
+    _KH_PLAN_UNKEPT_AGES = 3
+
+    def _kh_renew_if_unkept(self, entry: list[Any]) -> None:
+        """Plan ``entry``'s statement again in the background when no plan keeper does. The caller runs on the plan it has."""
+        now = time.monotonic()
+        if self._KH_PLAN_REFRESH_S <= 0 or now - entry[2] < self._KH_PLAN_UNKEPT_AGES * self._KH_PLAN_REFRESH_S:
+            return
+        entry[2] = now  # taken before the planning starts, so that one use renews it; a failed one is tried again an age later
+        spawn_detached(self._kh_plan_again(entry), name="kh-plan-renew")
+
+    async def _kh_plan_again(self, entry: list[Any]) -> bool:
+        """Plan a statement again (``EXPLAIN``, ``replan=force``); False when it could not be planned."""
+        try:
+            await self.client.execute_query(
+                "CYPHER replan=force EXPLAIN " + entry[0].lstrip(), parameters=entry[1], plain=True, timeout=self._KH_QUERY_TIMEOUT_S)
+        except Exception as e:
+            error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                    op="kh_refresh_plans", step="explain")
+            return False
+        entry[2] = time.monotonic()
+        return True
 
     async def kh_refresh_plans(self, max_age: float | None = None) -> int:
         """Plan again (``EXPLAIN``, ``replan=force``) each listing statement run since its plan was made, once that plan
@@ -24351,7 +24377,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return 0
         seen, done = self._kh_statements(), 0
         for key, entry in list(seen.items()):
-            query, typed, planned_at, ran_at = entry
+            _query, _typed, planned_at, ran_at = entry
             now = time.monotonic()
             if now - ran_at > self._KH_PLAN_IDLE_S:
                 seen.pop(key, None)
@@ -24359,15 +24385,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # A plan no request has used since it was made is left to age: planning it again would serve nobody.
             if now - planned_at < max_age or ran_at <= planned_at:
                 continue
-            try:
-                await self.client.execute_query(
-                    "CYPHER replan=force EXPLAIN " + query.lstrip(), parameters=typed, plain=True, timeout=self._KH_QUERY_TIMEOUT_S)
-            except Exception as e:
-                error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
-                                        op="kh_refresh_plans", step="explain")
-                continue
-            entry[2] = time.monotonic()
-            done += 1
+            done += await self._kh_plan_again(entry)
         return done
 
     async def _kh_run(
@@ -24386,7 +24404,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         # Neo4j keys a cached plan on the text and on the type of each parameter (a null sort key is another plan).
         types = sorted((k, type(v).__name__) for k, v in parameters.items())
         key = hashlib.sha1(f"{query}\n{types}".encode()).hexdigest()
-        self._kh_seen(key, query, parameters)
+        self._kh_renew_if_unkept(self._kh_seen(key, query, parameters))
         # A caller's own limit (the access check's) bounds its wait for a plan and every statement it runs, the
         # planning included: that check answers, or fails closed, within its limit.
         limit = self._KH_QUERY_TIMEOUT_S if timeout is None else timeout

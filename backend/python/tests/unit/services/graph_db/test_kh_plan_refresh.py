@@ -4,6 +4,7 @@ A statement's plan is made again (``EXPLAIN``, ``replan=force``) only once it is
 has run the statement since; a statement idle for a day is forgotten. Lists are not kept, only their type.
 """
 
+import asyncio
 import logging
 
 import pytest
@@ -197,3 +198,68 @@ async def test_a_string_of_another_size_class_is_kept_and_planned_again_on_its_o
     client.calls.clear()
     assert await p.kh_refresh_plans(max_age=3600) == 2
     assert sorted(len(c["parameters"]["q"]) for c in client.calls) == [2, 40]
+
+
+async def _settled() -> None:
+    """The background planning a read started has run."""
+    for task in [t for t in asyncio.all_tasks() if t.get_name() == "kh-plan-renew"]:
+        await task
+
+
+@pytest.mark.asyncio
+async def test_without_a_keeper_the_next_use_renews_an_old_plan_once_and_does_not_wait_for_it() -> None:
+    p, client = provider()
+    p._KH_PLAN_REFRESH_S = 3600.0
+    await p._kh_query(QUERY, {"app_id": "a1", "gated": ["a1"]})
+    age(p, 2 * 3600)
+    client.calls.clear()
+    await p._kh_query(QUERY, {"app_id": "a1", "gated": ["a1"]})
+    await _settled()
+    assert not [c for c in client.calls if "replan=force" in c["query"]]  # a keeper may still be on its way
+
+    age(p, 2 * 3600)
+    release = asyncio.Event()
+    send = client.execute_query
+
+    async def held(query, parameters=None, txn_id=None, **kw) -> list[dict]:
+        rows = await send(query, parameters, txn_id, **kw)
+        if "replan=force" in query:
+            await release.wait()
+        return rows
+
+    client.execute_query = held
+    client.calls.clear()
+    for _ in range(3):  # answered while the planning is held
+        assert await p._kh_query(QUERY, {"app_id": "a2", "gated": ["a1", "a2"]}) == [{"ok": True}]
+    release.set()
+    await _settled()
+    [renewed] = [c for c in client.calls if "replan=force" in c["query"]]
+    assert renewed["query"].startswith("CYPHER replan=force EXPLAIN MATCH (a:App")
+    assert renewed["parameters"] == {"app_id": "a1", p._KH_LISTS: {"gated": []}}  # no request's lists are kept
+
+
+@pytest.mark.asyncio
+async def test_a_renewal_that_fails_fails_no_request_and_zero_turns_it_off() -> None:
+    p, client = provider()
+    p._KH_PLAN_REFRESH_S = 3600.0
+    await p._kh_query(QUERY, {"app_id": "a1", "gated": []})
+    age(p, 4 * 3600)
+    send = client.execute_query
+
+    async def failing(query, parameters=None, txn_id=None, **kw) -> list[dict]:
+        rows = await send(query, parameters, txn_id, **kw)
+        if "replan=force" in query:
+            raise RuntimeError("planner failed")
+        return rows
+
+    client.execute_query = failing
+    assert await p._kh_query(QUERY, {"app_id": "a1", "gated": []}) == [{"ok": True}]
+    await _settled()
+    assert len([c for c in client.calls if "replan=force" in c["query"]]) == 1
+
+    p._KH_PLAN_REFRESH_S = 0
+    age(p, 9 * 3600)
+    client.calls.clear()
+    await p._kh_query(QUERY, {"app_id": "a1", "gated": []})
+    await _settled()
+    assert not [c for c in client.calls if "replan=force" in c["query"]]
