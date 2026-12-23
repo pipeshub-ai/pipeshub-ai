@@ -216,8 +216,8 @@ tags:
       and the `/mcp` path are the same machinery personal access tokens use.
       What differs is the policy around it: an administrator mints it *for* a
       service account rather than for themselves, scopes must be chosen
-      explicitly, `agent:execute` is refused so version one is read-only, and
-      it always expires.
+      explicitly, scopes that change something are refused so version one is
+      read-only, and it always expires.
 
       The raw token is shown once, in the create response, and never again.
       Only its hash is stored. Service tokens carry a `phsvc_` prefix rather
@@ -9536,7 +9536,10 @@ components:
             Required, and required to be non-empty. Unlike a personal access
             token, omitting scopes is not a shorthand for granting all of them:
             a credential that runs unattended should hold the access someone
-            chose for it. `agent:execute` is refused. Duplicates are collapsed.
+            chose for it. Service tokens are read-only, so a scope that changes
+            something (`kb:write`, `connector:sync`, `agent:execute` and the like)
+            is refused. `semantic:write` (search) and `conversation:chat` (asking
+            questions) are allowed. Duplicates are collapsed.
         expiryDays:
           type: integer
           minimum: 1
@@ -44489,8 +44492,8 @@ paths:
             `serviceAccountId` not a 24-character hex id, `name` blank or over
             100 characters after trimming, `scopes` not a non-empty list,
             `expiryDays` not a whole number from 1 to 365), or refused by the
-            service with `HTTP_BAD_REQUEST`: `agent:execute` (service tokens are
-            read-only), a scope this instance does not allow ("Not available on
+            service with `HTTP_BAD_REQUEST`: a scope that changes something
+            ("Service tokens are read-only and cannot hold: <scopes>"), a scope this instance does not allow ("Not available on
             this instance"), a disabled service account, or an account that
             already holds 50 active tokens (the new token is revoked again).
 
@@ -44536,13 +44539,12 @@ paths:
       summary: Scopes a service token may be given
       description: |
         The scopes this instance allows for MCP, less the ones version one
-        refuses. Only `agent:execute` is removed: it is the write surface, in
-        that an agent run can reach connector tools that create Jira issues and
-        send Slack messages.
+        refuses: service tokens are read-only, so every scope that changes
+        something is left out.
 
-        `semantic:write` remains, despite its name. It is what running a search
-        requires, so removing scopes by the word in their name would take
-        reading away and leave writing alone.
+        `semantic:write` remains, despite its name: it is what running a search
+        requires. `conversation:chat` remains too: it is what asking a question
+        requires.
 
         Each scope is returned with the description and category held in the
         shared scope catalogue, the same shape
