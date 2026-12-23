@@ -9371,6 +9371,7 @@
       "title": "Remember things about me",
       "description": "On: agents use your memories in your chats and keep new ones. Off: they do neither. The memories below stay until you delete them.",
       "unavailable": "Your memory setting can't be read right now. Try again in a moment.",
+      "unknownState": "Can't check right now",
       "failed": "Your memory setting wasn't saved. Try again in a moment."
     },
     "filterLabel": "Show",
@@ -9891,6 +9892,7 @@
       "credentialMissingMcp": "{{item}} isn't connected for your account, so this answer couldn't use it. Connect it under MCP servers, then ask again.",
       "connectItem": "Connect {{item}}",
       "signinUnavailable": "Your Claude account can't be used on this server yet, so this task ran on your organization's account.",
+      "memoryUnavailable": "Your memory couldn't be checked when this answer started, so it may have missed things you told it before.",
       "resumed": "This task was interrupted (a server restarted) and carried on from where it stopped.",
       "dryRun": "This was a dry run: nothing in this answer was actually changed, sent or deleted.",
       "verified": "Checked: this answer passed its checks.",

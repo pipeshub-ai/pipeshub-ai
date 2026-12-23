@@ -1721,6 +1721,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 
 - `backend/nodejs/apps/tests/modules/agent-harness/mem04-forget-route-limits.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-admission.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/memory-check-unavailable.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-controller.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-forget.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-personal-switch.test.ts` unit
@@ -4446,6 +4447,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/components/message-area/__tests__/mcpnote-unavailable-notice.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/mem04-forget-memory-card.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/memory-chip.test.tsx` unit
+- `frontend/app/(main)/chat/components/message-area/__tests__/memory-unavailable-notice.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/mermaid-diagram.payloads.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/mermaid-diagram.security.test.tsx` unit
 - `frontend/app/(main)/chat/components/message-area/__tests__/message-actions-feedback-save.test.tsx` unit
