@@ -4,6 +4,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, type Reac
 import { Box, Flex, Tabs } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import type { ThreadMessageLike } from '@assistant-ui/react';
+import { useEscapeToClose } from '@/lib/hooks/use-escape-to-close';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { chatExtension } from '@/config';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
@@ -19,7 +20,7 @@ import type { MessagePair } from '../message-area/message-pairs';
 import { useArtifactActions } from '../message-area/use-artifact-actions';
 import { CitationsTab, SourcesTab, useCitationActions, type CitationCallbacks } from '../message-area/response-tabs/citations';
 import { AnswerPicker } from './answer-picker';
-import { onSourcesRequest, pickAnswer, usePanelOpen, useReadingAnswer } from './answer-panel-store';
+import { onSourcesRequest, pickAnswer, setPanelOpen, usePanelOpen, useReadingAnswer } from './answer-panel-store';
 import { PanelEmpty, PanelPending } from './panel-empty';
 import { PanelContext } from './context-list';
 import { PanelClose } from './panel-toggle';
@@ -305,6 +306,9 @@ export function AnswerSidePanel({ slotId }: { slotId: string | null }) {
   const open = usePanelOpen();
   const wide = !useIsBelowDesktop();
   const show = open && wide && slotId ? slotId : null;
+  // A file preview lies over the column, so Escape closes that first.
+  const covered = useChatStore((s) => s.previewFile !== null);
+  useEscapeToClose(show !== null && !covered, () => setPanelOpen(false));
   // The chat whose column is drawn: kept while it slides shut. Opening slides it in; moving to another chat does not.
   const [drawn, setDrawn] = useState<{ slotId: string; enter: boolean } | null>(null);
   if (show && drawn?.slotId !== show) setDrawn({ slotId: show, enter: drawn === null });

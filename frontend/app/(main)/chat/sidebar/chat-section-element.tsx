@@ -324,6 +324,7 @@ export function ChatSectionElement({
       e.preventDefault();
       renameInputRef.current?.blur();
     } else if (e.key === 'Escape') {
+      e.preventDefault();
       setIsRenaming(false);
     }
   };

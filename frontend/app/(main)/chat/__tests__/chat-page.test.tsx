@@ -1971,6 +1971,28 @@ describe('Chat page — projects and previews', () => {
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull());
   });
 
+  it.each(['sidebar', 'fullscreen'] as const)('Escape closes the %s preview, unless something on top used the key', async (previewMode) => {
+    renderPage();
+    act(() =>
+      useChatStore.setState({
+        previewFile: { id: 'f1', name: 'handbook.pdf', url: '', type: 'application/pdf', size: 1 },
+        previewMode,
+      } as Partial<ReturnType<typeof useChatStore.getState>>),
+    );
+    const settle = () => act(() => new Promise<void>((resolve) => { setTimeout(resolve, 5); }));
+
+    const onTop = (e: KeyboardEvent) => e.preventDefault();
+    window.addEventListener('keydown', onTop);
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await settle();
+    window.removeEventListener('keydown', onTop);
+    expect(useChatStore.getState().previewFile).not.toBeNull();
+
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await settle();
+    expect(useChatStore.getState().previewFile).toBeNull();
+  });
+
   it('a Close in fullscreen right after leaving the docked pane does not mount the docked viewer again', () => {
     renderPage();
     const rangeSource = { length: 1, destroy: vi.fn() };
