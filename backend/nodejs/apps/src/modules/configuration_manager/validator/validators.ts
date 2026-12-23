@@ -140,8 +140,8 @@ export const azureBlobConfigSchemaRefined = azureBlobConfigSchema.refine(
   },
   {
     message:
-      'You must provide either a (connection string OR all of these parameters: accountName, accountKey), and containerName',
-    path: ['body'],
+      'Enter an Azure connection string, or an account name and an account key',
+    path: ['azureBlobConnectionString'],
   },
 );
 
@@ -160,7 +160,7 @@ export const storageValidationSchema = z.object({
   body: z
     .discriminatedUnion('storageType', [
       s3ConfigSchema,
-      azureBlobConfigSchema,
+      azureBlobConfigSchemaRefined,
       localConfigSchema,
     ])
     .superRefine((data, ctx) => {
