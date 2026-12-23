@@ -44,6 +44,9 @@ Any write that can make or unmake an admin goes through `user-admin.service.ts`:
 **Restore and invite bring an account back as a member, never as an admin.**
 `restoreByEmails` sets `role: 'member'` in both stores; an admin invite then promotes, inside `writeEnsuringAdminCap`. The restore is recorded (`ACCOUNT_RESTORED` activity) before any account comes back, and nothing is restored when that record fails. Pinned by the identity contract test "restoreByEmails brings a removed admin back as a member" (`tests/stores/contract/identity.contract.ts`).
 
+**A restore is open until everything went back.**
+`restoreByEmails` keeps `purge` (the heir, the ids of the projects they took over, the roles they had there) and adds `restoredAt`; `finishRestore` in `users.controller.ts` gives the projects back, sends `userAdded` and then clears it with `setOpenRestore`. When a step fails, the next invite, resent invite or removal of the person runs it again, so every step must be safe to repeat. Of a live account only `getForEdit`, `getAny`, `listByEmails` and `restoreByEmails` return `purge`: never answer it to a client. Pinned by "a give-back of projects that stopped half-way" (`user-lifecycle.service.test.ts`) and "a restore an earlier request could not finish" (`users.controller.test.ts`).
+
 **Only a member is deleted, judged at the moment of the write.**
 `deleteUser` refuses a non-member (`not_member`) and then calls `markDeleted(..., { onlyMember: true })`, so a user promoted after the check is not removed. The `ACCOUNT_DELETED` activity is recorded first; if it cannot be written, nothing is deleted. A failed create takes its account back the same way, and keeps it (an audit `partial`, reason `kept_after_failure`) when removing it could leave the org without an admin.
 

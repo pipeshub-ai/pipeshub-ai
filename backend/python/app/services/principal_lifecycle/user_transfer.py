@@ -90,7 +90,7 @@ async def drop_membership(graph: Any, user_key: str, app_id: str, transaction: s
     A membership opens the whole collection by itself, and only its owner is given one: sharing writes a permission,
     which stays and opens it alone."""
     held = await graph.get_edge(user_key, _USERS, app_id, _APPS, _MEMBERSHIP, transaction, raise_on_error=True)
-    if held and not from_elsewhere(held):
+    if held is not None and not from_elsewhere(held):
         await graph.batch_delete_edges(
             [{"from_id": user_key, "from_collection": _USERS, "to_id": app_id, "to_collection": _APPS}], _MEMBERSHIP, transaction,
         )

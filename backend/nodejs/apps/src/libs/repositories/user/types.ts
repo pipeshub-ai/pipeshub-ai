@@ -20,7 +20,10 @@ export interface HeirProjectRole {
   role: ProjectMemberRole;
 }
 
-/** Progress of a removed account's permanent erasure; `requestedAt` is epoch ms. */
+/**
+ * Progress of a removed account's permanent erasure; `requestedAt` is epoch ms. Of a live account only `getForEdit`,
+ * `getAny`, `listByEmails` and `restoreByEmails` return it (`restoredAt`), for the caller's own use, never for an answer.
+ */
 export interface UserPurgeState {
   requestedAt?: number;
   attempts?: number;
@@ -33,6 +36,11 @@ export interface UserPurgeState {
   heirProjectRoles?: HeirProjectRole[];
   /** The admin chose to delete what only the person reached: the purge deletes it instead of handing it over. */
   deleteData?: boolean;
+  /**
+   * On a restored, live account only: when it was restored (epoch ms), while what the heir took over is still being
+   * given back. The whole state goes once that is done.
+   */
+  restoredAt?: number;
   /**
    * The `at` of an answer without `requestedAt` (from a service that does not echo it) that a later request was sent
    * after: it answers that earlier request, never this one. 0 for an answer without `at`.
@@ -360,10 +368,18 @@ export interface UserRepository {
     next: string | null;
   }>;
   /**
-   * Brings removed accounts at these addresses back as members, clearing `deletedAt` and `purge`; returns every live
-   * account at them, restored now or already live. An account whose erasure has started stays removed.
+   * Brings removed accounts at these addresses back as members, clearing `deletedAt`; returns every live account at
+   * them, restored now or already live. `purge` stays, with `restoredAt`, until `setOpenRestore` clears it. An account
+   * whose erasure has started stays removed.
    */
   restoreByEmails(orgId: string, emails: string[], tx?: Tx): Promise<UserDto[]>;
+  /** Writes what is still to be given back to the person restored at `restoredAt` (null: nothing), while that restore is open. */
+  setOpenRestore(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    purge: UserPurgeState | null,
+  ): Promise<void>;
   /** Stamps `deletedAt = at` on removed accounts removed before it was stored; number stamped (at most `limit`). */
   stampDeletedAt(orgId: string, at: Date, limit: number): Promise<number>;
   /**

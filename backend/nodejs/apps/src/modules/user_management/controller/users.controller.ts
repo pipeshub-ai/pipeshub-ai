@@ -2166,6 +2166,12 @@ export class UserController {
 
       await getGroupRepository().removeFromAll(orgId, userId);
 
+      // Restored before and not everything came back: that is finished first, or it would stay with the earlier heir.
+      if (!user.isDeleted && user.purge?.restoredAt !== undefined) {
+        const failure = await this.finishRestore(orgId, user);
+        if (failure) throw failure;
+      }
+
       // Tokens, PATs and delegation grants end; owned OAuth apps and projects move to the heir.
       const { heirUserId, handedOverProjects, heirProjectRoles } =
         await deactivateUser(orgId, userId, {
@@ -2384,6 +2390,10 @@ export class UserController {
       }
       if (user?.hasLoggedIn) {
         throw new BadRequestError('User has already accepted the invite');
+      }
+      if (user.purge?.restoredAt !== undefined) {
+        const failure = await this.finishRestore(req.user.orgId, user);
+        if (failure) throw failure;
       }
 
       const email = user?.email;
@@ -2996,62 +3006,15 @@ export class UserController {
     for (const restored of restoredUsers) {
       auditUserChange('user.restore', restored._id, 'invite');
     }
-    // What the delete handed to the heir comes back, and the connectors service does the same for the graph on
-    // userAdded. No later invite sends that event again, so nothing that can fail stands between the two, and one
-    // person's failure keeps nobody else from theirs; the first one is thrown once everything else is done.
+    // Nothing that can fail stands between the restore and this, and one person's failure keeps nobody else from theirs;
+    // the first one is thrown once everything else is done. A restore an earlier invite could not finish is finished here.
     let failed: Error | undefined;
-    for (const { _id: userId, email } of restoredUsers) {
-      const removed = deletedUsers.find((u) => u._id === userId);
-      let returned: Partial<UserAddedEvent> = {};
-      try {
-        const returnedCollections = removed
-          ? await giveBackProjects(orgId, userId, removed.purge)
-          : [];
-        if (returnedCollections.length > 0 && removed?.purge?.heirUserId)
-          returned = {
-            heirUserId: removed.purge.heirUserId,
-            returnedCollections,
-          };
-      } catch (error) {
-        const failure =
-          error instanceof Error ? error : new Error(String(error));
-        this.logger.error('Projects not given back to the restored user', {
-          userId,
-          heirUserId: removed?.purge?.heirUserId,
-          projectIds: removed?.purge?.handedOverProjects,
-          error: failure.name,
-        });
-        failed ??= failure;
-      }
-      if (!userId || !email) continue;
-      try {
-        await this.eventService.start();
-        await this.eventService.publishEvent({
-          eventType: EventType.NewUserEvent,
-          timestamp: Date.now(),
-          payload: {
-            orgId,
-            userId,
-            email,
-            syncAction: SyncAction.Immediate,
-            restored: removed !== undefined,
-            ...returned,
-          },
-        });
-      } catch (error) {
-        const failure =
-          error instanceof Error ? error : new Error(String(error));
-        this.logger.error(
-          'Restored user not announced; what was handed over is not given back',
-          {
-            userId,
-            heirUserId: removed?.purge?.heirUserId,
-            projectIds: removed?.purge?.handedOverProjects,
-            error: failure.name,
-          },
-        );
-        failed ??= failure;
-      }
+    for (const user of [
+      ...restoredUsers,
+      ...activeUsers.filter((u) => u.purge?.restoredAt !== undefined),
+    ]) {
+      const failure = await this.finishRestore(orgId, user);
+      failed ??= failure;
     }
 
     for (let i = 0; i < existingUsers.length; ++i) {
@@ -3214,6 +3177,67 @@ export class UserController {
       refused,
       refusedReason: refused.length > 0 ? seats.refusal.admin : undefined,
     };
+  }
+
+  /**
+   * What the delete handed to the heir comes back to the restored person, and the connectors service does the same for the
+   * graph on userAdded. Until all of it is written the account keeps what is to be given back (`purge.restoredAt`), so the
+   * next invite, resent invite or removal of the person runs this again. Returns the first error instead of throwing it.
+   */
+  private async finishRestore(
+    orgId: string,
+    { _id: userId, email, purge }: UserDto,
+  ): Promise<Error | undefined> {
+    if (!userId || !email) return undefined;
+    const restoredAt = purge?.restoredAt;
+    let failed: Error | undefined;
+    const report = (message: string, error: unknown): void => {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      this.logger.error(message, {
+        userId,
+        heirUserId: purge?.heirUserId,
+        projectIds: purge?.handedOverProjects,
+        error: failure.name,
+      });
+      failed ??= failure;
+    };
+    let returned: Partial<UserAddedEvent> = {};
+    try {
+      const returnedCollections = await giveBackProjects(orgId, userId, purge);
+      if (returnedCollections.length > 0 && purge?.heirUserId)
+        returned = { heirUserId: purge.heirUserId, returnedCollections };
+    } catch (error) {
+      report('Projects not given back to the restored user', error);
+      returned = { projectsToFollow: true };
+    }
+    try {
+      await this.eventService.start();
+      await this.eventService.publishEvent({
+        eventType: EventType.NewUserEvent,
+        timestamp: Date.now(),
+        payload: {
+          orgId,
+          userId,
+          email,
+          syncAction: SyncAction.Immediate,
+          restored: true,
+          ...returned,
+        },
+      });
+      if (!failed && restoredAt !== undefined)
+        await getUserRepository().setOpenRestore(
+          orgId,
+          userId,
+          restoredAt,
+          null,
+        );
+    } catch (error) {
+      report(
+        'Restored user not announced; what was handed over is not given back',
+        error,
+      );
+    }
+    return failed;
   }
 
   /**

@@ -709,6 +709,7 @@ class EntityEventService(BaseEventService):
                     self.graph_provider, self.app_container.config_service(), org_id, payload["userId"], user_key,
                     heir_user_id=payload.get("heirUserId"),
                     returned={c["id"]: c.get("heirRole") for c in payload.get("returnedCollections") or [] if c.get("id")},
+                    projects_to_follow=payload.get("projectsToFollow") is True,
                 )
                 if given:
                     self.logger.info("Restored user %s: %d item(s) given back by the heir", user_key, given)

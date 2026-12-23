@@ -98,6 +98,8 @@ export interface UserAddedEvent {
   /** With `restored`: who owned the projects that came back, and what they still are on each one's collection. */
   heirUserId?: string;
   returnedCollections?: ReturnedCollection[];
+  /** With `restored`: the projects could not be given back yet; another event names their collections once they are. */
+  projectsToFollow?: boolean;
 }
 
 /** The hidden collection of a project that came back to a restored person. */

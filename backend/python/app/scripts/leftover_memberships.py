@@ -16,11 +16,17 @@ only created it, holds it as owner or is a member of it without a role gets the 
 or none. A person without a role on a collection that is not in the file is listed and not changed: they may be a member
 of the project.
 
+Before that, a give-back that a restore did not finish is run again: a restored person whose hand-over record is still there
+gets back what the heir still holds unchanged, collections, agents, templates, skills and teams. They are listed under
+``not_given_back``. What it cannot find is an item whose record is gone, as when the person was removed again and passed to
+someone else before the first give-back was finished: it stays with the first heir.
+
 Each change is checked again inside the transaction that writes it, so a run can be repeated. Nothing starts this
 command by itself. A run stops after ``--limit`` changes; go on with the printed ``after``. A dry run goes on only past
 a whole collection: give it a limit above the most memberships one collection has. Output is one JSON object with ids
 and counts. Exit code 2 when it failed, also for an unknown organization; 3 when it did not look at everything, so
-nothing found says nothing about the rest: some collections of projects are not in the file, or there was no file
+nothing found says nothing about the rest: some restored people do not have everything back (``not_given_back``; a
+project's collection stays there until ``--projects`` gave it back and the command ran once more), some collections of projects are not in the file, or there was no file
 (``project_collections_not_checked``; one whose project was deleted stays there), some in the file were refused
 (``project_collections_refused``, with the reason under ``unclear``), or it stopped at the limit (``finished``).
 """
@@ -42,7 +48,11 @@ from app.services.cache.invalidation_hooks import (
     notify_principals_changed,
 )
 from app.services.graph_db.conditions import EdgeSpec
-from app.services.principal_lifecycle.user_handover import give_back_item
+from app.services.principal_lifecycle.user_handover import (
+    HANDOVER_DIRECTORY,
+    give_back_handover,
+    give_back_item,
+)
 from app.services.principal_lifecycle.user_transfer import from_elsewhere
 
 if TYPE_CHECKING:
@@ -111,7 +121,7 @@ async def kept_because(
     members of the project the collection belongs to are known and have their roles."""
     kb_id, creator = _key(kb), kb.get("createdBy")
     edge = await graph.get_edge(user_key, _USERS, kb_id, _APPS, _MEMBERSHIP, transaction, raise_on_error=True)
-    if not edge:
+    if edge is None:
         return "already_gone"
     if from_elsewhere(edge):
         return "from_elsewhere"
@@ -313,6 +323,34 @@ async def remove_leftover_memberships(
     return report(finished=True)
 
 
+async def finish_give_backs(
+    graph: IGraphDBProvider, config_service: ConfigurationService, org_id: str, *, apply: bool = False,
+) -> dict[str, Any]:
+    """Restored people whose items did not all come back: an active user whose hand-over record is still there. With
+    ``apply`` the give-back runs again; what the record says of a project's collection stays, ``--projects`` settles those."""
+    result: dict[str, Any] = {"not_given_back": [], "given_back": 0}
+    folder = f"{HANDOVER_DIRECTORY}{org_id}/"
+    for key in sorted(await config_service.list_keys_in_directory(folder)):
+        user_id = key.removeprefix(folder)
+        user = await _user_of(graph, org_id, user_id)
+        if not user or user.get("isActive") is not True:
+            continue  # still removed: the record waits for a restore or the purge
+        error = None
+        if apply:
+            try:
+                result["given_back"] += await give_back_handover(
+                    graph, config_service, org_id, user_id, _key(user), projects_to_follow=True,
+                )
+            except Exception as e:  # named in the output; the other people go on
+                error = type(e).__name__
+        record = await config_service.get_config(key, use_cache=False, raise_on_error=True)
+        items = record.get("items") or [] if isinstance(record, dict) else []
+        if items:
+            left = {"user": user_id, "items": [f"{i.get('c')}/{i.get('id')}" for i in items]}
+            result["not_given_back"].append({**left, "error": error} if error else left)
+    return result
+
+
 def _positive(raw: str) -> int:
     n = int(raw)
     if n < 1:
@@ -372,11 +410,18 @@ async def _main(argv: list[str]) -> int:
                 return EXIT_FAILED
             if args.apply:
                 await _clear_caches_of_other_services(graph, container.config_service(), logger)
+            # First, so that what comes back is no leftover below.
+            unfinished = await finish_give_backs(graph, container.config_service(), args.org, apply=args.apply)
             result = await remove_leftover_memberships(
                 graph, args.org, apply=args.apply, limit=args.limit, after=args.after, projects=projects,
-            )
+            ) | unfinished
         sys.stdout.write(json.dumps(result) + "\n")
         left = []
+        if count := len(result["not_given_back"]):
+            left.append(
+                f"NOT GIVEN BACK: {count} restored people do not have everything back. --apply gives it back; for a "
+                "project's collection use --projects, or invite the person again.\n",
+            )
         if count := len(result["project_collections_not_checked"]):
             left.append(
                 f"NOT CHECKED: {count} collection(s) of projects. Run project-collections.js for this organization, "

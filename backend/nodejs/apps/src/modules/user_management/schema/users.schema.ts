@@ -116,6 +116,7 @@ export const userSchema = new Schema<User>(
           default: undefined,
         },
         deleteData: { type: Boolean },
+        restoredAt: { type: Number },
         retriedAnswerAt: { type: Number },
       },
       default: undefined,

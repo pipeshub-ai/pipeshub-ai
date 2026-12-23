@@ -257,8 +257,9 @@ async function removeAsOrg(
 
 /**
  * A restore inside the grace window: the projects the delete handed to the heir come back while the heir still owns
- * them and they are live, and the heir is a member again of those they were a member of. `purge` is the removed
- * account's, read before the restore cleared it. Returns the collections of their files, for the restore's event.
+ * them and they are live, and the heir is a member again of those they were a member of. `purge` is the account's, as
+ * the restore left it. Returns the collections of their files, for the restore's event. One that stopped half-way can
+ * run again: what counts is who owns the projects now, not what this run moved.
  * shortcut: a project's update time also moves with chat activity, so it is not compared; a project the heir edited
  * comes back too. Record a content version on projects if that matters.
  */
@@ -271,20 +272,40 @@ export async function giveBackProjects(
   if (!purge?.heirUserId || ids.length === 0) return [];
   const heirUserId = purge.heirUserId;
   const projects = getProjectRepository();
-  const back = await projects.transferOwner(orgId, heirUserId, userId, ids);
-  for (const { projectId, role } of purge.heirProjectRoles ?? []) {
-    if (back.includes(projectId))
+  await projects.transferOwner(orgId, heirUserId, userId, ids);
+  const { heirProjectRoles, ...rest } = purge;
+  if (heirProjectRoles?.length) {
+    const owned = new Map(
+      (await ownedProjects(orgId, userId)).map((p) => [p._id, p]),
+    );
+    for (const { projectId, role } of heirProjectRoles) {
+      const project = owned.get(projectId);
+      // Put back once; what the heir is there by now stays.
+      if (
+        !project ||
+        !ids.includes(projectId) ||
+        memberKbRole(project, heirUserId)
+      )
+        continue;
       await projects.upsertMembers(
         projectId,
         [{ principalId: heirUserId, principalType: 'user', role }],
         userId,
       );
+    }
+    // From here on a member the owner removes is not put back by another run.
+    if (purge.restoredAt !== undefined)
+      await getUserRepository().setOpenRestore(
+        orgId,
+        userId,
+        purge.restoredAt,
+        rest,
+      );
   }
-  if (back.length === 0) return [];
   // Read after the members are back: their rows say what the heir still is there.
-  const linked = await projects.listWithLinkedKb(orgId, back);
+  const linked = await projects.listWithLinkedKb(orgId, ids);
   return linked.flatMap((p) =>
-    p.linkedKnowledgeBaseId
+    p.linkedKnowledgeBaseId && p.userId === userId
       ? [
           {
             id: p.linkedKnowledgeBaseId,

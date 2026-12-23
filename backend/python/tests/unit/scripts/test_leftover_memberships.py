@@ -14,10 +14,16 @@ from app.scripts import leftover_memberships
 from app.scripts.leftover_memberships import (
     ProjectsFileError,
     build_parser,
+    finish_give_backs,
     read_projects,
     remove_leftover_memberships,
 )
-from tests.unit.services.principal_lifecycle.support import FakeGraph
+from app.services.principal_lifecycle.user_handover import (
+    handover_key,
+    record_handover,
+)
+from app.services.principal_lifecycle.user_transfer import transfer_user_ownership
+from tests.unit.services.principal_lifecycle.support import FakeGraph, FakeKv
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -166,10 +172,11 @@ async def test_collections_of_projects_that_were_not_looked_at_are_named() -> No
         assert (result["collections_checked"], result["project_collections_not_checked"]) == (3, left)
 
 
-def _runs_on(g: FakeGraph, monkeypatch: pytest.MonkeyPatch) -> None:
+def _runs_on(g: FakeGraph, monkeypatch: pytest.MonkeyPatch, kv: FakeKv | None = None) -> None:
     g.disconnect = AsyncMock()  # type: ignore[attr-defined]
     container = MagicMock()
     container.graph_provider = AsyncMock(return_value=g)
+    container.config_service.return_value = kv or FakeKv({})
     monkeypatch.setattr(indexing.IndexingAppContainer, "init", MagicMock(return_value=container))
 
 
@@ -350,6 +357,62 @@ async def test_a_run_stops_at_its_limit_and_goes_on_after_the_printed_collection
     assert ([f["collection"] for f in first["found"]], first["after"], first["finished"]) == (["kb-1", "kb-2"], "kb-2", False)
     rest = await remove_leftover_memberships(g, ORG, limit=2, after=first["after"])  # type: ignore[arg-type]
     assert ([f["collection"] for f in rest["found"]], rest["finished"]) == (["kb-3"], True)
+
+
+async def _half_restored() -> tuple[FakeGraph, FakeKv]:
+    """``u1`` was removed and is active again, but nothing came back from ``admin1``."""
+    g, kv = _world(), FakeKv({})
+    g.docs["apps"]["kb-1"].update(name="Files", updatedAtTimestamp=3)
+    for user in ("uk", "hk"):
+        g.docs["users"][user]["isActive"] = True
+    del g.edges[("userAppRelation", "users", "hk", "apps", "kb-1")]
+
+    async def record(items: list[dict]) -> None:
+        await record_handover(g, kv, ORG, "u1", heir_user_id="admin1", heir_key="hk", items=items)
+
+    await transfer_user_ownership(g, ORG, user_key="uk", user_id="u1", heir_user_id="admin1", record=record)
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "admin1"
+    return g, kv
+
+
+async def test_an_ordinary_collection_that_never_came_back_is_listed_and_given_back_only_with_apply() -> None:
+    g, kv = await _half_restored()
+    edges = dict(g.edges)
+    listed = [{"user": "u1", "items": ["apps/kb-1"]}]
+    assert await finish_give_backs(g, kv, ORG) == {"not_given_back": listed, "given_back": 0}
+    assert g.edges == edges
+    assert await finish_give_backs(g, kv, ORG, apply=True) == {"not_given_back": [], "given_back": 1}
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "u1" and not _is_member(g)
+    assert g.edge("permission", "users", "hk", "apps", "kb-1") is None
+    assert await finish_give_backs(g, kv, ORG, apply=True) == {"not_given_back": [], "given_back": 0}
+
+
+@pytest.mark.parametrize("who", ["still removed", "of another organization", "recorded by another organization"])
+async def test_a_give_back_is_finished_only_for_an_active_person_of_the_organization(who: str) -> None:
+    g, kv = await _half_restored()
+    if who == "still removed":
+        g.docs["users"]["uk"]["isActive"] = False
+    elif who == "of another organization":
+        g.docs["users"]["uk"]["orgId"] = "org-2"
+    else:
+        kv.keys[handover_key("org-2", "u1")] = kv.keys.pop(handover_key(ORG, "u1"))
+    records, edges = dict(kv.keys), dict(g.edges)
+    assert await finish_give_backs(g, kv, ORG, apply=True) == {"not_given_back": [], "given_back": 0}
+    assert kv.keys == records and g.edges == edges and g.docs["apps"]["kb-1"]["createdBy"] == "admin1"
+
+
+async def test_one_person_whose_give_back_fails_is_named_and_the_run_does_not_end_as_a_finished_one(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    g, kv = await _half_restored()
+    g.put("organizations", ORG)
+    monkeypatch.setattr(leftover_memberships, "_clear_caches_of_other_services", AsyncMock())
+    g.update_node_fields_if_match = AsyncMock(side_effect=ConnectionError("down"))  # type: ignore[method-assign]
+    _runs_on(g, monkeypatch, kv)
+    assert await leftover_memberships._main(["--org", ORG, "--apply"]) == 3
+    out, err = capsys.readouterr()
+    assert json.loads(out)["not_given_back"] == [{"user": "u1", "items": ["apps/kb-1"], "error": "ConnectionError"}]
+    assert err.startswith("NOT GIVEN BACK: 1 ")
 
 
 def test_it_names_one_organization_and_is_a_dry_run_unless_told() -> None:

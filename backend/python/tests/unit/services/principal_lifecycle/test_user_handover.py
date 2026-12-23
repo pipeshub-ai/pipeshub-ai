@@ -292,6 +292,93 @@ async def test_a_give_back_that_failed_is_finished_by_the_next_delivery(monkeypa
     assert await _back(g, kv) == 0  # delivered once more
 
 
+def _changing(g: FakeGraph, key: str, times: int, change: Callable[[dict], object]) -> None:
+    """``key`` is changed just before the write that gives it back, the first ``times`` times."""
+    whole, left = g.update_node_fields_if_match, times
+
+    async def changed_first(written: str, collection: str, *args: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        nonlocal left
+        if written == key and left:
+            left -= 1
+            change(g.docs[collection][key])
+        return await whole(written, collection, *args, **kwargs)
+
+    g.update_node_fields_if_match = changed_first  # type: ignore[method-assign]
+
+
+def _saved(doc: dict) -> None:
+    doc["updatedAtTimestamp"] += 1
+
+
+async def test_a_collection_saved_while_it_is_given_back_comes_back_in_the_same_delivery() -> None:
+    """Through the real functions, from the hand-over to the last write: nothing of them is replaced."""
+    g, kv = _with_skill(_world()), FakeKv({})
+    await _delete(g, kv)
+    _changing(g, "kb-1", 2, _saved)
+    assert await _back(g, kv) == 7
+    assert (_role(g, "uk", "kb-1"), _member(g, "uk"), _role(g, "hk", "kb-1"), _member(g, "hk")) == ("OWNER", True, None, False)
+    assert KEY not in kv.keys
+
+
+async def test_an_agent_the_heir_edits_while_it_is_given_back_stays_theirs() -> None:
+    g, kv = _world(), FakeKv({})
+    await _delete(g, kv)
+    _changing(g, "ag-1", 1, _saved)
+    assert await _back(g, kv) == 5
+    assert g.docs["agentInstances"]["ag-1"]["createdBy"] == "hk" and KEY not in kv.keys
+
+
+async def test_an_item_that_keeps_changing_holds_up_no_other_and_is_reported_once_by_id(caplog: pytest.LogCaptureFixture) -> None:
+    g, kv = _with_skill(_world()), FakeKv({})
+    g.docs["apps"]["kb-1"]["name"] = "Secret name"
+    await _delete(g, kv)
+    _changing(g, "kb-1", 3, _saved)
+    with pytest.raises(user_handover.ItemChanged):
+        await _back(g, kv)
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "admin1" and KEY in kv.keys
+    assert g.docs["apps"]["kb-private"]["createdBy"] == "u1" and g.docs["agentSkills"]["org-1_mine"]["createdBy"] == "uk"
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert [(r.target_user_id, r.items) for r in errors] == [("u1", ["apps/kb-1"])]  # type: ignore[attr-defined]
+    assert "Secret name" not in caplog.text
+
+    assert await _back(g, kv) == 1  # the next delivery
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "u1" and not _member(g, "hk") and KEY not in kv.keys
+
+
+async def test_a_project_collection_that_keeps_changing_holds_up_no_other() -> None:
+    g, kv = _with_project(_world(), "admin1"), FakeKv({})
+    g.put("apps", "kb-q", **{k: v for k, v in g.docs["apps"]["kb-p"].items() if k != "_key"})
+    g.link("permission", "users", "hk", "apps", "kb-q", role="OWNER")
+    g.link("userAppRelation", "users", "hk", "apps", "kb-q")
+    _changing(g, "kb-p", 3, _saved)
+    returned = {"kb-p": None, "kb-q": None}
+    with pytest.raises(user_handover.ItemChanged):
+        await give_back_handover(g, kv, ORG, "u1", "uk", heir_user_id="admin1", returned=returned)
+    assert _role(g, "hk", "kb-q") is None and _role(g, "uk", "kb-q") == "OWNER"
+    assert await give_back_handover(g, kv, ORG, "u1", "uk", heir_user_id="admin1", returned=returned) == 1
+    assert _role(g, "hk", "kb-p") is None and not _member(g, "hk", "kb-p")
+
+
+@pytest.mark.parametrize("before", [None, "READER"])
+async def test_a_project_that_follows_later_ends_as_one_that_came_at_once(before: str | None) -> None:
+    ends = []
+    for late in (True, False):
+        g, kv = _world(), FakeKv({})
+        g.docs["apps"]["kb-1"].update(isHidden=True, name="project:p")
+        if before:
+            g.link("permission", "users", "hk", "apps", "kb-1", role=before)
+        await _delete(g, kv)
+        if late:
+            assert await give_back_handover(g, kv, ORG, "u1", "uk", projects_to_follow=True) == 5
+            assert g.docs["apps"]["kb-1"]["createdBy"] == "admin1" and g.docs["apps"]["kb-private"]["createdBy"] == "u1"
+            assert [i["id"] for i in kv.keys[KEY]["items"]] == ["kb-1"]  # type: ignore[index]
+        await give_back_handover(g, kv, ORG, "u1", "uk", heir_user_id="admin1", returned={"kb-1": "WRITER"})
+        assert KEY not in kv.keys
+        kb = g.docs["apps"]["kb-1"]
+        ends.append((kb["createdBy"], kb["name"], _role(g, "uk", "kb-1"), _role(g, "hk", "kb-1"), _member(g, "hk")))
+    assert ends[0] == ends[1] == ("u1", "project:p", "OWNER", before or "WRITER", False)
+
+
 @pytest.mark.parametrize("beside", [None, "own", "team", "org"])
 async def test_a_record_that_does_not_say_what_the_heir_had_takes_the_membership_and_no_permission(beside: str | None) -> None:
     g, kv = _world(), FakeKv({})

@@ -3305,6 +3305,43 @@ describe('UserController', () => {
       });
     }
 
+    describe('of a person whose restore is not finished', () => {
+      const heir = '65a0000000000000000000b1';
+      let order: string[];
+
+      beforeEach(() => {
+        order = [];
+        mockUser.purge = { heirUserId: heir, handedOverProjects: ['p1'], restoredAt: 7 };
+        sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
+        sinon.stub(Users, 'updateOne').resolves({} as any);
+        mockEventService.publishEvent.callsFake(async (event: { eventType: string }) => void order.push(event.eventType));
+        setProjectRepository({
+          transferOwner: async (_o: string, from: string, to: string) => {
+            order.push(from === heir && to === userId ? 'back' : 'away');
+            return [];
+          },
+          list: sinon.stub().resolves({ rows: [], total: 0 }),
+          listWithLinkedKb: sinon.stub().resolves([]),
+        } as never);
+      });
+
+      it('gives everything back first, then hands it over', async () => {
+        await deleting(null).deleteUser(req, res, next);
+        expect(next.called).to.be.false;
+        expect(order).to.deep.equal(['back', 'userAdded', 'away', 'userDeleted']);
+      });
+
+      it('fails, to be tried again, when that cannot be given back', async () => {
+        mockEventService.publishEvent.callsFake(async () => {
+          throw new Error('outbox down');
+        });
+        await deleting(null).deleteUser(req, res, next);
+        expect((next.firstCall.args[0] as Error).message).to.equal('outbox down');
+        expect(order).to.deep.equal(['back']);
+        expect(removal.called).to.be.false;
+      });
+    });
+
     it('revokes the project KB grants and erases the personal instances before the groups and memberships go', async () => {
       const revoke = sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
       const personalInstances = { eraseUser: sinon.stub().resolves(0), eraseOrg: sinon.stub() };
@@ -4189,7 +4226,7 @@ describe('UserController', () => {
       sinon.stub(UserGroups, 'updateOne').resolves({} as any);
       setProjectRepository({
         transferOwner: sinon.stub().resolves(['p1']),
-        listWithLinkedKb: sinon.stub().resolves([{ _id: 'p1', linkedKnowledgeBaseId: 'kb1', members: [] }]),
+        listWithLinkedKb: sinon.stub().resolves([{ _id: 'p1', userId: 'du1', linkedKnowledgeBaseId: 'kb1', members: [] }]),
       } as never);
       mockMailService.sendMail.resolves({ statusCode: 200, data: 'sent' });
 
@@ -4203,6 +4240,14 @@ describe('UserController', () => {
     });
 
     describe('two people restored at once', () => {
+      let clear: sinon.SinonStub;
+      // Whose restore is finished: nothing is left to give back.
+      const finished = () =>
+        clear.getCalls().map((call: sinon.SinonSpyCall) => {
+          expect(call.args[0]).to.include({ orgId: req.user.orgId, isDeleted: false, 'purge.restoredAt': 7 });
+          expect(call.args[1]).to.deep.equal({ $unset: { purge: '' } });
+          return call.args[0]._id;
+        });
       const heir = '65a0000000000000000000b1';
       const back = (project: string) => ({ heirUserId: heir, returnedCollections: [{ id: `kb-${project}`, heirRole: null }] });
       // Ids only: no address and no message, which could hold one.
@@ -4217,8 +4262,9 @@ describe('UserController', () => {
         req.body = { emails: ['one@test.com', 'two@test.com'], groupIds: [] };
         stubActorAsOrgAdmin();
         sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
+        clear = sinon.stub(Users, 'updateOne').resolves({} as any);
         const removed = ['one', 'two'].map((n) => ({
-          _id: n, email: `${n}@test.com`, isDeleted: true, purge: { heirUserId: heir, handedOverProjects: [n] },
+          _id: n, email: `${n}@test.com`, isDeleted: true, purge: { heirUserId: heir, handedOverProjects: [n], restoredAt: 7 },
         }));
         sinon.stub(Users, 'find')
           .onFirstCall().resolves(removed as any)
@@ -4234,7 +4280,7 @@ describe('UserController', () => {
       const projects = (transferOwner: (o: string, f: string, t: string, ids: string[]) => Promise<string[]>) =>
         setProjectRepository({
           transferOwner,
-          listWithLinkedKb: async (_o: string, ids: string[]) => ids.map((id) => ({ _id: id, linkedKnowledgeBaseId: `kb-${id}`, members: [] })),
+          listWithLinkedKb: async (_o: string, ids: string[]) => ids.map((id) => ({ _id: id, userId: id, linkedKnowledgeBaseId: `kb-${id}`, members: [] })),
         } as never);
 
       it('both give-backs are announced though the sign-in methods cannot be read', async () => {
@@ -4246,6 +4292,7 @@ describe('UserController', () => {
         expect(next.firstCall.args[0].message).to.equal('Error fetching auth methods');
         expect(payloads().one).to.deep.include({ restored: true, ...back('one') });
         expect(payloads().two).to.deep.include({ restored: true, ...back('two') });
+        expect(finished()).to.deep.equal(['one', 'two']);
       });
 
       it('one person whose projects cannot be given back is announced too, keeps nobody else back, and is reported', async () => {
@@ -4257,7 +4304,8 @@ describe('UserController', () => {
         await controller.addManyUsers(req, res, next);
 
         expect(mockEventService.publishEvent.callCount).to.equal(2);
-        expect(payloads().one).to.include({ restored: true });
+        expect(payloads().one).to.include({ restored: true, projectsToFollow: true });
+        expect(finished()).to.deep.equal(['two']);
         expect(payloads().one).to.not.have.property('returnedCollections');
         expect(payloads().two).to.deep.include({ restored: true, ...back('two') });
         expect(next.firstCall.args[0].message).to.equal('store down');
@@ -4271,8 +4319,55 @@ describe('UserController', () => {
         await controller.addManyUsers(req, res, next);
 
         expect(payloads().two).to.deep.include({ restored: true, ...back('two') });
+        expect(finished()).to.deep.equal(['two']);
         expect(next.firstCall.args[0].message).to.equal('outbox down');
         expect(logged()).to.deep.equal([{ userId: 'one', heirUserId: heir, projectIds: ['one'], error: 'Error' }]);
+      });
+    });
+
+    describe('a restore an earlier request could not finish', () => {
+      const id = '507f1f77bcf86cd799439011';
+      const heir = '65a0000000000000000000b1';
+      const open = {
+        _id: id, email: 'back@test.com', fullName: 'Back', isDeleted: false, hasLoggedIn: false, role: 'member',
+        purge: { heirUserId: heir, handedOverProjects: ['p1'], restoredAt: 7 },
+      };
+      let clear: sinon.SinonStub;
+
+      beforeEach(() => {
+        sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
+        clear = sinon.stub(Users, 'updateOne').resolves({} as any);
+        setProjectRepository({
+          transferOwner: sinon.stub().resolves([]), // the earlier request moved it
+          listWithLinkedKb: sinon.stub().resolves([{ _id: 'p1', userId: id, linkedKnowledgeBaseId: 'kb1', members: [] }]),
+        } as never);
+        mockMailService.sendMail.resolves({ statusCode: 200, data: 'sent' });
+      });
+
+      const expectFinished = () => {
+        expect(mockEventService.publishEvent.firstCall.args[0].payload).to.deep.include({
+          userId: id, restored: true, heirUserId: heir, returnedCollections: [{ id: 'kb1', heirRole: null }],
+        });
+        expect(clear.firstCall.args[0]).to.include({ _id: id, 'purge.restoredAt': 7 });
+        expect(clear.firstCall.args[1]).to.deep.equal({ $unset: { purge: '' } });
+      };
+
+      for (const hasLoggedIn of [false, true]) {
+        it(`is finished by the next invite of the person, ${hasLoggedIn ? 'signed in since' : 'who did not sign in yet'}`, async () => {
+          req.body = { emails: [open.email], groupIds: [] };
+          stubActorAsOrgAdmin();
+          sinon.stub(Users, 'find').resolves([{ ...open, hasLoggedIn }] as any);
+          await controller.addManyUsers(req, res, next);
+          expect(mockEventService.publishEvent.callCount).to.equal(1);
+          expectFinished();
+        });
+      }
+
+      it('is finished when their invite is sent again', async () => {
+        req.params.id = id;
+        sinon.stub(Users, 'findOne').resolves(open as any);
+        await controller.resendInvite(req, res, next);
+        expectFinished();
       });
     });
 
