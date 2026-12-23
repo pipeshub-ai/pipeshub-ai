@@ -756,3 +756,53 @@ async def test_an_rv_write_that_failed_otherwise_is_not_sent_again() -> None:
     with pytest.raises(RuntimeError):
         await projector.run_connector(ORG, CONN)
     assert graph.rv == {}
+
+
+KB = "kb-1"
+
+
+@pytest.mark.parametrize("bump", [True, False])
+async def test_a_record_moved_to_another_connector_moves_its_document_and_the_new_connector_does_not_reset_again(
+        bump: bool) -> None:
+    graph, writer, _, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    await projector.run_connector(ORG, KB)  # no records yet: a watermark and no document
+    graph.put("r1", CONN, bump=bump, connectorId=KB)
+    await projector.run_connector(ORG, KB)
+    await projector.run_connector(ORG, CONN)
+    assert (await _docs(writer, "r1"))["r1"]["connectorId"] == KB
+    assert await writer.holds_any(ORG, KB) and not await writer.holds_any(ORG, CONN)
+    again = await projector.run_connector(ORG, KB)
+    assert again.mode == "feed"
+
+
+async def test_a_page_leaves_a_record_that_moved_to_another_connector_to_that_connector() -> None:
+    graph, writer, _, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    graph.put("r1", CONN, **_claims("b"))
+    read = graph.get_nodes_by_field_in
+
+    async def moved_meanwhile(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        graph.put("r1", CONN, bump=False, connectorId=KB)  # after the page read its keys, at the same attrRev
+        graph.get_nodes_by_field_in = read
+        return await read(*args, **kwargs)
+
+    graph.get_nodes_by_field_in = moved_meanwhile
+    report = await projector.run_connector(ORG, CONN)
+    assert report.written == 0 and report.moved == 1
+    assert f"{TEAM.key}=a" in (await _docs(writer, "r1"))["r1"]["attr_kw"]
+    await projector.run_connector(ORG, KB)
+    stored = (await _docs(writer, "r1"))["r1"]
+    assert stored["connectorId"] == KB and f"{TEAM.key}=b" in stored["attr_kw"]
+
+
+async def test_an_app_deleted_on_its_own_purges_its_documents() -> None:
+    graph, writer, state, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    graph.delete_app(CONN)
+    await projector.run_deletions(ORG)
+    assert writer.purges == [CONN] and await writer.read(ORG, ["r1"]) == {}
+    assert await state.load(ORG, CONN, STORE) is None

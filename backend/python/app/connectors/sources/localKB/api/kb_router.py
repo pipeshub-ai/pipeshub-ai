@@ -33,6 +33,7 @@ from app.connectors.sources.localKB.api.models import (
     CreatePermissionsResponse,
     DeleteRecordResponse,
     ErrorResponse,
+    KnowledgeBaseDeletedResponse,
     KnowledgeBaseResponse,
     ListKnowledgeBaseResponse,
     ListPermissionsResponse,
@@ -428,7 +429,7 @@ async def update_knowledge_base(
 
 @kb_router.delete(
     "/{kb_id}",
-    response_model=SuccessResponse,
+    response_model=KnowledgeBaseDeletedResponse,
     responses={
         403: {"model": ErrorResponse},
         404: {"model": ErrorResponse}
@@ -482,7 +483,12 @@ async def delete_knowledge_base(
             except Exception as e:
                 logger.error(f"❌ Failed to publish deletion events: {str(e)}")
 
-        return SuccessResponse(message="Knowledge base deleted successfully")
+        return KnowledgeBaseDeletedResponse(
+            message="Knowledge base deleted successfully",
+            notifyUsers=result.get("notifyUsers") or [],
+            notifyTeams=result.get("notifyTeams") or [],
+            name=result.get("name"),
+        )
 
     except HTTPException as he:
         raise he
@@ -1337,14 +1343,18 @@ async def update_record(
         logger = container.logger()
         body = await read_json_object(request)
         user_id = request.state.user.get("userId")
+        check_only = body.get("checkOnly") is True
         result = await kb_service.update_record(
             user_id=user_id,
             record_id=record_id,
             updates=body.get("updates"),
             file_metadata=body.get("fileMetadata"),
+            **({"check_only": True} if check_only else {}),
         )
         if not result or result.get("success") is False:
             _raise_refusal(result)
+        if check_only:
+            return JSONResponse({"success": True})
 
         # Publish update event
         event_data = result.get("eventData")

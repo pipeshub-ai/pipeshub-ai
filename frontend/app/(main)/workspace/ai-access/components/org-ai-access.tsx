@@ -7,7 +7,7 @@ import { Box, Flex, Heading, Text } from '@radix-ui/themes';
 import { BetaBadge } from '@/app/components/ui/beta-badge';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { AiAccessControls, AiAccessEnginesExtras, AiAccessExtras } from '@/config';
-import { SettingsSection } from '../../components/settings-section';
+import { SettingsPageContainer } from '../../components/settings-page-container';
 import { OrgCodingEngine } from './org-coding-engine';
 
 /** The org's AI settings: its default coding engine, then any settings cards bound after it. Admins only. */
@@ -25,7 +25,7 @@ export function OrgAiAccess() {
 
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
-      <Box style={{ padding: '64px var(--workspace-gutter, 100px)', paddingBottom: 80, maxWidth: 1100 }}>
+      <SettingsPageContainer>
         <Box style={{ marginBottom: 'var(--space-6)' }}>
           <Flex align="center" gap="2">
             <Heading as="h1" size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
@@ -38,14 +38,12 @@ export function OrgAiAccess() {
           </Text>
         </Box>
         <Flex direction="column" gap="5">
-          <SettingsSection title={t('aiAccounts.codingEngine.title')} description={t('aiAccounts.codingEngine.orgDescription')}>
-            <OrgCodingEngine />
-          </SettingsSection>
+          <OrgCodingEngine />
           <AiAccessControls />
           <AiAccessEnginesExtras />
           <AiAccessExtras />
         </Flex>
-      </Box>
+      </SettingsPageContainer>
     </Box>
   );
 }

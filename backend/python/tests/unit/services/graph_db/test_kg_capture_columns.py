@@ -1,6 +1,6 @@
 """Every column of graph.nodes is classified as read or not read by the kg and stats capture triggers.
 
-The kg capture returns at once from an update that changes no key and no document (kg_0038): that is right only while the triggers read
+The kg capture returns at once from an update that changes no key and no document (kg_0039): that is right only while the triggers read
 nothing of a row but its key columns and ``doc``. A new column of graph.nodes fails here until it is classified, and a column classified as
 not read fails here once a trigger names it.
 """
@@ -22,8 +22,8 @@ def _columns() -> set[str]:
 
 
 def _capture() -> str:
-    """kg.log_graph_change as kg_0038 leaves it."""
-    source = (DB / "versions" / "kg" / "0038_capture_skips_unchanged_documents.sql").read_text()
+    """kg.log_graph_change as kg_0039 leaves it."""
+    source = (DB / "versions" / "kg" / "0039_capture_skips_unchanged_documents.sql").read_text()
     return re.search(r"CREATE OR REPLACE FUNCTION kg\.log_graph_change\(\).*?END \$fn\$;", source, re.S).group(0)
 
 
@@ -50,7 +50,7 @@ def test_the_capture_triggers_on_graph_nodes_are_the_ones_classified() -> None:
 def test_no_capture_trigger_reads_a_column_classified_as_not_read() -> None:
     for name, body in _capture_bodies().items():
         for column in NOT_READ:
-            assert not re.search(rf"\b{column}\b", body), f"{name} reads {column}: classify it as read and change kg_0038's early exit"
+            assert not re.search(rf"\b{column}\b", body), f"{name} reads {column}: classify it as read and change kg_0039's early exit"
 
 
 def test_the_early_exit_compares_every_column_the_capture_reads() -> None:

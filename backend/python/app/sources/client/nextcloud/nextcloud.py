@@ -20,6 +20,8 @@ from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.http.http_resilient_transport import ResilientHTTPTransport
 from app.sources.client.iclient import IClient
 from app.sources.client.resilience import ResiliencePolicy
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 from app.utils.url_fetcher import (
     PRIVATE_ADDRESS_SWITCH_ENV,
     FetchError,
@@ -316,7 +318,7 @@ class NextcloudClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build Nextcloud client from services: {str(e)}")
+            logger.error(f"Failed to build Nextcloud client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -325,6 +327,8 @@ class NextcloudClient(IClient):
         try:
             config = await config_service.get_config("/services/connectors/nextcloud/config")
             return config or {}
+        except SecretUnavailable:
+            raise
         except Exception as e:
-            logger.error(f"Failed to get Nextcloud connector config: {e}")
+            logger.error(f"Failed to get Nextcloud connector config: {error_text(e)}")
             return {}

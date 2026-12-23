@@ -17,6 +17,7 @@ import {
   Button,
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { BetaBadge } from '@/app/components/ui/beta-badge';
 import {
   ConfirmationDialog,
@@ -31,13 +32,15 @@ import { RESPONSE_LANGUAGES } from './response-languages';
 
 // Radix Select items cannot have an empty value, so "no language set" travels as this.
 const NO_LANGUAGE = '__none__';
-import { LabsApi, bytesToMb, isLabsChanged, type AvailableFlag } from './api';
+import { LabsApi, MAX_FILE_SIZE_LIMIT_MB, bytesToMb, isLabsChanged, mbToBytes, type AvailableFlag } from './api';
 import { isBetaFlag } from './beta';
 import { LABS_SETTINGS_CHANGED } from '../components/durable-default-notice';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { VectorStoreActions } from '../connectors/components/vector-store-actions';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { StoredSettingsBanner, StoredSettingsReplacingNote } from '@/app/components/stored-settings-banner';
+import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import { LabsExtras } from '@/config';
 
 // ========================================
@@ -132,6 +135,11 @@ function FeatureFlagRow({
             {description}
           </Text>
         )}
+        {flag.unavailableReason ? (
+          <Text size="1" style={{ color: 'var(--slate-12)', display: 'block', marginTop: 2, lineHeight: '16px' }}>
+            {flag.unavailableReason}
+          </Text>
+        ) : null}
       </Box>
       <Flex align="center" justify="end" gap="3" wrap="wrap" style={{ flexShrink: 0, maxWidth: '50%' }}>
         {changed && onReset ? (
@@ -149,8 +157,9 @@ function FeatureFlagRow({
         <Switch
           checked={checked}
           onCheckedChange={onCheckedChange}
+          disabled={!!flag.unavailableReason}
           aria-label={label}
-          style={{ cursor: 'pointer' }}
+          style={{ cursor: flag.unavailableReason ? 'not-allowed' : 'pointer' }}
           size="1"
         />
       </Flex>
@@ -232,7 +241,7 @@ function AdvancedFlagsAccordion({
           />
         </Flex>
       </button>
-      {open && (
+      <Fold open={open}>
         <Flex
           direction="column"
           gap="5"
@@ -244,7 +253,7 @@ function AdvancedFlagsAccordion({
         >
           {flags.map(renderRow)}
         </Flex>
-      )}
+      </Fold>
     </Flex>
   );
 }
@@ -310,6 +319,9 @@ export default function LabsPage() {
   const setDiscardDialogOpen = useLabsStore((s) => s.setDiscardDialogOpen);
   const setLoading = useLabsStore((s) => s.setLoading);
   const isDirty = useLabsStore((s) => s.isDirty);
+  // Settings that cannot be read are one note; the admin's way out is to save the form again as a replacement.
+  const [settingsError, setSettingsError] = useState<StoredSettingsErrorKind | null>(null);
+  const [replacing, setReplacing] = useState(false);
   const conflicts = useLabsStore((s) => s.conflicts);
   const savedFileUploadBytes = useLabsStore((s) => s.savedFileUploadBytes);
   const rebaseOnServer = useLabsStore((s) => s.rebaseOnServer);
@@ -319,9 +331,9 @@ export default function LabsPage() {
     <FeatureFlagRow
       key={flag.key}
       flag={flag}
-      checked={!!form.featureFlags[flag.key]}
+      checked={!flag.unavailableReason && !!form.featureFlags[flag.key]}
       onCheckedChange={(val) => setFlagValue(flag.key, val)}
-      changed={flag.key in overrides && !form.resets.includes(flag.key)}
+      changed={!flag.unavailableReason && flag.key in overrides && !form.resets.includes(flag.key)}
       conflict={conflicts.includes(flag.key)}
       onReset={() => resetFlag(flag.key)}
     />
@@ -354,20 +366,27 @@ export default function LabsPage() {
     let cancelled = false;
     const fetchConfig = async () => {
       try {
+        const settingsRead = LabsApi.getSettings();
+        // Claimed as it fails, so the note below is the only place that says so.
+        settingsRead.catch(claimStoredSettingsError);
         const [settingsResult, flagsResult] = await Promise.allSettled([
-          LabsApi.getSettings(),
+          settingsRead,
           LabsApi.getAvailableFlags(),
         ]);
         if (cancelled) return;
-        if (settingsResult.status === 'rejected') throw settingsResult.reason;
+        // Settings that cannot be read are shown in place, with their recovery; any other failure is the page's load error.
+        const storedError =
+          settingsResult.status === 'rejected' ? claimStoredSettingsError(settingsResult.reason) : null;
+        if (settingsResult.status === 'rejected' && !storedError) throw settingsResult.reason;
         if (flagsResult.status === 'rejected') throw flagsResult.reason;
-        const settings = settingsResult.value;
+        setSettingsError(storedError);
+        const settings = settingsResult.status === 'fulfilled' ? settingsResult.value : null;
         const flags = flagsResult.value;
         setLoadFailed(false);
 
         // Merge server-provided flag values with descriptor defaults so every
         // available flag has an effective boolean value in the form.
-        const serverFlags = settings.featureFlags ?? {};
+        const serverFlags = settings?.featureFlags ?? {};
         const featureFlags: Record<string, boolean> = {};
         for (const def of flags) {
           featureFlags[def.key] =
@@ -378,14 +397,14 @@ export default function LabsPage() {
 
         setForm(
           {
-            fileSizeLimitMb: bytesToMb(settings.fileUploadMaxSizeBytes),
+            fileSizeLimitMb: settings ? bytesToMb(settings.fileUploadMaxSizeBytes) : '',
             featureFlags,
             resets: [],
-            responseLanguage: settings.responseLanguage ?? '',
+            responseLanguage: settings?.responseLanguage ?? '',
           },
           flags,
-          settings.featureFlagOverrides ?? {},
-          settings.fileUploadMaxSizeBytes ?? null,
+          settings?.featureFlagOverrides ?? {},
+          settings?.fileUploadMaxSizeBytes ?? null,
         );
       } catch {
         if (cancelled) return;
@@ -403,16 +422,20 @@ export default function LabsPage() {
   const validate = useCallback((): boolean => {
     const newErrors: { fileSizeLimitMb?: string } = {};
     const limit = form.fileSizeLimitMb;
-    if (limit === '' || limit === undefined) {
+    if (!replacing && limit === savedForm.fileSizeLimitMb) {
+      // Not part of this save, so a stored limit this form would refuse cannot block the other settings.
+    } else if (limit === '' || limit === undefined) {
       newErrors.fileSizeLimitMb = t('workspace.labs.errors.fileSizeRequired');
-    } else if (Number(limit) > 1000) {
+    } else if (!Number.isInteger(limit)) {
+      newErrors.fileSizeLimitMb = t('workspace.labs.errors.fileSizeWhole');
+    } else if (limit > MAX_FILE_SIZE_LIMIT_MB) {
       newErrors.fileSizeLimitMb = t('workspace.labs.errors.fileSizeMax');
-    } else if (Number(limit) <= 0) {
+    } else if (limit <= 0) {
       newErrors.fileSizeLimitMb = t('workspace.labs.errors.fileSizeMin');
     }
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
-  }, [form.fileSizeLimitMb, setErrors]);
+  }, [form.fileSizeLimitMb, savedForm.fileSizeLimitMb, replacing, setErrors, t]);
 
   // ── Save ───────────────────────────────────────────────────
   const handleSaveRef = useRef<() => Promise<void>>(async () => {});
@@ -420,30 +443,26 @@ export default function LabsPage() {
   const handleSave = useCallback(async () => {
     if (!validate()) return;
 
-    const fileSizeDirty = form.fileSizeLimitMb !== savedForm.fileSizeLimitMb;
-    const languageDirty = form.responseLanguage !== savedForm.responseLanguage;
-
     try {
-      // Only what the admin changed: a flag nobody touched keeps following its release default (UX1).
-      const warnings = await LabsApi.saveSettings(labsChanges(form, savedForm, availableFlags, savedFileUploadBytes));
+      // Only what the admin changed: a flag nobody touched keeps following its release default (UX1). A replacement has
+      // no stored settings to keep, so it sends every setting the form shows.
+      const warnings = await LabsApi.saveSettings(
+        replacing
+          ? {
+              fileUploadMaxSizeBytes: mbToBytes(Number(form.fileSizeLimitMb)),
+              featureFlags: form.featureFlags,
+              responseLanguage: form.responseLanguage,
+            }
+          : labsChanges(form, savedForm, availableFlags, savedFileUploadBytes),
+        replacing,
+      );
 
       markSaved();
+      setSettingsError(null);
+      setReplacing(false);
       refreshGlobalFlags();
 
-      if (fileSizeDirty) {
-        addToast({
-          variant: 'success',
-          title: t('workspace.labs.toasts.saveSuccess'),
-          description: t('workspace.labs.toasts.saveSuccessDescription'),
-        });
-      }
-      if (languageDirty) {
-        addToast({
-          variant: 'success',
-          title: t('workspace.labs.toasts.languageSaveSuccess'),
-          description: t('workspace.labs.toasts.languageSaveSuccessDescription'),
-        });
-      }
+      addToast({ variant: 'success', title: t('workspace.labs.toasts.saveSuccess') });
       // Last, so it replaces the success toast (one shows at a time), and as one toast so no warning replaces another.
       if (warnings?.length > 0) {
         addToast({
@@ -475,7 +494,7 @@ export default function LabsPage() {
         },
       });
     }
-  }, [form, savedForm, availableFlags, savedFileUploadBytes, validate, markSaved, refreshGlobalFlags, addToast, rebaseOnServer]);
+  }, [form, savedForm, availableFlags, savedFileUploadBytes, validate, markSaved, refreshGlobalFlags, addToast, rebaseOnServer, replacing]);
 
   handleSaveRef.current = handleSave;
 
@@ -505,7 +524,8 @@ export default function LabsPage() {
       setFileSizeLimitMb('');
       return;
     }
-    const num = parseInt(raw, 10);
+    // Number, not parseInt: 1.7 is refused on save instead of being stored as 1.
+    const num = Number(raw);
     if (!isNaN(num)) {
       setFileSizeLimitMb(num);
     }
@@ -524,7 +544,7 @@ export default function LabsPage() {
         <Text size="2" role="alert" style={{ color: 'var(--slate-11)' }}>
           {t('workspace.labs.loadError')}
         </Text>
-        <Button variant="soft" onClick={() => {
+        <Button variant="soft" color="gray" onClick={() => {
           setLoading(true);
           setReloads((n) => n + 1);
         }}>
@@ -548,142 +568,162 @@ export default function LabsPage() {
           </Text>
         </Box>
 
-        {conflicts.length > 0 ? (
-          <Box role="alert" data-testid="labs-conflict" style={{ marginBottom: 'var(--space-5)' }}>
-            <InfoCallout>{t('workspace.labs.conflict.message')}</InfoCallout>
+        {settingsError && !replacing && (
+          <Box style={{ marginBottom: 'var(--space-5)' }}>
+            <StoredSettingsBanner
+              kind={settingsError}
+              onReplace={() => setReplacing(true)}
+              actionHintKey="storedSettings.replaceHintNoSecrets"
+            />
           </Box>
-        ) : null}
-
-        {/* ── File Upload Limit Section ── */}
-        <Box style={{ marginBottom: 'var(--space-5)' }}>
-          <Flex direction="column" gap="3">
-            <SettingsSection>
-              <Flex align="center" justify="between" style={{ width: '100%' }}>
-                {/* Label + description */}
-                <Box style={{ flex: 1 }}>
-                  <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-                    {t('workspace.labs.fileUploadLimit')}
-                  </Text>
-                  <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, lineHeight: '16px', fontWeight: 300 }}>
-                    {t('workspace.labs.fileUploadLimitDescription')}
-                  </Text>
-                </Box>
-                {/* Input — fixed 158px, right-aligned */}
-                <Flex direction="column" gap="1" style={{ width: 158, flexShrink: 0 }}>
-                  <TextField.Root
-                    type="number"
-                    placeholder={t('workspace.labs.fileUploadLimitPlaceholder')}
-                    value={form.fileSizeLimitMb === '' ? '' : String(form.fileSizeLimitMb)}
-                    onChange={handleFileSizeLimitChange}
-                    color={errors.fileSizeLimitMb ? 'red' : undefined}
-                    min={1}
-                    max={1000}
-                  >
-                    <TextField.Slot side="right">
-                      <Flex
-                        align="center"
-                        justify="center"
-                        style={{
-                          backgroundColor: 'var(--accent-a3)',
-                          borderRadius: 'var(--radius-1)',
-                          padding: '2px 8px',
-                          height: 18,
-                        }}
-                      >
-                        <Text size="1" weight="medium" style={{ color: 'var(--accent-a11)' }}>
-                          {t('units.mb')}
-                        </Text>
-                      </Flex>
-                    </TextField.Slot>
-                  </TextField.Root>
-                  {errors.fileSizeLimitMb && (
-                    <Text size="1" style={{ color: 'var(--red-a11)' }}>
-                      {errors.fileSizeLimitMb}
-                    </Text>
-                  )}
-                </Flex>
-              </Flex>
-                <InfoCallout>
-              {t('workspace.labs.callout')}
-            </InfoCallout>
-            </SettingsSection>
-          </Flex>
-        </Box>
-
-        {/* ── Response Language Section ── */}
-        <Box data-testid="labs-response-language" style={{ marginBottom: 'var(--space-5)' }}>
-          <SettingsSection>
-            <Flex align="center" justify="between" gap="4" style={{ width: '100%' }}>
-              <Box style={{ flex: 1 }}>
-                <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-                  {t('workspace.labs.responseLanguage.title', 'Response language')}
-                </Text>
-                <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, lineHeight: '16px', fontWeight: 300 }}>
-                  {t(
-                    'workspace.labs.responseLanguage.description',
-                    'Chat and the global agent answer in this language. Agents built in Agent Builder keep their own instructions.'
-                  )}
-                </Text>
-              </Box>
-              <Select.Root
-                value={form.responseLanguage || NO_LANGUAGE}
-                onValueChange={(value) => setResponseLanguage(value === NO_LANGUAGE ? '' : value)}
-              >
-                <Select.Trigger
-                  aria-label={t('workspace.labs.responseLanguage.title', 'Response language')}
-                  style={{ width: 220, flexShrink: 0 }}
-                />
-                <Select.Content>
-                  <Select.Item value={NO_LANGUAGE}>
-                    {t('workspace.labs.responseLanguage.default', 'Match the question (default)')}
-                  </Select.Item>
-                  {form.responseLanguage &&
-                    !RESPONSE_LANGUAGES.some((language) => language.value === form.responseLanguage) && (
-                      <Select.Item value={form.responseLanguage}>{form.responseLanguage}</Select.Item>
-                    )}
-                  {RESPONSE_LANGUAGES.map((language) => (
-                    <Select.Item key={language.value} value={language.value}>
-                      {language.label}
-                    </Select.Item>
-                  ))}
-                </Select.Content>
-              </Select.Root>
-            </Flex>
-          </SettingsSection>
-        </Box>
-
-        {/* ── Feature Flags Section ── */}
-        {availableFlags.length > 0 && (
-          <Box data-testid="labs-flags-section" style={{ marginBottom: 'var(--space-5)' }}>
-            <SettingsSection
-              title={t('workspace.labs.featureFlags.title', 'Feature flags')}
-              description={t(
-                'workspace.labs.featureFlags.subtitle',
-                'Toggle experimental capabilities for every agent in this workspace.'
-              )}
-            >
-              {regularFlags.map(renderFlagRow)}
-              {advancedFlags.length > 0 && <AdvancedFlagsAccordion flags={advancedFlags} renderRow={renderFlagRow} />}
-            </SettingsSection>
+        )}
+        {replacing && (
+          <Box style={{ marginBottom: 'var(--space-5)' }}>
+            <StoredSettingsReplacingNote messageKey="storedSettings.replacingNoSecrets" />
           </Box>
         )}
 
-        {/* ── Sections an edition adds after the feature flags ── */}
-        <LabsExtras />
+        {/* Nothing to show or save while the settings cannot be read, until the admin chooses to replace them. */}
+        {(settingsError !== 'unreadable' || replacing) && (
+          <>
+            {conflicts.length > 0 ? (
+              <Box role="alert" data-testid="labs-conflict" style={{ marginBottom: 'var(--space-5)' }}>
+                <InfoCallout>{t('workspace.labs.conflict.message')}</InfoCallout>
+              </Box>
+            ) : null}
 
-        {/* ── Vector Store Section ── */}
-        {savedForm.featureFlags.ENABLE_VECTOR_STORE_REBUILD === true && (
-          <Box style={{ marginBottom: 'var(--space-5)' }}>
-            <SettingsSection
-              title={t('workspace.labs.vectorStore.title', 'Vector Store')}
-              description={t(
-                'workspace.labs.vectorStore.subtitle',
-                'Delete all embeddings or re-embed every record from stored content.'
-              )}
-            >
-              <VectorStoreActions />
-            </SettingsSection>
-          </Box>
+            {/* ── File Upload Limit Section ── */}
+            <Box style={{ marginBottom: 'var(--space-5)' }}>
+              <Flex direction="column" gap="3">
+                <SettingsSection>
+                  <Flex align="center" justify="between" style={{ width: '100%' }}>
+                    {/* Label + description */}
+                    <Box style={{ flex: 1 }}>
+                      <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
+                        {t('workspace.labs.fileUploadLimit')}
+                      </Text>
+                      <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, lineHeight: '16px', fontWeight: 300 }}>
+                        {t('workspace.labs.fileUploadLimitDescription')}
+                      </Text>
+                    </Box>
+                    {/* Input — fixed 158px, right-aligned */}
+                    <Flex direction="column" gap="1" style={{ width: 158, flexShrink: 0 }}>
+                      <TextField.Root
+                        type="number"
+                        placeholder={t('workspace.labs.fileUploadLimitPlaceholder')}
+                        value={form.fileSizeLimitMb === '' ? '' : String(form.fileSizeLimitMb)}
+                        onChange={handleFileSizeLimitChange}
+                        color={errors.fileSizeLimitMb ? 'red' : undefined}
+                        min={1}
+                        max={MAX_FILE_SIZE_LIMIT_MB}
+                      >
+                        <TextField.Slot side="right">
+                          <Flex
+                            align="center"
+                            justify="center"
+                            style={{
+                              backgroundColor: 'var(--accent-a3)',
+                              borderRadius: 'var(--radius-1)',
+                              padding: '2px 8px',
+                              height: 18,
+                            }}
+                          >
+                            <Text size="1" weight="medium" style={{ color: 'var(--accent-a11)' }}>
+                              {t('units.mb')}
+                            </Text>
+                          </Flex>
+                        </TextField.Slot>
+                      </TextField.Root>
+                      {errors.fileSizeLimitMb && (
+                        <Text size="1" style={{ color: 'var(--red-a11)' }}>
+                          {errors.fileSizeLimitMb}
+                        </Text>
+                      )}
+                    </Flex>
+                  </Flex>
+                    <InfoCallout>
+                  {t('workspace.labs.callout')}
+                </InfoCallout>
+                </SettingsSection>
+              </Flex>
+            </Box>
+
+            {/* ── Response Language Section ── */}
+            <Box data-testid="labs-response-language" style={{ marginBottom: 'var(--space-5)' }}>
+              <SettingsSection>
+                <Flex align="center" justify="between" gap="4" style={{ width: '100%' }}>
+                  <Box style={{ flex: 1 }}>
+                    <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
+                      {t('workspace.labs.responseLanguage.title', 'Response language')}
+                    </Text>
+                    <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, lineHeight: '16px', fontWeight: 300 }}>
+                      {t(
+                        'workspace.labs.responseLanguage.description',
+                        'Chat and the global agent answer in this language. Agents built in Agent Builder keep their own instructions.'
+                      )}
+                    </Text>
+                  </Box>
+                  <Select.Root
+                    value={form.responseLanguage || NO_LANGUAGE}
+                    onValueChange={(value) => setResponseLanguage(value === NO_LANGUAGE ? '' : value)}
+                  >
+                    <Select.Trigger
+                      aria-label={t('workspace.labs.responseLanguage.title', 'Response language')}
+                      style={{ width: 220, flexShrink: 0 }}
+                    />
+                    <Select.Content>
+                      <Select.Item value={NO_LANGUAGE}>
+                        {t('workspace.labs.responseLanguage.default', 'Match the question (default)')}
+                      </Select.Item>
+                      {form.responseLanguage &&
+                        !RESPONSE_LANGUAGES.some((language) => language.value === form.responseLanguage) && (
+                          <Select.Item value={form.responseLanguage}>{form.responseLanguage}</Select.Item>
+                        )}
+                      {RESPONSE_LANGUAGES.map((language) => (
+                        <Select.Item key={language.value} value={language.value}>
+                          {language.label}
+                        </Select.Item>
+                      ))}
+                    </Select.Content>
+                  </Select.Root>
+                </Flex>
+              </SettingsSection>
+            </Box>
+
+            {/* ── Feature Flags Section ── */}
+            {availableFlags.length > 0 && (
+              <Box data-testid="labs-flags-section" style={{ marginBottom: 'var(--space-5)' }}>
+                <SettingsSection
+                  title={t('workspace.labs.featureFlags.title', 'Feature flags')}
+                  description={t(
+                    'workspace.labs.featureFlags.subtitle',
+                    'Toggle experimental capabilities for every agent in this workspace.'
+                  )}
+                >
+                  {regularFlags.map(renderFlagRow)}
+                  {advancedFlags.length > 0 && <AdvancedFlagsAccordion flags={advancedFlags} renderRow={renderFlagRow} />}
+                </SettingsSection>
+              </Box>
+            )}
+
+            {/* ── Sections an edition adds after the feature flags ── */}
+            <LabsExtras />
+
+            {/* ── Vector Store Section ── */}
+            {savedForm.featureFlags.ENABLE_VECTOR_STORE_REBUILD === true && (
+              <Box style={{ marginBottom: 'var(--space-5)' }}>
+                <SettingsSection
+                  title={t('workspace.labs.vectorStore.title', 'Vector Store')}
+                  description={t(
+                    'workspace.labs.vectorStore.subtitle',
+                    'Delete all embeddings or re-embed every record from stored content.'
+                  )}
+                >
+                  <VectorStoreActions />
+                </SettingsSection>
+              </Box>
+            )}
+          </>
         )}
 
         {/* ── Platform Configuration note ── */}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import re
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -723,6 +724,26 @@ class _ScriptedDb:
         raise self.errors.pop(0)
 
 
+async def test_the_wait_for_a_connection_is_not_charged_to_a_legs_statement_budget() -> None:
+    """Charged to it, a busy process sent most legs to the degraded path, which needs a connection too."""
+    from app.core import org_context
+    from app.services.vector_db.models import SparseVector
+    from app.services.vector_db.pgvector import lexical
+    from app.services.vector_db.pgvector.tuning import POOL_WAIT_MS
+
+    asked: list[tuple[object, object]] = []
+
+    class Db:
+        async def run(self, fn: object, **opts: object) -> object:
+            asked.append((opts["timeout_ms"], opts["pool_wait_ms"]))
+            raise PoolTimeout("busy")
+
+    with org_context.bind(org_context.OrgContext(ORG, None, "service", "t", "-")):
+        await dense.search(Db(), dense.Sizer(Db(), T), query(), T)
+        await lexical.search(Db(), ORG, 7, SparseVector([4], [1.0]), Scope(), 20, T)
+    assert asked == [(T.e0_timeout_ms * 3, POOL_WAIT_MS), (T.degraded_timeout_ms, POOL_WAIT_MS), (T.h_timeout_ms(20), POOL_WAIT_MS)]
+
+
 def _lost() -> ConnectionLost:
     return ConnectionLost("cannot connect", retry_safe=True)
 
@@ -956,3 +977,42 @@ async def test_a_lexical_leg_is_timed_whether_it_answers_or_runs_out_of_time(leg
     with pytest.raises(ConnectionLost):
         await lexical.search(_LexDb(raises=_lost()), ORG, 7, SparseVector([4], [1.0]), Scope(), 20, T)
     assert leg_seconds("lexical") == 4 and db.opts == []
+
+
+class _SettingsTx:
+    """Records each statement of a unit of work, in order."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, tuple[object, ...]]] = []
+
+    async def fetchval(self, sql: str, *args: object) -> None:
+        self.sent.append((sql, args))
+
+    async def fetch(self, sql: str, *args: object) -> list:
+        self.sent.append((sql, args))
+        return []
+
+
+@pytest.mark.parametrize("tier", [dense.Tier.H, dense.Tier.H_DEEP])
+async def test_every_vector_index_statement_sets_its_own_hnsw_scan_settings_first(tier) -> None:
+    # The server's defaults differ between pgvector versions (1.0 turned iterative scans on for HNSW), so each setting an HNSW scan
+    # reads is set for the statement's own transaction, before it: the answer is the same on every version.
+    tx, r = _SettingsTx(), 600
+    q = dense.Query("a" * 24, 1, 1, 8, "cosine", "[1]", Scope(), 10)
+    await dense._run(tx, q, dense.Plan(tier, r, 1_000, None, "own_leaf"), T)
+    (settings, args), (statement, _) = tx.sent
+    assert "pipeshub:pgvector.dense_index" in statement
+    sent = {name: args[int(v[1:]) - 1] if v.startswith("$") else v.strip("'")
+            for name, v in re.findall(r"set_config\('([\w.]+)', (\$\d+|'[^']*'), true\)", settings)}
+    assert settings.count("set_config(") == len(sent)                    # every one local to the transaction
+    mb, mult = T.scan_memory()
+    assert sent == {"hnsw.ef_search": str(min(r, T.ef_cap)), "hnsw.iterative_scan": "relaxed_order", "hnsw.max_scan_tuples": str(max(200_000, 2 * r)),
+                    "hnsw.scan_mem_multiplier": str(mult), "work_mem": f"{mb}MB"}
+
+
+def test_the_exact_statements_never_take_the_vector_index() -> None:
+    # Only the index tier reads the HNSW index (with its settings above); the exact and degraded paths order by a distance the index
+    # cannot serve, so what the server's defaults say about index scans never reaches them.
+    q = dense.Query("a" * 24, 1, 1, 8, "cosine", "[1]", Scope(["c"], [], [], []), 10)
+    for sql in (dense.exact_sql(q), dense.bounded_sql(q, narrow=True), dense.bounded_sql(q, narrow=False)):
+        assert re.search(r"ORDER BY \([^)]*OPERATOR\(ext\.<=>\)[^)]*\) \+ 0", sql), sql

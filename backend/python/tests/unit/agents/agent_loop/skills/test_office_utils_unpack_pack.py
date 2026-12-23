@@ -148,6 +148,47 @@ def test_unpack_refuses_a_part_under_a_symlinked_folder(unpack: ModuleType, tmp_
     assert _files(outside) == set()
 
 
+def test_unpack_refuses_a_package_over_the_total_size_limit(
+    unpack: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert unpack.MAX_TOTAL_UNPACKED_BYTES == 256 * 1024 * 1024
+    monkeypatch.setattr(unpack, "MAX_TOTAL_UNPACKED_BYTES", 4096)
+    # Each part is small; together they pass the limit, and compress to almost nothing.
+    source = _docx(tmp_path / "in.docx", {f"word/media/p{i}.bin": "0" * 2048 for i in range(3)})
+    out = tmp_path / "out"
+
+    with pytest.raises(SystemExit, match="unpacks to over"):
+        unpack.unpack(str(source), str(out))
+    assert _files(out) == set()
+
+    monkeypatch.setattr(unpack, "MAX_TOTAL_UNPACKED_BYTES", 64 * 1024)
+    unpack.unpack(str(source), str(out))
+    assert "word/media/p2.bin" in _files(out)
+
+
+def test_unpack_reads_each_duplicate_name_once_by_its_own_entry(
+    unpack: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Many tiny entries and one large one, all of one name: the limit counts each once, so the reads must too.
+    source = tmp_path / "dup.docx"
+    with zipfile.ZipFile(source, "w") as zf, pytest.warns(UserWarning, match="Duplicate name"):
+        for _ in range(20):
+            zf.writestr("word/media/x.bin", "a")
+        zf.writestr("word/media/x.bin", "b" * 1000)
+    read: list[int] = []
+    real = zipfile.ZipFile.read
+
+    def counted(self: zipfile.ZipFile, name: object, pwd: bytes | None = None) -> bytes:
+        data = real(self, name, pwd)
+        read.append(len(data))
+        return data
+
+    monkeypatch.setattr(zipfile.ZipFile, "read", counted)
+    unpack.unpack(str(source), str(tmp_path / "out"))
+    assert sum(read) == 20 + 1000
+    assert (tmp_path / "out" / "word/media/x.bin").read_bytes() == b"b" * 1000   # the last entry's bytes, as before
+
+
 def test_parse_xml_refuses_a_doctype(unpack: ModuleType) -> None:
     with pytest.raises(ValueError, match="DOCTYPE"):
         unpack.parse_xml(ENTITY_PART.encode())

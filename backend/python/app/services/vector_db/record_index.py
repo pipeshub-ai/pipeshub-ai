@@ -231,7 +231,7 @@ RECORD_INDEX_V2_SCHEMA_VERSION = 2
 MAX_FENCE = 2**63 - 1
 _ATTR_REV_BITS = 32
 
-#: Written when a document is inserted and never changed after.
+#: Written when a document is inserted. A write for another connector inserts the document again (see ``IndexWriterV2``).
 IDENTITY_FIELDS = (ORG_FIELD, RECORD_ID_FIELD, "connectorId")
 FENCE_FIELD = "fence"
 DOC_HASH_FIELD = "doc_hash"
@@ -346,7 +346,13 @@ class IndexWriterV2(ABC):
 
     A write of the attribute part applies when the store holds no document (it is inserted, with ``insert_scope``'s
     scope part), when the stored fence is lower, or, with ``repair``, at an equal fence whose ``doc_hash`` differs.
-    It replaces exactly ``ATTRIBUTE_PART_FIELDS`` and keeps every other stored field as stored."""
+    It replaces exactly ``ATTRIBUTE_PART_FIELDS`` and keeps every other stored field as stored.
+
+    A write whose ``connector_id`` is not the stored document's, at the stored fence or a later one, is an insert: the
+    record moved to that connector (a legacy KB rewritten onto the KB app), so the document is replaced whole with the new
+    identity and the new connector's ``insert_scope``. The old connector's scope stamp says nothing about the new one,
+    and a document left under the old id is one the new connector never holds (``holds_any``) and the old one's purge
+    would remove. A hard-delete tombstone is still final."""
 
     @abstractmethod
     def capabilities(self) -> WriterCapabilities:

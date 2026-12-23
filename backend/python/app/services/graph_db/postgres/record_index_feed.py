@@ -1,4 +1,4 @@
-"""What the record index reads from the graph and writes back to it: the change feed of a connector's records (graph_0046's vetted reads and
+"""What the record index reads from the graph and writes back to it: the change feed of a connector's records (graph_0048's vetted reads and
 their index), the full pass by id, and each record's resolved values in the ``rv`` column of its ``graph.nodes`` row (graph_0045).
 
 ``rv`` is outside ``doc``: graph_0043's trigger fires on ``UPDATE OF doc``, so a write of it moves neither ``attrRev`` nor ``changedAt``.

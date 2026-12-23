@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import inspect
 import logging
 import time
 from abc import ABC, abstractmethod
@@ -130,6 +131,8 @@ class OAuthTokenSource:
         self._allow_private = allow_private
         self._scopes = scopes
         self._save = save
+        # A saver that takes `replaces` is told which tokens the new ones replace, so it can drop them when the stored ones changed.
+        self._save_replaces = save is not None and "replaces" in inspect.signature(save).parameters
         self._load = load
         self._lock = _REFRESH_LOCKS.setdefault(lock_key, asyncio.Lock()) if lock_key else asyncio.Lock()
         self._shared_lock = shared_lock
@@ -202,7 +205,11 @@ class OAuthTokenSource:
         self._credentials = self._credentials.model_copy(update={"oauth": fresh})
         if self._save is not None:
             # Onto the record as stored now: a client ID or secret changed while the server answered is kept.
-            await self._save(stored.model_copy(update={"oauth": fresh}) if stored is not None else self._credentials)
+            updated = stored.model_copy(update={"oauth": fresh}) if stored is not None else self._credentials
+            if self._save_replaces:
+                await self._save(updated, replaces=tokens)
+            else:
+                await self._save(updated)
         return fresh.access_token
 
     async def _newer_stored_tokens(self, held: Optional[OAuthTokens]) -> Optional[OAuthTokens]:
