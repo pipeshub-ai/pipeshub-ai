@@ -101,6 +101,9 @@ if [ "$1" = postgres ]; then
     # "max" (cgroup v2) and cgroup v1's near-2^63 "no limit" both mean none
     case "$lim" in ''|*[!0-9]*) ;; *) [ "${#lim}" -gt 15 ] || ecs="$((lim / 4096 * 3))kB" ;; esac
   fi
+  # Server connections stay open behind PgBouncer, and glibc raises these thresholds after the first large free: each connection then keeps
+  # the memory of its largest query plan (~130 MB, measured), and about 60 of them outgrow PG_MEMORY_LIMIT. Fixed thresholds give it back (~40 MB).
+  export MALLOC_TRIM_THRESHOLD_="${MALLOC_TRIM_THRESHOLD_:-131072}" MALLOC_MMAP_THRESHOLD_="${MALLOC_MMAP_THRESHOLD_:-131072}"
   # pg_textsearch must be preloaded (pg-restore.sh starts a restored copy with the same list). shared_buffers is ~25% of PG_MEMORY_LIMIT.
   set -- postgres \
     -c shared_preload_libraries=pg_stat_statements,auto_explain,pg_textsearch \

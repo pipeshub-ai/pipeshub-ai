@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin"
-printf '#!/bin/sh\necho STARTED "$@"\n' > "$work/bin/docker-entrypoint.sh"; chmod +x "$work/bin/docker-entrypoint.sh"
+printf '#!/bin/sh\necho STARTED "$@" "trim=$MALLOC_TRIM_THRESHOLD_ mmap=$MALLOC_MMAP_THRESHOLD_"\n' > "$work/bin/docker-entrypoint.sh"; chmod +x "$work/bin/docker-entrypoint.sh"
 fail=0
 pw="POSTGRES_PASSWORD=x PG_NODE_PASSWORD=x PG_CONNECTORS_PASSWORD=x PG_INDEXING_PASSWORD=x PG_QUERY_PASSWORD=x PG_JOBS_PASSWORD=x PG_MIGRATE_PASSWORD=x PG_BACKUP_PASSWORD=x PG_KV_PASSWORD=x"
 run() { # name expected(0|78) pgdata, then the files (relative to the volume root) that hold a cluster
@@ -49,6 +49,8 @@ run "starts without a stanza" 0 ROOT/data
 if [[ "$out" == *archive_* ]]; then echo "FAIL archiving is off without a stanza: $out"; fail=1; else echo "ok   archiving is off without a stanza"; fi
 EXTRA_ENV='PGBACKREST_STANZA=pipeshub' run "starts with a stanza" 0 ROOT/data
 if [[ "$out" == *"$archive"* ]]; then echo "ok   a stanza turns archiving on"; else echo "FAIL a stanza turns archiving on: $out"; fail=1; fi
+# a server connection gives the memory of a large query plan back, whatever glibc would keep
+if [[ "$out" == *"trim=131072 mmap=131072"* ]]; then echo "ok   the allocator thresholds are fixed"; else echo "FAIL the allocator thresholds are fixed: $out"; fail=1; fi
 # effective_cache_size: 3/4 of the container's memory limit (cgroup v2, then v1), PG_EFFECTIVE_CACHE_SIZE overrides, no limit keeps
 # PostgreSQL's default
 mkdir -p "$work/cg2" "$work/cg1/memory" "$work/cgmax" "$work/cg1none/memory" "$work/cgnone"
