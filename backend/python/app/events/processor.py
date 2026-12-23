@@ -1790,8 +1790,7 @@ class Processor:
             else:
                 parser = cast(CSVParser, self.parsers[extension])
 
-            # A Private AI mode reads a long table only up to the row cap, and reads a comma file written with
-            # another separator; the cloud reads it as before.
+            # A Private AI mode reads a long table only up to the row cap; the cloud reads all of it.
             private = (await indexing_mode()).private
             # A workbook or PDF named .csv decodes to no rows and would read as an empty file: refused here.
             text = delimited_text(file_binary, extension or ExtensionTypes.CSV.value, private=private)
@@ -1808,12 +1807,12 @@ class Processor:
             # process: both steps hold the GIL, so a thread would not free the loop.
             in_worker = parse_pool.should_offload(len(file_binary))
             if in_worker:
-                tables = await parser.read_tables_in_worker(text, recordName, **({"sniff": True} if private else {}))
+                tables = await parser.read_tables_in_worker(text, recordName)
                 has_rows = tables is not None
             else:
                 try:
                     all_rows = await offload_if_large(
-                        parser.read_raw_rows, io.StringIO(text), *((True,) if private else ()), sized_arg=file_binary
+                        parser.read_raw_rows, io.StringIO(text), sized_arg=file_binary
                     )
                     self.logger.debug(f"Successfully parsed delimited file. Rows: {len(all_rows)}")
                 except Exception as e:
