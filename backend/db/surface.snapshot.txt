@@ -1051,11 +1051,12 @@ column migration.capture_control.only_row type=boolean notnull=true identity= ge
 column migration.capture_control.state type=text notnull=true identity= generated= default='off'::text
 column migration.capture_cursor.acked_at type=timestamp with time zone notnull=true identity= generated= default=clock_timestamp()
 column migration.capture_cursor.consumer type=text notnull=true identity= generated= default=-
-column migration.capture_cursor.upto type=bigint notnull=true identity= generated= default=-
+column migration.capture_cursor.upto_seq type=bigint notnull=true identity= generated= default=-
+column migration.capture_cursor.upto_txid type=bigint notnull=true identity= generated= default=-
 column migration.capture_heartbeat.armed_at type=timestamp with time zone notnull=false identity= generated= default=-
 column migration.capture_heartbeat.build type=text notnull=true identity= generated= default=-
 column migration.capture_heartbeat.epoch type=integer notnull=true identity= generated= default=-
-column migration.capture_heartbeat.floor_seq type=bigint notnull=false identity= generated= default=-
+column migration.capture_heartbeat.floor_seq type=bigint notnull=true identity= generated= default=-
 column migration.capture_heartbeat.host type=text notnull=true identity= generated= default=-
 column migration.capture_heartbeat.owner_role type=name notnull=true identity= generated= default=CURRENT_USER
 column migration.capture_heartbeat.pid type=integer notnull=true identity= generated= default=-
@@ -1919,12 +1920,14 @@ constraint migration.capture_control capture_control_only_row_check c def=9c36ac
 constraint migration.capture_control capture_control_pkey p def=ca7720439a2998926379fc77922d3b88
 constraint migration.capture_control capture_control_state_check c def=4b5f2fb7a84671afd06c16005698d487
 constraint migration.capture_cursor capture_cursor_pkey p def=0ea1567d5690b3ff7b1be0cd8bf29f43
-constraint migration.capture_cursor capture_cursor_upto_check c def=02476d971fc880ed020025052aafbbae
-constraint migration.capture_heartbeat capture_heartbeat_pkey p def=a87804d67310058419d4751fd5699387
+constraint migration.capture_cursor capture_cursor_upto_seq_check c def=f23cc596a3dda0c454bf47528f0553c4
+constraint migration.capture_cursor capture_cursor_upto_txid_check c def=ab5d042d1aee41850bca334b7ec50a37
+constraint migration.capture_heartbeat capture_heartbeat_floor_seq_check c def=be3136995ad4b95ea432f1f7c88b96f2
+constraint migration.capture_heartbeat capture_heartbeat_pkey p def=63c91a3c3052b2df0e87d387da32f919
 constraint migration.capture_marker capture_marker_coll_check c def=b2a26bf3dfc206960400285b0e6d023b
 constraint migration.capture_marker capture_marker_pkey p def=152ea1d893407ab553be765463baa525
 constraint migration.capture_marker capture_marker_reason_check c def=018ec72a42c793b340abf5c4eae6704f
-constraint migration.graph_capture graph_capture_check c def=268556c199a9062fd38e518eb5f9365c
+constraint migration.graph_capture graph_capture_check c def=f290922aaeee16fb7f259359b0c9edb6
 constraint migration.graph_capture graph_capture_coll_check c def=b2a26bf3dfc206960400285b0e6d023b
 constraint migration.graph_capture graph_capture_direction_check c def=e17fa9afcf2a78988eb93240c26b0d64
 constraint migration.graph_capture graph_capture_op_check c def=766320b3aa5c0d328de3668bbb1b231f
@@ -2253,6 +2256,8 @@ func kg.w_stamps_r13_set(bigint[],smallint[],text[],smallint[],bytea[],bigint[],
 func kg.w_stamps_set(bigint[],smallint[],text[],smallint[],bytea[],bigint[],boolean[],boolean[],boolean[],boolean[],smallint[],boolean[],integer) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=07dfd059280826094b502e969bed24b0 ext=-
 func kg.w_trash_set(bigint[],smallint[],text[],smallint[],bigint[],text[]) owner=pipeshub_vetted_kg secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=99d501bfb5e69adbf628a2cc038ef5a4 ext=-
 func kg.write_mark() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp body=0f4f64987be40fd261c77b6c60fbcadd ext=-
+func migration.capture_backlog(bigint,bigint) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, migration, pg_temp body=f3db0069e7ec35582b570f5838235d6d ext=-
+func migration.capture_stamp() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, migration, pg_temp body=dc2cf4a6b1092c07fc119563ec3020d8 ext=-
 func platform.docstore_log_change() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp body=b3deca7d471ac77b2002c7f13ea80663 ext=-
 func platform.job_checkpoint(bigint,text) owner=pipeshub_vetted_platform secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp;standard_conforming_strings=on body=cf7661f94594d8ec819c0366b33552c3 ext=-
 func platform.job_finish(bigint,text) owner=pipeshub_vetted_platform secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp;standard_conforming_strings=on body=3d09739831c3da55ece8c82d25d49989 ext=-
@@ -2386,8 +2391,6 @@ funcacl graph.records_updated_since(text,numeric,text,bigint,text,integer) pipes
 funcacl graph.records_waiting_page(text,text,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.records_waiting_page(text,text,text,integer) pipeshub_indexing EXECUTE
 func graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=c7130453d8f5aa6853bf03144c1290f8 ext=-
-func migration.capture_backlog(bigint) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, migration, pg_temp body=a86de7be550415c78336cf53b071e78c ext=-
-func migration.capture_stamp() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, migration, pg_temp body=083820393a51e1d024bab30f81c57274 ext=-
 funcacl graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) pipeshub_indexing EXECUTE
 funcacl graph.ref_links(text[],text,text,integer) pipeshub_connectors EXECUTE
@@ -2512,7 +2515,7 @@ funcacl kg.w_stamps_r13_set(bigint[],smallint[],text[],smallint[],bytea[],bigint
 funcacl kg.w_stamps_set(bigint[],smallint[],text[],smallint[],bytea[],bigint[],boolean[],boolean[],boolean[],boolean[],smallint[],boolean[],integer) pipeshub_connectors EXECUTE
 funcacl kg.w_trash_set(bigint[],smallint[],text[],smallint[],bigint[],text[]) pipeshub_connectors EXECUTE
 funcacl kg.write_mark() PUBLIC EXECUTE
-funcacl migration.capture_backlog(bigint) pipeshub_import EXECUTE
+funcacl migration.capture_backlog(bigint,bigint) pipeshub_import EXECUTE
 funcacl platform.job_checkpoint(bigint,text) pipeshub_import EXECUTE
 funcacl platform.job_checkpoint(bigint,text) pipeshub_owner EXECUTE
 funcacl platform.job_finish(bigint,text) pipeshub_owner EXECUTE
@@ -2940,9 +2943,10 @@ index kg.scopes_app on kg.scopes unique=false exclusion=false valid=true def=753
 index kg.scopes_pkey on kg.scopes unique=true exclusion=false valid=true def=92c81946c98bf57da079ba68f85489b7
 index migration.capture_control_pkey on migration.capture_control unique=true exclusion=false valid=true def=97a7f704e428acb172d776ccfd3c9d03
 index migration.capture_cursor_pkey on migration.capture_cursor unique=true exclusion=false valid=true def=3d32dff0fedb3743f21f5f7a71576648
-index migration.capture_heartbeat_pkey on migration.capture_heartbeat unique=true exclusion=false valid=true def=b03419f8fa8528fa3c0b7967ce9bb3c6
+index migration.capture_heartbeat_pkey on migration.capture_heartbeat unique=true exclusion=false valid=true def=f80026e34ea0082fcf2982b869688449
+index migration.capture_marker_by_txid on migration.capture_marker unique=false exclusion=false valid=true def=a4d37eac36646fd4485bb64af92fbe70
 index migration.capture_marker_pkey on migration.capture_marker unique=true exclusion=false valid=true def=e5770bfb10b5f79001f997d4fb16d93b
-index migration.graph_capture_by_seq on migration.graph_capture unique=false exclusion=false valid=true def=2eb2e37e1f3e0d041b09e9e2c9289bdd
+index migration.graph_capture_by_txid on migration.graph_capture unique=false exclusion=false valid=true def=67f42d1df64a76111e3963136b09b3ea
 index migration.graph_capture_pkey on migration.graph_capture unique=true exclusion=false valid=true def=57c3202fb630708fe90509b6d73ee5b4
 index oauth.access_tokens_by_actor on oauth.access_tokens unique=false exclusion=false valid=true def=bc3d7e0515e91dc35794e4be69c871f8
 index oauth.access_tokens_by_expiry on oauth.access_tokens unique=false exclusion=false valid=true def=607a7c7b97647c3b1fce93682b73ea0a

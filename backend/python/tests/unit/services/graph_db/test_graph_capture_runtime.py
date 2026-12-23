@@ -41,6 +41,7 @@ class Source:
 class Sink:
     def __init__(self, events: list, fail: BaseException | None = None) -> None:
         self.events, self.fail, self.next = events, fail, 1
+        self.markers_fail: BaseException | None = None
         self.entered, self.release = asyncio.Event(), None
 
     async def _take(self, n: int) -> list[int]:
@@ -59,6 +60,8 @@ class Sink:
 
     async def markers(self, collections: list[str], reason: str) -> list[int]:
         self.events.append(("markers", tuple(collections), reason))
+        if self.markers_fail is not None:
+            raise self.markers_fail
         return await self._take(len(collections))
 
 
@@ -218,7 +221,7 @@ async def test_a_write_holds_the_floor_while_its_keys_are_being_recorded(monkeyp
     assert RUNTIME.ledger.floor() == 7  # its position is not known yet: nothing it can be given is below 7
     sink.release.set()
     await task
-    assert RUNTIME.ledger.floor() is None
+    assert RUNTIME.ledger.floor() == 8  # settled: the next position it can be given
 
 
 async def test_a_write_in_a_transaction_settles_when_the_transaction_ends(monkeypatch: pytest.MonkeyPatch, events: list) -> None:
@@ -230,7 +233,7 @@ async def test_a_write_in_a_transaction_settles_when_the_transaction_ends(monkey
     await store.commit_transaction("t1")
     assert RUNTIME.ledger.floor() == 2
     await store.rollback_transaction("t2")
-    assert RUNTIME.ledger.floor() is None
+    assert RUNTIME.ledger.floor() == 3
 
 
 @pytest.mark.parametrize("abnormal", [asyncio.CancelledError(), TimeoutError(), ConnectionError("lost")])
@@ -243,7 +246,7 @@ async def test_a_write_that_ended_abnormally_holds_the_floor_for_the_write_timeo
     clock.now += T_WRITE - 1
     assert RUNTIME.ledger.floor() == 1  # it may still be running on the server
     clock.now += 2
-    assert RUNTIME.ledger.floor() is None
+    assert RUNTIME.ledger.floor() == 2
 
 
 async def test_a_failed_commit_holds_the_floor_for_the_write_timeout(monkeypatch: pytest.MonkeyPatch, events: list) -> None:
@@ -255,7 +258,7 @@ async def test_a_failed_commit_holds_the_floor_for_the_write_timeout(monkeypatch
     clock.now += T_WRITE - 1
     assert RUNTIME.ledger.floor() == 1
     clock.now += 2
-    assert RUNTIME.ledger.floor() is None
+    assert RUNTIME.ledger.floor() == 2
 
 
 async def test_a_record_cancelled_mid_insert_holds_the_floor_for_the_write_timeout(monkeypatch: pytest.MonkeyPatch, events: list) -> None:
@@ -268,9 +271,10 @@ async def test_a_record_cancelled_mid_insert_holds_the_floor_for_the_write_timeo
     with pytest.raises(asyncio.CancelledError):
         await task
     assert ("write", "r1") not in events
+    RUNTIME.ledger.saw(9)  # later writes were given positions meanwhile
     assert RUNTIME.ledger.floor() == 5  # the insert may have landed
     clock.now += T_WRITE + 1
-    assert RUNTIME.ledger.floor() is None
+    assert RUNTIME.ledger.floor() == 9
 
 
 # ---- the client write observer --------------------------------------------------------------------------------------
@@ -314,6 +318,123 @@ async def test_a_write_outside_a_captured_call_fails_in_strict_mode(monkeypatch:
     await Store(events).read("r1")
     with pytest.raises(UncapturedGraphWrite):
         await RUNTIME.observe("neo4j", ["*"], ddl=False)
+
+
+async def test_a_marker_that_cannot_be_recorded_never_fails_the_write_and_refuses_later_writes_until_it_is(
+    monkeypatch: pytest.MonkeyPatch, events: list,
+) -> None:
+    sink, _ = armed(monkeypatch, events)
+    await Store(events).read("r0")
+    sink.markers_fail = ConnectionError("down")
+    await RUNTIME.observe("arangodb", ["records"], ddl=False)  # the write landed: no error for it
+    with pytest.raises(GraphCaptureUnavailable, match="earlier write"):
+        await Store(events).write("r1", ORG)
+    assert ("write", "r1") not in events
+    await Store(events).read("r2")  # a call with nothing to record still runs
+    sink.markers_fail = None
+    assert await Store(events).write("r3", ORG) == "r3"
+    assert [e for e in events if e[0] != "read"][-3:] == [
+        ("markers", ("records",), "bypass"), ("intents", ORG, (Intent("N", "records", "r3"),)), ("write", "r3")]
+
+
+async def test_a_statement_whose_outcome_is_unknown_holds_its_call_for_the_write_timeout(
+    monkeypatch: pytest.MonkeyPatch, events: list,
+) -> None:
+    _, clock = armed(monkeypatch, events)
+
+    class Unsure(Store):
+        async def write(self, key: str, org_id: str | None = None, transaction: str | None = None, fail: BaseException | None = None) -> str:
+            await RUNTIME.observe("neo4j", ["*"], ddl=False, unsure=True)  # the client swallowed a failed result read
+            return key
+
+    install_capture(Unsure)
+    assert await Unsure(events).write("r1", ORG) == "r1"
+    assert [e[0] for e in events] == ["intents"]  # inside the call: held, not marked
+    clock.now += T_WRITE - 1
+    assert RUNTIME.ledger.floor() == 1
+    clock.now += 2
+    assert RUNTIME.ledger.floor() == 2
+
+
+async def test_a_task_that_outlives_its_captured_call_reports_its_writes(monkeypatch: pytest.MonkeyPatch, events: list) -> None:
+    armed(monkeypatch, events)
+    late = asyncio.Event()
+    spawned: list[asyncio.Task] = []
+
+    class Spawner(Store):
+        async def write(self, key: str, org_id: str | None = None, transaction: str | None = None, fail: BaseException | None = None) -> str:
+            async def later() -> None:
+                await late.wait()
+                await RUNTIME.observe("arangodb", ["records"], ddl=False)
+
+            spawned.append(asyncio.create_task(later()))
+            return key
+
+    install_capture(Spawner)
+    await Spawner(events).write("r1", ORG)
+    late.set()
+    await spawned[0]
+    assert events[-1] == ("markers", ("records",), "bypass")
+
+
+async def test_a_failed_document_write_raises_its_own_error_and_reports_a_possible_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.graph_db.arango.arango_http_client import _observed
+
+    seen: list[tuple] = []
+
+    async def observer(store: str, collections: list[str], *, ddl: bool, unsure: bool = False) -> None:
+        seen.append((tuple(collections), unsure))
+        raise ConnectionError("capture store down")
+
+    @_observed()
+    async def create_document(self: object, collection: str) -> None:
+        raise ValueError("the store refused the write")
+
+    monkeypatch.setattr(ArangoHTTPClient, "write_observer", observer)
+    with pytest.raises(ValueError, match="refused the write"):
+        await create_document(object(), "records")
+    assert seen == [(("records",), True)]
+
+
+class _Result:
+    def __init__(self, data: BaseException | None = None, consume: BaseException | None = None) -> None:
+        self._data, self._consume = data, consume
+
+    async def data(self) -> list[dict]:
+        if self._data:
+            raise self._data
+        return [{"n": 1}]
+
+    async def consume(self) -> object:
+        if self._consume:
+            raise self._consume
+        return MagicMock(counters=MagicMock(contains_updates=False))
+
+
+@pytest.mark.parametrize("failure", ["run", "data", "consume"])
+async def test_a_neo4j_result_that_cannot_be_read_counts_as_a_possible_write(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    seen: list[bool] = []
+
+    async def observer(store: str, collections: list[str], *, ddl: bool, unsure: bool = False) -> None:
+        seen.append(unsure)
+        if failure != "consume":
+            raise ConnectionError("capture store down")
+
+    class Runner:
+        async def run(self, statement: str, parameters: dict) -> _Result:
+            if failure == "run":
+                raise TimeoutError
+            return _Result(data=TimeoutError() if failure == "data" else None, consume=TimeoutError() if failure == "consume" else None)
+
+    monkeypatch.setattr(Neo4jClient, "write_observer", observer)
+    client = object.__new__(Neo4jClient)
+    client.logger = MagicMock()
+    if failure in ("run", "data"):
+        with pytest.raises(TimeoutError):  # the statement's own error, not the observer's
+            await client._run_and_read(Runner(), "CREATE (n)", {}, plain=False)
+    else:  # a summary nobody asked for does not fail the call, but its outcome is still unknown
+        assert await client._run_and_read(Runner(), "CREATE (n)", {}, plain=False) == [{"n": 1}]
+    assert seen == [True]
 
 
 # ---- the wrapper ----------------------------------------------------------------------------------------------------

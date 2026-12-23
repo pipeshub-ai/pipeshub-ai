@@ -96,16 +96,27 @@ class BarrierReport:
 @dataclass(frozen=True)
 class Lag:
     pending: int
-    first_seq: int | None
-    last_seq: int | None
+    first_txid: int | None
+    last_txid: int | None
     markers: int
+
+
+class FeedHeldBack(RuntimeError):
+    """``keys_since`` could not reach the point it was asked for: a change before it may still be written (a writer's floor, or a
+    transaction still open). What was yielded is not the complete set; ``stopped_at`` is the last point it is complete to."""
+
+    def __init__(self, stopped_at: Point) -> None:
+        super().__init__("the capture feed is held back before the requested point")
+        self.stopped_at = stopped_at
 
 
 class ChangeFeed(Protocol):
     """What the copy reads, in ``(txid, seq)`` order. A change is handed out only once its source write can no longer be running and every
-    change before it in that order has been handed out, so a cursor never passes one that commits later. It may come more than once."""
+    change before it in that order has been handed out, so a cursor never passes one that commits later. It may come more than once.
+    Every process that may write has a heartbeat row before its first change can commit, and its floor there is never empty: a writer
+    the feed cannot see could have a change handed out before its write lands."""
 
-    async def start_point(self) -> Point: ...  # read before the first bulk page
+    async def start_point(self) -> Point: ...  # where ``read`` stops now, read before the first bulk page (not the snapshot's xmin)
 
     async def read(self, after: Point, limit: int) -> list[Change]: ...
 
@@ -113,7 +124,7 @@ class ChangeFeed(Protocol):
 
     async def acked(self) -> Point: ...  # where a restarted copy goes on from
 
-    def keys_since(self, point: Point) -> AsyncIterator[Change]: ...  # acked changes included, for the final verification
+    def keys_since(self, point: Point, until: Point) -> AsyncIterator[Change]: ...  # acked ones included; raises FeedHeldBack short of until
 
     async def armed(self, epoch: int) -> BarrierReport: ...
 

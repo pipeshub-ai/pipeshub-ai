@@ -8,6 +8,7 @@ ArangoDB REST API Documentation: https://www.arangodb.com/docs/stable/http/
 """
 
 import asyncio
+import contextlib
 import functools
 import inspect
 import json
@@ -232,6 +233,10 @@ def _record_schema_guarded(write: Callable[..., Awaitable[_W]]) -> Callable[...,
     return run
 
 
+# An AQL statement that can change data; a failed one of these may still have written.
+_MAY_WRITE = re.compile(r"\b(?:INSERT|UPDATE|REPLACE|REMOVE|UPSERT)\b", re.IGNORECASE)
+
+
 def _observed(*, ddl: bool = False) -> Callable[[Callable[..., Awaitable[_W]]], Callable[..., Awaitable[_W]]]:
     """Tell the write observer (set only while the graph write capture is armed) which collections a call wrote, failed or not."""
 
@@ -240,14 +245,19 @@ def _observed(*, ddl: bool = False) -> Callable[[Callable[..., Awaitable[_W]]], 
 
         @functools.wraps(write)
         async def run(self: "ArangoHTTPClient", *args: object, **kwargs: object) -> _W:
-            if ArangoHTTPClient.write_observer is None:
+            observer = ArangoHTTPClient.write_observer
+            if observer is None:
                 return await write(self, *args, **kwargs)
+            named = signature.bind(self, *args, **kwargs).arguments
+            collections = [str(named[n]) for n in ("collection", "edge_collection", "name", "new_name") if named.get(n)]
             try:
-                return await write(self, *args, **kwargs)
-            finally:
-                named = signature.bind(self, *args, **kwargs).arguments
-                collections = [str(named[n]) for n in ("collection", "edge_collection", "name", "new_name") if named.get(n)]
-                await ArangoHTTPClient.write_observer("arangodb", collections, ddl=ddl)
+                result = await write(self, *args, **kwargs)
+            except BaseException:
+                with contextlib.suppress(Exception):  # the write's own error is the answer; the runtime keeps a marker it could not write
+                    await observer("arangodb", collections, ddl=ddl, unsure=True)
+                raise
+            await observer("arangodb", collections, ddl=ddl)
+            return result
 
         return run
 
@@ -973,39 +983,46 @@ class ArangoHTTPClient:
         headers = {"x-arango-trx-id": txn_id} if txn_id else {}
         limit = {"timeout": aiohttp.ClientTimeout(total=client_timeout)} if client_timeout is not None else {}
 
-        session = await self._get_session()
-        async with session.post(url, json=payload, headers=headers, **limit) as resp:
-            if resp.status not in [200, 201]:
-                error = await resp.text()
-                raise ArangoQueryError("Query failed", resp.status, error)
+        try:
+            session = await self._get_session()
+            async with session.post(url, json=payload, headers=headers, **limit) as resp:
+                if resp.status not in [200, 201]:
+                    error = await resp.text()
+                    raise ArangoQueryError("Query failed", resp.status, error)
 
-            result = await resp.json()
-            self._check_response_for_errors(result, "Query execution")
-            results = result.get("result", [])
-            server_s = self._cursor_seconds(result)
-            writes = self._cursor_writes(result)
+                result = await resp.json()
+                self._check_response_for_errors(result, "Query execution")
+                results = result.get("result", [])
+                server_s = self._cursor_seconds(result)
+                writes = self._cursor_writes(result)
 
-            try:
-                # Handle cursor for large result sets
-                while result.get("hasMore"):
-                    cursor_id = result.get("id")
-                    cursor_url = f"{self.base_url}/_db/{self.database}/_api/cursor/{cursor_id}"
+                try:
+                    # Handle cursor for large result sets
+                    while result.get("hasMore"):
+                        cursor_id = result.get("id")
+                        cursor_url = f"{self.base_url}/_db/{self.database}/_api/cursor/{cursor_id}"
 
-                    async with session.put(cursor_url, headers=headers, **limit) as cursor_resp:
-                        if cursor_resp.status not in [200, 201]:
-                            error = await cursor_resp.text()
-                            raise ArangoQueryError("Cursor fetch failed", cursor_resp.status, error)
+                        async with session.put(cursor_url, headers=headers, **limit) as cursor_resp:
+                            if cursor_resp.status not in [200, 201]:
+                                error = await cursor_resp.text()
+                                raise ArangoQueryError("Cursor fetch failed", cursor_resp.status, error)
 
-                        result = await cursor_resp.json()
-                        self._check_response_for_errors(result, "Cursor fetch")
-                        results.extend(result.get("result", []))
-                        server_s = max(server_s, self._cursor_seconds(result))
-                        writes = max(writes, self._cursor_writes(result))
-            finally:
-                self._note_cursor_time(server_s)      # a failed page keeps the time already reported
-            if writes and ArangoHTTPClient.write_observer is not None:
-                await ArangoHTTPClient.write_observer("arangodb", ["*"], ddl=False)
-            return results
+                            result = await cursor_resp.json()
+                            self._check_response_for_errors(result, "Cursor fetch")
+                            results.extend(result.get("result", []))
+                            server_s = max(server_s, self._cursor_seconds(result))
+                            writes = max(writes, self._cursor_writes(result))
+                finally:
+                    self._note_cursor_time(server_s)      # a failed page keeps the time already reported
+        except BaseException:
+            if ArangoHTTPClient.write_observer is not None and _MAY_WRITE.search(query):
+                # a failed or abandoned query may have written (intermediate commits, or the server ran on); the query's error is the answer
+                with contextlib.suppress(Exception):
+                    await ArangoHTTPClient.write_observer("arangodb", ["*"], ddl=False, unsure=True)
+            raise
+        if writes and ArangoHTTPClient.write_observer is not None:
+            await ArangoHTTPClient.write_observer("arangodb", ["*"], ddl=False)
+        return results
 
 
     @staticmethod
