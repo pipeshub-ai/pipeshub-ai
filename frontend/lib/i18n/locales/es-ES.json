@@ -8039,7 +8039,9 @@
       "loadFailedDescription": "PipesHub no pudo conectar con el servidor para cargar las opciones de inicio de sesión. Comprueba tu conexión o la dirección del servidor e inténtalo de nuevo.",
       "retry": "Reintentar",
       "tabPassword": "Contraseña",
-      "tabEmailOtp": "Código por correo"
+      "tabEmailOtp": "Código por correo",
+      "notCompletedTitle": "El inicio de sesión no se completó",
+      "notCompletedDescription": "Esta página solo funciona como parte del inicio de sesión. Vuelva a la página de inicio de sesión e inténtelo de nuevo."
     },
     "common": {
       "signIn": "Iniciar sesión",
