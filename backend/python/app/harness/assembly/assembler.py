@@ -787,11 +787,11 @@ class PipesHubRuntimeAssembler:
                 if ledger is not None
                 else ProvenanceFeed(sessions.provenance) if claim.journal_accepts(OUTCOME_LEDGER) else None
             )
-            # What the person's earlier runs of the session read: a file this run makes can repeat it.
+            # What the session's runs read, the person's and all of it: a file this run makes can repeat it.
             bind_session_records(
                 env.context.tool_state,
                 lambda: sessions.named_records(run.run_id),
-                lambda: sessions.names_every_source(run.run_id, accounted=adds_no_content),
+                lambda: sessions.every_source(run.run_id, accounted=adds_no_content),
             )
             if fed is not None and claim.journal_accepts(OUTCOME_LEDGER):
                 pinned = run.history_pinned

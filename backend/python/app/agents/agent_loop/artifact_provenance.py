@@ -110,7 +110,7 @@ _READS_KEY = "artifact_provenance_reads"
 _READ_BACK_KEY = "artifact_provenance_read_back"
 _UNLABELLED_KEY = "artifact_provenance_unlabelled"
 _SESSION_KEY = "artifact_provenance_session_records"
-_SESSION_NAMED_KEY = "artifact_provenance_session_named"
+_SESSION_ALL_KEY = "artifact_provenance_session_all"
 
 
 def adds_no_content(tool_id: str) -> bool:
@@ -124,13 +124,13 @@ def adds_no_content(tool_id: str) -> bool:
 
 
 def bind_session_records(
-    tool_state: dict[str, Any], records: Callable[[], frozenset[str]], all_named: Callable[[], bool],
+    tool_state: dict[str, Any], records: Callable[[], frozenset[str]], every_source: Callable[[], frozenset[str] | None],
 ) -> None:
     """How a durable run says what of the session its person could open when it was admitted and has read since
-    (`NamesRecords`), and whether that is all that reached the session, earlier attempts of the run included; asked
-    when an artifact is made."""
+    (`NamesRecords`), and all that reached the session, whoever read it and in whichever attempt (`None`: not known);
+    asked when an artifact is made."""
     tool_state[_SESSION_KEY] = records
-    tool_state[_SESSION_NAMED_KEY] = all_named
+    tool_state[_SESSION_ALL_KEY] = every_source
 
 
 def note_staged_inputs(holder: AgentContext | Mapping[str, Any], resolved: Iterable[dict[str, Any]]) -> None:
@@ -176,8 +176,9 @@ async def note_artifact_inputs(
         reads = [found.get(aid) for aid in ids]
         state.setdefault(_READS_KEY, []).extend(reads)
         labels = state.get(SKILL_LABELS_STATE)
-        if None in reads and isinstance(labels, list):
-            # Where a run journals the labels of earlier-written content: the same not known, for its later attempts.
+        if isinstance(labels, list) and any(read is None or not read <= named for read in reads):
+            # Where a run journals the labels of earlier-written content: what this process knows and the journal does
+            # not name (nobody knows it, or its reader can't open it) is not known to the session's later runs.
             entry = {"skill": "artifact", "label": label_wire(unknown_label())}
             if entry not in labels:
                 labels.append(entry)
@@ -206,7 +207,8 @@ class _StateView:
 def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] | None:
     """The records this request showed the model; `None` when something it saw names no record."""
     state = _state_of(holder)
-    if state.get(_UNLABELLED_KEY) or not _earlier_turns_named(state):
+    earlier = None if state.get(_UNLABELLED_KEY) else _earlier_turns(state)
+    if earlier is None:
         return None
     calls = state.get("all_tool_results")
     if not isinstance(calls, list):
@@ -231,7 +233,7 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
         return None
     # The answers before this turn may have been written with an agent's own access: what they used counts for everyone
     # the file is shared with, and for its owner as far as they could open it (`_owner_view`).
-    return union_sources(frozenset(source.record_id for source in label.sources), _answers_used(state), *reads)
+    return union_sources(frozenset(source.record_id for source in label.sources), earlier, *reads)
 
 
 def answer_names_all(state: Mapping[str, Any], read: Mapping[str, Any]) -> bool:
@@ -239,7 +241,7 @@ def answer_names_all(state: Mapping[str, Any], read: Mapping[str, Any]) -> bool:
     answer can repeat. Node can't tell from the answer's steps what code was given. Said only of a turn that used such a
     tool, outside a durable run, whose session answers for itself."""
     calls = state.get("all_tool_results")
-    if callable(state.get(_SESSION_NAMED_KEY)) or not isinstance(calls, list) or read.get("complete") is not True:
+    if callable(state.get(_SESSION_ALL_KEY)) or not isinstance(calls, list) or read.get("complete") is not True:
         return False
     names = [str(call.get("tool_name") or "") for call in calls if isinstance(call, dict)]
     if not any(_accounted_here(name) or name in _READ_ARTIFACT for name in names):
@@ -272,20 +274,23 @@ def _ids_given(state: Mapping[str, Any], field: str) -> list[str]:
     return [rid for rid in ids if isinstance(rid, str) and rid] if isinstance(ids, list) else []
 
 
-def _earlier_turns_named(state: Mapping[str, Any]) -> bool:
-    """Whether everything the chat's earlier turns read is named: by the session of a durable run, else by what the
+def _earlier_turns(state: Mapping[str, Any]) -> frozenset[str] | None:
+    """The records everything the chat's earlier turns read came from: by the session of a durable run, else by what the
     history was sent with (what its answers used, or without that its label). A turn can repeat what an earlier one
-    read, so what is not known there is not known here."""
-    named = state.get(_SESSION_NAMED_KEY)
-    if callable(named):
-        return bool(named())
+    read, so what is not known there is not known here (`None`)."""
+    used = _answers_used(state)
+    session = state.get(_SESSION_ALL_KEY)
+    if callable(session):
+        return union_sources(used, session())
     if not state.get("previous_conversations"):
-        return True
+        return used
     given = state.get("sources_given")
     if isinstance(given, dict):
-        return given.get("complete") is True and isinstance(given.get("recordIds"), list)
+        return used if given.get("complete") is True and isinstance(given.get("recordIds"), list) else None
     label = label_from_wire(state.get("history_label"))
-    return label is not None and label.complete
+    if label is None or not label.complete or any(s.kind == LIVE_SOURCE_KIND for s in label.sources):
+        return None
+    return used | {s.record_id for s in label.sources}
 
 
 def _owner_view(state: Mapping[str, Any]) -> dict[str, Any]:

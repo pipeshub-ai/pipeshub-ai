@@ -15,6 +15,7 @@ from app.agents.agent_loop.artifact_provenance import (
 )
 from app.config.constants.arangodb import CollectionNames
 from app.harness.artifacts.registry_store import RegistryArtifactStore
+from app.harness.citations import EVENT as CITATIONS_EVENT
 from app.harness.labels import (
     HISTORY_LABELLED_EVENT,
     INHERITED_LABEL_KEY,
@@ -101,7 +102,7 @@ def test_what_the_imported_answers_used_is_named_and_the_context_stays_unknown()
     ledger = _imported()
     assert named_records(ledger, ENGINE) == named_records(ledger, EARLIER) == {"rec-off"}
     assert ledger.source_records(ENGINE) is None
-    assert not ledger.names_every_source(ENGINE, accounted=adds_no_content)
+    assert ledger.every_source(ENGINE, accounted=adds_no_content) is None
 
 
 def test_only_node_s_own_word_for_the_person_s_own_run_counts() -> None:
@@ -120,7 +121,7 @@ async def test_a_file_made_after_the_chat_moved_closes_with_what_the_earlier_ans
     ledger = _imported(sources=[{"kind": "indexed", "recordId": "rec-1"}])
     state: dict[str, Any] = {"org_id": ORG, "user_id": "owner", "all_tool_results": []}
     bind_session_records(
-        state, lambda: ledger.named_records(ENGINE), lambda: ledger.names_every_source(ENGINE, accounted=adds_no_content),
+        state, lambda: ledger.named_records(ENGINE), lambda: ledger.every_source(ENGINE, accounted=adds_no_content),
     )
     made = await registry.register(
         actor=OWNER, name="tool.md", artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown", content=b"v1", conversation_id="conv-1",
@@ -209,18 +210,24 @@ def test_a_child_names_what_its_parent_s_person_read_though_the_parent_s_context
     assert child.context_label("run_child")["sources"] == label["sources"]
 
 
-def _names_all(*steps: Callable[[PipesHubLedgerWorld, Stream], None], accounted: Callable[[str], bool] = adds_no_content, **init: Any) -> bool:  # noqa: ANN401
-    """`names_every_source` of a run that read ``rec-1``, after an earlier run that read ``rec-earlier`` and `steps`."""
+READ: frozenset[str] = frozenset({"rec-1", "rec-earlier"})
+
+
+def _every(
+    *steps: Callable[[PipesHubLedgerWorld, Stream], None], accounted: Callable[[str], bool] = adds_no_content,
+    earlier_person: str = "p_alice", **init: Any,  # noqa: ANN401
+) -> frozenset[str] | None:
+    """`every_source` of a run that read ``rec-1``, after an earlier run that read ``rec-earlier`` and `steps`."""
     stream, world = Stream(), PipesHubLedgerWorld()
     ledger = SessionSourceLedger(tool_names=TOOL_NAMES, **init)
-    _admit(stream, EARLIER, "p_alice")
+    _admit(stream, EARLIER, earlier_person)
     world.recorded(stream, EARLIER, "inv-e", ["rec-earlier"])
     _admit(stream, ENGINE, "p_alice")
     world.recorded(stream, ENGINE, "inv-1", ["rec-1"])
     for step in steps:
         step(world, stream)
     ledger.apply(stream.events)
-    return ledger.names_every_source(ENGINE, accounted=accounted)
+    return ledger.every_source(ENGINE, accounted=accounted)
 
 
 def _ran_code(_: PipesHubLedgerWorld, stream: Stream) -> None:
@@ -228,29 +235,68 @@ def _ran_code(_: PipesHubLedgerWorld, stream: Stream) -> None:
     _outcome(stream, ENGINE, "inv-c")
 
 
+def _took_in(label: dict[str, Any]) -> Callable[[PipesHubLedgerWorld, Stream], None]:
+    """Code that took in a file: what its call says of the file's own sources."""
+
+    def step(world: PipesHubLedgerWorld, stream: Stream) -> None:
+        _ran_code(world, stream)
+        _ = stream.add(
+            CITATIONS_EVENT, {"callId": "inv-c", "skillLabels": [{"skill": "artifact", "label": label}]}, run_id=ENGINE,
+        )
+
+    return step
+
+
 def test_a_session_that_read_only_records_names_all_it_read() -> None:
-    assert _names_all()
+    assert _every() == READ
+
+
+def test_what_was_read_as_an_agent_or_for_somebody_else_counts_for_a_file_s_readers() -> None:
+    """Its owner is asked for less (`named_records`): a later turn can repeat any of it to anybody."""
+    assert _every(reads_as_agent=True) == READ
+    assert _every(earlier_person="p_bob") == READ
 
 
 @pytest.mark.parametrize("run", [EARLIER, ENGINE], ids=["an-earlier-run", "an-earlier-attempt-of-this-run"])
 def test_a_connector_s_result_anywhere_in_the_session_is_not_named(run: str) -> None:
     """The run's own tool list starts empty when it goes on in another process; its stream does not."""
-    assert not _names_all(lambda world, stream: world.unrecorded(stream, run, "inv-j"))
+    assert _every(lambda world, stream: world.unrecorded(stream, run, "inv-j")) is None
 
 
 def test_code_that_ran_adds_nothing_the_session_does_not_name() -> None:
-    assert _names_all(_ran_code)
-    assert not _names_all(_ran_code, accounted=lambda _: False)
+    assert _every(_ran_code) == READ
+    assert _every(_ran_code, accounted=lambda _: False) is None
+
+
+def test_what_code_took_in_is_known_only_where_the_call_says_it() -> None:
+    assert _every(_took_in({"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-file"}]})) == READ | {"rec-file"}
+    assert _every(_took_in({"complete": False, "sources": []})) is None
+    live = {"kind": "live", "connector": "DRIVE", "externalRecordId": "f"}
+    assert _every(_took_in({"complete": True, "sources": [live]})) is None
+
+
+def test_what_a_child_run_read_is_not_in_the_session() -> None:
+    def spawned(_: PipesHubLedgerWorld, stream: Stream) -> None:
+        _ = stream.add("child.spawned", {"childRunId": "run_child", "invocationId": "inv-1"}, run_id=ENGINE, writer="node")
+
+    assert _every(spawned) is None
+
+
+def test_the_earlier_answers_a_run_was_given_are_among_its_sources() -> None:
+    assert _every(lambda _, stream: _history_named(stream, EARLIER, "rec-given")) == READ | {"rec-given"}
 
 
 def test_what_a_run_started_with_must_be_known_too() -> None:
-    assert _names_all(inherited=SourceLabel[LabelSource](True, frozenset()))
-    assert not _names_all(inherited=SourceLabel[LabelSource](False, frozenset()))
-    assert not _names_all(pinned_run=ENGINE)
+    parent = SourceLabel[LabelSource](True, frozenset({LabelSource("indexed", record_id="rec-parent")}))
+    assert _every(inherited=parent) == READ | {"rec-parent"}
+    assert _every(inherited=SourceLabel[LabelSource](False, frozenset())) is None
+    live = LabelSource("live", connector="DRIVE", external_record_id="f")
+    assert _every(inherited=SourceLabel[LabelSource](True, frozenset({live}))) is None
+    assert _every(pinned_run=ENGINE) is None
 
 
 def test_a_session_nothing_was_read_from_yet_names_nothing() -> None:
-    assert not SessionSourceLedger().names_every_source(ENGINE, accounted=adds_no_content)
+    assert SessionSourceLedger().every_source(ENGINE, accounted=adds_no_content) is None
 
 
 def test_a_ledger_without_the_facet_names_nothing_apart() -> None:
@@ -348,7 +394,7 @@ def test_a_run_s_tools_are_told_what_the_session_read(bind: bool) -> None:
     state: dict[str, Any] = {"org_id": ORG, "user_id": "owner", "all_tool_results": []}
     records: Callable[[], frozenset[str]] = lambda: _session().named_records(ENGINE)  # noqa: E731
     if bind:
-        bind_session_records(state, records, lambda: True)
+        bind_session_records(state, records, frozenset)
     assert request_provenance(state, task_id="t").opened_record_ids == (["rec-1", "rec-earlier"] if bind else [])
 
 

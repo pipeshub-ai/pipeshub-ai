@@ -894,28 +894,46 @@ class SessionSourceLedger:
             named.update(s.record_id for s in self._inherited.sources if s.record_id)
         return frozenset(named)
 
-    def names_every_source(self, run_id: str, *, accounted: Callable[[str], bool]) -> bool:
-        """Whether all that reached the session, in any run and attempt, is records it can name. ``accounted`` says
-        of a tool id that its results add nothing to what the run held before the call. Read from the provenance
-        record alone, which is fed when no rule reads the labels too; a session never fed names nothing."""
+    def every_source(self, run_id: str, *, accounted: Callable[[str], bool]) -> frozenset[str] | None:
+        """All the records that reached the session, in any run and attempt, whoever read them; ``None`` when something
+        reached it that it can't name. ``accounted`` says of a tool id that its results add nothing to what the run held
+        before the call. What a child run read is in its own stream, so a session that asked for one can't name it all.
+        Read from the provenance record alone, which is fed when no rule reads the labels too; a session never fed
+        names nothing."""
         runs = self.provenance.runs
         if run_id not in runs or run_id in self._pinned or (self._inherited is not None and not self._inherited.complete):
-            return False
+            return None
+        named = set(self._inherited_records)
+        if self._inherited is not None:
+            if any(s.kind == LIVE_SOURCE_KIND for s in self._inherited.sources):
+                return None
+            named.update(s.record_id for s in self._inherited.sources)
         for run in runs:
             for fact in self.provenance.facts(run):
                 if fact.provenance.readers == "unknown" and not (fact.tool_id and accounted(fact.tool_id)):
-                    return False
+                    return None
                 if any(isinstance(s, ConnectorItem) for s in fact.provenance.sources):
-                    return False
+                    return None
+                named.update(s.record_id for s in fact.provenance.sources if isinstance(s, RecordRef))
             for event in self.provenance.events_of(run):
+                if event.type == "child.spawned":
+                    return None
                 if event.type == "run.spec_pinned" and _pins_history(event.data.get("spec")):
-                    return False
+                    return None
                 if (
                     event.type == "run.admitted" and self._inherited is None
                     and event.data.get("parentRunId") and event.data.get("parentRunId") not in runs
                 ):
-                    return False
-        return True
+                    return None
+                if event.type == CITATIONS_EVENT:
+                    # An accounted call says what it took in here (an artifact whose own sources are not known).
+                    label = citation_sources(event.data)
+                    if not label.complete or any(s.kind == LIVE_SOURCE_KIND for s in label.sources):
+                        return None
+                    named.update(s.record_id for s in label.sources)
+                elif event.type == HISTORY_LABELLED_EVENT and event.writer == "node":
+                    named |= _wire_records(event.data.get("label"))
+        return frozenset(named)
 
     def _principal(self, run_id: str) -> str | None:
         for event in self.provenance.events_of(run_id):

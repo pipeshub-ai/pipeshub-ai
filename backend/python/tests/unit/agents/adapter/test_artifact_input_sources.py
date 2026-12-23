@@ -198,6 +198,19 @@ async def test_a_file_made_from_one_of_unknown_sources_is_not_known(world: _Worl
     ]
 
 
+async def test_a_report_with_a_source_its_reader_can_t_open_is_not_known_to_the_session_s_later_runs(world: _World) -> None:
+    world.graph.add_record("rec-hidden", org_id=ORG, readers=())
+    first = await world.report(["rec-A", "rec-hidden"])
+    context = world.turn(calls=(RUN_CODE,), **{SKILL_LABELS_STATE: []})
+    await note_artifact_inputs(context, world.registry, MAKER, [{"artifact_id": first, "version": 1}])
+    # This process knows it; the journal must not name a record the reader can't open.
+    assert request_sources(context) == {"rec-A", "rec-hidden"}
+    journaled = CitationJournal(context).delta() or {}
+    assert (journaled["knownRecordIds"], journaled["skillLabels"]) == (
+        ["rec-A"], [{"skill": "artifact", "label": {"complete": False, "sources": []}}],
+    )
+
+
 async def test_an_answer_that_read_a_report_names_the_report_s_sources(world: _World) -> None:
     """What the next turn, and a resumed run, know of this one."""
     context = world.turn(calls=(RETRIEVE,))
@@ -448,7 +461,7 @@ async def test_an_ordinary_report_after_a_code_answer_opens_to_whoever_can_open_
         ((SEARCH, RUN_CODE), {"artifact_provenance_reads": [frozenset({"rec-hidden"})]}, False),
         ((SEARCH, RUN_CODE), {"artifact_provenance_reads": [None]}, False),
         # A durable run's session answers for itself.
-        ((SEARCH, RUN_CODE), {"artifact_provenance_session_named": lambda: True}, False),
+        ((SEARCH, RUN_CODE), {"artifact_provenance_session_all": frozenset}, False),
     ],
 )
 def test_an_answer_says_that_it_names_all_only_when_it_does(
@@ -510,8 +523,32 @@ async def test_another_org_s_record_named_with_the_history_is_no_key_to_the_file
 @pytest.mark.parametrize("known", [True, False])
 def test_a_durable_run_is_asked_for_its_session_and_not_for_a_label(world: _World, known: bool) -> None:
     context = world.turn(previous_conversations=[{"role": "bot_response", "content": "a"}])
-    bind_session_records(context.tool_state, frozenset, lambda: known)
-    assert request_sources(context) == (frozenset() if known else None)
+    bind_session_records(context.tool_state, frozenset, lambda: frozenset({"rec-A"}) if known else None)
+    assert request_sources(context) == ({"rec-A"} if known else None)
+
+
+async def test_a_later_turn_s_file_opens_only_to_who_can_open_what_an_earlier_turn_read(world: _World) -> None:
+    """An earlier turn of the durable session read rec-R; this one read rec-A and made the file."""
+    context = world.turn("rec-A", calls=(SEARCH,))
+    bind_session_records(context.tool_state, frozenset, lambda: frozenset({"rec-R"}))
+    report = await world.saved(context)
+    assert (await world.entry(report)).source_record_ids == ["rec-A", "rec-R"]
+    for person, records in {"both": ("rec-A", "rec-R"), "only-this-turn-s": ("rec-A",)}.items():
+        world.graph.add_user(person)
+        world.graph.access.user(person, ORG)
+        await world.graph.batch_create_edges([{
+            "from_id": person, "from_collection": "users", "to_id": report, "to_collection": "records",
+            "role": "READER", "type": "USER",
+        }], "permission")
+        for record in (report, *records):
+            world.graph.access.grant(record, user=person)
+    assert await world.registry.get_content(actor=Actor(org_id=ORG, user_id="both"), artifact_id=report)
+    with pytest.raises(ArtifactNotFoundError):
+        _ = await world.registry.get_content(actor=Actor(org_id=ORG, user_id="only-this-turn-s"), artifact_id=report)
+    world.graph.add_user("other-org")
+    world.graph.access.user("other-org", "org-2")
+    with pytest.raises(ArtifactNotFoundError):
+        _ = await world.registry.get_content(actor=Actor(org_id="org-2", user_id="other-org"), artifact_id=report)
 
 
 @pytest.mark.parametrize(
