@@ -331,25 +331,25 @@ point. Journal content does not move: only the wraps of the org data keys change
 Before you start: take a backup and keep the **old** key with it (a backup taken before the rotation restores only
 under the old key). Every service must run a release with the key ring; an older build reads only `SECRET_KEY`.
 Make the new key with `openssl rand -hex 32`. On Compose, run the commands from the directory of the compose files:
-`scripts/pipeshub-compose.sh` is `docker compose` with the files and profiles of this install (`PIPESHUB_COMPOSE_OVERRIDES`,
+`./scripts/pipeshub-compose.sh` is `docker compose` with the files and profiles of this install (`PIPESHUB_COMPOSE_OVERRIDES`,
 `COMPOSE_PROFILES` in `.env`), which plain `docker compose` would leave out (an install made without the repository has no
 `scripts/` directory and no extra files: use `docker compose` there).
 
 1. **Introduce the new key.** Every service reads it; nothing is written under it yet.
    - Compose: in `.env`, keep `SECRET_KEY` and set `SECRET_KEY_NEXT=<new key>`, then
-     `scripts/pipeshub-compose.sh up -d`.
+     `./scripts/pipeshub-compose.sh up -d`.
    - Helm: `helm upgrade <release> <chart> --reuse-values --set secretKeyNext=<new key>`, then
      `kubectl rollout status deployment/<release>-pipeshub-ai`. With `existingSecrets` or `externalSecrets`, add
      the key `secret-key-next` to the app secret instead (`secretManagement.externalSecrets.remoteRefs.secretKeyNext`).
 2. **Switch.** The new key writes; the old one is still read.
    - Compose: set `SECRET_KEY=<new key>` and `SECRET_KEY_PREVIOUS=<old key>`, empty `SECRET_KEY_NEXT`, then
-     `scripts/pipeshub-compose.sh up -d`. On one host you may join steps 1 and 2.
+     `./scripts/pipeshub-compose.sh up -d`. On one host you may join steps 1 and 2.
    - Helm: `helm upgrade <release> <chart> --reuse-values --set secretKey=<new key> --set secretKeyPrevious=<old key> --set secretKeyNext=`
      and wait for the rollout. Do not skip step 1 with more than one replica: a replica still on the old key cannot
      read what a switched one wrote.
 3. **Move the data.** First count, then move, then check, all from the app's container with its environment:
    - Compose:
-     `scripts/pipeshub-compose.sh exec -w /app/backend pipeshub-ai sh -c 'node dist/modules/agent-harness/ops/rotate-secret-key-cli.js dry-run --mongo-uri "$MONGO_URI" --db "$MONGO_DB_NAME"'`,
+     `./scripts/pipeshub-compose.sh exec -w /app/backend pipeshub-ai sh -c 'node dist/modules/agent-harness/ops/rotate-secret-key-cli.js dry-run --mongo-uri "$MONGO_URI" --db "$MONGO_DB_NAME"'`,
      then the same with `rotate`, then with `verify`.
    - Helm: `kubectl exec deploy/<release>-pipeshub-ai -- sh -c 'cd /app/backend && node dist/modules/agent-harness/ops/rotate-secret-key-cli.js rotate --mongo-uri "$MONGO_URI" --db "$MONGO_DB_NAME"'`
      (`dry-run` and `verify` the same way). On `DOC_STORE=postgres` leave out `--mongo-uri` and `--db`.
@@ -369,7 +369,7 @@ Make the new key with `openssl rand -hex 32`. On Compose, run the commands from 
    rewrote while `rotate` ran is counted `previous` in the sync-points step; run `rotate` again.
 5. **Retire the old key.** `retire` (as in step 3) exits 0 only when nothing needs the old key any more, and says
    so; otherwise it names what still does. Then remove `SECRET_KEY_PREVIOUS`
-   (Compose: empty it in `.env` and `scripts/pipeshub-compose.sh up -d`; Helm:
+   (Compose: empty it in `.env` and `./scripts/pipeshub-compose.sh up -d`; Helm:
    `helm upgrade <release> <chart> --reuse-values --set secretKeyPrevious=`) and run `verify` once more.
 
 A wrong key fails closed throughout: a service refuses to start when `SECRET_KEY_PREVIOUS` or `SECRET_KEY_NEXT`
