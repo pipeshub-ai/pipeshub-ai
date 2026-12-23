@@ -8,6 +8,12 @@ import {
   type Readable,
   type ViewerMessage,
 } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import {
+  readerView,
+  resetVisibility,
+  unlabelledAnswers,
+} from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+import { labelContentHash } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
 
 /**
@@ -142,9 +148,10 @@ describe('an answer whose source was deleted and redacted is not hidden as lost 
     const read = async (deleted: boolean, who = DANA, a = reply) =>
       hiddenOf((await redactMessagesFor(appConfig, viewerOf(who, ORG), [asked, a], ownerOf, { known: settled(deleted) }))[1])
     const LOST = { redacted: true, reason: 'no_longer_accessible' }
+    const DELETED = { redacted: true, reason: 'deleted' }
 
-    it('does not hide the answer from the person who asked', async () => {
-      expect(await read(true)).to.equal(undefined)
+    it('still hides the answer from the person who asked, and says it was deleted', async () => {
+      expect(await read(true)).to.deep.equal(DELETED)
     })
 
     it('hides it when the source is still there and they lost access to it', async () => {
@@ -156,7 +163,7 @@ describe('an answer whose source was deleted and redacted is not hidden as lost 
     })
 
     it('hides an answer that cites a record of it', async () => {
-      expect(await read(true, DANA, answer({ content: 'Carol earns 185k [1].', citations: [cite('r-gone')] }))).to.deep.equal(LOST)
+      expect(await read(true, DANA, answer({ content: 'Carol earns 185k [1].', citations: [cite('r-gone')] }))).to.deep.equal(DELETED)
     })
 
     it('counts as a lost source for what a model is told', async () => {
@@ -169,5 +176,116 @@ describe('an answer whose source was deleted and redacted is not hidden as lost 
     const out = await view(answer({ citations: [cite('r-gone')] }))
     expect(hiddenOf(out[1])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
     expect(finished.called).to.equal(false)
+  })
+
+  describe("the asker's own labelled answer, as the chat page reads it", () => {
+    afterEach(() => resetVisibility())
+
+    const TEXT = 'Carol earns 185k [1].'
+    const VER = 'e00000000000000000000001'
+    const DELETED_TEXT = "You can't see this answer. A source it used was deleted."
+    const labelled = (over: Record<string, unknown> = {}) => {
+      const content = typeof over.content === 'string' ? over.content : TEXT
+      return answer({
+        content,
+        citations: [cite('r-gone')],
+        labelVer: VER,
+        provenance: {
+          v: 5, ver: VER, contentHash: labelContentHash(content, undefined), complete: true, tagset: 1, pub: false,
+          direct: { records: ['r-gone'], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] },
+          parents: [],
+        },
+        ...over,
+      })
+    }
+    /** `r-gone` open to nobody: `lost` while it is there, `deleted` once it is in the trash or gone. */
+    const page = async (state: 'open' | 'lost' | 'deleted', a = labelled(), closedToo: string[] = [], who = DANA) => {
+      const settled = known(closedToo.includes('r-kept'))
+      if (state === 'open') settled.ids.add('r-gone')
+      if (state === 'deleted') settled.deleted = new Set(['r-gone'])
+      const session = { _id: ROOM, orgId: ORG, userId: DANA, sharedWith: [{ userId: CAROL }] }
+      const { rows } = await readerView(
+        { userId: who, orgId: ORG, member: true } as never,
+        session as never,
+        [question, a],
+        {
+          member: true,
+          ownerId: DANA,
+          known: settled,
+          perRecordFor: unlabelledAnswers,
+          perRecordView: async (list, k) =>
+            (await redactMessagesFor(appConfig, viewerOf(who, ORG), list as ViewerMessage[], ownerOf, { known: k })) as never,
+          deps: {
+            labelRule: async () => true,
+            strictLabels: async () => true,
+            readable: async (_who, ids) => ({
+              readable: new Set(ids.filter((id) => settled.ids.has(id))),
+              asked: new Set(ids),
+              deleted: new Set(ids.filter((id) => settled.deleted?.has(id) === true)),
+              failed: false,
+              validUntil: Date.now() + 30_000,
+            }),
+            labels: async () => new Map([[String(a._id), a as never]]),
+            runs: async () => [],
+            store: { getMany: async () => new Map(), putMany: async () => undefined } as never,
+          } as never,
+        },
+      )
+      return rows[1] as Record<string, unknown>
+    }
+
+    it('is shown while they can open the record', async () => {
+      const shown = await page('open')
+      expect(shown.content).to.equal(TEXT)
+      expect(hiddenOf(shown)).to.equal(undefined)
+    })
+
+    it('stays hidden when the record they lost is deleted later, and says only that it was deleted', async () => {
+      const lost = await page('lost')
+      expect(hiddenOf(lost)).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+      const deleted = await page('deleted')
+      expect(hiddenOf(deleted)).to.deep.equal({ redacted: true, reason: 'deleted' })
+      expect(deleted.content).to.equal(DELETED_TEXT)
+      expect(JSON.stringify(deleted)).to.not.include('185k')
+    })
+
+    it('shows again once the record is back and open to them', async () => {
+      await page('deleted')
+      expect((await page('open')).content).to.equal(TEXT)
+    })
+
+    it('says they lost access while another source it cites is closed to them', async () => {
+      const both = labelled({ citations: [cite('r-gone'), cite('r-kept')] })
+      expect(hiddenOf(await page('deleted', both, ['r-kept']))).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+    })
+
+    it('says it was deleted when it also names the deleted record by its address', async () => {
+      const cited = cite('r-gone')
+      const url = 'https://wiki.example.com/pay'
+      const a = labelled({
+        citations: [{ ...cited, citationData: { ...cited.citationData, metadata: { recordId: 'r-gone', webUrl: url } } }],
+        referenceData: [{ name: 'Pay', webUrl: url }],
+      })
+      const k = known()
+      k.asked.add(`u:${url}`)
+      k.deleted = new Set(['r-gone'])
+      expect(hiddenOf((await view(a, DANA, k))[1])).to.deep.equal({ redacted: true, reason: 'deleted' })
+    })
+
+    it('one emptied with the record says it was removed, before its redaction finished and after', async () => {
+      const removed = () => labelled({ content: '', citations: [cite('r-gone', true)], sourceRemoved: true })
+      const finishedRow = await page('deleted', removed())
+      expect(hiddenOf(finishedRow)).to.equal(undefined)
+      expect(finishedRow).to.include({ content: '', sourceRemoved: true })
+      finished.resolves([])
+      const pending = await page('deleted', removed())
+      expect(pending).to.include({ content: DELETED_TEXT, sourceRemoved: true })
+    })
+
+    it('another reader is told the same as before', async () => {
+      const seen = await page('deleted', labelled(), [], CAROL)
+      expect(seen.content).to.equal(DELETED_TEXT)
+      expect(hiddenOf(seen)).to.deep.equal({ redacted: true, reason: 'deleted' })
+    })
   })
 })

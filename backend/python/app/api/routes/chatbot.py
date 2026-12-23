@@ -1966,7 +1966,8 @@ def _stored_org(node: Mapping[str, Any]) -> Any:  # noqa: ANN401
 async def deleted_among(graph_provider: IGraphDBProvider, ids: list[str], org_id: str) -> set[str]:
     """Of ``ids`` (asked, and not readable), those whose record is marked deleted, and those that name
     no record, record group or app at all: gone. Said apart from the ones the reader may not open, so an
-    answer whose only missing source was deleted stays with its asker. A lookup that fails says none.
+    answer hidden for them can say that a source was deleted: whether the reader could still open one is not
+    known, so it excuses nothing. A lookup that fails says none.
 
     Only ``org_id``'s nodes are considered: an id that names a node of another organization is answered
     as one that names nothing, whatever the store returns for it. A record or group stored without an
@@ -2018,7 +2019,7 @@ async def deleted_among(graph_provider: IGraphDBProvider, ids: list[str], org_id
         deleted = {i for i, r in records.items() if r.get("isDeleted") is True}
         rest = [i for i in ids if i not in records and i not in groups and i not in apps]
     except Exception:
-        logger.warning("record access: could not tell deleted records apart; none is excused", exc_info=True)
+        logger.warning("record access: could not tell deleted records apart; none is said to be deleted", exc_info=True)
         return set()
     return deleted | set(rest)
 

@@ -500,11 +500,18 @@ describe('the reader check: who may see an answer', () => {
   })
 
   describe('a deleted source', () => {
-    it("the asker keeps an answer whose only missing source was deleted; nobody else does", async () => {
+    it('its asker is not let past it by the label: their per-record view decides, as for a source they lost; nobody else reads it', async () => {
       const a = answer('R says.', {}, { direct: { records: [R] } })
       const w = world([a], { deleted: [R] })
-      expect((await verdictsFor(DANA, [a], w)).get(String(a._id))?.verdict).to.equal('visible')
+      expect((await verdictsFor(DANA, [a], w)).get(String(a._id))).to.include({ verdict: 'visible', basis: 'asker' })
       expect((await verdictsFor(CAROL, [a], w)).get(String(a._id))).to.include({ verdict: 'hidden', reason: 'deleted' })
+    })
+
+    it('counts the same behind a follow-up of the asker', async () => {
+      const a = answer('R says.', {}, { direct: { records: [R] } })
+      const t = answer('As I said.', {}, { parents: [{ id: a._id, ver: a.labelVer, mode: 'text' }] })
+      const w = world([a, t], { deleted: [R] })
+      expect((await verdictsFor(DANA, [t], w)).get(String(t._id))).to.include({ verdict: 'visible', basis: 'asker' })
     })
   })
 
@@ -752,7 +759,7 @@ describe('the reader check: who may see an answer', () => {
     })
   })
 
-  describe("an answer given its project's instructions, once the project is deleted: its asker keeps it, as one whose source was deleted", () => {
+  describe("an answer given its project's instructions, once the project is deleted: its asker keeps it", () => {
     const PROJECT = 'a0000000000000000000000a'
     // Dana, Carol and Ivy could open the project; Bob is in the chat by name alone.
     const opensProject = new Set([DANA, CAROL, IVY])
@@ -3460,8 +3467,8 @@ describe("the asker's own answer once she can no longer read what it was built o
 
   // Each way of losing a source reaches the check as one of these: the access service no longer opens a record or a
   // collection for her (access revoked, a team or group left, the collection unshared, the connector disconnected), or
-  // an agent it ran is no longer hers to use. (A record deleted since is still shown to her by its label, and goes to no
-  // model as one she lost: see the describe after this one.)
+  // an agent it ran is no longer hers to use. (A record deleted since counts as one she lost: see the describe
+  // after this one.)
   const losses: Array<[string, () => { row: ReaderRow & Row; w: World }]> = [
     ['her access to the record revoked (or its team or group left)', () => {
       const row = answer('R says revenue grew.', {}, { direct: { records: [R] } })
@@ -3640,7 +3647,7 @@ describe("the asker's own answer once she can no longer read what it was built o
   })
 })
 
-describe('the asker\'s own answer once a source it used is deleted: shown to her, given to no model, as a lost one', () => {
+describe('the asker\'s own answer once a source it used is deleted: given to no model, as a lost one', () => {
   afterEach(() => {
     resetVisibility()
   })
@@ -3690,27 +3697,27 @@ describe('the asker\'s own answer once a source it used is deleted: shown to her
   const heldOn = (labelOver: Record<string, unknown>) =>
     answer('I will open the ticket.\n\nWaiting for your approval to run create_ticket on Tickets.', { parts: [waitingCall, { type: 'text', content: 'I will open the ticket.' }] }, labelOver)
 
-  const deletions: Array<[string, () => { row: ReaderRow & Row; w: World }]> = [
+  const deletions: Array<[string, () => { row: ReaderRow & Row; w: World }, 'asker' | 'label']> = [
     ['a record it read, deleted since', () => {
       const row = answer('R says revenue grew.', {}, { direct: { records: [R] } })
       return { row, w: world([row], { deleted: [R] }) }
-    }],
+    }, 'asker'],
     ['one of the records it read deleted since, the other still hers', () => {
       const row = answer('R and R2 say revenue grew.', {}, { direct: { records: [R, R2] } })
       return { row, w: world([row], { deleted: [R] }) }
-    }],
+    }, 'asker'],
     ["its project's instructions, the project deleted since", () => {
       const row = answer('Three short bullets, as the project asks.', {}, { direct: { projects: [PROJECT] } })
       return { row, w: projectGone([row]) }
-    }],
+    }, 'label'],
   ]
 
-  for (const [how, make] of deletions) {
-    it(`${how}: still shown to her by its label, and her model is given none of it, not even when she replies to it`, async () => {
+  for (const [how, make, basis] of deletions) {
+    it(`${how}: her model is given none of it, not even when she replies to it`, async () => {
       const { row, w } = make()
       const q = question('What did it say?')
-      // Display is unchanged: she keeps her own answer, judged by its label.
-      expect((await verdictsFor(DANA, [row], w)).get(String(row._id))).to.include({ verdict: 'visible', basis: 'label' })
+      // For display, a deleted record leaves it to the per-record view (here one that lets everything through).
+      expect((await verdictsFor(DANA, [row], w)).get(String(row._id))).to.include({ verdict: 'visible', basis })
       expect(await shownTo(DANA, row, w)).to.equal(row.content)
       for (const extra of [{}, { replyTargetId: String(row._id) }]) {
         const [, given] = await modelOf([q, row], w, extra)
