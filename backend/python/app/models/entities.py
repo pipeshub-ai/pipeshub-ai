@@ -2,7 +2,7 @@ import builtins
 import json
 import logging
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, TypeVar
@@ -82,6 +82,11 @@ def read_access_rule(doc: dict) -> AccessRule:
             doc.get("_key") or doc.get("id"),
         )
         return AccessRule.RESTRICTED
+
+
+def shown_weburl(doc: Mapping[str, Any]) -> str | None:
+    """A stored record or group document's ``webUrl``; None unless ``hideWeburl`` is absent or false (any other value hides it)."""
+    return None if bool(doc.get("hideWeburl")) else doc.get("webUrl")
 
 
 def resolve_weburl(weburl: str | None, frontend_url: str | None) -> str | None:
@@ -3123,6 +3128,8 @@ class LifecycleStatus(str, Enum):
     ARCHIVED = "ARCHIVED"
     REJECTED = "REJECTED"
     UNKNOWN = "UNKNOWN"
+    # Made from a record since deleted: its content is gone, the artifact stays as a tombstone.
+    SOURCE_REMOVED = "SOURCE_REMOVED"
 
 
 class ArtifactVisibility(str, Enum):
@@ -3479,6 +3486,9 @@ class CodeFileRecord(Record):
     file_role: str | None = None
     # The commit this version of the file was synced at (P-8).
     commit_sha: str | None = None
+    # The connector found the file larger than it will download (its size was never read: the host left it out of a
+    # size-filtered fetch). Kept on the code-file document, not on the record, and cleared by every write of the file.
+    source_over_size_limit: bool | None = None
 
     def to_llm_context(self, frontend_url: str | None = None, *, include_full_semantic: bool = True) -> str:
         """Adds the repo-relative path the code-graph tools address files by.
@@ -3533,6 +3543,8 @@ class CodeFileRecord(Record):
             # The record's scope, so a path is looked up within a connector and a repo, not across the organisation.
             "connectorId": self.connector_id,
             "recordGroupId": self.record_group_id,
+            # Always written (null when unknown): the stores merge a code-file write, so a missing key would keep an earlier marker.
+            "sourceOverSizeLimit": self.source_over_size_limit,
         }
 
     @staticmethod
@@ -3598,6 +3610,7 @@ class CodeFileRecord(Record):
             language=arango_base_code_file_record.get("language"),
             file_role=arango_base_code_file_record.get("fileRole"),
             commit_sha=arango_base_code_file_record.get("commitSha"),
+            source_over_size_limit=arango_base_code_file_record.get("sourceOverSizeLimit"),
             access_rule=read_access_rule(arango_base_record),
             **Record.delete_state_from_arango(arango_base_record),
             **Record.dates_from_arango(arango_base_record),

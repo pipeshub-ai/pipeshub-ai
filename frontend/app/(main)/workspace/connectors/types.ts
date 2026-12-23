@@ -45,7 +45,7 @@ export interface Connector {
   /** When the last sync run started and ended, and how it ended. Absent until a run finishes. */
   lastSyncStartedAtTimestamp?: number | null;
   lastSyncFinishedAtTimestamp?: number | null;
-  lastSyncOutcome?: 'succeeded' | 'failed' | 'stopped' | 'skipped' | null;
+  lastSyncOutcome?: 'succeeded' | 'partial' | 'failed' | 'stopped' | 'skipped' | null;
   /** What the last run did, in the connector's own terms (see LastSyncSummary for the web connector's). */
   lastSyncSummary?: LastSyncSummary | null;
   /** What the connector's admin has to do; shown as an action-needed badge until it is done. */
@@ -83,6 +83,7 @@ export interface Connector {
 export interface ConnectorListResponse {
   success: boolean;
   connectors: Connector[];
+  pagination?: { hasNext?: boolean };
 }
 
 // ========================================
@@ -724,7 +725,7 @@ export interface PermissionStatus {
   serving: { current: boolean; served: boolean };
   lastPermissionSync: {
     finishedAt: string | null;
-    outcome: 'succeeded' | 'failed' | 'stopped' | 'skipped' | 'never' | 'running';
+    outcome: 'succeeded' | 'partial' | 'failed' | 'stopped' | 'skipped' | 'never' | 'running';
   };
   pending: { roots: number; unreadable: boolean; oldestChangesAgo: number | null };
   coverage: { records: number | null; stale: number } | null;

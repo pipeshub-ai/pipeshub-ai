@@ -61,6 +61,7 @@ class TestInitialize:
         mock_token_refresh = AsyncMock()
         mock_token_refresh.start = AsyncMock()
         mock_toolset_refresh = AsyncMock()
+        mock_toolset_refresh.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_toolset_refresh.start = AsyncMock()
 
         with patch(
@@ -86,6 +87,7 @@ class TestInitialize:
         mock_token_refresh = AsyncMock()
         mock_token_refresh.start = AsyncMock()
         mock_toolset_refresh = AsyncMock()
+        mock_toolset_refresh.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_toolset_refresh.start = AsyncMock()
 
         with patch(
@@ -132,6 +134,7 @@ class TestInitialize:
         mock_token_refresh.stop = AsyncMock()
 
         mock_toolset_refresh = AsyncMock()
+        mock_toolset_refresh.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_toolset_refresh.start = AsyncMock(side_effect=Exception("Toolset refresh failed"))
 
         with patch(
@@ -160,6 +163,7 @@ class TestInitialize:
         mock_token_refresh.stop = AsyncMock(side_effect=Exception("stop failed"))
 
         mock_toolset_refresh = AsyncMock()
+        mock_toolset_refresh.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_toolset_refresh.start = AsyncMock(side_effect=Exception("Toolset refresh failed"))
 
         with patch(
@@ -186,6 +190,7 @@ class TestInitialize:
         mock_token_refresh.stop = AsyncMock()
 
         mock_toolset_refresh = AsyncMock()
+        mock_toolset_refresh.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_toolset_refresh.start = AsyncMock()
         mock_toolset_refresh.stop = AsyncMock()
 
@@ -224,6 +229,7 @@ class TestInitialize:
         graph_provider = _make_mock_graph_provider()
 
         mock_toolset_refresh = AsyncMock()
+        mock_toolset_refresh.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_toolset_refresh.stop = AsyncMock(side_effect=Exception("toolset stop failed"))
 
         # Pre-set the toolset service to trigger cleanup path
@@ -237,6 +243,116 @@ class TestInitialize:
                 await svc.initialize(config_service, graph_provider)
 
         assert svc._toolset_token_refresh_service is None
+
+
+# ---------------------------------------------------------------------------
+# Graph provider hand-off to the toolset and MCP refresh services
+# ---------------------------------------------------------------------------
+
+_MOD = "app.connectors.core.base.token_service.startup_service"
+
+
+def _one_argument_subclasses() -> tuple[type, type]:
+    """Subclasses that override ``__init__(self, configuration_service)``, as a replacement class may, and do not start
+    background work."""
+    from app.connectors.core.base.token_service.mcp_token_refresh_service import (
+        MCPTokenRefreshService,
+    )
+    from app.connectors.core.base.token_service.toolset_token_refresh_service import (
+        ToolsetTokenRefreshService,
+    )
+
+    class Toolset(ToolsetTokenRefreshService):
+        def __init__(self, configuration_service: object) -> None:
+            super().__init__(configuration_service)
+
+        async def start(self, wait_for_initial_refresh: bool = True) -> None:
+            self._running = True
+
+    class Mcp(MCPTokenRefreshService):
+        def __init__(self, configuration_service: object) -> None:
+            super().__init__(configuration_service)
+
+        async def start(self, wait_for_initial_refresh: bool = True) -> None:
+            self._running = True
+
+    return Toolset, Mcp
+
+
+class TestGraphProviderPassThrough:
+    @pytest.mark.parametrize("provider", ["graph", None])
+    async def test_one_argument_subclasses_start_and_receive_the_provider(self, provider: str | None) -> None:
+        toolset_cls, mcp_cls = _one_argument_subclasses()
+        svc = _make_service()
+        config_service = _make_mock_config_service()
+        graph_provider = _make_mock_graph_provider() if provider else None
+
+        with patch(f"{_MOD}.credentials_switch_on", return_value=False), patch(
+            f"{_MOD}.TokenRefreshService", return_value=AsyncMock()
+        ), patch(f"{_MOD}.ToolsetTokenRefreshService", toolset_cls), patch(f"{_MOD}.MCPTokenRefreshService", mcp_cls):
+            await svc.initialize(config_service, graph_provider)
+
+        assert svc._initialized is True
+        toolset = svc.get_toolset_token_refresh_service()
+        mcp = svc.get_mcp_token_refresh_service()
+        assert isinstance(toolset, toolset_cls)
+        assert isinstance(mcp, mcp_cls)
+        assert toolset.configuration_service is mcp.configuration_service is config_service
+        assert toolset._graph_provider is graph_provider
+        assert mcp._graph_provider is graph_provider
+
+    async def test_replacements_without_the_setter_still_start(self) -> None:
+        class StartStopOnly:
+            def __init__(self, configuration_service: object) -> None:
+                self.started = False
+
+            async def start(self, wait_for_initial_refresh: bool = True) -> None:
+                self.started = True
+
+            async def stop(self) -> None:
+                self.started = False
+
+        svc = _make_service()
+        with patch(f"{_MOD}.credentials_switch_on", return_value=False), patch(
+            f"{_MOD}.TokenRefreshService", return_value=AsyncMock()
+        ), patch(f"{_MOD}.ToolsetTokenRefreshService", StartStopOnly), patch(f"{_MOD}.MCPTokenRefreshService", StartStopOnly):
+            await svc.initialize(_make_mock_config_service(), _make_mock_graph_provider())
+
+        assert svc._initialized is True
+        assert svc.get_toolset_token_refresh_service().started is True
+        assert svc.get_mcp_token_refresh_service().started is True
+        assert not hasattr(svc.get_toolset_token_refresh_service(), "_graph_provider")
+
+    @pytest.mark.parametrize(
+        "cls_path",
+        [
+            "app.connectors.core.base.token_service.toolset_token_refresh_service.ToolsetTokenRefreshService",
+            "app.connectors.core.base.token_service.mcp_token_refresh_service.MCPTokenRefreshService",
+        ],
+    )
+    def test_base_services_hold_the_provider_and_use_nothing_of_it(self, cls_path: str) -> None:
+        import importlib
+
+        module_name, cls_name = cls_path.rsplit(".", 1)
+        cls = getattr(importlib.import_module(module_name), cls_name)
+        config_service = _make_mock_config_service()
+        graph_provider = _make_mock_graph_provider()
+
+        without = cls(config_service)
+        with_provider = cls(config_service)
+        with_provider.set_graph_provider(graph_provider)
+        with_none = cls(config_service)
+        with_none.set_graph_provider(None)
+
+        assert without._graph_provider is None
+        assert with_none._graph_provider is None
+        assert with_provider._graph_provider is graph_provider
+        # The base class only holds the provider: its own state is the same either way.
+        assert without.configuration_service is with_provider.configuration_service is config_service
+        assert without._refresh_tasks == with_provider._refresh_tasks == {}
+        assert without._running is with_provider._running is False
+        graph_provider.assert_not_called()
+        assert graph_provider.method_calls == []
 
 
 # ---------------------------------------------------------------------------

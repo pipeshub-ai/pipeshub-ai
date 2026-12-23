@@ -285,4 +285,5 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "batch_upsert_node_relations": (Rule.WRITE, ""),
     "delete_record_entity_relations": (Rule.WRITE, "one record's own edges, whatever its state"),
     "replace_record_entity_relations": (Rule.WRITE, "one record's own edges, whatever its state"),
+    "replace_records_entity_relations": (Rule.WRITE, "the records' own edges, whatever their state"),
 }

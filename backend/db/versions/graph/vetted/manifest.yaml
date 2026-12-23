@@ -296,11 +296,30 @@ functions:
     returns: "TABLE (node_id text, doc jsonb)"
     reads: [graph.nodes]
     content_ok: true
-    custom_plan: true
     body: |
       RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
         WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'connectorId' = p_connector_id AND n.doc->>'externalRecordId' = p_external_id
         LIMIT 100;
+
+  # The records of one connector with any of up to 1,000 external ids (graph_0044): record_by_external for a page of a sync at once, one probe of
+  # index nodes_record_external per id (the provider's plain statement read every record of the org per call). The caller picks the live or deleted one.
+  # No custom_plan: it plans as its unit does, so a sync's generic-plan unit plans it once per connection, not on every call.
+  - name: graph.records_by_external_ids
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_external_ids, type: "text[]", max_items: 1000, item_not_null: true, item_length: [1, 2000]}
+    returns: "TABLE (external_id text, node_id text, doc jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    body: |
+      -- a lateral probe per id, each with a LIMIT so the planner prices it whole (see virtual_record_ids_in_use) instead of hashing the org's records once
+      RETURN QUERY SELECT k.x, m.id, m.doc FROM (SELECT DISTINCT x FROM unnest(p_external_ids) x) k
+        CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'connectorId' = p_connector_id
+          AND n.doc->>'externalRecordId' = k.x LIMIT 100) m
+        LIMIT 100000;
 
   # The user with one userId whose own orgId is the org (index nodes_user_userid; graph_0031): another org's user is not found.
   - name: graph.user_by_user_id
@@ -378,6 +397,24 @@ functions:
         WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'connectorId' = p_connector_id AND (p_after = '' OR n.id COLLATE ucs_basic > p_after COLLATE ucs_basic)
         ORDER BY n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT p_limit;      -- the key in the order: under row-level security the planner does not treat the connector as one value, and would sort the whole connector
 
+  # A page of one record group's records in id order (index nodes_record_group_page, graph_0044); a listing filters it. No custom_plan: the
+  # group and id are the index's order and the id bound is an index condition ('' is below every id), so any plan reads the page alone.
+  - name: graph.records_page_by_group
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_group_id, type: text, length: [1, 200]}
+      - {name: p_after, type: text, default: "''", length: [0, 200]}
+      - {name: p_limit, type: int, default: "1000", range: [1, 1000]}
+    returns: "TABLE (node_id text, doc jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    body: |
+      RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'recordGroupId' = p_group_id AND n.id > p_after
+        ORDER BY n.doc->>'recordGroupId', n.id LIMIT p_limit;
+
   # The external organisations of one parent that have one of the normalized names (index nodes_organization_name); up to 5000.
   - name: graph.organizations_by_name
     class: read
@@ -406,7 +443,6 @@ functions:
     returns: "TABLE (node_id text, doc jsonb)"
     reads: [graph.nodes]
     content_ok: true
-    custom_plan: true
     body: |
       -- the ids by the key's index first, then ordered: an order in the same query can walk the primary key and filter the whole collection
       RETURN QUERY WITH m AS MATERIALIZED (SELECT n.id FROM graph.nodes n WHERE n.org_id = v_org AND n.coll = 'person' AND n.doc->>'sourceKey' = p_source_key)
@@ -1079,7 +1115,48 @@ functions:
           ORDER BY n.doc->'entitiesOwedDueAt', n.id LIMIT p_limit;
       END IF;
 
-# ---- the records that owe a version-time read (graph_0043) ------------------------------------------------------------------------------
+# ---- the sync's duplicate and revision lookups (graph_0043) ---------------------------------------------------------------------------------
+# A sync step asks for the records of a checksum (the duplicate checks of an indexed or queued record) and for the record of a connector's
+# revision id. Row-level security keeps both keys out of the index conditions of a plain statement (`->>` is not leakproof), so each read every
+# record of the org: seconds per call at a few hundred thousand records, on every record a sync writes or an indexing run ends.
+
+  # Every record of the org with one md5 checksum (index nodes_record_md5), live or deleted: the callers apply their own filters (status, size,
+  # deletion) to what it returns. A page of p_limit rows may not be all of them; the caller reads a full page with its plain statement.
+  - name: graph.records_by_md5
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_md5, type: text, length: [1, 200]}
+      - {name: p_limit, type: int, range: [1, 10000]}
+    returns: "TABLE (node_id text, doc jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    custom_plan: true
+    body: |
+      RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'md5Checksum' = p_md5
+        LIMIT p_limit;
+
+  # The records of one connector with one revision id (index nodes_record_ext_revision); the caller picks the live or deleted one. No ORDER BY, as
+  # record_by_external: an ordered scan of the primary key can look cheaper to a plan than the index of the key.
+  - name: graph.record_by_external_revision
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_revision_id, type: text, length: [1, 2000]}
+    returns: "TABLE (node_id text, doc jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    custom_plan: true
+    body: |
+      RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'connectorId' = p_connector_id AND n.doc->>'externalRevisionId' = p_revision_id
+        LIMIT 100;
+
+# ---- the records that owe a version-time read (graph_0045) ------------------------------------------------------------------------------
 # One page of a connector's records that carry sourceVersionPendingAt, newest marker first, strictly below (p_before_at, p_before_id), by the partial index
 # nodes_record_version_time_pending (keyed by the jsonb value: numbers order numerically). Row-level security keeps the bound and the keyset out of a
 # policy-bound statement's index conditions, so a page there read every owed row of the org; the connector leads the order for the same reason.

@@ -28,9 +28,12 @@ import {
   ProjectRole,
 } from '../types/project.interfaces';
 import { envFlag } from '../../../libs/utils/env-flags';
+import { notifyAddedToProject } from '../utils/project-added-notice';
+import { keepSavedSourceNames } from '../utils/saved-source-names';
 import {
   ConversationAclExtension,
   conversationExtensions,
+  type ProjectChatsDeletedEvent,
 } from '../../enterprise_search/services/conversation/conversation-extensions';
 
 /** The subset of project fields `computeRole` needs — satisfied by both a hydrated document and a `.lean()` result. */
@@ -362,8 +365,18 @@ export class ProjectService {
       changes.instructions = patch.instructions;
     if (patch.knowledgeScope !== undefined)
       changes.knowledgeScope = patch.knowledgeScope;
-    if (patch.appliedFilters !== undefined)
-      changes.appliedFilters = patch.appliedFilters;
+    if (patch.appliedFilters !== undefined) {
+      const kept = keepSavedSourceNames(
+        patch.appliedFilters,
+        project.appliedFilters,
+      );
+      if ('missingName' in kept) {
+        throw new BadRequestError(
+          'Each new source needs a name. Pick the source again and save.',
+        );
+      }
+      changes.appliedFilters = kept.appliedFilters;
+    }
     if (patch.tools !== undefined) changes.tools = patch.tools;
     if (patch.visibility !== undefined) changes.visibility = patch.visibility;
     if (patch.chatSharing !== undefined)
@@ -508,33 +521,70 @@ export class ProjectService {
     deletedBy: string,
   ): Promise<boolean> {
     refuseUnkeptAclVersions();
-    const project = { _id: projectId };
-    let marked = false;
     // shortcut: no org check on the project id; callers pass ids listed in `orgId`. Check it here if that changes.
-    // Read before the delete, so the bump below reaches every chat it took.
-    const chatIds = keepsAclVersions()
-      ? await getConversationRepository().liveSessionIdsOfProject(
-          orgId,
-          projectId,
-        )
-      : [];
-
-    await unitOfWork.run(async (tx) => {
-      await getConversationRepository().softDeleteByProject(
+    const { deleted, chatIds } = await unitOfWork.run(async (tx) => {
+      // The ids this write took, so the bump and the extension reach those chats and no other.
+      const took = await getConversationRepository().softDeleteProjectSessions(
         orgId,
-        project._id,
+        projectId,
         deletedBy,
         tx,
       );
-      marked = !!(await getProjectRepository().markDeleted(
-        project._id,
-        deletedBy,
-        tx,
-      ));
+      return {
+        chatIds: took,
+        deleted: await getProjectRepository().markDeleted(
+          projectId,
+          deletedBy,
+          tx,
+        ),
+      };
     });
-    await bumpAclVersions('chat', orgId, chatIds);
-    await bumpAclVersions('project', orgId, [project._id]);
-    return marked;
+    try {
+      await bumpAclVersions('chat', orgId, chatIds);
+      await bumpAclVersions('project', orgId, [projectId]);
+    } catch (error) {
+      // The delete committed: the extension still hears of it. A cached decision lasts at most until it expires.
+      logger.error('Moving access versions after a project delete failed', {
+        project_id: projectId,
+        error_type: error instanceof Error ? error.name : typeof error,
+      });
+    }
+    // Without a transaction a concurrent delete may mark the project after this one took its chats: read what it wrote.
+    const gone =
+      deleted ??
+      (chatIds.length > 0
+        ? await getProjectRepository().getDeleted(projectId)
+        : null);
+    if (gone !== null && chatIds.length > 0) {
+      await this.tellChatsDeleted({
+        orgId,
+        projectId,
+        projectName: gone.name,
+        deletedBy,
+        chatIds,
+        access: {
+          userId: gone.userId,
+          members: gone.members,
+          visibility: gone.visibility,
+        },
+      });
+    }
+    return deleted !== null;
+  }
+
+  /** Lets the extension react to the chats a committed delete took; its failure is logged, the delete stands. */
+  private static async tellChatsDeleted(
+    event: ProjectChatsDeletedEvent,
+  ): Promise<void> {
+    try {
+      await conversationExtensions().events.chatsDeletedWithProject(event);
+    } catch (error) {
+      logger.error('Reacting to the chats deleted with a project failed', {
+        project_id: event.projectId,
+        chats: event.chatIds.length,
+        error_type: error instanceof Error ? error.name : typeof error,
+      });
+    }
   }
 
   /**
@@ -652,6 +702,10 @@ export class ProjectService {
       principalType?: 'user' | 'team';
       role: 'viewer' | 'editor';
     }>,
+    /** Receives who was a member before this write. */
+    onPrevious?: (
+      members: ReadonlyArray<{ principalId: unknown; principalType?: string }>,
+    ) => void,
   ): Promise<ProjectDto> {
     const { role, project } = await this.assertAccess(
       orgId,
@@ -665,6 +719,7 @@ export class ProjectService {
     this.assertNotArchived(project);
     refuseUnkeptAclVersions();
 
+    onPrevious?.([...project.members]);
     const saved = await getProjectRepository().upsertMembers(
       projectId,
       members.map((m) => ({
@@ -678,6 +733,7 @@ export class ProjectService {
       throw new NotFoundError('Project not found');
     }
     await bumpAclVersions('project', orgId, [projectId]);
+    await notifyAddedToProject(project, saved, userId);
     return saved;
   }
 

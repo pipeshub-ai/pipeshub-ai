@@ -1822,7 +1822,7 @@ class TestTheAssistantTurnEndLine:
 
         [end] = _turn_ends(turn_caplog)
         assert (end["stop_reason"], end["error_class"], end["code"], end["level"]) == (
-            "error", "forbidden", "selection_empty", logging.WARNING,
+            "error", "bad_request", "selection_empty", logging.WARNING,
         )
 
     async def test_a_selection_too_large(self, turn_caplog: pytest.LogCaptureFixture) -> None:

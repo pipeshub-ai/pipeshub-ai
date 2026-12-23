@@ -111,6 +111,8 @@ class SyncRunOutcome(str, Enum):
     """How the last sync run ended, stored on the app doc as ``lastSyncOutcome``."""
 
     SUCCEEDED = "succeeded"
+    # Ran to the end, but a full sync did not read all of the source or could not remove what is gone there.
+    PARTIAL = "partial"
     FAILED = "failed"
     STOPPED = "stopped"
     SKIPPED = "skipped"
@@ -147,6 +149,8 @@ class ConnectorStateKeys:
     USER_LINK_STARTED_AT = "userLinkStartedAtTimestamp"
     LAST_SYNC_OUTCOME = "lastSyncOutcome"
     LAST_SYNC_SUMMARY = "lastSyncSummary"
+    # Failed runs in a row; a succeeded run sets 0, a stopped or skipped one leaves it.
+    FAILED_SYNCS_IN_A_ROW = "failedSyncsInARow"
     ACTION_ITEMS = "actionItems"
     UPDATED_AT_TIMESTAMP = "updatedAtTimestamp"
     UPDATED_BY = "updatedBy"

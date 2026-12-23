@@ -47,6 +47,7 @@ from app.utils.memory_release import limit_malloc_arenas
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from harness_core.logs import HarnessLog
+from app.utils.error_class import error_text
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
@@ -152,7 +153,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
     # Shutdown
-    logger.info("🔄 Shutting down Docling service")
+    logger.info("Shutting down Docling service")
     shutdown_docling_pool()
     governor.stop()
     governor_task.cancel()
@@ -170,13 +171,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         config_service = app_container.config_service()
         await config_service.close()
     except Exception as e:
-        logger.error(f"❌ Error closing configuration service: {e}")
+        logger.error(f"Error closing configuration service: {error_text(e)}")
 
 
 from app.api.middlewares.request_context import RequestContextMiddleware
-from app.utils.request_context import set_service_suffix
-
-set_service_suffix("-ds")
 
 app = FastAPI(
     lifespan=lifespan,
@@ -244,7 +242,7 @@ async def health_check() -> JSONResponse:
                 except Exception as stats_error:
                     # Observability failure must not fail the liveness
                     # probe — the service itself is still healthy.
-                    container.logger().warning("Resource governor stats failed: %s", stats_error)
+                    container.logger().warning("Resource governor stats failed: %s", error_text(stats_error))
                     content["resource_governor"] = {"error": "unavailable"}
             return JSONResponse(
                 status_code=HttpStatusCode.SUCCESS.value,
