@@ -181,6 +181,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listEnvelopes',
   'listEvents',
   'listExpiredTemporary',
+  'listIdleRuns',
   'listFieldsByIds',
   'listFor',
   'listForApprover',

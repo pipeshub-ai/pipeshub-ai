@@ -107,6 +107,7 @@ import type {
   OpeningMessageDto,
   DeletedSessionCursor,
   DeletedSessionDto,
+  IdleRunSession,
   UndatedDeletedSession,
   AgentSessionInProject,
   SessionAttachmentRef,
@@ -2160,7 +2161,8 @@ export class PgConversationRepository
               WHERE i > jsonb_array_length(s.conversation_errors) + 1 - $11) END,
             updated_at = $12
           WHERE s.org_id = $1 AND s.id = $2::text AND NOT s.is_deleted
-            AND ($13::text IS NULL OR to_jsonb(s) -> 'ext' -> 'activeRun' ->> 'runId' = $13)`,
+            AND ($13::text IS NULL OR to_jsonb(s) -> 'ext' -> 'activeRun' ->> 'runId' = $13)
+            AND ($14::timestamptz IS NULL OR (s.status = $15 AND s.last_activity_at < $14))`,
         [
           k.orgId,
           oid,
@@ -2179,6 +2181,11 @@ export class PgConversationRepository
           MAX_CONVERSATION_ERRORS,
           now,
           patch.leaseRunId ?? null,
+          // The column keeps microseconds, the time read from it only milliseconds.
+          patch.onlyIfIdleSince !== undefined
+            ? new Date(patch.onlyIfIdleSince + 1)
+            : null,
+          LIVE,
         ],
       );
       return (r.rowCount ?? 0) > 0;
@@ -2765,6 +2772,34 @@ export class PgConversationRepository
         [k.orgId, oid, new Date(), runId ?? null, LIVE],
       ),
     );
+  }
+
+  async listIdleRuns(
+    since: number,
+    until: number,
+    limit: number,
+  ): Promise<IdleRunSession[]> {
+    return jobsReadAcrossOrgs('conversation-idle-runs', async (k) => {
+      const { rows } = await k.query<{
+        org_id: string;
+        id: string;
+        user_id: string;
+        last_activity_at: Date;
+      }>(
+        // shortcut: reads the whole table once a minute, add a partial index on the status if it holds millions of chats
+        `/* pipeshub:conversation.idle_runs */ SELECT s.org_id, s.id, s.user_id, s.last_activity_at FROM conversation.chat_sessions s
+          WHERE s.status = $1 AND s.last_activity_at BETWEEN $2 AND $3 AND NOT s.is_deleted AND s.harness_version IS NULL
+            AND to_jsonb(s) -> 'ext' -> 'activeRun' ->> 'runId' IS NULL
+          ORDER BY s.last_activity_at LIMIT $4`,
+        [LIVE, new Date(since), new Date(until), Math.max(1, limit)],
+      );
+      return rows.map((r) => ({
+        orgId: r.org_id,
+        id: r.id,
+        userId: r.user_id,
+        lastActivityAt: r.last_activity_at.getTime(),
+      }));
+    });
   }
 
   // ---- messages
