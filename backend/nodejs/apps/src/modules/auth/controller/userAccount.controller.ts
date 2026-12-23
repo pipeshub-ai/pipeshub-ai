@@ -2544,7 +2544,9 @@ export class UserAccountController {
             authToken,
           );
           user =
-            userFindResult?.statusCode === 200 ? userFindResult?.data : null;
+            userFindResult?.statusCode === 200
+              ? userFindResult?.data
+              : undefined;
           this.assertSameAccountAsEarlierSteps(sessionInfo, user);
 
           const methodKey =
