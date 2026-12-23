@@ -178,6 +178,7 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     sync_filter_operator_problems,
     sync_filter_selection_problems,
+    unreadable_sync_filter_problems,
 )
 from app.connectors.core.registry.folder_scope import (
     folder_path_problems,
@@ -2052,6 +2053,9 @@ async def _validate_sync_filter_selections(
     connector_cls = ConnectorFactory.get_connector_class(connector_type.replace(" ", ""))
     if connector_cls is not None:
         problems += connector_cls.sync_filter_problems(sync_values)
+    if new_folder_rules:
+        # Last: every other check says more about what is wrong with the value.
+        problems += unreadable_sync_filter_problems(schema_fields, sync_values, stored_sync_values)
     if problems:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problems[0])
 
