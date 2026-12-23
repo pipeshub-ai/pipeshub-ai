@@ -6,7 +6,8 @@ connector's first run. Whatever was deleted in between is never reported, so it 
 
 Only a listing that ran to the end without an error is an answer to "what is gone", and even then each
 record is removed only once the source answers 404 for that very item: an item a listing leaves out is a
-candidate, not a deletion. An unlisted record the source still has is noted kept for a full sync in progress,
+candidate, not a deletion. That also makes it safe for a listing that stopped and was resumed by a later run,
+which passes only the items of the pages it read itself. An unlisted record the source still has is noted kept for a full sync in progress,
 unless the sync filters now exclude it.
 """
 
