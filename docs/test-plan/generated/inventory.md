@@ -3863,6 +3863,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_health_failure_reason.py` unit
 - `backend/python/tests/unit/api/routes/test_health_full_coverage.py` unit
 - `backend/python/tests/unit/api/routes/test_health_missing_credentials.py` unit
+- `backend/python/tests/unit/api/routes/test_health_missing_v1.py` unit
 - `backend/python/tests/unit/api/routes/test_health_pgvector_fence.py` unit
 - `backend/python/tests/unit/api/routes/test_health_provider_rejections.py` unit
 - `backend/python/tests/unit/api/routes/test_health_settings_status.py` unit
