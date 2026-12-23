@@ -15,7 +15,7 @@ import time
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from logging import Logger
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 from neo4j import (
     AsyncGraphDatabase,
@@ -257,6 +257,9 @@ def _notice_code(status: Any) -> str:  # noqa: ANN401
 
 class Neo4jClient:
     """Async client wrapper for Neo4j driver"""
+
+    #: Awaited as ``observer("neo4j", ["*"], ddl=False)`` after each statement that changed data, while the graph write capture is armed.
+    write_observer: ClassVar[Callable[..., Awaitable[None]] | None] = None
 
     def __init__(
         self,
@@ -1006,11 +1009,15 @@ class Neo4jClient:
         try:
             read = await result.consume()
         except Exception as e:
+            if Neo4jClient.write_observer is not None:  # whether it wrote is unknown: count it as a write
+                await Neo4jClient.write_observer("neo4j", ["*"], ddl=False)
             if notices is not None:
                 raise
             error_class.log_failure(logger or logging.getLogger(__name__), "graph.provider.step_failed", e, level=logging.DEBUG,
                                     backend="neo4j", op="result_summary", include_error_text=False)
             return rows
+        if Neo4jClient.write_observer is not None and read.counters.contains_updates:
+            await Neo4jClient.write_observer("neo4j", ["*"], ddl=False)
         if summary is not None:
             summary.append(read)      # the caller that measures the call reads the figures from this one
         try:
