@@ -5,9 +5,16 @@ code and text as the services' URLs.
 """
 import functools
 import importlib.util
+import logging
 from types import ModuleType
 
 from db.locations import BACKEND_DIR
+
+# The db tools configure no logging, and Python's fallback prints only warnings: the info lines (sslmode=disable, PG_ALLOW_PLAINTEXT)
+# would be lost.
+_log = logging.getLogger("db.tls")
+_log.setLevel(logging.INFO)
+_log.addHandler(logging.StreamHandler())
 
 
 @functools.cache
@@ -19,4 +26,4 @@ def _module() -> ModuleType:
 
 
 def note_plaintext(var: str, url: str) -> None:
-    _module().note_plaintext(var, url)
+    _module().note_plaintext(var, url, _log)
