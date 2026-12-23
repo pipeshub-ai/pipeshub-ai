@@ -94,3 +94,27 @@ async def test_the_scanned_pdf_route_keeps_the_entrys_locality(
         with pytest.raises(OcrEndpointNotLocalError):
             await resolved.handler.process_document(fake.scanned_pdf(1))
     assert bool(azure.calls) is sent
+
+
+@pytest.mark.usefixtures("table")
+async def test_a_workspace_that_turns_private_during_the_deletion_check_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deletion check reads a store and may wait: the mode is read after it, as the last step before the submission,
+    so a switch to private made while it waited is seen."""
+    state = {"private": False}
+
+    async def _mode_now(*_: object, **__: object) -> SimpleNamespace:
+        return SimpleNamespace(private=state["private"])
+
+    async def _check_while_the_admin_switches(_site: str) -> None:
+        state["private"] = True
+
+    monkeypatch.setattr(azure_di, "indexing_mode", _mode_now)
+    monkeypatch.setattr(azure_di, "ensure_bound_record_alive", _check_while_the_admin_switches)
+    client = _Client()
+    with pytest.raises(OcrEndpointNotLocalError):
+        await AzureDocumentIntelligenceProvider(CLOUD_AZURE_DI, client_factory=lambda *_: client).recognize(
+            b"%PDF", [1], timeout_s=10,
+        )
+    assert client.submitted == []

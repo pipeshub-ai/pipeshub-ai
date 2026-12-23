@@ -106,12 +106,14 @@ class AzureDocumentIntelligenceProvider:
         if not self._endpoint or not self._api_key:
             raise OcrBackendError("The Azure Document Intelligence entry has no endpoint or key")
         # Both checks sit at the submission, which every route reaches, and outside the try below, so neither stop is
-        # read as an outage and retried. The mode is read here, not only when the route chose Azure: a workspace may
-        # have turned private since, and a private one sends pages only to a service on its own network.
-        if (await indexing_mode()).private and not entry_is_local(OCR_MODEL_TYPE, self._entry):
-            raise OcrEndpointNotLocalError()
+        # read as an outage and retried.
         # Billed per page: a record deleted since its parse started is not sent.
         await ensure_bound_record_alive("ocr")
+        # The mode is read here, not only when the route chose Azure: a workspace may have turned private since, and a
+        # private one sends pages only to a service on its own network. It is the last read before the submission (after
+        # the deletion check, which may wait on a store), so a switch made while that check waited is seen.
+        if (await indexing_mode()).private and not entry_is_local(OCR_MODEL_TYPE, self._entry):
+            raise OcrEndpointNotLocalError()
         wanted = sorted(set(page_numbers))
         client = self._client_factory(self._endpoint, self._api_key)
 
