@@ -36,6 +36,7 @@ from harness_core.artifacts.errors import ArtifactNotWritable
 from harness_core.artifacts.types import Provenance, artifact_id_for
 from harness_core.effects.flow import GrantingLedger, sensitivity_of
 from harness_core.interactions.ports import RunBinding
+from harness_core.memories import MEMORY_LABEL_PREFIX
 from harness_core.security.labels import SourceLabel, file_records, named_records
 from harness_core.testing.contracts.source_ledger import EARLIER, ENGINE, Stream
 from tests.unit.harness.engines.test_source_ledger import (
@@ -412,7 +413,8 @@ def _given_a_memory(said: dict[str, bool], *, looked_up: bool) -> Callable[[Pipe
 
     def step(_: PipesHubLedgerWorld, stream: Stream) -> None:
         if looked_up:
-            _ = stream.add(CITATIONS_EVENT, {"callId": "inv-m", "skillLabels": [{"memory": "mem-1", "label": label}]}, run_id=ENGINE)
+            entry = {"skill": f"{MEMORY_LABEL_PREFIX}mem-1", "label": label}
+            _ = stream.add(CITATIONS_EVENT, {"callId": "inv-m", "skillLabels": [entry]}, run_id=ENGINE)
         else:
             entry = {"memoryId": "mem-1", "scope": "user", "kind": "fact", "label": label}
             _ = stream.add(MEMORY_RECALLED_EVENT, {"entries": [entry], "chars": 1, "truncated": False}, run_id=ENGINE)
