@@ -227,7 +227,7 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
     kind: 'mongo',
     coverage: { step: 'journal' },
     residue:
-      'the run as a terminal tombstone: ids, status and counters; input, definition, label and follow-up suggestions removed',
+      'the run as a terminal tombstone: ids, status, counters, limits, tool grants and the model route; input, definition, label, follow-up suggestions, and the names and paths in its pin and trigger removed',
   },
   // Dropped before the runs are cancelled, so none is admitted during erasure (SS2).
   { store: 'agentNextRuns', kind: 'mongo', coverage: { step: 'cancel_runs' } },
