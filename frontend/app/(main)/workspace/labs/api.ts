@@ -69,6 +69,8 @@ export interface AvailableFlag {
   requiresAgentHarness?: boolean;
   /** A feature in beta, whatever it needs (Scheduled runs, ADR-SCH-02): Labs marks it Beta. */
   beta?: boolean;
+  /** Why this install cannot serve the feature; its switch is off and locked. */
+  unavailableReason?: string;
 }
 
 export interface AvailableFlagsResponse {

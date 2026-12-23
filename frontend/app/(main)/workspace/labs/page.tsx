@@ -135,6 +135,11 @@ function FeatureFlagRow({
             {description}
           </Text>
         )}
+        {flag.unavailableReason ? (
+          <Text size="1" style={{ color: 'var(--slate-12)', display: 'block', marginTop: 2, lineHeight: '16px' }}>
+            {flag.unavailableReason}
+          </Text>
+        ) : null}
       </Box>
       <Flex align="center" justify="end" gap="3" wrap="wrap" style={{ flexShrink: 0, maxWidth: '50%' }}>
         {changed && onReset ? (
@@ -152,8 +157,9 @@ function FeatureFlagRow({
         <Switch
           checked={checked}
           onCheckedChange={onCheckedChange}
+          disabled={!!flag.unavailableReason}
           aria-label={label}
-          style={{ cursor: 'pointer' }}
+          style={{ cursor: flag.unavailableReason ? 'not-allowed' : 'pointer' }}
           size="1"
         />
       </Flex>
@@ -325,9 +331,9 @@ export default function LabsPage() {
     <FeatureFlagRow
       key={flag.key}
       flag={flag}
-      checked={!!form.featureFlags[flag.key]}
+      checked={!flag.unavailableReason && !!form.featureFlags[flag.key]}
       onCheckedChange={(val) => setFlagValue(flag.key, val)}
-      changed={flag.key in overrides && !form.resets.includes(flag.key)}
+      changed={!flag.unavailableReason && flag.key in overrides && !form.resets.includes(flag.key)}
       conflict={conflicts.includes(flag.key)}
       onReset={() => resetFlag(flag.key)}
     />
