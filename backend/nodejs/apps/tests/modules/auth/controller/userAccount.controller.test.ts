@@ -40,6 +40,7 @@ import { TokenScopes } from '../../../../src/libs/enums/token-scopes.enum';
 import { jwtGeneratorForForgotPasswordLink } from '../../../../src/libs/utils/createJwt';
 import { OrgAuthConfig } from '../../../../src/modules/auth/schema/orgAuthConfiguration.schema';
 import { UserCredentials } from '../../../../src/modules/auth/schema/userCredentials.schema';
+import { resetNotifier, setNotifier } from '../../../../src/modules/notification/registry/notifier';
 import { MAX_WRONG_CREDENTIAL_ATTEMPTS } from '../../../../src/libs/repositories/credential/types';
 
 type ClaimedCredentials = Awaited<ReturnType<typeof UserCredentials.findOneAndUpdate>>;
@@ -2913,6 +2914,41 @@ describe('UserAccountController', () => {
       // The refused request stopped before any reset work.
       expect(mockIamService.getUserById.calledOnce).to.be.true;
       expect((UserActivities.create as sinon.SinonStub).calledOnce).to.be.true;
+    });
+
+    describe('the notice that follows the saved password', () => {
+      let emit: sinon.SinonStub;
+      beforeEach(() => {
+        emit = sinon.stub().resolves(true);
+        setNotifier(() => ({ emit }) as any);
+        mockIamService.getUserById.resolves({ statusCode: 200, data: { _id: 'u1', orgId: 'o1', email: 'a@b.test' } });
+      });
+      afterEach(() => resetNotifier());
+      const sentTypes = async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        return emit.getCalls().map((c) => c.args[0]);
+      };
+
+      it('tells a person who had no password that one was set, not reset', async () => {
+        fakeUsedResetLinks();
+        await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
+        expect(next.called).to.be.false;
+        expect(await sentTypes()).to.deep.equal(['auth.passwordSet']);
+      });
+
+      it('tells a person who had a password that it was reset', async () => {
+        fakeUsedResetLinks();
+        (UserCredentials.findOne as sinon.SinonStub).resolves({
+          orgId: 'o1',
+          userId: 'u1',
+          hashedPassword: await bcrypt.hash('OldValid1!', 4),
+          wrongCredentialCount: 0,
+          save: sinon.stub().resolves({}),
+        });
+        await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
+        expect(next.called).to.be.false;
+        expect(await sentTypes()).to.deep.equal(['auth.passwordReset']);
+      });
     });
 
     it('refuses the reset, changing nothing, when the one-use index cannot be built', async () => {

@@ -129,6 +129,7 @@ export const firstSendStream = (
       // Before the stream opens, so a project the caller cannot use is refused
       // with its own status rather than a 200 stream that ends in RUN_ERROR.
       const link = await resolveProjectLink(
+        target,
         String(orgId),
         String(userId),
         body,

@@ -18,6 +18,7 @@ from app.core.org_jobs import for_each_org
 from app.migrations.guarded_save import save_if_unchanged
 from app.services.graph_db.common.utils import org_id_from_app_edge
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.utils.error_class import error_text
 
 MIGRATION_FLAG_KEY = "/migrations/s3_created_date_filter_v1"
 CONNECTOR_TYPES = ("S3", "MinIO")
@@ -105,7 +106,7 @@ async def run_s3_created_date_filter_migration(
                     CollectionNames.APPS.value, {"type": connector_type}, raise_on_error=True
                 )
             except Exception as e:
-                logger.error(f"S3 created date filter migration: could not list the {connector_type} connectors: {e}")
+                logger.error(f"S3 created date filter migration: could not list the {connector_type} connectors: {error_text(e)}")
                 failures += 1
                 continue
             for app in apps:
@@ -124,7 +125,7 @@ async def run_s3_created_date_filter_migration(
                     migrated += await _migrate_connector(config_service, connector_id, logger)
                 except Exception as e:
                     failures += 1
-                    logger.error(f"S3 created date filter migration: connector {connector_id} failed: {e}")
+                    logger.error(f"S3 created date filter migration: connector {connector_id} failed: {error_text(e)}")
 
     try:
         failed_orgs = await for_each_org(
@@ -133,7 +134,7 @@ async def run_s3_created_date_filter_migration(
         failures += len(failed_orgs)
     except Exception as e:
         failures += 1
-        logger.error(f"S3 created date filter migration: could not list the organizations: {e}")
+        logger.error(f"S3 created date filter migration: could not list the organizations: {error_text(e)}")
 
     # Left unset after a failure so the next start retries; migrated connectors have no created filter then.
     if not failures and not await config_service.update_config(MIGRATION_FLAG_KEY, lambda _current: {"done": True, "migrated": migrated}):

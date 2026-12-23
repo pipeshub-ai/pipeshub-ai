@@ -217,12 +217,17 @@ export interface ListAccess {
   shareRows: boolean;
   /** Chats shared to these projects, which the caller can view (never archived ones). */
   projectIds: readonly string[];
+  /** Leaves out every chat in a project: the sidebar's shared list, whose project chats are in their project's list. */
+  noProjectChats?: boolean;
 }
 
 /** Who a list shows chats to: the default policy's rule, or a policy's own condition (MongoDB only). */
 export type ListScope =
   | { access: ListAccess; editionFilter?: undefined }
   | { editionFilter: EditionSessionFilter; access?: undefined };
+
+/** A section of a list, as the caller sees it (`ConversationListFilter.section`). */
+export type ConversationListSection = 'own' | 'shared';
 
 /** The rows of a list beyond who may see them: the request's state, constraints and search, all ANDed. */
 export interface ConversationListFilter {
@@ -243,6 +248,11 @@ export interface ConversationListFilter {
   startDate?: Date;
   endDate?: Date;
   isSharedFilter?: boolean;
+  /**
+   * One section of the list, for its caller: `own` is the caller's own chats with nobody else in them and not readable
+   * by their project; `shared` is every other row the list shows.
+   */
+  section?: ConversationListSection;
   /** Title matches, or a session whose content matched (`contentMatchIds`, from `findContentMatches`). */
   search?: { escaped: string; contentMatchIds: readonly string[] };
 }
@@ -842,6 +852,18 @@ export interface UndatedDeletedSession {
   updatedAt?: number;
 }
 
+/** A live agent chat that is in a project, as the move-out of agent chats from projects reads it. */
+export interface AgentSessionInProject {
+  orgId: string;
+  id: string;
+  userId: string;
+  agentKey?: string;
+  projectId: string;
+  projectVisibility?: 'private' | 'project';
+  /** Whether anyone is named on it (share rows). */
+  hasMembers: boolean;
+}
+
 /**
  * What a write did to a conversation, as the change row written in the write's own transaction says it (on a
  * standalone MongoDB server, after it: there a row can be missing, and reconciliation repairs that). A row only
@@ -1328,8 +1350,16 @@ export interface ConversationRepository {
     tx?: Tx,
     keep?: readonly string[],
   ): Promise<number>;
-  /** The ids of the live sessions linked to a project, private ones of every member included. */
-  liveSessionIdsOfProject(orgId: string, projectId: string): Promise<string[]>;
+  /**
+   * Soft-deletes every live session linked to a project as by `deletedBy`, private ones of every member included. Returns
+   * the ids this call deleted: never one deleted before it, nor one moved out of the project before its write.
+   */
+  softDeleteProjectSessions(
+    orgId: string,
+    projectId: string,
+    deletedBy: string,
+    tx?: Tx,
+  ): Promise<string[]>;
   /** Soft-deletes every live session linked to a project, private ones of every member included. Returns how many changed. */
   softDeleteByProject(
     orgId: string,
@@ -1945,6 +1975,26 @@ export interface ConversationRepository {
   setDeletedAtIfUndated(
     dates: ReadonlyArray<{ orgId: string; id: string; deletedAt: number }>,
   ): Promise<number>;
+  /** Live agent chats of every org that are in a project, by id after `after`. */
+  listAgentSessionsInProjects(
+    after: string | null,
+    limit: number,
+  ): Promise<AgentSessionInProject[]>;
+  /** The chat as `listAgentSessionsInProjects` lists it, read again: null unless it is still a live agent chat in a project. */
+  findAgentSessionInProject(
+    orgId: string,
+    id: string,
+  ): Promise<AgentSessionInProject | null>;
+  /**
+   * Takes an agent chat out of its project as an unlink does: clears `projectId` and `projectVisibility`, applies
+   * `accessUpdate` (the access policy's own placement and access-version change, as a document-store update; a store that
+   * keeps none refuses a non-empty one) and moves `rev`. Only while it is still a live agent chat of `orgId` in
+   * `projectId`, so running it again writes nothing. True when it wrote.
+   */
+  moveAgentSessionOutOfProject(
+    session: { orgId: string; id: string; projectId: string },
+    accessUpdate: Record<string, unknown>,
+  ): Promise<boolean>;
   /**
    * The pre-migration copies (MongoDB's `conversations` or `agentconversations`) the chat sessions migration flagged,
    * by id after `after`: the ones whose session exists are deleted unless `dryRun`. Copies without a session are left.

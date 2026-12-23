@@ -137,6 +137,9 @@ on:
       - 'backend/python/app/modules/retrieval/record_filter/**'
       - 'backend/python/tests/integration/graph_db/record_filter_*_support.py'
       - 'backend/python/tests/support/membership_kind.py'
+      # postgres/test_unindexed_people.py: the turn's people gate on records not indexed yet, through the engine's predicate
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/turn_people.py'
+      - 'backend/python/tests/integration/graph_db/unindexed_people_support.py'
       - 'backend/python/app/harness/knowledge/read_gate.py'
       - 'backend/python/app/modules/retrieval/people_filter.py'
       - 'backend/python/tests/unit/modules/retrieval/people_*.py'

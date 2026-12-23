@@ -524,7 +524,11 @@
     "loadingList": "正在加载通知…",
     "emptyBody": "你的聊天的分享、提及和变更会显示在这里。",
     "showMore": "显示更多",
-    "showLess": "收起"
+    "showLess": "收起",
+    "projectAdded": {
+      "title": "{{name}} 将你添加到了项目 {{project}}",
+      "body": "你现在可以打开其中的聊天和文件。"
+    }
   },
   "action": {
     "find": "查找",
@@ -1108,7 +1112,8 @@
       "notConnected": "未连接",
       "connect": "连接",
       "actionConnected": "{{name}} 已连接",
-      "limitedToCount": "· 限定为 {{count}} 项"
+      "limitedToCount": "· 限定为 {{count}} 项",
+      "allTabsOff": "内部搜索和操作均已关闭。请在 + 菜单中开启其中一项，以选择此聊天使用的内容。"
     },
     "projectResources": {
       "noConnectors": "此项目未启用任何连接器。",
@@ -1503,10 +1508,11 @@
       "deleteProject": "删除项目",
       "shareProject": "分享项目",
       "backToProjects": "所有项目",
+      "unavailable": "你无法访问此项目",
+      "unavailableBody": "它可能已被删除，或者你没有访问权限。",
       "backToProject": "返回项目",
       "newChatInProject": "新对话",
       "recentChats": "最近对话",
-      "noChats": "此项目中暂无对话",
       "startChatInProject": "在此项目中开始对话",
       "createDialog": {
         "title": "新建项目",
@@ -1689,7 +1695,8 @@
       "archiveSuccess": "项目已归档",
       "archivedNoNewChats": "此项目已归档，无法在其中开始新对话。",
       "archivedBanner": "此项目已归档。取消归档后即可开始新对话。",
-      "archivedBannerMember": "此项目已归档，无法开始新对话。请让所有者取消归档。"
+      "archivedBannerMember": "此项目已归档，无法开始新对话。请让所有者取消归档。",
+      "newOnlyYouChat": "新建仅您自己可见的聊天"
     },
     "demoHide": "隐藏演示数据",
     "scrollAttachmentsLeft": "向左滚动附件",
@@ -1848,7 +1855,9 @@
       "newHarnessAgentNeeds": "此智能体需要新版智能体执行框架",
       "newHarnessNewChats": "适用于新聊天",
       "newHarnessPaused": "你的组织已暂停新的 agent harness 运行。恢复之前，聊天使用经典聊天。",
-      "newHarnessPausedHint": "暂时暂停：聊天使用经典聊天"
+      "newHarnessPausedHint": "暂时暂停：聊天使用经典聊天",
+      "actions": "操作",
+      "actionsTooltip": "操作：允许智能体使用其已连接的应用和 MCP 服务器"
     },
     "resizePanels": "调整聊天和预览面板大小",
     "steering": {
@@ -2051,7 +2060,11 @@
       "noMatches": "无匹配项",
       "keysHint": "↑ ↓ 移动 · Enter 选择 · → 打开来源 · Esc 关闭",
       "keysHintTick": "↑ ↓ 移动 · Enter 选择 · Alt+Enter 勾选 · → 打开来源 · Esc 关闭",
-      "tooManySources": "一条消息最多可指定 {{max}} 个来源。请移除一些后再发送。"
+      "tooManySources": "一条消息最多可指定 {{max}} 个来源。请移除一些后再发送。",
+      "projectFiles": "项目文件",
+      "notInProject": "不在此项目中，因此不会发送：{{names}}",
+      "projectSourcesFailed": "部分项目来源无法加载。",
+      "someSourcesNotSearched": "部分来源未被搜索。打开某个来源即可在其中搜索。"
     },
     "answerFailedTitle": "此回答失败",
     "answerFailedRetry": "重试",
