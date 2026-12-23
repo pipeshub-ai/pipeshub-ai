@@ -122,6 +122,7 @@ from app.modules.parsers.code_parser.secret_scan import (
 )
 from app.modules.parsers.encryption import raise_if_password_protected_office
 from app.modules.parsers.file_prep import bound_text, needs_preparing, prepare_file
+from app.modules.parsers.pdf.page_ocr import needs_page_ocr_for_a_scan
 from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, inspect_untrusted_pdf
 from app.modules.parsers.plain_table_layout import is_row_cap_note, row_cap_note
 from app.modules.parsers.push_origin import record_is_push_origin
@@ -1284,6 +1285,9 @@ class EventProcessor:
                 "PDF has %d pages, more than Docling takes (%s=%d); using the PdfPlumber+OpenCV processor",
                 inspected.page_count, MAX_PAGES_ENV, docling_max_pages(),
             )
+        elif ocr is None and await needs_page_ocr_for_a_scan(pdf_binary, self.logger):
+            # Docling keeps a scanned page as a picture without its text; the layout parser reads it with page OCR.
+            self.logger.debug("PDF holds a scanned page; using the PdfPlumber+OpenCV processor")
         else:
             docling_attempted = True
             docling_failed = False
