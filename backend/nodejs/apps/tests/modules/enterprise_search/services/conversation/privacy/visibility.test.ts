@@ -4047,4 +4047,55 @@ describe("a service agent's answer its label decides, read by another member: wh
     setConversationRepository({ listMessages: async () => [], listRedactedRecordIds: async () => [] } as never)
     expect(await seen([plain, sa({}, upload)], 'closed')).to.equal('hidden')
   })
+
+  describe('a record its run read beside the one it cites', () => {
+    const CITED = 'rec-cited'
+    const both = { ...read, recordIds: [CITED, D] }
+    const citing = (over: Record<string, unknown> = {}) =>
+      sa({ sourcesRead: both, citations: [{ citationData: { metadata: { recordId: CITED } } }], ...over }, { saVrids: [CITED, D] })
+    /** How the last of `rows` stands for a reader who opens nothing; the agent opens what it cites, and D as said. */
+    const standing = async (who: string, rows: Array<ReaderRow & Record<string, unknown>>, d: 'open' | 'closed' | 'deleted') => {
+      setConversationRepository({ listMessages: async () => [], listRedactedRecordIds: async () => [] } as never)
+      const w = world(rows, { agents: { svc: [DANA, BOB] }, service: ['svc'] })
+      const [known, asAgent] = [newReadable(), newReadable()]
+      for (const one of [known, asAgent]) {
+        for (const id of [CITED, D]) one.asked.add(`i:${id}`)
+        if (d === 'deleted') one.deleted = new Set([D])
+      }
+      asAgent.ids.add(CITED)
+      if (d === 'open') asAgent.ids.add(D)
+      known.asAgents = new Map([['svc', asAgent]])
+      const view = await readerView(reader(who), agentChat, rows, { deps: w.deps, member: true, known, perRecordFor: unlabelledAnswers })
+      const last = view.rows.at(-1) as { answerHidden?: unknown }
+      const verdict = view.verdicts.get(String(rows.at(-1)?._id))?.verdict
+      return verdict === 'visible' && last.answerHidden === undefined ? 'shown' : 'hidden'
+    }
+
+    for (const [what, over] of [['names its asker', {}], ['names nobody', { requestedBy: undefined }]] as const) {
+      it(`counts for another reader also when it is deleted, and for its asker only while it is there (an answer that ${what})`, async () => {
+        const states = async (who: string) => [
+          await standing(who, [plain, citing(over)], 'open'),
+          await standing(who, [plain, citing(over)], 'closed'),
+          await standing(who, [plain, citing(over)], 'deleted'),
+        ]
+        expect(await states(BOB)).to.deep.equal(['shown', 'hidden', 'hidden'])
+        expect(await states(DANA)).to.deep.equal(['shown', 'hidden', 'shown'])
+      })
+    }
+
+    it('counts for another reader of what its asker brought, and of an answer built on it, also when it is deleted', async () => {
+      const first = citing()
+      const kept = { ...given, asAgents: [{ agentKey: 'svc', recordIds: [CITED], read: [D] }] }
+      const next = answer('D says so.', { seq: 4, sourcesRead: given, sourcesGiven: kept }, { direct: { agents: [{ key: 'svc', kind: 'service' }] }, parents: [{ id: first._id, ver: first.labelVer, mode: 'text' }], tagset: 2 })
+      for (const rows of [[named, citing()], [plain, first, { ...question('Again?'), seq: 3 }, next]]) {
+        expect(await standing(BOB, rows, 'open')).to.equal('shown')
+        expect(await standing(BOB, rows, 'deleted')).to.equal('hidden')
+      }
+    })
+
+    it('leaves an answer its removal cleared whole as it was, for every reader', async () => {
+      const cleared = answer('', { seq: 2, sourcesRead: both, sourcesGiven: given, parts: [], citations: [], sourceRemoved: true }, { direct: { agents: [{ key: 'svc', kind: 'service' }], saVrids: [CITED, D] }, tagset: 2 })
+      for (const who of [BOB, DANA]) expect(await standing(who, [plain, cleared], 'deleted'), who).to.equal('shown')
+    })
+  })
 })

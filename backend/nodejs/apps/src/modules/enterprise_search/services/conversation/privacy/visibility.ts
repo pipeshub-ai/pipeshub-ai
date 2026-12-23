@@ -6863,6 +6863,7 @@ export async function readerView<M extends object>(
       (_m, i) =>
         !viewedByRecord.has(i) || asRows[i]?.messageType === 'user_query',
     ),
+    (m) => rowAuthorOf(m as ReaderRow, turnOwnerOf(m as ReaderRow, ownerId)),
     {
       ...chat,
       known,

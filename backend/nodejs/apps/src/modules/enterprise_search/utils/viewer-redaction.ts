@@ -1415,7 +1415,9 @@ const broughtBefore = async (
  * The answers that rest on something a service agent read as itself and can't open now, each with its marker: lost, or
  * unconfirmed while that can't be told. Such an answer closes for everyone, its asker too, and shows again once the
  * agent can open what it read. The agent is asked about as it is now: its bound account, else its creator. A deleted
- * record counts as it does for any answer of one's own: only where the answer shows it, or shows no source.
+ * record counts for the asker as it does for any answer of one's own: only where the answer shows it, or shows no
+ * source. For another reader it always counts, but for an answer its removal cleared whole. `ownerOf` gives whose a row
+ * that names nobody is.
  * What a chat's asker brought is not the agent's: in their own answer it is asked about for them instead, by the same
  * rule, so nothing such an answer read goes unasked. For another reader, and in an answer to someone else in the chat
  * than who brought it, it stays open while the agent or the reader can open it; what its label asks them about already
@@ -1425,6 +1427,7 @@ export const agentReadsCheck = async (
   appConfig: AppConfig,
   viewer: Viewer,
   rows: readonly ViewerMessage[],
+  ownerOf: (message: ViewerMessage) => string | undefined,
   opts: Pick<
     RedactOptions<ViewerMessage>,
     'timeoutMs' | 'whole' | 'sessionId' | 'rowsBefore'
@@ -1446,7 +1449,7 @@ export const agentReadsCheck = async (
   );
   if (reads.size === 0) return out;
   const isOwn = (m: ViewerMessage): boolean =>
-    (actorNamedBy(m) ?? viewer.userId) === viewer.userId;
+    !isAnothers(m, viewer.userId, ownerOf(m));
   /** Whether an id of the viewer's own answer is what they brought themself: theirs alone to open. */
   const isViewersOwn = (m: ViewerMessage, id: string): boolean =>
     isOwn(m) &&
@@ -1483,7 +1486,7 @@ export const agentReadsCheck = async (
     if (validUntil !== undefined)
       known.validUntil = Math.min(known.validUntil ?? validUntil, validUntil);
   const unknown = new Set<ViewerMessage>();
-  /** Whether an id no one it was asked for can open counts: a deleted one only where the answer shows it. */
+  /** Whether an id no one it was asked for can open counts: for the asker, a deleted one only where the answer shows it. */
   const counts = (
     m: ViewerMessage,
     r: AgentReads,
@@ -1493,7 +1496,7 @@ export const agentReadsCheck = async (
     const isCleared =
       (m as { sourceRemoved?: unknown }).sourceRemoved === true &&
       (m.content ?? '') === '';
-    return !isDeleted || (r.named.has(id) && !isCleared);
+    return !isDeleted || (!isCleared && (!isOwn(m) || r.named.has(id)));
   };
   /** Whether the viewer can open an id, or has it published to them for an answer of theirs; undefined while unknown. */
   const isOpenToViewer = (
@@ -1501,7 +1504,7 @@ export const agentReadsCheck = async (
     id: string,
   ): boolean | undefined => {
     if (known.ids.has(id)) return true;
-    const isMine = isAskedBy(m, viewer.userId);
+    const isMine = isOwn(m) && isAskedBy(m, viewer.userId);
     if (isMine && known.published?.has(id) === true) return true;
     if (isMine && known.publishedUnread?.has(id) === true) return undefined;
     return known.asked.has(`i:${id}`) ? false : undefined;
@@ -1702,8 +1705,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   };
 
   // A model's history is judged as if every row were its sender's own: a row that names someone else is still theirs.
-  const ofAnother = (m: M): boolean =>
-    isOthers(m) || (actorNamedBy(m) ?? viewer.userId) !== viewer.userId;
+  const ofAnother = (m: M): boolean => isAnothers(m, viewer.userId, ownerOf(m));
   // What earlier answers its run was given used: it may repeat any of it, whoever asked.
   const givenOf = (m: M): SourcesGiven | undefined =>
     isAnswer(m)
@@ -1757,10 +1759,13 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // One batched check for every record the viewer is shown a reference to. It never asks for provenance: the
   // verdicts take the time they take without it, and `withShownProvenance` adds it after them.
   // Beside it, for what a service agent read as itself, whether the agent still can.
-  const agentReads = agentReadsCheck(appConfig, viewer, messages, {
-    ...(opts as RedactOptions<ViewerMessage>),
-    known,
-  });
+  const agentReads = agentReadsCheck(
+    appConfig,
+    viewer,
+    messages,
+    ownerOf as (message: ViewerMessage) => string | undefined,
+    { ...(opts as RedactOptions<ViewerMessage>), known },
+  );
   const readable = await readableRecordIds(
     appConfig,
     viewer,
@@ -2266,6 +2271,13 @@ export type RowsBefore = (
 /** The person a row says sent it or asked for it; undefined when it names nobody (the chat owner's). */
 const actorNamedBy = (m: ViewerMessage): string | undefined =>
   idOfValue(m.senderId) ?? rowAuthorOf(m, undefined);
+
+/** Whether a row is someone else's than `userId`: `owner`, whose the reader takes it for, or the person it names. */
+const isAnothers = (
+  m: ViewerMessage,
+  userId: string,
+  owner: string | undefined,
+): boolean => owner !== userId || (actorNamedBy(m) ?? userId) !== userId;
 
 /**
  * Whether an answer is one `userId` asked for, as a list of their own rows holds it. Its run read with their rights, so
