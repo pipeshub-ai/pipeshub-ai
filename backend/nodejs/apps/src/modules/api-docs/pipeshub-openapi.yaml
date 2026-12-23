@@ -53532,7 +53532,8 @@ paths:
             to it, it is in the trash, it belongs to another organization, or the id is not a
             record (for example a knowledge base id). For an artifact it is also the answer when
             the caller, its owner included, can no longer open a record the asked version was made
-            from; an earlier version may still open. The answer is the same in every case, so a
+            from, and, for anyone but its owner, when what that version was made from is not
+            known; an earlier version may still open. The answer is the same in every case, so a
             refusal never says whether a record exists. Also returned when the organization or
             the backing connector is not found.
           content:

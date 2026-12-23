@@ -52,7 +52,7 @@ from .models import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Container, Iterable, Sequence
 
     from app.harness.knowledge.service import KnowledgePublications
     from app.services.artifact_registry.models import Actor
@@ -285,8 +285,8 @@ class TieredRecordAuthorizer:
             }
         return granted, in_org, dict(records)
 
-    async def _withheld(self, actor: Actor, record: object) -> frozenset[int]:
-        """The versions of an artifact made from a record `actor` can't open now."""
+    async def _withheld(self, actor: Actor, record: object) -> Container[int]:
+        """The versions of an artifact `actor` may not be given for what they were made from."""
         from app.services.artifact_registry.source_access import withheld_versions
 
         artifact_id = str(_record_id(record))

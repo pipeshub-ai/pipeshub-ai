@@ -45,7 +45,7 @@ from tests.support.knowledge_publications import NOW, publications_over, publish
 from .fakes import FakeBlobStore, FakeGraphProvider
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterator
+    from collections.abc import AsyncIterator, Awaitable, Iterator
 
     from app.harness.knowledge.service import KnowledgePublications
 
@@ -352,6 +352,193 @@ async def test_the_record_content_check_and_the_chat_s_files(world: World) -> No
     assert (await world.viewer.decide(MAKER, [report]))[report] != "readable"
 
 
+# ---- one answer on every way to a file ----
+
+
+async def _asked(route: Awaitable[Any]) -> bool:
+    """Whether an HTTP route gave the file; a refusal is the answer for a record that is not there."""
+    try:
+        _ = await route
+    except HTTPException as refused:
+        assert refused.status_code == 404, refused.detail
+        return False
+    return True
+
+
+def _route_request(who: Actor) -> MagicMock:
+    request = MagicMock()
+    request.state.user = {"userId": who.user_id, "orgId": who.org_id, "role": "member"}
+    return request
+
+
+async def _record_routes(world: World, artifact_id: str, who: Actor) -> dict[str, bool]:
+    """The record page's details and text. The text is there to give: were the file indexed, only the check is left."""
+    from app.connectors.api import router
+
+    fetched = AsyncMock(return_value={"ok": True, "records": [{"content": "indexed text"}]})
+    published = AsyncMock(return_value=None)      # a publication that would disclose anything it is asked about
+    with (
+        patch.object(router, "_fetch_multiple_records_impl", fetched),
+        patch.object(router, "_publication_raw_read", published),
+        patch.object(router, "record_to_text", MagicMock(return_value="indexed text")),
+        patch.object(router, "optional_redis", AsyncMock(return_value=None)),
+        patch.object(router, "ParseNow", MagicMock()),
+        patch.object(router, "connection_limit", MagicMock(return_value=None)),
+        patch.object(router, "refuse_hidden_demo_record", AsyncMock()),
+        patch.object(router, "refuse_outside_connection", AsyncMock()),
+        patch.object(router, "hide_record_parents_outside_connection", AsyncMock()),
+        patch.object(router, "hide_source_paths", MagicMock()),
+    ):
+        details = await _asked(router.get_record_by_id(
+            artifact_id, _route_request(who), graph_provider=world.graph, x_record_content_open=None,
+        ))
+        text = await _asked(router.get_record_content(artifact_id, _route_request(who), graph_provider=world.graph))
+    assert fetched.await_count == int(text)
+    published.assert_not_awaited()
+    return {"record details": details, "record text": text}
+
+
+async def _ways(world: World, artifact_id: str, who: Actor) -> dict[str, bool]:
+    """Every way to the file, or to its name, and whether `who` is given it there."""
+    name = world.graph.nodes[ARTIFACTS][artifact_id]["name"]
+
+    async def found(ask: Awaitable[Any]) -> bool:
+        try:
+            return await ask is not None
+        except (ArtifactNotFoundError, RecordAccessDeniedError):
+            return False
+
+    async def authorized() -> bool:
+        return await TieredRecordAuthorizer(world.graph).authorize(
+            who, {**world.graph.nodes[RECORDS][artifact_id], "id": artifact_id},
+        ) or True
+
+    listed = await world.gallery.list(who, ArtifactListQuery())
+    searched = await world.gallery.list(who, ArtifactListQuery(search=name))
+    assert searched.total_count == searched.counts["all"] == len(searched.items)
+    in_chat = await world.registry.list_for_conversation(actor=who, conversation_id=CHAT)
+    return {
+        "preview and download": await _asked(_stream(world, artifact_id, who.user_id)),
+        **await _record_routes(world, artifact_id, who),
+        "all artifacts": artifact_id in {item.artifact_id for item in listed.items},
+        "search by name": artifact_id in {item.artifact_id for item in searched.items},
+        "artifact details": await found(world.gallery.get(who, artifact_id)),
+        "artifact versions": await found(world.gallery.list_versions(who, artifact_id)),
+        "content": await found(world.content(artifact_id, who)),
+        "link": await found(world.registry.get_download_url(actor=who, artifact_id=artifact_id)),
+        "metadata": await found(world.registry.resolve(actor=who, ref=artifact_id)),
+        "by name": await found(world.registry.resolve(actor=who, ref=name, conversation_id=CHAT)),
+        "the chat's files": artifact_id in {made.artifact_id for made in in_chat},
+        "a tool's record read": await found(authorized()),
+        "many records at once": artifact_id in await TieredRecordAuthorizer(world.graph).readable(who, [artifact_id]),
+        "a shared chat's files": (await world.viewer.decide(who, [artifact_id]))[artifact_id] == "readable",
+    }
+
+
+async def _given(world: World, artifact_id: str, who: Actor) -> bool:
+    """The one answer every way gives."""
+    ways = await _ways(world, artifact_id, who)
+    assert len(set(ways.values())) == 1, ways
+    return ways["preview and download"]
+
+
+@pytest.mark.parametrize("read_as_agent", [False, True], ids=["read-as-the-asker", "read-as-a-service-agent"])
+async def test_every_way_to_a_file_gives_one_answer(world: World, *, read_as_agent: bool) -> None:
+    """A reader by their own access to what it was made from, whoever read it; its maker too, unless an agent did."""
+    world.graph.add_user("stranger")
+    world.graph.access.user("stranger", ORG).grant("src", user="stranger")
+    report = await world.make(["src"], read_as_agent=read_as_agent)
+    await world.give(report)
+    assert await _given(world, report, MAKER)
+    assert await _given(world, report, READER)
+    assert not await _given(world, report, Actor(org_id=ORG, user_id="stranger"))      # opens the source, never given the file
+
+    world.lose(user_id="reader")
+    assert not await _given(world, report, READER)
+    world.restore(user_id="reader")
+    assert await _given(world, report, READER)
+
+    world.lose()
+    assert await _given(world, report, MAKER) is read_as_agent
+    assert await _given(world, report, READER)
+
+
+async def test_not_known_is_the_maker_s_alone_and_known_to_have_none_is_everyone_s_it_is_shared_with(world: World) -> None:
+    before = await world.make(None, name="before.md", recorded=False)
+    unknown = await world.make(None, name="unknown.md")
+    named = await world.make(None, name="named.md", named_record_ids=["other"])
+    none = await world.make([], name="none.md")
+    for artifact_id in (before, unknown, named, none):
+        await world.give(artifact_id)
+        assert await _given(world, artifact_id, MAKER)
+    assert [await _given(world, a, READER) for a in (before, unknown, named, none)] == [False, False, False, True]
+
+
+async def test_an_older_version_still_open_is_shown_as_it_was(world: World) -> None:
+    report = await world.make(["other"], content=b"first")
+    _ = await world.make(None, content=b"a longer second version")
+    await world.give(report)
+    # The indexed text is the current version's, so it is not theirs; every other way gives the older one.
+    ways = await _ways(world, report, READER)
+    assert [way for way, given in ways.items() if not given] == ["record text"]
+    assert (await _stream(world, report, "reader"))[1] == 1
+    with pytest.raises(HTTPException) as closed:
+        await _stream(world, report, "reader", version=2)
+    assert closed.value.status_code == 404
+
+    [listed] = (await world.gallery.list(READER, ArtifactListQuery())).items
+    detail = await world.gallery.get(READER, report)
+    for shown in (listed, detail):
+        assert (shown.version, shown.size_in_bytes, shown.name) == (1, len(b"first"), "report.md")
+    assert [v.version for v in detail.versions] == [1]
+    assert await world.content(report, READER) == b"first"
+    assert await world.content(report) == b"a longer second version"
+
+
+async def test_a_version_written_while_a_list_is_read_is_closed_until_its_sources_are(world: World) -> None:
+    """The list has the file's row and asks for its sources after: a version made between has none yet."""
+    report = await world.make(["other"])
+    await world.give(report)
+    stale = {**world.graph.nodes[ARTIFACTS][report], "_key": report}
+    _ = await world.make(None, content=b"v2", recorded=False)
+    withheld = (await withheld_versions(world.graph, READER, [stale]))[report]
+    assert (1 in withheld, 2 in withheld) == (False, True)
+
+
+async def test_a_check_that_cannot_be_made_says_to_try_again_and_names_nothing(world: World) -> None:
+    from app.connectors.api import router
+
+    report = await world.make(["src"])
+    await world.give(report)
+    world.graph.nodes[CollectionNames.ORGS.value][ORG] = {"_key": ORG}
+    world.graph.access.fail_with(ConnectionError("graph down"))
+    for route in (
+        _stream(world, report, "reader"),
+        router.get_record_by_id(report, _route_request(READER), graph_provider=world.graph, x_record_content_open=None),
+        router.get_record_content(report, _route_request(READER), graph_provider=world.graph),
+    ):
+        with pytest.raises(HTTPException) as down:
+            _ = await route
+        assert down.value.status_code == 503
+        assert "report" not in str(down.value.detail)
+    for ask in (world.gallery.list(READER, ArtifactListQuery()), world.viewer.decide(READER, [report])):
+        with pytest.raises(ConnectionError):
+            _ = await ask
+
+
+async def test_a_member_of_another_org_is_given_nothing_whatever_it_was_made_from(world: World) -> None:
+    outsider = Actor(org_id="org-2", user_id="outsider")
+    world.graph.add_user("outsider")
+    world.graph.access.user("outsider", "org-2")
+    for sources, name in (([], "none.md"), (None, "unknown.md"), (["src"], "known.md")):
+        report = await world.make(sources, name=name)
+        await world.give(report, "outsider")
+        assert not await world.opens(report, outsider)
+        assert (await world.gallery.list(outsider, ArtifactListQuery())).total_count == 0
+        assert (await world.viewer.decide(outsider, [report]))[report] == "unresolved"
+        assert await _record_routes(world, report, outsider) == {"record details": False, "record text": False}
+
+
 # ---- nothing lost, nothing changed ----
 
 
@@ -395,6 +582,7 @@ async def test_a_version_with_no_entry_is_not_known_and_stays_its_owner_s_alone(
     report = await world.make(None, recorded=False)
     await world.give(report)
     assert await world.opens(report)
+    assert not await world.opens(report, READER)
     assert await world.viewer.decide(READER, [report]) == {report: "unresolved"}
     assert world.graph.nodes[ARTIFACTS][report].get("provenance") is None
 

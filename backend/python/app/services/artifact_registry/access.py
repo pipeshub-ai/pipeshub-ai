@@ -27,7 +27,7 @@ from app.utils.user_lookup import get_caller_user
 from .models import Actor
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Container, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +146,7 @@ class AccessPolicy:
         return record
 
     async def authorize_version(
-        self, actor: Actor, artifact_id: str, version: int | None = None, *, withheld: frozenset[int] | None = None,
+        self, actor: Actor, artifact_id: str, version: int | None = None, *, withheld: Container[int] | None = None,
     ) -> tuple[dict, int]:
         """`authorize_read` that also says which version to give `actor`:
         `version` itself, or with none asked the newest one they may open,
@@ -162,7 +162,7 @@ class AccessPolicy:
         return record, served if served is not None else _current_version(record)
 
     async def authorize_version_for_every_member(
-        self, actor: Actor, artifact_id: str, *, withheld: frozenset[int] | None = None,
+        self, actor: Actor, artifact_id: str, *, withheld: Container[int] | None = None,
     ) -> tuple[dict, int]:
         """`authorize_version` for every member of `actor`'s chat at once: the record, and the newest version all of
         them may open, which the installed `ChatContentAccess` decides (no one's edge, its owner's included, counts
@@ -233,8 +233,13 @@ class AccessPolicy:
         """Whether `actor` opens every version of `artifact_id` now: through their
         own PERMISSION edge (the owner; any reader where graph edges grant chat
         content) rather than version by version through `ChatContentAccess`, and
-        with none of them made from a record they can't open."""
-        return await self._grants_by_edge(actor, artifact_id) and not await self._withheld(actor, artifact_id)
+        with none of them withheld (`source_access`)."""
+        if not await self._grants_by_edge(actor, artifact_id):
+            return False
+        withheld = await self._withheld(actor, artifact_id)
+        # Read after the check: a version written meanwhile is counted, and one with nothing recorded yet is closed.
+        record = await self._record(actor, artifact_id)
+        return not any(version in withheld for version in range(1, _current_version(record) + 1))
 
     async def owned_by(self, actor: Actor, artifact_ids: Sequence[str]) -> set[str]:
         """Those of `artifact_ids` `actor` holds the OWNER edge on; none when the actor cannot be resolved."""
@@ -261,8 +266,8 @@ class AccessPolicy:
         edges = await asyncio.gather(*(edge_to(aid) for aid in artifact_ids))
         return {aid for aid, edge in zip(artifact_ids, edges, strict=True) if edge and edge.get("role") == "OWNER"}
 
-    async def _withheld(self, actor: Actor, artifact_id: str) -> frozenset[int]:
-        """The versions of `artifact_id` made from a record `actor` can't open now."""
+    async def _withheld(self, actor: Actor, artifact_id: str) -> Container[int]:
+        """The versions of `artifact_id` `actor` may not be given for what they were made from."""
         from .source_access import withheld_versions
 
         return (await withheld_versions(self._graph_provider, actor, [artifact_id])).get(artifact_id, frozenset())
@@ -284,7 +289,7 @@ class AccessPolicy:
     async def _authorize(
         self, actor: Actor, artifact_id: str, *, require_owner: bool,
         version: int | None = None, newest: bool = False, include_deleted: bool = False,
-        withheld: frozenset[int] | None = None,
+        withheld: Container[int] | None = None,
     ) -> tuple[dict, int | None]:
         """The record, and the version to serve: `version` as asked (None for the
         current one) unless `newest` lets a reader be given the newest version
@@ -331,6 +336,10 @@ class AccessPolicy:
             logger.warning(
                 "Write denied: user=%s holds role=%s (not OWNER) on artifact=%s",
                 actor.user_id, edge.get("role"), artifact_id,
+            )
+            # Told so only where they may open it; otherwise it is not there, as for a read.
+            _ = await self._authorize(
+                actor, artifact_id, require_owner=False, newest=True, include_deleted=include_deleted,
             )
             raise AccessDeniedError(f"Not authorized to modify artifact: {artifact_id}")
         if require_owner:

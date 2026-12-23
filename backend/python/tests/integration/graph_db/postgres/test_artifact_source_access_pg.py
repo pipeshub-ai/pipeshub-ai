@@ -40,6 +40,10 @@ async def test_a_file_of_unknown_sources_is_the_maker_s_while_the_named_ones_ope
     await cases.a_file_of_unknown_sources_is_the_maker_s_while_the_named_ones_open(world)
 
 
+async def test_a_reader_is_given_what_is_known_to_have_no_source_and_not_what_is_unknown(world: cases.SourceWorld) -> None:
+    await cases.a_reader_is_given_what_is_known_to_have_no_source_and_not_what_is_unknown(world)
+
+
 async def test_a_record_this_organization_does_not_hold_opens_nothing(world: cases.SourceWorld) -> None:
     await cases.a_record_of_another_organization_opens_nothing(world)
 

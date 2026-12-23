@@ -263,7 +263,7 @@ async def _open_version(
     )
 
     closed = (await withheld_versions(graph, Actor(org_id=org_id, user_id=user_id), [record_id])).get(record_id)
-    if not closed:
+    if closed is None:
         return details
     current = _version_of(record) or _version_of(stored) or 1
     if (details.get(SERVED_VERSION) or version or current) not in closed:

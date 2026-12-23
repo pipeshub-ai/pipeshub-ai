@@ -7,7 +7,7 @@ through ``IGraphDBProvider`` so this module stays store-agnostic.
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -26,6 +26,9 @@ from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.source_access import newest_open, withheld_versions
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.utils.user_lookup import get_caller_user
+
+if TYPE_CHECKING:
+    from collections.abc import Container, Iterable
 
 __all__ = [
     "ALLOWED_GALLERY_ARTIFACT_TYPES",
@@ -153,6 +156,11 @@ class ArtifactListPage(BaseModel):
     counts: dict[str, int] = Field(default_factory=dict)
 
 
+def _owned(rows: Iterable[dict]) -> set[str]:
+    """Those of `rows` that are the reader's: each carries their own edge, so it is not read again."""
+    return {str(row.get("id") or "") for row in rows if (row.get("permission") or {}).get("role") == "OWNER"}
+
+
 class ArtifactGalleryService:
     def __init__(self, graph: Any, chat_access: ChatContentAccess | None = None) -> None:
         self._graph = graph
@@ -210,7 +218,9 @@ class ArtifactGalleryService:
 
     async def _opened(self, actor: Actor, rows: list[dict]) -> list[ArtifactListItem]:
         """Those of `rows` the reader may open a version of, in order, each as of the newest one."""
-        withheld = await withheld_versions(self._graph, actor, [str(row.get("id") or "") for row in rows])
+        withheld = await withheld_versions(
+            self._graph, actor, [str(row.get("id") or "") for row in rows], owned=_owned(rows),
+        )
         gate = asyncio.Semaphore(_LIST_CONCURRENCY)
 
         async def newest(row: dict) -> int | None:
@@ -238,8 +248,8 @@ class ArtifactGalleryService:
         artifact_doc = row.get("artifactDoc") or {}
         if not ArtifactDisplayPolicy.is_user_visible_doc(artifact_doc):
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
-        withheld = (await withheld_versions(self._graph, actor, [artifact_id])).get(artifact_id)
-        if withheld:
+        withheld = (await withheld_versions(self._graph, actor, [artifact_id], owned=_owned([row]))).get(artifact_id)
+        if withheld is not None:
             every = range(1, int(row.get("version") or 1) + 1)
             readable = [v for v in (every if readable is None else readable) if v not in withheld]
         if readable is not None and not readable:
@@ -303,10 +313,10 @@ class ArtifactGalleryService:
             self._graph, user_id=actor.user_id, org_id=actor.org_id, record=record_id,
         )
 
-    async def _newest_readable(self, actor: Actor, row: dict, withheld: frozenset[int] = frozenset()) -> int | None:
+    async def _newest_readable(self, actor: Actor, row: dict, withheld: Container[int] = frozenset()) -> int | None:
         """The version a listing shows the reader: the current one when they may open
         it, else the newest they may open; None when they may open none. `withheld`:
-        those made from a record they can't open now."""
+        those they may not be given for what they were made from."""
         current = int(row.get("version") or 1)
         if self._all_versions_granted(row):
             return newest_open(range(1, current + 1), withheld)

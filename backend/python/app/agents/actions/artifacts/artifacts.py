@@ -365,8 +365,7 @@ class ArtifactManager:
             logger.exception("[update_artifact] failed for %s", artifact_id)
             return _result(False, {"success": False, "error": "Failed to update artifact"})
 
-        # Viewers are checked against every version's sources, so this one's
-        # adds to the earlier versions' rather than replacing them.
+        # Each version is given by its own sources, so this one's are kept beside the earlier versions'.
         await self._record_provenance(registry, metadata.artifact_id, metadata.version, provenance)
         conversation_id = self.chat_state.get("conversation_id")
         if conversation_id:

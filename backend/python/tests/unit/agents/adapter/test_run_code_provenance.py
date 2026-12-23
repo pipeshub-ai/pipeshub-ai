@@ -21,10 +21,7 @@ from app.agents.agent_loop.sandbox_bridge import (
 from app.models.entities import ArtifactType
 from app.services.artifact_registry import Actor, ArtifactRegistryService
 from app.services.artifact_registry.models import ArtifactProvenance
-from app.services.artifact_registry.viewer_access import (
-    ArtifactViewerAccess,
-    RecordedProvenance,
-)
+from app.services.artifact_registry.viewer_access import ArtifactViewerAccess
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
 ORG = "org-1"
@@ -35,25 +32,15 @@ SEARCH = {"tool_name": "knowledgegraph__search", "status": "success"}
 RUN_CODE = {"tool_name": "run_code", "status": "success"}
 
 
-class _Readers:
-    """Which record each viewer may read: the authorizer's answer, kept apart from the graph fake."""
-
-    def __init__(self, grants: dict[str, set[str]]) -> None:
-        self._grants = grants
-
-    async def readable(self, actor: Actor, record_ids: list[str]) -> set[str]:
-        return set(record_ids) & self._grants.get(actor.user_id, set())
-
-
 def _world(grants: dict[str, set[str]]) -> tuple[ArtifactRegistryService, ArtifactViewerAccess]:
     graph = FakeGraphProvider()
     for user in ("owner", "reader", "outsider"):
         graph.add_user(user)
     for record in ("rec-A", "rec-R"):
-        graph.add_record(record, org_id=ORG, readers=("owner",))
+        may_open = ("owner", *(user for user, records in grants.items() if record in records))
+        graph.add_record(record, org_id=ORG, readers=may_open)
     registry = ArtifactRegistryService(graph, FakeBlobStore())
-    access = ArtifactViewerAccess(graph, RecordedProvenance(graph))
-    access._records = _Readers(grants)  # type: ignore[assignment]
+    access = ArtifactViewerAccess(graph)
     return registry, access
 
 

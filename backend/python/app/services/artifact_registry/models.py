@@ -174,7 +174,7 @@ class ArtifactProvenance(BaseModel):
 
     `source_record_ids` are the records the content was derived from;
     `None` means unknown, never "no sources": it hides the artifact from every
-    reader who does not own it (`viewer_access.RecordedProvenance`).
+    reader who does not own it (`source_access`).
 
     `named_record_ids` are the records the version's owner must still be able to
     open to be given it (`source_access`). They are kept when they are not simply

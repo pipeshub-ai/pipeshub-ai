@@ -1,5 +1,5 @@
 """Per-version provenance (P3.5): `record_derivation(provenance=…)`, `LineageTracker.sources_of`,
-`RecordedProvenance`, and the registry's lifecycle and discard used by the publisher."""
+and the registry's lifecycle and discard used by the publisher."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from app.services.artifact_registry.models import (
     ArtifactVersionPin,
 )
 from app.services.artifact_registry.registry import ArtifactRegistryService
-from app.services.artifact_registry.viewer_access import RecordedProvenance
 from harness_core.artifacts.types import MAX_PROVENANCE_SOURCES
 
 from .fakes import FakeBlobStore, FakeGraphProvider
@@ -119,7 +118,7 @@ async def test_pv7_a_malformed_field_reads_as_unknown(caplog: pytest.LogCaptureF
     aid = await _artifact(service)
     graph.nodes["artifacts"][aid]["provenance"] = "{not json"
     caplog.set_level(logging.WARNING, logger="app.services.artifact_registry.lineage")
-    assert (await RecordedProvenance(graph).sources_of(ORG, [aid])) == {aid: None}
+    assert (await service.lineage.sources_of(ORG, [aid])) == {aid: None}
     assert any("artifacts.provenance_unreadable" in r.getMessage() for r in caplog.records)
 
 

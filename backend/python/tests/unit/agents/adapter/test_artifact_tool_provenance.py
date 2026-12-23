@@ -20,10 +20,8 @@ from app.agents.agent_loop.artifact_provenance import request_provenance
 from app.sandbox.artifact_upload import save_query_result_csv
 from app.sandbox.models import ArtifactOutput, ExecutionResult
 from app.services.artifact_registry import Actor
-from app.services.artifact_registry.viewer_access import (
-    ArtifactViewerAccess,
-    RecordedProvenance,
-)
+from app.services.artifact_registry.source_access import withheld_versions
+from app.services.artifact_registry.viewer_access import ArtifactViewerAccess
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
 if TYPE_CHECKING:
@@ -35,14 +33,6 @@ OUTSIDER = Actor(org_id=ORG, user_id="outsider")
 SEARCH = {"tool_name": "knowledgegraph__search", "status": "success"}
 EARLIER_SAVE = {"tool_name": "artifacts__save_artifact", "status": "success"}
 CONNECTOR = {"tool_name": "jira__search_issues", "status": "success"}
-
-
-class _Readers:
-    def __init__(self, grants: dict[str, set[str]]) -> None:
-        self._grants = grants
-
-    async def readable(self, actor: Actor, record_ids: list[str]) -> set[str]:
-        return set(record_ids) & self._grants.get(actor.user_id, set())
 
 
 class _Blobs(FakeBlobStore):
@@ -60,9 +50,9 @@ def _world(grants: dict[str, set[str]]) -> tuple[FakeGraphProvider, _Blobs, Arti
     for user in ("owner", "reader", "outsider"):
         graph.add_user(user)
     for record in ("rec-A", "rec-R"):
-        graph.add_record(record, org_id=ORG, readers=("owner",))
-    access = ArtifactViewerAccess(graph, RecordedProvenance(graph))
-    access._records = _Readers(grants)  # type: ignore[assignment]
+        may_open = ("owner", *(user for user, records in grants.items() if record in records))
+        graph.add_record(record, org_id=ORG, readers=may_open)
+    access = ArtifactViewerAccess(graph)
     return graph, _Blobs(), access
 
 
@@ -122,22 +112,29 @@ async def test_a_saved_artifact_with_unknown_sources_stays_hidden(calls: list[di
     assert await _status(access, READER, artifact) == "unresolved"
 
 
-async def test_an_update_adds_its_request_s_sources_to_the_earlier_versions() -> None:
+async def _open_versions(graph: FakeGraphProvider, actor: Actor, artifact_id: str) -> list[int]:
+    withheld = (await withheld_versions(graph, actor, [artifact_id])).get(artifact_id, ())
+    return [version for version in (1, 2) if version not in withheld]
+
+
+async def test_each_version_is_shown_by_what_its_own_request_read() -> None:
     graph, blobs, access = _world({"reader": {"rec-A", "rec-R"}, "outsider": {"rec-R"}})
     artifact = await _save(_state(graph, blobs, calls=[SEARCH], shown=("rec-A",)))
     second = _state(graph, blobs, calls=[SEARCH], shown=("rec-R",))
     ok, body = await ArtifactManager(second).update_artifact(artifact_id=artifact, content="v2")  # type: ignore[arg-type]
     assert ok, body
-    assert await _status(access, READER, artifact) == "readable"
-    assert await _status(access, OUTSIDER, artifact) == "denied"
+    assert await _status(access, READER, artifact) == await _status(access, OUTSIDER, artifact) == "readable"
+    assert await _open_versions(graph, READER, artifact) == [1, 2]
+    assert await _open_versions(graph, OUTSIDER, artifact) == [2]
 
 
-async def test_an_update_with_unknown_sources_hides_the_artifact() -> None:
+async def test_an_update_with_unknown_sources_is_hidden_and_the_version_before_stays() -> None:
     graph, blobs, access = _world({"reader": {"rec-A"}})
     artifact = await _save(_state(graph, blobs, calls=[SEARCH], shown=("rec-A",)))
     ok, _ = await ArtifactManager(_state(graph, blobs, calls=None)).update_artifact(artifact_id=artifact, content="v2")  # type: ignore[arg-type]
     assert ok
-    assert await _status(access, READER, artifact) == "unresolved"
+    assert await _status(access, READER, artifact) == "readable"
+    assert await _open_versions(graph, READER, artifact) == [1]
 
 
 READ_BACK = {"tool_name": "artifacts__get_artifact_content", "status": "success"}

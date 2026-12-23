@@ -51,7 +51,7 @@ from .versioning import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Container, Mapping
 
     from app.modules.agents.context.told_files import ToldFiles
     from app.modules.authz.chat_content_access import ChatContentAccess
@@ -845,7 +845,7 @@ class ArtifactRegistryService:
 
     async def _authorized_record(
         self, actor: Actor, artifact_doc: dict, told: ToldFiles | None = None,
-        withheld: Mapping[str, frozenset[int]] | None = None,
+        withheld: Mapping[str, Container[int]] | None = None,
     ) -> tuple[dict, int] | None:
         """The record and the version of it `actor` is shown: the newest they may open, or, where `told` names only
         what every member of the chat may open, the newest every member may (a file the request picked, as for

@@ -176,6 +176,19 @@ async def a_file_of_unknown_sources_is_the_maker_s_while_the_named_ones_open(w: 
     assert not await w.opens(report, w.maker)
 
 
+async def a_reader_is_given_what_is_known_to_have_no_source_and_not_what_is_unknown(w: SourceWorld) -> None:
+    none, unknown = await w.make([]), await w.make(None, name="unknown.md")
+    gallery = ArtifactGalleryService(w.graph)
+    for artifact_id in (none, unknown):
+        await w.give(artifact_id, "reader")
+    assert [await w.opens(a, w.maker) for a in (none, unknown)] == [True, True]
+    assert [await w.opens(a, w.reader) for a in (none, unknown)] == [True, False]
+    assert [item.artifact_id for item in (await gallery.list(w.reader, ArtifactListQuery())).items] == [none]
+    assert await resolve_read_access(
+        w.graph, user_id=w.reader.user_id, org_id=w.org_id, record=unknown, newest_readable=True,
+    ) is None
+
+
 async def a_record_of_another_organization_opens_nothing(w: SourceWorld) -> None:
     report = await w.make(["foreign"])
     await w.give(report, "reader")

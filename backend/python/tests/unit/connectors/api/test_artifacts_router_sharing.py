@@ -18,6 +18,7 @@ from app.services.artifact_registry.access import (
     ArtifactNotFoundError,
 )
 from app.services.artifact_registry.sharing import InvalidShareTargetError
+from tests.unit.services.artifact_registry.fakes import stored_provenance
 
 SHARE_URL = "/api/v1/artifacts/art-1/permissions"
 
@@ -59,6 +60,9 @@ def test_the_gallery_reports_the_count_of_every_tab(client: TestClient, graph: A
         for i, role in enumerate(["OWNER"] * 2 + ["READER"] * 3)
     ]
     graph.list_accessible_artifacts = AsyncMock(return_value=(rows, {"mine": 2, "shared": 3}))
+    graph.get_nodes_by_field_in = AsyncMock(
+        return_value=[{"id": row["id"], "provenance": stored_provenance([])} for row in rows],
+    )
     response = client.get("/api/v1/artifacts", params={"ownership": "shared"})
     assert response.status_code == 200
     assert response.json()["counts"] == {"all": 5, "mine": 2, "shared": 3}

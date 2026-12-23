@@ -5,6 +5,7 @@ piecemeal per test file (DRY)."""
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from typing import Any
 
@@ -50,6 +51,14 @@ def assert_storable_properties(collection: str, doc: dict[str, Any]) -> None:
             f"primitives or arrays of primitives, got {type(value).__name__} ({value!r}). "
             "Serialize it (see `entities.serialize_artifact_versions`)."
         )
+
+
+def stored_provenance(*versions: list[str] | None) -> str:
+    """The `provenance` an artifact document stores: what each version was made from, the first first; None: not known."""
+    return json.dumps([
+        {"version": number, "runId": "run-1", "taskId": "t", "sourceRecordIds": sources}
+        for number, sources in enumerate(versions, start=1)
+    ])
 
 
 class FakeGraphProvider:

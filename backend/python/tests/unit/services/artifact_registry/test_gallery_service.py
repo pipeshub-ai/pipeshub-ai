@@ -13,6 +13,8 @@ from app.services.artifact_registry.gallery import (
 )
 from app.services.artifact_registry.models import Actor
 
+from .fakes import stored_provenance
+
 
 def _service(graph=None) -> ArtifactGalleryService:
     # Listing as the graph's own permissions grant it, whichever build is installed.
@@ -69,10 +71,16 @@ def _row(**overrides):
     return row
 
 
+async def _made_from_nothing(_collection: str, _field: str, ids: list[str], **_: object) -> list[dict]:
+    """Every file asked about, both its versions known to be made from no record."""
+    return [{"id": artifact_id, "provenance": stored_provenance([], [])} for artifact_id in ids]
+
+
 @pytest.fixture
 def graph():
     g = AsyncMock()
     g.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1", "id": "user-key-1"})
+    g.get_nodes_by_field_in = AsyncMock(side_effect=_made_from_nothing)
     return g
 
 
