@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from app.config.constants.arangodb import CollectionNames
+from app.utils.error_class import error_text
 
 _MONGO_OBJECT_ID = re.compile(r"^[a-fA-F0-9]{24}$")
 
@@ -58,18 +59,19 @@ def graph_user_key(user: dict) -> str | None:
     return str(key) if key else None
 
 
-async def connector_ids_of_users(provider, user_keys: list[str]) -> list[str]:
+async def connector_ids_of_users(provider, user_keys: list[str], *, transaction: str | None = None) -> list[str]:
     """Connectors the given graph users belong to, read before they are merged away.
 
     Best-effort: the result only drives cache invalidation, so a lookup failure
-    must not fail the email change.
+    must not fail the email change. ``transaction``: the caller's open one, read
+    in it instead of on a second connection.
     """
     connector_ids: set[str] = set()
     for user_key in user_keys:
         try:
-            apps = await provider.get_user_apps(user_key)
+            apps = await provider.get_user_apps(user_key, **({"transaction": transaction} if transaction else {}))
         except Exception as e:
-            provider.logger.warning("Could not list connectors of graph user %s: %s", user_key, e)
+            provider.logger.warning("Could not list connectors of graph user %s: %s", user_key, error_text(e))
             continue
         for app in apps or []:
             connector_id = app.get("id") or app.get("_key")

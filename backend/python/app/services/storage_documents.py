@@ -154,6 +154,8 @@ class StorageDocumentInfo:
     tags: dict[str, str] = field(default_factory=dict)
     #: The folder the document was filed under (``documentPath``); None when the answer has none.
     document_path: str | None = None
+    #: A verified answer found no stored object where the row says one is (a file gone from the disk or bucket).
+    object_missing: bool = False
 
     @property
     def if_match_header(self) -> str | None:
@@ -257,6 +259,7 @@ def parse_document_info(body: object, *, verify: bool) -> StorageDocumentInfo | 
         untrusted_reason=why,
         tags=_tags_of(document),
         document_path=document.get("documentPath") if isinstance(document.get("documentPath"), str) else None,
+        object_missing=bool(fp and fp.get("objectMissing") is True),
     )
 
 

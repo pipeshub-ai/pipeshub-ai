@@ -5,6 +5,7 @@ import {
   AUTH_ACCOUNT_UNLOCKED,
   AUTH_PASSWORD_CHANGED,
   AUTH_PASSWORD_RESET,
+  AUTH_PASSWORD_SET,
   SECURITY_EVENTS,
 } from '../../../../src/modules/notification/registry/security-events';
 
@@ -14,6 +15,7 @@ describe('notification/security-events', () => {
     for (const type of [
       AUTH_PASSWORD_CHANGED,
       AUTH_PASSWORD_RESET,
+      AUTH_PASSWORD_SET,
       AUTH_ACCOUNT_UNLOCKED,
     ]) {
       const def = registry.get(type);

@@ -8,6 +8,7 @@ from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.iclient import IClient
 from app.sources.client.resilience import ResiliencePolicy
+from app.utils.error_class import error_text
 
 HTTP_ERROR_STATUS = 400
 
@@ -207,5 +208,5 @@ class BookStackClient(IClient):
                 raise ValueError(f"Failed to get BookStack connector configuration for instance {connector_instance_id}")
             return config_data
         except Exception as e:
-            logger.error(f"Failed to get {connector_instance_id} configuration: {str(e)}")
+            logger.error(f"Failed to get {connector_instance_id} configuration: {error_text(e)}")
             raise ValueError(f"Failed to get {connector_instance_id} configuration: {str(e)}")

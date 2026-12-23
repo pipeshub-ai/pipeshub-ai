@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.responses import JSONResponse
 
+from app.utils.error_class import error_text
 from tests.support.log_capture import assert_not_logged_mock
 
 
@@ -554,7 +555,7 @@ class TestHealthCheck:
             "start_id": _START_ID,
         }
         mock_container.logger.return_value.warning.assert_called_once_with(
-            "Resource governor stats failed: %s", error
+            "Resource governor stats failed: %s", error_text(error)
         )
 
     async def test_unhealthy_service(self):

@@ -72,6 +72,7 @@ MODEL_CALL_SITES: Final[dict[str, Site]] = {
     ),
     "app/agents/agent_loop/output_cap_transport.py": Site(SiteClass.TRANSPORT, 2, "output cap wrapper"),
     "app/agents/agent_loop/usage_transport.py": Site(SiteClass.TRANSPORT, 2, "usage wrapper"),
+    "app/agents/agent_loop/spend_callbacks.py": Site(SiteClass.TRANSPORT, 2, "spend callbacks wrapper"),
     "app/modules/agents/privacy/transport.py": Site(SiteClass.TRANSPORT, 2, "the label wrapper itself"),
     # Calls made inside a chat request outside its transports.
     "app/modules/named_entities/linking/verifier.py": Site(SiteClass.SCOPED, 1, "entity verifier, inside a tool"),

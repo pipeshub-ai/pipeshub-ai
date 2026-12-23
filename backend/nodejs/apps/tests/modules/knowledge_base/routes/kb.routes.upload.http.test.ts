@@ -273,7 +273,7 @@ describe('Knowledge base routes over HTTP: uploading files', () => {
   })
 
   describe('names with path tricks', () => {
-    it('keeps every file in the uploader\'s own storage area whatever path it claims', async () => {
+    it('keeps every file in the uploader\'s own storage area whatever path it claims, and stores none named "..\\"', async () => {
       storageAccepts()
       const r = await upload(
         [{ name: 'passwd.txt', type: 'text/plain' }, { name: 'evil.pdf' }, { name: 'win.pdf' }, { name: '../../../escape.pdf' }],
@@ -287,14 +287,18 @@ describe('Knowledge base routes over HTTP: uploading files', () => {
         },
       )
 
-      expect(summary(sseEvents(r.text))).to.deep.equal({ total: 4, succeeded: 4, failed: 0 })
+      const events = sseEvents(r.text)
+      expect(summary(events)).to.deep.equal({ total: 4, succeeded: 3, failed: 1 })
+      expect(byEvent(events, 'file:failed').map((e) => [e.filePath, e.errors])).to.deep.equal([
+        ['..\\..\\win.pdf', ['A file name cannot have ".\\" or "..\\" in it. Rename the file, then upload it again.']],
+      ])
       const stored = h.backend.callsTo('POST', STORAGE_UPLOAD)
       expect(stored.map((c) => field(c.body, 'documentPath'))).to.deep.equal(
-        Array(4).fill(`PipesHub/KnowledgeBase/private/${MEMBER._id}`),
+        Array(3).fill(`PipesHub/KnowledgeBase/private/${MEMBER._id}`),
       )
-      expect(stored.map((c) => field(c.body, 'documentName'))).to.have.members(['passwd', 'evil', '..\\..\\win', 'escape'])
+      expect(stored.map((c) => field(c.body, 'documentName'))).to.have.members(['passwd', 'evil', 'escape'])
       // The browser-supplied name loses its directories before it reaches storage.
-      expect(stored.map(uploadedName)).to.have.members(['passwd.txt', 'evil.pdf', 'win.pdf', 'escape.pdf'])
+      expect(stored.map(uploadedName)).to.have.members(['passwd.txt', 'evil.pdf', 'escape.pdf'])
     })
   })
 
