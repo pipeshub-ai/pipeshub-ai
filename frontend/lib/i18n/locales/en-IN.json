@@ -1990,6 +1990,10 @@
     "mentionYourApps": "Your apps",
     "mentionCollections": "Collections",
     "sourceUnavailable": "A source you can't open",
+    "nothingOpen": {
+      "picked": "You can't open any of the sources this chat is limited to. Choose other sources, or remove them to ask in everything you can open.",
+      "question": "You can't open any of the sources this question was asked in. Choose other sources, then ask again."
+    },
     "sourceLoading": "Loading…",
     "mentionBack": "Back",
     "mentionRemove": "Remove {{name}}",

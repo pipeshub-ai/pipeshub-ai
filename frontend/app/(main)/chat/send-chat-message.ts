@@ -1,6 +1,7 @@
 import type { useAui } from '@assistant-ui/react';
 import { newProjectChatFields, useChatStore } from './store';
 import { useComposerFiltersStore } from './stores/composer-filters-store';
+import { withoutClosedSources } from './utils/open-scope';
 import { showRemoteRunInProgressToast } from './utils/remote-run-toast';
 import type { MentionNode } from './utils/node-mentions';
 import type { AttachmentRef, ChatCollectionAttachment } from './types';
@@ -70,11 +71,12 @@ export function sendChatMessage(
     }
   }
 
-  const { settings, collectionNamesCache } = store;
+  const { settings, collectionNamesCache, collectionMetaCache } = store;
 
   // Collections for message metadata + slot UI; `settings.filters` is not cleared on send.
-  const hubApps = settings.filters.apps ?? [];
-  const recordGroups = settings.filters.kb ?? [];
+  const picked = withoutClosedSources(settings.filters, collectionMetaCache);
+  const hubApps = picked.apps ?? [];
+  const recordGroups = picked.kb ?? [];
   const collectionsAtSendTime: ChatCollectionAttachment[] = [
     ...hubApps.map((id) => ({
       id,

@@ -1990,6 +1990,10 @@
     "mentionYourApps": "Ihre Apps",
     "mentionCollections": "Sammlungen",
     "sourceUnavailable": "Eine Quelle, die du nicht öffnen kannst",
+    "nothingOpen": {
+      "picked": "Sie können keine der Quellen öffnen, auf die dieser Chat beschränkt ist. Wählen Sie andere Quellen aus, oder entfernen Sie sie, um in allem zu fragen, was Sie öffnen können.",
+      "question": "Sie können keine der Quellen öffnen, in denen diese Frage gestellt wurde. Wählen Sie andere Quellen aus und fragen Sie erneut."
+    },
     "sourceLoading": "Wird geladen…",
     "mentionBack": "Zurück",
     "mentionRemove": "{{name}} entfernen",

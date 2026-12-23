@@ -37,6 +37,7 @@ import {
   type StreamChatRequest,
   type ToolApprovalAnswer,
 } from './types';
+import { isPlainChat, openTurnScope, picksAreClosed, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
 import { hasAnyFilter, openSources } from './utils/tree-selection';
 import { withMentionedIds } from './utils/node-mentions';
 import {
@@ -262,9 +263,10 @@ export function buildStreamChatRequestForSlot(
   toolApproval?: ToolApprovalAnswer,
   /**
    * `agentMode`: send as agent mode whatever the composer is set to, as an approval answer is. `mentionIds`: the
-   * sources the question names, when there is no `outgoingMessage` to say so (a queued question).
+   * sources the question names, when there is no `outgoingMessage` to say so (a queued question). `resend`: the scope
+   * a stored question is asked again with, instead of the composer's.
    */
-  options?: { agentMode?: boolean; mentionIds?: readonly string[] }
+  options?: { agentMode?: boolean; mentionIds?: readonly string[]; resend?: AppliedFilters }
 ): StreamChatRequest | null {
   const currentState = useChatStore.getState();
   const currentSlot = currentState.slots[slotId];
@@ -329,7 +331,7 @@ export function buildStreamChatRequestForSlot(
   // The composer lists the project's sources the person can't open; a question never carries their stand-ins.
   const resolvedScopedKnowledge = scopedKnowledge && openSources(scopedKnowledge);
 
-  const chatFilters: ChatKnowledgeFilters = resolvedScopedKnowledge
+  const pickedFilters: ChatKnowledgeFilters = resolvedScopedKnowledge
     ? {
         apps: resolvedScopedKnowledge.apps.filter(
           (id): id is string => typeof id === 'string' && id.trim().length > 0
@@ -375,7 +377,17 @@ export function buildStreamChatRequestForSlot(
     ? knowledgeScope === null
     : Boolean(projectScope && !isWebSearch && currentState.projectKnowledgeScope === null);
   // Try again sends a failed question with the scope it was sent with (`retryTurnMessage`), whatever is selected now.
-  const resent = outgoingMessage?.metadata?.custom?.resendFilters as AppliedFilters | undefined;
+  const stored = options?.resend ?? (outgoingMessage?.metadata?.custom?.resendFilters as AppliedFilters | undefined);
+  // A plain chat never sends a source the person can't open any more: its answer would be kept from them too. With
+  // nothing else picked or named the question is not sent, since without a source it would ask everything.
+  const plain = isPlainChat(currentState, slotId, effectiveAgentId);
+  const chatFilters = plain ? withoutClosedSources(pickedFilters, metaCache) : pickedFilters;
+  const resent = plain && stored ? openTurnScope(stored) : stored;
+  if (resent === null) return null;
+  if (plain && !resent && mentionIds.size === 0 && picksAreClosed(currentState)) {
+    sayNothingOpen('picked');
+    return null;
+  }
   const placeFilters: ChatKnowledgeFilters = resent
     ? resendScope(resent, isAgent)
     : mentionIds.size > 0

@@ -164,6 +164,7 @@ import { type MentionParent } from '@/chat/components/mention-composer-field';
 import type { ComposerMentionContext } from '@/chat/components/composer/composer-input.types';
 import { MENTION_SOURCES_MAX, sourcesOverCap } from '@/chat/utils/mention-groups';
 import { useQueuedSendComposer } from '@/chat/hooks/use-queued-send-composer';
+import { isPlainChat, nothingOpenText, picksAreClosed } from '@/chat/utils/open-scope';
 import { useNodePlaces, useSelectionPlaces } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import { projectMentionPlace, projectMentionRoots, projectScopeIds } from '@/chat/utils/project-mention-scope';
 import { sourceDisplayName } from '@/chat/utils/source-display-name';
@@ -974,6 +975,7 @@ export function ChatInput({
   const resolvedWidgetPlaceholder = widgetPlaceholder || resolvedPlaceholder;
 
   const isSearchMode = settings.mode === 'search' && !isAgentChat;
+  const nothingOpen = useChatStore((s) => variant !== 'widget' && isPlainChat(s, s.activeSlotId, agentId) && picksAreClosed(s));
   const canAcceptDrop = !isRegenerateMode && !isSearchMode && settings.queryMode !== 'web-search';
   const composerFilters = variant === 'widget' ? widgetFilters : settings.filters;
   const selectedKbCount = selectedIds(composerFilters).length;
@@ -3415,6 +3417,11 @@ export function ChatInput({
                 names: outsideProjectMentions.map((node) => node.name).join(', '),
                 defaultValue: 'Not in this project, so not sent: {{names}}',
               })}
+            </Text>
+          ) : null}
+          {nothingOpen && !isActionMode ? (
+            <Text as="div" size="1" role="status" data-testid="nothing-open" style={{ color: 'var(--amber-11)', padding: 'var(--space-1)' }}>
+              {nothingOpenText('picked')}
             </Text>
           ) : null}
           {commandState.phase === 'args' && !isActionMode ? <CommandArgsBar state={commandState} /> : null}

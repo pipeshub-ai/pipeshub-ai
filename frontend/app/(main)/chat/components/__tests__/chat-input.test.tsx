@@ -2061,6 +2061,17 @@ describe('ChatInput — @ in agent and project chats', () => {
     expect(onSend.mock.calls[0][2]).toEqual([expect.objectContaining({ id: 'brief' })]);
   });
 
+  it("says under the box when none of a plain chat's sources can be opened, until another is picked", () => {
+    useChatStore.setState({
+      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
+      settings: { ...useChatStore.getState().settings, filters: { apps: ['lost'], kb: [] } },
+    });
+    renderInput();
+    expect(screen.getByTestId('nothing-open').textContent).toContain("You can't open any of the sources this chat is limited to.");
+    act(() => useChatStore.getState().setFilters({ apps: ['lost', 'open'], kb: [] }));
+    expect(screen.queryByTestId('nothing-open')).toBeNull();
+  });
+
   it('names no chip outside a project chat, and sends every chip', () => {
     const doc = { id: 'old-doc', name: 'Old doc', nodeType: 'record', connector: 'KB' };
     useChatStore.setState({ collectionMetaCache: { 'old-doc': { name: 'Old doc', nodeType: 'record', connector: 'KB', ancestorIds: ['other-collection'] } } });

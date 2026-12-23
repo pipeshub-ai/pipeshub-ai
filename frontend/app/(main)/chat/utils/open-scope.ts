@@ -1,0 +1,81 @@
+import { i18n } from '@/lib/i18n';
+import { toast } from '@/lib/store/toast-store';
+import { isHiddenSource } from '@/chat/project-types';
+import { useChatStore } from '@/chat/store';
+import type { AppliedFilterNode, AppliedFilters, CollectionMeta } from '@/chat/types';
+import { hasAnyFilter, openSources, SELECTION_KEYS } from '@/chat/utils/tree-selection';
+
+type Lists = Partial<Record<(typeof SELECTION_KEYS)[number], readonly unknown[]>>;
+type MetaCache = Readonly<Record<string, CollectionMeta | undefined>>;
+type ChatState = ReturnType<typeof useChatStore.getState>;
+
+const agentInAddress = (): string | null =>
+  typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('agentId')?.trim() || null;
+
+/**
+ * Whether the chat asks in the sources picked in its composer: no agent's chat and no project's, which narrow their
+ * own sources.
+ */
+export function isPlainChat(
+  state: Pick<ChatState, 'activeSlotId' | 'slots' | 'projectScope' | 'activeProjectId'>,
+  slotId = state.activeSlotId,
+  agentId: string | null | undefined = agentInAddress()
+): boolean {
+  const slot = slotId ? state.slots[slotId] : undefined;
+  return !agentId && !slot?.threadAgentId && !slot?.projectId && !state.projectScope && !state.activeProjectId;
+}
+
+/** A selection without the sources a lookup said the person can't open. The same object when all can be. */
+export const withoutClosedSources = <T extends Lists>(filters: T, meta: MetaCache): T =>
+  openSources(filters, (id) => isHiddenSource(id) || meta[id]?.unavailable === true);
+
+/** Whether something is picked and none of it can be opened: a request without it would search everything. */
+export const nothingOpenIn = (filters: Lists, meta: MetaCache): boolean =>
+  hasAnyFilter(filters) && !hasAnyFilter(withoutClosedSources(filters, meta));
+
+/** `nothingOpenIn` for what the composer of a plain chat has picked. Web search looks in none of them. */
+export const picksAreClosed = (state: Pick<ChatState, 'settings' | 'collectionMetaCache'>): boolean =>
+  (state.settings.mode === 'search' || state.settings.queryMode !== 'web-search') &&
+  nothingOpenIn(state.settings.filters, state.collectionMetaCache);
+
+/** None of the sources picked in the composer, or stored with the question, can be opened. */
+export const nothingOpenText = (which: 'picked' | 'question'): string =>
+  which === 'picked' ? i18n.t('chat.nothingOpen.picked') : i18n.t('chat.nothingOpen.question');
+
+/** Says why nothing was sent. */
+export const sayNothingOpen = (which: 'picked' | 'question'): void => {
+  toast.info(nothingOpenText(which));
+};
+
+/**
+ * The scope a stored question of a plain chat is asked again with: its own, without the sources the person can't open
+ * any more, else what the composer has picked. With nothing left it is null and the person is told to choose: the
+ * question is never widened to everything without them.
+ */
+export function openTurnScope(turn: AppliedFilters): AppliedFilters | null {
+  const { collectionMetaCache: meta, collectionNamesCache: names, settings } = useChatStore.getState();
+  const open = withoutClosedSources(turn, meta);
+  // Web search looks in no source, so there is nothing to widen.
+  if (!hasAnyFilter(turn) || hasAnyFilter(open) || settings.queryMode === 'web-search') return open;
+  const picks = withoutClosedSources(settings.filters, meta);
+  if (!hasAnyFilter(picks)) {
+    sayNothingOpen('question');
+    return null;
+  }
+  const next: AppliedFilters = { ...open };
+  for (const key of SELECTION_KEYS) {
+    const ids = picks[key];
+    if (!ids?.length) continue;
+    next[key] = ids.map(
+      (id): AppliedFilterNode => ({
+        id,
+        name: meta[id]?.name || names[id] || id,
+        nodeType: meta[id]?.nodeType ?? '',
+        connector: meta[id]?.connector ?? '',
+        ...(meta[id]?.extension ? { extension: meta[id].extension } : {}),
+        ...(meta[id]?.mimeType ? { mimeType: meta[id].mimeType } : {}),
+      })
+    );
+  }
+  return next;
+}

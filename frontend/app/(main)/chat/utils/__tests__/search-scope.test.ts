@@ -24,6 +24,15 @@ function state(overrides: Partial<SearchScopeState> = {}): SearchScopeState {
 }
 
 describe('searchScopeOf', () => {
+  it("outside a project leaves out a picked source the person can't open", () => {
+    const closed = { name: '', nodeType: 'app', connector: 'KB', unavailable: true };
+    const out = searchScopeOf(
+      state({ projectScope: null, settings: { filters: { apps: ['lost', 'open'], kb: [] } }, collectionMetaCache: { lost: closed } }),
+      null
+    );
+    expect(out).toEqual({ filters: { apps: ['open'], kb: [] } });
+  });
+
   it('inside a project with nothing narrowed sends its id and no source, which the server expands to the whole project', () => {
     expect(searchScopeOf(state(), null)).toEqual({ projectId: 'p-alpha', filters: { apps: [], kb: [] } });
   });

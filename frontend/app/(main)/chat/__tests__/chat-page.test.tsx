@@ -201,6 +201,8 @@ vi.mock('../setup-chat/setup-conversation', () => ({ SetupConversation: () => <d
 vi.mock('../setup-chat/setup-step-card', () => ({ SetupStepCard: () => <div>Setup step card</div> }));
 
 const toastError = vi.fn();
+const checkSources = vi.hoisted(() => vi.fn());
+vi.mock('@/chat/utils/check-sources', () => ({ checkSources, sourceChecksDone: () => null }));
 vi.mock('@/lib/store/toast-store', () => ({
   toast: {
     error: (...args: unknown[]) => toastError(...args),
@@ -816,6 +818,8 @@ describe('Chat page — opening a conversation', () => {
       'folder-1': 'Specs',
     });
     expect(collectionNamesCache).not.toHaveProperty('knowledgeBase_org-1');
+    // Access may have changed since: every restored source is checked, top-level ones too.
+    expect(checkSources).toHaveBeenCalledWith(settings.filters);
   });
 
   it('restores the filters of the latest question the extension allows, on a load and on coming back', async () => {

@@ -2006,6 +2006,10 @@
     "mentionYourApps": "你的應用程式",
     "mentionCollections": "集合",
     "sourceUnavailable": "你無法開啟的來源",
+    "nothingOpen": {
+      "picked": "此聊天所限定的來源您都無法開啟。請選擇其他來源，或移除這些來源，以便在您可以開啟的所有內容中提問。",
+      "question": "提出此問題時所用的來源您都無法開啟。請選擇其他來源，然後重新提問。"
+    },
     "sourceLoading": "載入中…",
     "mentionBack": "返回",
     "mentionRemove": "移除 {{name}}",

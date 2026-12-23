@@ -905,3 +905,23 @@ describe('editWasNotTaken', () => {
     expect(editWasNotTaken(undefined)).toBe(false);
   });
 });
+
+describe("regenerating in a plain chat whose source the person can't open any more", () => {
+  beforeEach(() => {
+    useChatStore.setState({ collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', unavailable: true } } });
+  });
+
+  it('sends the other sources only', async () => {
+    fetchMock.mockResolvedValueOnce(sseResponse([frame('RUN_FINISHED', { result: {} })]));
+    await streamRegenerateForSlot(newSlot(), 'a1', MODEL, { apps: ['lost', 'open'], kb: [] });
+    expect(sentBody().filters).toEqual({ apps: ['open'], kb: [] });
+  });
+
+  it('sends nothing when no other is left, and gives an edit back to the box', async () => {
+    const slotId = newSlot();
+    await streamRegenerateForSlot(slotId, 'a1', MODEL, { apps: ['lost'], kb: [] }, { query: 'New question' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(questionOf(slotId)).toBe('Old question');
+    expect(slot(slotId)).toMatchObject({ composerRestore: 'New question' });
+  });
+});
