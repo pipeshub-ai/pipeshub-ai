@@ -1671,10 +1671,11 @@ def _write_hooks(
         return await _agent_document_fields(request, services, org_key, agent_key, body, stored, user_key)
 
     async def checked(check: Callable[..., Awaitable[Any]], *args: object, **options: bool) -> Any:  # noqa: ANN401 - what `check` answers
+        # Outside the try: trying again does not help a request with no organization or person.
+        user_id, org_id = _get_user_context(request)["userId"], current_org_id()
         try:
             return await check(
-                services["graph_provider"], *args, _get_user_context(request)["userId"], user_key, current_org_id(),
-                is_admin=is_request_admin(request), **options,
+                services["graph_provider"], *args, user_id, user_key, org_id, is_admin=is_request_admin(request), **options,
             )
         except Exception as e:
             error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent

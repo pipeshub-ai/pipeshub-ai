@@ -251,7 +251,9 @@ async def _create_agent(provider: Neo4jProvider) -> None:
         "toolsets": [{"name": "jira", "tools": [{"name": "search"}]}],
         "knowledge": [{"connectorId": "c1"}],
     }).encode())
-    await create_agent(request)
+    # The auth middleware binds the caller's org; this calls the route directly.
+    with bind(OrgContext("org-1", "user-1", "user", "jwt", "req-test")):
+        await create_agent(request)
 
 
 async def _create_team(provider: Neo4jProvider) -> None:
@@ -421,7 +423,9 @@ async def _create_agent_with_mcp_servers(provider: Neo4jProvider) -> dict:
         {"instanceId": "i1", "name": "github", "displayName": "GitHub", "tools": [{"name": "issues"}]},
         {"instanceId": "i2", "name": "linear", "tools": [{"name": "search"}]},
     ]}).encode())
-    response = await create_agent(request)
+    # The auth middleware binds the caller's org; this calls the route directly.
+    with bind(OrgContext("org-1", "user-1", "user", "jwt", "req-test")):
+        response = await create_agent(request)
     return json.loads(response.body)
 
 
