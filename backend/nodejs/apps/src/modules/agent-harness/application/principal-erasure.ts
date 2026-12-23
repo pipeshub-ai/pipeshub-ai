@@ -8,10 +8,7 @@ import {
   PrincipalErasureJob,
   UserErasureStep,
 } from '../domain/principal-erasure';
-import {
-  ATTACHMENT_ERASE_PAGE,
-  erasureBackoffMs,
-} from '../domain/session-erasure';
+import { erasureBackoffMs } from '../domain/session-erasure';
 import {
   OrgDataStore,
   OrgDeletedAnnouncer,
@@ -23,13 +20,10 @@ import {
   UserControlPlaneEraser,
 } from '../ports/principal-erasure';
 import { SandboxReaper } from '../ports/sandbox-reaper';
-import {
-  AttachmentEraser,
-  SessionErasureQueue,
-  UnsentAttachments,
-} from '../ports/session-erasure';
+import { SessionErasureQueue } from '../ports/session-erasure';
 import type { CodingEnginePreferences } from '../ports/coding-engines';
 import { ExecutionService } from './execution-service';
+import { eraseUnsentPage, type UnsentUploads } from './unsent-uploads';
 import {
   harnessLogMeta,
   HarnessLogger,
@@ -86,7 +80,7 @@ export interface PrincipalErasureDependencies<Tx> {
   /** Null: org jobs wait, as no step of theirs runs where this runner is built. */
   orgSteps: OrgErasureSteps | null;
   recorder: SessionOwnerRecorder<Tx> | null;
-  unsent: { uploads: UnsentAttachments; eraser: AttachmentEraser } | null;
+  unsent: UnsentUploads | null;
   /** Absent: no control plane in this deployment, so the user owns nothing there. */
   controlPlane?: UserControlPlaneEraser | null;
   /** A deleted person's spend rows; absent: none are kept here. */
@@ -101,6 +95,9 @@ type Outcome = PrincipalErasureOutcome;
 
 /** Unsent-upload pages one pass reads. */
 const UNSENT_PAGES = 20;
+
+/** How long after the deletion the person's unsent uploads are looked at. */
+export const UNSENT_SETTLE_MS = 5 * 60_000;
 
 const errorType = (error: unknown): string =>
   error instanceof Error ? error.name : typeof error;
@@ -345,25 +342,21 @@ export class PrincipalErasureRunner<Tx> {
   ): Promise<Outcome> {
     const unsent = this.deps.unsent;
     if (unsent === null || job.userId === null) return { kind: 'done' };
+    // A message sent just before the account went is written by then, so its files count as carried.
+    const settled = job.requestedAt + UNSENT_SETTLE_MS;
+    if (now < settled) return { kind: 'wait', at: settled };
     let after: string | null = null;
     let erased = 0;
     for (let page = 0; page < UNSENT_PAGES; page += 1) {
-      const { uploads, remaining, next } = await unsent.uploads.unsent(
+      const { erased: gone, next } = await eraseUnsentPage(
+        unsent,
         job.orgId,
         now + 1,
-        ATTACHMENT_ERASE_PAGE,
         after,
+        job.userId,
       );
-      const theirs = uploads.filter((upload) => upload.ownerId === job.userId);
-      if (theirs.length > 0) {
-        erased += (
-          await unsent.eraser.eraseAttachments(
-            job.orgId,
-            theirs.map(({ recordId, ownerId }) => ({ recordId, ownerId })),
-          )
-        ).attachments;
-      }
-      if (!remaining || next === null) break;
+      erased += gone;
+      if (next === null) break;
       after = next;
     }
     return { kind: 'done', counts: { unsentUploads: erased } };

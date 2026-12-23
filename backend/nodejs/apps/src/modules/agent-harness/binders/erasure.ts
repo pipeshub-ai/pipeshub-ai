@@ -284,13 +284,7 @@ function principalErasureRunner(
       recorder !== null && typeof recorder.ownerChanged === 'function'
         ? (recorder as SessionOwnerRecorder<StoreSession>)
         : null,
-    unsent:
-      erasure.unsentAttachments !== undefined
-        ? {
-            uploads: erasure.unsentAttachments.uploads,
-            eraser: erasure.unsentAttachments.eraser,
-          }
-        : null,
+    unsent: erasure.unsentAttachments ?? null,
     controlPlane: controlPlaneUserEraser(container),
     costs: costEraserOf(container),
     engineChoices,

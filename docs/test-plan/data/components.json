@@ -2942,6 +2942,7 @@
         "backend/nodejs/apps/src/libs/repositories/agent-harness/principal-erasure/mongo.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/principal-erasure/schema/principal-erasure.schema.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/principal-erasure.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/application/unsent-uploads.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/org-erasure-steps.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ports/data-eraser-extension.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ports/rated-answers.ts",

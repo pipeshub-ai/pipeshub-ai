@@ -11,6 +11,7 @@ import sinon from 'sinon';
 import {
   ORG_JOB_WITHOUT_STEPS_WAIT_MS,
   PrincipalErasureRunner,
+  UNSENT_SETTLE_MS,
   type OrgErasureSteps,
 } from '../../../src/modules/agent-harness/application/principal-erasure';
 import { ImmediateOrgErasureSteps } from '../../../src/modules/agent-harness/application/org-erasure-steps';
@@ -151,7 +152,10 @@ describe("CLEANUP-G1 (a): destroying an org's data keys drops them from this rep
 });
 
 /** Every dependency recorded, so a whole job can be walked step by step over fakes. */
-function fullWorld(job: PrincipalErasureJob) {
+function fullWorld(
+  job: PrincipalErasureJob,
+  carriedBy: (orgId: string, ids: readonly string[]) => Promise<Map<string, string>> = () => Promise.resolve(new Map()),
+) {
   let stored: PrincipalErasureJob | null = { ...job };
   const calls: Array<{ name: string; args: unknown[] }> = [];
   const record = (name: string, value?: unknown) =>
@@ -188,7 +192,9 @@ function fullWorld(job: PrincipalErasureJob) {
                 next: 'up-2',
               }
             : { uploads: [{ recordId: 'up-3', ownerId: 'u-gone', conversationId: 'c' }], remaining: false, next: null }),
+        markSent: record('markSent'),
       },
+      carriers: { orgs: () => Promise.resolve(['org-1']), carriedBy },
       eraser: {
         eraseAttachments: record('eraseAttachments', (_org: unknown, items: unknown[]) => ({
           attachments: items.length,
@@ -216,6 +222,7 @@ describe('CLEANUP-G2: every step of the user job, over fakes', () => {
         kind: 'user',
         userId: 'u-gone',
         step: 'journal_transfers',
+        requestedAt: NOW - UNSENT_SETTLE_MS,
         transfers: [{ sessionId: 's-shared', to: 'admin-1' }],
       }),
     );
@@ -234,6 +241,46 @@ describe('CLEANUP-G2: every step of the user job, over fakes', () => {
     expect(w.named('eraseUserCp')[0]!.args).to.deep.equal(['org-1', 'u-gone']);
     expect(w.named('eraseUserCosts')[0]!.args).to.deep.equal(['org-1', 'u-gone']);
     expect(w.named('eraseUserEngineChoices')[0]!.args).to.deep.equal(['org-1', 'u-gone']);
+  });
+
+  const uploadsJob = (overrides: Partial<PrincipalErasureJob> = {}) =>
+    orgJob({ kind: 'user', userId: 'u-gone', step: 'unsent_uploads', requestedAt: NOW - UNSENT_SETTLE_MS, ...overrides });
+  const erasedBy = (w: ReturnType<typeof fullWorld>) =>
+    w.named('eraseAttachments').flatMap((call) => (call.args[1] as Array<{ recordId: string }>).map((item) => item.recordId));
+
+  it('a file one of their messages carries stays and is marked sent; one no message carries goes', async () => {
+    const asked: Array<[string, readonly string[]]> = [];
+    const w = fullWorld(uploadsJob(), (orgId, ids) => {
+      asked.push([orgId, ids]);
+      return Promise.resolve(new Map(ids.includes('up-1') ? [['up-1', 's-shared']] : []));
+    });
+    await w.runner.tick(NOW);
+    expect(erasedBy(w)).to.deep.equal(['up-3']);
+    expect(w.named('markSent').map((call) => call.args)).to.deep.equal([['org-1', 's-shared', ['up-1']]]);
+    // Only their own uploads are asked about, in their organization.
+    expect(asked).to.deep.equal([['org-1', ['up-1']], ['org-1', ['up-3']]]);
+    expect(w.stored()).to.equal(null);
+  });
+
+  it('erases nothing while the messages can not be read, and tries the step again', async () => {
+    let down = true;
+    const w = fullWorld(uploadsJob(), () => (down ? Promise.reject(new TypeError('down')) : Promise.resolve(new Map())));
+    await w.runner.tick(NOW);
+    expect(erasedBy(w)).to.deep.equal([]);
+    expect(w.stored()).to.deep.include({ step: 'unsent_uploads', failures: 1, nextAttemptAt: NOW + erasureBackoffMs(1) });
+    down = false;
+    await w.runner.tick(NOW + erasureBackoffMs(1));
+    expect(erasedBy(w)).to.deep.equal(['up-1', 'up-3']);
+    expect(w.stored()).to.equal(null);
+  });
+
+  it('waits a few minutes after the deletion, so a message on its way is written first', async () => {
+    const w = fullWorld(uploadsJob({ requestedAt: NOW }));
+    await w.runner.tick(NOW);
+    expect(w.named('unsent')).to.deep.equal([]);
+    expect(w.stored()).to.deep.include({ step: 'unsent_uploads', failures: 0, nextAttemptAt: NOW + UNSENT_SETTLE_MS });
+    await w.runner.tick(NOW + UNSENT_SETTLE_MS);
+    expect(erasedBy(w)).to.deep.equal(['up-1', 'up-3']);
   });
 
 });
