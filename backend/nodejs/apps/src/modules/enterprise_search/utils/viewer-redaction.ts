@@ -482,7 +482,8 @@ export const readableRecordIds = async (
   webUrls: string[] = [],
   known: Readable = newReadable(),
   timeoutMs = 15000,
-  opts: { provenance?: boolean; placeholders?: boolean } = {},
+  opts: { provenance?: boolean } = {},
+  placeholders = false,
 ): Promise<Readable> => {
   // Checks of one read run side by side (a page's own and the rows before it): an id one of them is asking already
   // is not asked again; the other waits for its answer, but no longer than its own deadline.
@@ -516,6 +517,7 @@ export const readableRecordIds = async (
     known,
     timeoutMs,
     opts,
+    placeholders,
   );
   for (const k of mine) pending.set(k, asking);
   try {
@@ -560,7 +562,8 @@ const askReadable = async (
   webUrls: string[],
   known: Readable,
   timeoutMs: number,
-  opts: { provenance?: boolean; placeholders?: boolean },
+  opts: { provenance?: boolean },
+  placeholders: boolean,
 ): Promise<Readable> => {
   const unsettled = known.unsettled ?? new Set<string>();
   known.unsettled = unsettled;
@@ -646,7 +649,7 @@ const askReadable = async (
           (n + 1) * ACCESS_CHECK_URL_BATCH,
         ),
         ...(knowledgeLimit !== undefined && { knowledgeLimit }),
-        ...(opts.placeholders === true && { includePlaceholders: true }),
+        ...(placeholders && { includePlaceholders: true }),
         ...(opts.provenance === true && {
           include: ['provenance'] as ['provenance'],
           ...(viewer.connectionLimit && {

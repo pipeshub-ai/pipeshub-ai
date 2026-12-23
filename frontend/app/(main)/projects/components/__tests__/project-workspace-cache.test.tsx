@@ -276,6 +276,97 @@ describe('a refused project change', () => {
     expect(h.update.mock.calls[2][1].removeSources).toEqual(['hidden-a']);
   });
 
+  describe('while a save of the other list is under way', () => {
+    const refusal = { type: 'SERVER_ERROR', statusCode: 503, message: "Can't be checked right now." };
+    const before = {
+      ...PROJECT,
+      tools: ['slack.send'],
+      knowledgeScope: { apps: ['app-1'], kb: [], records: [] },
+      appliedFilters: { apps: [], kb: [], records: [] },
+    };
+    const lists = {
+      tools: { saves: 'Add Jira', refused: 'Tick a connector', saved: { ...before, tools: ['slack.send', 'jira.search'] } },
+      sources: {
+        saves: 'Tick a connector',
+        refused: 'Add Jira',
+        saved: { ...before, knowledgeScope: { apps: ['app-1', 'app-2'], kb: [], records: ['hidden-a', 'hidden-b'] } },
+      },
+    };
+    type List = keyof typeof lists;
+    const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    const listOf = (list: List, project?: object | null) => {
+      const { tools, knowledgeScope } = (project ?? {}) as Partial<typeof before>;
+      return list === 'tools' ? tools : knowledgeScope?.apps;
+    };
+
+    /** One list is being saved when a save of the other is refused, which asks for a reload that is still on its way. */
+    const start = async (list: List) => {
+      h.get.mockResolvedValue(before);
+      const reader = readCache();
+      await renderWorkspace();
+      const answers = { save: (_: object) => {}, reload: (_: object) => {} };
+      h.update.mockImplementationOnce(() => new Promise((resolve) => { answers.save = resolve; }));
+      h.update.mockRejectedValueOnce(refusal);
+      const asked = h.get.mock.calls.length;
+      h.get.mockImplementation(() => new Promise((resolve) => { answers.reload = resolve; }));
+      press(lists[list].saves);
+      press(lists[list].refused);
+      await waitFor(() => expect(h.get).toHaveBeenCalledTimes(asked + 1));
+      return { reader, answers };
+    };
+
+    it.each(['tools', 'sources'] as const)('a reload from before the save does not bring the older %s back', async (list) => {
+      const { reader, answers } = await start(list);
+      const { saved } = lists[list];
+
+      await act(async () => answers.save(saved));
+      await act(async () => answers.reload(before));
+
+      expect(listOf(list, reader.result.current)).toEqual(listOf(list, saved));
+    });
+
+    it.each(['tools', 'sources'] as const)('a reload that answers before the save leaves the %s as chosen', async (list) => {
+      const { reader, answers } = await start(list);
+      const { saved } = lists[list];
+
+      await act(async () => answers.reload(before));
+      expect(listOf(list, reader.result.current)).toEqual(listOf(list, saved));
+      await act(async () => answers.save(saved));
+
+      expect(listOf(list, reader.result.current)).toEqual(listOf(list, saved));
+    });
+
+    it('the next edit is built on the saved list, and the refused list is still reloaded', async () => {
+      const { reader, answers } = await start('tools');
+      await act(async () => answers.save(lists.tools.saved));
+      await act(async () => answers.reload({ ...before, knowledgeScope: { apps: ['app-now'], kb: [], records: [] } }));
+      expect(reader.result.current?.knowledgeScope?.apps).toEqual(['app-now']);
+
+      h.update.mockResolvedValue(lists.tools.saved);
+      press('Untick a tool');
+
+      await waitFor(() => expect(h.update).toHaveBeenLastCalledWith('p1', { tools: ['slack.send', 'jira.search'] }));
+    });
+  });
+
+  it('of two reloads the one asked for last stays, whichever answers first', async () => {
+    const reader = readCache();
+    await renderWorkspace();
+    h.update.mockRejectedValue({ type: 'CONFLICT', statusCode: 409, message: 'Changed.' });
+    const reloads: ((project: object) => void)[] = [];
+    const asked = h.get.mock.calls.length;
+    h.get.mockImplementation(() => new Promise((resolve) => { reloads.push(resolve); }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add Jira' }));
+    await waitFor(() => expect(h.get).toHaveBeenCalledTimes(asked + 1));
+    fireEvent.click(screen.getByRole('button', { name: 'Tick a connector' }));
+    await waitFor(() => expect(h.get).toHaveBeenCalledTimes(asked + 2));
+
+    await act(async () => reloads[1]({ ...PROJECT, tools: ['newer'] }));
+    await act(async () => reloads[0]({ ...PROJECT, tools: ['older'] }));
+
+    expect(reader.result.current?.tools).toEqual(['newer']);
+  });
+
   it("says what failed and why, keeping the server's reason and reference", async () => {
     useToastStore.getState().clearAll();
     h.update.mockRejectedValue({

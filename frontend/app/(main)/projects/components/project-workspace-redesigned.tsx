@@ -145,17 +145,21 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   const removedSourcesRef = useRef(new Set<string>());
   /** The same for tools that are not the person's own. */
   const removedToolsRef = useRef(new Set<string>());
-  /** Edits made so far, so a reload can tell a list the person changed while it was on its way. */
-  const editsRef = useRef({ tools: 0, scope: 0 });
+  /** Edits and finished saves so far, so a reload can tell that a list has changed here since it was asked for. */
+  const changesRef = useRef({ tools: 0, scope: 0 });
+  /** Whether a save of the list is under way: what a reload answers may be from before it. */
+  const savingRef = useRef({ tools: false, scope: false });
+  /** Reloads asked for so far, and the newest one shown. */
+  const reloadsRef = useRef({ asked: 0, shown: 0 });
 
-  /** Shows `detail` as saved. A list in `edited` is left to its own save: the person changed it after `detail` was asked for. */
+  /** Shows `detail` as saved. A list in `changed` stays as it is here: it is newer than `detail`. */
   const showDetail = useCallback(
-    (detail: ProjectDetail, edited: { tools?: boolean; scope?: boolean } = {}) => {
-      if (!edited.tools) {
+    (detail: ProjectDetail, changed: { tools?: boolean; scope?: boolean } = {}) => {
+      if (!changed.tools) {
         toolsRef.current = detail.tools ?? [];
         confirmedToolsRef.current = detail.tools ?? [];
       }
-      if (!edited.scope) {
+      if (!changed.scope) {
         const scope: ScopePatch = {
           knowledgeScope: detail.knowledgeScope ?? { apps: [], kb: [] },
           appliedFilters: detail.appliedFilters ?? { apps: [], kb: [] },
@@ -165,8 +169,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       }
       setProject({
         ...detail,
-        ...(edited.tools && { tools: toolsRef.current }),
-        ...(edited.scope && scopeRef.current),
+        ...(changed.tools && { tools: toolsRef.current }),
+        ...(changed.scope && scopeRef.current),
       });
     },
     [setProject],
@@ -177,12 +181,14 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
     async (error: unknown) => {
       // 503: the access check, or a server that stopped answering, may have changed what a source or tool here is sent as.
       if (!isProcessedError(error) || ![409, 503].includes(error.statusCode ?? 0)) return;
-      const before = { ...editsRef.current };
+      const before = { ...changesRef.current };
+      const reload = ++reloadsRef.current.asked;
       const detail = await ProjectApi.get(projectId, { suppressErrorToast: true }).catch(() => null);
-      if (!detail) return;
+      if (!detail || reload < reloadsRef.current.shown) return;
+      reloadsRef.current.shown = reload;
       showDetail(detail, {
-        tools: editsRef.current.tools !== before.tools,
-        scope: editsRef.current.scope !== before.scope,
+        tools: savingRef.current.tools || changesRef.current.tools !== before.tools,
+        scope: savingRef.current.scope || changesRef.current.scope !== before.scope,
       });
     },
     [projectId, showDetail],
@@ -291,10 +297,14 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       createSerialSaver<ScopePatch, ProjectDetail>({
         save: async (patch) => {
           const removeSources = [...removedSourcesRef.current];
+          savingRef.current.scope = true;
           const updated = await ProjectApi.update(projectId, {
             ...patch,
             ...(removeSources.length > 0 && { removeSources }),
+          }).finally(() => {
+            savingRef.current.scope = false;
           });
+          changesRef.current.scope += 1;
           for (const id of removeSources) removedSourcesRef.current.delete(id);
           confirmedScopeRef.current = {
             knowledgeScope: updated.knowledgeScope ?? { apps: [], kb: [] },
@@ -351,7 +361,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
 
   const handleScopeChange = useCallback(
     (patch: ScopePatch) => {
-      editsRef.current.scope += 1;
+      changesRef.current.scope += 1;
       const kept = new Set(patch.knowledgeScope.records);
       for (const id of kept) removedSourcesRef.current.delete(id);
       for (const node of scopeRef.current?.appliedFilters.records ?? []) {
@@ -380,10 +390,14 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       createSerialSaver<string[], ProjectDetail>({
         save: async (tools) => {
           const removeTools = [...removedToolsRef.current];
+          savingRef.current.tools = true;
           const updated = await ProjectApi.update(projectId, {
             tools,
             ...(removeTools.length > 0 && { removeTools }),
+          }).finally(() => {
+            savingRef.current.tools = false;
           });
+          changesRef.current.tools += 1;
           for (const tool of removeTools) removedToolsRef.current.delete(tool);
           confirmedToolsRef.current = updated.tools ?? [];
           return updated;
@@ -406,7 +420,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
 
   const handleToolsChange = useCallback(
     (update: (previous: string[]) => string[]) => {
-      editsRef.current.tools += 1;
+      changesRef.current.tools += 1;
       const next = update(toolsRef.current);
       for (const tool of toolsRef.current) {
         if (isHiddenTool(tool) && !next.includes(tool)) removedToolsRef.current.add(tool);
