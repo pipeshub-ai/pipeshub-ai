@@ -1,0 +1,158 @@
+"""The scan behind every reference to a paid entry point in the import closure of the pod's entry modules.
+
+A scan of ``from ... import`` lines in three directories missed six bypasses (a module alias,
+``import module``, ``importlib``, the library's own helpers, a re-export, a reference in a directory that was not scanned). This
+one walks **references**: every ``ast.Name`` and ``ast.Attribute`` that spells a paid entry point, every ``import`` of a paid
+module and every string handed to ``importlib``, in **every module of the closure** of the entry modules, however they are
+imported (a module-level import, a function-local import, a ``from package import module``).
+
+Each reference is attributed to the function it sits in (``module:qualname``, or ``module:<module>`` at module level). It is
+allowed when that function is one the site registry names, or when it is on the baseline (``parsing_paid_references_baseline.json``)
+that only shrinks. A new reference anywhere in the closure fails until it moves behind ``PaidCalls``.
+"""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass
+from pathlib import Path
+
+BACKEND = Path(__file__).resolve().parents[4]
+APP = BACKEND / "app"
+
+#: The pod's entry modules: the parsing service, the Docling service and the worker process the parse pool starts.
+ENTRY_MODULES = ("app.parsing_main", "app.docling_main", "app.modules.parsers.parse_worker")
+
+#: Names a paid call can start from, wherever they are imported or accessed.
+PAID_NAMES = frozenset({
+    "get_llm_for_role", "get_llm", "get_llm_gateway", "cached_model_call", "invoke_with_structured_output_and_reflection",
+    "resolve_configured_ocr", "_call_llm_for_markdown",
+})
+#: Modules that are a paid entry point by themselves.
+PAID_MODULES = ("app.modules.ocr.vlm", "azure.ai.documentintelligence", "azure.ai.formrecognizer")
+MODULE_LEVEL = "<module>"
+
+
+@dataclass(frozen=True)
+class Reference:
+    module: str
+    scope: str
+    name: str
+
+    @property
+    def where(self) -> str:
+        return f"{self.module}:{self.scope}"
+
+
+def module_file(module: str) -> Path | None:
+    relative = Path(*module.split("."))
+    package = BACKEND / relative / "__init__.py"
+    if package.exists():
+        return package
+    flat = (BACKEND / relative).with_suffix(".py")
+    return flat if flat.exists() else None
+
+
+def _imports(tree: ast.AST, module: str, is_package: bool) -> set[str]:
+    package = module if is_package else module.rpartition(".")[0]
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parts = package.split(".")
+                parts = parts[: len(parts) - node.level + 1]
+                base = ".".join([*parts, *([node.module] if node.module else [])])
+            if not base.startswith("app"):
+                continue
+            found.add(base)
+            found.update(f"{base}.{alias.name}" for alias in node.names)
+        elif isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names if alias.name.startswith("app"))
+    return found
+
+
+def closure(entries: tuple[str, ...] = ENTRY_MODULES) -> dict[str, Path]:
+    """Every ``app`` module reachable from ``entries`` through any import statement (and each module's parent packages)."""
+    seen: dict[str, Path] = {}
+    stack = list(entries)
+    while stack:
+        module = stack.pop()
+        if module in seen:
+            continue
+        path = module_file(module)
+        if path is None:
+            continue
+        seen[module] = path
+        stack.extend(_imports(ast.parse(path.read_text()), module, path.name == "__init__.py"))
+        parts = module.split(".")
+        stack.extend(".".join(parts[:k]) for k in range(1, len(parts)))
+    return seen
+
+
+class _Scan(ast.NodeVisitor):
+    def __init__(self, module: str, paid_names: frozenset[str]) -> None:
+        self.module = module
+        self.names = paid_names
+        self.stack: list[str] = []
+        self.found: list[Reference] = []
+
+    def _note(self, name: str) -> None:
+        self.found.append(Reference(self.module, ".".join(self.stack) or MODULE_LEVEL, name))
+
+    def _scoped(self, node: ast.AST, name: str) -> None:
+        self.stack.append(name)
+        self.generic_visit(node)
+        self.stack.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._scoped(node, node.name)
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._scoped(node, node.name)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id in self.names:
+            self._note(node.id)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr in self.names:
+            self._note(node.attr)
+        self.generic_visit(node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        base = node.module or ""
+        if any(base == m or base.startswith(m + ".") for m in PAID_MODULES):
+            self._note(base)
+        for alias in node.names:
+            if alias.name in self.names:
+                self._note(alias.name)
+            if any(f"{base}.{alias.name}" == m for m in PAID_MODULES):
+                self._note(f"{base}.{alias.name}")
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            if any(alias.name == m or alias.name.startswith(m + ".") for m in PAID_MODULES):
+                self._note(alias.name)
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        # ``importlib.import_module("app.modules.ocr.vlm")`` and ``__import__`` name a module as a string.
+        if isinstance(node.value, str) and any(node.value == m or node.value.startswith(m + ".") for m in PAID_MODULES):
+            self._note(node.value)
+        if isinstance(node.value, str) and node.value in self.names:
+            self._note(node.value)         # ``getattr(module, "get_llm_for_role")``
+
+
+def references(source: str, module: str, paid_names: frozenset[str] = PAID_NAMES) -> list[Reference]:
+    scan = _Scan(module, paid_names)
+    scan.visit(ast.parse(source))
+    return scan.found
+
+
+def scan_closure(entries: tuple[str, ...] = ENTRY_MODULES) -> list[Reference]:
+    found: list[Reference] = []
+    for module, path in sorted(closure(entries).items()):
+        found.extend(references(path.read_text(), module))
+    return found

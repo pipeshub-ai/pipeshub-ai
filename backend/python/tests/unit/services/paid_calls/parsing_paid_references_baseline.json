@@ -1,0 +1,159 @@
+{
+ "app.agents.actions.knowledge_graph.ops.entity_search:verifier_model": [
+  "get_llm_for_role"
+ ],
+ "app.agents.actions.knowledge_graph.ops.record_query:_judge_model": [
+  "get_llm_for_role"
+ ],
+ "app.events.processor:<module>": [
+  "get_llm",
+  "get_llm_for_role"
+ ],
+ "app.events.processor:Processor._get_llm_for_role": [
+  "get_llm_for_role"
+ ],
+ "app.modules.entity_resolution.resolver:<module>": [
+  "get_llm_for_role",
+  "invoke_with_structured_output_and_reflection"
+ ],
+ "app.modules.entity_resolution.resolver:EntityResolver._load_llm": [
+  "get_llm_for_role"
+ ],
+ "app.modules.entity_resolution.resolver:EntityResolver._tier2": [
+  "invoke_with_structured_output_and_reflection"
+ ],
+ "app.modules.named_entities.extractor:indexing_llm": [
+  "get_llm_for_role"
+ ],
+ "app.modules.named_entities.resolution:NamedEntityResolver._select": [
+  "invoke_with_structured_output_and_reflection"
+ ],
+ "app.modules.named_entities.strategies.agent.transport:<module>": [
+  "get_llm_gateway"
+ ],
+ "app.modules.named_entities.strategies.agent.transport:SlottedTransport._call": [
+  "get_llm_gateway"
+ ],
+ "app.modules.named_entities.strategies.single_call:<module>": [
+  "get_llm_gateway"
+ ],
+ "app.modules.named_entities.strategies.single_call:_function_call": [
+  "get_llm_gateway"
+ ],
+ "app.modules.named_entities.strategies.single_call:_prompted_json": [
+  "get_llm_gateway"
+ ],
+ "app.modules.named_entities.strategies.single_call:_strict": [
+  "invoke_with_structured_output_and_reflection"
+ ],
+ "app.modules.ocr.azure_di:_client": [
+  "azure.ai.formrecognizer.aio"
+ ],
+ "app.modules.ocr.selection:build_provider": [
+  "app.modules.ocr.vlm"
+ ],
+ "app.modules.parsers.pdf.vlm_ocr_strategy:<module>": [
+  "get_llm_for_role",
+  "get_llm_gateway"
+ ],
+ "app.modules.parsers.pdf.vlm_ocr_strategy:VLMOCRStrategy._get_multimodal_llm": [
+  "get_llm_for_role"
+ ],
+ "app.modules.parsers.pdf.vlm_ocr_strategy:VLMOCRStrategy._ocr_page_with_model": [
+  "get_llm_gateway"
+ ],
+ "app.modules.parsers.pdf.vlm_ocr_strategy:VLMOCRStrategy._read_cut_off_page": [
+  "_call_llm_for_markdown"
+ ],
+ "app.modules.parsers.pdf.vlm_ocr_strategy:VLMOCRStrategy._read_halves": [
+  "_call_llm_for_markdown"
+ ],
+ "app.modules.parsers.pdf.vlm_ocr_strategy:VLMOCRStrategy.process_page": [
+  "_call_llm_for_markdown"
+ ],
+ "app.modules.retrieval.retrieval_service:<module>": [
+  "get_llm"
+ ],
+ "app.modules.retrieval.retrieval_service:RetrievalService.get_llm_instance": [
+  "get_llm"
+ ],
+ "app.modules.transformers.document_extraction:<module>": [
+  "get_llm_for_role",
+  "get_llm_gateway",
+  "invoke_with_structured_output_and_reflection"
+ ],
+ "app.modules.transformers.document_extraction:DocumentExtraction._classify_blocks": [
+  "get_llm_for_role"
+ ],
+ "app.modules.transformers.document_extraction:DocumentExtraction._classify_blocks.classify": [
+  "invoke_with_structured_output_and_reflection"
+ ],
+ "app.modules.transformers.document_extraction:DocumentExtraction._code_fallback_summary": [
+  "get_llm_gateway"
+ ],
+ "app.modules.transformers.document_extraction:DocumentExtraction._fallback_summary": [
+  "get_llm_gateway"
+ ],
+ "app.modules.transformers.document_extraction:DocumentExtraction.process_code_document": [
+  "get_llm_for_role",
+  "invoke_with_structured_output_and_reflection"
+ ],
+ "app.modules.transformers.image_description:ImageDescriber._describe_one": [
+  "get_llm_gateway"
+ ],
+ "app.modules.transformers.image_description:ImageDescriber._describe_one.describe": [
+  "get_llm_gateway"
+ ],
+ "app.modules.transformers.image_description:ImageDescriber._vision_model": [
+  "get_llm_for_role"
+ ],
+ "app.parsing_main:<module>": [
+  "get_llm_gateway"
+ ],
+ "app.parsing_main:_gateway_stats": [
+  "get_llm_gateway"
+ ],
+ "app.services.paid_calls.tripwire:<module>": [
+  "app.modules.ocr.vlm",
+  "cached_model_call",
+  "get_llm",
+  "get_llm_for_role",
+  "get_llm_gateway",
+  "invoke_with_structured_output_and_reflection"
+ ],
+ "app.services.paid_calls.vlm_page:read_vlm_page": [
+  "_call_llm_for_markdown"
+ ],
+ "app.utils.concurrency:_indexing_llm_semaphore": [
+  "get_llm_gateway"
+ ],
+ "app.utils.concurrency:indexing_llm_stats": [
+  "get_llm_gateway"
+ ],
+ "app.utils.concurrency:note_indexing_llm_rate_limit": [
+  "get_llm_gateway"
+ ],
+ "app.utils.indexing_helpers:<module>": [
+  "get_llm_for_role",
+  "invoke_with_structured_output_and_reflection"
+ ],
+ "app.utils.indexing_helpers:get_table_summary_n_headers": [
+  "get_llm_for_role",
+  "invoke_with_structured_output_and_reflection"
+ ],
+ "app.utils.llm:get_llm_for_role": [
+  "get_llm"
+ ],
+ "app.utils.pattern_match:<module>": [
+  "get_llm_for_role"
+ ],
+ "app.utils.pattern_match:_grep_generation_llm": [
+  "get_llm_for_role"
+ ],
+ "app.utils.streaming:<module>": [
+  "get_llm_gateway"
+ ],
+ "app.utils.streaming:_ainvoke_throttled": [
+  "get_llm_gateway"
+ ]
+}
