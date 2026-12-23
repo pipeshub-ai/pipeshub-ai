@@ -1226,7 +1226,11 @@ export class MongoConversationRepository implements ConversationRepository {
       }),
       ChatSession.countDocuments({ ...baseFilter, ...agentAccessPredicate }),
     ]);
-    return { rows: toPlain(rows), assistantCount, agentCount };
+    return {
+      rows: toPlain<ArchivedSearchResult['rows']>(rows).map(withoutHandOvers),
+      assistantCount,
+      agentCount,
+    };
   }
 
   listArchivedAgentGroups(

@@ -1,5 +1,9 @@
 import { expect } from 'chai'
+import sinon from 'sinon'
+import { HarnessConversationReader } from '../../../src/libs/repositories/agent-harness/conversation-reader/mongo'
 import { finishedTurn } from '../../../src/libs/repositories/agent-harness/conversation-reader/turn'
+import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.session.schema'
+import * as searchUtils from '../../../src/modules/enterprise_search/utils/utils'
 
 /**
  * A durable run's `RUN_FINISHED` carries the turn its answer ended, as the legacy stream's `frame=turn`: the question,
@@ -47,5 +51,22 @@ describe("finishedTurn: a harness run's end carries the turn that ended", () => 
 
     expect(out.messages).to.deep.equal([])
     expect(out.frame).to.equal('turn')
+  })
+})
+
+describe('the MongoDB reader of a finished run', () => {
+  afterEach(() => sinon.restore())
+
+  it("leaves out whose chat it was before a hand-over, and keeps the chat's other metadata", async () => {
+    const metadata = { note: 'kept', handedOver: [{ from: 'earlier-owner', seq: 1 }] }
+    const session = new ChatSession({ orgId: '507f191e810c19729de860e1', userId: '507f191e810c19729de860e2', initiator: '507f191e810c19729de860e2', title: 'chat', metadata })
+    sinon.stub(ChatSession, 'findOne').resolves(session)
+    sinon.stub(searchUtils, 'getMessages').resolves([])
+
+    const out = await new HarnessConversationReader().finishedConversation({ orgId: String(session.orgId), sessionId: String(session._id), actorId: 'u1' })
+
+    // Read as the map it is: JSON would write it as `{}`, whatever it holds.
+    const read = out?.metadata as Map<string, unknown>
+    expect([...read.entries()]).to.deep.equal([['note', 'kept']])
   })
 })

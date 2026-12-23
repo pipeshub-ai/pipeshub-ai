@@ -2,6 +2,7 @@ import { HarnessRun } from '../../../../modules/agent-harness/domain/execution';
 import { ConversationReader } from '../../../../modules/agent-harness/ports/conversation-reader';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
 import { getMessages } from '../../../../modules/enterprise_search/utils/utils';
+import { withoutHandOvers } from '../../conversation/chat-files';
 import { finishedTurn } from './turn';
 
 /** The conversation a durable run's final `RUN_FINISHED` carries (`finishedTurn`). */
@@ -22,7 +23,7 @@ export class HarnessConversationReader implements ConversationReader {
       populateCitations: true,
     })) as Array<{ toObject?: () => unknown }>;
     return finishedTurn(
-      conversation.toObject(),
+      withoutHandOvers(conversation.toObject()),
       newest.map(
         (m) =>
           (m.toObject !== undefined ? m.toObject() : m) as Record<

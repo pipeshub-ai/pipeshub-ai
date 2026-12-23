@@ -3649,6 +3649,10 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(listed).to.have.length(1);
       for (const read of [moved, await repo.findLive(CHAT, shared._id, org), await repo.findDetail(CHAT, shared._id, org), (await repo.findHarnessSession(shared._id, org))!.session, ...listed])
         expect(JSON.stringify(read)).to.not.include(user);
+      await repo.setArchived(CHAT, shared._id, org, { by: admin });
+      const archived = (await repo.searchArchived({ orgId: org, userId: admin, escapedSearch: 'chat', contentMatchIds: [], deletedAgentKeys: null, skip: 0, limit: 10 })).rows;
+      expect(archived.map((r) => r._id)).to.deep.equal([shared._id]);
+      expect(archived[0]).to.not.have.property('metadata');
       expect((await repo.listOwnedForHandover(org, user)).map((r) => r.sessionId)).to.deep.equal([own._id]);
     });
 

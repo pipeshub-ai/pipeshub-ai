@@ -67468,6 +67468,92 @@ paths:
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:attachment-refs`.
 
+  /conversations/internal/files/readable:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Which chat files a person may open now through a chat (service-to-service)
+      description: |
+        Of the given chat attachments and files made in a chat, answers which ones `readerId` may open now
+        through a chat that holds them, in the org named by the scoped token. The Python services' access
+        check calls it. Not callable with a user's bearer token.
+      operationId: internalReadableChatFiles
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - readerId
+                - teamIds
+                - files
+              properties:
+                readerId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                teamIds:
+                  type: array
+                  description: The reader's teams, which may open a project's chats to them.
+                  maxItems: 10000
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                files:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - recordId
+                      - ownerId
+                    properties:
+                      recordId:
+                        type: string
+                        minLength: 1
+                        maxLength: 128
+                      ownerId:
+                        type: string
+                        description: The user id of the file's owner.
+                        minLength: 1
+                        maxLength: 128
+                      conversationId:
+                        type: string
+                        description: For a file made in a chat, that chat's id.
+                        minLength: 1
+                        maxLength: 128
+      responses:
+        '200':
+          description: The files a chat opens to the reader, and those that could not be decided.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - readable
+                  - undecided
+                properties:
+                  readable:
+                    type: array
+                    items:
+                      type: string
+                  undecided:
+                    type: array
+                    description: Files held by more chats than are looked at, none of which opened them.
+                    items:
+                      type: string
+        '400':
+          description: The body is not valid, or the token names no org.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:file-readers`.
+
   /agents/{agentKey}/conversations/attachments/{recordId}:
     delete:
       tags:
