@@ -33640,7 +33640,7 @@ paths:
       description: |
         Estimates the memory search needs to stay fast (quantized vectors, HNSW
         graph, sparse index and payload indexes of every collection, with 20%
-        headroom, plus Qdrant's own memory: measured from its telemetry, or
+        headroom, plus Qdrant's own memory: the resident memory it reports, or
         about 2 GiB when that cannot be read) and compares it with the memory
         Qdrant has.
         The memory figure is `QDRANT_MEMORY_LIMIT`, which compose and Helm set
