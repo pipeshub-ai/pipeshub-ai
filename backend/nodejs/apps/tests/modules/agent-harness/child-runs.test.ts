@@ -330,6 +330,33 @@ describe('NK-1 (K-L): a child pins its sub-agent definition', () => {
     expect(childFeatures(grandchild)).to.deep.equal(['child_runs']);
   });
 
+  it('a child of a run whose memory could not be checked inherits the marker and needs a worker that reads it', () => {
+    const plain = parentPin();
+    const parent: PinnedRunSpec = {
+      ...plain,
+      spec: {
+        ...plain.spec,
+        extensions: {
+          ...plain.spec.extensions,
+          'x.pipeshub': {
+            ...(plain.spec.extensions?.['x.pipeshub'] as Record<string, unknown>),
+            memory: { recalled: [], writeScopes: [], unavailable: true },
+          },
+        },
+      },
+    };
+    const decision = childGrants(parent.spec, { maxTokens: 250_000 }, 1);
+    if (decision.grants === null) expect.fail('expected a grant');
+    const child = childRunSpec(parent, decision.grants, definition);
+    expect((child.spec.extensions?.['x.pipeshub'] as { memory?: unknown }).memory).to.deep.equal({
+      recalled: [],
+      writeScopes: [],
+      unavailable: true,
+    });
+    expect(childFeatures(child)).to.include('memory_unavailable');
+    expect(childFeatures(childRunSpec(parentPin(), decision.grants, definition))).to.not.include('memory_unavailable');
+  });
+
   it('refuses a definition on a core spec, which has no product extension to pin it in', () => {
     const parent = parentPin();
     const core: PinnedRunSpec = {

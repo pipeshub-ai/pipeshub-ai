@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { cleanStoredCitation } from '../../../libs/repositories/conversation/citation-fields';
 import type {
   ChildMap,
   CollectionMapping,
@@ -399,6 +400,17 @@ export const citations: CollectionMapping = {
   ],
   // org_id, record_id and record_name are copies of metadata.orgId, .recordId and .recordName (checked by the invariants below)
   derived: ['org_id', 'record_id', 'record_name'],
+  transforms: [
+    {
+      // The rules every citation write keeps (citation-fields.ts): a row a raw MongoDB write left unclean is not copied so.
+      name: 'citation fields cleaned',
+      apply(doc: Doc): boolean {
+        const r = cleanStoredCitation(doc);
+        if (r.changed) Object.assign(doc, r.doc);
+        return r.changed;
+      },
+    },
+  ],
 };
 
 export const redactedRecords: CollectionMapping = {
