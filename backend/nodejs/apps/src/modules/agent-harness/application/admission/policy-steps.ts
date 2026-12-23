@@ -334,8 +334,10 @@ export class AgentAuthorizer implements PolicyStep {
   private noteUnlistedMcp(context: PolicyContext): void {
     const definition = context.agentDefinition;
     const held = definition === null ? [] : heldMcpNotices(definition);
+    // With Actions switched off no picked tool is missing: the turn asked for none of them.
     const notices =
-      definition === null
+      definition === null ||
+      context.request.input.agentCapabilities?.actions === false
         ? []
         : unlistedMcpNotices(definition, context.request.input.tools);
     if (held.length > 0) {
@@ -395,6 +397,7 @@ export class AgentAuthorizer implements PolicyStep {
     }
     if (!request.authorization) throw new HarnessForbiddenError();
     const picked = pickedMcpTools(request.input.tools);
+    const actionsOff = request.input.agentCapabilities?.actions === false;
     let definition: AgentRunDefinition | null;
     try {
       definition = await this.agentAccess.authorizeRun({
@@ -406,8 +409,10 @@ export class AgentAuthorizer implements PolicyStep {
           ? { agentVersion: request.agentVersion }
           : {}),
         ...(mcpFirstUse ? { mcpFirstUse } : {}),
+        ...(actionsOff ? { actionsOff } : {}),
         // Only the assistant's servers are granted whole; a saved agent's always name their tools.
         ...(mcpFirstUse &&
+        !actionsOff &&
         agentKey === ASSISTANT_AGENT_DEFINITION_KEY &&
         picked.length > 0
           ? { mcpNames: picked }

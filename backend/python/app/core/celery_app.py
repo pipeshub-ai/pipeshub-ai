@@ -11,6 +11,7 @@ from app.config.constants.service import (
 )
 from app.services.redis.config import RedisConnectionConfig, key_namespace_from_env
 from app.services.redis.connection_provider_factory import get_redis_provider
+from app.utils.error_class import error_text
 from app.utils.request_context import (
     RequestContext,
     bind_context,
@@ -129,9 +130,9 @@ class CeleryApp:
             self.app.conf.update(celery_config)
             self.start_worker()
             self.start_beat()
-            self.logger.info("✅ Celery app configured successfully")
+            self.logger.info("Celery app configured successfully")
         except Exception as e:
-            self.logger.error(f"❌ Failed to configure Celery app: {str(e)}")
+            self.logger.error(f"Failed to configure Celery app: {error_text(e)}")
             raise
 
     # async def setup_schedules(self) -> None:
@@ -184,7 +185,7 @@ class CeleryApp:
     def start_worker(self) -> None:
         """Start Celery worker in a separate thread"""
         def _worker() -> None:
-            self.logger.info("🚀 Starting Celery worker...")
+            self.logger.info("Starting Celery worker...")
             argv = [
                 'worker',
                 '--pool=solo',
@@ -197,7 +198,7 @@ class CeleryApp:
     def start_beat(self) -> None:
         """Start Celery beat scheduler in a separate thread"""
         def _beat() -> None:
-            self.logger.info("🕒 Starting Celery beat scheduler...")
+            self.logger.info("Starting Celery beat scheduler...")
             # argv = [
             #     'beat',
             #     '--traceback'

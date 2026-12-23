@@ -901,6 +901,11 @@
    "unmatchedSourceGlobs": [],
    "testFiles": [
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/actions-off-definition.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/ai-mode-pin.test.ts",
      "level": "unit",
      "markers": []
@@ -20831,6 +20836,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/__tests__/saved-tool-switches.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/__tests__/search-results-meta.test.tsx",
      "level": "unit",
      "markers": []
@@ -20992,6 +21002,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/tool-result-view.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/tool-switches-request.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -21266,6 +21281,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/components/__tests__/model-picker-harness-off.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/components/__tests__/model-picker-unavailable.test.tsx",
      "level": "unit",
      "markers": []
@@ -21412,6 +21432,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/components/chat-panel/__tests__/chat-input-wrapper.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/chat-panel/__tests__/tool-switches.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -22412,6 +22437,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/components/search-results/__tests__/narrowing.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/search-results/__tests__/phone-card-name.test.tsx",
      "level": "unit",
      "markers": []
     },

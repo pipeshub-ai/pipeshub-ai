@@ -40,6 +40,7 @@ export class HarnessAgentAccessPolicy implements AgentAccessPolicy {
       query.set('version', String(request.agentVersion));
     }
     if (request.mcpFirstUse === true) query.set('mcpFirstUse', 'true');
+    if (request.actionsOff === true) query.set('actionsOff', 'true');
     if (request.mcpNames !== undefined)
       query.set('mcpNames', mcpNamesQuery(request.mcpNames));
     const pinned = query.size > 0 ? `?${query.toString()}` : '';

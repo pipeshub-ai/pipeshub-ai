@@ -18,6 +18,12 @@ export interface AgentUseRequest {
    */
   mcpFirstUse?: boolean;
   /**
+   * The turn switched Actions off (`agentCapabilities.actions`): the authority builds the default chat's definition
+   * without its toolsets, API toolsets and MCP servers, so none of their configuration is read. The grant drops
+   * them either way (`grantedTools`).
+   */
+  actionsOff?: boolean;
+  /**
    * With `mcpFirstUse`: the MCP tools the run's client picked, by full name. The servers granted whole that one is
    * named after also name the tools they are known to offer, for the pick to be matched against. Absent: they name none.
    */

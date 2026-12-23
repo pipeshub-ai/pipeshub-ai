@@ -25,6 +25,7 @@ from app.utils.aimodels import (
     stt_refusal_reason,
     tts_format_mime,
 )
+from app.utils.error_class import error_text
 from app.utils.llm import (
     get_stt_config,
     get_stt_model_instance,
@@ -178,7 +179,7 @@ async def transcribe_audio(
             # Common operator misconfigurations:
             #   - 'whisper': faster-whisper missing (broken env).
             #   - 'wispr':   ffmpeg missing on the host.
-            logger.error("STT transcribe runtime error: %s", exc, exc_info=True)
+            logger.error("STT transcribe runtime error: %s", error_text(exc), exc_info=True)
             raise HTTPException(status_code=500, detail=action_failed("transcribe this recording")) from exc
         # Don't echo SDK error messages to the client — they often contain
         # URLs, request-ids, or other internal context. Log the full
@@ -187,7 +188,7 @@ async def transcribe_audio(
             "STT transcribe upstream failure: provider=%s model=%s: %s",
             config.get("provider"),
             adapter.model,
-            exc,
+            error_text(exc),
             exc_info=True,
         )
         raise HTTPException(
@@ -275,7 +276,7 @@ async def synthesize_speech(
             "TTS synthesize upstream failure: provider=%s model=%s: %s",
             adapter.provider,
             adapter.model,
-            exc,
+            error_text(exc),
             exc_info=True,
         )
         raise HTTPException(
