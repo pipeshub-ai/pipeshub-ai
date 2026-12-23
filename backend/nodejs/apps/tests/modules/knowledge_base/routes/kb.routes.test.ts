@@ -436,9 +436,9 @@ describe('Knowledge Base Routes', () => {
         key === configPaths.storageService ? BARE : null,
       );
       const { next } = await ask({ kind: 'files', name: ['a.pdf', 'b.png'] });
-      const error = next.firstCall.args[0] as SetupRequiredError;
+      const error: unknown = next.firstCall.args[0];
       expect(error).to.be.instanceOf(SetupRequiredError);
-      expect([...(error.publicDetails?.missing as string[])].sort()).to.deep.equal(['embedding', 'llm', 'storage']);
+      expect([...((error as SetupRequiredError).publicDetails?.missing as string[])].sort()).to.deep.equal(['embedding', 'llm', 'storage']);
     });
 
     it('asks for the model too when the button is pressed before any file is picked', async () => {
@@ -447,8 +447,9 @@ describe('Knowledge Base Routes', () => {
         key === configPaths.storageService ? SAVED : null,
       );
       const { next } = await ask({ kind: 'files' });
-      const error = next.firstCall.args[0] as SetupRequiredError;
-      expect([...(error.publicDetails?.missing as string[])].sort()).to.deep.equal(['embedding', 'llm']);
+      const error: unknown = next.firstCall.args[0];
+      expect(error).to.be.instanceOf(SetupRequiredError);
+      expect([...((error as SetupRequiredError).publicDetails?.missing as string[])].sort()).to.deep.equal(['embedding', 'llm']);
     });
 
     it('asks a chat attachment for its storage alone, and lets it go once that is chosen', async () => {

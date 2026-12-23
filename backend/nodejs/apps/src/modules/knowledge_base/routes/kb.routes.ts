@@ -381,9 +381,13 @@ export function createKnowledgeBaseRouter(
   // `kind=attachment` is a chat attachment (storage only); `name` lists the files already chosen.
   router.get(
     '/upload-readiness',
-    authMiddleware.authenticate,
+    authMiddleware.authenticate.bind(authMiddleware),
     requireScopes(OAuthScopeNames.KB_READ),
-    async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
+    async (
+      req: AuthenticatedUserRequest,
+      res: Response,
+      next: NextFunction,
+    ) => {
       try {
         const { kind, name } = req.query;
         const names = [name]
@@ -392,8 +396,11 @@ export function createKnowledgeBaseRouter(
           .slice(0, KB_UPLOAD_LIMITS.maxFilesPerRequest);
         // The gates read the files from the body, as an upload's parser leaves them.
         // No names means the button was pressed before a file was picked: it may be an image or a sheet, so ask for the model now.
-        const asked = names.length || kind === 'attachment' ? names : ['file.png'];
-        req.body = { fileBuffers: asked.map((originalname) => ({ originalname })) };
+        const asked =
+          names.length || kind === 'attachment' ? names : ['file.png'];
+        req.body = {
+          fileBuffers: asked.map((originalname) => ({ originalname })),
+        };
         // A chat attachment's own route asks for storage alone; the model is asked for when the question is sent.
         const gates =
           kind === 'attachment'
@@ -422,7 +429,9 @@ export function createKnowledgeBaseRouter(
         // One card for everything this upload lacks, not one card per refusal.
         const missing = new Set<SetupKind>();
         for (const r of refused as SetupRequiredError[]) {
-          for (const k of (r.publicDetails?.missing ?? []) as SetupKind[]) missing.add(k);
+          const kinds = r.publicDetails?.missing;
+          if (!Array.isArray(kinds)) continue;
+          for (const k of kinds) missing.add(k as SetupKind);
         }
         next(await setupRequired(req, [...missing]));
       } catch (error: unknown) {
