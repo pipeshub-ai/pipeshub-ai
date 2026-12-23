@@ -3,14 +3,14 @@ epoch ms).
 
 Claim writers compare-and-set on ``attrRev`` (``compare_and_set_nodes``), and the projector's feed reads ``changedAt``.
 Each store sets them in the statement that writes, whoever the writer is: a computed value of the ``records``
-collection on ArangoDB (``ATTR_REV_COMPUTED_VALUES``), a trigger on PostgreSQL (graph_0043), and the record write
+collection on ArangoDB (``ATTR_REV_COMPUTED_VALUES``), a trigger on PostgreSQL (graph_0045), and the record write
 statements on Neo4j (``_cypher_attr_bump``). A caller never writes them; the providers drop them from a record payload,
 since a document read and written back would carry a stale ``attrRev``.
 """
 
 #: Release switch, off in the release whose stored schemas first accept the fields (expand, then write: a strict record
 #: schema of the release before would refuse a record that holds them, and so would its validator on a read-modify-write).
-#: Off, ArangoDB gets no computed values and Neo4j's statements bump nothing; PostgreSQL's trigger (graph_0043) fires only
+#: Off, ArangoDB gets no computed values and Neo4j's statements bump nothing; PostgreSQL's trigger (graph_0045) fires only
 #: in a session where ``pipeshub.attr_rev_write`` is ``on``, which every app unit and every migration transaction sets from this
 #: switch. The migrator does not import the app: ``backend/db/lib/release.py`` holds the same value, and a test keeps them equal.
 ATTR_REV_WRITE = False

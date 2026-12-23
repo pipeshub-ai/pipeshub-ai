@@ -86,7 +86,7 @@ check CT-4 "as Compose (root): $n/$LINES lines on stdout, $files log files in /a
 
 docker run -d "${COMMON[@]:1}" --name "$RUN-ct5" "${CHART[@]}" "$IMAGE" >/dev/null
 for _ in $(seq 1 30); do
-  docker logs "$RUN-ct5" 2>&1 | grep -q 'Node.js started with PID' && break
+  docker logs "$RUN-ct5" 2>&1 | grep 'Node.js started with PID' >/dev/null && break
   sleep 1
 done
 docker logs "$RUN-ct5" >"$WORK/ct5.out" 2>&1

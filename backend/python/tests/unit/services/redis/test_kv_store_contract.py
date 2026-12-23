@@ -21,6 +21,9 @@ pytest.importorskip("fakeredis.aioredis")
 
 from app.config.providers.redis import redis_store as redis_store_module
 from app.config.providers.redis.redis_store import RedisDistributedKeyValueStore
+from tests.integration.kv.cas_cases import (
+    check_a_guarded_write_needs_the_guard_in_the_same_operation,
+)
 from tests.support.redis_provider_matrix import PROVIDERS
 
 
@@ -105,3 +108,29 @@ class TestRedisKvStoreContract:
             assert set(dir_keys) == {"/dir/a", "/dir/b"}
         finally:
             await store.close()
+
+    async def test_a_guarded_write_lands_only_while_the_guard_holds(self, make_store) -> None:
+        # The key fence's guard on every mode (one script on standalone Redis; read first on a cluster).
+        store = make_store()
+        try:
+            await check_a_guarded_write_needs_the_guard_in_the_same_operation(store, "/services/smtp", "/services/keyFence")
+        finally:
+            await store.close()
+
+
+@pytest.mark.asyncio
+async def test_on_a_cluster_the_guard_key_is_never_a_second_key_of_the_script() -> None:
+    """On Redis Cluster the fence and the secret are in different slots, so a two-key script is CROSSSLOT: the store
+    asks its provider whether it is a cluster and then reads the guard just before the single-key script. The double's
+    registered scripts are slot-checked here (they go through its evalsha)."""
+    from redis.commands.core import AsyncScript
+
+    from tests.support.fake_cluster_redis import FakeClusterRedis
+    from tests.support.fake_redis_connection_provider import FakeRedisConnectionProvider
+
+    store = _make_store(lambda: FakeRedisConnectionProvider(is_cluster=True))
+    try:
+        with patch.object(FakeClusterRedis, "register_script", lambda self, script: AsyncScript(self, script), create=True):
+            await check_a_guarded_write_needs_the_guard_in_the_same_operation(store, "/services/smtp", "/services/keyFence")
+    finally:
+        await store.close()

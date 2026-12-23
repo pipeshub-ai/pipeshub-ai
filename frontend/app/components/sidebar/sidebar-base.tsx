@@ -171,9 +171,11 @@ export function SidebarBase({
   // A pinned block can outgrow a short rail (a small window, high zoom). The lists then keep three
   // rows and the whole column scrolls, so no row and not the footer is cut off. The scroll area
   // holds its rows' visually hidden controls, which would otherwise stretch that scroll past the footer.
+  // --rail-overlay: the height of a card floating over the foot of the lists (the setup list), so their last rows
+  // can be scrolled out from under it.
   const contentLayout = pinned
-    ? ({ padding: '0 var(--space-2) var(--space-4)', minHeight: ELEMENT_HEIGHT * 3, position: 'relative' } as const)
-    : ({ padding: CONTENT_PADDING, minHeight: 0 } as const);
+    ? ({ padding: '0 var(--space-2) calc(var(--space-4) + var(--rail-overlay, 0px))', minHeight: ELEMENT_HEIGHT * 3, position: 'relative' } as const)
+    : ({ padding: `${CONTENT_PADDING} calc(var(--space-4) + var(--rail-overlay, 0px))`, minHeight: 0 } as const);
   const columnOverflowY = pinned ? 'auto' : undefined;
 
   const handlePointerDown = useCallback((e: React.PointerEvent) => {
@@ -330,6 +332,7 @@ export function SidebarBase({
           ref={dialogRef}
           id={MOBILE_NAV_ID}
           className={NAV_DRAWER_CLASS}
+          data-rail-column
           aria-modal="true"
           aria-describedby={undefined}
           onOpenAutoFocus={(e) => {
@@ -382,6 +385,7 @@ export function SidebarBase({
   const primarySidebar = (
     <Flex
       ref={primaryRef}
+      data-rail-column
       direction="column"
       style={{
         width: `${sidebarWidth}px`,

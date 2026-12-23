@@ -23,6 +23,9 @@ class Status(Enum):
     # The embedding model's provider was rate limiting the query, after any retries. Unlike an empty balance,
     # trying again later fixes it.
     EMBEDDING_RATE_LIMITED = "embedding_rate_limited"
+    # The embedding model's provider refused the query (a rejected key, an unknown model, input it does not take).
+    # Trying the same search again does not fix it.
+    EMBEDDING_REFUSED = "embedding_refused"
     # The search ran past its deadline (SEARCH_DEADLINE_SECONDS) outside the
     # vector store, and was stopped so its caller hears why instead of timing out.
     SEARCH_TIMED_OUT = "search_timed_out"
