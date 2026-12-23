@@ -140,6 +140,13 @@ export const listProjects =
         },
         callerTeamIds,
       );
+      // In the background: it never throws, and the list must not wait for it.
+      void ProjectKnowledgeBaseService.reconcileOwnedOnce(
+        appConfig,
+        req.headers as Record<string, string>,
+        orgId,
+        userId,
+      );
       res.status(200).json({
         projects: await withOpenableSourceNames(
           appConfig,

@@ -129,6 +129,7 @@ from app.services.vector_db.redis.utils import (
 )
 from app.services.vector_db.storage_layout import refuse_unsupported
 from app.utils.env_config import env_positive_int
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 from app.utils.loop_local import LoopLocal
 from app.utils.request_deadline import seconds_left
@@ -396,7 +397,7 @@ class RedisVectorService(IVectorDBService):
             self._search_clients = search_clients
             logger.info(f"Connected to Redis vector store at {cfg.host}:{cfg.port}")
         except Exception as e:
-            logger.error(f"Failed to connect to Redis: {e}")
+            logger.error(f"Failed to connect to Redis: {error_text(e)}")
             raise
 
     @property
@@ -989,7 +990,7 @@ class RedisVectorService(IVectorDBService):
             raise
         except Exception as e:
             logger.warning(
-                f"FT.AGGREGATE cursor unavailable on '{collection_name}' ({e}); "
+                f"FT.AGGREGATE cursor unavailable on '{collection_name}' ({error_text(e)}); "
                 f"falling back to offset paging, which cannot advance past "
                 f"{_MAX_SEARCH_RESULTS} retained matches"
             )

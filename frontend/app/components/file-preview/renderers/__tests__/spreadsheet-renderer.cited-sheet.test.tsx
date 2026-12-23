@@ -74,8 +74,9 @@ describe('dates and times', () => {
     Object.assign(ws.E2, { z: 'dd.mm.yyyy hh:mm' });
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Orders');
+    const noon = new Date(Date.UTC(2026, 2, 4, 12)).toLocaleString(undefined, { timeZone: 'UTC' });
     const cells = await show(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), 'orders.xlsx');
-    expect(cells).toEqual(expect.arrayContaining(['04/03/2026', '2026-03-04', '09:15', '12%', '2026-03-04 12:00']));
+    expect(cells).toEqual(expect.arrayContaining(['04/03/2026', '2026-03-04', '09:15', '12%', noon]));
   });
 
   it('shows a CSV as it is written', async () => {

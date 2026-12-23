@@ -30,7 +30,7 @@ from app.agents.chat_modes.private_mode import side_call_allowed, side_call_labe
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import config_node_constants
-from app.models.entities import USER_EMAIL_PLACEHOLDER, substitute_user_email
+from app.models.entities import USER_EMAIL_PLACEHOLDER, shown_weburl, substitute_user_email
 from app.models.source_dates import (
     DATED_ONLY_TIME_RANGE_KEY,
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
@@ -72,6 +72,7 @@ from app.utils.llm import get_llm_for_role
 from app.utils.run_model_scope import run_model_scope_bound
 from app.utils.storage_path import build_record_group_prefix_from_chain
 from app.utils.turn_memo import memo
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.harness.knowledge.read_gate import PublicationReads
@@ -702,7 +703,7 @@ async def generate_grep_command_via_llm(
     try:
         structured_llm = _apply_structured_output(llm, schema=GrepCommandResult, include_raw=True)
     except Exception as exc:
-        logger_instance.warning("generate_grep_command_via_llm: LLM setup failed: %s", exc)
+        logger_instance.warning("generate_grep_command_via_llm: LLM setup failed: %s", error_text(exc))
         return None
     opik_callbacks = build_langchain_opik_callbacks()
     config = {"callbacks": opik_callbacks} if opik_callbacks else {}
@@ -931,7 +932,7 @@ async def _grep_generation_llm(
         )
         return fallback
     except Exception as exc:
-        logger.info("pattern_match: no low-effort LLM for grep generation, using the chat's: %s", exc)
+        logger.info("pattern_match: no low-effort LLM for grep generation, using the chat's: %s", error_text(exc))
         return fallback
     if shared:
         _grep_llm_cache[org_id] = llm
@@ -951,7 +952,7 @@ async def check_pattern_match_eligible(
         raise
     except Exception as exc:
         logger_instance.warning(
-            "Could not read storage config for pattern match: %s", exc
+            "Could not read storage config for pattern match: %s", error_text(exc)
         )
         return False
 
@@ -2759,7 +2760,7 @@ def _render_graph_record_metadata(graph_rec: dict[str, Any]) -> str:
         f"External ID: {external_id}", f"Connector ID: {connector_id}",
     ]
     mime_type = graph_rec.get("mimeType")
-    web_url = graph_rec.get("webUrl")
+    web_url = shown_weburl(graph_rec)
     if mime_type:
         lines.append(f"MIME Type: {mime_type}")
     if web_url:
@@ -3003,7 +3004,7 @@ async def _fetch_pattern_record(
             frontend_url,
         )
     except Exception as e:
-        logger_instance.warning("Failed to fetch PM record %s: %s", vrid, e)
+        logger_instance.warning("Failed to fetch PM record %s: %s", vrid, error_text(e))
 
 
 def _build_synthetic_search_results(

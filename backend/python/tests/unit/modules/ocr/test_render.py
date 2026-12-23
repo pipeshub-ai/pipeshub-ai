@@ -277,11 +277,10 @@ def test_the_peak_is_reset_to_the_memory_held_now() -> None:
             refs.write("5")
     except OSError as exc:  # a read-only /proc (some sandboxes): the reset cannot happen here, whatever the code does
         pytest.skip(f"/proc/self/clear_refs is not writable here ({type(exc).__name__})")
-    # Mapped, not allocated: malloc can take a block this size from memory the process already holds, and then nothing shrinks.
+    # a mapping of its own, not malloc: malloc may serve 128 MiB from heap memory an earlier test freed, and that stays resident after it
     held = mmap.mmap(-1, 128 * MIB)
-    for at in range(0, len(held), 4096):
-        held[at] = 1  # touched: resident
-    held.close()
+    held[:: 4096] = b"x" * len(held[:: 4096])  # touched: resident
+    held.close()  # unmapped: back to the system at once
     before = render._status_kb("VmHWM")
     render._peak_reset()
     assert render._status_kb("VmHWM") < before - 64 * MIB

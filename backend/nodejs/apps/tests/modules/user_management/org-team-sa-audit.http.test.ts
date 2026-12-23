@@ -14,7 +14,6 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import express from 'express';
-import winston from 'winston';
 import sharp from 'sharp';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
@@ -50,6 +49,7 @@ import { FakeBackend, Reply } from '../tokens_manager/routes/connectors-http-har
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
 import { recordOrgHarnessReader } from '../../../src/modules/agent-harness/config';
+import { captureLogRecords } from '../../helpers/log-capture';
 
 const JWT_SECRET = 'n4c-audit-jwt-secret';
 const SCOPED_SECRET = 'n4c-audit-scoped-secret';
@@ -99,7 +99,6 @@ describe('org, team and service-account audit lines (HTTP)', function () {
   let restoreInFlight: boolean;
   let activeKeys: number | undefined;
 
-  const root = () => (Logger.getInstance() as any).logger as winston.Logger;
   const token = (u: Row) => authJwtGenerator(JWT_SECRET, u.email, u._id, u.orgId, u.fullName, 'business', u.role);
   const live = (o: string, id: string) => users.find((u) => u._id === id && u.orgId === o && !u.isDeleted) ?? null;
   const liveSa = (o: string, id: string) => users.find((u) => u._id === id && u.orgId === o && u.kind === 'service' && !u.isDeleted) ?? null;
@@ -153,7 +152,6 @@ describe('org, team and service-account audit lines (HTTP)', function () {
   after(async () => { await backend.stop(); });
 
   beforeEach(async () => {
-    records = [];
     backend.reset();
     logo = { logo: 'bG9nbw==' };
     publishFails = false;
@@ -161,11 +159,8 @@ describe('org, team and service-account audit lines (HTTP)', function () {
     createRace = false;
     restoreInFlight = false;
     activeKeys = undefined;
-    root().level = 'debug';
-    sinon.stub(winston.Logger.prototype, 'log').callsFake(function (this: unknown, info: Row) {
-      if (String(info.request_id).startsWith(OUR_REQUESTS)) records.push(info);
-      return this;
-    } as any);
+    // Every winston root at every level; only this file's requests count.
+    records = captureLogRecords((r) => String(r.request_id).startsWith(OUR_REQUESTS));
     const mk = (fullName: string, email: string, role: string, extra: Row = {}): Row =>
       ({ _id: oid(), orgId, email, fullName, role, hasLoggedIn: true, isDeleted: false, kind: 'user', ...extra });
     ada = mk('Ada Lovelace', 'ada@acme.test', 'admin');

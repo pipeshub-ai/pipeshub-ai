@@ -155,7 +155,8 @@ export function notifyAccess(
   orgId: unknown,
   userIds: unknown,
   actorId: unknown,
-  data: Omit<AccessEventData, 'bucket'>,
+  // One bucket for every call about the same change, so a person told twice gets one notice.
+  data: Omit<AccessEventData, 'bucket'> & { bucket?: number },
 ): void {
   if (!orgId || !Array.isArray(userIds)) return;
   const recipients = [...new Set(userIds)].filter(
@@ -166,6 +167,6 @@ export function notifyAccess(
   void notify(type, {
     orgId: orgId as string,
     recipientUserIds: recipients,
-    data: { ...data, bucket: minuteBucket() },
+    data: { ...data, bucket: data.bucket ?? minuteBucket() },
   });
 }

@@ -281,4 +281,4 @@ class TestARecordIdFromAPathIsLoggedOnlyWhenItIsAnId:
         p = _provider(make, _Graph(set(), record=False))
         assert await _check(p) is None
         if make is not _postgres:
-            p.logger.warning.assert_any_call("⚠️ Record not found: %s", REC)
+            p.logger.warning.assert_any_call("Record not found: %s", REC)

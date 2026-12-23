@@ -33,8 +33,7 @@ const XLSX_READ_OPTIONS = {
   cellNF: false,
   sheetStubs: false,
   WTF: false,
-  // A CSV holds text only: show it as written.
-  raw: true,
+  raw: false,
   dense: false,
 };
 
@@ -166,22 +165,39 @@ function ensureSpreadsheetStyles(): void {
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────
+/** The reader returns a stored date as that wall-clock time in UTC; reading it in local time can move it to another day. */
+function formatDate(date: Date): string {
+  const hasTime = date.getUTCHours() !== 0 || date.getUTCMinutes() !== 0 || date.getUTCSeconds() !== 0;
+  return hasTime
+    ? date.toLocaleString(undefined, { timeZone: 'UTC' })
+    : date.toLocaleDateString(undefined, { timeZone: 'UTC' });
+}
+
 function formatCellValue(value: unknown): string {
   if (value == null) return '';
-  if (value instanceof Date) return value.toLocaleDateString();
+  if (value instanceof Date) return formatDate(value);
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value).trim();
 }
 
-/** What the cell shows in its own format; a date whose format the parser cannot read, such as `dd.mm.yyyy`, as ISO. */
-function cellText(cell: XLSX.CellObject | undefined): string {
-  if (cell?.w) return cell.w;
-  const value = cell?.v;
-  if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    const iso = value.toISOString();
-    return iso.endsWith('T00:00:00.000Z') ? iso.slice(0, 10) : iso.slice(0, 16).replace('T', ' ');
-  }
-  return value?.toString().trim() ?? '';
+/** The text a cell shows: its formatted text when the reader kept one, else its value. */
+export function cellText(cell: XLSX.CellObject | undefined): string {
+  if (!cell) return '';
+  return cell.w || formatCellValue(cell.v);
+}
+
+export function isCsvSpreadsheet(fileName?: string, fileType?: string): boolean {
+  const ext = fileName?.split('.').pop()?.toLowerCase();
+  const mime = fileType?.toLowerCase();
+  return ext === 'csv' || mime === 'text/csv' || mime === 'application/csv';
+}
+
+/**
+ * A CSV is read as text: guessing types would turn a cell such as 2026-11-03 into a date shown in
+ * the viewer's time zone, sometimes on the wrong day. A workbook keeps the types it stores.
+ */
+export function readSpreadsheet(data: ArrayBuffer, csv: boolean): XLSX.WorkBook {
+  return XLSX.read(data, csv ? { ...XLSX_READ_OPTIONS, raw: true } : XLSX_READ_OPTIONS);
 }
 
 function colLetter(index: number): string {
@@ -195,7 +211,7 @@ function colLetter(index: number): string {
 }
 
 // ─── Process workbook into structured data ──────────────────────────
-function processWorkbook(workbook: XLSX.WorkBook): { data: WorkbookData; sheets: string[] } {
+export function processWorkbook(workbook: XLSX.WorkBook): { data: WorkbookData; sheets: string[] } {
   const result: WorkbookData = {};
   const sheets = workbook.SheetNames;
 
@@ -368,12 +384,8 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
   // We detect CSV via both the filename extension AND the MIME type, because
   // some records (e.g. files named "colors (2)") arrive without a recognisable
   // file extension but carry `text/csv` as their MIME type.
-  const rowOffset = useMemo(() => {
-    const ext = fileName?.split('.').pop()?.toLowerCase();
-    const mime = fileType?.toLowerCase();
-    const isCsv = ext === 'csv' || mime === 'text/csv' || mime === 'application/csv';
-    return isCsv ? 1 : 0;
-  }, [fileName, fileType]);
+  const isCsv = isCsvSpreadsheet(fileName, fileType);
+  const rowOffset = isCsv ? 1 : 0;
 
   // ── Inject animation styles ─────────────────────────────────────
   useEffect(() => { ensureSpreadsheetStyles(); }, []);
@@ -400,7 +412,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
           return;
         }
 
-        const wb = XLSX.read(arrayBuffer, XLSX_READ_OPTIONS);
+        const wb = readSpreadsheet(arrayBuffer, isCsv);
         if (cancelled) return;
 
         const { data, sheets } = processWorkbook(wb);
@@ -417,7 +429,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
     dispatch({ type: 'RESET' });
     load();
     return () => { cancelled = true; };
-  }, [fileUrl]);
+  }, [fileUrl, isCsv]);
 
   // ── Current sheet data ──────────────────────────────────────────
   const currentSheetData = useMemo(() => {

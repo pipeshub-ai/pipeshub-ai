@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import mongoose from 'mongoose';
 import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
+import { getProjectRepository } from '../../../../src/libs/repositories/project';
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils';
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum';
 import {
@@ -656,6 +657,36 @@ describe('ProjectKnowledgeBaseService', () => {
       await ProjectKnowledgeBaseService.reconcileUserGrants(appConfig, HEADERS, project);
 
       expect(exec.callCount).to.equal(1);
+    });
+
+    it('checks all projects of the owner once, archived ones too, and again only after an outage', async () => {
+      const list = sinon.stub(getProjectRepository(), 'list');
+      list.callsFake(async (_org, _user, q) => ({
+        rows: (q.skip === 0 ? [{ ...project, linkedKnowledgeBaseId: undefined }] : [project]) as any,
+        total: 101,
+      }));
+      const check = (): Promise<void> =>
+        ProjectKnowledgeBaseService.reconcileOwnedOnce(appConfig, HEADERS, 'org-listed', OWNER_ID);
+      sinon.stub(Project, 'findOne').resolves(project);
+      stubList(503, []);
+      await check();
+      expect(exec.callCount).to.equal(1);
+
+      stubList(200, [grant(OWNER_ID, 'OWNER'), grant('stray-1', 'WRITER')]);
+      await check();
+      await check();
+
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal([
+        { userIds: ['stray-1'], teamIds: [] },
+      ]);
+      expect(list.getCalls().map((call) => call.args[2].skip)).to.deep.equal([0, 100, 0, 100]);
+      expect(list.firstCall.args[2]).to.include({ scope: 'mine', includeArchived: true });
+    });
+
+    it('does not throw when the projects cannot be listed', async () => {
+      sinon.stub(getProjectRepository(), 'list').rejects(new Error('down'));
+      await ProjectKnowledgeBaseService.reconcileOwnedOnce(appConfig, HEADERS, 'org-down', OWNER_ID);
+      expect(exec.called).to.equal(false);
     });
   });
 

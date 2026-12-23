@@ -598,7 +598,7 @@ class DeleteMixin(PgBase):
                 visibility=RecordVisibility.LIVE if soft_delete else RecordVisibility.ALL,
             )
             if not record:
-                self.logger.warning(f"⚠️ Record {external_id} not found for connector {connector_id}")
+                self.logger.warning(f"Record {external_id} not found for connector {connector_id}")
                 return None
 
             if soft_delete:

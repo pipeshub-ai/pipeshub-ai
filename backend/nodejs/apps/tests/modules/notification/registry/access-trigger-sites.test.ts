@@ -274,10 +274,20 @@ describe('handlers that trigger an access notification', () => {
       ['collection.deleted', [OTHER]],
     ]);
     expect(emit.firstCall.args[1].data.name).to.equal('Docs');
+    // One bucket for both calls: someone shared directly and through a team is one notice, across a minute's turn too.
+    expect(emit.secondCall.args[1].data.bucket).to.equal(
+      emit.firstCall.args[1].data.bucket,
+    );
     expect(res.json.firstCall.args[0]).to.deep.equal({
       success: true,
       message: 'deleted',
     });
+  });
+
+  it('keeps the bucket a caller passes, so two calls about one change share a dedupe key', async () => {
+    notifyAccess('x', ORG, [MEMBER], ACTOR, { subjectId: 's', bucket: 7 });
+    await settle();
+    expect(emit.firstCall.args[1].data.bucket).to.equal(7);
   });
 
   it('deleteKnowledgeBase tells no one when the delete was refused', async () => {

@@ -59,7 +59,7 @@ from app.utils.chat_helpers import (
     keep_row_summaries_inside_connection,
     resolve_frontend_url,
 )
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.record_access import knowledge_user_id_of
 
 from .catalog import ConnectorCatalog
@@ -95,7 +95,7 @@ from .ops.scope import (
 )
 from .ops.search_budget import RESPONSE_FORMATS
 from .ops.time_range import records_only, time_range_to_kh_filters
-from .ops.turn_people import ids_by_turn_people, turn_people_clauses
+from .ops.turn_people import gate_once_per_call, ids_by_turn_people, turn_people_clauses
 from .resolver import RecordResolver
 from .views import (
     render_lookup_result_with_ids,
@@ -484,6 +484,7 @@ class KnowledgeGraph:
         args_summary=_navigate_args_summary,
         result_summary=_navigate_result_summary,
     )
+    @gate_once_per_call
     async def navigate(
         self,
         node_id: str | None = None,
@@ -754,7 +755,7 @@ class KnowledgeGraph:
                 admit_ids=people,
             )
         except ListingFailedError as exc:
-            logger.warning("navigate listing failed for node_id=%s: %s", node_id, exc)
+            logger.warning("navigate listing failed for node_id=%s: %s", node_id, error_text(exc))
             if exc.status_code == HTTPStatus.UNPROCESSABLE_ENTITY:
                 return False, (
                     f"Listing failed: {exc} knowledgegraph__list_files with a name query, "
@@ -853,6 +854,7 @@ class KnowledgeGraph:
         args_summary=_lookup_args_summary,
         result_summary=_lookup_result_summary,
     )
+    @gate_once_per_call
     async def lookup_record(
         self,
         identifiers: list[str] | str,
@@ -2022,6 +2024,7 @@ class KnowledgeGraph:
             _list_files_result_summary(args, result)
         ),
     )
+    @gate_once_per_call
     async def list_files(
         self,
         query: str | None = None,

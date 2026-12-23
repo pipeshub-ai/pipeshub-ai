@@ -1865,6 +1865,21 @@ describe('ChatInput — agent checks before sending', () => {
     expect(router.push).toHaveBeenCalledWith('/agents/edit?agentKey=agent%2F1');
   });
 
+  it('sends to an agent with removed tools when Actions is off, since the turn uses none of them', () => {
+    useChatStore.setState({
+      agentDeprecatedToolNames: ['old_search'],
+      agentChatToolGroups: [{ label: 'Search', fullNames: ['search.find'], toolsetSlug: 'search' }],
+      scopedAgentCapabilities: { 'agent/1': { actions: false } },
+    });
+    const { onSend } = renderInput({ isAgentChat: true, agentId: 'agent/1' });
+    type('Hello agent');
+
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+
+    expect(onSend).toHaveBeenCalled();
+    expect(useToastStore.getState().toasts).toEqual([]);
+  });
+
   it('refuses a selection of more than 1024 tools', () => {
     useChatStore.setState({
       settings: { ...useChatStore.getState().settings, queryMode: 'agent' },

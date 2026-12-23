@@ -388,7 +388,7 @@ used. Web search results use a different marker instead: `url/Citation ID: https
 
 ## Citation Rules
 
-- Cite as `[source](refN)`, copied exactly: "Revenue grew 29% [source](ref5)."
+- Cite as `[source](refN)`, text always `source`, no title, copied exactly: "Revenue grew 29% [source](ref5)."
 - Use a Citation ID ONLY inside `[source](...)` — it is an opaque system token, not a
   URL the user can open. The system replaces `[source](...)` with a numbered citation
   carrying the real link.

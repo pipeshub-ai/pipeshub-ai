@@ -16,6 +16,7 @@ from app.config.key_value_store import (
 from app.core.org_context import spawn_detached
 from app.services.redis.config import ClientOptions, RedisConnectionConfig
 from app.services.redis.connection_provider_factory import get_redis_provider
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -231,7 +232,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
             result = await self._get_client().ping()
             return result is True
         except Exception as e:
-            logger.error("Redis health check failed: %s", str(e))
+            logger.error("Redis health check failed: %s", error_text(e))
             return False
 
     async def wait_for_connection(self, timeout: float = 60.0) -> bool:
@@ -266,7 +267,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 logger.warning(
                     "Redis connection attempt %d failed: %s. Retrying in %.1f seconds...",
                     retry_count,
-                    str(e),
+                    error_text(e),
                     min(delay, remaining),
                 )
                 await asyncio.sleep(min(delay, remaining))
@@ -366,7 +367,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 # failed read from this store does.
                 if raise_on_error:
                     raise StoredValueUnreadable("Failed to get key: stored value could not be decoded") from e
-                logger.error("Failed to deserialize value: %s", str(e))
+                logger.error("Failed to deserialize value: %s", error_text(e))
                 return None
 
         except StoredValueUnreadable:
@@ -499,7 +500,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 try:
                     callback(value)
                 except Exception as e:
-                    logger.error("Error in watcher callback: %s", str(e))
+                    logger.error("Error in watcher callback: %s", error_text(e))
 
     async def watch_key(
         self,
@@ -604,7 +605,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                 await client.close()
                 logger.debug("Closed Redis client for thread %s", thread_id)
             except Exception as e:
-                logger.warning("Error closing Redis client for thread %s: %s", thread_id, str(e))
+                logger.warning("Error closing Redis client for thread %s: %s", thread_id, error_text(e))
         logger.debug("Redis store closed successfully")
 
     # -------------------------------------------------------------------------
@@ -638,7 +639,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                         "Failed to publish cache invalidation for key %s after %d attempts: %s",
                         key,
                         max_retries,
-                        str(e),
+                        error_text(e),
                     )
                     return
                 delay = base_delay * (2 ** (retry_count - 1))
@@ -646,7 +647,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                     "Publish cache invalidation failed for key %s, retrying in %.1fs: %s",
                     key,
                     delay,
-                    str(e),
+                    error_text(e),
                 )
                 await asyncio.sleep(delay)
 
@@ -702,7 +703,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                                 try:
                                     callback(CLEAR_ALL)
                                 except Exception as e:
-                                    logger.error("Error in cache invalidation callback: %s", str(e))
+                                    logger.error("Error in cache invalidation callback: %s", error_text(e))
                             subscribed_before = True
                         elif message["type"] == "message":
                             key = message["data"]
@@ -712,7 +713,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
                             try:
                                 callback(key)
                             except Exception as e:
-                                logger.error("Error in cache invalidation callback: %s", str(e))
+                                logger.error("Error in cache invalidation callback: %s", error_text(e))
 
                 except asyncio.CancelledError:
                     logger.debug("Cache invalidation subscription cancelled")
@@ -729,7 +730,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
 
                     logger.warning(
                         "Redis Pub/Sub connection lost: %s. Reconnecting in %.1f seconds (attempt %d)...",
-                        str(e),
+                        error_text(e),
                         delay,
                         retry_count,
                     )

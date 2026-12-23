@@ -1,6 +1,7 @@
 import { apiClient } from '@/lib/api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { isUntoldFailure } from '@/lib/api/error-description';
+import { searchByName } from '@/lib/api/refused-search';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { toLookupUserIds } from '@/lib/utils/user-ids';
 import { USER_ROLES } from '../constants';
@@ -113,14 +114,16 @@ export const UsersApi = {
     /** `'true'` also returns service accounts, which are left out by default. */
     includeServiceAccounts?: string;
   }, options?: { suppressErrorToast?: boolean }): Promise<{ users: User[]; totalCount: number }> {
-    const { data } = await apiClient.get<UsersListResponse>(
-      BASE_URL,
-      { params, ...options }
-    );
-    return {
-      users: data.users ?? [],
-      totalCount: data.pagination?.totalCount ?? data.users?.length ?? 0,
-    };
+    return searchByName(params?.search, { users: [], totalCount: 0 }, async (quiet) => {
+      const { data } = await apiClient.get<UsersListResponse>(
+        BASE_URL,
+        { params, ...quiet, ...options }
+      );
+      return {
+        users: data.users ?? [],
+        totalCount: data.pagination?.totalCount ?? data.users?.length ?? 0,
+      };
+    });
   },
 
   /**

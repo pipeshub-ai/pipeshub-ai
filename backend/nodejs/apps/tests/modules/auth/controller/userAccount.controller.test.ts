@@ -41,6 +41,7 @@ import { TokenScopes } from '../../../../src/libs/enums/token-scopes.enum';
 import { jwtGeneratorForForgotPasswordLink } from '../../../../src/libs/utils/createJwt';
 import { OrgAuthConfig } from '../../../../src/modules/auth/schema/orgAuthConfiguration.schema';
 import { UserCredentials } from '../../../../src/modules/auth/schema/userCredentials.schema';
+import { resetNotifier, setNotifier } from '../../../../src/modules/notification/registry/notifier';
 import { MAX_WRONG_CREDENTIAL_ATTEMPTS } from '../../../../src/libs/repositories/credential/types';
 
 type ClaimedCredentials = Awaited<ReturnType<typeof UserCredentials.findOneAndUpdate>>;
@@ -3005,6 +3006,41 @@ describe('UserAccountController', () => {
       expect((UserActivities.create as sinon.SinonStub).calledOnce).to.be.true;
     });
 
+    describe('the notice that follows the saved password', () => {
+      let emit: sinon.SinonStub;
+      beforeEach(() => {
+        emit = sinon.stub().resolves(true);
+        setNotifier(() => ({ emit }) as any);
+        mockIamService.getUserById.resolves({ statusCode: 200, data: { _id: 'u1', orgId: 'o1', email: 'a@b.test' } });
+      });
+      afterEach(() => resetNotifier());
+      const sentTypes = async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        return emit.getCalls().map((c) => c.args[0]);
+      };
+
+      it('tells a person who had no password that one was set, not reset', async () => {
+        fakeUsedResetLinks();
+        await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
+        expect(next.called).to.be.false;
+        expect(await sentTypes()).to.deep.equal(['auth.passwordSet']);
+      });
+
+      it('tells a person who had a password that it was reset', async () => {
+        fakeUsedResetLinks();
+        (UserCredentials.findOne as sinon.SinonStub).resolves({
+          orgId: 'o1',
+          userId: 'u1',
+          hashedPassword: await bcrypt.hash('OldValid1!', 4),
+          wrongCredentialCount: 0,
+          save: sinon.stub().resolves({}),
+        });
+        await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!'), res, next);
+        expect(next.called).to.be.false;
+        expect(await sentTypes()).to.deep.equal(['auth.passwordReset']);
+      });
+    });
+
     it('refuses the reset, changing nothing, when the one-use index cannot be built', async () => {
       sinon.stub(UsedPasswordResetLink, 'init').rejects(new Error('index options conflict'));
       sinon.stub(UsedPasswordResetLink, 'ensureIndexes').rejects(new Error('index options conflict'));
@@ -3196,7 +3232,7 @@ describe('UserAccountController', () => {
       }
     });
 
-    it('sends the "your password was reset" notice only when there was a password before', async () => {
+    it('says "reset" only when there was a password before, and "set" for a first one', async () => {
       mockIamService.getUserById.resolves({
         statusCode: 200,
         data: { _id: 'u1', email: 'test@test.com', orgId: 'o1' },
@@ -3210,7 +3246,8 @@ describe('UserAccountController', () => {
       stored.resolves(null);
       await withTokenOrg(controller).resetPasswordViaEmailLink(resetLinkRequest('FirstValid1!', 'link-a'), res, next);
       expect(next.called, String(next.firstCall?.args[0])).to.be.false;
-      expect(notice.called, 'a first password').to.be.false;
+      expect(notice.calledOnceWith('test@test.com', securityEvents.AUTH_PASSWORD_SET), 'a first password').to.be.true;
+      notice.resetHistory();
 
       stored.resolves({
         hashedPassword: await bcrypt.hash('OldValid1!', 4),
