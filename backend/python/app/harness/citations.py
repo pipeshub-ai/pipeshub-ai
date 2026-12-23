@@ -22,10 +22,18 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, cast
 
+from pydantic import ValidationError
+
+from app.harness.contracts.generated.pipeshub.event_catalog import EVENT_MODELS
 from app.models.citation_source import is_live_record_id
 from app.utils.record_access import read_as_agent
 from app.web.addresses import WEB_ADDRESSES_KEY, WebAddresses, web_addresses
-from harness_core.contracts import canonical_digest
+from harness_core.contracts import (
+    CanonicalJsonError,
+    canonical_digest,
+    validate_contract,
+)
+from harness_core.journal.types import NewEvent
 from harness_core.kernel.core.usage_source import MAIN_SOURCE
 from harness_core.kernel.durable.driver import (
     _journal_usage,  # pyright: ignore[reportPrivateUsage]
@@ -35,7 +43,7 @@ from harness_core.logs import HarnessLog
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
-    from pydantic import JsonValue
+    from pydantic import BaseModel, JsonValue
 
     from harness_core.journal.types import JournalEvent
 
@@ -297,6 +305,30 @@ def _plain(value: object) -> Any:  # noqa: ANN401 - JSON-safe copy of tool state
     return json.loads(json.dumps(value, default=str))
 
 
+def citations_event(data: Mapping[str, Any], *, log: HarnessLog) -> NewEvent:
+    """One delta as its journal event. One the event's schema refuses is never left out: the state it came from has
+    moved on, so nothing would say the call read anything. It is journaled as a call that read something no id can
+    name (``note_unnamed``), which leaves the run's label and what it read incomplete."""
+    clean = _plain(dict(data))
+    data_model = cast("type[BaseModel]", EVENT_MODELS[EVENT].model_fields["data"].annotation)
+    try:
+        _ = validate_contract(data_model, clean)
+    except (ValidationError, CanonicalJsonError) as exc:
+        log.warning(
+            "presentation.dropped",
+            eventType=EVENT,
+            reason="schema",
+            errors=len(exc.errors()) if isinstance(exc, ValidationError) else 1,
+        )
+        unnamed: dict[str, Any] = {"knownRecordIds": [""]}
+        if isinstance(clean.get("callId"), str):
+            unnamed["callId"] = clean["callId"]
+        if clean.get("asAgent") is True:
+            unnamed["asAgent"] = True
+        clean = unnamed
+    return NewEvent(EVENT, clean, critical=False)
+
+
 class CitationJournal:
     """The run's citation state: what to journal after a call, and its restore."""
 
@@ -380,6 +412,10 @@ class CitationJournal:
         if isinstance(records, dict) and records:
             changed: dict[str, Any] = {}
             for vrid, record in records.items():
+                # One the search could not fetch is held as None: nothing of it reached the model, and the event's
+                # schema has no place for it.
+                if record is None:
+                    continue
                 plain = _plain(record)
                 digest = canonical_digest(plain)
                 if self._records.get(str(vrid)) != digest:
@@ -596,4 +632,4 @@ class CitationJournal:
         self._context.retrieval_ledger.resume(self._state, reported)
 
 
-__all__ = ["CHILD_SOURCES_KEY", "EVENT", "TELEMETRY_EVENT", "CitationJournal", "bound_delta"]
+__all__ = ["CHILD_SOURCES_KEY", "EVENT", "TELEMETRY_EVENT", "CitationJournal", "bound_delta", "citations_event"]

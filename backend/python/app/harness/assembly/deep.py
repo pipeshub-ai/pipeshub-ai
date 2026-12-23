@@ -42,7 +42,6 @@ from app.agents.agent_loop.loops.orchestrator import (
 from app.harness.citations import CHILD_SOURCES_KEY
 from harness_core.engines.events import PlanItem
 from harness_core.journal.children import ChildGrantRequest, ChildRequest
-from harness_core.journal.types import NewEvent
 from harness_core.kernel.core.messages import AssistantMessage, TextPart, ToolCall
 from harness_core.kernel.durable.delegation import (
     TASK_ID,
@@ -70,6 +69,7 @@ if TYPE_CHECKING:
     from app.agent_loop_lib.tools.registry import ToolRegistry
     from app.harness.citations import CitationJournal
     from harness_core.effects.types import ToolEffect
+    from harness_core.journal.types import NewEvent
     from harness_core.kernel.core.tool_schema import ToolSchema
     from harness_core.kernel.durable.ports import RunEndingOutcome, TurnResult
     from harness_core.kernel.fold import RunState
@@ -804,7 +804,7 @@ class DeepCitations:
     def adopt(
         self, sources: dict[str, Any], output: JsonValue, call_id: str
     ) -> tuple[JsonValue, tuple[NewEvent, ...]]:
-        from app.harness.citations import EVENT
+        from app.harness.citations import citations_event
         from app.utils.chat_helpers import CitationRefMapper
 
         state = self._context.tool_state
@@ -829,7 +829,7 @@ class DeepCitations:
             moved=sum(1 for child, parent in renumbered.items() if child != parent),
         )
         # Not critical, as the presenter journals every other delta: a fold on resume skips what it does not read.
-        events = (NewEvent(EVENT, delta, critical=False),) if delta else ()
+        events = (citations_event(delta, log=self._log),) if delta else ()
         return output, events
 
 

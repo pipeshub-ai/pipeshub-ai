@@ -35,7 +35,7 @@ from app.harness import step_display
 from app.harness.assembly.code_task import CODE_TASK, RESULT_PRESENTED
 from app.harness.assembly.plan import PLAN_TOOL
 from app.harness.citations import EVENT as CITATIONS_EVENT
-from app.harness.citations import TELEMETRY_EVENT
+from app.harness.citations import TELEMETRY_EVENT, citations_event
 from app.harness.contracts.generated.pipeshub.event_catalog import EVENT_MODELS
 from app.harness.grounding import GROUNDING_CARD_KEY
 from app.harness.labels import label_wire, own_work
@@ -211,6 +211,8 @@ class PipesHubPresenter:
     # ---- events ----
 
     def _event(self, event_type: str, data: dict[str, Any]) -> NewEvent | None:
+        if event_type == CITATIONS_EVENT:
+            return citations_event(data, log=self._log)
         model = cast("type[BaseModel]", EVENT_MODELS[event_type])
         data_model = cast("type[BaseModel]", model.model_fields["data"].annotation)
         clean = json.loads(json.dumps(data, default=str))
