@@ -4619,7 +4619,8 @@
             "succeeded": "पूरा हुआ",
             "failed": "विफल",
             "stopped": "रोका गया",
-            "skipped": "छोड़ा गया"
+            "skipped": "छोड़ा गया",
+            "partial": "अधूरा"
           },
           "stopReason": {
             "max_pages": "अधिकतम पेज सीमा तक पहुँचा",

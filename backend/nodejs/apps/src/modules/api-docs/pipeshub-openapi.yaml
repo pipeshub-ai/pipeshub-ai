@@ -23297,8 +23297,10 @@ components:
         lastSyncOutcome:
           type: string
           nullable: true
-          enum: [succeeded, failed, stopped, skipped]
-          description: How the last sync run ended
+          enum: [succeeded, partial, failed, stopped, skipped]
+          description: >-
+            How the last sync run ended. `partial`: a full sync ran to the end, but could not read all of the source or
+            could not remove what is gone there.
         lastSyncSummary:
           type: object
           nullable: true
@@ -71380,7 +71382,7 @@ paths:
                         nullable: true
                       outcome:
                         type: string
-                        description: '`running`, `never`, or how the last run ended (`succeeded`, `failed`, `stopped`, `skipped`).'
+                        description: '`running`, `never`, or how the last run ended (`succeeded`, `partial`, `failed`, `stopped`, `skipped`).'
                   pending:
                     type: object
                     required: [roots, unreadable, oldestChangesAgo]

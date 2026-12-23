@@ -4704,7 +4704,8 @@
             "succeeded": "已完成",
             "failed": "失败",
             "stopped": "已停止",
-            "skipped": "已跳过"
+            "skipped": "已跳过",
+            "partial": "未完整"
           },
           "stopReason": {
             "max_pages": "已达到最大页数限制",

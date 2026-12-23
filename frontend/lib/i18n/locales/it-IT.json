@@ -4811,7 +4811,8 @@
             "succeeded": "Completata",
             "failed": "Non riuscita",
             "stopped": "Interrotta",
-            "skipped": "Saltata"
+            "skipped": "Saltata",
+            "partial": "Incompleta"
           },
           "stopReason": {
             "max_pages": "Raggiunto il limite massimo di pagine",

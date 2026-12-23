@@ -4879,7 +4879,8 @@
             "succeeded": "Dokončeno",
             "failed": "Selhalo",
             "stopped": "Zastaveno",
-            "skipped": "Přeskočeno"
+            "skipped": "Přeskočeno",
+            "partial": "Neúplná"
           },
           "stopReason": {
             "max_pages": "Dosažen limit Maximum stránek",

@@ -4704,7 +4704,8 @@
             "succeeded": "완료",
             "failed": "실패",
             "stopped": "중지됨",
-            "skipped": "건너뜀"
+            "skipped": "건너뜀",
+            "partial": "일부만 완료"
           },
           "stopReason": {
             "max_pages": "최대 페이지 한도에 도달함",
