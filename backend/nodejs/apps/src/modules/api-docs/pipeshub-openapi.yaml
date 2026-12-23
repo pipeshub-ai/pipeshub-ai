@@ -71217,10 +71217,13 @@ paths:
         **In use:**
 
         Refused with `409` while an agent uses the instance as a
-        knowledge source. An agent whose owner can't use the instance
-        does not count, nor does a service agent when the instance is
-        not shared with the whole organization. The message names only
-        agents the caller can open and counts the others.
+        knowledge source. If the instance is a connector shared with
+        the whole organization, or it can't be told who can use it,
+        every agent that names it counts. Otherwise an agent counts if
+        its owner can use the instance or its owner's account is no
+        longer active, and a service agent only if the instance is a
+        collection that its service account can open. The message names
+        only agents the caller can open and counts the others.
       operationId: deleteConnectorInstance
       x-pipeshub-sdk: true
       security:
