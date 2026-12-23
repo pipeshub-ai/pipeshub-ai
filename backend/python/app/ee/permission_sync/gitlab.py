@@ -30,7 +30,7 @@ from app.services.notification.types import (
     NotificationSeverity,
     NotificationType,
 )
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -188,7 +188,7 @@ class GitLabProjectsPermissionsMixin:
                     # One unknown grant makes the list unknown: keep the stored one.
                     self.logger.warning(
                         "Could not resolve a member of GitLab group %s: %s. Keeping its stored access.",
-                        group_path, e,
+                        group_path, error_text(e),
                     )
                     c.note_sync_problem(f"members of group {group_path}: {e}")
                     group_permissions = None
@@ -333,7 +333,7 @@ class GitLabProjectsPermissionsMixin:
                 # stored grants rather than rewrite them without that member.
                 self.logger.warning(
                     "Could not resolve a member of project %s (%s): %s. Keeping its stored access.",
-                    project_id, project_name, e,
+                    project_id, project_name, error_text(e),
                 )
                 c.note_sync_problem(f"members of project {project.path_with_namespace}: {e}")
                 await c.data_entities_processor.on_new_record_groups(
@@ -775,8 +775,11 @@ class GitLabProjectsPermissionsMixin:
                     raise_on_error=True,
                 )
                 if user:
+                    # The GitLab user id the member is listed with (``id`` on each member, Group and project members
+                    # API), so at a re-used address the grant reaches only the account holding it now.
                     return Permission(
                         email=user.email,
+                        external_id=principal_id,
                         type=permission_type,
                         entity_type=EntityType.USER,
                     )
@@ -812,7 +815,7 @@ class GitLabProjectsPermissionsMixin:
         try:
             await c.data_entities_processor.note_kept_user_group(c.connector_id, account_id)
         except Exception as e:
-            self.logger.error("Could not keep the pseudo-group of user %s: %s", account_id, e)
+            self.logger.error("Could not keep the pseudo-group of user %s: %s", account_id, error_text(e))
             c.note_sync_problem(f"pseudo-group of user {account_id}: could not be kept: {e}")
 
     async def _create_pseudo_group(self, account_id: str) -> AppUserGroup:

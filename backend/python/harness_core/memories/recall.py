@@ -38,6 +38,10 @@ from harness_core.memories.render import (
     render_memories,
 )
 from harness_core.memories.types import MemoryUnavailable
+from harness_core.memories.unavailable import (
+    UNAVAILABLE_NOTE,
+    MemoryUncheckedAtAdmission,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -90,6 +94,8 @@ def memory_slot(rendered: RenderedMemories, *, unavailable: bool = False) -> dic
         }
     if unavailable:
         slot["unavailable"] = True
+        # The model is told memory could not be checked: an outage is never shown to it as nothing remembered.
+        slot["text"] = UNAVAILABLE_NOTE
     return slot
 
 
@@ -105,7 +111,8 @@ def standing_note(slot: JsonValue | None) -> ResolvedNote | None:
 
 
 def memory_text(slots: Mapping[str, JsonValue]) -> str:
-    """The rendered text an older worker journaled in the slot; empty for a slot that names a standing note."""
+    """The text journaled in the slot: an older worker's rendered memories, or the note that memory could not be
+    checked; empty for a slot that names a standing note or recalled nothing."""
     slot = slots.get(MEMORY_SLOT)
     if not isinstance(slot, dict):
         return ""
@@ -134,7 +141,12 @@ class MemoryRecallStep:
         except MemoryUnavailable as exc:
             # A run without its memories is still the user's run: it goes on, and says so.
             self._log.warning("memory.recall_unavailable", reason=MemoryUnavailable.reason_code, errorType=type(exc).__name__)
-            return memory_slot(render_memories(()), unavailable=True)
+            slot = memory_slot(render_memories(()), unavailable=True)
+            # The host told the person already when it could not check memory at admission; only an outage that
+            # starts after admission is the run's to tell them about.
+            if isinstance(exc, MemoryUncheckedAtAdmission):
+                slot["atAdmission"] = True
+            return slot
         rendered = render_memories(recalled, self._limits)
         self._log.info(
             "memory.recalled",

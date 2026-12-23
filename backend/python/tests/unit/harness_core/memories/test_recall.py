@@ -17,12 +17,17 @@ from harness_core.kernel.durable.effects import classify_tool_effect
 from harness_core.logs import HarnessLog
 from harness_core.memories import (
     MEMORY_SLOT,
+    UNAVAILABLE_NOTE,
     InMemoryMemorySource,
     MemoryContextShaper,
     MemoryNoteResolver,
+    MemoryProposal,
     MemoryRecallStep,
+    MemoryUnavailable,
+    ProposedMemory,
     RecalledMemory,
     RememberTool,
+    UnavailableMemorySource,
     memory_text,
     render_memories,
     with_memory,
@@ -95,7 +100,21 @@ async def test_py4_an_unavailable_store_gives_no_memory_and_the_run_goes_on() ->
     source = InMemoryMemorySource([PREF])
     source.down = True
     slot = await MemoryRecallStep(source, log=LOG).run("hi")
-    assert slot == {"entries": [], "chars": 0, "truncated": False, "unavailable": True}
+    assert slot == {"text": UNAVAILABLE_NOTE, "entries": [], "chars": 0, "truncated": False, "unavailable": True}
+
+
+async def test_b3_memory_that_could_not_be_checked_is_told_to_the_model_before_the_input() -> None:
+    """The pre-run step of a run whose memory could not be checked (at admission or now) journals the note, and the
+    shaper puts it before the input: the model is never left to read silence as nothing remembered."""
+    from harness_core.kernel.durable.ports import ModelCall
+
+    slot = await MemoryRecallStep(UnavailableMemorySource(), log=LOG).run("hi")
+    assert slot["unavailable"] is True and memory_text({MEMORY_SLOT: slot}) == UNAVAILABLE_NOTE
+    # Unchecked at admission: the host told the person then; the slot says so, so nobody tells them twice.
+    assert slot["atAdmission"] is True
+    call = ModelCall(messages=[UserMessage(content="now")], slots={MEMORY_SLOT: slot}, input_index=0)
+    shaped = await MemoryContextShaper(_Plain()).shape(call, 1, None)  # type: ignore[arg-type]
+    assert [m.content for m in shaped.messages] == [UNAVAILABLE_NOTE, "now"]
 
 
 async def test_py4_the_shaper_puts_an_older_worker_s_journaled_text_right_before_the_input_and_delegates() -> None:
@@ -179,7 +198,9 @@ async def test_py6_remember_proposes_in_a_granted_scope_only_and_never_asks_appr
     assert list(source.proposed) == [done.data["memories"][0]["memoryId"]]
     source.down = True
     unavailable = await tool.execute(memories=[{"content": "y", "kind": "fact", "scope": "session"}])
-    assert not unavailable.success and "unavailable" in (unavailable.error or "")
+    # Never "kept", and never "not kept" either: the host may have stored it and lost the answer.
+    assert unavailable.data["outcome"] == "incomplete" and unavailable.data["reasons"] == ["check_unavailable"]
+    assert unavailable.data["items"] == [{"content": "y", "kept": None, "reason": "Unconfirmed: memory could not be checked."}]
 
 
 async def test_evalfix_f2_each_fact_in_one_call_is_its_own_memory() -> None:
@@ -303,3 +324,31 @@ def test_the_memory_package_imports_with_pipeshub_blocked() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "isolated"
+
+
+async def test_b3_a_batch_cut_short_by_an_outage_lists_what_was_proposed_and_what_was_not_confirmed() -> None:
+    class _FailsOnSecond(InMemoryMemorySource):
+        calls = 0
+
+        async def propose(self, proposal: MemoryProposal) -> ProposedMemory:
+            type(self).calls += 1
+            if type(self).calls == 2:
+                raise MemoryUnavailable("down")
+            return await super().propose(proposal)
+
+    source = _FailsOnSecond([], write_scopes=("session",))
+    tool = RememberTool(source, ["session"])
+    out = await tool.execute(
+        memories=[
+            {"content": "Meets on Mondays.", "kind": "fact", "scope": "session"},
+            {"content": "Prefers tea.", "kind": "preference", "scope": "session"},
+            {"content": "Token is Bearer abcdefghijkl", "kind": "fact", "scope": "session"},
+        ]
+    )
+    assert out.data["outcome"] == "incomplete" and out.data["reasons"] == ["check_unavailable"]
+    items = out.data["items"]
+    # Proposed, then unconfirmed (it may have been stored), then never sent.
+    assert [("memoryId" in i, i.get("kept", "-")) for i in items] == [(True, "-"), (False, None), (False, False)]
+    assert items[1]["content"] == "Prefers tea."
+    # An item never sent did not reach the secret check: it is masked here, as the normal path masks it.
+    assert "abcdefghijkl" not in items[2]["content"]

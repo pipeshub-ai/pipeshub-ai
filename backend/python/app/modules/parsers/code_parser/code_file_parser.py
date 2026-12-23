@@ -7,6 +7,7 @@ dict because it is stored on every block and used to address them.
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import re
 from typing import TYPE_CHECKING, Any
@@ -34,7 +35,7 @@ from app.modules.parsers.code_parser.lang_config import (
     config_for_language,
     detect_language,
 )
-from app.modules.parsers.code_parser.models import DECLARATION, Relation
+from app.modules.parsers.code_parser.models import DECLARATION, READ, WRITE, Relation
 from app.services.parsing.interface import ParseResult, ParserProvider
 from app.services.resource_governor.kinds import ParseKind
 from app.utils.env_config import env_int
@@ -176,9 +177,11 @@ def parse_code_to_blocks(
     record_name: str,
     file_path: str | None = None,
     language: str | None = None,
+    *,
+    cython_source: bool = False,
 ) -> BlocksContainer | None:
     """``CodeFileParser.parse_to_blocks`` as a function a parse worker can be sent."""
-    return CodeFileParser().parse_to_blocks(content, record_name, file_path, language)
+    return CodeFileParser().parse_to_blocks(content, record_name, file_path, language, cython_source=cython_source)
 
 
 class CodeFileParser:
@@ -204,7 +207,9 @@ class CodeFileParser:
                 extension_config.name if extension_config
                 else file_types.CODE_LANGUAGE_BY_EXTENSION.get((cfg.get("extension") or "").lower().lstrip("."))
             )
-        container = await self.parse_to_blocks_off_loop(content, record_name, file_path, language)
+        # An explicit .pyx/.pxd extension marks Cython even when the name carries none.
+        cython_source = (cfg.get("extension") or "").lower().lstrip(".") in ("pyx", "pxd")
+        container = await self.parse_to_blocks_off_loop(content, record_name, file_path, language, cython_source=cython_source)
         return ParseResult(
             block_container=container or BlocksContainer(),
             provider_used=ParserProvider.DEFAULT,
@@ -217,6 +222,8 @@ class CodeFileParser:
         record_name: str,
         file_path: str | None = None,
         language: str | None = None,
+        *,
+        cython_source: bool = False,
     ) -> BlocksContainer | None:
         """``parse_to_blocks`` without holding the event loop.
 
@@ -225,11 +232,11 @@ class CodeFileParser:
         """
         if parse_pool.should_offload(len(content)):
             return await parse_pool.submit(
-                parse_code_to_blocks, content, record_name, file_path, language,
+                functools.partial(parse_code_to_blocks, cython_source=cython_source), content, record_name, file_path, language,
                 label=file_path or record_name, size=len(content), kind=ParseKind.CODE,
             )
         return await asyncio.to_thread(
-            self.parse_to_blocks, content, record_name, file_path, language
+            self.parse_to_blocks, content, record_name, file_path, language, cython_source=cython_source
         )
 
     def parse_to_blocks(
@@ -238,6 +245,8 @@ class CodeFileParser:
         record_name: str,
         file_path: str | None = None,
         language: str | None = None,
+        *,
+        cython_source: bool = False,
     ) -> BlocksContainer | None:
         """Return blocks, or ``None`` when the file was skipped (oversized, or
         more than ``MAX_BLOCKS_PER_FILE`` definitions).
@@ -250,7 +259,7 @@ class CodeFileParser:
         if not lang:
             return BlocksContainer()
 
-        parsed = parse_code(content, lang)
+        parsed = parse_code(content, lang, cython_source=cython_source or path.lower().endswith((".pyx", ".pxd")))
         if parsed.skipped_reason:
             return None
         if not parsed.symbols:
@@ -466,12 +475,13 @@ class CodeFileParser:
         """Bucket pending facts by owning block; return the file-level ones."""
         buckets: dict[tuple[bool, int] | None, list[dict]] = {}
         seen: dict[tuple[bool, int] | None, set[tuple]] = {}
-        # Functions passed as values get a budget of their own, so they never crowd out a block's calls.
-        kept: dict[tuple[tuple[bool, int] | None, bool], int] = {}
+        # Functions passed as values, and attribute reads/writes, get budgets of their own, so they never crowd out
+        # a block's calls.
+        kept: dict[tuple[tuple[bool, int] | None, bool, bool], int] = {}
         for fact in parsed.pending:
             key = placement.get(fact.from_symbol) if fact.from_symbol is not None else None
             facts = buckets.setdefault(key, [])
-            budget = (key, fact.relation == Relation.INDIRECT_CALL)
+            budget = (key, fact.relation == Relation.INDIRECT_CALL, fact.context in (READ, WRITE))
             if kept.get(budget, 0) >= MAX_FACTS_PER_BLOCK:
                 continue
             fact_dict = fact.to_dict()

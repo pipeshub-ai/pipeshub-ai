@@ -29,6 +29,7 @@ from app.utils.encryption.encryption_service import (
     EncryptionService,
     SecretUnavailable,
 )
+from app.utils.error_class import error_text
 
 dotenv.load_dotenv(dotenv.find_dotenv(usecwd=True))
 
@@ -123,7 +124,7 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
                 except json.JSONDecodeError:
                     return decoded
             except UnicodeDecodeError as e:
-                self.logger.error("Failed to decode bytes: %s", str(e))
+                self.logger.error("Failed to decode bytes: %s", error_text(e))
                 return None
 
         if store_type_str == "redis":

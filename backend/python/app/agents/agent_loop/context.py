@@ -235,6 +235,8 @@ class AgentContext(BaseModel):
     project_tools_selected: bool = False
     timezone: str | None = None
     current_time: str | None = None
+    # The UTC day a durable run was admitted, the same for every attempt of it; None outside one.
+    admitted_on: str | None = None
     # G-52: the person's locale (BCP 47), which sets the answer's language unless they write in another.
     locale: str | None = None
 
@@ -297,6 +299,8 @@ class AgentContext(BaseModel):
     # MCP servers whose sign-in lacked a scope this request, for the reply's sign-in card
     # (`mcp_sign_in.py`).
     mcp_sign_in_needed: list[dict[str, Any]] = Field(default_factory=list)
+    # The agent's MCP servers this reply goes without, as the `notice` parts that say so (`mcp_tool_loader.py`).
+    mcp_unused_notices: list[dict[str, Any]] = Field(default_factory=list)
     # A durable run started in the web app: Node draws the card, so the run has no client name of its own.
     durable_web_app: bool = False
 
@@ -635,6 +639,7 @@ class AgentContext(BaseModel):
             project_tools_selected=bool(state.get("project_tools_selected", False)),
             timezone=state.get("timezone"),
             current_time=state.get("current_time"),
+            admitted_on=state.get("admitted_on"),
             locale=state.get("locale"),
             conversation_id=state.get("conversation_id"),
             durable_run_id=state.get("harness_run_id"),
@@ -871,6 +876,7 @@ class AgentContext(BaseModel):
             "project_tools_selected": self.project_tools_selected,
             "timezone": self.timezone,
             "current_time": self.current_time,
+            "admitted_on": self.admitted_on,
             "locale": self.locale,
             "previous_conversations": self.previous_conversations,
             **get_chat_extension().tool_state_fields(self.extensions),

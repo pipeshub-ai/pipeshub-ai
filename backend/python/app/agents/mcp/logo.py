@@ -20,6 +20,7 @@ from PIL import Image
 from app.agents.constants.mcp_server_constants import get_mcp_logo_path
 from app.agents.mcp.models import MAX_LOGO_UPLOAD_BYTES
 from app.config.configuration_service import delete_config_confirmed
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
@@ -110,7 +111,7 @@ async def load_logo(config_service: ConfigurationService, instance_id: str) -> O
             get_mcp_logo_path(instance_id), default=None, use_cache=False, keep_in_cache=False,
         )
     except Exception as e:
-        logger.warning(f"Could not read the logo of MCP instance {instance_id}: {e}")
+        logger.warning(f"Could not read the logo of MCP instance {instance_id}: {error_text(e)}")
         return None
     data_url = record.get("dataUrl") if isinstance(record, dict) else None
     # Only what `normalize_logo` writes is served, whatever else ends up at the key.
@@ -124,5 +125,5 @@ async def delete_logo(config_service: ConfigurationService, instance_id: str) ->
     try:
         return await delete_config_confirmed(config_service, get_mcp_logo_path(instance_id))
     except Exception as e:
-        logger.warning(f"Could not check the logo of MCP instance {instance_id} was removed: {e}")
+        logger.warning(f"Could not check the logo of MCP instance {instance_id} was removed: {error_text(e)}")
         return False

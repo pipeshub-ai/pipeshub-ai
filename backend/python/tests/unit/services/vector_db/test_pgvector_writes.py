@@ -276,3 +276,16 @@ async def test_a_group_write_mirrors_the_stamp_lists_as_member_kinds_four_and_fi
     seen.clear()
     await writes.write_groups(Tx(), A, 1, {"g": {"connectorIds": ["c"]}}, datetime.now(UTC), allow_empty=True)
     assert {m["kind"] for m in json.loads(seen[2][2])} == {1}              # a write without a stamp leaves kinds 4 and 5 alone
+
+
+def test_halfvec_text_writes_each_value_as_the_column_stores_it() -> None:
+    """Each value is rounded once, to half precision, as the halfvec column stores it."""
+    import numpy as np
+
+    rng = np.random.default_rng(3)
+    as64 = rng.standard_normal(64).tolist()
+    as32 = rng.standard_normal(64).astype(np.float32)
+    assert np.array_equal(np.array(json.loads(writes.halfvec_text(as64)), dtype=np.float16), np.asarray(as64, dtype=np.float16))
+    assert np.array_equal(np.array(json.loads(writes.halfvec_text(as32)), dtype=np.float16), as32.astype(np.float16))
+    assert json.loads(writes.halfvec_text(np.array([1.0, 2.0, 3.0])[::-1])) == [3.0, 2.0, 1.0]     # not C-contiguous
+    assert writes.halfvec_text([]) == "[]"

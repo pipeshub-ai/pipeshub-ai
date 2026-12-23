@@ -31,7 +31,13 @@ const tokens: [string, Record<string, unknown>, boolean][] = [
   ['browser session', {}, false],
 ];
 
-const perId = { markRead, markUnread, archiveNotification, unarchiveNotification, deleteNotification };
+const perId = {
+  markRead: markRead(),
+  markUnread: markUnread(),
+  archiveNotification: archiveNotification(),
+  unarchiveNotification: unarchiveNotification(),
+  deleteNotification,
+};
 
 describe('notification controller: the token-scope filter on every query', () => {
   afterEach(() => sinon.restore());

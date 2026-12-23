@@ -5,6 +5,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import for_org, system
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 
@@ -56,7 +57,7 @@ class KBAppsMigrationService:
         except SecretUnavailable:
             raise
         except Exception as e:
-            self.logger.debug(f"Unable to read migration flag (assuming not done): {e}")
+            self.logger.debug(f"Unable to read migration flag (assuming not done): {error_text(e)}")
             return False
 
     async def _is_agent_knowledge_migration_already_done(self) -> bool:
@@ -66,7 +67,7 @@ class KBAppsMigrationService:
         except SecretUnavailable:
             raise
         except Exception as e:
-            self.logger.debug(f"Unable to read agent-knowledge migration flag (assuming not done): {e}")
+            self.logger.debug(f"Unable to read agent-knowledge migration flag (assuming not done): {error_text(e)}")
             return False
 
     async def _mark_agent_knowledge_migration_done(self, agents_migrated: int) -> None:
@@ -76,10 +77,10 @@ class KBAppsMigrationService:
                     "agents_migrated": agents_migrated,
                     "timestamp": get_epoch_timestamp_in_ms(),
                 })
-            self.logger.info("✅ Agent hub-knowledge migration completion flag set successfully")
+            self.logger.info("Agent hub-knowledge migration completion flag set successfully")
         except Exception as e:
             self.logger.warning(
-                f"⚠️ Failed to set agent-knowledge migration completion flag: {e}. "
+                f"Failed to set agent-knowledge migration completion flag: {error_text(e)}. "
                 "Migration completed but may run again on next startup."
             )
 
@@ -94,10 +95,10 @@ class KBAppsMigrationService:
                     "agents_migrated": result.get("agents_migrated", 0),
                     "timestamp": get_epoch_timestamp_in_ms(),
                 })
-            self.logger.info("✅ KB apps migration completion flag set successfully")
+            self.logger.info("KB apps migration completion flag set successfully")
         except Exception as e:
             self.logger.warning(
-                f"⚠️ Failed to set migration completion flag: {e}. "
+                f"Failed to set migration completion flag: {error_text(e)}. "
                 "Migration completed but may run again on next startup."
             )
 
@@ -117,14 +118,14 @@ class KBAppsMigrationService:
             if user:
                 return user.get("_key") or user.get("id")
         except Exception as e:
-            self.logger.debug(f"get_user_by_user_id lookup failed for {old_created_by}: {e}")
+            self.logger.debug(f"get_user_by_user_id lookup failed for {old_created_by}: {error_text(e)}")
 
         try:
             user = await self.graph_provider.get_document(old_created_by, CollectionNames.USERS.value)
             if user:
                 return old_created_by
         except Exception as e:
-            self.logger.debug(f"get_document(users) lookup failed for {old_created_by}: {e}")
+            self.logger.debug(f"get_document(users) lookup failed for {old_created_by}: {error_text(e)}")
 
         return None
 
@@ -145,7 +146,7 @@ class KBAppsMigrationService:
                 resolved_creator_key = await self._resolve_creator_user_key(kb.get("createdBy"))
                 if resolved_creator_key is None:
                     self.logger.warning(
-                        f"⚠️ Could not resolve creator for legacy KB {kb_key} "
+                        f"Could not resolve creator for legacy KB {kb_key} "
                         f"(createdBy={kb.get('createdBy')!r}); migrating without a userAppRelation edge"
                     )
 
@@ -156,7 +157,7 @@ class KBAppsMigrationService:
                 )
                 if result.get("success"):
                     kbs_migrated += 1
-                    self.logger.info(f"✅ Migrated legacy KB {kb_key} to app")
+                    self.logger.info(f"Migrated legacy KB {kb_key} to app")
                 else:
                     # migrate_legacy_kb_to_app only returns success=False for
                     # genuine failures (transaction errors) — treat as hard failure.
@@ -178,10 +179,10 @@ class KBAppsMigrationService:
             deleted = await self.graph_provider.delete_kb_hub_app(org_id)
             if deleted:
                 hub_apps_deleted += 1
-                self.logger.info(f"✅ Deleted legacy KB hub app for org {org_id}")
+                self.logger.info(f"Deleted legacy KB hub app for org {org_id}")
         elif remaining > 0:
             self.logger.info(
-                f"ℹ️ {remaining} legacy KB(s) still remain for org {org_id}; "
+                f"{remaining} legacy KB(s) still remain for org {org_id}; "
                 "leaving the shared hub app in place"
             )
         # remaining == -1 (count query itself failed) is already logged by the
@@ -225,18 +226,18 @@ class KBAppsMigrationService:
                 agents_migrated_total += migrated
                 if migrated:
                     self.logger.info(
-                        f"✅ Expanded {migrated} agent(s) off the shared KB hub app for org {org_id} "
+                        f"Expanded {migrated} agent(s) off the shared KB hub app for org {org_id} "
                         f"({result.get('knowledge_nodes_created', 0)} knowledge source(s) created)"
                     )
             except Exception as e:
                 any_org_failed = True
-                self.logger.error(f"❌ Agent hub-knowledge expansion failed for org {org_id}: {e}")
+                self.logger.error(f"Agent hub-knowledge expansion failed for org {org_id}: {error_text(e)}")
 
         if mark_done and not any_org_failed:
             await self._mark_agent_knowledge_migration_done(agents_migrated_total)
         elif not mark_done:
             self.logger.info(
-                "ℹ️ Not marking agent hub-knowledge migration complete: KB recordGroup->app "
+                "Not marking agent hub-knowledge migration complete: KB recordGroup->app "
                 "migration had failures this run; will retry both on next startup."
             )
         return agents_migrated_total
@@ -253,7 +254,7 @@ class KBAppsMigrationService:
             with system("kb_apps_migration"):
                 orgs_for_agent_pass = await self.graph_provider.get_all_orgs(active=True)
             agents_migrated_only = await self._migrate_agent_hub_knowledge_all_orgs(orgs_for_agent_pass or [])
-            self.logger.info("✅ KB apps migration already completed - skipping")
+            self.logger.info("KB apps migration already completed - skipping")
             return {
                 "success": True,
                 "orgs_processed": 0,
@@ -272,12 +273,12 @@ class KBAppsMigrationService:
                 orgs = await self.graph_provider.get_all_orgs(active=True)
 
             if not orgs:
-                self.logger.info("✅ No organizations found - marking migration as complete")
+                self.logger.info("No organizations found - marking migration as complete")
                 result = {"success": True, "orgs_processed": 0, "kbs_migrated": 0}
                 await self._mark_migration_done(result)
                 return result
 
-            self.logger.info(f"📋 Found {len(orgs)} organization(s) to process")
+            self.logger.info(f"Found {len(orgs)} organization(s) to process")
 
             orgs_processed = 0
             kbs_migrated = 0
@@ -291,7 +292,7 @@ class KBAppsMigrationService:
                     continue
 
                 try:
-                    self.logger.info(f"🔄 Processing org {org_id}...")
+                    self.logger.info(f"Processing org {org_id}...")
                     with for_org(org_id, job="kb_apps_migration"):
                         org_result = await self._migrate_org(org_id)
 
@@ -300,11 +301,11 @@ class KBAppsMigrationService:
                     kbs_skipped_degenerate += org_result["kbs_skipped_degenerate"]
                     hub_apps_deleted += org_result["hub_apps_deleted"]
                     self.logger.info(
-                        f"✅ Org {org_id} processed: {org_result['kbs_migrated']} KB(s) migrated"
+                        f"Org {org_id} processed: {org_result['kbs_migrated']} KB(s) migrated"
                     )
 
                 except Exception as e:
-                    self.logger.error(f"❌ Error processing org {org_id}: {e}")
+                    self.logger.error(f"Error processing org {org_id}: {error_text(e)}")
                     failed_orgs.append({"org_id": org_id, "error": str(e)})
                     continue
 
@@ -316,19 +317,19 @@ class KBAppsMigrationService:
             self.logger.info("KB Apps Migration Summary")
             self.logger.info("=" * 70)
             self.logger.info(f"Total organizations found: {len(orgs)}")
-            self.logger.info(f"✅ Organizations processed successfully: {orgs_processed}")
-            self.logger.info(f"✅ KBs migrated: {kbs_migrated}")
-            self.logger.info(f"✅ Legacy hub apps deleted: {hub_apps_deleted}")
-            self.logger.info(f"✅ Agents expanded off shared hub app: {agents_migrated}")
+            self.logger.info(f"Organizations processed successfully: {orgs_processed}")
+            self.logger.info(f"KBs migrated: {kbs_migrated}")
+            self.logger.info(f"Legacy hub apps deleted: {hub_apps_deleted}")
+            self.logger.info(f"Agents expanded off shared hub app: {agents_migrated}")
             if kbs_skipped_degenerate:
-                self.logger.warning(f"⚠️ KBs skipped (degenerate data): {kbs_skipped_degenerate}")
+                self.logger.warning(f"KBs skipped (degenerate data): {kbs_skipped_degenerate}")
 
             if failed_orgs:
-                self.logger.warning(f"⚠️ Failed organizations: {len(failed_orgs)}")
+                self.logger.warning(f"Failed organizations: {len(failed_orgs)}")
                 for failed in failed_orgs[:10]:
                     self.logger.warning(f"  - {failed['org_id']}: {failed['error']}")
             else:
-                self.logger.info("✅ No failures - all organizations processed successfully")
+                self.logger.info("No failures - all organizations processed successfully")
 
             self.logger.info("=" * 70)
 
@@ -345,7 +346,7 @@ class KBAppsMigrationService:
 
             if failed_orgs:
                 self.logger.warning(
-                    "⚠️ Not marking KB apps migration complete: %s org(s) failed; will retry on next startup.",
+                    "Not marking KB apps migration complete: %s org(s) failed; will retry on next startup.",
                     len(failed_orgs),
                 )
                 return result

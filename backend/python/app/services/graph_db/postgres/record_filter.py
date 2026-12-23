@@ -9,10 +9,11 @@ from typing import TYPE_CHECKING, Any
 from app.services.graph_db.common.record_filter_indexes import (
     POSTGRES_RECORD_FILTER_INDEXES,
 )
+from app.services.graph_db.common.record_visibility import sql_live_record
 from app.services.graph_db.common.utils import people_param
 from app.services.graph_db.dated_scope import READ_BUDGET_FACTOR
 from app.services.graph_db.interface.graph_db_provider import record_filter_scope
-from app.services.graph_db.postgres.access import ReachOverflow
+from app.services.graph_db.postgres.access import ReachOverflow, app_of_org
 from app.services.graph_db.postgres.base import PgBase, _j
 from app.services.graph_db.postgres.entity_access import _PEOPLE_FILTER, _bound
 from app.services.graph_db.postgres.permissions import (
@@ -70,6 +71,20 @@ _PAGE_IN_SQL = """/* pipeshub:graph.record_filter_page_in */ WITH w AS (SELECT e
 _MATCHING_SQL = """/* pipeshub:graph.record_filter_matching */ SELECT r.id FROM graph.nodes r
     WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'orgId' = $1
       <people>""".replace("<people>", _PEOPLE_FILTER)
+
+# A record wins over a group or app sharing its id.
+_NODE_KIND_ORDER = ("records", "recordGroups", "apps")
+# $1 org, $2 node ids, $3 the collections in order. As on the graph stores: an app is the org's by the shared app rule
+# (``app_of_org``: an app with no orgId only when the org links it); a record or group names its org, or names none and
+# its connector is the org's app.
+_ORG_NODE_KINDS_SQL = """/* pipeshub:graph.org_node_kinds */ SELECT DISTINCT ON (n.id) n.id, n.coll FROM graph.nodes n
+    WHERE n.org_id = $1 AND n.coll = ANY($3::text[]) AND n.id = ANY($2::text[])
+      AND CASE WHEN n.coll = 'apps' THEN <app_n> ELSE (n.doc->>'orgId' = $1 OR (coalesce(n.doc->>'orgId', '') = ''
+        AND EXISTS (SELECT 1 FROM graph.nodes kh_nc WHERE kh_nc.org_id = n.org_id AND kh_nc.coll = 'apps'
+          AND kh_nc.id = n.doc->>'connectorId' AND <app_c>))) END
+      AND <live>
+    ORDER BY n.id, array_position($3::text[], n.coll)""".replace("<live>", sql_live_record("n")).replace(
+    "<app_n>", app_of_org("n", "$1")).replace("<app_c>", app_of_org("kh_nc", "$1"))
 
 # $1 org, $2 vrids, $3 metadata filters, $4 limit, $5-$10 the date rule, $11/$12 the (vrid, id) cursor.
 _COPIES_SQL = """/* pipeshub:graph.record_filter_vrid_copies */ SELECT r.id, r.doc->>'virtualRecordId' AS vrid,
@@ -155,6 +170,16 @@ class RecordFilterMixin(PgBase):
         clause = _j(people_param([spec.as_ref()]))
         rows = await self._q(lambda tx: tx.fetch(_MATCHING_SQL, org, ids, clause), None)
         return {str(r["id"]) for r in rows}
+
+    async def org_node_kinds(self, org_id: str, node_ids: Sequence[str]) -> dict[str, str]:
+        """See ``IGraphDBProvider.org_node_kinds``: the bound org's live records, record groups and apps by key."""
+        org = _bound(org_id)
+        # A NUL byte cannot be in a stored id (text refuses it), so such an id names nothing.
+        ids = sorted({i for i in node_ids if i and "\x00" not in i})
+        if not ids:
+            return {}
+        rows = await self._q(lambda tx: tx.fetch(_ORG_NODE_KINDS_SQL, org, ids, list(_NODE_KIND_ORDER)), None)
+        return {str(r["id"]): str(r["coll"]) for r in rows}
 
     async def record_filter_readable(
         self,

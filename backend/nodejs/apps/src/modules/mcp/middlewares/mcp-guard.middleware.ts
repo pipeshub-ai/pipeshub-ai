@@ -84,6 +84,7 @@ export function mcpRateLimiters(
       message:
         'Too many requests with an invalid or expired token from this address. Try again in a minute.',
       countOnlyFailures: true,
+      countVerifiedCaller: true,
       // A request with no token is the discovery probe every MCP client sends first; only a
       // token that was refused counts.
       isFailure: (req, res) =>

@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 import { toolDisplayName } from '../workspace/mcp-servers/tool-rules';
 import type { ScheduleTool } from './interaction-wording';
 import type { ApprovalStubStatus, MessagePart, ToolApprovalDecision, ToolApprovalDetails } from './types';
+import { appLocale } from '@/lib/utils/app-locale';
 
 const MAX_VALUE_CHARS = 300;
 // How the app's answer to a card starts (Python `TOOL_APPROVAL_RESUME_PREFIX`).
@@ -240,7 +241,7 @@ export function formatEpochArgument(name: string, value: unknown): string | null
   if (!Number.isFinite(n)) return null;
   const ms = n >= EPOCH_MILLIS.min && n < EPOCH_MILLIS.max ? n : n >= EPOCH_SECONDS.min && n < EPOCH_SECONDS.max ? n * 1000 : NaN;
   if (!Number.isFinite(ms)) return null;
-  return new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return new Date(ms).toLocaleString(appLocale(), { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 // A list item that reads the same in a comma list: a person approving a write must see where each
