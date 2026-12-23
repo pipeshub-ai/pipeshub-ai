@@ -84,6 +84,7 @@ Copy this list into the PR description and tick each item, or say why it does no
 - [ ] A deleted, trashed or archived item disappears after the next sync, from the source's own signal where it has one, otherwise from the full-sync cleanup.
 - [ ] A deleted container takes everything under it (`on_record_group_deleted`).
 - [ ] An item moved out of the synced area, or excluded by a narrowed filter, disappears.
+- [ ] An item restored at the source comes back after the next sync, even unchanged. Its record is in the trash, where a lookup by its source id still finds it, so a record that is `in_connector_trash` is written as new (`on_new_records`): a metadata or permission update leaves it there. (`RestoredItemContract` in `backend/python/tests/support/trash_store.py`.)
 - [ ] Records are deleted only on a confirmed signal from the source. A timeout, 5xx, 429 or 403 never deletes anything.
 
 ## 9. Connector lifecycle
