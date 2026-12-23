@@ -1450,7 +1450,7 @@
     "deleteAgent": "एजेंट हटाएं",
     "deleteAgentConfirm": "इस एजेंट को हटाएं?",
     "deleteAgentDescription": "नाम वाला एजेंट",
-    "deleteAgentWarning": "Pipeshub से स्थायी रूप से हटा दिया जाएगा। इसका उपयोग करने वाली चैट अपेक्षित रूप से काम नहीं कर सकतीं।",
+    "deleteAgentWarning": "PipesHub से स्थायी रूप से हटा दिया जाएगा। इसके साथ की सभी चैट भी हटा दी जाएँगी, दूसरे लोगों की चैट भी।",
     "deleteChat": "हटाएं",
     "pin": "पिन करें",
     "unpin": "अनपिन करें",

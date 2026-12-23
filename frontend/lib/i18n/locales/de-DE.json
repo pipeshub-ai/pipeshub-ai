@@ -1447,7 +1447,7 @@
     "deleteAgent": "Agent löschen",
     "deleteAgentConfirm": "Diesen Agent löschen?",
     "deleteAgentDescription": "Der Agent mit dem Namen",
-    "deleteAgentWarning": "wird dauerhaft aus Pipeshub entfernt. Chats, die ihn verwenden, funktionieren möglicherweise nicht mehr wie erwartet.",
+    "deleteAgentWarning": "wird dauerhaft aus PipesHub entfernt. Alle Chats mit ihm werden ebenfalls gelöscht, auch die anderer Personen.",
     "deleteChat": "Löschen",
     "pin": "Anheften",
     "unpin": "Lösen",

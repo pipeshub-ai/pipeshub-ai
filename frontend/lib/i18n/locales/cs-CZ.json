@@ -1289,7 +1289,7 @@
     "deleteAgent": "Smazat agenta",
     "deleteAgentConfirm": "Smazat tohoto agenta?",
     "deleteAgentDescription": "Agent s názvem",
-    "deleteAgentWarning": "bude trvale odstraněn z Pipeshub. Chaty, které ho používají, nemusí nadále fungovat podle očekávání.",
+    "deleteAgentWarning": "bude trvale odstraněn z PipesHub. Smažou se i všechny chaty s ním, také chaty ostatních lidí.",
     "failedToDeleteAgent": "Nepodařilo se smazat agenta",
     "rename": "Přejmenovat",
     "archive": "Archivovat",
