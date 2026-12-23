@@ -39,7 +39,8 @@ STORED = {"records": ["f1", "f2"], "recordGroups": ["g1"]}
 NOT_WIDER = (400, "You can keep, reduce or remove what this agent searches in a source you can't open, not extend it. "
                   "Load the agent again if it has changed.")
 NOT_BACK = (400, "This version searches a source that is gone or that you can't open, so it can't be brought back.")
-NOT_REBOUND = (400, "This agent has a source that is gone or that you can't open, so what it searches as can't be changed. "
+NOT_REBOUND = (400, "Invalid request: This agent has a source that is gone or that you can't open, "
+                    "so what it searches as can't be changed. "
                     "Remove that source and try again.")
 CHANGED = (409, "This agent was changed while you were saving. Reload it to see the change, then save again.")
 
