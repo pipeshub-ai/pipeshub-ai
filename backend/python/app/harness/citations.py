@@ -424,7 +424,7 @@ class CitationJournal:
         self._log.debug(
             "citations.recorded",
             callId=call_id,
-            **{field: len(value) for field, value in data.items() if field != "callId"},
+            **{field: len(value) for field, value in data.items() if field not in ("callId", "asAgent")},
         )
         return cast("dict[str, JsonValue]", data)
 
