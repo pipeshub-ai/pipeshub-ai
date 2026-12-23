@@ -31,6 +31,7 @@ from app.exceptions.graph_db_exceptions import (
 )
 from app.models.entities import shown_weburl
 from app.models.permission import ORG_SHARE_PERMISSION_TYPES
+from app.services.graph_db.common.name_match import file_name_query
 from app.services.graph_db.common.utils import (
     kh_author_edges,
     kh_author_ids,
@@ -916,34 +917,46 @@ class KhListingMixin(PgBase):
         of the pattern whatever its limit. A sample of NAME_SAMPLE rows spread over the keys says how many rows the proof must read (none when at least a quarter of the
         probes land on rows already seen, or fewer than half of the rows are live and match), and the proof reads at most NAME_PROOF_MAX rows by key, live or not, and
         counts the live matches.
-        Either way the page lists the same rows."""
+        A search by a whole file name can also mean the rows named without the ending (``filters_sql``): that name is looked up as well.
+        Either way the page lists the same rows, but one:
+        shortcut: a file name whose part before the ending the index cannot narrow is looked for in the connector's first NAME_PROOF_MAX rows only; upgrade with the
+        ending stored in the row."""
+        file = file_name_query(filters.get("search_query") or "")
         pattern = kgl.name_pattern(filters.get("search_query"))
         if pattern is None or current_or_system().kind == "system" or not 0 < len(app_id) <= 200:      # the function's own argument check
             return None
 
-        async def common(tx: Any) -> bool:  # noqa: ANN401
+        async def common(tx: Any, query: str) -> bool:  # noqa: ANN401
             p = kgl.Params([org, app_sk, NAME_SAMPLE])
-            s = (await indexed_fetch(tx, kgl.name_sample_sql(filters["search_query"], p), *p.values))[0]
+            s = (await indexed_fetch(tx, kgl.name_sample_sql(query, p), *p.values))[0]
             if s["seen"] * 4 < NAME_SAMPLE * 3 or s["hits"] * 2 < s["seen"]:      # a quarter of the probes on rows already seen: keys too gapped to judge by
                 return False
             q = kgl.Params([org, app_sk, min(NAME_PROOF_MAX, 2 * NAME_HITS_MAX * s["seen"] // s["hits"])])
-            return (await indexed_fetch(tx, kgl.name_proof_sql(filters["search_query"], q), *q.values))[0]["hits"] > NAME_HITS_MAX
+            return (await indexed_fetch(tx, kgl.name_proof_sql(query, q), *q.values))[0]["hits"] > NAME_HITS_MAX
 
         async def read(tx: Any) -> list[int] | None:  # noqa: ANN401
-            if await common(tx):
+            if await common(tx, filters["search_query"]):
                 return None
             nodes = await tx.fetch(kgl.NAME_NODES, app_id, pattern, NAME_HITS_MAX + 1)
             if len(nodes) > NAME_HITS_MAX:
                 return None
+            rows: set[int] = set()
+            if file:
+                stem = kgl.name_pattern(file[0])
+                named = await tx.fetch(kgl.NAME_NODES, app_id, stem, NAME_HITS_MAX + 1) if stem and not await common(tx, file[0]) else None
+                if named is not None and len(named) <= NAME_HITS_MAX:
+                    nodes = [*nodes, *named]
+                else:
+                    rows = {r["sk"] for r in await indexed_fetch(tx, kgl.NAME_FILES, org, app_sk, file[0], NAME_PROOF_MAX)}
             keys = {(COLL_CODE[n["coll"]], n["node_id"]) for n in nodes}
             pending = [r["key"] for r in await tx.fetch(kgl.NAME_PENDING, org, app_id, NAME_HITS_MAX + 1)]
             if len(pending) > NAME_HITS_MAX or any(k is None or not PENDING_KEY.match(k) for k in pending):
                 return None
             keys |= {(int(k[0]), k[2:]) for k in pending if k[0] in "23"}
-            if not keys:
-                return []
-            colls, ids = zip(*sorted(keys), strict=True)
-            return [r["sk"] for r in await tx.fetch(kgl.NAME_ROWS, org, list(colls), list(ids))]
+            if keys:
+                colls, ids = zip(*sorted(keys), strict=True)
+                rows |= {r["sk"] for r in await tx.fetch(kgl.NAME_ROWS, org, list(colls), list(ids))}
+            return sorted(rows)
         return await self._kq(read, transaction)
 
     async def _kh_not_ready(self, org: str, start_id: str, *, at_app: bool, access: dict[str, Any], transaction: str | None, include_scope: bool, include_total: bool) -> dict[str, Any]:

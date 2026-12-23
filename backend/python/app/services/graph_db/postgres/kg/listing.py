@@ -11,7 +11,11 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.services.graph_db.common.name_match import _REPLACEMENTS, name_query_key
+from app.services.graph_db.common.name_match import (
+    _REPLACEMENTS,
+    file_name_query,
+    name_query_key,
+)
 from app.services.graph_db.common.utils import (
     KH_DATES_RECORDS_ONLY,
     kh_author_edges,
@@ -194,7 +198,7 @@ def name_sample_sql(query: str, p: Params) -> str:
     return (f"/* pipeshub:kg.listing_name_sample */ SELECT count(DISTINCT r.sk) AS seen, count(DISTINCT r.sk) FILTER (WHERE {LIVE}{filters_sql({'search_query': query}, p)}) AS hits "
             "FROM (SELECT b.lo + (b.hi - b.lo) * g.i / $3 AS at FROM (SELECT min(sk) AS lo, max(sk) AS hi FROM kg.records WHERE org_id = $1 AND app_sk = $2) b "
             "CROSS JOIN generate_series(0, $3 - 1) AS g(i) OFFSET 0) q "
-            "CROSS JOIN LATERAL (SELECT r.sk, r.name_key, r.kind, r.deleted, r.placeholder, r.alien FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND r.sk >= q.at "
+            "CROSS JOIN LATERAL (SELECT r.sk, r.id, r.name_key, r.kind, r.deleted, r.placeholder, r.alien FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND r.sk >= q.at "
             "ORDER BY r.sk LIMIT 1) r")
 
 
@@ -203,7 +207,7 @@ def name_sample_sql(query: str, p: Params) -> str:
 # so the listing would walk anyway.
 def name_proof_sql(query: str, p: Params) -> str:
     return (f"/* pipeshub:kg.listing_name_proof */ SELECT count(*) FILTER (WHERE {LIVE}{filters_sql({'search_query': query}, p)}) AS hits "
-            "FROM (SELECT r.name_key, r.kind, r.deleted, r.placeholder, r.alien FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 ORDER BY r.sk LIMIT $3) r")
+            "FROM (SELECT r.id, r.name_key, r.kind, r.deleted, r.placeholder, r.alien FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 ORDER BY r.sk LIMIT $3) r")
 
 
 # The keys ('code:id') of the connector's nodes whose changes the projection has not taken yet (the capture logs a node under its connector, and under the
@@ -214,6 +218,10 @@ NAME_PENDING = ("/* pipeshub:kg.listing_name_pending */ SELECT e AS key FROM kg.
 # hashed the organisation's rows.
 NAME_ROWS = ("/* pipeshub:kg.listing_name_rows */ SELECT r.sk FROM unnest($2::smallint[], $3::text[]) AS g(coll, id) "
              "CROSS JOIN LATERAL (SELECT r.sk FROM kg.records r WHERE r.org_id = $1 AND r.coll = g.coll AND r.id = g.id OFFSET 0) r")
+# The rows named exactly ``$3`` among the connector's first ``$4`` rows by key (as :func:`name_proof_sql` reads them): the files a search by a whole file name can mean when
+# the name without its ending is too short or too common for the trigram index. The name index is no help: under row security a condition on its prefix is no index condition.
+NAME_FILES = ("/* pipeshub:kg.listing_name_files */ SELECT r.sk FROM (SELECT r.sk, r.name_key FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 ORDER BY r.sk LIMIT $4) r "
+              "WHERE r.name_key = $3")
 # The characters a pattern is made of: those that only themselves and their ASCII capital lowercase to (in Python, which writes name_key, and in any
 # PostgreSQL locale but a Turkish one): a capital I with a dot and the Kelvin sign lowercase to "i" and "k" in Python, so those two are left out.
 _PIECE = re.compile("[0-9a-hjl-z]+")
@@ -240,7 +248,11 @@ def filters_sql(filters: dict[str, Any], p: Params, *, browse: bool = False) -> 
         if " " in key or "σ" in key:       # the listing reads the separators of the name as spaces too, as it does of the query
             for old, new in _REPLACEMENTS:
                 name = f"replace({name}, '{old}', '{new}')"
-        out.append(f"strpos({name}, {p.add(key)}) > 0")
+        named = f"strpos({name}, {p.add(key)}) > 0"
+        if file := file_name_query(q):      # a file's ending is on its node, not in its name: probed by key, for the rows of exactly that name only
+            named = (f"({named} OR (r.name_key = {p.add(file[0])} AND EXISTS (SELECT 1 FROM graph.nodes f WHERE f.org_id = $1 AND f.coll = 'files' AND f.id = r.id "
+                     f"AND starts_with(replace(lower(f.doc->>'extension'), '.', ''), {p.add(file[1])}) OFFSET 0)))")
+        out.append(named)
     if nt := filters.get("node_types"):
         n = p.add(list(nt))
         out.append(f"((r.kind = 2 AND 'recordGroup' = ANY({n}::text[])) OR (r.kind = 3 AND r.folder AND 'folder' = ANY({n}::text[])) OR (r.kind = 3 AND NOT r.folder AND 'record' = ANY({n}::text[])))")

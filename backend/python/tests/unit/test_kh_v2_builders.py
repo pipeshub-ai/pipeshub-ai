@@ -380,6 +380,19 @@ def test_the_search_term_is_matched_literally(
         assert params["kh_norm"] is True, "a spaced term compares names with separators read as spaces"
 
 
+def test_a_whole_file_name_also_matches_the_files_ending_in_both(
+    neo4j: Neo4jProvider, arango: ArangoHTTPProvider
+) -> None:
+    """A record is named without its file's ending; a term with none reads no file."""
+    for name, sigil, build in _builders(neo4j, arango):
+        conditions, params = build(search_query="Report.pdf")
+        text = " ".join(conditions)
+        assert (params["kh_stem"], params["kh_ext"]) == ("report", "pdf"), name
+        assert f"{sigil}kh_stem" in text and f"{sigil}kh_ext" in text, name
+        conditions, params = build(search_query="report")
+        assert "kh_ext" not in params and "extension" not in " ".join(conditions), name
+
+
 def test_only_containers_is_applied_by_both(
     neo4j: Neo4jProvider, arango: ArangoHTTPProvider
 ) -> None:
