@@ -463,7 +463,8 @@
       "shared": "Compartidos"
     },
     "share": {
-      "title": "Compartir artefacto"
+      "title": "Compartir artefacto",
+      "sharedHint": "Solo podrán abrirlo si podemos confirmar que tienen acceso a todo lo que se usó para crearlo."
     },
     "emptyShared": "Aún no se ha compartido nada contigo",
     "emptySharedHint": "Los artefactos que tus compañeros compartan contigo aparecerán aquí.",
@@ -3118,6 +3119,9 @@
         "deleteTypedConfirmBodyLine1": "¿Seguro que desea eliminar {{name}}? Esta acción no se puede deshacer.",
         "deleteTypedConfirmBodyLine2": "Se eliminarán de forma permanente todos los datos asociados a esta aplicación.",
         "deleteTypedConfirmBodyLine3": "Esto incluye credenciales de cliente, tokens y cualquier registro de autorización.",
+        "regenerateTypedConfirmBodyLine1": "¿Seguro que desea generar un nuevo secreto del cliente para {{name}}? Esta acción no se puede deshacer.",
+        "regenerateTypedConfirmBodyLine2": "El secreto actual y todos los tokens de acceso y actualización emitidos para esta aplicación dejarán de funcionar de inmediato. Actualice su aplicación con el nuevo secreto. Es posible que los usuarios deban volver a autorizarla.",
+        "regenerateConfirmAction": "Generar nuevo secreto",
         "revokeTypedConfirmTitle": "Revocar todos los tokens",
         "revokeTypedConfirmBodyLine1": "¿Seguro que desea revocar todos los tokens de {{name}}? Esta acción no se puede deshacer.",
         "revokeTypedConfirmBodyLine2": "Todos los tokens de acceso y actualización emitidos para esta aplicación dejarán de ser válidos de inmediato. Los usuarios deberán volver a autorizar para obtener tokens nuevos.",
@@ -9479,6 +9483,7 @@
       "title": "Recordar cosas sobre mí",
       "description": "Activado: los agentes usan tus recuerdos en tus chats y guardan otros nuevos. Desactivado: no hacen ninguna de las dos cosas. Los recuerdos de abajo se quedan hasta que los elimines.",
       "unavailable": "No se puede leer tu ajuste de memoria en este momento. Inténtalo de nuevo en un momento.",
+      "unknownState": "No se puede comprobar ahora",
       "failed": "No se ha guardado tu ajuste de memoria. Inténtalo de nuevo en un momento."
     },
     "filterLabel": "Mostrar",
@@ -10009,6 +10014,7 @@
       "credentialMissingMcp": "{{item}} no está conectado a tu cuenta, así que esta respuesta no pudo usarlo. Conéctalo en Servidores MCP y vuelve a preguntar.",
       "connectItem": "Conectar {{item}}",
       "signinUnavailable": "Tu cuenta de Claude aún no se puede usar en este servidor, así que esta tarea se ejecutó con la cuenta de tu organización.",
+      "memoryUnavailable": "No se pudo comprobar tu memoria al empezar esta respuesta, así que puede que no tenga en cuenta lo que le dijiste antes.",
       "resumed": "Esta tarea se interrumpió (se reinició un servidor) y continuó desde donde se había detenido.",
       "dryRun": "Esto fue una simulación: nada de esta respuesta se cambió, envió ni eliminó realmente.",
       "verified": "Comprobado: esta respuesta pasó sus comprobaciones.",

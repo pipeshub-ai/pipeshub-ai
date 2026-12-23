@@ -89,7 +89,7 @@ from tests.support.stress_marker import skip_stress_tests  # noqa: E402 - after 
 
 # Loaded before any test module is collected, so module-level sys.modules edits are checked too. Registered only here:
 # importing it directly as well would import it before pytest can rewrite its asserts.
-pytest_plugins = ("tests.support.sys_modules_guard",)
+pytest_plugins = ("tests.support.sys_modules_guard", "tests.support.search_route_guard")
 # Before the optional-package probes below load onnxruntime, whose uploader is native and bypasses NetworkGuard.
 disable_vendor_telemetry()
 
@@ -751,6 +751,16 @@ def logger():
     # "test" is the parent of every test.* logger, so a level left behind here
     # silences them in every later test, and caplog then sees nothing.
     log.setLevel(previous_level)
+
+
+@pytest.fixture(autouse=True)
+def _search_route_is_the_shipped_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``SEARCH_CONTAINER_FILTER`` is read once at import, from the shell that started pytest. Every test starts on the
+    shipped record-scoped route whatever that shell exported, so a developer with the switch on sees the same results as
+    CI; ``container_filter_on`` (requested after this runs) turns the container route on."""
+    module = sys.modules.get("app.modules.retrieval.retrieval_service")
+    if module is not None:
+        monkeypatch.setattr(module, "SEARCH_CONTAINER_FILTER", False)
 
 
 @pytest.fixture

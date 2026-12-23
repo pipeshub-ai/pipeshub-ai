@@ -32,6 +32,18 @@ if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
 
 
+def token_user_id_of(c: Any) -> int | None:
+    """The numeric GitLab id the connector's token signs in as this run, else the one read at start-up.
+
+    A connector stays cached across a sign-in as another account, so the start-up id may name the earlier account;
+    it is kept as it is because the token-id memory records it as a former one.
+    """
+    token_id = getattr(c, "_token_account_id", None)
+    if isinstance(token_id, str) and token_id.isdigit():
+        return int(token_id)
+    return c._gitlab_user_id
+
+
 def _filter_op_val(f: Any) -> str:
     """Lower-cased string value of a Filter's operator."""
     op = f.operator
@@ -673,10 +685,11 @@ class UsersSync:
         python-gitlab SDK constructor coupling.
         """
         c = self.c
-        if not c.creator_email or c._gitlab_user_id is None:
+        token_user_id = token_user_id_of(c)
+        if not c.creator_email or token_user_id is None:
             return None
         return SimpleNamespace(
-            id=c._gitlab_user_id,
+            id=token_user_id,
             username=(c.creator_email.split("@")[0] or "creator"),
             name=c.creator_email,
             public_email=c.creator_email,
@@ -779,8 +792,8 @@ class UsersSync:
             if (
                 not user_email
                 and creator_holds_token
-                and c._gitlab_user_id is not None
-                and member_id == c._gitlab_user_id
+                and token_user_id_of(c) is not None
+                and member_id == token_user_id_of(c)
             ):
                 user_email = c.creator_email
                 self.logger.info(

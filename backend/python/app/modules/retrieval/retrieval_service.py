@@ -2029,6 +2029,10 @@ class RetrievalService:
                 code_vector_scope=code_vector_scope,
             )
             if permission_filter is None:
+                if containers is None and narrowing is not None and accessible_virtual_id_to_record_id:
+                    # The user reads records and the narrowing shares none of them: on the container route this is a search
+                    # that matched nothing, so it answers the same here, not "no documents are available to you".
+                    return empty(NO_RELEVANT_DOCUMENTS_MESSAGE, Status.EMPTY_RESPONSE)
                 return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
             filter, scope_virtual_ids = permission_filter
             if use_containers and self._planner is not None and self.vector_db_service.supports_scope_filter:
@@ -4245,7 +4249,7 @@ class RetrievalService:
 
         # The same query is searched with the same vector for a while (see
         # query_embedding_cache): a remote model's vectors vary slightly per call.
-        cache: QueryEmbeddingCache | None = getattr(self, "_query_embeddings", None)
+        cache: QueryEmbeddingCache[float] | None = getattr(self, "_query_embeddings", None)
         instructed = [instruct_query(dense_embeddings, query) for query in queries]
 
         async def embed(text: str) -> list[float]:

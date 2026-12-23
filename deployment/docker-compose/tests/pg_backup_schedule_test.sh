@@ -287,9 +287,9 @@ push() { # [env assignments...] -> archive-push output; the gap directory says w
 }
 marked() { [ -n "$(ls -A "$gaps" 2>/dev/null)" ] && echo marked || echo none; }
 drop="WARN: dropped WAL file '000000010000000000000001' because archive queue exceeded 4GiB"
-check "archive queue capped at 4GiB by default" "$(push | head -1)" "queue max: 4GiB"
-check "a cap from pgbackrest.env is kept" "$(push PGBACKREST_ARCHIVE_PUSH_QUEUE_MAX=20GiB | head -1)" "queue max: 20GiB"
-check "an empty cap means no cap" "$(push PGBACKREST_ARCHIVE_PUSH_QUEUE_MAX= | head -1)" "queue max: unset"
+check "archive queue capped at 4GiB by default" "$(push | sed -n 1p)" "queue max: 4GiB"
+check "a cap from pgbackrest.env is kept" "$(push PGBACKREST_ARCHIVE_PUSH_QUEUE_MAX=20GiB | sed -n 1p)" "queue max: 20GiB"
+check "an empty cap means no cap" "$(push PGBACKREST_ARCHIVE_PUSH_QUEUE_MAX= | sed -n 1p)" "queue max: unset"
 push >/dev/null
 check "a pushed segment marks no gap" "$(marked)" none
 push STUB_PUSH_OUT="$drop" >/dev/null; rc=$?
@@ -315,7 +315,7 @@ check "a failed push fails the archive_command" "$rc" 82
 # scripts/pg-restore.sh finds the installer's compose files: a stand-in docker prints the COMPOSE_FILE it was given and fails
 mkdir -p "$work/install/scripts"; cp "$here/scripts/pg-restore.sh" "$here/scripts/pipeshub-compose.sh" "$work/install/scripts/"
 printf '#!/bin/sh\necho "docker called" >&2; echo "COMPOSE_FILE=${COMPOSE_FILE:-}" >&2; exit 1\n' > "$work/docker"; chmod +x "$work/docker"
-restore_files() { (cd "$work/install" && env -u COMPOSE_FILE PATH="$work:$PATH" "$@" bash scripts/pg-restore.sh latest 2>&1 | sed -n 's/^COMPOSE_FILE=//p' | head -1); }
+restore_files() { (cd "$work/install" && env -u COMPOSE_FILE PATH="$work:$PATH" "$@" bash scripts/pg-restore.sh latest 2>&1 | sed -n 's/^COMPOSE_FILE=//p' | sed -n 1p); }
 printf 'PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml:docker-compose.postgres-backup.yml\n' > "$work/install/.env"
 check "pg-restore.sh takes the installer's compose files from .env" "$(restore_files)" \
   "docker-compose.yml:docker-compose.postgres-docstore.yml:docker-compose.postgres-backup.yml"

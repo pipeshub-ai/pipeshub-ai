@@ -16,6 +16,7 @@ import {
   SessionBackupRefused,
 } from '../../../../modules/agent-harness/domain/session-backup';
 import { forOrg } from '../../../context/orgContext';
+import { cleanStoredCitation } from '../../conversation/citation-fields';
 import { fill, likeEscape } from '../../pg-util';
 import { inBoundOrg } from '../durable-transaction/bound-org';
 import { PgUnitOfWork, kernelTx } from '../../pg';
@@ -282,8 +283,13 @@ export class PgSessionBackup {
           );
         }
         for (const { table, org } of TABLES) {
-          const found = contents.get(table) ?? [];
-          if (found.length === 0) continue;
+          const archived = contents.get(table) ?? [];
+          if (archived.length === 0) continue;
+          // A citation comes back in as every citation write keeps it (an archive can predate the rules).
+          const found =
+            table === 'conversation.citations'
+              ? archived.map((row) => cleanStoredCitation(row).doc)
+              : archived;
           const { columns, identity } = await writableColumns(k, table);
           const list = columns.map((c) => `"${c}"`).join(', ');
           // The org's keys may already be there (an earlier restore of the same org): never overwrite one.

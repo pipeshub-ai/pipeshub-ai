@@ -469,7 +469,8 @@
       "shared": "共享"
     },
     "share": {
-      "title": "分享产物"
+      "title": "分享产物",
+      "sharedHint": "只有在我们能确认对方有权访问生成此文件所用的全部内容时，对方才能打开它。"
     },
     "emptyShared": "暂无与你共享的内容",
     "emptySharedHint": "队友与你共享的产物会显示在这里。",
@@ -3043,6 +3044,9 @@
         "deleteTypedConfirmBodyLine1": "确定要删除 {{name}} 吗？此操作无法撤销。",
         "deleteTypedConfirmBodyLine2": "与此应用关联的所有数据将被永久删除。",
         "deleteTypedConfirmBodyLine3": "这包括客户端凭据、令牌以及所有授权记录。",
+        "regenerateTypedConfirmBodyLine1": "确定要为 {{name}} 生成新的客户端密钥吗？此操作无法撤销。",
+        "regenerateTypedConfirmBodyLine2": "当前密钥以及为此应用签发的所有访问令牌和刷新令牌将立即失效。请在您的应用中更新为新密钥。用户可能需要重新授权。",
+        "regenerateConfirmAction": "生成新密钥",
         "revokeTypedConfirmTitle": "撤销所有令牌",
         "revokeTypedConfirmBodyLine1": "确定要撤销 {{name}} 的所有令牌吗？此操作无法撤销。",
         "revokeTypedConfirmBodyLine2": "为此应用签发的所有访问令牌和刷新令牌将立即失效。用户需要重新授权才能获取新令牌。",
@@ -9306,6 +9310,7 @@
       "title": "记住关于我的事情",
       "description": "开启：智能体在你的对话中使用你的记忆并保存新的记忆。关闭：两者都不做。下面的记忆会一直保留，直到你删除它们。",
       "unavailable": "暂时无法读取你的记忆设置。请稍后再试。",
+      "unknownState": "暂时无法检查",
       "failed": "你的记忆设置未能保存。请稍后再试。"
     },
     "filterLabel": "显示",
@@ -9826,6 +9831,7 @@
       "credentialMissingMcp": "您的账户尚未连接 {{item}}，因此此回答无法使用它。请在 MCP 服务器中连接后再提问。",
       "connectItem": "连接 {{item}}",
       "signinUnavailable": "此服务器尚无法使用您的 Claude 账号，因此该任务使用了组织的账号。",
+      "memoryUnavailable": "此回答开始时无法检查您的记忆，因此可能遗漏了您之前告诉过它的内容。",
       "resumed": "此任务曾被中断（服务器重启），已从中断处继续。",
       "dryRun": "这是一次试运行：此回答中的任何内容都没有真正被更改、发送或删除。",
       "verified": "已检查：此回答通过了检查。",
