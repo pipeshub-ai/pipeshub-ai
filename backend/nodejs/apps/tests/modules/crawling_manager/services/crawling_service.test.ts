@@ -31,6 +31,10 @@ describe('CrawlingSchedulerService', () => {
     sinon.restore()
   })
 
+  it('listens for the errors of its queue, which BullMQ else prints at every reconnect', () => {
+    expect((service as any).queue.listenerCount('error')).to.equal(1)
+  })
+
   // -------------------------------------------------------------------------
   // constructor
   // -------------------------------------------------------------------------

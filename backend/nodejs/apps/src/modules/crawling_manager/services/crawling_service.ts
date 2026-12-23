@@ -11,6 +11,7 @@ import {
 import { Logger } from '../../../libs/services/logger.service';
 import { getRootId } from '../../../libs/context/request-context';
 import { withCause } from '../../../libs/errors/base.error';
+import { oncePerOutage } from '../../../libs/utils/outage-level';
 import {
   BadRequestError,
   ConflictError,
@@ -137,6 +138,13 @@ export class CrawlingSchedulerService {
     };
 
     this.queue = new Queue('crawling-scheduler', queueOptions);
+    // Without a listener BullMQ prints every failed reconnect to the console.
+    this.queue.on(
+      'error',
+      oncePerOutage((level, error) => {
+        this.logger[level]('Crawling queue error', { error });
+      }),
+    );
     this.logger.info('CrawlingSchedulerService initialized');
   }
 
