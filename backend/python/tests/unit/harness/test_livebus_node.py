@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
 
+from app.harness import livebus_node
 from app.harness.journal_node import NodeJournal
 from app.harness.livebus import RedisLiveBus
 from app.harness.livebus_node import (
@@ -160,7 +162,11 @@ async def test_a_node_that_never_answers_holds_no_publish_and_is_left_alone_for_
 
 
 @pytest.mark.parametrize("down", ["refused", "500"])
-async def test_a_node_that_is_down_loses_frames_only_until_it_is_back(down: str) -> None:
+async def test_a_node_that_is_down_loses_frames_only_until_it_is_back(
+    down: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(livebus_node, "time", SimpleNamespace(monotonic=lambda: now[0]))
     node = _Node()
 
     async def fail(request: httpx.Request) -> httpx.Response:
@@ -169,14 +175,14 @@ async def test_a_node_that_is_down_loses_frames_only_until_it_is_back(down: str)
         return httpx.Response(500)
 
     node.answer = fail
-    bus, _ = await _bus(node, backoff_s=0.05)
+    bus, _ = await _bus(node, backoff_s=60)
     _at_once(bus, frame(n=1))
     await _sent(bus)
     with pytest.raises(ConnectionError):
         await bus.publish(frame(n=2))
     node.answer = None
     node.posts.clear()
-    await asyncio.sleep(0.06)
+    now[0] += 61
     await bus.publish(frame(n=3))
     await _sent(bus)
     assert node.numbers() == [3]

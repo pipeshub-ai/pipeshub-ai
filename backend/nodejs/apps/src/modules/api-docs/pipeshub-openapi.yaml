@@ -97732,8 +97732,8 @@ paths:
       description: >-
         The worker's coalesced answer text (`live`) or command output (`activity`), on an install without a Redis
         server; this process keeps them in memory for the streams it serves. Served only where the claim names the
-        `live_frames` feature. The run and the organization are the attempt token's. A post is taken whole or refused
-        whole; the journal supplies anything that was not taken.
+        `live_frames` feature. The run and the organization are the attempt token's. A malformed post is refused
+        whole. Once the run ended, only its `followups` frames are kept; the journal supplies anything that was not taken.
       security:
         - harnessAttemptToken: []
       parameters:
@@ -97767,7 +97767,7 @@ paths:
                       d: { type: string, maxLength: 524288, description: The frame's data as JSON }
       responses:
         '200':
-          description: How many frames were kept; none once the run ended or its chat was erased
+          description: How many frames were kept; once the run ended only its `followups` frames, none once its chat was erased
           content:
             application/json:
               schema:

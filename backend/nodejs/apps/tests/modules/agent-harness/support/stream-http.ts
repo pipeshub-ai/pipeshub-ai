@@ -137,6 +137,8 @@ export async function startStreamHttp(
       new Promise<void>((resolve) => {
         for (const stub of quiet) stub.restore();
         server.close(() => resolve());
+        // A stream a failed test left open would hold the close.
+        server.closeAllConnections();
       }),
   };
 }
