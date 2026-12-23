@@ -8,7 +8,7 @@ import copy
 import json
 import logging
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
 from logging import Logger
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -139,6 +139,7 @@ from app.modules.agents.capability_summary import (
 )
 from app.modules.agents.knowledge_scope import (
     NO_KB_SELECTED_FILTER,
+    KnowledgeCheck,
     admit_caller_project_collections,
     hide_gone_nodes,
     hide_limited_names,
@@ -1705,7 +1706,7 @@ def _write_hooks(
     async def document_fields(org_key: str, agent_key: str, stored: dict[str, Any] | None) -> dict[str, Any]:
         return await _agent_document_fields(request, services, org_key, agent_key, body, stored, user_key)
 
-    async def checked(check: Callable[..., Awaitable[Any]], *args: object) -> Any:  # noqa: ANN401 - what `check` answers
+    async def checked(check: KnowledgeCheck, *args: object) -> Any:  # noqa: ANN401 - what `check` answers
         # Outside the try: trying again does not help a request with no organization or person.
         user_id, org_id = _get_user_context(request)["userId"], current_org_id()
         try:

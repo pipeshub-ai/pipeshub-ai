@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -517,6 +518,10 @@ async def keep_hidden_titles(
         chosen = [i for key in ("recordGroups", "records") for i in filters.get(key) or [] if isinstance(i, str)]
         nodes += [dict(titles[i]) for i in dict.fromkeys(chosen) if i in titles and i not in present]
         incoming[cid]["filters"] = {**filters, "nodes": nodes}
+
+
+# One of the checks below: a graph, what it is asked about, then who asks.
+KnowledgeCheck = Callable[..., Awaitable[Any]]
 
 
 async def sources_not_open_to(
