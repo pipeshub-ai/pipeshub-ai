@@ -387,7 +387,7 @@ class DeleteMixin(PgBase):
     async def _refuse_without_delete_role(self, record_id: str, record: dict, user_id: str, transaction: str | None) -> dict | None:
         """A refusal unless the user holds a deleting role on the record (granted to them or to a source account they are linked to in the record's connector, or to
         a group, role or team that still exists and that either holds a USER permission on, as the access check reads membership); a role that cannot be read refuses."""
-        user = await self.get_user_by_user_id(user_id, org_id=current_org_id())
+        user = await self.get_user_by_user_id(user_id, org_id=current_org_id(), transaction=transaction)
         if not user:
             return {"success": False, "code": 404, "reason": f"User not found: {user_id}"}
         user_key = user.get("id") or user.get("_key")
@@ -447,7 +447,7 @@ class DeleteMixin(PgBase):
                         "code": 404,
                         "reason": f"Knowledge base context not found for record {record_id}",
                     }
-                user = await self.get_user_by_user_id(user_id, org_id=org_id)
+                user = await self.get_user_by_user_id(user_id, org_id=org_id, transaction=transaction)
                 if not user:
                     return {
                         "success": False,
@@ -502,7 +502,7 @@ class DeleteMixin(PgBase):
             if soft_delete:
                 deleted_by = None
                 if DeleteSource(delete_source) is DeleteSource.USER:
-                    deleter = await self.get_user_by_user_id(user_id, org_id=org_id) or {}
+                    deleter = await self.get_user_by_user_id(user_id, org_id=org_id, transaction=transaction) or {}
                     deleted_by = deleter.get("id") or deleter.get("_key")
                 # What the hard delete removes: the record and its direct attachments, as on
                 # ArangoDB. One statement marks them all with one batch, so a restore of the
@@ -534,7 +534,7 @@ class DeleteMixin(PgBase):
             attachment_ids, attachment_payloads = await self._attachments_to_delete(
                 record_id, org_id, transaction
             )
-            taxonomy_refs = await deleted_record_taxonomy_refs(self, [record], self.logger)
+            taxonomy_refs = await deleted_record_taxonomy_refs(self, [record], self.logger, transaction=transaction)
 
             # Create event payload for router to publish
             event_data = None
@@ -624,7 +624,7 @@ class DeleteMixin(PgBase):
                 visibility=RecordVisibility.LIVE if soft_delete else RecordVisibility.ALL,
             )
             if not record:
-                self.logger.warning(f"⚠️ Record {external_id} not found for connector {connector_id}")
+                self.logger.warning(f"Record {external_id} not found for connector {connector_id}")
                 return None
 
             if soft_delete:

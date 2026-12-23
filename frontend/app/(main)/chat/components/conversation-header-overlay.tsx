@@ -32,7 +32,8 @@ export function ConversationHeaderOverlay({ shareGroup, panelToggle, backgroundA
       style={{
         position: 'absolute',
         top: 0,
-        right: 16,
+        // 8px from the right edge, the same as the 24px buttons' 8px from the top of the 40px bar.
+        right: 8,
         height: isMobile ? CHAT_TOP_BAR_PHONE_HEIGHT : CHAT_TOP_BAR_HEIGHT,
         zIndex: 20,
       }}

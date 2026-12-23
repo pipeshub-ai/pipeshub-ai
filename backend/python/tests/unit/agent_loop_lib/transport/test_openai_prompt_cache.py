@@ -67,6 +67,13 @@ def _anthropic_rejection() -> Exception:
                                      response=response, body=None)
 
 
+@pytest.fixture(autouse=True)
+def _sdk_chat_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests stand in for `chat.completions.create`, so a Chat stream takes the SDK's path here; the raw path
+    that a real client takes has its own tests (`test_openai_raw_chat_stream.py`)."""
+    monkeypatch.setattr(OpenAITransport, "_open_chat_stream", lambda _self, _kwargs: None)
+
+
 def _transport(**kwargs: Any) -> OpenAITransport:  # noqa: ANN401
     return OpenAITransport(api_key="sk-test", model="gpt-5.4", **kwargs)
 

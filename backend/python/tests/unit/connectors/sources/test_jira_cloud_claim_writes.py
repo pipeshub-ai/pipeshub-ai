@@ -165,15 +165,17 @@ async def test_without_claims_an_issue_with_no_dependents_takes_the_time_of_its_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("claims", [True, False])
+@pytest.mark.parametrize("stored_values", [{"conn-1/customfield_1": "a"}, None])
 async def test_a_reindex_in_claims_mode_leaves_the_issue_changed_for_the_sync_that_writes_its_claims(
-        monkeypatch: pytest.MonkeyPatch, claims: bool) -> None:
-    """A reindex writes no claims: storing its read's time would make them stale and the next sync skip the issue."""
+        monkeypatch: pytest.MonkeyPatch, claims: bool, stored_values: dict[str, Any] | None) -> None:
+    """A reindex writes no claims: storing its read's time would make them stale and the next sync skip the issue. That
+    holds when no claim write has landed yet (no stored map): the next sync must still read it and write them."""
     monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", claims)
     connector = rc._connector()
     rc._stored_below(connector, {})
     rc._reindexable(connector, rc._issue([]))
-    stored = rc._stored_issue().model_copy(update={"source_attributes": {"conn-1/customfield_1": "a"}})
+    stored = rc._stored_issue().model_copy(update={"source_attributes": stored_values})
     result = await connector._check_and_fetch_updated_issue(stored, {})
     assert result is not None
     assert result[0].source_updated_at == (1 if claims else READ_AT)

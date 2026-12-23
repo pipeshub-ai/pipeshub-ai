@@ -9,13 +9,16 @@ Writes are idempotent (the result depends only on the saved config), so two
 replicas running this at once save the same result.
 """
 
+import copy
 from typing import Any
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_jobs import for_each_org
+from app.migrations.guarded_save import save_if_unchanged
 from app.services.graph_db.common.utils import org_id_from_app_edge
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.utils.error_class import error_text
 
 MIGRATION_FLAG_KEY = "/migrations/s3_created_date_filter_v1"
 CONNECTOR_TYPES = ("S3", "MinIO")
@@ -66,13 +69,15 @@ async def _migrate_connector(config_service: ConfigurationService, connector_id:
     """Migrate one connector's saved filters; True when it changed them."""
     path = f"/services/connectors/{connector_id}/config"
     config = await config_service.get_config(path, use_cache=False, raise_on_error=True)
+    before = copy.deepcopy(config)
     filters = config.get("filters") if isinstance(config, dict) else None
     sync = filters.get("sync") if isinstance(filters, dict) else None
     values = sync.get("values") if isinstance(sync, dict) else None
     if not isinstance(values, dict) or not merge_created_into_modified(values, connector_id, logger):
         return False
-    if not await config_service.set_config(path, config):
-        raise RuntimeError(f"could not save {path}")
+    if not await save_if_unchanged(config_service, path, before, config):
+        # Saved by someone else meanwhile: not overwritten; the record is redone on the next start.
+        return False
     logger.info(f"S3 created date filter migration: moved connector {connector_id}'s created filter into modified")
     return True
 
@@ -87,7 +92,9 @@ async def run_s3_created_date_filter_migration(
         if isinstance(flag, dict) and flag.get("done") is True:
             return {"success": True, "skipped": True, "migrated": 0}
     except Exception as e:
-        logger.debug(f"Unable to read the S3 created date filter migration flag (assuming not done): {e}")
+        # An unreadable flag is not "not done": re-running over data a later change may have touched is the worse failure.
+        logger.error(f"S3 created date filter migration skipped: its completion flag could not be read ({type(e).__name__})")
+        return {"success": False, "skipped": True, "migrated": 0}
 
     migrated = failures = 0
 
@@ -99,7 +106,7 @@ async def run_s3_created_date_filter_migration(
                     CollectionNames.APPS.value, {"type": connector_type}, raise_on_error=True
                 )
             except Exception as e:
-                logger.error(f"S3 created date filter migration: could not list the {connector_type} connectors: {e}")
+                logger.error(f"S3 created date filter migration: could not list the {connector_type} connectors: {error_text(e)}")
                 failures += 1
                 continue
             for app in apps:
@@ -118,7 +125,7 @@ async def run_s3_created_date_filter_migration(
                     migrated += await _migrate_connector(config_service, connector_id, logger)
                 except Exception as e:
                     failures += 1
-                    logger.error(f"S3 created date filter migration: connector {connector_id} failed: {e}")
+                    logger.error(f"S3 created date filter migration: connector {connector_id} failed: {error_text(e)}")
 
     try:
         failed_orgs = await for_each_org(
@@ -127,9 +134,9 @@ async def run_s3_created_date_filter_migration(
         failures += len(failed_orgs)
     except Exception as e:
         failures += 1
-        logger.error(f"S3 created date filter migration: could not list the organizations: {e}")
+        logger.error(f"S3 created date filter migration: could not list the organizations: {error_text(e)}")
 
     # Left unset after a failure so the next start retries; migrated connectors have no created filter then.
-    if not failures and not await config_service.set_config(MIGRATION_FLAG_KEY, {"done": True, "migrated": migrated}):
+    if not failures and not await config_service.update_config(MIGRATION_FLAG_KEY, lambda _current: {"done": True, "migrated": migrated}):
         logger.warning("S3 created date filter migration finished but its completion flag was not saved")
     return {"success": not failures, "skipped": False, "migrated": migrated, "failures": failures}

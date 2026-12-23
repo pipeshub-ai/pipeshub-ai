@@ -1,6 +1,6 @@
 /**
- * A group chat's answer row (the design's AnswerToolbar): Sources, Copy, Reply, Fork and Share, then ⋯ with Read aloud,
- * Regenerate, Like and Dislike. A like or dislike you set stays on the row.
+ * Every answer's row (the design's AnswerToolbar): Sources, Copy, a group chat's Reply, Fork, a group chat's Share, then
+ * ⋯ with Read aloud, Regenerate, Like and Dislike. A like or dislike you set stays on the row.
  */
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -145,9 +145,16 @@ describe("a group chat's answer row", () => {
     expect(document.activeElement).toBe(screen.getByTestId('answer-more'));
   });
 
-  it('a 1:1 chat keeps its own row: Like, Dislike, Copy, Fork, Regenerate and Read aloud, no ⋯', () => {
-    show({ room: undefined });
-    expect(row()).toEqual(['chat.like', 'chat.dislike', 'chat.copy', 'chat.fork', 'chat.regenerate', 'chat.readAloud']);
-    expect(screen.queryByTestId('answer-more')).toBeNull();
+  it('a 1:1 chat has the same row less Reply and Share: Sources, Copy, Fork, then ⋯ with the rest', () => {
+    show({ room: undefined, leadingActions: <button type="button">Sources</button> });
+    expect(row()).toEqual(['Sources', 'chat.copy', 'chat.fork', 'common.moreOptions']);
+    expect(menu()).toEqual(['chat.readAloud', 'chat.regenerate', 'chat.like', 'chat.dislike']);
+  });
+
+  it('a 1:1 chat keeps a rating you set on the row too, and offers the other one in ⋯', () => {
+    show({ room: undefined, feedbackInfo: { value: 'dislike' } });
+    expect(row()).toEqual(['chat.copy', 'chat.fork', 'chat.dislike', 'common.moreOptions']);
+    expect(screen.getByLabelText('chat.dislike').getAttribute('aria-pressed')).toBe('true');
+    expect(menu()).toEqual(['chat.readAloud', 'chat.regenerate', 'chat.like']);
   });
 });

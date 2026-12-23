@@ -32,6 +32,12 @@ describe('All Records listing refusals', () => {
     expect([quiet(error(422)), quiet(error(503)), quiet(error(500))]).toEqual([true, true, false]);
   });
 
+  it.each([{}, { quietRefusals: true }])('a 404 is told by the page, in its own words (%o)', async (options) => {
+    await KnowledgeHubApi.loadFolderData('app', 'a1', {}, options);
+    const quiet = suppress();
+    expect([quiet(error(404)), quiet(error(500))]).toEqual([true, false]);
+  });
+
   it('does not ask a 503 again itself: the table counts it down on screen', async () => {
     get.mockReset();
     get.mockRejectedValue(error(503));

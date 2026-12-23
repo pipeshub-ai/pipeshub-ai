@@ -31,6 +31,7 @@ from app.core.db import ConnectionLost, DbError, DbTimeout, LockTimeout, PoolTim
 from app.core.org_context import spawn_in_request
 from app.services.vector_db.errors import EXACT_BUSY, ExactSearchRefused
 from app.services.vector_db.pgvector.errors import PgVectorError
+from app.services.vector_db.pgvector.tuning import POOL_WAIT_MS
 
 if TYPE_CHECKING:
     from app.core.db import KernelDB, Tx
@@ -302,6 +303,11 @@ async def vector_index_settings(tx: Tx, t: Tuning, r: int) -> None:
         str(min(r, t.ef_cap)), str(max(200_000, 2 * r)), f"{mb}MB", str(mult))
 
 
+def _starts_with(q: Query, p: Plan, t: Tuning) -> dict[str, str] | None:
+    """The settings of an exact read's unit, sent with its BEGIN, so they cost no round trip of their own."""
+    return None if q.anti or p.tier in (Tier.H, Tier.H_DEEP) else {"work_mem": f"{t.scan_work_mem_mb}MB"}
+
+
 async def _run(tx: Tx, q: Query, p: Plan, t: Tuning) -> list[tuple[int, str]]:
     if p.slot is not None:
         await admit(tx, p.slot, _slots(t, p.slot), t.admission_wait_ms)
@@ -309,7 +315,7 @@ async def _run(tx: Tx, q: Query, p: Plan, t: Tuning) -> list[tuple[int, str]]:
         await vector_index_settings(tx, t, p.r)
         rows = await tx.fetch(index_sql(q), *q.args(q.leg, p.r))
     else:
-        if not q.anti:          # the query class sets no work_mem; the hashed set of tombstones must fit it
+        if not q.anti and tx.settings is None:          # not sent with BEGIN (_starts_with); the query class sets no work_mem; the hashed set of tombstones must fit it
             await tx.fetchval("/* pipeshub:pgvector.exact_memory */ SELECT set_config('work_mem', $1, true)", f"{t.scan_work_mem_mb}MB")
         rows = await tx.fetch(exact_sql(q), *q.args(q.leg))
     return [(r["point_sk"], str(r["point_id"])) for r in rows]
@@ -372,7 +378,8 @@ class Sizer:
         if len(self._counts) > 4096:
             self._counts.clear()
         try:
-            leaf_row, n, capped, tomb = await self._db.run(read, custom_plan=True, timeout_ms=self._t.e0_timeout_ms * 3)
+            leaf_row, n, capped, tomb = await self._db.run(read, custom_plan=True, timeout_ms=self._t.e0_timeout_ms * 3,
+                                                                pool_wait_ms=POOL_WAIT_MS)
         except (PoolTimeout, LockTimeout):
             raise                       # busy, not big: nothing is learnt about the filter
         except DbTimeout:
@@ -470,7 +477,8 @@ async def search(db: KernelDB, sizer: Sizer, q: Query, t: Tuning, *, bq_ok: bool
     platform_events.emit("vector_search.leg.served", tier=plan.tier.value, leg_size=q.leg)
     narrow = sz.n_hat <= t.n_e0 and not sz.capped
     try:
-        rows = await db.run(lambda tx: _run(tx, q, plan, t), timeout_ms=plan.timeout_ms, custom_plan=True)
+        rows = await db.run(lambda tx: _run(tx, q, plan, t), timeout_ms=plan.timeout_ms, pool_wait_ms=POOL_WAIT_MS, custom_plan=True,
+                            settings=_starts_with(q, plan, t))
         if sz.assumed and len(rows) < q.leg:
             # An index answer short of the leg means few rows pass the filter: the count was slow for another reason (many admitted
             # groups holding few points). The exact path by groups reads just those candidates.
@@ -501,7 +509,8 @@ async def _degrade(db: KernelDB, q: Query, t: Tuning, plan: Plan, sz: Sizing, re
     platform_events.emit("vector_search.leg.degraded", reason=reason, tier=plan.tier.value, leg_size=q.leg)
     logger.warning("dense leg degraded (%s) in tier %s: answering from at most %d of the newest candidates", reason, plan.tier.value, t.degraded_rows)
     try:
-        rows = await db.run(lambda tx: _bounded(tx, q, t, narrow=narrow), timeout_ms=t.degraded_timeout_ms, custom_plan=True)
+        rows = await db.run(lambda tx: _bounded(tx, q, t, narrow=narrow), timeout_ms=t.degraded_timeout_ms, pool_wait_ms=POOL_WAIT_MS,
+                            custom_plan=True)
         return Leg(rows, plan, reason)
     except ConnectionLost:
         raise
