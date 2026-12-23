@@ -215,11 +215,18 @@ async def test_a_chat_of_another_organization_opens_nothing_here(chats: SharedCh
     assert {asked["orgId"] for asked in chats.asked} == {ORG}
 
 
-async def test_an_installed_access_that_ignores_grants_is_not_asked_twice(
+async def test_where_edges_grant_no_chat_content_a_chats_grant_opens_nothing_and_no_chat_is_asked(
     chats: SharedChats, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(shared_chat_files, "get_chat_content_access", lambda: MagicMock(graph_grants_chat_content=False))
-    assert await _opens(_provider(SHARED))  # its callers leave chat files to that access
+    chats.opens = {(ORG, "u-carol", FILE)}
+    provider = _provider(SHARED)
+    assert not await _opens(provider)
+    assert await provider.filter_accessible_record_ids([FILE], "u-carol", ORG) == set()
+    # The owner, and a person it was shared with directly, still open it.
+    assert await _opens(provider, user_key=BOB)
+    direct = [_edge(BOB, "OWNER"), reader_edge(CAROL, FILE, direct=True, chat=False, now=1)]
+    assert await _opens(_provider({FILE: direct}))
     assert chats.asked == []
 
 

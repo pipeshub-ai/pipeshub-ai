@@ -56,12 +56,14 @@ async def without_closed_chat_files(
     """The access check's ``rows`` without the files of chats the user can no longer open, and the ids left out
     undecided."""
     files = [str(row["id"]) for row in rows if row.get(CHAT_FILE)]
-    # Where graph edges grant no chat content, the installed access decides these files instead of the check.
-    if not files or not get_chat_content_access().graph_grants_chat_content:
+    if not files:
         return rows, frozenset()
     # Without the user's key no one can say whose grant opened a file.
     if not user_key:
         closed, undecided = set(files), set[str]()
+    elif not get_chat_content_access().graph_grants_chat_content:
+        # A chat's grant counts for nothing there: its callers ask the installed access about these files.
+        closed, undecided = set(await _held_through_a_chat(graph, user_key, files, transaction)), set[str]()
     else:
         closed, undecided = await closed_chat_files(graph, user_key, org_id, files, transaction)
     return [row for row in rows if row["id"] not in closed], frozenset(undecided)
@@ -84,14 +86,11 @@ async def closed_chat_files(
     return found
 
 
-async def _closed(
-    graph: IGraphDBProvider, user_key: str, org_id: str, record_ids: list[str], transaction: str | None,
-) -> ClosedChatFiles:
+async def _held_through_a_chat(
+    graph: IGraphDBProvider, user_key: str, record_ids: list[str], transaction: str | None,
+) -> dict[str, str | None]:
+    """Of ``record_ids``, those the user's own grant on is a chat's, each with its owner's key."""
     from app.services.artifact_registry.access import is_direct_share
-    from app.services.chat_attachments.uploads import (
-        UPLOADER_USER_FIELD,
-        recorded_uploader,
-    )
 
     def edges_of(record_id: str) -> Awaitable[list[dict[str, Any]]]:
         return graph.get_edges_to_node(
@@ -106,6 +105,18 @@ async def _closed(
         own = by_user.get(user_key)
         if own and own.get("role") == "READER" and not is_direct_share(own):
             owners[record_id] = next((key for key, edge in by_user.items() if edge.get("role") == "OWNER"), None)
+    return owners
+
+
+async def _closed(
+    graph: IGraphDBProvider, user_key: str, org_id: str, record_ids: list[str], transaction: str | None,
+) -> ClosedChatFiles:
+    from app.services.chat_attachments.uploads import (
+        UPLOADER_USER_FIELD,
+        recorded_uploader,
+    )
+
+    owners = await _held_through_a_chat(graph, user_key, record_ids, transaction)
     if not owners:
         return ClosedChatFiles(set(), set())
 
