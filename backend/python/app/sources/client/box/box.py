@@ -20,7 +20,10 @@ try:
     from box_sdk_gen import BoxClient as BoxSDKClient  # type: ignore
     from box_sdk_gen import BoxDeveloperTokenAuth, BoxJWTAuth, BoxOAuth  # type: ignore
     from box_sdk_gen import CCGConfig as BoxSDKCCGConfig
+    from box_sdk_gen import OAuthConfig as BoxSDKOAuthConfig  # type: ignore
     from box_sdk_gen.box.errors import BoxAPIError
+    from box_sdk_gen.box.token_storage import InMemoryTokenStorage
+    from box_sdk_gen.networking.auth import Authentication
     from box_sdk_gen.networking.box_network_client import BoxNetworkClient
     from box_sdk_gen.networking.fetch_options import FetchOptions
     from box_sdk_gen.networking.fetch_response import FetchResponse
@@ -255,7 +258,23 @@ class BoxCallRetryStrategy(RetryStrategy):
         return (2 ** attempt_number) * random.uniform(0.5, 1.5)
 
 
-def box_network_session(pool_size: int = DEFAULT_POOL_SIZE, read_only: ReadOnlyGuard | None = None) -> NetworkSession:
+class StoredTokenRetryStrategy(BoxCallRetryStrategy):
+    """BoxCallRetryStrategy without the retry of a rejected token: a 401 goes straight back to the caller.
+
+    For a client whose token PipesHub renews (``StoredTokenAuth``): renewing is the caller's job, under the
+    connector's refresh lock, so the SDK never spends a refresh token Box rotates on every use.
+    """
+
+    def should_retry(self, fetch_options: FetchOptions, fetch_response: FetchResponse, attempt_number: int) -> bool:
+        if fetch_response.status == 401:
+            return False
+        return super().should_retry(fetch_options, fetch_response, attempt_number)
+
+
+def box_network_session(
+    pool_size: int = DEFAULT_POOL_SIZE, retry_strategy: Optional[RetryStrategy] = None,
+    read_only: ReadOnlyGuard | None = None,
+) -> NetworkSession:
     """One HTTP connection pool, explicit timeouts and BoxCallRetryStrategy, for a client and every view of it. With
     ``read_only``, every request it sends, the token exchange included, passes that guard (raw SDK calls too)."""
     http = requests.Session()
@@ -268,7 +287,7 @@ def box_network_session(pool_size: int = DEFAULT_POOL_SIZE, read_only: ReadOnlyG
         http.mount("http://", read_only.requests_adapter())
     return NetworkSession(
         network_client=BoxNetworkClient(requests_session=http),
-        retry_strategy=BoxCallRetryStrategy(),
+        retry_strategy=retry_strategy or BoxCallRetryStrategy(),
         timeout_config=TimeoutConfig(connection_timeout_ms=CONNECT_TIMEOUT_MS, read_timeout_ms=READ_TIMEOUT_MS),
     )
 
@@ -281,8 +300,8 @@ class _SessionOwner:
     # Set before create_client() by a caller that only reads (the Box connector): see box_network_session.
     read_only: Optional[ReadOnlyGuard] = None
 
-    def _new_network_session(self) -> NetworkSession:
-        self.network_session = box_network_session(self.pool_size, self.read_only)
+    def _new_network_session(self, retry_strategy: Optional[RetryStrategy] = None) -> NetworkSession:
+        self.network_session = box_network_session(self.pool_size, retry_strategy, self.read_only)
         return self.network_session
 
     def close(self) -> None:
@@ -290,6 +309,84 @@ class _SessionOwner:
         session, self.network_session = self.network_session, None
         if session is not None:
             session.network_client.requests_session.close()
+
+
+def _box_oauth(client_id: str, client_secret: str, access_token: Optional[str], refresh_token: Optional[str]) -> BoxOAuth:
+    """The SDK's OAuth auth holding a token pair: BoxOAuth takes an OAuthConfig, and the pair goes in its storage."""
+    token = AccessToken(access_token=access_token, refresh_token=refresh_token, token_type="bearer")
+    return BoxOAuth(config=BoxSDKOAuthConfig(
+        client_id=client_id, client_secret=client_secret, token_storage=InMemoryTokenStorage(token),
+    ))
+
+
+class StoredTokenAuth(Authentication):
+    """Sends the access token PipesHub stored for the connector, and never asks Box for another.
+
+    Box refresh tokens are single use and rotate on every refresh. Two refreshers of one connector (the SDK in one
+    thread, the platform's refresher in another, or another process) would each spend the same token, and the loser
+    would sign the connector out. So the platform's refresher is the only one: a 401 reaches the caller
+    (``StoredTokenRetryStrategy``), which renews through it and installs the new token with ``set_access_token``.
+    ``refresh_token`` is what the SDK calls to re-authenticate after a dropped connection: it hands back the token held.
+    """
+
+    def __init__(self, access_token: str) -> None:
+        super().__init__()
+        self._token = AccessToken(access_token=access_token, token_type="bearer")
+
+    @property
+    def access_token(self) -> Optional[str]:
+        return self._token.access_token
+
+    def set_access_token(self, access_token: str) -> None:
+        self._token = AccessToken(access_token=access_token, token_type="bearer")
+
+    def retrieve_token(self, *, network_session: Optional[NetworkSession] = None) -> AccessToken:
+        return self._token
+
+    def refresh_token(self, *, network_session: Optional[NetworkSession] = None) -> AccessToken:
+        return self._token
+
+    def retrieve_authorization_header(self, *, network_session: Optional[NetworkSession] = None) -> str:
+        return f"Bearer {self._token.access_token}"
+
+    def revoke_token(self, *, network_session: Optional[NetworkSession] = None) -> None:
+        raise NotImplementedError("A stored token is revoked by signing the connector out")
+
+    def downscope_token(
+        self,
+        scopes: list[str],
+        *,
+        resource: Optional[str] = None,
+        shared_link: Optional[str] = None,
+        network_session: Optional[NetworkSession] = None,
+    ) -> AccessToken:
+        raise NotImplementedError("A stored token is not downscoped")
+
+
+class BoxRESTClientWithStoredToken(_SessionOwner):
+    """Box client for a user's OAuth sign-in whose tokens PipesHub stores and renews (``StoredTokenAuth``)."""
+
+    def __init__(self, access_token: str, pool_size: int = DEFAULT_POOL_SIZE) -> None:
+        self.auth = StoredTokenAuth(access_token)
+        self.pool_size = pool_size
+        self.box_client = None
+
+    async def create_client(self) -> BoxSDKClient:  # type: ignore[valid-type]
+        network_session = self._new_network_session(StoredTokenRetryStrategy())
+        self.box_client = BoxSDKClient(auth=self.auth, network_session=network_session)
+        return self.box_client
+
+    def get_box_client(self) -> BoxSDKClient:  # type: ignore[valid-type]
+        if self.box_client is None:
+            raise RuntimeError("Client not initialized. Call create_client() first.")
+        return self.box_client
+
+    def get_access_token(self) -> Optional[str]:
+        return self.auth.access_token
+
+    def set_access_token(self, access_token: str) -> None:
+        """Send ``access_token`` from the next request on, in every thread that calls through this client."""
+        self.auth.set_access_token(access_token)
 
 
 class BoxRESTClientViaToken(_SessionOwner):
@@ -362,6 +459,11 @@ class BoxRESTClientWithOAuth2(_SessionOwner):
     """
     Box client via OAuth2 (for user apps).
 
+    Not for a token PipesHub stores. The SDK refreshes this client's token by itself (on a 401, and on a dropped
+    connection) and keeps the new pair only in memory. Box refresh tokens are single use, so the stored refresh token
+    is then spent and the next process to use it is signed out. For a stored sign-in use ``BoxStoredTokenConfig``,
+    whose token only the platform's refresher renews. This client is for short-lived or developer use.
+
     Args:
         client_id: Box app client ID
         client_secret: Box app client secret
@@ -383,12 +485,7 @@ class BoxRESTClientWithOAuth2(_SessionOwner):
 
     async def create_client(self) -> BoxSDKClient:  # type: ignore[valid-type]
         """Create Box client using OAuth2."""
-        auth = BoxOAuth(
-            client_id=self.client_id,
-            client_secret=self.client_secret,
-            access_token=self.access_token,
-            refresh_token=self.refresh_token,
-        )
+        auth = _box_oauth(self.client_id, self.client_secret, self.access_token, self.refresh_token)
         self.box_client = BoxSDKClient(auth=auth, network_session=self._new_network_session())
         return self.box_client
 
@@ -403,6 +500,11 @@ class BoxRESTClientWithOAuthCode(_SessionOwner):
     Box client via OAuth2 authorization code flow.
     This client exchanges an authorization code for an access token and then
     creates a Box SDK client using that token.
+
+    Not for a token PipesHub stores. The SDK refreshes this client's token by itself (on a 401, and on a dropped
+    connection) and keeps the new pair only in memory. Box refresh tokens are single use, so the stored refresh token
+    is then spent and the next process to use it is signed out. For a stored sign-in use ``BoxStoredTokenConfig``,
+    whose token only the platform's refresher renews. This client is for short-lived or developer use.
 
     Args:
         client_id: Box app client ID
@@ -430,12 +532,7 @@ class BoxRESTClientWithOAuthCode(_SessionOwner):
         if self.access_token is None:
             await self._fetch_token()
 
-        auth = BoxOAuth(
-            client_id=self.client_id,
-            client_secret=self.client_secret,
-            access_token=self.access_token,
-            refresh_token=self.refresh_token,
-        )
+        auth = _box_oauth(self.client_id, self.client_secret, self.access_token, self.refresh_token)
         self.box_client = BoxSDKClient(auth=auth, network_session=self._new_network_session())
         return self.box_client
 
@@ -691,6 +788,16 @@ class BoxCCGConfig:
         return {f.name: getattr(self, f.name) for f in fields(self) if f.name != "read_only"}
 
 
+@dataclass
+class BoxStoredTokenConfig:
+    """Configuration for a Box client that sends the OAuth access token PipesHub stores and renews."""
+    access_token: str
+    pool_size: int = DEFAULT_POOL_SIZE
+
+    async def create_client(self) -> BoxRESTClientWithStoredToken:
+        return BoxRESTClientWithStoredToken(self.access_token, pool_size=self.pool_size)
+
+
 class BoxClient(IClient):
     """
     Builder class for Box clients with multiple construction methods.
@@ -700,18 +807,18 @@ class BoxClient(IClient):
 
     def __init__(
         self,
-        client: Union[BoxRESTClientViaToken, BoxRESTClientWithJWT, BoxRESTClientWithOAuth2, BoxRESTClientWithOAuthCode, BoxRESTClientWithCCG],
+        client: Union[BoxRESTClientViaToken, BoxRESTClientWithJWT, BoxRESTClientWithOAuth2, BoxRESTClientWithOAuthCode, BoxRESTClientWithCCG, BoxRESTClientWithStoredToken],
         ) -> None:
         self.client = client
 
-    def get_client(self) -> Union[BoxRESTClientViaToken, BoxRESTClientWithJWT, BoxRESTClientWithOAuth2, BoxRESTClientWithOAuthCode, BoxRESTClientWithCCG]:
+    def get_client(self) -> Union[BoxRESTClientViaToken, BoxRESTClientWithJWT, BoxRESTClientWithOAuth2, BoxRESTClientWithOAuthCode, BoxRESTClientWithCCG, BoxRESTClientWithStoredToken]:
         """Return the underlying auth-holder client object (call `.create_client()` to get SDK)."""
         return self.client
 
     @classmethod
     async def build_with_config(
         cls,
-        config: Union[BoxTokenConfig, BoxJWTConfig, BoxOAuth2Config, BoxOAuthCodeConfig, BoxCCGConfig],
+        config: Union[BoxTokenConfig, BoxJWTConfig, BoxOAuth2Config, BoxOAuthCodeConfig, BoxCCGConfig, BoxStoredTokenConfig],
     ) -> "BoxClient":
         """Build BoxClient using one of the config dataclasses."""
         client = await config.create_client()

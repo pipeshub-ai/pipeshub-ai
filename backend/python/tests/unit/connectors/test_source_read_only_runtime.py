@@ -442,7 +442,7 @@ class TestTheCensusFindsEveryUnguardedClient:
         credential_graph_adapter(_Credential(), read_only=guard)  # type: ignore[arg-type]
         await aiohttp.ClientSession(middlewares=(guard.aiohttp_middleware(),)).close()
         guard.httpx_client()
-        box_network_session(4, guard)
+        box_network_session(4, read_only=guard)
         client = await BoxClient.build_with_config(
             BoxCCGConfig(client_id="c", client_secret="s", enterprise_id="1", read_only=guard))
         await client.get_client().create_client()
