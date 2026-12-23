@@ -214,9 +214,12 @@ column conversation.citations.record_name type=text notnull=false identity= gene
 column conversation.citations.updated_at type=timestamp with time zone notnull=true identity= generated= default=-
 column conversation.citations.version type=integer notnull=true identity= generated= default=0
 column conversation.redacted_records.at type=timestamp with time zone notnull=true identity= generated= default=-
+column conversation.redacted_records.done_at type=timestamp with time zone notnull=false identity= generated= default=-
 column conversation.redacted_records.id type=text notnull=true identity= generated= default=-
 column conversation.redacted_records.org_id type=text notnull=true identity= generated= default=-
 column conversation.redacted_records.record_id type=text notnull=true identity= generated= default=-
+column conversation.redacted_records.request type=text notnull=false identity= generated= default=-
+column conversation.redacted_records.version type=integer notnull=false identity= generated= default=-
 column conversation.semantic_search_members.access_level type=text notnull=true identity= generated= default=-
 column conversation.semantic_search_members.entry_id type=conversation.oid24 notnull=true identity= generated= default=-
 column conversation.semantic_search_members.org_id type=text notnull=true identity= generated= default=-
@@ -1300,6 +1303,7 @@ column platform.queue_deliveries.admission_ms type=bigint notnull=false identity
 column platform.queue_deliveries.attempts type=integer notnull=true identity= generated= default=0
 column platform.queue_deliveries.consumer type=text notnull=false identity= generated= default=-
 column platform.queue_deliveries.group_id type=text notnull=true identity= generated= default=-
+column platform.queue_deliveries.lane_key type=text notnull=false identity= generated= default=-
 column platform.queue_deliveries.last_error type=text notnull=false identity= generated= default=-
 column platform.queue_deliveries.locked_until type=timestamp with time zone notnull=false identity= generated= default=-
 column platform.queue_deliveries.message_id type=bigint notnull=true identity= generated= default=-
@@ -2509,14 +2513,18 @@ index conversation.chat_messages_sources_read on conversation.chat_messages uniq
 index conversation.chat_session_members_by_user on conversation.chat_session_members unique=false exclusion=false valid=true def=2dd10822abf05244c456f4626881c201
 index conversation.chat_session_members_pkey on conversation.chat_session_members unique=true exclusion=false valid=true def=88abc22eb02684fd771d6b2fd618fbe2
 index conversation.chat_sessions_agent on conversation.chat_sessions unique=false exclusion=false valid=true def=d7b4f3cf3cb745ab920f2fb7128a803e
+index conversation.chat_sessions_agent_in_project on conversation.chat_sessions unique=false exclusion=false valid=true def=6bea1c41e669b367853fee901c8837cf
 index conversation.chat_sessions_archived_list on conversation.chat_sessions unique=false exclusion=false valid=true def=aa976fb35fb280e45514f09790fdfe9c
 index conversation.chat_sessions_by_agent_key on conversation.chat_sessions unique=false exclusion=false valid=true def=17e5f9dbbb075b011dabf4b632eeba15
 index conversation.chat_sessions_erasure_requested on conversation.chat_sessions unique=false exclusion=false valid=true def=875d735dce4913ac320b05bf533a4ba8
 index conversation.chat_sessions_idle on conversation.chat_sessions unique=false exclusion=false valid=true def=1f01de5f47f23d78a9a1c2dddb6df04b
 index conversation.chat_sessions_owner_list on conversation.chat_sessions unique=false exclusion=false valid=true def=15a5dbfa43dddf8a7671b1d4ecc3cc85
 index conversation.chat_sessions_owner_pinned on conversation.chat_sessions unique=false exclusion=false valid=true def=1d80b730d572ebba4e44d1dd666e6d31
+index conversation.chat_sessions_owner_project on conversation.chat_sessions unique=false exclusion=false valid=true def=ff6b8ff04dfd0064c4566d7df2da6254
+index conversation.chat_sessions_owner_project_shared on conversation.chat_sessions unique=false exclusion=false valid=true def=2938a92d07af12582deb073967c7920f
 index conversation.chat_sessions_pkey on conversation.chat_sessions unique=true exclusion=false valid=true def=c5ecb987ec552e0c6250883db8a9ed69
 index conversation.chat_sessions_project_list on conversation.chat_sessions unique=false exclusion=false valid=true def=e6aa89c83bfacc3695d51defa474ff8d
+index conversation.chat_sessions_project_shared on conversation.chat_sessions unique=false exclusion=false valid=true def=de8e666d18d8307fc002e77501f17f58
 index conversation.chat_sessions_project_visible on conversation.chat_sessions unique=false exclusion=false valid=true def=650bb0e6fa607a916f66ed8dc0042578
 index conversation.chat_sessions_purge on conversation.chat_sessions unique=false exclusion=false valid=true def=d1e6bf2eefdb8bc79326c93bc71d127c
 index conversation.chat_sessions_temporary_expiry on conversation.chat_sessions unique=false exclusion=false valid=true def=09b7bea8772146fc959c02d65b6f1391
@@ -2670,6 +2678,7 @@ index harness.memories_by_agent on harness.memories unique=false exclusion=false
 index harness.memories_by_owner on harness.memories unique=false exclusion=false valid=true def=7019a2193dea9cd82a366d10a9d23035
 index harness.memories_by_run on harness.memories unique=false exclusion=false valid=true def=acf34b107335785f544e804a5becf126
 index harness.memories_by_session on harness.memories unique=false exclusion=false valid=true def=f077e9ac078f952fb76d9881940990c9
+index harness.memories_by_source_record on harness.memories unique=false exclusion=false valid=true def=921279284f769b1e7b55e570837741f8
 index harness.memories_by_superseded on harness.memories unique=false exclusion=false valid=true def=bf3ea86d3e232b17ef3c3b8102a68011
 index harness.memories_pending on harness.memories unique=false exclusion=false valid=true def=34765262920d3bdeb5dc993919607f99
 index harness.memories_pkey on harness.memories unique=true exclusion=false valid=true def=e6a8c4723f891a755bb61decc6fddc83
@@ -2923,6 +2932,7 @@ index platform.outbox_pkey on platform.outbox unique=true exclusion=false valid=
 index platform.outbox_published on platform.outbox unique=false exclusion=false valid=true def=4d81917431befee1de38776558d41fe7
 index platform.queue_deliveries_by_message on platform.queue_deliveries unique=false exclusion=false valid=true def=95d363ac9cc9c05ff75a3d5bd63763c8
 index platform.queue_deliveries_key on platform.queue_deliveries unique=false exclusion=false valid=true def=29cb2c01c3ab61859e445da3a1009988
+index platform.queue_deliveries_lane on platform.queue_deliveries unique=false exclusion=false valid=true def=b0c5a26b96d492bbf4957077943f974c
 index platform.queue_deliveries_open on platform.queue_deliveries unique=false exclusion=false valid=true def=384c937ce9fce4be55d7c9417680f2ba
 index platform.queue_deliveries_pkey on platform.queue_deliveries unique=true exclusion=false valid=true def=b0b6fd7cf71a2c75e1b4bc4aa1953356
 index platform.queue_groups_pkey on platform.queue_groups unique=true exclusion=false valid=true def=bd3526951208b0a18aefb4e082ab6f01

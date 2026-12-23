@@ -10517,6 +10517,7 @@ components:
         - "JIRA DATA CENTER"
         - "JIRA DATA CENTER PERSONAL"
         - "BOX"
+        - "BOX PERSONAL"
         - "NEXTCLOUD"
         - "DROPBOX"
         - "DROPBOX PERSONAL"
@@ -14760,19 +14761,15 @@ components:
           format: objectId
           pattern: '^[0-9a-fA-F]{24}$'
           description: |
-            Link the new agent conversation to a project the caller has at
-            least viewer access to. Same fallback/merge semantics as
-            `POST /conversations/create`. Ignored on follow-up turns — the
-            session row is the source of truth once the conversation exists.
-            An OAuth token or PAT also needs `project:read`. An archived
-            project answers `409`; a project the caller cannot see, `404`,
-            before any stream opens.
+            Refused with `403` before any conversation is saved or stream
+            opens: an agent's chat never starts in a project (start a new
+            assistant chat in the project instead). Ignored on follow-up
+            turns.
         projectVisibility:
           type: string
           enum: [private, project]
           description: |
-            Only meaningful together with `projectId`. Overrides the
-            project's default sharing behavior for this one conversation.
+            Ignored: an agent conversation is never in a project.
         chatMode:
           type: string
           enum:
@@ -16014,6 +16011,14 @@ components:
           enum: [Capability Card]
           description: |
             Present only on an answer produced by an extension instead of the model. It is not a search answer, so clients should not show confidence or sources for it.
+        sourceRemoved:
+          type: boolean
+          enum: [true]
+          description: |
+            Present only on a `bot_response` that used a record since deleted (it cited or read it): the answer
+            was removed whole. Its `content`, text parts, reasoning, follow-up questions and references are
+            empty, and any citation left names only the deleted record. The question it answered is unchanged;
+            ask it again to answer from the sources there are now.
         followUpQuestions:
           type: array
           items:
@@ -17116,6 +17121,104 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ProjectAppliedFilterNode'
+    ProjectShownAppliedFilters:
+      type: object
+      additionalProperties: false
+      description: |
+        `appliedFilters` as the caller is sent it. A source's name is sent only when the caller can open
+        that source now, by the same access check as search, asked once for every source in the answer
+        (the list, the project, and the answers to an update, archive, unarchive, pin and unpin). This
+        holds for the owner too. The answer to a create repeats the names its caller just sent. A source
+        the caller can't open keeps its `id`, `nodeType` and `connector`, so it still shows and can be
+        removed, with an empty `name` and `unavailable: true`. A caller's answer for a source stands for
+        as long as the access check says it holds (30 s), so a change of access shows within that time.
+        When the access check can't answer (it fails, or takes longer than 3 s), every name it did not
+        answer for is empty and no such source is marked `unavailable`: nothing is known either way.
+      properties:
+        apps:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectShownAppliedFilterNode'
+        kb:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectShownAppliedFilterNode'
+        recordGroups:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectShownAppliedFilterNode'
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectShownAppliedFilterNode'
+    ProjectShownAppliedFilterNode:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - nodeType
+        - connector
+      properties:
+        id:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          description: The saved name, or empty when the caller can't open the source or the check could not answer.
+        nodeType:
+          type: string
+          minLength: 1
+        connector:
+          type: string
+        unavailable:
+          type: boolean
+          enum: [true]
+          description: Present only when the caller can't open the source (no access, or it is gone).
+    ProjectUpdateAppliedFilters:
+      type: object
+      additionalProperties: false
+      description: |
+        `appliedFilters` on an update. A source sent back with an empty `name` (as a caller who can't
+        open it was sent it) keeps the name already saved for that `id`. A source not saved before needs
+        a name: an empty one is refused with `400`. `unavailable` is the server's to say and is not stored.
+      properties:
+        apps:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectUpdateAppliedFilterNode'
+        kb:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectUpdateAppliedFilterNode'
+        recordGroups:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectUpdateAppliedFilterNode'
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectUpdateAppliedFilterNode'
+    ProjectUpdateAppliedFilterNode:
+      type: object
+      description: Extra fields (such as `unavailable`) are dropped, not refused.
+      required:
+        - id
+        - name
+        - nodeType
+        - connector
+      properties:
+        id:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          description: Empty keeps the name saved for this `id`.
+        nodeType:
+          type: string
+          minLength: 1
+        connector:
+          type: string
     ProjectMember:
       type: object
       additionalProperties: false
@@ -17197,7 +17300,7 @@ components:
         knowledgeScope:
           $ref: '#/components/schemas/ProjectKnowledgeScope'
         appliedFilters:
-          $ref: '#/components/schemas/ProjectAppliedFilters'
+          $ref: '#/components/schemas/ProjectShownAppliedFilters'
         tools:
           type: array
           items:
@@ -17306,10 +17409,12 @@ components:
               minimum: 0
               readOnly: true
               description: |
-                Count of non-deleted conversations (chat + agent) in this
-                project that the caller can open: their own, plus those
-                shared to the project. Other members' private chats are not
-                counted.
+                Count of the chats the caller's list of this project
+                (`GET /projects/{projectId}/conversations`) shows: their own,
+                those shared with them by name, and those shared to the
+                project. Agent conversations are never in a project and are
+                not counted; neither are archived or deleted chats, or other
+                members' private chats.
 
     CreateProjectRequest:
       type: object
@@ -17384,7 +17489,7 @@ components:
         knowledgeScope:
           $ref: '#/components/schemas/ProjectKnowledgeScope'
         appliedFilters:
-          $ref: '#/components/schemas/ProjectAppliedFilters'
+          $ref: '#/components/schemas/ProjectUpdateAppliedFilters'
         tools:
           type: array
           items:
@@ -22053,6 +22158,14 @@ components:
             and only when the model emitted a trailing confidence block.
 
             This field is now optional and nullable; it was previously always present and non-nullable. Treat a missing or `null` value as "no confidence reported" and guard before using it. Change effective in SDK v1.3.0 (v1.2.0 and earlier always populated it).
+        sourceRemoved:
+          type: boolean
+          enum: [true]
+          description: |
+            Present only on a `bot_response` that used a record since deleted (it cited or read it): the answer
+            was removed whole. Its `content`, text parts, reasoning, follow-up questions and references are
+            empty, and any citation left names only the deleted record. The question it answered is unchanged;
+            ask it again to answer from the sources there are now.
         followUpQuestions:
           type: array
           items:
@@ -57476,6 +57589,12 @@ paths:
         (`isShared` and your user appears in `sharedWith`), without the owner-only branch.
         Defaults to `owned` when omitted. Each call returns one list; call twice if you need both.
 
+        With `source=shared` and neither `search` nor `projectId`, no chat that is in a project is
+        returned, including one shared with you by name (`conversationId` alone does not bring it back).
+        Those are listed by `GET /projects/{projectId}/conversations`, which needs access to the
+        project; without that access, find such a chat with `search` or `projectId`, or open it by id.
+        With `search` or `projectId`, the list also includes chats shared to a project you can open.
+
         **Filtering:**
 
         - Only non-archived conversations are returned by default
@@ -57501,7 +57620,8 @@ paths:
           description: |
             `owned` — owner list (`userId` filter only).
             `shared` — explicit share grant list (`isShared` + `sharedWith`). Includes agent
-            conversations shared with the caller; those rows carry `agentKey`.
+            conversations shared with the caller; those rows carry `agentKey`. Chats in a project
+            are left out unless `search` or `projectId` is given (see the description above).
             Defaults to `owned` when omitted.
           schema:
             type: string
@@ -57984,7 +58104,8 @@ paths:
         This endpoint returns only conversations where `isArchived: true` and `archivedBy`
         is set. Results include conversations the caller owns and those shared with them
         (`isShared` and the caller listed in `sharedWith`). Deleted and agent
-        conversations are never listed. Each item carries its `messages`.
+        conversations are never listed. Each item carries its `messages`. On rows
+        the caller does not own, `sharedWith` is left out.
 
         **Filtering and sorting:**
 
@@ -58456,6 +58577,7 @@ paths:
         output), across both assistant (`Conversation`) and agent (`AgentConversation`) archived
         collections. A conversation shared with the caller matches by title alone.
         Results are merged server-side and sorted by `lastActivityAt` descending.
+        On rows the caller does not own, `sharedWith` is left out.
 
         **Search parameter:**
 
@@ -61867,10 +61989,14 @@ paths:
 
         **Visibility on link:**
 
-        When linking, `projectVisibility` defaults from the project's
-        `chatSharing` setting (`members` → `project`, otherwise `private`)
-        unless the conversation was already `project`-visible, in which case
-        that is preserved. Use
+        A move keeps the conversation's visibility setting, not its
+        readers. It stays `project` only when it is `project`-visible in
+        the project it is in now and that project still exists in the
+        organization (an archived project counts); its project readers are
+        then the target project's members, not the old project's. Otherwise
+        (it is `private`, in no project, or its project was deleted) it is
+        linked as `private`, whatever the target project's `chatSharing`
+        setting, which applies to new conversations only. Use
         `PATCH /conversations/{conversationId}/project-visibility` to
         override it explicitly. Unlinking (`projectId: null`) always clears
         both `projectId` and `projectVisibility`.
@@ -62910,15 +63036,15 @@ paths:
         - Conversations
       summary: List a project's conversations
       description: |
-        Requires viewer access to the project. Returns both chat and agent
-        sessions (`chatSessions`, discriminated by `sessionType`/`agentKey`)
-        that the caller may see: rows they own, plus rows with
-        `projectVisibility: project`. Access to the project is asserted
-        first, so a private conversation belonging to a *different* project
-        member never leaks through this endpoint.
+        Requires viewer access to the project. Returns the project's chats that
+        the caller may see: rows they own, rows shared with them by name, and
+        rows with `projectVisibility: project`. Agent conversations are never
+        in a project, so none are returned. A private conversation of another
+        project member is listed only for the people it is shared with.
+        Archived conversations are left out.
 
-        On rows the caller does not own, `conversationErrors`, `failReason` and
-        `compactedSummary` are left out.
+        On rows the caller does not own, `sharedWith`, `conversationErrors`,
+        `failReason` and `compactedSummary` are left out.
       operationId: getProjectConversations
       x-pipeshub-sdk: false
       security:
@@ -62950,6 +63076,18 @@ paths:
             minimum: 1
             maximum: 100
             default: 20
+        - name: section
+          in: query
+          description: |
+            One section of the project's sidebar, each paged on its own. `own`:
+            the caller's own conversations with nobody else in them and not
+            readable by the project. `shared`: every other conversation this
+            endpoint returns to the caller (someone else's, shared with people,
+            or readable by the project). Left out, both are listed together.
+            Any other value answers `400 VALIDATION_ERROR`.
+          schema:
+            type: string
+            enum: [shared, own]
       responses:
         '200':
           description: Paginated conversations linked to the project
@@ -63197,7 +63335,8 @@ paths:
         `400`. Users are read from PipesHub's own store; teams are read with
         the caller's own token. Upserts by
         `principalType` and `principalId`; the owner is silently skipped if
-        included.
+        included. Each user newly added gets one in-app notification that
+        opens the project; a new role, or a team, tells nobody.
 
         The principals are looked up before the project is: a request naming an
         unknown principal answers `400` even when the project does not exist
@@ -63894,7 +64033,8 @@ paths:
             and was stopped ("This search took too long, so it was stopped and
             no results are shown. ..."): try again, or narrow it with filters.
             Also returned when the embedding model's provider is limiting
-            requests: try again later.
+            requests: try again later. Also returned when that provider refused
+            the request: the message says what to check.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
@@ -64105,6 +64245,7 @@ paths:
             also carries `accessNotices` with the code `check_unavailable`, and no results are shown.
 
             Also returned when the embedding model's provider is limiting requests: try again later.
+            Also returned when that provider refused the request: the message says what to check.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
@@ -66018,7 +66159,8 @@ paths:
       description: |
         Paginated list of the caller's archived conversations for the given agent
         key. The `agentKey` is matched against the stored conversations only; the
-        agent itself is not looked up.
+        agent itself is not looked up. On rows the caller does not own, `sharedWith`
+        is left out.
 
         The query is strict: a parameter not listed here is refused with `400`
         (`VALIDATION_ERROR` on `query`, "These fields aren't accepted here").
@@ -66458,15 +66600,19 @@ paths:
     post:
       tags:
         - Internal Conversations
-      summary: Remove deleted records' text from stored conversations and the agent journal (service-to-service)
+      summary: Remove deleted records' text from conversations, the agent journal, run histories, memories and artifacts (service-to-service)
       description: |
         For each record id, in the org named by the scoped token: every citation of the record keeps its id,
         `chunkIndex`, `recordId` and position and loses its text (`content` empty, `metadata.recordDeleted`
-        true), and the answers that cite or read the record lose the results of their tool calls. An answer's
-        own text is not changed. Idempotent. The indexing and connectors services call it after a record
-        delete. Saved searches that list the record lose its entry in `records`. The agent journal's events
-        that hold the record's text are rewritten without it, and the tool results of the runs that read it
-        are replaced by a placeholder that says the result is no longer available.
+        true). An answer that cites or read the record is removed whole: its text (sub-agents' included),
+        reasoning, follow-up questions, references and sources go, its steps lose their arguments and
+        results, and it is marked `sourceRemoved: true`. The question it answered stays, and a later turn's
+        history gives the model the answer as removed (`status: source_removed`), never its text.
+        Idempotent. The indexing and connectors services call it after a record delete. Saved searches that
+        list the record lose its entry in `records`. The agent journal's events that hold the record's text
+        are rewritten without it, and the tool results of the runs that read it are replaced by a placeholder
+        that says the result is no longer available. The same text leaves run histories, memories and
+        artifacts made from it; pending approval cards whose calls used it expire (see `approvals`).
         Not callable with a user's bearer token.
       operationId: internalRedactConversationRecords
       security:
@@ -66491,7 +66637,7 @@ paths:
                     maxLength: 128
       responses:
         '200':
-          description: How many citations, messages, saved searches and journal events this call changed (saved searches are cleaned before and after the citations, and both counted).
+          description: How many citations, messages, saved searches and journal events this call changed (saved searches are cleaned before and after the citations, and both counted), and the approvals it expired.
           content:
             application/json:
               schema:
@@ -66514,6 +66660,21 @@ paths:
                   journalEvents:
                     type: integer
                     minimum: 0
+                  approvals:
+                    type: array
+                    description: The approval cards whose pending calls this redaction expired; `approvalId` names a saved call the caller settles.
+                    items:
+                      type: object
+                      properties:
+                        approvalId:
+                          type: string
+                        interactionId:
+                          type: string
+                        runId:
+                          type: string
+                  finish:
+                    type: string
+                    description: Present when `approvals` names saved calls. The records stay unfinished until the caller settles those calls and calls `/conversations/internal/records/finish` with this request.
         '400':
           description: The body is not a list of 1 to 200 record ids.
         '401':
@@ -66630,6 +66791,113 @@ paths:
                       type: string
         '400':
           description: The body is not a list of 1 to 200 record ids.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/unfinished:
+    post:
+      tags:
+        - Internal Conversations
+      summary: A page of the records whose redaction is unfinished (service-to-service)
+      description: |
+        The record ids a redaction (`/conversations/internal/records/redact`) of the org named by the scoped token was
+        requested for and has not finished at this release's version: a run that failed part way, or one an older
+        release ran before a later step existed. At most `limit` records in id order after the record `after`; `next`
+        is the record the following page starts after, null at the end. The connectors service's deleted-record sweep
+        runs them again. Not callable with a user's bearer token.
+      operationId: internalUnfinishedConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                after:
+                  type: string
+                  nullable: true
+                  minLength: 1
+                  maxLength: 128
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 1000
+      responses:
+        '200':
+          description: A page of the records whose redaction is unfinished.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - recordIds
+                  - next
+                properties:
+                  recordIds:
+                    type: array
+                    items:
+                      type: string
+                  next:
+                    type: string
+                    nullable: true
+        '400':
+          description: The body is not a cursor and a limit of 1 to 1000.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/finish:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Finish a redaction whose expired approvals were settled (service-to-service)
+      description: |
+        A redaction (`/conversations/internal/records/redact`) that expired approval cards answers `finish`, its
+        request, and leaves the records unfinished: the caller keeps those cards' saved calls and settles them, then
+        calls this route with the same records and request, in the org named by the scoped token. The records are
+        marked finished only while no later request replaced that one. Not callable with a user's bearer token.
+      operationId: internalFinishConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - recordIds
+                - request
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                request:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+      responses:
+        '200':
+          description: The records were marked finished for that request (or a later request keeps them unfinished).
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - finished
+                properties:
+                  finished:
+                    type: integer
+        '400':
+          description: The body is not 1 to 200 record ids and a request.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
 
@@ -66918,19 +67186,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The access token lacks the `agent:execute` OAuth scope, or, with a `projectId`, lacks `project:read`. Returned before the SSE stream opens.
+          description: |-
+            The access token lacks the `agent:execute` OAuth scope, or the body has a `projectId` (`HTTP_FORBIDDEN`, "Agent chats can't go in a project. Start a new chat in the project instead."): an agent's chat never starts in a project. Returned before the SSE stream opens.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: The `projectId` names a project that does not exist or that the caller cannot see, or, where the agent harness serves the chat, no agent with this key is one the caller may use ("Agent not found") (`HTTP_NOT_FOUND`). Returned before the SSE stream opens.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '409':
-          description: The `projectId` names an archived project (`HTTP_CONFLICT`); unarchive it to start chats in it. Returned before the SSE stream opens.
+          description: Where the agent harness serves the chat, no agent with this key is one the caller may use ("Agent not found") (`HTTP_NOT_FOUND`). Returned before the SSE stream opens.
           content:
             application/json:
               schema:
@@ -68390,8 +68653,9 @@ paths:
         Agent-conversation equivalent of
         `PUT /conversations/{conversationId}/project`. Set
         (`projectId: <id>`) or clear (`projectId: null`) the project this
-        agent conversation belongs to. Initiator-only; linking requires at
-        least viewer access to the target project.
+        agent conversation belongs to. Initiator-only. An agent chat is never
+        in a project: a `projectId` is refused with `403`, and only `null`
+        (taking a chat out of a project it is still in) is accepted.
       operationId: setAgentConversationProject
       x-pipeshub-sdk: false
       security:
@@ -68480,7 +68744,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token is missing the `agent:write` or the `project:write` scope.
+          description: |
+            The token is missing the `agent:write` or the `project:write` scope, or the body names a
+            project (`HTTP_FORBIDDEN`, "Agent chats can't go in a project. Start a new chat in the project instead.").
           content:
             application/json:
               schema:
@@ -68517,8 +68783,8 @@ paths:
       description: |
         Agent-conversation equivalent of
         `PATCH /conversations/{conversationId}/project-visibility`.
-        Initiator-only; requires the conversation to already be linked to a
-        project.
+        Always refused with `403`: an agent chat is never in a project, so it
+        has no project visibility to set.
       operationId: setAgentConversationProjectVisibility
       x-pipeshub-sdk: false
       security:
@@ -68600,7 +68866,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token is missing the `agent:write` or the `project:write` scope.
+          description: |
+            The token is missing the `agent:write` or the `project:write` scope; otherwise always
+            (`HTTP_FORBIDDEN`, "Agent chats can't go in a project. Start a new chat in the project instead.").
           content:
             application/json:
               schema:
@@ -69183,7 +69451,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Forbidden — the token lacks the `agent:execute` OAuth scope, or, with a `projectId`, lacks `project:read`.
+            Forbidden — the token lacks the `agent:execute` OAuth scope, or the body has a `projectId` (`HTTP_FORBIDDEN`, "Agent chats can't go in a project. Start a new chat in the project instead."): an agent's chat never starts in a project.
             Also 403 with no access to the selected model: the run ended on the error answer `model_access_denied`, saved with status `Failed`.
           content:
             application/json:
@@ -69191,8 +69459,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            `projectId` names no project the caller can see (refused before a
-            conversation is saved), or the AI backend has no agent with this key
+            The AI backend has no agent with this key
             or the caller has no access to it (an agent not shared with a
             member is not a 403):
             that turn fails after the user message is saved, the conversation is
@@ -69206,8 +69473,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: |
-            The `projectId` names an archived project (`HTTP_CONFLICT`); unarchive it to start chats in it. Refused before a conversation is saved.
-            Also a run that ended on the error answer `needs_reconciliation` (a tool action
+            A run that ended on the error answer `needs_reconciliation` (a tool action
             must be reconciled by an admin before the run can go on); that answer is saved
             with status `Failed` and the response carries `X-Conversation-Id`.
           content:
@@ -72171,6 +72437,116 @@ paths:
             its documented values or range.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /connectors/record/{recordId}/blocks/{blockIndex}:
+    get:
+      tags:
+        - Connector
+      summary: Get where a block of a record is in its file
+      description: |
+        Where one block of a record sits in the record's file, so a citation
+        link can open the preview at it. A citation link,
+        `{frontend}/record/{recordId}/preview#blockIndex={blockIndex}`,
+        carries only the block's index; the record page asks this endpoint
+        for the block's page (or slide), box, sheet and row.
+
+        The caller must be able to open the record. A record they cannot
+        open, one that does not exist and one in demo data they have switched
+        off all get the same `404`, so the route never reveals whether a
+        record exists. A block index the record does not hold is also `404`.
+      operationId: getRecordBlockPosition
+      security:
+        - bearerAuth: []
+        - oauth2: [connector:read]
+      parameters:
+        - name: recordId
+          in: path
+          required: true
+          description: Record ID, as in a citation link or a search hit.
+          schema:
+            type: string
+        - name: blockIndex
+          in: path
+          required: true
+          description: The block's index, as in a citation link's `#blockIndex=`.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2147483647
+      responses:
+        '200':
+          description: The block's position. A field is absent when the record's file type has no such position.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recordId, blockIndex]
+                properties:
+                  recordId:
+                    type: string
+                  blockIndex:
+                    type: integer
+                  pageNum:
+                    type: array
+                    items:
+                      type: integer
+                    description: 1-based page. For a presentation, the slide (its preview is the deck as a PDF, one page per slide).
+                  slideNumber:
+                    type: integer
+                    description: 1-based slide of a presentation.
+                  blockNum:
+                    type: array
+                    items:
+                      type: integer
+                    description: For a spreadsheet, the row number; otherwise the block's 1-based position.
+                  sheetName:
+                    type: string
+                    description: Spreadsheet sheet the row is on.
+                  sheetNum:
+                    type: integer
+                    description: 1-based position of that sheet in the workbook.
+                  boundingBox:
+                    type: array
+                    description: Corners of the block on its page, in 0-1 page coordinates.
+                    items:
+                      type: object
+                      properties:
+                        x:
+                          type: number
+                        y:
+                          type: number
+                  text:
+                    type: string
+                    description: The block's text, to highlight it where the preview has no page.
+        '400':
+          description: '`blockIndex` is not an integer in range, or `recordId` is not a safe path segment.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: No such record for this caller, or no such block in it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error while reading the block.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: The access check could not be made, or the query service is unavailable.
           content:
             application/json:
               schema:

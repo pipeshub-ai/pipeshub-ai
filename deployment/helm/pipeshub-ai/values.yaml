@@ -17,7 +17,12 @@ replicaRange:
 rollingUpdate:
   maxSurge: 1
   maxUnavailable: 0
-terminationGracePeriodSeconds: 300
+# Time for the app's own drain (about 280 s: shutdownTaskTimeout 240 + the stop sequence) plus preStopSleepSeconds, which runs first
+# and counts in this period. Keep it at least 280 + preStopSleepSeconds.
+terminationGracePeriodSeconds: 330
+# Seconds the app pod keeps serving after it is told to stop, before SIGTERM, so the Service and the load balancer stop sending
+# to it first, cut to what terminationGracePeriodSeconds leaves after the drain (a pod removed by a node drain or an eviction would otherwise refuse the requests still routed to it). 0 turns it off.
+preStopSleepSeconds: 20
 
 # The security profile (ADR-OPS-07; PIPESHUB_HARDENED in the app). false (the default) keeps what a release of the
 # chart before the security programme rendered, so `helm upgrade` of an existing release changes no network policy,
@@ -732,7 +737,7 @@ config:
   indexingConcurrencyRedisMaxConnections: 32
   # Indexing's drain on stop. The process monitor waits max(40, this + 20) s before it stops Node (up to 20 s more), so
   # keep max(40, shutdownTaskTimeout + 20) + 20, plus a margin for the rest of shutdown, within
-  # terminationGracePeriodSeconds (240: 280 of 300).
+  # terminationGracePeriodSeconds (240: 280 of the 330, less preStopSleepSeconds).
   shutdownTaskTimeout: 240
   staleIndexingRecoveryStartupGraceSeconds: 330
   staleIndexingRecoveryIntervalSeconds: 60
@@ -1449,7 +1454,7 @@ kafka:
     defaultReplicationFactor: "2"
     minInsyncReplicas: "1"
     groupInitialRebalanceDelayMs: "0"
-    logRetentionHours: "24"
+    logRetentionHours: "168"
     numNetworkThreads: "3"
     numIoThreads: "8"
   resources:

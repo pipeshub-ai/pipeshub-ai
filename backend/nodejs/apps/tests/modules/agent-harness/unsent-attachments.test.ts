@@ -7,7 +7,12 @@ import { expect } from 'chai';
 import { RetentionSweeper } from '../../../src/modules/agent-harness/application/retention-sweeper';
 import { InMemoryErasureJobStore } from '../../../src/modules/agent-harness/adapters/in-memory-session-erasure';
 import {
+  HarnessLogger,
+  silentHarnessLogger,
+} from '../../../src/modules/agent-harness/application/harness-log';
+import {
   UNSENT_ATTACHMENT_GRACE_MS,
+  UNSENT_ATTACHMENT_RETRY_MS,
   UNSENT_ATTACHMENT_SWEEP_MS,
 } from '../../../src/modules/agent-harness/domain/session-retention';
 import {
@@ -28,8 +33,12 @@ class Uploads implements UnsentAttachments, AttachmentEraser {
   readonly all: Upload[] = [];
   readonly calls: Array<{ orgId: string; before: number; after: string | null }> = [];
 
+  /** Orgs whose read fails the way a `fetch` with no answer does. */
+  readonly failing = new Set<string>();
+
   async unsent(orgId: string, before: number, limit: number, after: string | null) {
     this.calls.push({ orgId, before, after });
+    if (this.failing.has(orgId)) throw new TypeError('fetch failed');
     const waiting = this.all
       .filter((u) => u.orgId === orgId && !u.sent && u.at < before && (after === null || u.recordId > after))
       .sort((a, b) => a.recordId.localeCompare(b.recordId));
@@ -63,8 +72,9 @@ class Uploads implements UnsentAttachments, AttachmentEraser {
   }
 }
 
-const sweeperOver = (uploads: Uploads, carriers: AttachmentCarriers, clock: { now: number }) =>
+const sweeperOver = (uploads: Uploads, carriers: AttachmentCarriers, clock: { now: number }, logger?: HarnessLogger) =>
   new RetentionSweeper<unknown>({
+    logger,
     store: {
       now: () => Promise.resolve(clock.now),
       collectPayloads: () => Promise.resolve(0),
@@ -127,5 +137,58 @@ describe('CLEANUP-G5: chat attachments no message carries', () => {
     clock.now += 1;
     await sweeper.tick();
     expect(uploads.calls.length).to.equal(asked + 1);
+  });
+
+  it('an org whose read fails does not hold back the next org, and the pass is due again after the retry window, not the hour', async () => {
+    const clock = { now: T0 };
+    const uploads = new Uploads();
+    const old = T0 - UNSENT_ATTACHMENT_GRACE_MS - 1;
+    uploads.all.push(
+      { orgId: 'org-1', recordId: 'r1', ownerId: 'u1', conversationId: null, at: old, sent: false },
+      { orgId: 'org-2', recordId: 'r2', ownerId: 'u2', conversationId: null, at: old, sent: false },
+    );
+    uploads.failing.add('org-1');
+    const carriers: AttachmentCarriers = { orgs: () => Promise.resolve(['org-1', 'org-2']), carriedBy: () => Promise.resolve(new Map()) };
+    const warned: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+    const sweeper = sweeperOver(uploads, carriers, clock, {
+      ...silentHarnessLogger,
+      warn: (message, meta) => void warned.push({ message, meta }),
+    });
+
+    expect((await sweeper.tick())?.unsentAttachments).to.equal(1);
+    expect(uploads.all.map((u) => u.recordId)).to.deep.equal(['r1']);
+    expect(warned.map((w) => w.message)).to.deep.equal(['retention.unsent_attachments_failed']);
+    expect(warned[0]?.meta).to.include({ orgId: 'org-1', errorType: 'TypeError', retryInMs: UNSENT_ATTACHMENT_RETRY_MS });
+
+    uploads.failing.clear();
+    const asked = uploads.calls.length;
+    clock.now += UNSENT_ATTACHMENT_RETRY_MS - 1;
+    await sweeper.tick();
+    expect(uploads.calls.length).to.equal(asked);
+    clock.now += 1;
+    expect((await sweeper.tick())?.unsentAttachments).to.equal(1);
+    expect(uploads.all).to.deep.equal([]);
+
+    // The pass that finished waits the hour again.
+    const askedAfter = uploads.calls.length;
+    clock.now += UNSENT_ATTACHMENT_SWEEP_MS - 1;
+    await sweeper.tick();
+    expect(uploads.calls.length).to.equal(askedAfter);
+  });
+
+  it('a pass that could not list the orgs is due again after the retry window', async () => {
+    const clock = { now: T0 };
+    const uploads = new Uploads();
+    uploads.all.push({ orgId: 'org-1', recordId: 'r1', ownerId: 'u1', conversationId: null, at: 0, sent: false });
+    let listFails = true;
+    const carriers: AttachmentCarriers = {
+      orgs: () => (listFails ? Promise.reject(new Error('no answer')) : Promise.resolve(['org-1'])),
+      carriedBy: () => Promise.resolve(new Map()),
+    };
+    const sweeper = sweeperOver(uploads, carriers, clock);
+    expect((await sweeper.tick())?.unsentAttachments).to.equal(0);
+    listFails = false;
+    clock.now += UNSENT_ATTACHMENT_RETRY_MS;
+    expect((await sweeper.tick())?.unsentAttachments).to.equal(1);
   });
 });

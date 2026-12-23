@@ -1060,11 +1060,11 @@ which every Postgres graph provider runs through) write one record per call that
 - **`caller` and `[file:line]`** are the first frame past the client and the provider forwarders (`db_query_log.FORWARDERS`: the
   app-lock head, the write-conflict retry loops, the knowledge hub's `_kh_query` and the wrappers under it, `execute_query`): a
   provider method such as `batch_create_edges`, never `_run_under_app_lock`, or the service code that called `execute_query`. A
-  knowledge-hub statement whose plan this process has not made yet runs in a task of its own, with `caller=unknown` unless its
+  knowledge-hub statement whose plan this process has not made yet is planned (`EXPLAIN`) in a task of its own, with `caller=unknown` unless its
   context carries a caller. The per-statement graph metrics use the same name, so a
   wait for the app lock has no name of its own: it shows in the server time of the method that took it. In a Postgres provider
   transaction the statement runs in another task, so `_Txn.run` finds the caller while its stack is live and hands it over; the
-  unit's own `begin` and `prologue` there have `caller=unknown`. The first run of a Knowledge Hub listing statement on Neo4j is
+  unit's own `begin` and `prologue` there have `caller=unknown`. The planning of a Knowledge Hub listing statement on Neo4j is
   a task too, and `_kh_run` hands its caller over the same way.
 
 ## Search access reads (Python)
@@ -1743,7 +1743,10 @@ none of them. A line about one user's result logged after `gather` passes the id
 
 If an exception's text can quote an email (a driver error, `Email already in use: <address>`), keep its class only: in Python
 pass `include_error_text=False` to `log_failure` (it logs the text by default, and the redactor masks secrets, not emails); in
-Node, drop the address from the thrown message.
+Node, drop the address from the thrown message. A Node refusal whose sentence must name people or things for the reader ("Carol
+isn't in Launch Plan") keeps that sentence as its message and gives the log a fixed one with `withLogMessage(error, text)`
+(`libs/errors/base.error.ts`): the logger prints that text as the error's message, in the stack's first line too, and the
+client is still answered with the message.
 
 **Finding a user's lines (support).** Get the PipesHub id from the admin console (Users, open the user: the profile URL has
 `userId=<id>`) or `GET /api/v1/users?search=<email>` (`_id`), then filter on `user_id=<id>` (requests made by that user) or

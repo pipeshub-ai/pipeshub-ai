@@ -580,6 +580,13 @@ EMBEDDING_RATE_LIMITED_MESSAGE = (
     "Search is busy right now because the embedding model's provider is limiting requests, so no results are shown. "
     "Please try again in a minute."
 )
+# The embedding provider refused the query: a rejected key, an unknown model, or input it does not take (a query over
+# the model's length limit is one). Allowlisted by the Node gateway like the messages above.
+EMBEDDING_REFUSED_MESSAGE = (
+    "Search can't run because the embedding model's provider refused the request. "
+    "If your search is very long, try a shorter one; otherwise, an admin can check the embedding model in "
+    "Workspace > AI Models."
+)
 # Some collections answered and some failed (timed out, or any other error):
 # the results stand, with this said.
 SEARCH_INCOMPLETE_MESSAGE = (
@@ -796,15 +803,27 @@ class QueryEmbeddingRateLimitedError(Exception):
         super().__init__("the embedding provider is rate limiting queries")
 
 
+class QueryEmbeddingRefusedError(Exception):
+    """The embedding provider refused the query (a 4xx that is neither a rate limit nor an empty balance)."""
+
+    def __init__(self) -> None:
+        super().__init__("the embedding provider refused the query")
+
+
 @contextmanager
-def _naming_rate_limits() -> Iterator[None]:
-    """Raise a provider's rate limit inside the block as ``QueryEmbeddingRateLimitedError``, anything else as it is."""
+def _naming_provider_failures() -> Iterator[None]:
+    """Raise a provider's rate limit inside the block as ``QueryEmbeddingRateLimitedError`` and its refusal as
+    ``QueryEmbeddingRefusedError``, anything else as it is."""
     try:
         yield
     except Exception as exc:
-        if EmbeddingGateway.retry_kind(exc) is not RetryKind.THROTTLE:
-            raise
-        raise QueryEmbeddingRateLimitedError from exc
+        if EmbeddingGateway.retry_kind(exc) is RetryKind.THROTTLE:
+            raise QueryEmbeddingRateLimitedError from exc
+        if EmbeddingGateway.is_refusal(exc):
+            raise QueryEmbeddingRefusedError from exc
+        raise
+
+
 def _result_count(result: object) -> int:
     """How many results a search returned: the list of a semantic search, the hits of every query of a lexical one."""
     if isinstance(result, dict):
@@ -2698,8 +2717,12 @@ class RetrievalService:
         except QueryEmbeddingRateLimitedError as e:
             log_failure(self.logger, "search.failed", e, include_error_text=False)
             return self._create_empty_response(EMBEDDING_RATE_LIMITED_MESSAGE, Status.EMBEDDING_RATE_LIMITED)
+        except QueryEmbeddingRefusedError as e:
+            # The provider's own error is logged, so the line keeps its type; its text is the provider's body.
+            log_failure(self.logger, "search.failed", e.__cause__ or e, include_error_text=False)
+            return self._create_empty_response(EMBEDDING_REFUSED_MESSAGE, Status.EMBEDDING_REFUSED)
         except Exception as e:
-            # A refused query embedding lands here too, its text the provider's body.
+            # A query embedding that failed another way lands here too, its text the provider's body.
             log_failure(self.logger, "search.failed", e, include_error_text=False)
             if is_quota_exhausted(e):
                 return self._create_empty_response(EMBEDDING_OUT_OF_CREDIT_MESSAGE, Status.EMBEDDING_OUT_OF_CREDIT)
@@ -4170,7 +4193,7 @@ class RetrievalService:
 
         # The tasks gather() starts copy the context when they are created, so the
         # scope has to be open across the awaits, not just where the coroutines are built.
-        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"), _naming_rate_limits():
+        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"), _naming_provider_failures():
             if sparse_embedder is not None and supports_sparse:
                 # Parallelise dense and sparse embedding generation
                 sparse_tasks = [sparse_embedder.embed_query(query) for query in queries]
@@ -4415,6 +4438,7 @@ class RetrievalService:
             # passes the message through.
             Status.EMBEDDING_OUT_OF_CREDIT: 503,
             Status.EMBEDDING_RATE_LIMITED: 503,
+            Status.EMBEDDING_REFUSED: 503,
             Status.SELECTION_TOO_LARGE: 422,
             Status.SELECTION_NOT_READY: 422,
             Status.SELECTION_EMPTY: 404,

@@ -480,7 +480,11 @@
     "clearFilters": "Borrar filtros",
     "gridView": "Vista de cuadrícula",
     "listView": "Vista de lista",
-    "closeSearch": "Cerrar búsqueda"
+    "closeSearch": "Cerrar búsqueda",
+    "sourceRemoved": {
+      "label": "Fuente eliminada",
+      "hint": "Su contenido se eliminó porque se eliminó una fuente de la que procedía. Vuelve a ejecutar el chat para crearlo de nuevo."
+    }
   },
   "notifications": {
     "title": "Notificaciones",
@@ -514,7 +518,11 @@
     "loadingList": "Cargando notificaciones…",
     "emptyBody": "Aquí aparecen las comparticiones, menciones y cambios en tus chats.",
     "showMore": "Mostrar más",
-    "showLess": "Mostrar menos"
+    "showLess": "Mostrar menos",
+    "projectAdded": {
+      "title": "{{name}} te ha añadido al proyecto {{project}}",
+      "body": "Ahora puedes abrir sus chats y archivos."
+    }
   },
   "action": {
     "find": "Buscar",
@@ -635,6 +643,8 @@
     "deleteCollectionBody": "Se eliminará de forma permanente '{{name}}' y todo su contenido. También se quitará de los agentes que la usen. Esta acción no se puede deshacer.",
     "deleteFolderBody": "Se eliminará '{{name}}' y todo su contenido de esta colección.",
     "deleteFileBody": "Se eliminará '{{name}}' de esta colección.",
+    "deleteAnswersNote": "Las respuestas que lo usaban se eliminarán. Puedes volver a hacer esas preguntas.",
+    "deleteAnswersNoteBulk": "Las respuestas que los usaban se eliminarán. Puedes volver a hacer esas preguntas.",
     "typedConfirmMismatch": "No coincide. Escríbelo exactamente como se muestra.",
     "deleteCollectionTitle": "¿Eliminar la colección?",
     "deleteFolderTitle": "¿Eliminar la carpeta?",
@@ -1498,10 +1508,11 @@
       "deleteProject": "Eliminar proyecto",
       "shareProject": "Compartir proyecto",
       "backToProjects": "Todos los proyectos",
+      "unavailable": "Este proyecto no está disponible para ti",
+      "unavailableBody": "Puede que se haya eliminado o que no tengas acceso.",
       "backToProject": "Volver al proyecto",
       "newChatInProject": "Nuevo chat",
       "recentChats": "Chats recientes",
-      "noChats": "Aún no hay chats en este proyecto",
       "startChatInProject": "Iniciar un chat en este proyecto",
       "createDialog": {
         "title": "Nuevo proyecto",
@@ -1690,7 +1701,8 @@
       "archiveSuccess": "Proyecto archivado",
       "archivedNoNewChats": "Este proyecto está archivado, así que no se pueden iniciar chats nuevos en él.",
       "archivedBanner": "Este proyecto está archivado. Desarchívalo para iniciar chats nuevos.",
-      "archivedBannerMember": "Este proyecto está archivado, así que no se pueden iniciar chats nuevos. Pide a su propietario que lo desarchive."
+      "archivedBannerMember": "Este proyecto está archivado, así que no se pueden iniciar chats nuevos. Pide a su propietario que lo desarchive.",
+      "newOnlyYouChat": "Nuevo chat que solo ves tú"
     },
     "demoHide": "Ocultar los datos de demostración",
     "scrollAttachmentsLeft": "Desplazar los adjuntos hacia la izquierda",
@@ -1772,6 +1784,7 @@
     },
     "voiceSttNotConfigured": "Configure un modelo de voz a texto (STT) en los ajustes de Modelos de IA para habilitar la entrada por voz.",
     "voiceSttLoading": "Comprobando las funciones de voz…",
+    "voiceSttCheckFailed": "No se ha podido comprobar la entrada por voz en este momento. Inténtelo de nuevo en unos instantes.",
     "expandComposer": "Expandir el editor",
     "stopGenerating": "Detener la generación",
     "backToChat": "Volver al chat",
@@ -2060,7 +2073,11 @@
       "noMatches": "Sin resultados",
       "keysHint": "↑ ↓ para moverte · Intro para elegir · → para abrir una fuente · Esc para cerrar",
       "keysHintTick": "↑ ↓ para moverte · Intro para elegir · Alt+Intro para marcar · → para abrir una fuente · Esc para cerrar",
-      "tooManySources": "Un mensaje puede nombrar hasta {{max}} fuentes. Quita algunas y vuelve a enviarlo."
+      "tooManySources": "Un mensaje puede nombrar hasta {{max}} fuentes. Quita algunas y vuelve a enviarlo.",
+      "projectFiles": "Archivos del proyecto",
+      "notInProject": "No está en este proyecto, así que no se envía: {{names}}",
+      "projectSourcesFailed": "No se pudieron cargar algunas fuentes del proyecto.",
+      "someSourcesNotSearched": "Algunas fuentes no se buscaron. Abre una fuente para buscar dentro de ella."
     },
     "answerFailedTitle": "Esta respuesta ha fallado",
     "answerFailedRetry": "Reintentar",
@@ -2175,6 +2192,7 @@
     },
     "citationPopover": {
       "page": "Página {{page}}",
+      "slide": "Diapositiva {{page}}",
       "paragraph": "Párrafo {{paragraph}}"
     },
     "searchDegraded": "Es posible que los resultados estén incompletos.",
@@ -2293,6 +2311,9 @@
       "sources_many": "Leyó {{count}} fuentes."
     },
     "responseTabs": "Vistas de la respuesta",
+    "sourceRemoved": {
+      "notice": "Esta respuesta se eliminó porque se borró un archivo que usaba."
+    },
     "notFound": {
       "title": "No encontré nada sobre «{{subject}}» en tu conocimiento.",
       "nothing": "Esta respuesta no se basa en ninguno de tus documentos sobre el tema.",
@@ -7187,6 +7208,7 @@
     "fileInformation": "Información del archivo",
     "citationLabel": "Cita {{index}}",
     "page": "Página {{number}}",
+    "slide": "Diapositiva {{number}}",
     "paragraph": "Párrafo {{number}}",
     "showMore": "Ver más",
     "showLess": "Ver menos",
