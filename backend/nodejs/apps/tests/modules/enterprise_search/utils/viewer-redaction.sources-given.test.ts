@@ -499,7 +499,12 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     const FIRST = { sourcesRead: FROM_1, sourcesGiven: NONE }
 
     it('nothing more: the list is whole', async () => {
-      expect(await given(ask(1), answer(2, FIRST))).to.deep.equal({ recordIds: [], read: ['rec-1'], complete: true })
+      // An answer that shows no source may state anything its run read; one that shows some is told apart from the rest.
+      expect(await given(ask(1), answer(2, FIRST))).to.deep.equal({ recordIds: ['rec-1'], complete: true })
+      const both = { recordIds: ['rec-1', 'rec-2'], complete: true }
+      expect(await given(ask(1), answer(2, { ...FIRST, sourcesRead: both, citations: [cite('rec-1')] }))).to.deep.equal({
+        recordIds: ['rec-1'], read: ['rec-2'], complete: true,
+      })
     })
 
     it('results an earlier answer was given with no whole list, or a reference no record is known for, are not named', async () => {

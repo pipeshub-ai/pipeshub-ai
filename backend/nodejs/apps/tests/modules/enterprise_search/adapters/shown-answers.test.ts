@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call';
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
 import { answersShownTo } from '../../../../src/modules/enterprise_search/adapters/shown-answers';
+import { resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils';
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config';
@@ -54,6 +55,7 @@ describe('the answers a copy of a chat may take', () => {
     accessStatus = 200;
     readable = { [CAROL]: ['rec-open'], [DANA]: ['rec-open', 'rec-closed'] };
     accessCheckBreakers.reset();
+    resetVisibility();
     registerAppUpstreams(appConfig);
     const backend = new FakeAIBackend();
     backend.install();
@@ -86,6 +88,7 @@ describe('the answers a copy of a chat may take', () => {
 
   afterEach(() => {
     setConversationRepository();
+    resetVisibility();
     registerUpstreams({});
     sinon.restore();
   });
