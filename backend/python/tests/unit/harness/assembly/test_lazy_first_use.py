@@ -109,7 +109,8 @@ async def test_fu2_a_servers_tools_the_run_was_not_granted_stay_out_after_its_li
     assert listings == [w.MCP]
     assert set(found.slots[PINS_SLOT][w.MCP]) == {"list_prs"}  # type: ignore[index, arg-type, call-overload]
     assert "drop_repo" not in str(found.content)
-    assert refused.status == "error"
+    assert (refused.status, refused.error_code) == ("error", "invalid_call"), "refused here, never sent to the server"
+    assert "mcp_github_drop_repo" in str(refused.content)
 
 
 async def test_fu3_a_call_with_no_search_first_lists_the_server_before_it_runs(listings: list[str]) -> None:

@@ -516,6 +516,30 @@ export const pickedMcpTools = (
   tools: readonly string[] | undefined,
 ): string[] => (tools ?? []).filter((name) => name.startsWith(MCP_TOOL_PREFIX));
 
+/** The most of a server's part a long tool name keeps (Python `agents/mcp/naming.py` `_MAX_KEY_LENGTH`). */
+const MCP_SERVER_PART_MAX = 24;
+
+/**
+ * Whether an MCP tool's full name starts with this server's part of it (Python `namespace_key`: the catalog type,
+ * else the name). Two servers of one type share it, so it may be true of both; use it to explain, never to grant.
+ */
+export const namedAfterMcpServer = (
+  fullName: string,
+  server: { readonly typeId: string | null; readonly name: string },
+): boolean => {
+  const part = (server.typeId || server.name)
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9_]/gu, '_');
+  return (
+    fullName.startsWith(`${MCP_TOOL_PREFIX}${part}_`) ||
+    (part.length > MCP_SERVER_PART_MAX &&
+      fullName.startsWith(
+        `${MCP_TOOL_PREFIX}${part.slice(0, MCP_SERVER_PART_MAX)}_`,
+      ))
+  );
+};
+
 /** The full names two servers granted whole both have: a pick of one does not say which server was meant. */
 const sharedMcpNames = (definition: AgentRunDefinition): Set<string> => {
   const seen = new Set<string>();

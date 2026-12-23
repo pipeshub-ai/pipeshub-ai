@@ -34,6 +34,7 @@ import {
   ExecutorResolver,
   grantedModel,
   OPAQUE_ID,
+  namedAfterMcpServer,
   pickedMcpTools,
 } from '../../domain/run-spec';
 import { OUTPUT_LOCALE_FEATURE } from '../../domain/output-locale';
@@ -114,35 +115,40 @@ export const definitionKeyFor = (
     ? ASSISTANT_AGENT_DEFINITION_KEY
     : undefined);
 
-const missesMcpTool = (
+/** The MCP tools the turn picked that no server that answered has; undefined: the turn picked none by name. */
+const missedMcpPicks = (
   definition: AgentRunDefinition,
   requested: readonly string[] | undefined,
-): boolean => {
-  if (requested === undefined) return true;
+): string[] | undefined => {
+  if (requested === undefined) return undefined;
   const named = new Set(
     definition.mcpServers.flatMap((server) =>
       server.tools.map((tool) => tool.fullName),
     ),
   );
-  return pickedMcpTools(requested).some((name) => !named.has(name));
+  return pickedMcpTools(requested).filter((name) => !named.has(name));
 };
 
 /**
  * MCP servers the system definition names with no tool: the run gets none of them, and the person reads each one, why,
  * and which server to sign in to (a sign-in only they can redo, here) or an admin approves (`not_approved`)
  * (MCPNOTE-1). An older authority sends no reason: the server is still named. A turn that picked its tools is told
- * only when one it picked is on no server that answered: a server it did not pick is not missing.
+ * only of a server one of its unanswered picks is named after: a server it did not pick is not missing.
  */
 export const unlistedMcpNotices = (
   definition: AgentRunDefinition,
   requested?: readonly string[],
-): McpUnavailableNotice[] =>
-  definition.agentKey === ASSISTANT_AGENT_DEFINITION_KEY &&
-  missesMcpTool(definition, requested)
+): McpUnavailableNotice[] => {
+  const missed = missedMcpPicks(definition, requested);
+  return definition.agentKey === ASSISTANT_AGENT_DEFINITION_KEY
     ? definition.mcpServers
         // A server granted whole names its tools at the run's first use of it (D-LAZY-2): nothing to tell yet.
         .filter(
-          (server) => server.tools.length === 0 && server.atFirstUse !== true,
+          (server) =>
+            server.tools.length === 0 &&
+            server.atFirstUse !== true &&
+            (missed === undefined ||
+              missed.some((name) => namedAfterMcpServer(name, server))),
         )
         .map((server) => {
           const why = server.unavailable;
@@ -158,6 +164,7 @@ export const unlistedMcpNotices = (
           };
         })
     : [];
+};
 
 const NOTICE_ITEM_MAX = 200;
 const noticeText = (value: string): string =>

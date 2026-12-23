@@ -94,7 +94,8 @@ async def known_servers(context: AgentContext, servers: Iterable[ResolvedMCPServ
 
 
 async def stored_tool_names(context: AgentContext) -> dict[str, list[str]]:
-    """The tools this sign-in's stored catalog names, per attached server; a server with none stored is absent."""
+    """The tools this sign-in's stored catalog names, per attached server. A server with none stored is absent, and so is
+    one stored with no tool: listing it says why it has none, or finds one it has gained."""
     known = await known_servers(context, await MCPAccessResolver.resolve(context))
     return {server.instance_id: [tool.name for tool in server.tools] for server in known if server.tools}
 

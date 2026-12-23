@@ -147,14 +147,26 @@ describe('a turn that picks MCP tools runs with exactly those', () => {
     );
   });
 
-  it('a server that could not be named is told only when a picked tool is on no server that was', async () => {
-    const definition = assistant(server('srv-notes', 'notes', ['find']), {
-      ...server('srv-docs', 'docs', [], false),
-      unavailable: { reason: 'sign_in', signInHere: true },
+  it('a server that could not be named is told only when a picked tool is named after it', async () => {
+    const silent = (instanceId: string, name: string, typeId: string | null = null) => ({
+      ...server(instanceId, name, [], false),
+      name,
+      typeId,
+      unavailable: { reason: 'sign_in' as const, signInHere: true },
     });
+    const long = 'Customer Relations Tracker 2';
+    const definition = assistant(
+      server('srv-notes', 'notes', ['find']),
+      silent('srv-docs', 'Team Docs'),
+      silent('srv-code', 'My code host', 'github'),
+      silent('srv-long', long),
+    );
     const told = async (tools: string[]) =>
       (await authorize(tools, { definition })).notices.map((n) => (typeof n === 'string' ? n : (n as { instance?: string }).instance));
     expect(await told(['mcp_notes_find'])).to.deep.equal([]);
-    expect(await told(['mcp_docs_find'])).to.deep.equal(['srv-docs']);
+    expect(await told(['mcp_team_docs_find'])).to.deep.equal(['srv-docs']);
+    expect(await told(['mcp_github_find', 'mcp_notes_find'])).to.deep.equal(['srv-code']);
+    expect(await told(['mcp_customer_relations_track_find_abc123'])).to.deep.equal(['srv-long']);
+    expect(await told(['mcp_gone_find'])).to.deep.equal([]);
   });
 });
