@@ -3,9 +3,10 @@
 ``RowsGraph`` is what the rows unit tests run on: ``check_access`` is the interface's own body
 (``IGraphDBProvider.check_access``), fed by a ``_kh_v3_accessible_rows`` that answers from the oracle
 (``tests/permissions/oracle.py``), so the filters ``check_access`` applies (indexed only, connectors, placeholders) are the
-product's, not a copy. The listing is wide on purpose: it names, per document, the smallest record of every connector the
-viewer is gated into, readable or not, plus every record the oracle admits, as a listing that may over-admit but never
-misses one. Projection reads answer every record, unchecked, as a store does. A node check also admits every asked
+product's, not a copy. The listing enumerates as the stores do (``RowsGraph._enumerated``): grant seeds and the App, an
+inheritance walk below them, the declared arm, and every record of an app that opens everything, so it misses what theirs
+would miss; it also names every record of a gated connector the viewer cannot open, which the rows must drop. Projection reads
+answer every record, unchecked, as a store does. A node check also admits every asked
 placeholder (a store admits a stub the walk reaches), which the rows must drop.
 
 ``expected`` is the oracle's answer: per document, the smallest copy the viewer may open that is indexed and in scope.
@@ -29,7 +30,16 @@ from app.services.graph_db.interface.graph_db_provider import (
 )
 from tests.permissions.graph import Graph, Namespace, compile_world
 from tests.permissions.model import Node, Parent, World
-from tests.permissions.oracle import SEARCHABLE, Store, verdict, viewer
+from tests.permissions.oracle import (
+    HIERARCHY,
+    MAX_HOPS,
+    SEARCHABLE,
+    Store,
+    _is_rgl_of,
+    from_app,
+    verdict,
+    viewer,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -140,10 +150,49 @@ class RowsGraph:
         v = self._viewer(user_key, org_id)
         return {rid for rid in self.records if verdict(self.store, v, rid).admitted}
 
+    def _enumerated(self, user_id: str, org_id: str) -> set[str]:
+        """The records the stores' listing reaches, arm by arm (``_get_virtual_ids_for_connector``), so a missing arm shows as a
+        document the oracle admits and the rows leave out: of an app that opens everything (APP_LEVEL, or a Collection, read here
+        as a real install's collection edges give it), its records; of any other gated app, the records an inheritance walk up to
+        ``MAX_HOPS`` reaches from the app and the user's grants in it, and the members of the groups under a declaration the user
+        is granted or reaches from the app (the declared arm). Plus an upload in no app the oracle admits (``listing_gap``'s second
+        case, which the stores leave out and these tests do not)."""
+        s, v = self.store, self._viewer(user_id, org_id)
+        out: set[str] = set()
+        for app in v.apps:
+            if s.kind(app) != "App":
+                continue
+            ap = s.p(app)
+            own = {rid for rid, p in self.records.items() if p.get("connectorId") == app}
+            if ap.get("permissionModel") == "APP_LEVEL" or ap.get("type") == "KB":
+                out |= own
+                continue
+            seen = {app} | {g for g in v.granted if s.p(g).get("connectorId") == app}
+            frontier = set(seen)
+            for _ in range(MAX_HOPS):
+                frontier = {e["from"] for n in frontier for e in s.inc[("INHERIT_PERMISSIONS", n)]} - seen
+                seen |= frontier
+            scope = {n["id"] for n in s.nodes if _is_rgl_of(s, n["id"], app) and not s.p(n["id"]).get("isDeleted")
+                     and (n["id"] in v.granted or from_app(s, v, n["id"], app, False))}
+            frontier = set(scope)
+            for _ in range(MAX_HOPS):
+                frontier = {e["to"] for g in frontier for e in s.out[("NODE_RELATION", g)]
+                            if e["props"].get("relationshipType") in HIERARCHY and s.kind(e["to"]) == "RecordGroup"
+                            and not s.p(e["to"]).get("isDeleted")} - scope
+                scope |= frontier
+            members = {e["from"] for g in scope for e in s.inc[("BELONGS_TO", g)]}
+            out |= own & (seen | members)
+        unattached = {rid for rid, p in self.records.items() if s.kind(p.get("connectorId")) != "App"}
+        return out | (unattached & self.readable(user_id, org_id))
+
     def _listed(self, user_id: str, org_id: str, filters: dict | None, exclude_app_ids: frozenset[str]) -> dict[str, list[str]]:
-        v = self._viewer(user_id, org_id)
         scope = {*((filters or {}).get("apps") or ()), *((filters or {}).get("kb") or ())}
-        named = sorted({rid for rid, p in self.records.items() if p.get("connectorId") in v.apps} | self.readable(user_id, org_id))
+        # Wider than the arms on purpose, by records the viewer cannot open only: the rows must drop those, and a readable
+        # record no arm reaches stays out, as on a store.
+        gated = self._viewer(user_id, org_id).apps
+        readable = self.readable(user_id, org_id)
+        unreadable = {rid for rid, p in self.records.items() if p.get("connectorId") in gated and rid not in readable}
+        named = sorted(self._enumerated(user_id, org_id) | unreadable)
         out: dict[str, list[str]] = {}
         for rid in named:
             p = self.records[rid]

@@ -260,3 +260,29 @@ async def test_a_listed_stub_the_node_check_admits_is_never_a_row() -> None:
     graph = RowsGraph(b.build())
     answer = await ask(graph, u, {})
     assert [r["recordId"] for r in answer["rows"]] == [graph.ns.id("real")] and answer["total"] == 1
+
+
+def _declared_world() -> tuple[RowsGraph, str]:
+    """u passes the gate of a record-level app. ``dec`` declares its own scope and is granted to u, ``sub`` hangs below it; ``reach`` declares
+    its scope, is granted to nobody, and the walk from the app reaches it. One RESTRICTED record belongs to each, with no inheritance edge:
+    check_access admits them by its declared arm alone. ``out`` belongs to an ordinary group u is not granted."""
+    b = WorldBuilder()
+    app = b.node(Node("A", "app"))
+    u = b.principal("u")
+    b.gate(u, app)
+    dec = b.node(Node("dec", "group", app, "RESTRICTED", parents=(Parent(app),), belongs=(app,), model="RECORD_GROUP_LEVEL"))
+    sub = b.node(Node("sub", "group", app, "RESTRICTED", parents=(Parent(dec),)))
+    reach = b.node(Node("reach", "group", app, "OPEN", parents=(Parent(app),), belongs=(app,), inherits=(app,), model="RECORD_GROUP_LEVEL"))
+    plain = b.node(Node("plain", "group", app, "RESTRICTED", parents=(Parent(app),), belongs=(app,)))
+    b.grant(u, dec)
+    for rid, group in (("r-in", dec), ("r-under", sub), ("r-reach", reach), ("out", plain)):
+        b.node(Node(rid, "record", app, "RESTRICTED", parents=(Parent(group),), belongs=(group,)))
+    return RowsGraph(b.build()), u
+
+
+async def test_a_record_only_the_declared_arm_admits_is_a_row() -> None:
+    graph, u = _declared_world()
+    answer = await ask(graph, u, {"columns": ["recordName"], "sort": {"column": "recordName", "order": "asc"}})
+    assert [r["recordId"] for r in answer["rows"]] == [graph.ns.id(r) for r in ("r-in", "r-reach", "r-under")]
+    listed = await graph.get_accessible_virtual_record_ids(graph.ns.id(u), graph.ns.org)
+    assert {graph.ns.id(r) for r in ("r-in", "r-reach", "r-under")} <= set(listed.values()), "the listing names what the declared arm admits"
