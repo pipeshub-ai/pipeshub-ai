@@ -182,6 +182,7 @@ from app.connectors.sources.microsoft.sharepoint_online.utils import (
     clean_html_output,
     get_sharepoint_auth_notification,
     sanitize_azure_error,
+    site_display_name,
 )
 from app.ee.permission_sync.sharepoint_online import SharePointPermissionsMixin
 from app.exceptions.graph_db_exceptions import GraphQueryError
@@ -4463,14 +4464,18 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
             site_record_groups_with_permissions = []
             for site in sites:
-                if not site.name and not site.display_name:
+                site_name = site_display_name(site)
+                if not site_name:
                     self.logger.warning(f"Site name is empty: '{site.id}'")
                     await self._keep_stored_site(site.id)
+                    self._health.skipped(
+                        f"site {site.id}", "Microsoft Graph returned neither its name nor its web address", source=True
+                    )
                     continue
                 source_created_at = int(site.created_date_time.timestamp() * 1000) if site.created_date_time else None
                 source_updated_at = int(site.last_modified_date_time.timestamp() * 1000) if site.last_modified_date_time else source_created_at
                 site_record_group = RecordGroup(
-                    name=site.display_name or site.name,
+                    name=site_name,
                     short_name=site.name,
                     description=getattr(site, 'description', None),
                     external_group_id=site.id,
@@ -4483,7 +4488,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 )
                 site_permissions = await self._get_site_permissions(site.id)
                 if site_permissions is None:
-                    self._health.skipped(f"permissions of site {site.display_name or site.name}", "unreadable", source=True)
+                    self._health.skipped(f"permissions of site {site_name}", "unreadable", source=True)
                 site_record_groups_with_permissions.append((site_record_group, site_permissions))
 
             if site_record_groups_with_permissions:
@@ -5168,7 +5173,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                         lambda: self.client.sites.by_site_id(encoded_site_id).get()
                     )
                 if site_response:
-                    site_name = getattr(site_response, 'display_name', '') or getattr(site_response, 'name', '')
+                    site_name = site_display_name(site_response)
                     site_web_url = getattr(site_response, 'web_url', None)
             except Exception as e:
                 self.logger.warning(f"Could not fetch site name for site {site_id}: {e}")

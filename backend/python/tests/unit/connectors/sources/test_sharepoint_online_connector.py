@@ -2672,7 +2672,30 @@ class TestRunSync:
         c.data_entities_processor.on_record_group_deleted.assert_awaited_once_with(discovered_site_id, c.connector_id)
 
     @pytest.mark.asyncio
-    async def test_site_with_no_name_skipped(self):
+    async def test_site_with_no_name_is_synced_under_its_web_address(self):
+        c = _make_connector()
+        c._reinitialize_credential_if_needed = AsyncMock()
+        _mock_run_sync_state(c)
+        c.msgraph_client = MagicMock()
+        c._sync_users = AsyncMock()  # the users are not what this run test is about
+        c._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
+        c._sync_user_groups = AsyncMock()
+        c._pass_site_ids_filters = MagicMock(return_value=True)
+        c._get_site_permissions = AsyncMock(return_value=[])
+        c._sync_site_content = AsyncMock()
+
+        site = _make_site(name=None, display_name=None, web_url="https://contoso.sharepoint.com/sites/test")
+        c._get_all_sites = AsyncMock(return_value=[site])
+
+        with patch(f"{MODULE}.load_connector_filters", new_callable=AsyncMock) as mock_filters:
+            mock_filters.return_value = (FilterCollection(), FilterCollection())
+            await c.run_sync()
+        c._sync_site_content.assert_awaited_once()
+        assert c._sync_site_content.await_args.args[0].name == "test"
+        c.notify.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_site_with_no_name_or_address_is_reported(self):
         c = _make_connector()
         c._reinitialize_credential_if_needed = AsyncMock()
         _mock_run_sync_state(c)
@@ -2682,15 +2705,16 @@ class TestRunSync:
         c._sync_user_groups = AsyncMock()
         c._pass_site_ids_filters = MagicMock(return_value=True)
 
-        site = _make_site()
-        site.name = None
-        site.display_name = None
+        site = _make_site(name=None, display_name=None, web_url=None)
         c._get_all_sites = AsyncMock(return_value=[site])
 
         with patch(f"{MODULE}.load_connector_filters", new_callable=AsyncMock) as mock_filters:
             mock_filters.return_value = (FilterCollection(), FilterCollection())
-            await c.run_sync()
+            with pytest.raises(SharePointSyncIncomplete, match="neither its name nor its web address"):
+                await c.run_sync()
         c.data_entities_processor.on_new_record_groups.assert_not_called()
+        c.notify.assert_awaited_once()
+        assert site.id in c.notify.await_args.kwargs["message"]
 
     @pytest.mark.asyncio
     async def test_critical_error_raises(self):

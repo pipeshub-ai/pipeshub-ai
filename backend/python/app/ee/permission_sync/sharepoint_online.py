@@ -59,6 +59,7 @@ from app.connectors.sources.microsoft.sharepoint_online.everyone_groups import (
 )
 from app.connectors.sources.microsoft.sharepoint_online.utils import (
     sanitize_azure_error,
+    site_display_name,
 )
 from app.models.entities import (
     AppUser,
@@ -830,7 +831,7 @@ class SharePointPermissionsMixin:
             try:
                 sharepoint_groups_with_members.extend(await self._site_groups_with_members(site))
             except Exception as site_error:
-                self._health.skipped(f"SharePoint groups of site {site.display_name or site.name}",
+                self._health.skipped(f"SharePoint groups of site {site_display_name(site)}",
                                      sanitize_azure_error(site_error), cause=site_error)
         if sharepoint_groups_with_members:
             await self.data_entities_processor.on_new_user_groups(sharepoint_groups_with_members)

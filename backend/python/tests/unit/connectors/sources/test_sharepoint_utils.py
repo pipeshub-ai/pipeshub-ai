@@ -9,8 +9,23 @@ from app.connectors.sources.microsoft.sharepoint_online.utils import (
     clean_html_output,
     clean_inline_styles,
     remove_empty_divs,
+    site_display_name,
     strip_sharepoint_attributes,
 )
+
+
+@pytest.mark.parametrize(("display_name", "name", "web_url", "expected"), [
+    ("Ops Team", "ops", "https://contoso.sharepoint.com/sites/x", "Ops Team"),
+    ("", "ops", "https://contoso.sharepoint.com/sites/x", "ops"),
+    ("", "", "https://contoso.sharepoint.com/sites/ops/Field%20Work/", "Field Work"),
+    (None, None, "https://contoso.sharepoint.com/", "contoso.sharepoint.com"),
+    (None, None, "https://contoso.sharepoint.com", "contoso.sharepoint.com"),
+    (None, None, None, ""),
+])
+def test_site_display_name(display_name, name, web_url, expected):
+    site = MagicMock(display_name=display_name, web_url=web_url)
+    site.name = name
+    assert site_display_name(site) == expected
 
 
 class TestStripSharepointAttributes:
