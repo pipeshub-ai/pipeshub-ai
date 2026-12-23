@@ -15828,10 +15828,12 @@ components:
         isFinal:
           type: boolean
           description: |
-            Set on the single root-level `text` part carrying the answer. Every
-            other root `text` part is an abandoned preamble turn, unless
-            `keptAnswer` marks it. Never set on child parts nested under a
-            `sub_agent`.
+            Set on the single root-level `text` part carrying the answer. A root
+            `text` part right before a `user_input` part the run took
+            (`consumed` is not `false`) can be its answer to the message
+            before; a failed or stopped run marks it `keptAnswer`. Every
+            other root `text` part is an abandoned preamble turn. Never set on
+            child parts nested under a `sub_agent`.
         keptAnswer:
           type: boolean
           description: |
