@@ -709,6 +709,11 @@ def _kh_check_limits(timeout: float | None) -> dict[str, float]:
     return {"max_runtime": timeout, "client_timeout": timeout + _KH_CHECK_CLIENT_GRACE_SECONDS}
 
 
+def _aql_shown_weburl(v: str) -> str:
+    """``v``'s webUrl, or null unless ``hideWeburl`` is absent or false, as ``entities.shown_weburl`` reads a document."""
+    return f"({v}.hideWeburl ? null : {v}.webUrl)"
+
+
 def _aql_access_rule(v: str) -> str:
     return f'NOT_NULL({v}.accessRule, "OPEN")'
 
@@ -22612,7 +22617,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             "sizeInBytes": f"{node_var}.sizeInBytes",
             "mimeType": f"{node_var}.mimeType",
             "extension": f"{node_var}.extension",
-            "webUrl": f"{node_var}.webUrl",
+            "webUrl": _aql_shown_weburl(node_var),
             "sharingStatus": f"{node_var}.sharingStatus",
             "isInternal": f"NOT_NULL({node_var}.isInternal, false)",
             "isPlaceholder": f"{node_var}.isPlaceholder == true",
@@ -26237,6 +26242,38 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         )
         return {str(r) for r in rows or [] if r}
 
+    async def org_node_kinds(self, org_id: str, node_ids: Sequence[str]) -> dict[str, str]:
+        """See :meth:`IGraphDBProvider.org_node_kinds`: each id looked up by key in each collection, in order. An app is the
+        org's by the shared app rule (``aql_app_in_org``), so one the orgId backfill left unstamped still counts; a
+        record or group with no orgId is the org's when its connector is."""
+        ids = sorted({i for i in node_ids if i and "\x00" not in i})
+        if not ids or not org_id:
+            return {}
+        apps = CollectionNames.APPS.value
+        owned = (f'(d.orgId == @org_id OR (NOT_NULL(d.orgId, "") == "" AND IS_STRING(d.connectorId) AND LENGTH('
+                 # DOCUMENT also resolves "apps/x/<key>" to <key>: the key must be the connectorId itself, as on the other stores.
+                 f'FOR kh_nc IN [DOCUMENT(CONCAT("{apps}/", d.connectorId))] FILTER kh_nc != null AND kh_nc._key == d.connectorId'
+                 f' AND {aql_app_in_org("kh_nc", "@org_id")} RETURN 1) > 0))')
+        rows = await self.execute_query(
+            f"""
+            FOR key IN @ids
+                LET kind = FIRST(
+                    FOR coll IN @colls
+                        LET d = DOCUMENT(CONCAT(coll, "/", key))
+                        FILTER d != null AND d._key == key AND {aql_live_record("d")}
+                        FILTER coll == "{apps}" ? {aql_app_in_org("d", "@org_id")} : {owned}
+                        RETURN coll
+                )
+                FILTER kind != null
+                RETURN {{id: key, kind: kind}}
+            """,
+            bind_vars={
+                "ids": ids, "org_id": org_id,
+                "colls": [CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value],
+            },
+        )
+        return {str(r["id"]): str(r["kind"]) for r in rows or [] if isinstance(r, dict)}
+
     async def get_vrid_copies(
         self,
         org_id: str,
@@ -27900,12 +27937,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             result: is_record ? {{
                 id: n._key, name: n.recordName,
                 nodeType: n.mimeType IN @folder_mime_types ? "folder" : "record",
-                subType: n.recordType, connector: n.connectorName, webUrl: n.webUrl,
+                subType: n.recordType, connector: n.connectorName, webUrl: {_aql_shown_weburl("n")},
                 recordType: n.recordType, indexingStatus: n.indexingStatus
             }} : (is_group ? {{
                 id: n._key, name: n.groupName, nodeType: "recordGroup",
                 subType: n.connectorName == "KB" ? "COLLECTION" : NOT_NULL(n.groupType, n.connectorName),
-                connector: n.connectorName, webUrl: n.webUrl,
+                connector: n.connectorName, webUrl: {_aql_shown_weburl("n")},
                 recordType: null, indexingStatus: null
             }} : {{
                 id: n._key, name: n.name, nodeType: "app", subType: n.type,
@@ -27992,7 +28029,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     name: doc.recordName,
                     recordType: doc.recordType,
                     connectorName: doc.connectorName,
-                    webUrl: doc.webUrl,
+                    webUrl: {_aql_shown_weburl("doc")},
                     relationshipType: relationshipType,
                     indexingStatus: doc.indexingStatus,
                     userRole: null

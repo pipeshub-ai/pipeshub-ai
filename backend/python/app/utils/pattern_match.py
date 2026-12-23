@@ -29,7 +29,7 @@ from app.agents.chat_modes.private_mode import side_call_allowed, side_call_labe
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import config_node_constants
-from app.models.entities import USER_EMAIL_PLACEHOLDER, substitute_user_email
+from app.models.entities import USER_EMAIL_PLACEHOLDER, shown_weburl, substitute_user_email
 from app.models.source_dates import (
     DATED_ONLY_TIME_RANGE_KEY,
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
@@ -2718,7 +2718,7 @@ def _render_graph_record_metadata(graph_rec: dict[str, Any]) -> str:
         f"External ID: {external_id}", f"Connector ID: {connector_id}",
     ]
     mime_type = graph_rec.get("mimeType")
-    web_url = graph_rec.get("webUrl")
+    web_url = shown_weburl(graph_rec)
     if mime_type:
         lines.append(f"MIME Type: {mime_type}")
     if web_url:

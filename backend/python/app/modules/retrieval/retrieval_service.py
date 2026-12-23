@@ -716,7 +716,12 @@ def _links_admission(
     """The request's people as a check over the ids a record's links name: the scope the search itself computed,
     folders, record groups and apps kept. That is ``Scope.accessible`` (the people the request names, read by the
     user, before any entity or id narrowing) and, when the request carries no people predicate, ``Scope.checked``. None for a request without people; a request with
-    people whose scope holds no check answers none of them (the caller names no link)."""
+    people whose scope holds no check answers none of them (the caller names no link).
+
+    A linked record of the org the scope misses (not indexed when it was read) is asked about directly with the
+    engine's own person refs (``Scope.people_refs``), as the knowledge tools ask about one; never for a search on a
+    caller's behalf (its scope was checked for the caller, a direct answer is not), where the scope alone decides.
+    The caller still shows only links its reader can open."""
     if not (filter_groups or {}).get(PEOPLE_FILTER_KEY):
         return None
 
@@ -729,7 +734,8 @@ def _links_admission(
         held = scope.accessible if scope.people_filtered else scope.checked
         if held is None:
             raise PermissionVerificationUnavailableError()
-        return await ids_by_people_scope(people_scope_of_checked(held), None, graph_provider, org_id, ids)
+        refs = scope.people_refs if scope.people_filtered and not scope.caller_checked else None
+        return await ids_by_people_scope(people_scope_of_checked(held), None, graph_provider, org_id, ids, refs=refs)
 
     return admit
 
@@ -1619,7 +1625,7 @@ class RetrievalService:
             accessible=matched, user=user, published_via={}, publication_scope=None, notice_apps=notice_apps,
             record_level=True, entity_filtered=entity_filtered, people_filtered=True,
             narrowed_tool_vrids=virtual_record_ids_from_tool, memo_key=narrow_access_memo.key(org_id, user_id, filters),
-            trace_path=trace_path, checked=checked, caller_checked=caller_checked,
+            trace_path=trace_path, checked=checked, caller_checked=caller_checked, people_refs=tuple(refs or ()),
         )
 
     async def _reader_checked(
