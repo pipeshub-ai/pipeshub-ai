@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Restores the PostgreSQL profile's database from the pgBackRest repository of docker-compose.postgres-backup.yml.
 #
-#   scripts/pg-restore.sh <time|lsn:L|latest> [--into <volume>] [--set <label>]   restore into a NEW volume, started as a separate server
-#   scripts/pg-restore.sh <time|lsn:L|latest> --in-place [--set <label>]          restore over the stack's own data volume (stack stopped)
+#   scripts/pg-restore.sh <time|lsn:L|latest> [--into <volume>] [--set <label>] [--timeline <n>]   into a NEW volume, started as a separate server
+#   scripts/pg-restore.sh <time|lsn:L|latest> --in-place [--set <label>] [--timeline <n>]          over the stack's own data volume (stack stopped)
 #
 # <time> is a PostgreSQL timestamp with a time zone, for example "2026-11-15 09:30:00+00": the restore keeps every transaction committed
 # up to it and nothing after (recovery_target_time, https://www.postgresql.org/docs/17/runtime-config-wal.html 19.5.6). `latest` replays
@@ -12,6 +12,9 @@
 # requested time or lsn", https://pgbackrest.org/user-guide.html). A time or location the repository's WAL cannot reach from that backup
 # (past a WAL gap, or past the last archived segment) is refused before anything is restored, with exit code 4 and the latest point that
 # can be reached (scripts/pg-restore-reach.pl).
+# Every in-place restore to an earlier point starts a new timeline, and a restore follows the newest one. --timeline <n> follows timeline
+# <n> instead (pgBackRest's --target-timeline), for example back to what was there before an earlier restore; add --set with a backup of
+# that history when a newer backup exists. The refusal above names both when they apply.
 # Run it from deployment/docker-compose with the compose files, project and profiles of the stack, given as COMPOSE_FILE,
 # COMPOSE_PROJECT_NAME and COMPOSE_PROFILES (environment or .env), for example
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.postgres-docstore.yml:docker-compose.postgres-backup.yml COMPOSE_PROJECT_NAME=pipeshub-ai \
@@ -30,7 +33,7 @@ compose() { scripts/pipeshub-compose.sh "$@"; }
 usage() { sed -n '4,5p' "$0" >&2; exit 2; }
 [ $# -ge 1 ] || usage
 target="$1"; shift
-into=""; in_place=0; set_label=""
+into=""; in_place=0; set_label=""; timeline=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --into) [ $# -ge 2 ] || usage; into="$2"; shift 2 ;;
@@ -38,6 +41,7 @@ while [ $# -gt 0 ]; do
     # a backup other than pgBackRest's choice: after a WAL gap, `latest --set <newest backup before the gap>` restores up to the gap
     # ("--set: The backup set to be restored", https://pgbackrest.org/command.html)
     --set) [ $# -ge 2 ] || usage; set_label="$2"; shift 2 ;;
+    --timeline) [ $# -ge 2 ] && [[ "$2" =~ ^[1-9][0-9]*$ ]] || usage; timeline="$2"; shift 2 ;;
     *) usage ;;
   esac
 done
@@ -53,7 +57,7 @@ project="$(sed -n '1s/^name: //p' <<<"$config")"
 grep -qx pg-backup <<<"$services" \
   || { echo "pg-restore: the pg-backup service is not in this stack; add docker-compose.postgres-backup.yml and the postgres profile" >&2; exit 2; }
 
-restore=(pgbackrest restore ${set_label:+"--set=$set_label"})
+restore=(pgbackrest restore ${set_label:+"--set=$set_label"} ${timeline:+"--target-timeline=$timeline"})
 case "$target" in
   latest) ;;
   lsn:*) restore+=(--type=lsn "--target=${target#lsn:}" --target-action=promote) ;;
@@ -62,7 +66,7 @@ esac
 # A target the repository's WAL cannot carry recovery to (past a gap where the server dropped WAL, or past the last archived segment)
 # would stop the restored server at the end of recovery, and in place, with restart: always, start it again and again. The repository
 # decides, not the gap markers of pg-backup (on this machine, and lost with it): refused here, before anything is touched (exit 4).
-reach() { compose run --rm --no-deps -T --entrypoint perl pg-backup - "$1" "$2" "$set_label" < scripts/pg-restore-reach.pl; }
+reach() { compose run --rm --no-deps -T --entrypoint perl pg-backup - "$1" "$2" "$set_label" "$timeline" < scripts/pg-restore-reach.pl; }
 case "$target" in
   latest) ;;
   lsn:*) reach lsn "${target#lsn:}" ;;
