@@ -7,9 +7,19 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from app.agents.agent_loop.artifact_provenance import adds_no_content
+from app.agents.agent_loop.artifact_provenance import (
+    adds_no_content,
+    bind_session_records,
+    request_provenance,
+)
 from app.harness.artifacts.registry_store import RegistryArtifactStore
-from app.harness.labels import LabelSource, SessionSourceLedger
+from app.harness.labels import (
+    HISTORY_LABELLED_EVENT,
+    LabelSource,
+    SessionSourceLedger,
+)
+from app.models.entities import ArtifactType
+from app.services.artifact_registry.access import ArtifactNotFoundError
 from app.services.artifact_registry.models import Actor, ArtifactVersionPin
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from harness_core.artifacts.errors import ArtifactNotWritable
@@ -59,6 +69,67 @@ def test_the_person_s_records_are_named_though_the_context_is_unknown() -> None:
 
 def test_what_another_person_s_run_of_the_chat_read_is_not_named() -> None:
     assert named_records(_session("p_bob"), ENGINE) == {"rec-1"}
+
+
+def _imported(*, writer: str = "node", person: str = "p_alice", sources: Any = None) -> SessionSourceLedger:  # noqa: ANN401
+    """An earlier run whose history was imported from answers of which one used a connector, then this one."""
+    stream, ledger = Stream(), SessionSourceLedger()
+    digest = "sha256:" + "a" * 64
+    _ = stream.add("session.imported", {"upToMessageSeq": 2, "transcriptDigest": digest}, run_id=EARLIER, writer="node")
+    label = {"complete": False, "sources": [{"kind": "indexed", "recordId": "rec-off"}] if sources is None else sources}
+    _ = stream.add(HISTORY_LABELLED_EVENT, {"transcriptDigest": digest, "label": label}, run_id=EARLIER, writer=writer)
+    _admit(stream, EARLIER, person)
+    _admit(stream, ENGINE, "p_alice")
+    ledger.apply(stream.events)
+    return ledger
+
+
+def test_what_the_imported_answers_used_is_named_and_the_context_stays_unknown() -> None:
+    ledger = _imported()
+    assert named_records(ledger, ENGINE) == named_records(ledger, EARLIER) == {"rec-off"}
+    assert ledger.source_records(ENGINE) is None
+    assert not ledger.names_every_source(ENGINE, accounted=adds_no_content)
+
+
+def test_only_node_s_own_word_for_the_person_s_own_run_counts() -> None:
+    assert named_records(_imported(writer="worker"), ENGINE) == frozenset()
+    assert named_records(_imported(person="p_bob"), ENGINE) == frozenset()
+    odd = [{"kind": "live", "connector": "DRIVE", "externalRecordId": "f"}, {"kind": "indexed", "recordId": "r", "publicationId": "p"}, 7]
+    assert named_records(_imported(sources=odd), ENGINE) == frozenset()
+
+
+async def test_a_file_made_after_the_chat_moved_closes_with_what_the_earlier_answers_used(
+    world: tuple[FakeGraphProvider, ArtifactRegistryService],
+) -> None:
+    """An answer outside the durable loop used rec-1, the next one a connector; then a durable run makes a file."""
+    graph, registry = world
+    ledger = _imported(sources=[{"kind": "indexed", "recordId": "rec-1"}])
+    state: dict[str, Any] = {"org_id": ORG, "user_id": "owner", "all_tool_results": []}
+    bind_session_records(
+        state, lambda: ledger.named_records(ENGINE), lambda: ledger.names_every_source(ENGINE, accounted=adds_no_content),
+    )
+    made = await registry.register(
+        actor=OWNER, name="tool.md", artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown", content=b"v1", conversation_id="conv-1",
+    )
+    await registry.record_derivation(
+        output_artifact_id=made.artifact_id, output_version=1, provenance=request_provenance(state, task_id="t"),
+    )
+    engine_s = await _published(RegistryArtifactStore(registry, OWNER), sources=None, named=ledger.named_records(ENGINE))
+    for artifact_id in (made.artifact_id, engine_s):
+        assert await registry.get_content(actor=OWNER, artifact_id=artifact_id) == b"v1"
+        graph.access.revoke("rec-1", user="owner")
+        with pytest.raises(ArtifactNotFoundError):
+            _ = await registry.get_content(actor=OWNER, artifact_id=artifact_id)
+        graph.access.grant("rec-1", user="owner")
+        assert await registry.get_content(actor=OWNER, artifact_id=artifact_id) == b"v1"
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_a_run_given_the_whole_chat_could_open_all_of_it(pinned: bool) -> None:
+    """One given turns of its own is so because its person has lost a source of the chat."""
+    state: dict[str, Any] = {"org_id": ORG, "user_id": "owner", "all_tool_results": []}
+    bind_session_records(state, frozenset, lambda: True, pinned=pinned)
+    assert request_provenance(state, task_id="t").given_opened is not pinned
 
 
 def test_a_child_names_what_its_parent_s_label_names() -> None:
@@ -170,11 +241,6 @@ async def test_an_engine_run_that_read_as_its_agent_leaves_the_file_to_the_asker
 
 @pytest.mark.parametrize("bind", [True, False])
 def test_a_run_s_tools_are_told_what_the_session_read(bind: bool) -> None:
-    from app.agents.agent_loop.artifact_provenance import (
-        bind_session_records,
-        request_provenance,
-    )
-
     state: dict[str, Any] = {"org_id": ORG, "user_id": "owner", "all_tool_results": []}
     records: Callable[[], frozenset[str]] = lambda: _session().named_records(ENGINE)  # noqa: E731
     if bind:

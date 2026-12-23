@@ -86,6 +86,15 @@ class TestTheAnswerCarriesIt:
         assert result["citations"] == []
         assert result["sourcesRead"] == {"recordIds": [_PRIVATE], "complete": True}
 
+    async def test_an_answer_that_used_code_says_that_its_list_names_all(self) -> None:
+        context = make_context()
+        context.tool_state["final_results"] = [_BLOCK]
+        context.tool_state["all_tool_results"] = [{"tool_name": "run_code", "status": "success"}]
+        result = await AnswerFinalizer(context, CitationCollector(context)).run(
+            agent_success=True, agent_error=None, agent_output="Done.", streamed_answer="Done.", event_sink=_Sink(),
+        )
+        assert result["sourcesRead"] == {"recordIds": [_PRIVATE], "complete": True, "namesAll": True}
+
     async def test_a_stopped_answer_carries_it_too(self) -> None:
         context = make_context()
         context.tool_state["virtual_record_id_to_result"] = {"v1": {"id": _PRIVATE}}

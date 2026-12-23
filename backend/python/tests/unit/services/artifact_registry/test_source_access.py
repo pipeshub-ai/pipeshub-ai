@@ -419,6 +419,20 @@ async def test_an_earlier_answer_s_source_already_closed_does_not_close_a_new_fi
     assert not await world.opens(report)
 
 
+async def test_one_lost_since_the_run_started_is_named_unless_the_record_is_gone(world: World) -> None:
+    world.graph.add_record("deleted", org_id=ORG)
+    world.graph.nodes[RECORDS]["deleted"]["isDeleted"] = True
+    world.graph.add_record("foreign", org_id="org-2")
+    world.lose()
+    report = await world.make(None, given_record_ids=["src", "other", "deleted", "foreign", "no-record"], given_opened=True)
+    [entry] = json.loads(world.graph.nodes[ARTIFACTS][report]["provenance"])
+    assert entry["namedRecordIds"] == ["other", "src"]
+    assert "givenOpened" not in entry
+    assert not await world.opens(report)
+    world.restore()
+    assert await world.opens(report)
+
+
 # ---- a shared report ----
 
 

@@ -13,6 +13,7 @@ import {
   HistoryMessage,
   historyLabelledEvent,
   importLabel,
+  labelNaming,
   planSessionImport,
   sessionImportedEvent,
 } from '../../../src/modules/agent-harness/domain/session-import';
@@ -49,6 +50,30 @@ describe('the label of imported history (UX2 VC-5)', () => {
     expect(importLabel([...durable, { seq: 3, turns: [], provenance: null }], 0)).to.deep.equal(PRIVATE);
     // Only what the plan imports: a delta after the ledger counts its own messages.
     expect(importLabel([message(1, 'bot_response', null), message(2, 'user_query', PUBLIC)], 1)).to.deep.equal(PUBLIC);
+  });
+
+  it('an unknown one names what the earlier answers used, as far as the asker could open it, and stays unknown', () => {
+    const indexed = (...ids: string[]) => ids.map((recordId) => ({ kind: 'indexed' as const, recordId }));
+    const given = { recordIds: ['rec-a'], read: ['rec-b', 'rec-c'], mayLack: ['rec-c'], readCut: true as const, complete: true };
+    const named = labelNaming(UNKNOWN, given);
+    expect(named).to.deep.equal({ complete: false, sources: indexed('rec-a', 'rec-b') });
+    expect(labelNaming(UNKNOWN, undefined)).to.deep.equal(UNKNOWN);
+    // A known one says it all already.
+    expect(labelNaming(PRIVATE, given)).to.deep.equal(PRIVATE);
+    // The journal takes it, and at most what its schema allows.
+    const many = Array.from({ length: 2_001 }, (_, i) => `rec-${i}`);
+    const most = labelNaming(UNKNOWN, { recordIds: many, complete: false });
+    expect(most.sources).to.have.length(2_000);
+    expect(labelNaming(UNKNOWN, { recordIds: ['x'.repeat(1_025)], complete: true })).to.deep.equal(UNKNOWN);
+    const ref = inlineContentRef(canonicalJsonBytes([]));
+    for (const label of [named, most]) {
+      const append = admittedJournalAppend(
+        { orgId: 'org_1', sessionId: 'ses_1', runId: 'run_1', actorId: 'user_1' },
+        'session',
+        [historyLabelledEvent(ref, label)],
+      );
+      expect(() => validateJournalAppend(append)).to.not.throw();
+    }
   });
 
   it('the plan carries it, and the admission journals it beside its import, as Node', () => {

@@ -16,6 +16,7 @@ from app.agent_loop_lib.tools.builtin.data.retrieve_artifact import (
 from app.agents.actions.artifacts.artifacts import ArtifactManager
 from app.agents.agent_loop.artifact_provenance import (
     adds_no_content,
+    answer_names_all,
     bind_session_records,
     note_artifact_inputs,
     request_provenance,
@@ -36,6 +37,7 @@ from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.services.artifact_registry.access import ArtifactNotFoundError
 from app.services.artifact_registry.models import Actor, ArtifactProvenance
 from app.services.artifact_registry.registry import ArtifactRegistryService
+from harness_core.artifacts.types import MAX_PROVENANCE_SOURCES
 from harness_core.kernel.core.types import ToolOutput
 from harness_core.kernel.hooks.events import HookEvent
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
@@ -300,12 +302,104 @@ async def test_a_report_of_an_answer_that_used_a_connector_is_not_known_and_keep
 async def test_what_an_earlier_answer_read_as_an_agent_is_asked_of_readers_and_not_of_the_maker(world: _World) -> None:
     world.graph.access.revoke("rec-A", user="maker")
     context = world.turn(
-        previous_conversations=[{"role": "bot_response", "content": "a"}], sources_given={"recordIds": ["rec-A"], "complete": True},
+        previous_conversations=[{"role": "bot_response", "content": "a"}],
+        sources_given={"recordIds": ["rec-A"], "mayLack": ["rec-A"], "complete": True},
     )
     report = await world.saved(context)
     entry = await world.entry(report)
     assert (entry.source_record_ids, entry.named_record_ids) == (["rec-A"], [])
     assert await world.opens(report)
+
+
+async def test_a_source_lost_while_the_turn_works_is_still_named(world: _World) -> None:
+    """The maker could open it when the turn was given the answer that used it."""
+    context = world.turn(
+        previous_conversations=[{"role": "bot_response", "content": "a"}], sources_given={"recordIds": ["rec-A"], "complete": False},
+    )
+    world.graph.access.revoke("rec-A", user="maker")
+    report = await world.saved(context)
+    assert (await world.entry(report)).named_record_ids == ["rec-A"]
+    assert not await world.opens(report)
+    world.graph.access.grant("rec-A", user="maker")
+    assert await world.opens(report)
+
+
+# ---- a file made after an answer that used code ----
+
+
+def _answered(context: AgentContext) -> dict[str, Any]:
+    """What Node keeps of the answer, and sends with the next turn."""
+    read = sources_read_of_state(context.tool_state) or {"recordIds": [], "complete": True}
+    return {**read, "complete": read["complete"] and answer_names_all(context.tool_state, read)}
+
+
+async def test_an_ordinary_report_after_a_code_answer_opens_to_whoever_can_open_its_sources(world: _World) -> None:
+    reader, stranger = Actor(org_id=ORG, user_id="reader"), Actor(org_id=ORG, user_id="stranger")
+    world.graph.access.grant("rec-A", user="maker")
+    for person in ("reader", "stranger"):
+        world.graph.add_user(person)
+    world.graph.access.grant("rec-A", user="reader")
+    first = world.turn("rec-A", calls=(SEARCH, RUN_CODE))
+    second = world.turn(
+        calls=(RUN_CODE,), previous_conversations=[{"role": "bot_response", "content": "a"}],
+        history_label={"complete": False, "sources": []}, sources_given=_answered(first),
+    )
+    files = [await world.saved(first, "one.md"), await world.saved(second, "two.md")]
+    for artifact_id in files:
+        assert (await world.entry(artifact_id)).source_record_ids == ["rec-A"]
+        for person in ("reader", "stranger"):
+            await world.graph.batch_create_edges([{
+                "from_id": person, "from_collection": "users", "to_id": artifact_id, "to_collection": "records",
+                "role": "READER", "type": "USER",
+            }], "permission")
+            world.graph.access.grant(artifact_id, user=person)
+        assert await world.registry.get_content(actor=reader, artifact_id=artifact_id)
+        with pytest.raises(ArtifactNotFoundError):
+            _ = await world.registry.get_content(actor=stranger, artifact_id=artifact_id)
+
+
+@pytest.mark.parametrize(
+    ("calls", "state", "known"),
+    [
+        ((SEARCH, RUN_CODE), {}, True),
+        # No tool of that kind: the answer's own steps say it.
+        ((SEARCH,), {}, False),
+        ((SEARCH, RUN_CODE, CONNECTOR), {}, False),
+        ((SEARCH, RUN_CODE), {"artifact_provenance_unlabelled": True}, False),
+        ((SEARCH, RUN_CODE), {"previous_conversations": [{"role": "bot_response"}], "sources_given": {"recordIds": [], "complete": False}}, False),
+        # Made from a file one of whose records the maker can't open: known here, not named by the answer.
+        ((SEARCH, RUN_CODE), {"artifact_provenance_reads": [frozenset({"rec-hidden"})]}, False),
+        ((SEARCH, RUN_CODE), {"artifact_provenance_reads": [None]}, False),
+        # A durable run's session answers for itself.
+        ((SEARCH, RUN_CODE), {"artifact_provenance_session_named": lambda: True}, False),
+    ],
+)
+def test_an_answer_says_that_it_names_all_only_when_it_does(
+    world: _World, calls: tuple[dict[str, Any], ...], state: dict[str, Any], known: bool,
+) -> None:
+    context = world.turn("rec-A", calls=calls, **state)
+    read = sources_read_of_state(context.tool_state)
+    assert read == {"recordIds": ["rec-A"], "complete": True}
+    assert answer_names_all(context.tool_state, read) is known
+
+
+# ---- at the limit ----
+
+
+async def test_past_the_limit_a_file_keeps_the_first_names_and_closes_with_them(world: _World) -> None:
+    many = [f"rec-{i:05}" for i in range(MAX_PROVENANCE_SOURCES + 1)]
+    for record in many:
+        world.graph.add_record(record, org_id=ORG, readers=("maker",))
+    context = world.turn(
+        previous_conversations=[{"role": "bot_response", "content": "a"}], sources_given={"recordIds": many, "complete": False},
+    )
+    report = await world.saved(context)
+    entry = await world.entry(report)
+    assert entry.source_record_ids is None                      # nobody but the maker
+    assert entry.named_record_ids == many[:MAX_PROVENANCE_SOURCES]
+    assert await world.opens(report)
+    world.graph.access.revoke(many[0], user="maker")
+    assert not await world.opens(report)
 
 
 async def test_another_org_s_record_named_with_the_history_is_no_key_to_the_file(world: _World) -> None:

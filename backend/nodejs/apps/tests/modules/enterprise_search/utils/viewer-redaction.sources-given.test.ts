@@ -10,6 +10,7 @@ import {
   type Readable,
   type ViewerMessage,
 } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { sourcesGivenToRun } from '../../../../src/modules/agent-harness/domain/sources-given'
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
 
 /**
@@ -126,6 +127,34 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await given({ sourcesRead: NONE, parts: [step('jira__search')] })).to.deep.equal({ recordIds: [], readCut: true, complete: true })
     // Never recorded what it read: what it cites is known, the rest is not.
     expect(await given({ citations: [cite('rec-1')] })).to.deep.equal({ recordIds: ['rec-1'], readCut: true, complete: true })
+  })
+
+  describe('an answer that used code', () => {
+    const CODE = { sourcesRead: { ...FROM_1, namesAll: true }, sourcesGiven: NONE, parts: [step('run_code')] }
+    const given = (who: string, ...rows: Row[]) => sourcesGivenBy(viewerOf(who, ORG), rows, rows, { ownerId: DANA })
+
+    it('says whether a file made of it names all, turn after turn, for its asker and for another person', async () => {
+      const first = await given(DANA, ask(1), answer(2, CODE))
+      expect(sourcesGivenToRun(first)).to.deep.equal(FROM_1)
+      const next = answer(4, { sourcesRead: { ...NONE, namesAll: true }, sourcesGiven: first, parts: [step('run_code')] })
+      for (const who of [DANA, CAROL])
+        expect(sourcesGivenToRun(await given(who, ask(1), answer(2, CODE), ask(3), next)), who).to.deep.equal(FROM_1)
+    })
+
+    it('from before that was said, with a connector beside it, or on a row that lost its list: not known', async () => {
+      const { sourcesGiven: _given, ...lost } = CODE
+      for (const over of [{ ...CODE, sourcesRead: FROM_1 }, { ...CODE, sourcesRead: { ...FROM_1, complete: false, namesAll: true } }, lost])
+        expect(sourcesGivenToRun(await given(DANA, ask(1), answer(2, over)))).to.deep.equal({ ...FROM_1, complete: false })
+      const jira = answer(4, { sourcesRead: NONE, sourcesGiven: NONE, parts: [step('jira__search')] })
+      expect(sourcesGivenToRun(await given(DANA, ask(1), answer(2, CODE), ask(3), jira)).complete).to.equal(false)
+    })
+
+    it('opens to no one else by it: who may read the answers after it is decided as before', async () => {
+      const first = await given(DANA, ask(1), answer(2, CODE))
+      const over = { sourcesRead: NONE, sourcesGiven: first }
+      expect(await verdict(CAROL, settled('rec-1'), over)).to.deep.equal(UNCONFIRMED)
+      expect(await verdict(DANA, settled('rec-1'), over)).to.equal(undefined)
+    })
   })
 
   describe('what a model is told of the chat', () => {

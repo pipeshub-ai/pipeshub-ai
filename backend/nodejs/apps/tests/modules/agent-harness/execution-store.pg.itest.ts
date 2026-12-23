@@ -15,7 +15,9 @@ import { PgConversationRepository } from '../../../src/libs/repositories/convers
 import {
   getConversationRepository,
   setConversationRepository,
+  type NewMessage,
 } from '../../../src/libs/repositories/conversation';
+import type { SourcesGiven } from '../../../src/modules/agent-harness/domain/sources-given';
 import { PgHarnessChatSessionRepository } from '../../../src/libs/repositories/agent-harness/chat-session-repository/pg';
 import { PgHarnessConversationWriter } from '../../../src/libs/repositories/agent-harness/conversation-writer/pg';
 import { PgHarnessHistorySource } from '../../../src/libs/repositories/agent-harness/history-source/pg';
@@ -1018,9 +1020,11 @@ for (const bin of pgBins()) {
           query: string,
           pinnedHistory?: Array<Record<string, unknown>>,
           turnRows?: TurnRowFields,
+          given?: SourcesGiven,
         ) => {
           const outcome = await new RunAdmissionService({
             store: backend.admissionStore,
+            ...(given !== undefined ? { senderHistory: () => async () => ({ given }) } : {}),
             rollout: fixedRollout(() => ({ ...HARNESS_ENABLED, harnessMajor: 2 as const })),
             clock,
             agentAccess: grantingAccess((agentKey) => agentDefinition({ agentKey })),
@@ -1073,6 +1077,21 @@ for (const bin of pgBins()) {
           await answer(first.run, 'One.');
           return first.sessionId;
         };
+
+        it('an import names the records its unlabelled answers used, and stays unknown', async () => {
+          const sessionId = await firstTurn();
+          await inOrg(orgId, () =>
+            getConversationRepository().appendMessages(sessionId, orgId, [
+              { messageType: 'user_query', content: 'What is the leave policy?' },
+              { messageType: 'bot_response', content: 'Twenty-five days.', citations: [] },
+            ] as unknown as NewMessage[]),
+          );
+          await send(sessionId, 'make a file of that', undefined, undefined, { recordIds: ['rec-a'], readCut: true, complete: true });
+          const label = (await backend.journal.readStream(orgId, sessionId, 0, 100)).find(
+            (event) => event.type === 'x.pipeshub.history.labelled',
+          );
+          expect(label?.data?.['label']).to.deep.equal({ complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] });
+        });
 
         it("a new conversation's first pinned turn carries exactly the pinned turns, and its question names its run without host fields", async () => {
           const first = await send(undefined, 'and the budget?', PINNED, { answer: rows.answer });

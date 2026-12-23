@@ -72,6 +72,8 @@ describe('sourcesRead: what a durable run read', () => {
     it('reads a stored one back; a malformed one is never read as complete', () => {
       expect(parseSourcesRead({ recordIds: ['a'], complete: true })).to.deep.equal({ recordIds: ['a'], complete: true });
       expect(parseSourcesRead({ recordIds: ['a', 3], complete: true })).to.deep.equal({ recordIds: ['a'], complete: false });
+      expect(parseSourcesRead({ recordIds: ['a'], complete: true, namesAll: true })).to.deep.equal({ recordIds: ['a'], complete: true, namesAll: true });
+      expect(parseSourcesRead({ recordIds: ['a', 3], complete: true, namesAll: true })).to.deep.equal({ recordIds: ['a'], complete: false });
       expect(parseSourcesRead({ recordIds: ['a'] })).to.deep.equal({ recordIds: ['a'], complete: false });
       expect(parseSourcesRead({})).to.equal(undefined);
       expect(parseSourcesRead('x')).to.equal(undefined);

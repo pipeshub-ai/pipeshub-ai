@@ -192,6 +192,17 @@ describe('P1b T3 session import and rollback on a MongoDB replica set', function
       expect(label?.data).to.deep.equal({ transcriptDigest: digest, label: { complete: false, sources: [] } });
     });
 
+    it('the import names the records its unlabelled answers used, and stays unknown', async () => {
+      const h = harness();
+      const sessionId = await legacySession(h, [['What is the leave policy?', 'Twenty-five days.']]);
+      h.setSenderHistory(async () => ({ given: { recordIds: ['rec-a'], readCut: true, complete: true } }));
+      await h.admit({ sessionId, ...text('Make a file of that') });
+      const label = (await h.backend.journal.readStream(h.tenant.orgId, sessionId, 0, 100)).find(
+        (e) => e.type === 'x.pipeshub.history.labelled',
+      );
+      expect(label?.data?.['label']).to.deep.equal({ complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] });
+    });
+
     it('UX2 VC-5: an import whose answers a durable run wrote carries their labels, read from Mongo', async () => {
       const h = harness();
       const sessionId = await legacySession(h, [['What is the leave policy?', 'Twenty-five days.']]);

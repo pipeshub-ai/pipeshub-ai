@@ -79,5 +79,13 @@ async def test_a_record_of_another_organization_opens_nothing(world: cases.Sourc
     await cases.a_record_of_another_organization_opens_nothing(world)
 
 
+async def test_the_files_page_follows_the_same_rule(world: cases.SourceWorld) -> None:
+    await cases.the_files_page_follows_the_same_rule(world)
+
+
+async def test_a_source_lost_while_the_run_works_is_named_and_a_deleted_one_is_not(world: cases.SourceWorld) -> None:
+    await cases.a_source_lost_while_the_run_works_is_named_and_a_deleted_one_is_not(world)
+
+
 async def test_a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(world: cases.SourceWorld) -> None:
     await cases.a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(world, partial(_owner_read_fails, world))

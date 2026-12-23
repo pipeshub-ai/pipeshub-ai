@@ -13,9 +13,14 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.models.entities import ArtifactType
+from app.modules.authz.chat_content_access import resolve_read_access
 from app.services.artifact_registry.access import (
     AccessDeniedError,
     ArtifactNotFoundError,
+)
+from app.services.artifact_registry.gallery import (
+    ArtifactGalleryService,
+    ArtifactListQuery,
 )
 from app.services.artifact_registry.models import Actor, ArtifactProvenance
 from app.services.artifact_registry.registry import ArtifactRegistryService
@@ -112,8 +117,11 @@ class SourceWorld:
         if with_foreign:
             await self.record("foreign", org_id=f"other-{self.org_id}")
 
-    async def make(self, sources: list[str] | None, *, name: str = "report.md", named: list[str] | None = None) -> str:
-        """The maker's file, from the seeded records `sources` names (`None`: not known), and `named` of them."""
+    async def make(
+        self, sources: list[str] | None, *, name: str = "report.md", named: list[str] | None = None, given: list[str] | None = None,
+    ) -> str:
+        """The maker's file, from the seeded records `sources` names (`None`: not known), and `named` of them. `given`:
+        those of the chat's earlier answers, which the maker could open when the run started."""
         made = await self.registry.register(
             actor=self.maker, name=name, artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown",
             content=b"# findings", conversation_id=self.conversation,
@@ -125,6 +133,7 @@ class SourceWorld:
                 version=0, run_id="run-1", task_id="t",
                 source_record_ids=None if sources is None else [self.id(s) for s in sources],
                 named_record_ids=None if named is None else [self.id(s) for s in named],
+                given_record_ids=[self.id(s) for s in given or ()], given_opened=given is not None,
             ),
         )
         return made.artifact_id
@@ -171,6 +180,56 @@ async def a_record_of_another_organization_opens_nothing(w: SourceWorld) -> None
     report = await w.make(["foreign"])
     await w.give(report, "reader")
     assert (await w.opens(report, w.maker), await w.opens(report, w.reader)) == (False, False)
+
+
+async def the_files_page_follows_the_same_rule(w: SourceWorld) -> None:
+    """The page's list, details and versions, and the check its preview and download make, for the maker and for a
+    reader the file is shared with."""
+    report, apart = await w.make(["src"]), await w.make(["other"], name="apart.md")
+    for artifact_id in (report, apart):
+        await w.give(artifact_id, "reader")
+    gallery = ArtifactGalleryService(w.graph)
+
+    async def given(actor: Actor) -> dict[str, list[bool]]:
+        listed = {item.artifact_id for item in (await gallery.list(actor, ArtifactListQuery())).items}
+        out: dict[str, list[bool]] = {}
+        for artifact_id in (report, apart):
+            shown = [artifact_id in listed]
+            for ask in (gallery.get, gallery.list_versions):
+                try:
+                    _ = await ask(actor, artifact_id)
+                    shown.append(True)
+                except ArtifactNotFoundError:
+                    shown.append(False)
+            shown += [
+                await resolve_read_access(
+                    w.graph, user_id=actor.user_id, org_id=actor.org_id, record=artifact_id, version=version, newest_readable=True,
+                ) is not None
+                for version in (None, 1)
+            ]
+            out[artifact_id] = shown
+        return out
+
+    open_, closed = [True] * 5, [False] * 5
+    for who, actor, other in (("maker", w.maker, w.reader), ("reader", w.reader, w.maker)):
+        assert await given(actor) == {report: open_, apart: open_}
+        await w.lose(w.id("src"), who)
+        assert await given(actor) == {report: closed, apart: open_}
+        assert await given(other) == {report: open_, apart: open_}
+        await w.give(w.id("src"), who)
+        assert await given(actor) == {report: open_, apart: open_}
+
+
+async def a_source_lost_while_the_run_works_is_named_and_a_deleted_one_is_not(w: SourceWorld) -> None:
+    for name in ("src", "other"):
+        await w.lose(w.id(name), "maker")
+    assert await w.graph.update_node(w.id("other"), C.RECORDS.value, {"isDeleted": True})
+    report = await w.make(None, given=["src", "other", "no-record"])
+    (entry,) = await w.registry.lineage.provenance_of(report)
+    assert entry.named_record_ids == [w.id("src")]
+    assert not await w.opens(report, w.maker)
+    await w.give(w.id("src"), "maker")
+    assert await w.opens(report, w.maker)
 
 
 async def a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(
