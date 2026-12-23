@@ -8480,6 +8480,7 @@
       "uppercase": "La contraseña debe contener una letra mayúscula.",
       "number": "La contraseña debe contener un número.",
       "symbol": "La contraseña debe contener un símbolo.",
+      "tooLong": "La contraseña es demasiado larga. Use 72 caracteres como máximo. Las letras con acento, otros alfabetos y los emojis cuentan como más de uno.",
       "mismatch": "Las contraseñas no coinciden."
     }
   },

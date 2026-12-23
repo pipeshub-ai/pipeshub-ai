@@ -8577,6 +8577,7 @@
       "uppercase": "Heslo musí obsahovat velké písmeno.",
       "number": "Heslo musí obsahovat číslici.",
       "symbol": "Heslo musí obsahovat symbol.",
+      "tooLong": "Heslo je příliš dlouhé. Použijte nejvýše 72 znaků. Písmena s diakritikou, jiná písma a emoji se počítají jako více znaků.",
       "mismatch": "Hesla se neshodují."
     }
   },

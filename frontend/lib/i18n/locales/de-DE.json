@@ -8383,6 +8383,7 @@
       "uppercase": "Das Passwort muss einen Großbuchstaben enthalten.",
       "number": "Das Passwort muss eine Zahl enthalten.",
       "symbol": "Das Passwort muss ein Sonderzeichen enthalten.",
+      "tooLong": "Das Passwort ist zu lang. Verwenden Sie höchstens 72 Zeichen. Umlaute, andere Schriften und Emojis zählen mehrfach.",
       "mismatch": "Die Passwörter stimmen nicht überein."
     }
   },

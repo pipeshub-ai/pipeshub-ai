@@ -8546,6 +8546,7 @@
       "uppercase": "La password deve contenere una lettera maiuscola.",
       "number": "La password deve contenere un numero.",
       "symbol": "La password deve contenere un simbolo.",
+      "tooLong": "La password è troppo lunga. Usa al massimo 72 caratteri. Lettere accentate, altri alfabeti ed emoji contano come più di uno.",
       "mismatch": "Le password non corrispondono."
     }
   },
