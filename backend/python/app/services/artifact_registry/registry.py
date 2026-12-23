@@ -15,7 +15,7 @@ import asyncio
 import logging
 import os
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import aiohttp
 
@@ -25,6 +25,7 @@ from app.config.constants.arangodb import (
     DeleteSource,
     RecordTypes,
 )
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import (
     ArtifactType,
     ArtifactVersionWriter,
@@ -57,7 +58,7 @@ from .versioning import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Container, Mapping
+    from collections.abc import Awaitable, Container, Mapping
 
     from app.modules.agents.context.told_files import ToldFiles
     from app.modules.authz.chat_content_access import ChatContentAccess
@@ -66,6 +67,8 @@ if TYPE_CHECKING:
     from .models import ArtifactProvenance
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 __all__ = [
     "DRAFT_DISCARDED_REASON",
@@ -992,22 +995,36 @@ class ArtifactRegistryService:
         # Scan again after each round: the agent may still be saving into the
         # conversation, and once it is gone nothing would delete what it wrote.
         while new_ids := [i for i in await self._conversation_artifact_ids(actor, conversation_id) if i not in handled]:
+            owned = await self._read_or_stop(self._access.owned_by(actor, new_ids))
             for artifact_id in new_ids:
                 handled.add(artifact_id)
-                try:
-                    await self.delete(actor=actor, artifact_id=artifact_id)
-                except AccessDeniedError:
-                    result.kept += 1
-                    continue
-                except ArtifactNotFoundError:
-                    if await self._graph_provider.get_document(artifact_id, CollectionNames.RECORDS.value):
+                # Not asked of someone else's file: whether the caller may read it. It is kept either way.
+                if artifact_id in owned:
+                    try:
+                        await self.delete(actor=actor, artifact_id=artifact_id)
+                        result.deleted += 1
+                        continue
+                    except AccessDeniedError:
                         result.kept += 1
-                    else:
-                        # Metadata a failed delete left behind: no record, no edges.
-                        await self._graph_provider.delete_nodes([artifact_id], CollectionNames.ARTIFACTS.value)
-                    continue
-                result.deleted += 1
+                        continue
+                    except ArtifactNotFoundError:
+                        pass
+                if await self._read_or_stop(
+                    self._graph_provider.get_document(artifact_id, CollectionNames.RECORDS.value, raise_on_error=True),
+                ):
+                    result.kept += 1
+                else:
+                    # Metadata a failed delete left behind: no record, no edges.
+                    await self._graph_provider.delete_nodes([artifact_id], CollectionNames.ARTIFACTS.value)
         return result
+
+    @staticmethod
+    async def _read_or_stop(read: Awaitable[_T]) -> _T:
+        """What `read` answers. A failed one is neither "someone else's" nor "gone": it stops the deletion."""
+        try:
+            return await read
+        except Exception as e:
+            raise PermissionVerificationUnavailableError() from e
 
     async def _conversation_artifact_ids(self, actor: Actor, conversation_id: str) -> list[str]:
         page_size = 100

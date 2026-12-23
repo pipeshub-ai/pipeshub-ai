@@ -237,6 +237,50 @@ class TestDeleteForConversation:
         assert response.json() == {"deleted": 0, "kept": 1}
         assert theirs in graph.nodes[RECORDS]
 
+    async def test_someone_elses_file_in_more_chats_than_are_looked_through_is_kept(
+        self, client, graph, blob, session, monkeypatch,
+    ) -> None:
+        theirs = await _create(graph, blob, "theirs.png")
+        _share(graph, theirs)
+        del graph.edges[CollectionNames.PERMISSION.value][-1]["grantedVia"]
+        session["user"] = dict(READER_SESSION)
+        chats = SharedChats(monkeypatch)
+        chats.undecided = {theirs}
+        edges = copy.deepcopy(graph.edges)
+
+        response = client.delete("/api/v1/artifacts/conversations/conv-1")
+
+        assert (response.status_code, response.json()) == (200, {"deleted": 0, "kept": 1})
+        assert chats.asked == []
+        assert theirs in graph.nodes[RECORDS]
+        assert (graph.edges, blob.purge_calls) == (edges, [])
+        # Asked for by itself, the same file still can't be decided.
+        assert client.delete(f"/api/v1/artifacts/{theirs}").status_code == 503
+
+    async def test_the_callers_own_file_goes_however_many_chats_hold_it(self, client, graph, blob, monkeypatch) -> None:
+        mine = await _create(graph, blob)
+        _share(graph, mine)
+        SharedChats(monkeypatch).undecided = {mine}
+
+        assert client.delete("/api/v1/artifacts/conversations/conv-1").json() == {"deleted": 1, "kept": 0}
+        assert mine not in graph.nodes[RECORDS]
+
+    async def test_a_failed_read_of_who_owns_a_file_is_503_and_nothing_is_deleted(self, client, graph, blob) -> None:
+        mine = [await _create(graph, blob, name) for name in ("a.png", "b.png")]
+        read = graph.get_edge
+
+        async def second_fails(**kwargs: object) -> dict | None:
+            if kwargs["to_id"] == mine[1]:
+                raise TimeoutError
+            return await read(**kwargs)
+
+        graph.get_edge = second_fails
+        response = client.delete("/api/v1/artifacts/conversations/conv-1")
+
+        assert (response.status_code, response.headers["Retry-After"]) == (503, "5")
+        assert set(mine) <= set(graph.nodes[RECORDS])
+        assert blob.purge_calls == []
+
     async def test_storage_failure_is_503(self, client, graph, blob) -> None:
         await _create(graph, blob)
         blob.purge_error = aiohttp.ClientError("storage 503")
@@ -256,7 +300,6 @@ class TestDeleteForConversation:
 
 @pytest.mark.parametrize(("method", "path"), [
     ("DELETE", "/api/v1/artifacts/{id}"),
-    ("DELETE", "/api/v1/artifacts/conversations/conv-1"),
     ("GET", "/api/v1/artifacts/{id}/permissions"),
     ("POST", "/api/v1/artifacts/{id}/permissions"),
     ("DELETE", "/api/v1/artifacts/{id}/permissions"),
