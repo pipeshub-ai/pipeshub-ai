@@ -84,15 +84,15 @@ def explain_sql(fn: Fn, args: list) -> str:
 def plan_explain(admin: psycopg.Connection, vetted_role: str, org: str, sql: str, user: str | None = None,
                  settings: tuple[str, ...] = ()) -> str:
     """EXPLAIN as the schema's vetted role. The connection's user must be allowed to SET ROLE to it (CI: a superuser).
-    ``settings`` ("name=value") are the planner settings the function itself carries: the bare query does not inherit them."""
-    with admin.transaction():
+    ``settings`` ("name=value") are the planner settings the function itself carries: the bare query does not inherit them.
+    Rolled back, not released: a released savepoint keeps transaction-local settings, so the guard, the role and the GUCs
+    would stay for whatever the caller's transaction runs next."""
+    with admin.transaction(force_rollback=True):
         for name, _, value in (s.partition("=") for s in settings):
             admin.execute("SELECT set_config(%s, %s, true)", (name, value))
         admin.execute(pgsql.SQL("SET LOCAL ROLE {}").format(pgsql.Identifier(vetted_role)))
         admin.execute("SELECT set_config('app.org_id', %s, true), set_config('app.user_id', %s, true)", (org, user or ""))
-        plan = "\n".join(r[0] for r in admin.execute("EXPLAIN (COSTS OFF) " + sql))
-        admin.execute("RESET ROLE")
-        return plan
+        return "\n".join(r[0] for r in admin.execute("EXPLAIN (COSTS OFF) " + sql))
 
 
 def check_plans(admin: psycopg.Connection, fn: Fn, org: str, call_sql: str, args: list, role: str, index: str | None = None,

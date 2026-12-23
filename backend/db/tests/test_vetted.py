@@ -449,6 +449,32 @@ def test_the_plan_gate_explain_fallback_applies_the_planner_guard(vdb):
     assert got["notes_by_title_guarded"] == []
 
 
+def test_the_explain_fallback_guard_ends_with_its_own_check(vdb):
+    """The guard's settings are transaction-local, and a savepoint that is released keeps them: a guarded check inside the
+    caller's transaction must not leave them for an unguarded check that follows on the same connection."""
+    plain, guarded = FNS["kt.notes_by_title(text, int)"], FNS["kt.notes_by_title_guarded(text, int)"]
+    volume(vdb, plain)
+    with vdb.admin() as c, c.transaction(force_rollback=True):
+        for setting in GUARD_CALLER:
+            c.execute(f"SET LOCAL {setting}")
+        first = vetted_harness.check_plans(c, guarded, ORG_B, call_sql(guarded, 2), ["findme", 5], "pipeshub_node", "notes_title_idx", "explain")
+        after = vetted_harness.check_plans(c, plain, ORG_B, call_sql(plain, 2), ["findme", 5], "pipeshub_node", "notes_title_idx", "explain")
+        still = c.execute("SELECT current_setting('enable_indexscan')").fetchone()[0]
+    assert first == []
+    assert "EXPLAIN does not use index notes_title_idx" in after, after     # the caller's settings, not the guard's
+    assert still == "off"
+
+
+def test_an_opted_out_replacement_runs_before_the_planner_guard_revision(vdb):
+    """An extension's replacement revision depends only on the kernel revision it names; one ordered before kernel_0025 must still
+    run when it does not opt in, since there is no flag to clear yet."""
+    fn = FNS["kt.notes_by_title(text, int)"]
+    with vdb.admin() as c, c.transaction(force_rollback=True):
+        c.execute("DROP FUNCTION kernel.set_planner_guard(regprocedure, boolean)")
+        install(c, vetted.render(fn, replace=True))
+        assert c.execute("SELECT to_regprocedure('kt.notes_by_title(text, int)') IS NOT NULL").fetchone()[0]
+
+
 def test_an_index_is_matched_by_its_whole_name():
     plan = "Index Scan using notes_title_idx2 on notes n\n  Index Cond: (org_id = 'x')"
     assert not vetted_harness.plan_uses_index(plan, "notes_title_idx")
@@ -906,8 +932,10 @@ def test_the_generated_sql_records_the_planner_guard_opt_in_in_the_registry():
     opt_in = "SELECT kernel.set_planner_guard('kt.f(text)', true);"
     assert opt_in in vetted.render(vetted.parse(entry(planner_guard=True)))
     assert "set_planner_guard" not in vetted.render(vetted.parse(entry()))                  # a new function starts opted out
-    # a replaced function that dropped the flag withdraws its opt-in
-    assert "SELECT kernel.set_planner_guard('kt.f(text)', false);" in vetted.render(vetted.parse(entry()), replace=True)
+    # a replaced function that dropped the flag withdraws its opt-in, where the kernel has the flag at all
+    replaced = vetted.render(vetted.parse(entry()), replace=True)
+    assert "PERFORM kernel.set_planner_guard('kt.f(text)', false);" in replaced
+    assert "to_regprocedure('kernel.set_planner_guard(regprocedure, boolean)') IS NOT NULL" in replaced
 
 
 def test_a_hostile_argument_name_or_message_cannot_break_out_of_the_generated_sql():
