@@ -9,7 +9,9 @@ import sinon from 'sinon';
 import { SealedJournalStore } from '../../../src/modules/agent-harness/application/sealed-journal-store';
 import { SessionRunService } from '../../../src/modules/agent-harness/application/session-run-service';
 import { SessionErasedError } from '../../../src/modules/agent-harness/domain/errors';
+import { principalRefFor } from '../../../src/modules/agent-harness/domain/run-spec';
 import { transportError } from '../../../src/modules/agent-harness/transport/errors';
+import { RunStreamController } from '../../../src/modules/agent-harness/transport/stream-controller';
 import { testCipher } from './support/data-protection';
 import { InMemoryErasureJobStore } from '../../../src/modules/agent-harness/adapters/in-memory-session-erasure';
 import { InMemoryJournalStore } from '../../../src/modules/agent-harness/adapters/in-memory-journal-store';
@@ -606,31 +608,54 @@ describe('E7 typed answers after erasure (ER-13)', () => {
     expect(logs.named('journal.content_unreadable')).to.deep.equal([]);
   });
 
-  it('a run GET of an erased session answers 410 SESSION_ERASED; of an unknown one, 404', async () => {
+  /** What the run GET (`get`) or the run stream answers `actorId`, for a run of `user-1` in an erased session. */
+  const answerOf = async (
+    route: 'get' | 'stream',
+    actorId: string,
+    { by = principalRefFor('user-1') as string | null, sessionId = 'ses-1', runId = 'run-1' } = {},
+  ) => {
     const jobs = new InMemoryErasureJobStore();
-    await jobs.enqueue(request);
+    await jobs.enqueue({ ...request, by });
+    const run = { runId: 'run-1', orgId: 'org-1', sessionId: 'ses-1', actorId: 'user-1', harnessMajor: 2 };
     const service = new SessionRunService(
-      {} as never,
-      {
-        findExecutionBinding: () => Promise.resolve(null),
-        findStreamAccess: () => Promise.resolve(null),
-      } as never,
+      { get: (_orgId: string, id: string) => Promise.resolve(id === 'run-1' ? run : null) } as never,
+      { findStreamAccess: () => Promise.resolve(null) } as never,
       jobs,
     );
-    const answer = async (sessionId: string) => {
-      try {
-        await service.get({ orgId: 'org-1', actorId: 'u', sessionId }, 'run-1');
-      } catch (error) {
-        return transportError(error) as { statusCode?: number; code?: string };
-      }
-      return null;
-    };
-    expect(await answer('ses-1')).to.include({
-      statusCode: 410,
-      code: 'HTTP_AGENT_HARNESS_SESSION_ERASED',
+    if (route === 'get') {
+      const error: unknown = await service.get({ orgId: 'org-1', actorId, sessionId }, runId).catch((e: unknown) => e);
+      return transportError(error) as { statusCode?: number; code?: string };
+    }
+    const next = sinon.stub();
+    await new RunStreamController(service, {} as never, 'chat').stream(
+      { user: { orgId: 'org-1', userId: actorId }, params: { sessionId, runId }, query: {}, headers: {} } as never,
+      {} as never,
+      next,
+    );
+    return next.firstCall.args[0] as { statusCode?: number; code?: string };
+  };
+  const GONE = { statusCode: 410, code: 'HTTP_AGENT_HARNESS_SESSION_ERASED' };
+
+  for (const route of ['get', 'stream'] as const) {
+    it(`the run ${route} of an erased session answers 410 to who deleted it and to who ran it`, async () => {
+      expect(await answerOf(route, 'user-1')).to.include(GONE);
+      expect(await answerOf(route, 'user-2', { by: principalRefFor('user-2') })).to.include(GONE);
+      expect(await answerOf(route, 'user-1', { by: principalRefFor('user-2') })).to.include(GONE);
+      expect(await answerOf(route, 'user-1', { by: null })).to.include(GONE);
     });
-    expect((await answer('ses-unknown'))?.statusCode).to.equal(404);
-  });
+
+    it(`the run ${route} answers anyone else as for a session that never was: 404`, async () => {
+      const unknown = await answerOf(route, 'user-1', { sessionId: 'ses-unknown' });
+      expect(unknown.statusCode).to.equal(404);
+      for (const other of [
+        await answerOf(route, 'user-2'),
+        await answerOf(route, 'user-2', { by: null }),
+        await answerOf(route, 'user-1', { by: principalRefFor('user-2'), runId: 'run-unknown' }),
+      ]) {
+        expect(other).to.include({ statusCode: 404, code: unknown.code });
+      }
+    });
+  }
 });
 
 describe("WP114-FU-ERASE: the conversation step erases the chat's coding-engine choices", () => {
