@@ -4931,7 +4931,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             return False
         if str(box_user_id) in self._refused_ids:
             self._read_complete = False
-        self.logger.info(
+        self.logger.debug(
             "Not reading changed items as a Box account that cannot be acted as this run",
             extra={"source_user_id": str(box_user_id), "items": count},
         )

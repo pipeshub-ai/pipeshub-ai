@@ -1123,6 +1123,7 @@ class AzureBlobConnector(BaseConnector):
             prefix_listed, prefix_complete = await self._sync_container_prefix(container_name, prefix, scope, recorded, unrecorded)
             listed |= prefix_listed
             complete = complete and prefix_complete
+        self.logger.info(f"Listed {len(listed)} blobs in container {container_name}")
         # One pass after every prefix: a rename into a folder listed later is
         # still stored under its old path until that folder is processed.
         if not complete:
@@ -1366,7 +1367,7 @@ class AzureBlobConnector(BaseConnector):
                     unjudged = unjudged or not judged
                     continue
 
-            self.logger.info(f"Processed {blob_count} blobs from container {container_name}")
+            self.logger.debug(f"Processed {blob_count} blobs from container {container_name}")
 
         except Exception as e:
             self._log_failure(f"Error listing blobs in container {container_name}", e)
