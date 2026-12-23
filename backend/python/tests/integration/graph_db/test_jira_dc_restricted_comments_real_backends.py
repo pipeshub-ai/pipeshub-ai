@@ -134,9 +134,17 @@ async def test_a_comment_made_public_or_deleted_loses_its_record_and_one_restric
     await _comment_world(world)
     await _write_comments(world, "plain task", "2024-06-16T10:00:00.000+0000", [
         _comment("501", group=ADMINS_GROUP), _comment("502", role="Administrators")])
+    restricted = list((await _comment_ids(world)).values())
+    assert len(restricted) == 2, restricted
     await _write_comments(world, "plain task", "2024-06-17T10:00:00.000+0000",
                           [_comment("501", updated="2024-06-17T10:00:00.000+0000")])
     assert not await _comment_ids(world)
+    # 501 made public and 502 deleted: their records are in the trash, and no reader gets either by any path.
+    read = []
+    for rid in restricted:
+        for name in PEOPLE:
+            read += [f"{name} gets {rid} as a {how}" for how, got in (await _ways_to_read(world, name, rid)).items() if got]
+    assert not read, read
 
     moved = _comment("501", role="Administrators", updated="2024-06-18T10:00:00.000+0000")
     await _write_comments(world, "plain task", "2024-06-18T10:00:00.000+0000", [moved])
