@@ -123,13 +123,19 @@ kubectl get nodes
 echo ""
 
 generate_hex() {
-  local length="$1"
+  local length="$1" hex
   if command -v openssl >/dev/null 2>&1; then
-    openssl rand -hex "$((length / 2))"
+    hex="$(openssl rand -hex "$((length / 2))")" || hex=""
   else
     # tr never ends: head stops it, and under pipefail its SIGPIPE status would end this set -e script.
-    ( set +o pipefail; tr -dc 'a-f0-9' </dev/urandom | head -c "${length}" )
+    hex="$( set +o pipefail; LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c "${length}" )" || hex=""
   fi
+  # Without pipefail a tr that failed part-way looks like success, and Helm would store the short credential for good.
+  if [[ "${#hex}" -ne "${length}" || "${hex}" == *[!0-9a-f]* ]]; then
+    echo "Error: could not generate a ${length}-character random credential (got ${#hex} characters)." >&2
+    return 1
+  fi
+  printf '%s\n' "${hex}"
 }
 
 read_k8s_secret() {

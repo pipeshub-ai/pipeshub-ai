@@ -2354,7 +2354,7 @@ echo "== In-tree installer: --print-env-only bundle command keeps the existing b
     'exit 0' >"$work/bin/docker"
   chmod +x "$work/bin/docker"
   out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --upgrade --print-env-only 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g')" || true
-  step="$(printf '%s\n' "$out" | grep -m1 '^ *docker run ' | sed 's/^ *//')"
+  step="$(printf '%s\n' "$out" | sed -n 's/^ *\(docker run .*\)/\1/p' | sed -n 1p)"
   check "--print-env-only prints the bundle build command" "$step" "docker run --rm -i --network none"
   cp "$work/certs/ca-bundle.pem" "$work/ca-bundle.before"
   (cd "$work" && PATH="$work/bin:$PATH" bash -c "$step") || true
@@ -3940,6 +3940,28 @@ EOF
   check "with an error that names the file" "$out" "scripts/local-ai-model.sh from v9.9.9 is not a copy this script knows"
   [[ ! -x "$work/tampered/scripts/local-ai-model.sh" && ! -f "$work/tampered/.env" ]] \
     && pass "it is not made executable, and the installer never ran" || fail "it is not made executable, and the installer never ran"
+  # A refusal leaves a running install as it was: its host watcher runs the helper from this directory, by bash, so a
+  # rejected copy written there would run at the next request.
+  live="$work/live"; mkdir -p "$live/scripts" "$live/neo4j" "$live/seccomp"
+  for f in docker-compose.yml install.sh scripts/pipeshub-updater.sh scripts/local-ai-model.sh neo4j/memory-entrypoint.sh \
+           seccomp/qdrant-io-uring.json .env; do echo "live $f" >"$live/$f"; done
+  live_state() { (cd "$live" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do echo "$f: $(cat "$f")"; done); }
+  before="$(live_state)"
+  for refusal in TAMPER=pipeshub-updater.sh MISSING=pipeshub-updater.sh MISSING=qdrant-io-uring.json MISSING=install.sh; do
+    ec=0; env "$refusal" PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$live" \
+      bash "$work/install.sh" --yes --print-env-only </dev/null >/dev/null 2>&1 || ec=$?
+    [[ "$ec" -ne 0 ]] && pass "$refusal stops the install" || fail "$refusal stops the install"
+    check_exact "$refusal leaves every file of the running install as it was, and nothing beside them" "$(live_state)" "$before"
+  done
+  # So does a target that no file can replace: Compose creates a missing bind-mount source as a directory.
+  rm "$live/neo4j/memory-entrypoint.sh"; mkdir "$live/neo4j/memory-entrypoint.sh"; before="$(live_state)"
+  ec=0; out="$(PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$live" \
+    bash "$work/install.sh" --yes --print-env-only </dev/null 2>&1)" || ec=$?
+  [[ "$ec" -ne 0 ]] && pass "a directory in a file's place stops the install" || fail "a directory in a file's place stops the install"
+  check "naming it" "$out" "neo4j/memory-entrypoint.sh is a directory"
+  check_exact "with the running install as it was" "$(live_state)" "$before"
+  [[ -z "$(find "$dest" -maxdepth 1 -name '.download.*')" ]] && pass "a finished install leaves no download directory" \
+    || fail "a finished install leaves no download directory"
   # Every helper the installer names has a pinned copy in the wrapper, and this tree's copy is one of them.
   eval "$(extract_fn installer_download_files "$ROOT_INSTALLER")"
   for f in $(installer_download_files "$INNER_INSTALLER"); do

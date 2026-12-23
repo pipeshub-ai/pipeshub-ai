@@ -1,463 +1,442 @@
-"""No deployment shell script ends a pipe with a reader that stops early.
+"""No installer or deployment shell script ends a pipe with a reader that stops early.
 
 Under `set -o pipefail` a pipeline's status is the last non-zero one. A reader that exits before its input ends
-(`grep -q`, `grep -m`, `grep -l`, `head`, `sed q`, an awk program that calls `exit`, `read`) can leave the writer to
-die of SIGPIPE (141), so the pipeline fails although the reader found what it looked for. That only shows up once the
-writer's output is larger than a pipe buffer, so it passes on a small test host and fails on a large one: `docker
-volume ls | grep -q name` reads as "absent", or an `x="$(cmd | head -1)"` stops a `set -e` script.
+(`grep -q`, `head`, `sed q`, an awk program that calls `exit`, `read`) can leave the writer to die of SIGPIPE (141), so
+the pipeline fails although the reader found what it looked for. That only shows once the writer's output is larger
+than a pipe buffer, so it passes on a small test host and fails on a large one: `docker volume ls | grep -q name` reads
+as "absent", or an `x="$(cmd | head -1)"` stops a `set -e` script.
 
-Every script is checked, not only those that set pipefail: a library runs under its caller's options. Each script is
-read by a small shell lexer (quotes, `$( )`, backticks, `${ }`, here-documents, comments, backslash and pipe line
-continuations), so the reader is found however it is spelled.
+Every script is checked, not only those that set pipefail: a library runs under its caller's options. The scripts are
+parsed by shfmt (mvdan/sh, a full bash parser, pinned in the dev lock); a script it cannot parse fails the check. Do
+not read shell with a regex or a lexer of our own here: two rounds of review found 13 constructs one got wrong.
 
 Use a reader that consumes all of its input (`grep ... >/dev/null`, `sed -n 1p`, awk without `exit`, `while read`),
 or capture the output first. Three things are exempt:
-- a pipe inside a `( set +o pipefail; ... )` subshell, which is where an early exit is meant (`head -c` on
-  /dev/urandom);
+- a pipe that runs while `set +o pipefail` is in force, best in a `( set +o pipefail; ... )` subshell, which is where an
+  early exit is meant (`head -c` on /dev/urandom);
 - a pipe inside a process substitution `<( )` / `>( )`, whose status nothing reads;
 - a pipe on the line right after a `# pipefail-ok: <reason>` comment (the reason is required).
-Code inside single quotes is another shell's (a container's `sh -c`, a test's mutant) and is not read.
+Code in a quoted string is another shell's (a container's `sh -c`, a test's mutant) and is not read.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import shutil
 import subprocess
-from dataclasses import dataclass, field
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+import pytest
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
 REPO = Path(__file__).resolve().parents[5]
-OPERATORS = ("|&", "||", "&&", ";;", "|", ";", "&", "(", ")")
-CONTINUES = {"|", "|&", "||", "&&"}  # a newline after these does not end the command
-SEPARATORS = {";", "&", "&&", "||", ";;", "(", ")", "{", "}", "!", "then", "do", "else", "elif", "if", "while",
-              "until", "time"}
-PIPE = {"|", "|&"}
-MARKER = re.compile(r"#\s*pipefail-ok:\s*\S")
+PIPES = ("|", "|&")
+MARKER = re.compile(r"\s*#\s*pipefail-ok:\s*\S")
+DYNAMIC = "\0"  # stands for the part of a word only the running shell knows ("$N", $(cmd))
+
+Node = dict[str, Any]
 
 
-@dataclass
-class Tok:
-    text: str
-    line: int
-    op: bool = False
+def _shfmt() -> str:
+    found = shutil.which("shfmt", path=os.pathsep.join([str(Path(sys.executable).parent), os.environ.get("PATH", "")]))
+    assert found, "shfmt not found: install the dev set (backend/python/requirements/install.sh dev)"
+    return found
 
 
-@dataclass
-class Script:
-    toks: list[Tok] = field(default_factory=list)
-    subs: list[tuple[str, int, bool]] = field(default_factory=list)  # (body, first line, exempt)
+def parse(text: str, name: str = "<script>") -> Node:
+    done = subprocess.run([_shfmt(), "-ln", "bash", "--to-json"], input=text, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, f"{name}: shfmt cannot parse it: {done.stderr.strip()}"
+    return json.loads(done.stdout)
 
 
-def _close(s: str, i: int, open_: str = "(", close: str = ")") -> int:
-    """Index of the bracket closing the one just before s[i], skipping quoted text and nested brackets."""
-    depth = 1
-    while i < len(s):
-        c = s[i]
-        if c == "\\":
-            i += 2
-            continue
-        if c == "'":
-            j = s.find("'", i + 1)
-            i = len(s) if j < 0 else j + 1
-            continue
-        if c == '"':
-            i = _dq_end(s, i + 1) + 1
-            continue
-        if c == open_:
-            depth += 1
-        elif c == close:
-            depth -= 1
-            if depth == 0:
-                return i
-        i += 1
-    return len(s)
+def _children(node: Node) -> Iterator[Node]:
+    for value in node.values():
+        for child in value if isinstance(value, list) else [value]:
+            if isinstance(child, dict):
+                yield child
 
 
-def _dq_end(s: str, i: int) -> int:
-    while i < len(s):
-        c = s[i]
-        if c == "\\":
-            i += 2
-            continue
-        if c == '"':
-            return i
-        if c == "$" and s[i + 1:i + 2] == "(":
-            i = _close(s, i + 2) + 1
-            continue
-        if c == "`":
-            j = s.find("`", i + 1)
-            i = len(s) if j < 0 else j + 1
-            continue
-        i += 1
-    return len(s)
-
-
-def lex(s: str, line: int = 1) -> Script:
-    """Tokens of one script, with each command substitution body kept aside to be read as a script of its own."""
-    out = Script()
-    cur, cur_line = "", line
-    heredocs: list[tuple[str, bool]] = []
-    i = 0
-
-    in_test = False  # inside [[ ]], | ( ) belong to a regex or a pattern, not to the shell
-
-    def flush() -> None:
-        nonlocal cur, in_test
-        if cur:
-            if cur == "[[":
-                in_test = True
-            elif cur == "]]":
-                in_test = False
-            out.toks.append(Tok(cur, cur_line))
-            cur = ""
-
-    def sub(body: str, at: int, exempt: bool = False) -> None:
-        out.subs.append((body, at, exempt))
-
-    while i < len(s):
-        c = s[i]
-        if not cur:
-            cur_line = line
-        if c == "\\":
-            if s[i + 1:i + 2] == "\n":
-                line += 1
-            else:
-                cur += s[i:i + 2]
-            i += 2
-            continue
-        if c == "'":
-            j = s.find("'", i + 1)
-            j = len(s) if j < 0 else j
-            line += s.count("\n", i, j)
-            cur += "'" + s[i + 1:j] + "'"
-            i = j + 1
-            continue
-        if c == '"':
-            j = _dq_end(s, i + 1)
-            body = s[i + 1:j]
-            k = 0
-            while k < len(body):  # command substitutions inside double quotes still run
-                if body[k] == "\\":
-                    k += 2
-                    continue
-                if body.startswith("$((", k):
-                    k = _close(body, k + 3) + 2
-                    continue
-                if body.startswith("$(", k):
-                    e = _close(body, k + 2)
-                    sub(body[k + 2:e], line + body.count("\n", 0, k))
-                    k = e + 1
-                    continue
-                if body[k] == "`":
-                    e = body.find("`", k + 1)
-                    e = len(body) if e < 0 else e
-                    sub(body[k + 1:e], line + body.count("\n", 0, k))
-                    k = e + 1
-                    continue
-                k += 1
-            line += body.count("\n")
-            cur += '"' + body + '"'
-            i = j + 1
-            continue
-        if s.startswith("$((", i):
-            e = _close(s, i + 3)
-            line += s.count("\n", i, e)
-            cur += s[i:e + 2]
-            i = e + 2
-            continue
-        if s.startswith("$(", i) or s.startswith("<(", i) or s.startswith(">(", i):
-            e = _close(s, i + 2)
-            sub(s[i + 2:e], line, exempt=c != "$")  # nothing reads a process substitution's status
-            line += s.count("\n", i, e)
-            cur += "$_"
-            i = e + 1
-            continue
-        if s.startswith("${", i):
-            e = _close(s, i + 2, "{", "}")
-            cur += s[i:e + 1]
-            i = e + 1
-            continue
-        if c == "`":
-            e = s.find("`", i + 1)
-            e = len(s) if e < 0 else e
-            sub(s[i + 1:e], line)
-            line += s.count("\n", i, e)
-            cur += "$_"
-            i = e + 1
-            continue
-        if c == "#" and not cur:
-            e = s.find("\n", i)
-            i = len(s) if e < 0 else e
-            continue
-        if s.startswith("<<", i) and not s.startswith("<<<", i):
-            flush()
-            m = re.match(r"<<(-?)\s*(['\"]?)([A-Za-z0-9_.-]+)\2", s[i:])
-            if m:
-                heredocs.append((m.group(3), m.group(1) == "-"))
-                i += m.end()
-                continue
-        if c == "\n":
-            flush()
-            if not (out.toks and out.toks[-1].op and out.toks[-1].text in CONTINUES):
-                out.toks.append(Tok(";", line, True))
-            line += 1
-            i += 1
-            for word, tabs in heredocs:  # skip each here-document's body
-                while i < len(s):
-                    e = s.find("\n", i)
-                    e = len(s) if e < 0 else e
-                    text = s[i:e].lstrip("\t") if tabs else s[i:e]
-                    line += 1
-                    i = e + 1
-                    if text == word:
-                        break
-            heredocs = []
-            continue
-        if c in " \t":
-            flush()
-            i += 1
-            continue
-        if in_test and c in "|()" and not s.startswith("||", i):
-            cur += c
-            i += 1
-            continue
-        op = next((o for o in OPERATORS if s.startswith(o, i)), None)
-        if op and not (op in ("<", ">") or (op == "&" and cur.endswith((">", "<")))):
-            if op == "&" and (cur.endswith(">") or s.startswith("&>", i)):
-                cur += c
-                i += 1
-                continue
-            flush()
-            out.toks.append(Tok(op, line, True))
-            i += len(op)
-            continue
-        cur += c
-        i += 1
-    flush()
+def _word(word: Node) -> str:
+    """The word as the command receives it, with DYNAMIC for each part that is expanded at run time."""
+    out = ""
+    for part in word.get("Parts", []):
+        kind = part["Type"]
+        if kind == "Lit":
+            out += re.sub(r"\\(.)", r"\1", part.get("Value", ""), flags=re.S)
+        elif kind == "SglQuoted":
+            out += part.get("Value", "")
+        elif kind == "DblQuoted":
+            out += "".join(p.get("Value", "") if p["Type"] == "Lit" else DYNAMIC for p in part.get("Parts", []))
+        else:
+            out += DYNAMIC
     return out
 
 
-def _unquote(w: str) -> str:
-    return re.sub(r"""['"]""", "", w).lstrip("\\")
-
-
-def _argv(words: list[str]) -> list[str]:
-    """The command's words without redirections, leading assignments and wrappers (command, xargs, env)."""
-    out: list[str] = []
-    skip = False
-    for w in words:
-        if skip:
-            skip = False
-            continue
-        if re.fullmatch(r"\d*(>>?|<|&>|>&)", w):
-            skip = True
-            continue
-        if re.match(r"\d*(>>?|<|&>|>&)", w):
-            continue
-        out.append(w)
-    while out and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", out[0]):
+def _argv(call: Node) -> list[str]:
+    """The command's words, without the wrappers that run another command on the same stdin."""
+    out = [_word(w) for w in call.get("Args", [])]
+    while out and out[0].rsplit("/", 1)[-1] in ("command", "builtin", "exec", "nice", "env"):
         out.pop(0)
-    while out:
-        name = _unquote(out[0]).rsplit("/", 1)[-1]
-        if name in ("command", "builtin", "exec", "nice", "env"):
+        while out and (out[0].startswith("-") or re.match(r"[A-Za-z_]\w*=", out[0])):
             out.pop(0)
-            while out and (out[0].startswith("-") or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", out[0])):
-                out.pop(0)
-        elif name == "xargs":
-            out.pop(0)
-            while out and out[0].startswith("-"):
-                takes = re.fullmatch(r"-[IinLPdEs]|--(?:replace|max-args|max-lines|max-procs|delimiter)", out[0])
-                out.pop(0)
-                if takes and out:
-                    out.pop(0)
-        else:
-            break
     return out
 
 
-def _awk_program(args: list[str]) -> str | None:
-    """The awk program text, or None when it comes from a file (-f), which the check cannot read."""
+# --- which commands stop before their input ends ---------------------------------------------------------------------
+
+
+def _grep_stops(args: list[str]) -> bool:
+    operands: list[str] = []
+    pattern = recursive = False
     it = iter(args)
-    for raw in it:
-        a = _unquote(raw)
-        if a in ("-f", "--file") or a.startswith("-f"):
-            return None
-        if a in ("-F", "-v", "--assign", "--field-separator"):
-            next(it, None)
-        elif a.startswith("-"):
-            continue
+    for a in it:
+        if a == "--":
+            operands.extend(it)
+        elif a.startswith("--"):
+            if re.match(r"--(quiet|silent|max-count|files-with(out)?-match(es)?)\b", a):
+                return True
+            pattern |= bool(re.match(r"--(regexp|file)\b", a))
+            if a in ("--regexp", "--file", "--after-context", "--before-context", "--context"):
+                next(it, None)
+        elif a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:], 2):
+                if ch in "qlLm":
+                    return True
+                recursive |= ch in "rR"
+                if ch in "efABCdD":
+                    pattern |= ch in "ef"
+                    if k == len(a):
+                        next(it, None)
+                    break
         else:
-            return a
-    return ""
+            operands.append(a)
+    files = operands if pattern else operands[1:]
+    return recursive or bool(files) and "-" not in files  # it reads those files and never the pipe
 
 
-def _strip_end_blocks(program: str) -> str:
-    out, i = "", 0
-    for m in re.finditer(r"\bEND\s*\{", program):
-        if m.start() < i:
-            continue
-        out += program[i:m.start()]
-        i = _close(program, m.end(), "{", "}") + 1
-    return out + program[i:]
+def _head_stops(args: list[str]) -> bool:
+    for k, a in enumerate(args):
+        count = args[k + 1] if a in ("-n", "--lines", "-c", "--bytes") and k + 1 < len(args) else \
+            re.sub(r"^(-[nc]|--(?:lines|bytes)=)", "", a)
+        if count != a and re.fullmatch(r"-\d+", count):
+            return False  # all but the last lines or bytes: reads to the end
+    return True
 
 
 SED_QUIT = re.compile(r"(?:^|[;{}\s])(?:\d+|\$|/(?:[^/\\]|\\.)*/)?\s*[qQ]\s*\d*\s*(?:$|[;}])")
 
 
-def early(words: list[str]) -> bool:
-    """True when this command, run as the reader at the end of a pipe, can stop before its input ends."""
-    argv = _argv(words)
-    if not argv:
+def _sed_stops(args: list[str]) -> bool:
+    scripts: list[str] = []
+    it = iter(args)
+    for a in it:
+        if a == "--expression" or re.fullmatch(r"-[nErsuz]*e", a):
+            scripts.append(next(it, ""))
+        elif a.startswith("--expression="):
+            scripts.append(a.partition("=")[2])
+        elif not a.startswith("-"):
+            if not scripts:
+                scripts.append(a)
+            break
+    return any(SED_QUIT.search(s) for s in scripts)
+
+
+def _awk_stops(args: list[str]) -> bool:
+    it = iter(args)
+    program = ""
+    for a in it:
+        if a == "--file" or a.startswith(("-f", "--file=")):
+            return True  # a program in a file is one this check cannot read
+        if a in ("-F", "-v", "--assign", "--field-separator"):
+            next(it, None)
+        elif not a.startswith("-"):
+            program = a
+            break
+    while m := re.search(r"\bEND\s*\{", program):  # `exit` in END runs once the input is read
+        depth, i = 1, m.end()
+        while i < len(program) and depth:
+            depth += {"{": 1, "}": -1}.get(program[i], 0)
+            i += 1
+        program = program[:m.start()] + program[i:]
+    return bool(re.search(r"\bexit\b", program))
+
+
+STOPS = {
+    **dict.fromkeys(("grep", "egrep", "fgrep", "zgrep"), _grep_stops),
+    **dict.fromkeys(("awk", "gawk", "mawk", "nawk"), _awk_stops),
+    "head": _head_stops,
+    "sed": _sed_stops,
+    "read": lambda _args: True,
+}
+
+
+def _leaves_loop(node: Node, depth: int = 1) -> bool:
+    """Whether the loop body can end the loop before its `read` fails."""
+    kind = node.get("Type")
+    if kind in ("FuncDecl", "CmdSubst", "ProcSubst", "Subshell"):
         return False
-    name, args = _unquote(argv[0]).rsplit("/", 1)[-1], argv[1:]
-    if name in ("grep", "egrep", "fgrep", "zgrep"):
-        takes_arg = False
-        for raw in args:
-            a = _unquote(raw)
-            if takes_arg:
-                takes_arg = False
-                continue
-            if a == "--":
-                continue  # an option word after "--" is a file grep reads instead of the pipe: still early
-            if a.startswith("--"):
-                if re.match(r"--(quiet|silent|max-count|files-with(out)?-match(es)?)\b", a):
-                    return True
-                takes_arg = a in ("--regexp", "--file", "--after-context", "--before-context", "--context")
-                continue
-            if a.startswith("-") and len(a) > 1:
-                for k, ch in enumerate(a[1:]):
-                    if ch in "qlLm":
-                        return True
-                    if ch in "efABCdD":
-                        takes_arg = k == len(a) - 2
-                        break
-        return False
-    if name == "head":
-        for k, raw in enumerate(args):
-            a = _unquote(raw)
-            count = None
-            if a in ("-n", "--lines", "-c", "--bytes") and k + 1 < len(args):
-                count = _unquote(args[k + 1])
-            elif re.fullmatch(r"-[nc].+|--(?:lines|bytes)=.+", a):
-                count = re.sub(r"^(-[nc]|--(?:lines|bytes)=)", "", a)
-            if count is not None and re.fullmatch(r"-\d+", count):
-                return False  # all but the last lines or bytes: reads to the end
-        return True
-    if name == "sed":
-        scripts, it = [], iter(args)
-        for raw in it:
-            a = _unquote(raw)
-            if a in ("-e", "--expression"):
-                scripts.append(_unquote(next(it, "")))
-            elif a.startswith("-"):
-                continue
-            else:
-                if not scripts:
-                    scripts.append(a)
-                break
-        return any(SED_QUIT.search(x) for x in scripts)
-    if name in ("awk", "gawk", "mawk", "nawk"):
-        program = _awk_program(args)
-        return program is None or bool(re.search(r"\bexit\b", _strip_end_blocks(program)))
-    if name == "read":
-        return True
+    if kind == "CallExpr":
+        argv = _argv(node)
+        if argv and argv[0] == "break":
+            return not (len(argv) > 1 and argv[1].isdigit()) and depth == 1 or len(argv) > 1 and argv[1] >= str(depth)
+        if argv and argv[0] in ("exit", "return"):
+            return True
+    inner = depth + (kind in ("WhileClause", "ForClause"))
+    return any(_leaves_loop(c, inner) for c in _children(node))
+
+
+def _own_stdin(stmt: Node) -> bool:
+    return any(r.get("Op", "").startswith("<") and r.get("N", {}).get("Value", "0") == "0" for r in stmt.get("Redirs", []))
+
+
+def _drains(stmt: Node) -> bool:
+    cmd = stmt.get("Cmd") or {}
+    return cmd.get("Type") == "CallExpr" and _argv(cmd) in (["cat"], ["cat", "-"]) and not _own_stdin(stmt)
+
+
+def _any_stops(stmts: list[Node]) -> bool:
+    """Whether a list of commands sharing the pipe as stdin can leave some of it unread."""
+    for i, stmt in enumerate(stmts):
+        if _own_stdin(stmt):
+            continue
+        if _drains(stmt):
+            return False
+        if _stops(stmt):
+            return not any(_drains(s) for s in stmts[i + 1:])
     return False
 
 
-def _commands(script: Script) -> Iterator[tuple[list[str], int, bool, bool]]:
-    """Yield (words, first line, after a pipe, exempt) for each simple command."""
-    exempt_stack = [False]
-    toks = script.toks
-    i = 0
-    after_pipe = False
-    while i < len(toks):
-        t = toks[i]
-        if t.op:
-            if t.text == "(":
-                words = [x.text for x in toks[i + 1:i + 4]]
-                exempt_stack.append(exempt_stack[-1] or words == ["set", "+o", "pipefail"])
-            elif t.text == ")" and len(exempt_stack) > 1:
-                exempt_stack.pop()
-            after_pipe = t.text in PIPE
-            i += 1
-            continue
-        if t.text in SEPARATORS and t.text != "{":
-            after_pipe = False  # `a | while read`: the loop reads the pipe, not its first command
-            i += 1
-            continue
-        words, line = [], t.line
-        if t.text == "{":
-            i += 1
-            if i >= len(toks) or toks[i].op:
-                continue
-            line = toks[i].line
-        while i < len(toks) and not toks[i].op:
-            words.append(toks[i].text)
-            i += 1
-        yield words, line, after_pipe, exempt_stack[-1]
-        after_pipe = False
+def _stops(stmt: Node) -> bool:
+    """Whether this statement, reading a pipe, can end before its input does."""
+    cmd = stmt.get("Cmd") or {}
+    kind = cmd.get("Type")
+    if kind == "CallExpr":
+        argv = _argv(cmd)
+        check = STOPS.get(argv[0].rsplit("/", 1)[-1]) if argv else None
+        return check is not None and check(argv[1:])
+    if kind in ("Block", "Subshell"):
+        return _any_stops(cmd.get("Stmts", []))
+    if kind == "BinaryCmd":  # the first command of a pipe, or either side of && and ||
+        return _any_stops([cmd["X"]] if cmd["Op"] in PIPES else [cmd["X"], cmd["Y"]])
+    if kind == "IfClause":
+        return any(_any_stops(branch.get(part, [])) for branch in _branches(cmd) for part in ("Cond", "Then"))
+    if kind == "WhileClause":
+        return any(_leaves_loop(s) for s in cmd.get("Do", []))
+    if kind == "TimeClause":
+        return _stops(cmd.get("Stmt") or {})
+    return False
+
+
+def _branches(clause: Node | None) -> Iterator[Node]:
+    while clause:
+        yield clause
+        clause = clause.get("Else")
+
+
+# --- where pipefail is in force --------------------------------------------------------------------------------------
+
+
+def _pipefail_set(argv: list[str]) -> bool | None:
+    """What a `set` command does to pipefail: True on, False off, None leaves it."""
+    change = None
+    if argv[:1] == ["set"]:
+        for flag, value in zip(argv[1:], argv[2:], strict=False):
+            if value == "pipefail" and re.fullmatch(r"[-+][A-Za-z]*o", flag):
+                change = flag[0] == "-"
+    return change
+
+
+class _Scan:
+    """Runs through a script in order with one fact per shell: whether pipefail is certainly off there."""
+
+    def __init__(self) -> None:
+        self.found: dict[int, tuple[int, int]] = {}  # reader's offset -> (pipeline's line, reader's line)
+
+    def run(self, node: Node, off: bool) -> bool:
+        """Checks `node` in a shell whose pipefail is off or not; whether it is certainly off afterwards."""
+        kind = node.get("Type")
+        if kind == "ProcSubst":
+            return off
+        if kind in ("CmdSubst", "Subshell") or node.get("Background"):
+            self._each(_children(node), off)
+            return off
+        if kind == "FuncDecl":  # runs under the options of whoever calls it
+            self._each(_children(node), False)
+            return off
+        if kind == "BinaryCmd":
+            return self._binary(node, off)
+        if kind == "IfClause":
+            after_cond = self._each(node.get("Cond", []), off)
+            after_then = self._each(node.get("Then", []), after_cond)
+            after_else = self.run(node["Else"], after_cond) if node.get("Else") else after_cond
+            return after_then and after_else
+        if kind == "CaseClause":
+            self._each(_children(node["Word"]), off)
+            return all([off, *(self._each(_children(item), off) for item in node.get("Items", []))])
+        if kind in ("WhileClause", "ForClause"):
+            after = self._each(_children(node), off)
+            if off and not after:  # the next round starts with what this one left
+                self._each(_children(node), False)
+            return off and after
+        off = self._each(_children(node), off)
+        if kind == "CallExpr":
+            change = _pipefail_set(_argv(node))
+            return off if change is None else not change
+        return off
+
+    def _each(self, nodes: Iterable[Node], off: bool) -> bool:
+        for node in nodes:
+            off = self.run(node, off)
+        return off
+
+    def _binary(self, node: Node, off: bool) -> bool:
+        if node["Op"] not in PIPES:
+            left = self.run(node["X"], off)
+            return self.run(node["Y"], left) and left  # the right side may not run
+        self.run(node["X"], off)
+        self.run(node["Y"], off)
+        if not off and _stops(node["Y"]):
+            self.found[node["Y"]["Pos"]["Offset"]] = (node["Pos"]["Line"], node["Y"]["Pos"]["Line"])
+        return off
 
 
 def offenders_in(text: str, name: str = "<script>") -> list[str]:
+    scan = _Scan()
+    scan.run(parse(text, name), off=False)
     lines = text.split("\n")
-    allowed = {n + 2 for n, ln in enumerate(lines) if MARKER.search(ln) and ln.lstrip().startswith("#")}
-    found: list[str] = []
-    pending = [(text, 1, False)]
-    while pending:
-        body, first, exempt = pending.pop()
-        script = lex(body, first)
-        if not exempt and script.toks and [t.text for t in script.toks[:3]] == ["set", "+o", "pipefail"]:
-            exempt = True
-        for words, line, after_pipe, sub_exempt in _commands(script):
-            if after_pipe and not exempt and not sub_exempt and line not in allowed and early(words):
-                found.append(f"{name}:{line}: {' '.join(words)[:120]}")
-        pending.extend((b, at, exempt or ex) for b, at, ex in script.subs)
-    return sorted(found)
+    allowed = {n + 1 for n, line in enumerate(lines, 1) if MARKER.match(line)}
+    return [f"{name}:{reader}: {lines[reader - 1].strip()[:120]}"
+            for _, (first, reader) in sorted(scan.found.items()) if not {first, reader} & allowed]
 
 
 def _scripts() -> list[Path]:
-    out = subprocess.run(["git", "ls-files", "-z", "--", "deployment/*.sh", "deployment/**/*.sh"],
+    out = subprocess.run(["git", "ls-files", "-z", "--", "install.sh", "deployment/*.sh"],
                          cwd=REPO, capture_output=True, text=True, check=True)
     files = [REPO / p for p in out.stdout.split("\0") if p]
-    assert files, "git ls-files found no deployment shell scripts"
+    assert REPO / "install.sh" in files and len(files) > 1, "git ls-files found no deployment shell scripts"
     return files
 
 
 def test_no_early_exit_reader_ends_a_pipe_under_pipefail() -> None:
-    offenders = [o for f in _scripts()
-                 for o in offenders_in(f.read_text(encoding="utf-8", errors="replace"), str(f.relative_to(REPO)))]
+    def check(f: Path) -> list[str]:
+        return offenders_in(f.read_text(encoding="utf-8", errors="replace"), str(f.relative_to(REPO)))
+
+    with ThreadPoolExecutor(4) as pool:
+        offenders = [o for found in pool.map(check, _scripts()) for o in found]
     assert offenders == [], "\n".join(offenders)
 
 
-FLAGGED = [
-    "docker volume ls | grep -qx name", 'x="$(cmd | head -1)"', "a | grep -m1 b", "a | head -c 3",
-    "if a | grep --quiet b; then :; fi", "v=\"$(printf '%s' \"$s\" | awk '$1==i{print $2; exit}')\"",
-    "a | grep -E -q b", "a | grep -i -m1 b", "a | grep -e x -q", "a | grep -Fx -- x -q", "a | grep -l x",
-    "a | grep -s -L x", "a | head", 'a | head -n "$N"', 'a | head -n "${COUNT}"', "a | head --lines=1", "a | head -n1",
-    'a | awk "{print; exit}"', "a | awk '{print; exit} END {x=1}'", "a | awk -f prog.awk", "a | sed q", "a | sed 1q",
-    "a | sed -n '1p;q'", "a | sed '/x/q'", "a | sed -e 's/a/b/' -e 5q", "a | read -r x", "a | { read -r x; }",
-    "x=`a | head -1`", "a | tee f | grep -q b", "a |& grep -q b", "a|grep -q b", "( set +o pipefail; a | head -1 ); b | grep -q c",
-    "a | command grep -q b", "a | \\grep -q b", "a | /usr/bin/grep -q b", "a | xargs grep -q b", "a | xargs -I {} grep -q b",
-    "a | GREP_COLORS= grep -q b", "a |\n  head -1", "a \\\n  | grep -q b", "if a |\n   grep -q b; then :; fi",
-    'echo "$(a | grep -q b)"', "x=$(\n  a | head -1\n)", "# pipefail-ok:\na | head -1", "# pipefail-ok: why\n\na | head -1",
-    "( set +o pipefail; x ) && a | head -1",
+def test_a_script_that_cannot_be_parsed_fails_the_check() -> None:
+    with pytest.raises(AssertionError, match="cannot parse"):
+        offenders_in("if a | head -1; then\n")
+
+
+# --- the check itself, held to what bash does ------------------------------------------------------------------------
+# In these scripts `a` writes far more than a pipe holds; `b` too. A script is in STOPPED when bash kills a writer with
+# SIGPIPE while pipefail is on, and in READ when it never does. `test_bash_agrees` runs each one to prove it.
+
+STOPPED = [
+    "a | grep -qx b", 'x="$(a | head -1)"', "a | grep -m1 b", "a | head -c 3", "if a | grep --quiet b; then :; fi",
+    "v=\"$(a | awk '$1==i{print $2; exit}' i=b)\"", "a | grep -E -q b", "a | grep -i -m1 b", "a | grep -e x -q",
+    "a | grep -Fx -- x -q", "a | head", 'a | head -n "$N"', 'a | head -n "${N}"',
+    "a | head --lines=1", "a | head -n1", 'a | awk "{print; exit}"', "a | awk '{print; exit} END {x=1}'",
+    "a | awk -f exits.awk", "a | sed q", "a | sed 1q", "a | sed -n '1p;q'", "a | sed '/x/q'", "a | sed -e 's/a/b/' -e 5q",
+    "a | sed -ne 5q", "a | read -r x", "a | { read -r x; }", "a | (head -1)", "a | { grep -q b && echo; }",
+    "a | if grep -q b; then :; fi", "a | while read -r x; do break; done",
+    "a | while read -r x; do if [ -n \"$x\" ]; then exit 0; fi; done", "x=`a | head -1`", "a | tee f | grep -q b",
+    "a|grep -q b", "( set +o pipefail; a | head -1 ); b | grep -q b", "a | command grep -q b", "a | \\grep -q b",
+    "a | LC_ALL=C grep -q b", "a |\n  head -1", "a \\\n  | grep -q b",
+    "if a |\n   grep -q b; then :; fi", 'echo "$(a | grep -q b)"', "x=$(\n  a | head -1\n)", "local_() { local x; x=$(a | head -1); }; local_",
+    "( set +o pipefail; : ) && a | head -1",
+    # A `)` in a comment does not close the substitution around it.
+    "x=$( # note )\na | head -1\n)", 'x="$( # note )\na | head -1\n)"',
+    # Substitutions run inside every other expansion and in an unquoted here-document.
+    "x=${v:-$(a | head -1)}", 'x="${v:-$(a | head -1)}"', "x=$(( $(a | head -1 | wc -l) + 1 ))",
+    'x="$(( $(a | head -1 | wc -l) + 1 ))"', "x=$(( `a | head -1 | wc -l` + 1 ))", "(( x = $(a | head -1 | wc -l) )) || :",
+    "arr=( $(a | head -1) )", "[[ -n $(a | head -1) ]]", "cat <<EOF\n$(a | head -1)\nEOF", "cat <<-EOF\n\t`a | head -1`\n\tEOF",
+    "read -r x <<< literal\na | head -1", "cat <<'EOF'\ntext\nEOF\na | head -1",
+    # A file operand: grep reads that and never the pipe.
+    "a | grep -e x -- -q", "a | grep x nofile",
+    # pipefail is on again, or may be.
+    "set +o pipefail\nset -o pipefail\na | head -1", "x=$(set +o pipefail\nset -euo pipefail\na | head -1)",
+    "( set +o pipefail; set -o pipefail; a | head -1 )", "set +o pipefail\nif :; then set -o pipefail; fi\na | head -1",
+    "if false; then set +o pipefail; fi\na | head -1", "false && set +o pipefail\na | head -1",
+    "( set +o pipefail; x=$(a | head -1) )\nb | head -1", "set +o pipefail\nfor i in 1 2; do a | head -1; set -o pipefail; done",
 ]
-PASSED = [
-    "a | grep -x b >/dev/null", 'x="$(cmd | sed -n 1p)"', "a || grep -q b file", "grep -q b file",
-    "sh -c 'pgrep x | head -1'", "a | awk -F: '$1 == g { o = 1 } END { exit !o }'", "# a | grep -q b",
-    "echo '|grep -q'", "a | sed 's/q/x/'", "a | sed -n 's/^v=//p'", "a | head -n -3", "a | head -c -3", "a | head --bytes=-3", "a | while read -r x; do :; done",
-    "a | grep -c b", "a | grep -o q", "( set +o pipefail; tr -dc a </dev/urandom | head -c 8 )",
-    "x=$( set +o pipefail; tr -dc a </dev/urandom | head -c 8 )", "read -r x < <(a | head -1)", "diff <(a | head -1) f",
-    "# pipefail-ok: only the first bytes matter\na | head -c 3", "cat <<EOF\na | grep -q b\nEOF\nb", "x=${y//a|b/c}",
-    "case $x in a|grep) :;; esac", '[[ "$v" =~ ^(get|head|list) ]] && x', "[[ $a == b || $c ]] | grep -c x", "echo $(( 1 | 2 ))", "a | grep -e -q b", "a | grep -f q b", "a | grep -A1 b",
+READ = [
+    "a | grep -x b >/dev/null", 'x="$(a | sed -n 1p)"', "a || grep -q b f", "echo b >f; grep -q b f",
+    "a | awk -F: '$1 == g { o = 1 } END { exit !o }' >/dev/null", "# a | grep -q b", "echo '|grep -q'",
+    "a | sed 's/q/x/'", "a | sed -n 's/^v=//p'", "a | while read -r x; do :; done", "a | grep -c b", "a | grep -o q",
+    "a | while read -r x; do for i in 1 2; do break; done; done", "a | { head -1; cat >/dev/null; }",
+    "a | { read -r x <f; cat; }", "( set +o pipefail; a | head -c 8 )", "x=$( set +o pipefail; a | head -c 8 )",
+    "cat <<EOF\na | grep -q b\nEOF\nb", "cat <<'EOF'\n$(a | head -1)\nEOF", "x=b/a; y=${x//a|b/c}", "echo $(( 1 | 2 ))",
+    'x="$(( 1 | 2 ))"', "case $N in a|grep) :;; esac", 'case "$N" in get|head|list) :;; esac', "case $N in (get|head) :;; esac",
+    '[[ "$N" =~ ^(get|head|list) ]] || :', "[[ $N == b || $N ]] | grep -c x", "a | grep -e -q b -", "a | grep -f pat -",
+    "a | grep -A1 b", "printf '%s\\n' \"a | head -1\"",
+    # xargs reads all its input whatever its command does; that command's own stdin is not the pipe.
+    "a | xargs grep -q b",
+    # After `--` the first word is the pattern, unless -e or -f gave one.
+    "a | grep -- -q", "a | grep -- -m1",
+    # pipefail stays off in everything the subshell runs.
+    "( set +o pipefail; x=$(a | head -1) )", "( set +o pipefail; echo \"$(a | head -1)\"; ( a | head -1 ) )",
+    "set +o pipefail\na | head -1", "set +euo pipefail\nif a | head -1; then :; fi", "( set +o pipefail\n: note\na | head -1 )",
 ]
+# What this repository decides rather than bash: the marker, and a substitution whose status nothing reads.
+MARKED_WRONG = ["# pipefail-ok:\na | head -1", "# pipefail-ok: why\n\na | head -1", "# pipefail-ok: why\na | cat\na | head -1"]
+EXEMPT = ["read -r x < <(a | head -1)", "diff <(a | head -1) f", "# pipefail-ok: only the first bytes matter\na | head -c 3",
+          "# pipefail-ok: the reader is on the next line\na |\n  head -c 3", "sh -c 'pgrep x | head -1'"]
+# BSD grep stops at the first match for these and GNU grep reads on, so the answer depends on the host: both are refused.
+PLATFORM = ["a | grep -l x", "a | grep -s -L x"]
+# These need bash 4.4 and GNU tools, so macOS cannot confirm them; Linux, and so CI, does.
+STOPPED_NEWER = ["a |& grep -q b",
+                 # Nor does the `)` of a case pattern close the substitution around it.
+                 'x="$(case yes in yes) a | head -1;; esac)"', "x=$(case yes in yes) a | head -1;; esac)"]
+READ_NEWER = ["a | head -n -3", "a | head -c -3", "a | head --bytes=-3"]
 
 
 def test_the_check_sees_each_reader() -> None:
-    missed = [s for s in FLAGGED if not offenders_in(s)]
-    wrong = [s for s in PASSED if offenders_in(s)]
-    assert (missed, wrong) == ([], [])
+    must, must_not = [*STOPPED, *STOPPED_NEWER, *PLATFORM, *MARKED_WRONG], [*READ, *READ_NEWER, *EXEMPT]
+    with ThreadPoolExecutor(4) as pool:
+        flagged = dict(zip([*must, *must_not], pool.map(offenders_in, [*must, *must_not]), strict=True))
+    assert ([s for s in must if not flagged[s]], [s for s in must_not if flagged[s]]) == ([], [])
+
+
+# Each writer notes its own death by SIGPIPE when the shell it runs in has pipefail on.
+WRITERS = """
+writer() {
+  ( trap - PIPE; exec awk 'BEGIN { while (n++ < 60000) print "b\\nx\\nq\\n-q\\n-m1" }' ) 2>/dev/null && rc=0 || rc=$?
+  case "$SHELLOPTS" in *pipefail*) [ "$rc" -eq 0 ] || echo "$rc" >>"$DIED" ;; esac
+  return "$rc"
+}
+a() { writer; }
+b() { writer; }
+N=1
+set -o pipefail
+"""
+
+
+def test_bash_agrees(tmp_path: Path) -> None:
+    def killed(case: tuple[int, str]) -> bool:
+        n, script = case
+        cwd = tmp_path / str(n)
+        cwd.mkdir()
+        (cwd / "exits.awk").write_text("{ exit }\n")
+        (cwd / "pat").write_text("b\n")
+        (cwd / "f").write_text("b\n")
+        subprocess.run(["bash", "-c", WRITERS + script], cwd=cwd, env={**os.environ, "DIED": str(cwd / "died")},
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, check=False)
+        return (cwd / "died").exists()
+
+    newer = sys.platform == "linux"
+    stopped, read = STOPPED + STOPPED_NEWER * newer, READ + READ_NEWER * newer
+    scripts = [*stopped, *read]
+    with ThreadPoolExecutor(4) as pool:
+        died = dict(zip(scripts, pool.map(killed, enumerate(scripts)), strict=True))
+    assert ([s for s in stopped if not died[s]], [s for s in read if died[s]]) == ([], [])
