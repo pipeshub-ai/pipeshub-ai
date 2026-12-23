@@ -453,7 +453,8 @@
       "shared": "Shared"
     },
     "share": {
-      "title": "Share artifact"
+      "title": "Share artifact",
+      "sharedHint": "They can open it only if we can confirm they have access to everything it was made from."
     },
     "emptyShared": "Nothing shared with you yet",
     "emptySharedHint": "Artifacts your teammates share with you will show up here.",
@@ -3056,6 +3057,9 @@
         "deleteTypedConfirmBodyLine1": "Are you sure you want to delete {{name}}? This action cannot be undone.",
         "deleteTypedConfirmBodyLine2": "All data associated with this application will be permanently removed.",
         "deleteTypedConfirmBodyLine3": "This includes client credentials, tokens, and any authorization records.",
+        "regenerateTypedConfirmBodyLine1": "Are you sure you want to generate a new client secret for {{name}}? This action cannot be undone.",
+        "regenerateTypedConfirmBodyLine2": "The current secret and all access and refresh tokens issued for this application stop working immediately. Update your application with the new secret. Users may need to authorize it again.",
+        "regenerateConfirmAction": "Generate new secret",
         "revokeTypedConfirmTitle": "Revoke all tokens",
         "revokeTypedConfirmBodyLine1": "Are you sure you want to revoke all tokens for {{name}}? This action cannot be undone.",
         "revokeTypedConfirmBodyLine2": "All access and refresh tokens issued for this application will be invalidated immediately. Users will need to re-authorize to obtain new tokens.",
