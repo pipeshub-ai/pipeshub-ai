@@ -118,6 +118,9 @@ _READS_KEY = "artifact_provenance_reads"
 # How many calls of `get_artifact_content` were noted: `_READS_KEY` holds other tools' notes too.
 _READ_BACK_KEY = "artifact_provenance_read_back"
 _UNLABELLED_KEY = "artifact_provenance_unlabelled"
+# What the journal is told when a file read has sources it does not name, and that this process said so.
+_UNKNOWN_ARTIFACT = {"skill": "artifact", "label": label_wire(unknown_label())}
+_MARKED_KEY = "artifact_provenance_marked"
 _SESSION_KEY = "artifact_provenance_session_records"
 _SESSION_ALL_KEY = "artifact_provenance_session_all"
 
@@ -185,12 +188,12 @@ async def note_artifact_inputs(
         reads = [found.get(aid) for aid in ids]
         state.setdefault(_READS_KEY, []).extend(reads)
         labels = state.get(SKILL_LABELS_STATE)
-        if isinstance(labels, list) and any(read is None or not read <= named for read in reads):
+        unknown = any(read is None or not read <= named for read in reads)
+        if unknown and isinstance(labels, list) and _UNKNOWN_ARTIFACT not in labels:
             # Where a run journals the labels of earlier-written content: what this process knows and the journal does
             # not name (nobody knows it, or its reader can't open it) is not known to the session's later runs.
-            entry = {"skill": "artifact", "label": label_wire(unknown_label())}
-            if entry not in labels:
-                labels.append(entry)
+            labels.append(_UNKNOWN_ARTIFACT)
+            state[_MARKED_KEY] = True
     if named:
         known = state.get("known_record_ids")
         state["known_record_ids"] = (known if isinstance(known, set) else set()) | named
@@ -274,6 +277,9 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
         # A read nobody noted (a run resumed in another process).
         return None
     cited = CitationJournal(_StateView(state)).delta() or {}
+    if state.get(_MARKED_KEY) and "skillLabels" in cited:
+        # Said here for the later runs: `reads` holds what it stands for. One read back from the journal stays.
+        cited["skillLabels"] = [entry for entry in cited["skillLabels"] if entry != _UNKNOWN_ARTIFACT]
     label = citation_sources(cited)
     if brought_unnamed_reads(cited) or not label.complete or any(source.kind == LIVE_SOURCE_KIND for source in label.sources):
         return None
