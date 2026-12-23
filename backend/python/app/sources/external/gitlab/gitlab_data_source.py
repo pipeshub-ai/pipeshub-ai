@@ -30,6 +30,7 @@ from urllib.parse import quote
 import httpx
 from gitlab import Gitlab
 from gitlab.exceptions import GitlabError
+from gitlab.v4.objects import CurrentUserManager
 
 from app.sources.client.gitlab.gitlab import GitLabResponse, read_rate_limit_headers
 from app.sources.client.http.address_guard import guarded_async_client
@@ -379,14 +380,18 @@ class GitLabDataSource:
     #   gitlab/connector.py  - GitLabConnector.init (resolve current user)
     #   gitlab/connector.py  - GitLabConnector.test_connection_and_access
     #   gitlab/users.py      - UsersSync._resolve_creator_identity
-    def get_user(self, user_id: int | str | None = None) -> GitLabResponse:
+    def get_user(self, user_id: int | str | None = None, *, max_retries: int | None = None) -> GitLabResponse:
         """Return the authenticated user (no args) or any user by numeric/string ID.
 
         ``data`` is a python-gitlab ``CurrentUser`` (no args) or ``User`` object.
         GitLab OMITS ``is_admin`` and ``is_auditor`` from the response when the
         caller does not have those flags — read them with ``getattr(user, 'is_admin', False)``.
+        ``max_retries``: fewer attempts at the authenticated user than python-gitlab's ten (102 s of waits), for a
+        caller somebody is waiting on.
         """
         try:
+            if user_id is None and max_retries is not None:
+                return GitLabResponse(success=True, data=CurrentUserManager(self._sdk).get(max_retries=max_retries))
             if user_id is None:
                 self._sdk.auth()
                 return GitLabResponse(success=True, data=self._sdk.user)

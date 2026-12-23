@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Final
 from app.connectors.core.base.content_cache.rss_ledger import (
     group_rss_anon,
 )
+from app.utils.web_fetch_proxy import proxy_ca_file
 from harness_core.repos.git_cli import (
     HOUSEKEEPING_OFF,
     config_args,
@@ -108,7 +109,10 @@ def fetch_config(
 ) -> list[str]:
     """``-c`` pairs of a blob-by-sha fetch. No ``core.bigFileThreshold`` (git's default is kept); a pack is always
     kept (``unpackLimit=1``) because the chunk's members are read from its index; the URL is on argv only. ``resolve``:
-    ``http.curloptResolve`` entries (``host:port:address[,address]``) that hold the connection to checked addresses."""
+    ``http.curloptResolve`` entries (``host:port:address[,address]``) that hold the connection to checked addresses.
+    ``ca_file``: by default the CA bundle the server is set up with. git's environment is built from nothing, so it is
+    told here, or a host behind a private certificate would answer the API and refuse every fetch."""
+    ca_file = ca_file or proxy_ca_file()
     pairs = [
         *fetch_config_pairs(),
         ("pack.threads", str(threads)),

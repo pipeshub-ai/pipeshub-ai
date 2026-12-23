@@ -382,19 +382,18 @@ class GitLabProjectsPermissionsMixin:
         return found if isinstance(found, Permission) else None
 
     async def _exception_holder(self, user_id: str) -> Permission | _NotTheirs | None:
-        """The grant a confidential issue's author or assignee gets. The token's own accounts are never looked up: an
-        account the creator was once linked under can answer a previous authenticator. A GitLab id the token signed in
-        as before is looked up, but its user counts only when their address is one GitLab showed for that account: on
-        this run's row, or from GET /user while the token signed in as it. ``NOT_THEIRS`` when the id answers a user
-        under another address: the account's own user may still hold a grant, which is then not removed."""
+        """The grant a confidential issue's author or assignee gets. The link of an account the token signs in as, or
+        signed in as before, can answer a previous authenticator, so its user counts only when their address is one
+        GitLab showed for that account: from GET /user while the token signed in as it and, for a former one, on this
+        run's row. ``NOT_THEIRS`` when the id answers a user under another address: the account's own user may still
+        hold a grant, which is then not removed."""
         # Defined beside ProjectsSync, whose module imports this one.
         from app.connectors.sources.gitlab.projects import PrincipalLookupError
 
         c = self.c
-        if user_id in c.current_token_ids():
-            return None
-        if user_id in (c.retired_token_ids() or set()):
-            shown = c.retired_token_addresses(user_id)
+        current = user_id in c.current_token_ids()
+        if current or user_id in (c.retired_token_ids() or set()):
+            shown = c.current_token_addresses(user_id) if current else c.retired_token_addresses(user_id)
             if not shown:
                 return None
             try:
@@ -408,7 +407,7 @@ class GitLabProjectsPermissionsMixin:
                 return None
             if email.lower() not in shown:
                 return NOT_THEIRS
-            # An address only her member row showed is kept, so that it is still named once she has left.
+            # The address is remembered before it is granted, so that it is still named once she has left.
             if not await c.remember_row_address(user_id, email):
                 raise PrincipalLookupError(f"user {user_id}: its address could not be remembered")
             return Permission(email=email, type=PermissionType.OWNER, entity_type=EntityType.USER)
@@ -486,7 +485,7 @@ class GitLabProjectsPermissionsMixin:
         resolved: dict[str, Permission | _NotTheirs | list[Permission] | None | Exception] = {}
         for ticket in tickets:
             ticket.add_only = ticket.unmappable or bool(ticket.ids & (inactive | tokens))
-            for user_id in sorted(ticket.ids & active - tokens):
+            for user_id in sorted(ticket.ids & active):
                 if user_id not in resolved:
                     try:
                         resolved[user_id] = await self._exception_holder(user_id)

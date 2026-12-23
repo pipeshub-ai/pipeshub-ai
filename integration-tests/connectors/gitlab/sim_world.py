@@ -323,6 +323,7 @@ class GitLabWorld:
         self.graph = graph_provider
         self.people = people            # email -> PipesHub user id
         self.connector_id: str | None = None
+        self.refusal = ""  # what PipesHub answered when it last refused to turn the connector on
         self.loaded: dict[str, Any] = {}
         self.keys: dict[str, int] = {}
         self.tokens: dict[str, str] = {}
@@ -508,6 +509,7 @@ class GitLabWorld:
             if not refusable:
                 raise
             logger.info("PipesHub refused to turn connector %s on: %s", self.connector_id, exc)
+            self.refusal = str(exc)
             return REFUSED
         deadline = time.monotonic() + SYNC_TIMEOUT_SEC
         while True:

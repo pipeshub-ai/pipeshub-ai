@@ -595,7 +595,10 @@ class FakeGitLab:
             return []
         items = project.issues if kind == "issues" else project.merge_requests
         if kind == "issues" and not (viewer and viewer.is_admin) and self._level_for(viewer, project) < REPORTER:
-            items = [i for i in items if not i["confidential"]]
+            # A guest still sees the confidential issues they wrote or are assigned to
+            # (https://docs.gitlab.com/user/project/issues/confidential_issues/#who-can-see-confidential-issues).
+            me = viewer.id if viewer else None
+            items = [i for i in items if not i["confidential"] or me == i["author"]["id"] or me in [a["id"] for a in i["assignees"]]]
         return list(items)
 
     def remove_work_item(self, project_id: int, kind: str, iid: int) -> None:
