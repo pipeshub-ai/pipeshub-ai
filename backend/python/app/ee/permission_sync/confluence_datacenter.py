@@ -17,6 +17,7 @@ from app.config.constants.arangodb import (
     AccessRule,
     CollectionNames,
     Connectors,
+    ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.sync_point.sync_point import (
@@ -45,6 +46,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from app.utils.error_class import error_text
 
 # ------------------------------------------------------------------------------
 # API Compatibility Mode
@@ -181,7 +183,7 @@ class ConfluenceDataCenterPermissionsMixin:
                             # Saving the group now would replace its members with an empty list.
                             self.logger.warning(
                                 f"Keeping the stored members of group {group_name}: "
-                                f"its members could not be looked up ({lookup_error})"
+                                f"its members could not be looked up ({error_text(lookup_error)})"
                             )
                             await self._keep_group_as_stored(group_id or group_name)
                             continue
@@ -193,7 +195,7 @@ class ConfluenceDataCenterPermissionsMixin:
                         self.logger.debug(f"Group {group_name}: {len(app_users)} members")
 
                     except Exception as group_error:
-                        self.logger.error(f"Failed to process group {group_data.get('name')}: {group_error}")
+                        self.logger.error(f"Failed to process group {group_data.get('name')}: {error_text(group_error)}")
                         self._sync_read_incomplete = True
                         continue
 
@@ -205,7 +207,7 @@ class ConfluenceDataCenterPermissionsMixin:
             self.logger.info(f"Group sync complete. Groups: {total_groups_synced}, Memberships: {total_memberships_synced}")
 
         except Exception as e:
-            self.logger.error(f"Group sync failed: {e}", exc_info=True)
+            self.logger.error(f"Group sync failed: {error_text(e)}", exc_info=True)
             raise
 
     async def _keep_group_as_stored(self, external_group_id: str) -> None:
@@ -213,7 +215,7 @@ class ConfluenceDataCenterPermissionsMixin:
         try:
             await self.data_entities_processor.note_kept_user_group(self.connector_id, external_group_id)
         except Exception as e:
-            self.logger.warning(f"Could not note group {external_group_id} kept; this full sync unlinks nothing: {e}")
+            self.logger.warning(f"Could not note group {external_group_id} kept; this full sync unlinks nothing: {error_text(e)}")
             self._sync_read_incomplete = True
 
     async def _refresh_archived_page_access(self, page: Record) -> bool:
@@ -325,7 +327,7 @@ class ConfluenceDataCenterPermissionsMixin:
             self.logger.info("Permission sync from audit log completed")
 
         except Exception as e:
-            self.logger.error(f"Permission sync from audit log failed: {e}", exc_info=True)
+            self.logger.error(f"Permission sync from audit log failed: {error_text(e)}", exc_info=True)
             raise
 
     async def _fetch_permission_audit_content_ids(
@@ -590,6 +592,8 @@ class ConfluenceDataCenterPermissionsMixin:
                         webpage_record = self._transform_to_webpage_record(item_data, record_type, api_base_url=api_base_url)
                         if not webpage_record:
                             continue
+                        if existing_record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value:
+                            webpage_record.indexing_status = existing_record.indexing_status  # an access change does not ask for indexing
 
                         # Fetch current permissions. None means unreadable — skip.
                         permissions = await self._fetch_page_permissions(item_id)
@@ -612,7 +616,7 @@ class ConfluenceDataCenterPermissionsMixin:
                         total_synced += 1
 
                     except Exception as item_error:
-                        self.logger.error(f"Failed to sync permissions for {item_data.get('title')}: {item_error}")
+                        self.logger.error(f"Failed to sync permissions for {item_data.get('title')}: {error_text(item_error)}")
                         has_failures = True
                         continue
 
@@ -622,7 +626,7 @@ class ConfluenceDataCenterPermissionsMixin:
                     self.logger.info(f"Updated permissions for {len(records_with_permissions)} content items")
 
             except Exception as batch_error:
-                self.logger.error(f"Failed to process titles batch: {batch_error}")
+                self.logger.error(f"Failed to process titles batch: {error_text(batch_error)}")
                 has_failures = True
                 continue
 
@@ -719,6 +723,8 @@ class ConfluenceDataCenterPermissionsMixin:
                 webpage_record = self._transform_to_webpage_record(item_data, record_type)
                 if not webpage_record:
                     continue
+                if existing_record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value:
+                    webpage_record.indexing_status = existing_record.indexing_status  # an access change does not ask for indexing
 
                 # Fetch current permissions. None means unreadable — skip.
                 permissions = await self._fetch_page_permissions(content_id)
@@ -750,7 +756,7 @@ class ConfluenceDataCenterPermissionsMixin:
                 total_synced += 1
 
             except Exception as item_error:
-                self.logger.error(f"Failed to sync permissions for content {content_id}: {item_error}")
+                self.logger.error(f"Failed to sync permissions for content {content_id}: {error_text(item_error)}")
                 has_failures = True
                 continue
 
@@ -846,7 +852,7 @@ class ConfluenceDataCenterPermissionsMixin:
         except Exception as e:
             # Not []: an unreadable ACL is not an absent ACL. See the docstring.
             self.logger.error(
-                f"Could not read view permissions for page {page_id}: {e}"
+                f"Could not read view permissions for page {page_id}: {error_text(e)}"
             )
             return None
 
@@ -1006,7 +1012,7 @@ class ConfluenceDataCenterPermissionsMixin:
             self.logger.error(
                 "Failed to fetch permissions for space %s: %s",
                 space_name,
-                e,
+                error_text(e),
                 exc_info=True,
             )
             return None
@@ -1205,7 +1211,7 @@ class ConfluenceDataCenterPermissionsMixin:
         except Exception as e:
             # A failed lookup is not a missing principal: the caller keeps the stored access instead of writing an
             # ACL without this grant.
-            self.logger.error(f"Failed to create permission from principal: {e}")
+            self.logger.error(f"Failed to create permission from principal: {error_text(e)}")
             raise
 
     async def _create_pseudo_group(self, account_id: str) -> Optional[AppUserGroup]:
@@ -1267,7 +1273,7 @@ class ConfluenceDataCenterPermissionsMixin:
             return [permission] if permission else []
         except Exception as e:
             # Raised on: the space keeps its stored grants rather than losing this one (_fetch_space_permissions).
-            self.logger.error(f"Failed to transform v1 space permission entry: {e}")
+            self.logger.error(f"Failed to transform v1 space permission entry: {error_text(e)}")
             raise
 
     async def _transform_v2_space_permission(self, perm_data: dict[str, Any]) -> Optional[Permission]:
@@ -1318,7 +1324,7 @@ class ConfluenceDataCenterPermissionsMixin:
             )
 
         except Exception as e:
-            self.logger.error(f"Failed to transform Cloud v2 space permission: {e}")
+            self.logger.error(f"Failed to transform Cloud v2 space permission: {error_text(e)}")
             return None
 
     def _map_confluence_permission(self, operation_key: str, target_type: str) -> PermissionType:
@@ -1470,7 +1476,7 @@ class ConfluenceDataCenterPermissionsMixin:
                     permissions.append(unresolved_principal_permission("unidentified-group", permission_type))
 
         except Exception as e:
-            self.logger.error(f"Failed to transform page restriction: {e}")
+            self.logger.error(f"Failed to transform page restriction: {error_text(e)}")
             raise
 
         return permissions
@@ -1630,7 +1636,7 @@ class ConfluenceDataCenterPermissionsMixin:
             return member_emails
 
         except Exception as e:
-            self.logger.error(f"Failed to fetch members for group {group_name}: {e}")
+            self.logger.error(f"Failed to fetch members for group {group_name}: {error_text(e)}")
             return None
 
     async def _resolve_user_email(
@@ -1747,5 +1753,5 @@ class ConfluenceDataCenterPermissionsMixin:
             )
 
         except Exception as e:
-            self.logger.error(f"Failed to transform group: {e}")
+            self.logger.error(f"Failed to transform group: {error_text(e)}")
             return None

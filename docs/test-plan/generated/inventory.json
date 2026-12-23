@@ -901,6 +901,11 @@
    "unmatchedSourceGlobs": [],
    "testFiles": [
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/actions-off-definition.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/ai-mode-pin.test.ts",
      "level": "unit",
      "markers": []
@@ -4346,6 +4351,11 @@
     },
     {
      "path": "backend/python/tests/unit/harness/assembly/test_record_query_retired_tools.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/harness/assembly/test_response_language_agent_mode.py",
      "level": "unit",
      "markers": []
     },
@@ -8175,6 +8185,11 @@
      "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-resources-tab.test.tsx",
      "level": "unit",
      "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/version-when.test.ts",
+     "level": "unit",
+     "markers": []
     }
    ]
   },
@@ -8183,7 +8198,9 @@
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
    "unmatchedTestGlobs": [
-    "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json"
+    "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json",
+    "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-slices.v1.json",
+    "backend/nodejs/apps/tests/modules/agent-harness/support/memory-recall-*.ts"
    ],
    "unmatchedSourceGlobs": [],
    "testFiles": [
@@ -8194,6 +8211,11 @@
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-admission.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-check-unavailable.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -8219,6 +8241,16 @@
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-ranking.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-recall-slices.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-recall-worlds.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -8706,6 +8738,11 @@
     },
     {
      "path": "backend/python/tests/unit/harness/security/test_r40text_card_text.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/harness/test_cit1a_chat_citation_readers.py",
      "level": "unit",
      "markers": []
     },
@@ -10117,6 +10154,11 @@
      "markers": [
       "docker"
      ]
+    },
+    {
+     "path": "backend/python/tests/unit/harness/sandbox_broker/test_docker_erase_fresh_daemon.py",
+     "level": "unit",
+     "markers": []
     },
     {
      "path": "backend/python/tests/unit/harness/sandbox_broker/test_docker_networks.py",
@@ -15893,6 +15935,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agent_loop_lib/transport/test_openai_raw_chat_stream.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agent_loop_lib/transport/test_openai_responses.py",
      "level": "unit",
      "markers": []
@@ -16398,6 +16445,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_listing_citations_turn_filters.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_listing_row_scope.py",
      "level": "unit",
      "markers": []
@@ -16538,6 +16590,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_search_schema_session_pin.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_search_scope.py",
      "level": "unit",
      "markers": []
@@ -16589,6 +16646,11 @@
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_filters_by_id.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_people_gate_probes.py",
      "level": "unit",
      "markers": []
     },
@@ -17519,6 +17581,11 @@
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_solo_parity_golden.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/agents/adapter/test_spend_callbacks_transport.py",
      "level": "unit",
      "markers": []
     },
@@ -18610,6 +18677,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/api/middlewares/test_turn_gate.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/api/middlewares/test_websocket_auth.py",
      "level": "unit",
      "markers": []
@@ -19113,6 +19185,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_health_missing_credentials.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_health_missing_v1.py",
      "level": "unit",
      "markers": []
     },
@@ -20826,6 +20903,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/__tests__/saved-tool-switches.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/__tests__/search-results-meta.test.tsx",
      "level": "unit",
      "markers": []
@@ -20987,6 +21069,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/tool-result-view.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/tool-switches-request.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -21261,6 +21348,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/components/__tests__/model-picker-harness-off.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/components/__tests__/model-picker-unavailable.test.tsx",
      "level": "unit",
      "markers": []
@@ -21407,6 +21499,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/components/chat-panel/__tests__/chat-input-wrapper.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/chat-panel/__tests__/tool-switches.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -21991,6 +22088,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/components/message-area/__tests__/memory-unavailable-notice.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/mermaid-diagram.payloads.test.tsx",
      "level": "unit",
      "markers": []
@@ -22167,6 +22269,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/use-frame-paced-text.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/message-area/__tests__/use-stream-fade.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -22371,6 +22478,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-icon.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-kind.test.tsx",
      "level": "unit",
      "markers": []
@@ -22407,6 +22519,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/components/search-results/__tests__/narrowing.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/search-results/__tests__/phone-card-name.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -23021,6 +23138,11 @@
      "markers": []
     },
     {
+     "path": "frontend/lib/api/__tests__/refused-search.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/lib/api/__tests__/session-cache.test.ts",
      "level": "unit",
      "markers": []
@@ -23081,6 +23203,11 @@
      "markers": []
     },
     {
+     "path": "frontend/lib/api/__tests__/upload-readiness.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/lib/api/__tests__/upload-setup-required.test.ts",
      "level": "unit",
      "markers": []
@@ -23097,6 +23224,11 @@
     },
     {
      "path": "frontend/lib/auth/__tests__/edition-refresh-credential.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/lib/auth/__tests__/post-sign-in-return.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -23287,6 +23419,11 @@
     },
     {
      "path": "frontend/lib/hooks/__tests__/use-newest-request.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/lib/hooks/__tests__/use-poll-while.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -23512,6 +23649,11 @@
     },
     {
      "path": "frontend/lib/utils/__tests__/contrast.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/lib/utils/__tests__/format-app-language.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -24083,6 +24225,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/agents/agent-builder/__tests__/drop-position.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/agents/agent-builder/__tests__/flow-layout.test.ts",
      "level": "unit",
      "markers": []
@@ -24109,6 +24256,11 @@
     },
     {
      "path": "frontend/app/(main)/agents/agent-builder/__tests__/model-display-name.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/agents/agent-builder/__tests__/palette-resize.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -24788,6 +24940,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/workspace/components/__tests__/searchable-checkbox-dropdown-keyboard.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/workspace/components/__tests__/settings-page-container.test.tsx",
      "level": "unit",
      "markers": []
@@ -24899,6 +25056,11 @@
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/components/__tests__/settings-tab-creator.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/workspace/connectors/components/__tests__/setup-form-skeletons.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -25088,6 +25250,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/fetch-all-active-connectors.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/folder-path-rules.test.ts",
      "level": "unit",
      "markers": []
@@ -25129,6 +25296,11 @@
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/sync-toggle-feedback.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/team-visibility-warning.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -25573,6 +25745,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/workspace/profile/components/__tests__/password-security-section.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/workspace/profile/components/__tests__/profile-extra-sections.test.tsx",
      "level": "unit",
      "markers": []
@@ -25869,6 +26046,11 @@
     },
     {
      "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-resources-tab.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/version-when.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -26397,6 +26579,11 @@
     },
     {
      "path": "deployment/docker-compose/tests/docling_offline_first_parse.sh",
+     "level": "deployment",
+     "markers": []
+    },
+    {
+     "path": "deployment/docker-compose/tests/docstore_move_scripts_test.sh",
      "level": "deployment",
      "markers": []
     },
@@ -27104,6 +27291,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-icon.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-kind.test.tsx",
      "level": "unit",
      "markers": []
@@ -27320,6 +27512,11 @@
     },
     {
      "path": "backend/python/tests/unit/harness/test_testinfra_hang_guards.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/harness/test_testinfra_setup_timeout.py",
      "level": "unit",
      "markers": []
     },

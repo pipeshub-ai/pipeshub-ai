@@ -3,7 +3,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Text } from '@radix-ui/themes';
-import type { ConnectorInstance, LastSyncSummary } from '../../types';
+import type { LastSyncSummary } from '../../types';
 
 /** Counts worth a line, in the order they are shown; zero and missing counts are left out. */
 const COUNT_KEYS = [
@@ -30,24 +30,18 @@ export function lastRunLines(summary: LastSyncSummary | null | undefined): LastR
   return lines;
 }
 
-/** What the connector's last sync did, shown on its overview. */
-export function LastRunSummary({ instance }: { instance: ConnectorInstance }) {
+/** Why the last sync stopped and what it left out. Its time and outcome are on the connector card. */
+export function LastRunSummary({ summary }: { summary: LastSyncSummary | null | undefined }) {
   const { t } = useTranslation();
-  if (!instance.lastSyncOutcome) return null;
-  const lines = lastRunLines(instance.lastSyncSummary);
-  const failed = instance.lastSyncOutcome === 'failed';
+  const lines = lastRunLines(summary);
+  if (lines.length === 0) return null;
   return (
     <Flex direction="column" gap="1">
-      <Flex align="center" justify="between">
-        <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
-          {t('workspace.connectors.overview.lastRun.title')}
-        </Text>
-        <Text size="1" style={{ color: failed ? 'var(--red-11)' : 'var(--gray-11)' }}>
-          {t(`workspace.connectors.overview.lastRun.outcome.${instance.lastSyncOutcome}`)}
-        </Text>
-      </Flex>
+      <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
+        {t('workspace.connectors.overview.lastRun.title')}
+      </Text>
       {lines.map((line) => (
-        <Text key={line.key} size="1" style={{ color: 'var(--gray-11)' }}>
+        <Text key={line.key} size="2" style={{ color: 'var(--gray-11)' }}>
           {t(`workspace.connectors.overview.lastRun.${line.key}`, { count: line.count })}
         </Text>
       ))}

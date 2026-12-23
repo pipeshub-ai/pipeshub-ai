@@ -202,6 +202,7 @@ from app.sources.client.microsoft.send_safe_middleware import credential_graph_a
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationOutcome, NotificationSeverity, NotificationType
 from app.utils import error_class
+from app.utils.error_class import log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.temp_sweep import (
@@ -1250,12 +1251,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
                 # Don't retry on permission errors
                 if any(term in error_str for term in [str(HttpStatusCode.FORBIDDEN.value), "accessdenied", "forbidden"]):
-                    self.logger.error(f"Permission denied on API call (attempt {attempt + 1}): {e}")
+                    log_skipped_part(self.logger, e, f"Permission denied on API call (attempt {attempt + 1}): {e}")
                     return None
 
                 # Don't retry on 404 errors
                 if any(term in error_str for term in [str(HttpStatusCode.NOT_FOUND.value), "notfound"]):
-                    self.logger.error(f"Resource not found on API call (attempt {attempt + 1}): {e}")
+                    log_skipped_part(self.logger, e, f"Resource not found on API call (attempt {attempt + 1}): {e}")
                     return None
 
                 # Don't retry on 400 bad request errors (like invalid hostname)
@@ -1277,7 +1278,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     self.logger.warning(f"⚠️ API call failed (attempt {attempt + 1}/{max_retries + 1}): {e}. Retrying in {wait_time}s...")
                     await asyncio.sleep(wait_time)
                 else:
-                    self.logger.error(f"❌ API call failed after {max_retries + 1} attempts. Last error: {e}")
+                    log_skipped_part(self.logger, e, f"❌ API call failed after {max_retries + 1} attempts. Last error: {e}")
                     self.stats['errors_encountered'] += 1
                     return None
 
@@ -1810,7 +1811,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         if delta_url:
             parsed_url = urllib.parse.urlparse(delta_url)
             if not (parsed_url.scheme == 'https' and parsed_url.hostname == 'graph.microsoft.com'):
-                self.logger.error(f"❌ Invalid delta URL format for drive {drive_id}; starting a full listing")
+                self.logger.warning(f"❌ Invalid delta URL format for drive {drive_id}; starting a full listing")
                 delta_url = None
 
         if await self._drive_root_id(drive_id) is None:
@@ -1859,7 +1860,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     continue
                 # The run's summary names only the first few parts: the library gets its own line.
                 error_class.log_failure(self.logger, "sharepoint.library_changes_unread", e, level=logging.WARNING,
-                                        drive_id=drive_id)
+                                        include_error_text=False, drive_id=drive_id)
                 self._health.skipped(f"changes of library {drive_id}", e)
                 return
 
@@ -3172,7 +3173,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Error creating file record: {e}")
+            log_skipped_part(self.logger, e, f"❌ Error creating file record: {e}")
             return None
 
     def _pass_drive_date_filters(self, item: DriveItem, filters: FilterCollection | None = None) -> bool:
@@ -3345,7 +3346,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     continue
 
         except Exception as e:
-            self.logger.error(f"❌ Error processing lists for site {site_id}: {e}")
+            log_skipped_part(self.logger, e, f"❌ Error processing lists for site {site_id}: {e}")
 
     def _should_skip_list(self, list_obj: dict, list_name: str) -> bool:
         """
@@ -3431,7 +3432,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Error creating list record: {e}")
+            log_skipped_part(self.logger, e, f"❌ Error creating list record: {e}")
             return None
 
     async def _process_list_items(self, site_id: str, list_id: str) -> AsyncGenerator[Tuple[Record, List[Permission], RecordUpdate], None]:
@@ -3487,7 +3488,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                                     new_permissions=permissions
                                 ))
                         except Exception as item_error:
-                            self.logger.error(f"❌ Error processing list item: {item_error}")
+                            log_skipped_part(self.logger, item_error, f"❌ Error processing list item: {item_error}")
                             continue
 
                     # Handle pagination
@@ -3515,11 +3516,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     page_count += 1
 
                 except Exception as page_error:
-                    self.logger.error(f"❌ Error processing page {page_count + 1} of list items: {page_error}")
+                    log_skipped_part(self.logger, page_error, f"❌ Error processing page {page_count + 1} of list items: {page_error}")
                     break
 
         except Exception as e:
-            self.logger.error(f"❌ Error processing list items for list {list_id}: {e}")
+            log_skipped_part(self.logger, e, f"❌ Error processing list items for list {list_id}: {e}")
 
     async def _create_list_item_record(self, item: ListItem, site_id: str, list_id: str) -> Optional[SharePointListItemRecord]:
         """
@@ -4191,7 +4192,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except Exception as e:
             # The run goes on to its group and grant rewrites; the listing is not trusted, so nothing else is
             # taken as withdrawn, and the next sync tries again.
-            self.logger.error(f"Withdrawing deleted or disabled accounts failed; tried again next sync: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Withdrawing deleted or disabled accounts failed; tried again next sync: {e}")
             self._health.skipped("withdrawal of deleted or disabled accounts", e)
             return False
 
@@ -4204,7 +4205,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         try:
             users = await self.msgraph_client.get_all_users()
         except Exception as user_error:
-            self.logger.error(f"❌ Error syncing users: {user_error}")
+            self.logger.debug(f"❌ Error syncing users: {user_error}")
             await self.notify(
                 type=NotificationType.CONNECTOR_USER_SYNC_ERROR,
                 severity=NotificationSeverity.ERROR,
@@ -4541,9 +4542,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
         except SharePointSyncIncomplete:
             raise
-        except Exception as e:
+        except Exception:
             duration = datetime.now() - start_time
-            self.logger.error(f"💥 Critical error in SharePoint connector after {duration}: {e}")
             raise
         finally:
             try:
@@ -4935,7 +4935,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 except FilterSettingsUnavailableError:
                     raise
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             # Update DB only for records that changed at source
@@ -4983,7 +4983,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except FilterSettingsUnavailableError:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking SharePoint record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking SharePoint record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_file_record(
@@ -5071,7 +5071,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except FilterSettingsUnavailableError:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking SharePoint file record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking SharePoint file record {record.id} at source: {e}")
             return None
 
     async def _remove_reindexed_record(self, record: Record) -> tuple[str]:
@@ -5202,7 +5202,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except FilterSettingsUnavailableError:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking SharePoint page record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking SharePoint page record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_list_item_record(
@@ -5262,7 +5262,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             return (list_item_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error checking SharePoint list item record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking SharePoint list item record {record.id} at source: {e}")
             return None
 
     async def get_filter_options(

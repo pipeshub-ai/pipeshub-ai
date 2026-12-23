@@ -208,7 +208,8 @@ export const SESSION_AUTH_FAILURES_PER_MINUTE = 120;
 /**
  * Every session route authenticates first, so an address whose tokens keep
  * being refused (guessing one) is slowed here, beside the app-wide limit. A
- * signed-in person is never counted, whatever the route answers them.
+ * signed-in person is never counted, whatever the route answers them, nor
+ * refused for the bad tokens someone else sends from the same address.
  */
 export function sessionAuthFailureRateLimit(
   container: Container,
@@ -222,6 +223,7 @@ export function sessionAuthFailureRateLimit(
     maxRequestsPerMinute: SESSION_AUTH_FAILURES_PER_MINUTE,
     message: 'Too many failed sign-ins. Please wait a moment and try again.',
     countOnlyFailures: true,
+    countVerifiedCaller: true,
     isFailure: (_req, res) => res.statusCode === 401,
   });
 }

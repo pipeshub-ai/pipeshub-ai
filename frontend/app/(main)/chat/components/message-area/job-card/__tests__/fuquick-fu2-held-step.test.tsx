@@ -54,7 +54,7 @@ describe('FUQUICK-FU-2: a gated call in the job card reads as waiting on its ask
   });
 
   it('FQ2-3: drawn, the held step shows the approval chip in plain words and no spinning row', () => {
-    const spinning = () => document.querySelectorAll('[style*="spin"]').length;
+    const spinning = () => document.querySelectorAll('.trail-node-running, [style*="spin"]').length;
     const { unmount } = render(
       <Theme>
         <AgentActivityTimeline parts={steps()} isNested />

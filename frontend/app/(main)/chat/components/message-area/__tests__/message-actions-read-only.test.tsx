@@ -143,6 +143,24 @@ describe('message actions copy answer', () => {
     expect(writeText).toHaveBeenCalledTimes(1);
     expect(toast.error).not.toHaveBeenCalled();
   });
+
+  it("copies a source's link with this server's address in front, and a web link as it is", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { userAgent: 'test', clipboard: { writeText } });
+    const citationMaps = {
+      citationsOrder: { 1: 'c1', 2: 'c2' },
+      citations: {
+        c1: { recordName: 'handbook.pdf', webUrl: '/record/r-1' },
+        c2: { recordName: 'news.html', webUrl: 'https://example.com/news' },
+      },
+    } as never;
+    render(<Theme><MessageActions content="Economy only. [1][2]" messageId="msg-1" citationMaps={citationMaps} /></Theme>);
+    fireEvent.click(document.querySelector('[data-icon="content_copy"]')!.closest('button')!);
+    fireEvent.click(await screen.findByText('chat.markdownWithCitations'));
+    expect(writeText).toHaveBeenCalledWith(
+      `Economy only. [handbook](${window.location.origin}/record/r-1)[news](https://example.com/news)`,
+    );
+  });
 });
 
 describe('message actions footer names only the model', () => {
