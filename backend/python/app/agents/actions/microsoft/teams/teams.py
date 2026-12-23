@@ -855,7 +855,6 @@ class Teams:
     ) -> None:
         self.client: Optional[TeamsDataSource] = None
         self.state = state
-        logger.debug(client)
         logger.debug(
             "Teams.__init__ called with client_type=%s has_get_client=%s",
             type(client).__name__ if client is not None else "None",
@@ -878,11 +877,11 @@ class Teams:
             self.client = TeamsDataSource(client)
             logger.debug("TeamsDataSource initialization successful")
         except Exception as e:
-            logger.exception(
+            logger.error(
                 "Teams client initialization failed; client_type=%s has_get_client=%s error=%s",
                 type(client).__name__,
                 hasattr(client, "get_client"),
-                str(e),
+                failure_reason(e),
             )
             self.client = None
 
@@ -903,7 +902,7 @@ class Teams:
                 or "has no attribute" in error_msg
             ):
                 logger.error(
-                    f"Teams client not properly initialised - authentication may be required: {error}"
+                    "Teams client not properly initialised - authentication may be required: %s", failure_reason(error)
                 )
                 return False, json.dumps({
                     "error": (
@@ -1532,16 +1531,10 @@ class Teams:
     ) -> tuple[bool, str]:
         try:
 
-            logger.info("========== GET_MEETINGS TOOL CALLED ==========")
-
-            logger.info(f"start_datetime: {start_datetime} | type: {type(start_datetime)}")
-            logger.info(f"end_datetime: {end_datetime} | type: {type(end_datetime)}")
-            logger.info(f"is_deleted: {is_deleted} | type: {type(is_deleted)}")
-            logger.info(f"is_cancelled: {is_cancelled} | type: {type(is_cancelled)}")
-            logger.info(f"meeting_type: {meeting_type} | type: {type(meeting_type)}")
-            logger.info(f"top: {top} | type: {type(top)}")
-
-            logger.info("===============================================")
+            logger.debug(
+                "get_meetings: start=%s end=%s is_deleted=%s is_cancelled=%s meeting_type=%s top=%s",
+                start_datetime, end_datetime, is_deleted, is_cancelled, meeting_type, top,
+            )
             response = await self.client.teams_get_meetings(
                 start_datetime=start_datetime,
                 end_datetime=end_datetime,
@@ -2496,7 +2489,7 @@ class Teams:
         channel_id: Optional[str] = None,
     ) -> tuple[bool, str]:
         try:
-            logger.info(f"Adding member to team {team_id} with user {user_id} and role {role} and channel {channel_id}")
+            logger.info("Adding a member to team %s with role %s and channel %s", team_id, role, channel_id)
             normalized_role = (role or "member").strip().lower()
             roles = ["owner"] if normalized_role == "owner" else []
             safe_user_id = user_id.replace("'", "''")

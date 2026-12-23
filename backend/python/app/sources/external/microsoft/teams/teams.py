@@ -1223,7 +1223,7 @@ class TeamsDataSource:
                         logger.debug(
                             "teams_update_channel_message: chat scan failed chat_id=%s error=%s",
                             chat.id,
-                            chat_scan_error,
+                            failure_reason(chat_scan_error),
                         )
                         continue
 
@@ -15599,7 +15599,7 @@ class TeamsDataSource:
                 # Fall back to the stable team-members endpoint used elsewhere.
                 logger.warning(
                     "me_joined_teams_create_members fallback to /teams/{team-id}/members due to joinedTeams builder mismatch: %s",
-                    joined_team_error,
+                    failure_reason(joined_team_error),
                 )
                 response = await self.client.teams.by_team_id(team_id).members.post(body=payload)
             return self._handle_teams_response(response)
@@ -18712,7 +18712,7 @@ class TeamsDataSource:
                 )
 
             response = await self.client.teams.post(body=payload)
-            logger.debug("TEAMS create log: %s", type(response).__name__)            
+            logger.debug("TEAMS create log: %s", type(response).__name__)
             if response is None:
                 # Graph create-team is an async operation that can return 202
                 # with an empty body. Treat this as accepted instead of failure.
@@ -18727,9 +18727,9 @@ class TeamsDataSource:
                 )
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.exception(
+            logger.error(
                 "Error in teams_team_create_team: %s (body_type=%s has_serialize=%s)",
-                str(e),
+                failure_reason(e),
                 type(body).__name__ if body is not None else "None",
                 hasattr(body, "serialize") if body is not None else False,
             )

@@ -8,7 +8,11 @@ import pytest
 
 from app.agents.actions.microsoft.teams.teams import Teams
 from app.agents.actions.microsoft.teams.teams import logger as toolset_logger
-from app.sources.external.microsoft.teams.teams import TeamsDataSource, logger
+from app.sources.external.microsoft.teams.teams import (
+    TeamsDataSource,
+    TeamsResponse,
+    logger,
+)
 from app.utils.api_call import ApiCallError
 from tests.support.log_capture import assert_text_free, logged_line
 
@@ -72,9 +76,24 @@ async def test_a_refusal_is_logged_by_its_kind_and_not_by_what_microsoft_wrote(
 async def test_a_failed_lookup_in_the_toolset_does_not_name_the_person(caplog: pytest.LogCaptureFixture) -> None:
     toolset = Teams.__new__(Teams)
     toolset.client = MagicMock()
+    toolset.client.teams_get_user = AsyncMock(return_value=TeamsResponse(success=False, error="not found"))
     toolset.client.teams_list_users = AsyncMock(side_effect=ApiCallError(f"no user {MAIL}", 404))
     with caplog.at_level(logging.DEBUG, logger=toolset_logger.name):
-        await toolset._resolve_user_identifier(MAIL)
+        assert await toolset._resolve_user_identifier(MAIL) is None
         toolset._handle_error(ApiCallError(f"no user {MAIL}", 404), "get conversation")
+    toolset.client.teams_list_users.assert_awaited_once()
+    logged_line(caplog.records, logging.ERROR, "Error resolving a Teams user identifier", "HTTP 404")
     logged_line(caplog.records, logging.ERROR, "Failed to get conversation", "HTTP 404")
+    assert_text_free(caplog.records, *PRIVATE)
+
+
+@pytest.mark.asyncio
+async def test_a_team_that_could_not_be_created_is_not_named(
+    teams: TeamsDataSource, caplog: pytest.LogCaptureFixture,
+) -> None:
+    teams.client.teams = SimpleNamespace(post=AsyncMock(side_effect=ApiCallError(f"name {TEXT} is taken", 409)))
+    with caplog.at_level(logging.DEBUG, logger=logger.name):
+        answer = await teams.teams_team_create_team({"displayName": TEXT})
+    assert not answer.success
+    logged_line(caplog.records, logging.ERROR, "Error in teams_team_create_team", "HTTP 409")
     assert_text_free(caplog.records, *PRIVATE)
