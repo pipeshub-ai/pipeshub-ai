@@ -14,6 +14,7 @@ import pytest
 import app.modules.retrieval.retrieval_service as mod
 from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
 from app.utils.logger import log_record_fields
+from tests.support.fresh_module import fresh_copy
 from tests.support.log_capture import assert_not_logged
 
 
@@ -39,9 +40,10 @@ def test_a_failed_read_keeps_the_record_scoped_path() -> None:
         assert mod._container_filter_enabled() is False
 
 
-def test_the_shipped_default_is_the_record_scoped_path() -> None:
-    """The test process does not set the variable, so the value read at import is the shipped default."""
-    assert mod.SEARCH_CONTAINER_FILTER is False
+def test_the_shipped_default_is_the_record_scoped_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What a process started without the variable holds: the module run again into a private copy, as an import would."""
+    monkeypatch.delenv("SEARCH_CONTAINER_FILTER", raising=False)
+    assert fresh_copy(mod).SEARCH_CONTAINER_FILTER is False
 
 
 def _service(graph: MagicMock) -> mod.RetrievalService:

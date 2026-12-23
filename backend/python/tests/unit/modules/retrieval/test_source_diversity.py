@@ -328,7 +328,6 @@ def _service(store: _FakeStore) -> mod.RetrievalService:
     embedder.aembed_query = AsyncMock(return_value=[0.1, 0.2])
     service.get_embedding_model_instance = AsyncMock(return_value=embedder)
     service._excluded_demo_apps = AsyncMock(return_value=frozenset())
-    service._container_filter_enabled = AsyncMock(return_value=False)
     service._keep_permitted_hits = AsyncMock(
         side_effect=lambda hits, enumerated, *a, **k: enumerated,
     )
@@ -361,11 +360,14 @@ async def _search(
     service = _service(store)
     if containers:
         apps = frozenset(_APP.values())
-        service._container_filter_enabled = AsyncMock(return_value=True)
         service.graph_provider.get_accessible_containers = AsyncMock(
             return_value=AccessibleContainers(app_ids=apps, app_ids_trusted=apps)
         )
-    return await service.search_with_filters(list(queries), "alice", ORG, **kwargs)
+    with patch.object(mod, "SEARCH_CONTAINER_FILTER", containers):
+        response = await service.search_with_filters(list(queries), "alice", ORG, **kwargs)
+    if containers:
+        service.graph_provider.get_accessible_containers.assert_awaited()  # the arm takes the route it names
+    return response
 
 
 def _knobs(monkeypatch: pytest.MonkeyPatch, *, window: int, per_source: int, pool: int) -> None:
@@ -558,7 +560,7 @@ class TestTheSearchApi:
         ])
         service = _service(store)
         apps = frozenset(_APP.values())
-        service._container_filter_enabled = AsyncMock(return_value=True)
+        monkeypatch.setattr(mod, "SEARCH_CONTAINER_FILTER", True)
         service.graph_provider.get_accessible_containers = AsyncMock(
             return_value=AccessibleContainers(app_ids=apps, app_ids_trusted=apps)
         )

@@ -3685,6 +3685,7 @@ class TestPeopleAndTypeFilters:
             )
         assert resolve.await_args.kwargs["user_id"] == "caller"
 
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     @pytest.mark.parametrize("narrowing", [{"people": _PEOPLE}, {"people": []}], ids=["people", "people-empty"])
     async def test_people_forces_record_id_path(self, retrieval_service, mock_graph_provider, mock_vector_db_service, narrowing) -> None:

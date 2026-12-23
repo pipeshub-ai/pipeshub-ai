@@ -55,7 +55,7 @@ def _service(vector_db, graph, *, containers_on: bool) -> mod.RetrievalService:
         logger=MagicMock(), config_service=AsyncMock(), collection_registry=registry,
         vector_db_service=vector_db, graph_provider=graph, blob_store=MagicMock(),
     )
-    svc._container_filter_enabled = AsyncMock(return_value=containers_on)
+    assert mod.SEARCH_CONTAINER_FILTER is containers_on, "the container path needs the container_filter_on fixture"
     if not containers_on:
         # The record-id path: the graph declines the container scope.
         graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers(
