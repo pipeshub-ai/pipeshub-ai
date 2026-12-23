@@ -149,7 +149,7 @@ describe('a run that fails after it answered an added message', () => {
     });
   }
 
-  it('a failed or stopped run marks the answers before that, so that they are judged by what the run read', () => {
+  it('an ending with no citations marks the answers before it, so that they are judged by what the run read', () => {
     const failed = 'The AI model is not available right now.';
     const finalized: Spec = [
       'x.pipeshub.answer.finalized',
@@ -164,24 +164,26 @@ describe('a run that fails after it answered an added message', () => {
       },
       'worker',
     ];
-    const [type, error, writer] = finalized;
-    const cited = { citations: [{ metadata: { recordId: 'r1' } }] };
-    const stopped = { outcome: 'stopped', answer: 'Ha', partTexts: ['An essay.', 'Ha'], citations: [] };
     const endings: Spec[][] = [
-      [[type, { ...error, ...cited }, writer], ['run.failed', { errorType: 'provider_unavailable' }, 'node']],
-      [[type, stopped, writer], ['run.cancelled', { reason: 'user' }, 'node']],
-      [[type, { ...stopped, ...cited }, writer], ['run.cancelled', { reason: 'user' }, 'node']],
       [finalized, ['run.failed', { errorType: 'provider_unavailable' }, 'node']],
       [['run.cancelled', { reason: 'user' }, 'node']],
       ...ENDINGS.map(([, end]) => [end]),
     ];
     for (const ending of endings) {
       const kept = parts([...answeredOnce, ...ending]).filter((part) => part['keptAnswer'] === true);
-      expect(read(kept), JSON.stringify(ending[0])).to.deep.equal(['text:An essay.']);
+      expect(read(kept), ending[0]![0]).to.deep.equal(['text:An essay.']);
     }
-    const answered = [type, { outcome: 'answered', answer: '102.', partTexts: ['An essay.', '102.'], citations: [] }, writer] as Spec;
-    const done = parts([...answeredOnce, answered, ['run.completed', { outcome: 'answer' }, 'node']]);
-    expect(done.some((part) => 'keptAnswer' in part)).to.equal(false);
+  });
+
+  it('a stop the worker finalized cites for every answer, as a finished run does: none is marked', () => {
+    const stopped: Spec = [
+      'x.pipeshub.answer.finalized',
+      { outcome: 'stopped', answer: 'Ha', partTexts: ['An essay.', 'Ha'], citations: [{ metadata: { recordId: 'r1' } }] },
+      'worker',
+    ];
+    const list = parts([...answeredOnce, stopped, ['run.cancelled', { reason: 'user' }, 'node']]);
+    expect(read(list)).to.deep.equal(['text:An essay.', 'user_input:And 2 + 100?', 'text*:Ha']);
+    expect(list.some((part) => 'keptAnswer' in part)).to.equal(false);
   });
 
   it('a stop nobody finalized keeps the answer and the message', () => {

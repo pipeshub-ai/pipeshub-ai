@@ -207,8 +207,8 @@ export interface IMessagePart {
   messageSeq?: number;
   consumed?: boolean;
   /**
-   * `text` of a failed or stopped run's row: an answer the run gave before a message it then took. The row's
-   * citations are not this text's, so its asker reads it only while they can read what the run read (`sourcesRead`).
+   * `text` of a failed or stopped run's row: an answer the run gave before a message it then took. The row has no citations, so
+   * its asker reads the text only while they can read what the run read (`sourcesRead`).
    */
   keptAnswer?: true;
   /** `user_input`: the files the message named, as the chat request named them. */
