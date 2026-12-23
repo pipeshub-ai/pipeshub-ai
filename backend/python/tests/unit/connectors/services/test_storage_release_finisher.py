@@ -315,11 +315,23 @@ async def test_the_connector_finisher_of_an_app_that_is_gone_publishes_the_clean
 
 
 @pytest.mark.asyncio
+async def test_the_connector_finisher_leaves_a_connector_that_was_put_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The loop saw it DELETING; a delete event that failed before the graph delete then put it back."""
+    finish, graph, kafka = finisher_with(monkeypatch, {"success": True})
+    graph.get_document = AsyncMock(return_value={**DELETING_CONNECTOR, "status": None})
+
+    assert await finish(ORG, KB) == {"success": False}
+    graph.delete_connector_instance.assert_not_awaited()
+    kafka.publish_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_a_finisher_whose_reread_fails_publishes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     import app.connectors.services.storage_release as sr
     finish, graph, kafka = finisher_with(monkeypatch, {"success": False, "error": "reply lost"})
-    graph.get_document = AsyncMock(side_effect=ConnectionError("store down"))
+    graph.get_document = AsyncMock(side_effect=[DELETING_CONNECTOR, ConnectionError("store down")])
     assert await finish(ORG, KB) == {"success": False}
+    graph.delete_connector_instance.assert_awaited_once()
     kafka.publish_event.assert_not_awaited()
     sr.free_lane_of_deleted_connector.assert_not_awaited()
 

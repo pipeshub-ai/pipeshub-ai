@@ -2128,51 +2128,52 @@ class EventService:
                 if not await remove_mirror(self.app_container.config_service(), self.logger, org_id, owner_id, connector_id):
                     raise RuntimeError(f"the pushed files of connector {connector_id} could not be removed")
 
-            # Recorded before the graph rows go: a lost deleteConnectorEntities
-            # is then still reconciled by the indexing service, and an unfinished
-            # storage release and what indexing writes after the delete by this
-            # service. Raises, which aborts the delete,
-            # when an intent cannot be recorded.
             # The service-wide store, not the org's: the reconcilers read these
             # back without knowing which org a key belongs to.
             config_service = self.app_container.config_service()
-            await record_pending_entity_cleanup(
-                config_service,
-                org_id=org_id, connector_id=connector_id, connector_name=connector_name,
-            )
-            await record_pending_storage_release(
-                config_service, org_id=org_id, connector_id=connector_id,
-                **intent_fields(current, payload.get("initiatedBy")),
-            )
-            await record_pending_late_write_sweep(
-                config_service, self.graph_provider, org_id=org_id, connector_id=connector_id,
-            )
-            self.logger.info(
-                f"Storage release intent recorded | org={org_id} connector={connector_id}"
-            )
+            # Held from before the intent until the graph delete ends: the storage-release loop leaves a delete that holds it
+            # alone, so it neither starts a second copy nor finishes one this handler is about to put back.
+            async with hold_delete_lease(config_service, connector_id, f"connector-delete:{uuid4().hex}", self.logger):
+                # Recorded before the graph rows go: a lost deleteConnectorEntities
+                # is then still reconciled by the indexing service, and an unfinished
+                # storage release and what indexing writes after the delete by this
+                # service. Raises, which aborts the delete,
+                # when an intent cannot be recorded.
+                await record_pending_entity_cleanup(
+                    config_service,
+                    org_id=org_id, connector_id=connector_id, connector_name=connector_name,
+                )
+                await record_pending_storage_release(
+                    config_service, org_id=org_id, connector_id=connector_id,
+                    **intent_fields(current, payload.get("initiatedBy")),
+                )
+                await record_pending_late_write_sweep(
+                    config_service, self.graph_provider, org_id=org_id, connector_id=connector_id,
+                )
+                self.logger.info(
+                    f"Storage release intent recorded | org={org_id} connector={connector_id}"
+                )
 
-            # shortcut: an indexing run already past the DELETING hold can still write its record's replay set
-            # during the graph delete; that handful of keys lives out its 7-day TTL.
-            paid_result_record_ids = await connector_record_ids(
-                self.graph_provider, config_service, self.logger, org_id, connector_id, raise_on_error=True,
-            )
-            # Before the graph rows go, as the intents above: nothing can list the records after. Raises, which aborts
-            # the delete, when they cannot be recorded.
-            redaction_keys = await record_redaction_intent(
-                config_service, org_id=org_id, connector_id=connector_id, record_ids=paid_result_record_ids,
-            )
+                # shortcut: an indexing run already past the DELETING hold can still write its record's replay set
+                # during the graph delete; that handful of keys lives out its 7-day TTL.
+                paid_result_record_ids = await connector_record_ids(
+                    self.graph_provider, config_service, self.logger, org_id, connector_id, raise_on_error=True,
+                )
+                # Before the graph rows go, as the intents above: nothing can list the records after. Raises, which aborts
+                # the delete, when they cannot be recorded.
+                redaction_keys = await record_redaction_intent(
+                    config_service, org_id=org_id, connector_id=connector_id, record_ids=paid_result_record_ids,
+                )
 
-            # Delete from graph DB
-            try:
-                # Held while it runs, so that the storage-release loop does not start a second copy of a long delete.
-                async with hold_delete_lease(config_service, connector_id, f"connector-delete:{uuid4().hex}", self.logger):
+                # Delete from graph DB
+                try:
                     result = await self.graph_provider.delete_connector_instance(
                         connector_id=connector_id,
                         org_id=org_id
                     )
-            finally:
-                # Whether or not it finished, the cascade may have removed the app's grants.
-                await notify_principals_changed(org_id)
+                finally:
+                    # Whether or not it finished, the cascade may have removed the app's grants.
+                    await notify_principals_changed(org_id)
             # Whatever the outcome: only the records the graph no longer holds are redacted.
             await settle_after_delete(config_service, self.graph_provider, self.logger, redaction_keys)
 

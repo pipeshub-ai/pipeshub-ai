@@ -451,6 +451,11 @@ def _connector_finisher(
                 await connector_record_ids(graph_provider, config_service, logger, org_id, connector_id, raise_on_error=True)
                 if config_service is not None else []
             )
+            # Read again right before the rows go: a delete event that failed meanwhile has put the connector back.
+            app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+            if app is not None and app.get("status") != APP_STATUS_DELETING:
+                logger.warning("Interrupted delete left alone; the connector was put back | org=%s connector=%s", org_id, connector_id)
+                return {"success": False}
             # Before the graph rows go: nothing can list the records after. Raises, which leaves the delete unfinished.
             redaction_keys = (
                 await record_redaction_intent(config_service, org_id=org_id, connector_id=connector_id, record_ids=record_ids)

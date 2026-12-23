@@ -112,11 +112,12 @@ class TestDeletedConnectorLeavesNoCacheEntries:
 
 
 class TestDeleteLease:
-    """While the delete runs, the storage-release loop must see it and not start a second copy."""
+    """While the delete runs, the storage-release loop must see it and neither start a second copy nor finish one that is
+    about to be put back."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("result", [{"success": True}, {"success": False, "partial": True, "error": "x"}])
-    async def test_the_lease_is_held_during_the_graph_delete_only(self, result: dict) -> None:
+    async def test_the_lease_is_held_from_the_intent_until_the_graph_delete_ends(self, result: dict) -> None:
         svc = _service(result)
         held: list[bool] = []
         leases: set[str] = set()
@@ -134,11 +135,15 @@ class TestDeleteLease:
             held.append(lease_key("c1") in leases)
             return result
 
+        async def record(*_a: object, **_k: object) -> None:
+            held.append(lease_key("c1") in leases)
+
         config.create_config_if_absent, config.delete_config = take, drop
         svc.graph_provider.delete_connector_instance = delete
 
-        assert await _delete(svc, MagicMock()) is result["success"]
-        assert held == [True] and lease_key("c1") not in leases
+        with patch(f"{MODULE}.record_pending_storage_release", record):
+            assert await _delete(svc, MagicMock()) is result["success"]
+        assert held == [True, True] and lease_key("c1") not in leases
 
 
 class TestPartialDelete:

@@ -185,7 +185,7 @@ class TestConnectorFinisherForgetsTheReplaySets:
     @pytest.mark.asyncio
     async def test_a_finish_that_stops_part_way_purges_the_results_of_what_it_did_delete(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _, graph, kafka = finisher_with(monkeypatch, {"success": False, "partial": True, "error": "x"})
-        graph.get_document = AsyncMock(return_value={"_key": KB})
+        graph.get_document = AsyncMock(return_value=DELETING_CONNECTOR)
         config = MagicMock()
         monkeypatch.setattr(storage_release, "connector_record_ids", AsyncMock(return_value=["r1", "r2"]))
         of_gone = AsyncMock()
