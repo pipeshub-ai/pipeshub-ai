@@ -218,7 +218,7 @@ async def test_the_third_rejection_in_a_row_switches_off_and_tells_creator_and_l
     assert graph.update_node.await_args.args[2]["isAuthenticated"] is False
     [notice] = _notices(producer)
     assert notice["recipientUserIds"] == ["u1", "u2"] and notice["type"] == "CONNECTOR_AUTH_ERROR"
-    assert "tok" not in str(notice["title"])
+    assert "tok" not in str(notice["title"]) and notice["payload"] == {"connectorId": "c1"}
 
 
 async def test_a_new_token_or_a_good_run_starts_the_count_again() -> None:

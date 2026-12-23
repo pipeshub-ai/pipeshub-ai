@@ -233,6 +233,19 @@ class TestBaseConnectorNotifyError:
         assert kwargs["payload"]["errorCode"] == "E1"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("payload", [None, {"errorCode": "E1"}])
+    async def test_a_notice_names_the_connector_it_is_about(self, payload: dict | None) -> None:
+        c = TestBaseConnectorAccessors()._make_connector()
+        c._notification_service = MagicMock(publish_notification=AsyncMock())
+        await c.notify(
+            type=NotificationType.CONNECTOR_SYNC_ERROR, severity=NotificationSeverity.ERROR,
+            title="Sync failed", message="m", payload=payload,
+        )
+        await asyncio.sleep(0)
+        sent = c._notification_service.publish_notification.await_args.kwargs["payload"]
+        assert sent == {**(payload or {}), "connectorId": "conn-1"}
+
+    @pytest.mark.asyncio
     async def test_notify_error_no_op_without_service(self):
         c = TestBaseConnectorAccessors()._make_connector()
         c._notification_service = None

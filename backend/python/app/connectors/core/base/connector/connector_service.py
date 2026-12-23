@@ -1215,7 +1215,8 @@ class BaseConnector(ABC):
             "severity": severity,
             "title": title,
             "message": message,
-            "payload": payload,
+            # Its reader's token may be limited to some connectors, so the notice says which one it is about.
+            "payload": {"connectorId": self.connector_id, **(payload or {})},
             "redirect_link": redirect_link,
             "recipient_user_ids": recipient_user_ids,
             "recipient_roles": recipient_roles,

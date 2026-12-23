@@ -23,6 +23,7 @@ async def tell_owner_of_toggle(
     container: Any,  # noqa: ANN401 - the app container
     instance: dict[str, Any],
     *,
+    connector_id: str,
     actor_id: str,
     org_id: str | None,
     toggle_type: str,
@@ -46,6 +47,7 @@ async def tell_owner_of_toggle(
                 title=f"{name}: {what} turned {state}",
                 message=f"An admin turned {what} {state} for your connector {name}.",
                 redirect_link=f"workspace/connectors/{instance.get('scope')}/?connectorType={instance.get('type')}",
+                payload={"connectorId": connector_id},
                 recipient_user_ids=[owner],
             ),
             timeout=_NOTICE_TIMEOUT_S,
