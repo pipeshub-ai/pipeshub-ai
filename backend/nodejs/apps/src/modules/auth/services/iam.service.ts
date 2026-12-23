@@ -116,13 +116,14 @@ export class IamService {
       const users = response.data as
         Record<string, unknown>[] | null | undefined;
 
-      if (!users || users.length === 0) {
+      // An account that can still be used goes before a disabled one at the same address.
+      const user =
+        users?.find((found) => found.isDisabled !== true) ?? users?.[0];
+      if (!user) {
         // throw new NotFoundError('Account not found');
         return { statusCode: 404, data: { message: 'Account not found' } };
       }
-      // An account that can still be used goes before a disabled one at the same address.
-      const usable = users.find((user) => user.isDisabled !== true);
-      return { statusCode: 200, data: usable ?? users[0] };
+      return { statusCode: 200, data: user };
     } catch (error) {
       if (axios.isAxiosError(error)) {
         throw new AxiosError(
