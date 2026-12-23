@@ -516,7 +516,7 @@ describe("a project with a source the person can't open", () => {
         open(hidden);
         takeOff('kb-1');
         useChatStore.getState().setCollectionMetaCache({ 'doc-1': { name: 'Doc', nodeType: 'record', connector: 'KB' } });
-        expect(ask(['doc-1']).filters).toEqual({ apps: ['app-1'], kb: [], records: ['doc-1'] });
+        expect(ask(['doc-1']).filters).toEqual({ apps: ['app-1'], kb: [], recordGroups: [], records: ['doc-1'] });
       });
 
       it('an old chat goes on with what was left on', () => {
