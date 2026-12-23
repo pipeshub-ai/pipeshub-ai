@@ -1,9 +1,9 @@
 'use client';
 
-import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Flex } from '@radix-ui/themes';
 import { create } from 'zustand';
-import { reloadOnceForChunk } from '@/app/components/ui/error-boundary';
+import { ErrorFallback, reloadOnceForChunk } from '@/app/components/ui/error-boundary';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useDeferredLoading } from '@/app/components/ui/use-deferred-loading';
 import { SidebarBase } from '@/app/components/sidebar';
@@ -83,25 +83,43 @@ function SidebarLoading() {
 /** No minimum time on screen: the loader leaves as soon as the page is ready, fading out over it. */
 const ROUTE_LOADING_TIMING = { minVisibleMs: 0 };
 
+declare global {
+  interface Window {
+    /** When a script of the app last failed to load (`LostScriptWatch`). */
+    phLostScriptAt?: number;
+  }
+}
+
+// A script that fails to load tells only its own element: seen here while the event goes down to it.
+const LOST_SCRIPT_WATCH = `addEventListener('error',function(e){var t=e.target;if(t&&t.tagName==='SCRIPT'&&t.src.indexOf('/_next/static/')>=0)window.phLostScriptAt=Date.now()},true)`;
+
+/** For the page's <head>: a page opened by its address can lose a script before React runs. */
+export function LostScriptWatch() {
+  return <script dangerouslySetInnerHTML={{ __html: LOST_SCRIPT_WATCH }} />;
+}
+
+// Called after the watch in the head has noted the time: that listener was there first.
+const onScriptError = (changed: () => void) => {
+  window.addEventListener('error', changed, true);
+  return () => window.removeEventListener('error', changed, true);
+};
+const SCRIPT_LOST = Object.assign(new Error('A script of the page did not load'), { name: 'ChunkLoadError' });
+
 /**
  * Loads the page again when a script of the page being opened did not arrive (an update replaced the files, or the
  * network dropped it). Next does not always hand that failure to the error page, and the loader would stay for ever.
+ * True when the one reload is used up, so the page will not come.
  */
-function useReloadOnLostScript(waiting: boolean) {
-  const [lostAt, setLostAt] = useState(0);
-  useEffect(() => {
-    // A script that fails to load tells only its own element: seen here while the event goes down to it.
-    const onError = (event: Event) => {
-      if (event.target instanceof HTMLScriptElement && event.target.src.includes('/_next/static/')) setLostAt(Date.now());
-    };
-    window.addEventListener('error', onError, true);
-    return () => window.removeEventListener('error', onError, true);
-  }, []);
+function useReloadOnLostScript(waiting: boolean): boolean {
+  const lostAt = useSyncExternalStore(onScriptError, () => window.phLostScriptAt ?? 0, () => 0);
+  const [gaveUp, setGaveUp] = useState(false);
   useEffect(() => {
     // One lost long before belongs to an earlier page.
     if (!waiting || Date.now() - lostAt > 10_000) return;
-    reloadOnceForChunk(Object.assign(new Error('A script of the page did not load'), { name: 'ChunkLoadError' }));
+    setGaveUp(!reloadOnceForChunk(SCRIPT_LOST));
+    return () => setGaveUp(false);
   }, [lostAt, waiting]);
+  return gaveUp;
 }
 
 /**
@@ -111,7 +129,7 @@ function useReloadOnLostScript(waiting: boolean) {
 export function RouteLoadingCover() {
   const pending = useRouteLoadingStore((s) => s.pending > 0);
   const { visible, exiting: fading } = useDeferredLoading(pending, ROUTE_LOADING_TIMING);
-  useReloadOnLostScript(visible && pending);
+  const gaveUp = useReloadOnLostScript(visible && pending);
   if (!visible) return null;
   // With no minimum there is nothing to wait for: the fade starts in the render that brings the page, not a task
   // later, when the arriving page may still be keeping the main thread busy. The hook then removes the loader.
@@ -134,7 +152,11 @@ export function RouteLoadingCover() {
       }}
     >
       {/* Announces "Loading…" as a status (not while it fades out) and holds a still frame under reduced motion. */}
-      <LottieLoader variant="loader" size={96} showLabel announce={!exiting} />
+      {gaveUp ? (
+        <ErrorFallback error={SCRIPT_LOST} reset={() => window.location.reload()} nested documentNavigation />
+      ) : (
+        <LottieLoader variant="loader" size={96} showLabel announce={!exiting} />
+      )}
     </Flex>
   );
 }

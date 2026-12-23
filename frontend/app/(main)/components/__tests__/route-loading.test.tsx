@@ -7,11 +7,12 @@ import React, { type ReactNode } from 'react';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { Theme } from '@radix-ui/themes';
 
 import '@/lib/__tests__/test-i18n';
 import Loading from '../../loading';
-import { RouteLoadingCover, SidebarSlot, useRouteLoadingStore } from '../route-loading';
+import { LostScriptWatch, RouteLoadingCover, SidebarSlot, useRouteLoadingStore } from '../route-loading';
 import { LOADING_EXIT_MS, LOADING_SHOW_DELAY_MS } from '@/app/components/ui/use-deferred-loading';
 
 let belowDesktop = false;
@@ -47,7 +48,12 @@ const shell = ({ main, side }: { main?: ReactNode; side?: ReactNode }) => (
   </Theme>
 );
 const reloadOnceForChunk = vi.hoisted(() => vi.fn());
-vi.mock('@/app/components/ui/error-boundary', () => ({ reloadOnceForChunk }));
+vi.mock('@/app/components/ui/error-boundary', () => ({
+  reloadOnceForChunk,
+  ErrorFallback: () => <p role="alert">Something went wrong</p>,
+}));
+// The script of the page's head, there before anything renders.
+new Function(renderToStaticMarkup(<LostScriptWatch />).replace(/^<script>|<\/script>$/g, ''))();
 const failScript = (src: string) => {
   const script = document.createElement('script');
   script.src = src;
@@ -73,7 +79,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   belowDesktop = false;
   loaderProps.mockClear();
-  reloadOnceForChunk.mockClear();
+  reloadOnceForChunk.mockReset().mockReturnValue(true);
+  delete window.phLostScriptAt;
   useRouteLoadingStore.setState({ pending: 0 });
 });
 afterEach(() => {
@@ -207,6 +214,25 @@ describe('page-change loader', () => {
 
     failScript('/_next/static/chunks/app/agents/page.js');
     expect(reloadOnceForChunk).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads the page again for a script lost before React ran, and shows the error once that reload is used up', () => {
+    failScript('/_next/static/chunks/app/agents/page.js');
+    const { rerender } = render(shell({ main: <Loading /> }));
+    advance(LOADING_SHOW_DELAY_MS);
+    expect(reloadOnceForChunk).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    reloadOnceForChunk.mockReturnValue(false);
+    failScript('/_next/static/chunks/app/agents/page.js');
+    advance(1);
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+
+    // Another page opens: the error goes with the cover.
+    rerender(shell({ main: <p>Chat</p> }));
+    advance(LOADING_EXIT_MS);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('both slots loading at once show one loader, in the main column', () => {

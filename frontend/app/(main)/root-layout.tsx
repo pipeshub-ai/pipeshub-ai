@@ -43,7 +43,7 @@ import { MobileMenuButton } from './components/mobile-menu-button'
 import { useInboxLive } from '@/lib/harness-jobs/use-inbox-live'
 import ChatSidebar from './chat/sidebar'
 import { isChatRailPath } from './chat/sidebar/chat-rail-routes'
-import { RouteLoadingCover, SidebarSlot } from './components/route-loading'
+import { LostScriptWatch, RouteLoadingCover, SidebarSlot } from './components/route-loading'
 
 // Extra pixels beyond sidebarWidth needed to accommodate the "More Chats"
 // secondary panel that SidebarBase adds when open (it widens the cluster).
@@ -87,6 +87,7 @@ export default function RootLayout({
       <head>
         <ThemeScript />
         <IconFontScript />
+        <LostScriptWatch />
       </head>
       <body style={{ backgroundColor: 'var(--surface-raised)' }}>
         {/* In the page's first HTML, before any script runs: the page loader, already moving, so a reload never
