@@ -474,6 +474,8 @@ tick.
 
   A success or skip is INFO. BullMQ's own `failed` event is DEBUG: it repeats the end line, or follows a stall, which the
   `Job stalled` WARNING reports.
+- **The worker's own errors** are `Worker error`. When it cannot reach its store it reconnects by itself: one WARNING when that
+  begins and one ERROR once it has lasted 30 seconds, not a line per attempt. Any other error is ERROR each time.
 - **A reconcile** (a connector's saved sync settings applied to its schedule) writes one `connector schedule reconcile` line with
   `connector_id`, `connector_type`, `duration_ms` and `outcome` `success` or `failure`; the case is `reason`:
 
