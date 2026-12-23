@@ -177,6 +177,8 @@ function PersonalConnectorsPageContent() {
     void fetchRegistry();
   }, [fetchRegistry, catalogRefreshToken]);
 
+  // Without the list of set-up connectors every card would offer "Set up" again, so the page says it could not load.
+  const activeListMissing = Boolean(personalListError) && !personalList;
   const bothListsFailed = registryFailed && Boolean(personalListError);
   useEffect(() => {
     if (!bothListsFailed) return;
@@ -591,7 +593,7 @@ function PersonalConnectorsPageContent() {
   }, [setShowConfigSuccessDialog, setNewlyConfiguredConnectorId]);
 
   // ── Render ─────────────────────────────────────────────────
-  if (showConnectorTypePage) {
+  if (showConnectorTypePage && !activeListMissing) {
     return (
       <>
         <ConnectorDetailsLayout
@@ -638,8 +640,8 @@ function PersonalConnectorsPageContent() {
         tabs={personalTabs}
         activeTab={personalFilterTab}
         onTabChange={handleTabChange}
-        registryConnectors={registryConnectors}
-        activeConnectors={activeConnectors}
+        registryConnectors={activeListMissing ? [] : registryConnectors}
+        activeConnectors={activeListMissing ? [] : activeConnectors}
         onSetup={handleSetup}
         onAddInstance={handleAddInstanceFromCatalog}
         onCardClick={handleCardClick}

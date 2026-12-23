@@ -137,6 +137,16 @@ describe('Personal connectors page', () => {
     expect(screen.queryByRole('dialog', { name: 'Set up Local Folder' })).toBeNull();
   });
 
+  it.each(['', 'connectorType=Gmail'])('says it could not load, instead of offering setup again, when only the own list fails (%s)', async (query) => {
+    nav.params = new URLSearchParams(query);
+    api.getActiveConnectors.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down' });
+    renderInTheme(<PersonalConnectorsPage />);
+
+    expect(await screen.findByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(screen.queryByTestId('connector-card-Gmail')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Set up/ })).toBeNull();
+  });
+
   it('reports a failure when neither list loads', async () => {
     api.getRegistryConnectors.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down' });
     api.getActiveConnectors.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down' });

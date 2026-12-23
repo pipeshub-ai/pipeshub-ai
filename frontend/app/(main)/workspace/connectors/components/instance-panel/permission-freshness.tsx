@@ -60,8 +60,9 @@ function usePermissionStatus(instance: ConnectorInstance) {
 
 /**
  * Admin-only notice on a connector's Overview, shown only when permissions need someone: folders hidden while an
- * update finishes, or items hidden because the sync account cannot read their permissions. When all is current it
- * renders nothing; the last sync and its time are on the connector card, and "Sync now" is in Records status.
+ * update finishes, items hidden because the sync account cannot read their permissions, or a last refresh that failed
+ * (access removed in the source may still be open here). When all is current it renders nothing; the last sync and its
+ * time are on the connector card, and "Sync now" is in Records status.
  */
 export function PermissionFreshness({ instance }: { instance: ConnectorInstance }) {
   const { t } = useTranslation();
@@ -71,10 +72,12 @@ export function PermissionFreshness({ instance }: { instance: ConnectorInstance 
   // shortcut: a failed status read stays quiet, since it is nothing an admin can act on here; surface it if reads start failing for real
   if (!id || !data) return null;
   const k = (key: string, o?: Record<string, unknown>) => t(`workspace.connectors.access.${key}`, o);
-  const { pending, warnings, attention, state } = data;
+  const { pending, warnings, attention, state, lastPermissionSync } = data;
   const problems = attention.length + warnings.length;
   const pendingFine = !pending.unreadable && state !== 'overflow' && pending.roots === 0;
-  if (pendingFine && problems === 0) return null;
+  // While a new sync runs the server's outcome is "running", so the notice goes away as soon as someone tries again.
+  const refreshFailed = lastPermissionSync.outcome === 'failed';
+  if (pendingFine && problems === 0 && !refreshFailed) return null;
   const shown = showAll ? warnings : warnings.slice(0, MAX_WARNINGS);
 
   return (
@@ -83,6 +86,7 @@ export function PermissionFreshness({ instance }: { instance: ConnectorInstance 
         <Icon name="lock_clock" color="var(--amber-11)" />
       </Callout.Icon>
       <Flex direction="column" gap="3" style={{ minWidth: 0 }}>
+        {refreshFailed && <Text size="2">{k('refresh.failed')}</Text>}
         {!pendingFine && (
           <Row label={k('pending.label')}>
             <Text size="2">

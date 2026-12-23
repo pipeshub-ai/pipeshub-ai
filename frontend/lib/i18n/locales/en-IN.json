@@ -4422,13 +4422,13 @@
         "title": "Connector is currently enabled",
         "message": "{{name}} is currently enabled. To {{action}}, it will be automatically disabled first. Do you want to proceed?",
         "messageNoName": "This connector is currently enabled. To {{action}}, it will be automatically disabled first. Do you want to proceed?",
+        "removeMessage": "This turns off {{name}} and deletes it with all its records. This cannot be undone.",
         "proceed": "Disable & proceed",
         "proceeding": "Disabling...",
         "cancel": "Cancel",
         "errorTitle": "Failed to disable connector",
         "errorFallback": "Failed to disable connector. Please try again.",
         "actions": {
-          "removeInstance": "remove this connector instance",
           "saveConfig": "save configuration changes",
           "saveAuth": "save the new credentials"
         }
@@ -4687,6 +4687,8 @@
           "needsAuthTooltip": "Configuration is saved but this instance still needs authentication.",
           "ready": "Complete",
           "readyTooltip": "Configuration is complete and authenticated. Sync can run when enabled.",
+          "notTried": "Saved, not used yet",
+          "notTriedTooltip": "The settings are saved, but no sync has used them yet. Turn sync on to check them.",
           "desktopOffline": "Desktop offline",
           "desktopOfflineTooltip": "The desktop app that owns this folder is not connected. Open it on that machine to sync.",
           "actionNeeded": "Action needed",
@@ -5099,7 +5101,7 @@
         "refresh": {
           "label": "Permissions",
           "succeeded": "Last refreshed {{when}}.",
-          "failed": "The last permission refresh failed, so recent changes in the source may not be applied yet. Choose Sync permissions now to try again.",
+          "failed": "The last permission refresh failed, so recent changes in the source may not be applied yet. Choose Sync now to try again.",
           "never": "Permissions have not been refreshed yet. Content from this connector stays hidden until the first sync finishes.",
           "running": "Refreshing permissions now.",
           "incomplete": "The last permission refresh did not run to the end."

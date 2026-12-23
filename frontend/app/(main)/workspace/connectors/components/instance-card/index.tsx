@@ -160,6 +160,7 @@ export function InstanceCard({
       size="1"
       checked={instance.isActive}
       disabled={syncSwitchDisabled}
+      aria-label={t('workspace.connectors.instanceCard.syncEnabled')}
       aria-describedby={removing ? removingReasonId : undefined}
       aria-busy={syncToggleInFlight || undefined}
       aria-disabled={syncToggleInFlight || undefined}
@@ -303,7 +304,7 @@ export function InstanceCard({
             </Flex>
           </Flex>
         ) : (
-          <InfoRow label={t('workspace.connectors.instanceCard.syncStrategy')} value="-" />
+          <InfoRow label={t('workspace.connectors.instanceCard.syncStrategy')} value="—" />
         )}
 
         {enabledByName ? (
@@ -331,7 +332,7 @@ export function InstanceCard({
             </Flex>
           </Flex>
         ) : (
-          <InfoRow label={t('workspace.connectors.settingsTab.enabledBy')} value="-" />
+          <InfoRow label={t('workspace.connectors.settingsTab.enabledBy')} value="—" />
         )}
 
         <InfoRow label={t('workspace.connectors.instanceCard.lastSynced')} value={lastSynced} />
