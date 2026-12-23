@@ -89,6 +89,11 @@ describe('sourcesRead: what a durable run read', () => {
           expect(sourcesReadOfRun([told(label())], 'r')).to.equal(undefined);
         });
 
+        it(`one learned from nothing that it was ${how} leaves what the run read as it was`, () => {
+          const own = recorded('r', { callId: 'c0', knownRecordIds: ['rec-own'] });
+          expect(sourcesReadOfRun([own, told(label())], 'r')).to.deep.equal({ recordIds: ['rec-own'], complete: true });
+        });
+
         it(`a memory it was ${how} whose sources are not known leaves it incomplete`, () => {
           const live = { complete: true, sources: [{ kind: 'live', connector: 'DRIVE', externalRecordId: 'f' }] };
           for (const unknown of [{ complete: false, sources: [] }, null, undefined, { sources: 'x' }, live])

@@ -299,10 +299,11 @@ export function describeMemoryAdmissionContract(
       );
     });
 
-    it('AD-2: policy user, a personal conversation: the actor\'s passing memories are pinned and served', async () => {
+    it('AD-2: policy user, a personal conversation: the actor\'s memories learned from no source are pinned and served', async () => {
       await setPolicy({ mode: 'user', review: 'auto' });
       records.grant(`Bearer ${alice}`, 'r1');
-      const older = await seed({ ownerId: alice, label: labelOf('r1'), kind: 'fact' });
+      await seed({ ownerId: alice, label: labelOf('r1'), kind: 'preference' });
+      const older = await seed({ ownerId: alice, label: labelOf(), kind: 'fact' });
       const newer = await seed({ ownerId: alice, label: { complete: true, sources: [] }, kind: 'fact' });
       await seed({ ownerId: bob });
       const admitted = await send(alice);
@@ -405,10 +406,11 @@ export function describeMemoryAdmissionContract(
       expect(await pinOf(next)).to.deep.equal({ recalled: [here.memoryId], writeScopes: ['session'] });
     });
 
-    it('AD-10: a schedule\'s firing is given its actor\'s memories, read with that credential, and proposes none', async () => {
+    it('AD-10: a schedule\'s firing is given its actor\'s memories, and proposes none', async () => {
       await setPolicy({ mode: 'agent', review: 'auto' });
       records.grant(`Bearer ${alice}`, 'r1');
-      const alices = await seed({ ownerId: alice, label: labelOf('r1') });
+      const alices = await seed({ ownerId: alice });
+      await seed({ ownerId: alice, label: labelOf('r1') });
       const agents = await seed({ ownerId: bob, scope: 'agent', agentKey: 'agent-1' });
       await seed({ ownerId: bob });
       await seed({ ownerId: alice, label: labelOf('r9') });
@@ -421,7 +423,6 @@ export function describeMemoryAdmissionContract(
         recalled: [agents.memoryId, alices.memoryId],
         writeScopes: [],
       });
-      expect(records.queries.map((q) => q.authorization)).to.deep.equal([`Bearer ${alice}`]);
       const claimed = await h.claim(fired.run);
       expect(claimed.requires?.features).to.include(GOVERNED_MEMORY_FEATURE);
       expect(
@@ -460,21 +461,22 @@ export function describeMemoryAdmissionContract(
       });
     }
 
-    it('AD-4: a memory derived from a record the actor cannot read is not pinned', async () => {
+    it('AD-4: a memory derived from a record is not pinned, readable or not; one from no source is', async () => {
       await setPolicy({ mode: 'user', review: 'auto' });
       records.grant(`Bearer ${alice}`, 'r1');
-      const readable = await seed({ ownerId: alice, label: labelOf('r1') });
+      const plain = await seed({ ownerId: alice });
+      await seed({ ownerId: alice, label: labelOf('r1') });
       await seed({ ownerId: alice, label: labelOf('r1', 'r9') });
       const admitted = await send(alice);
-      expect((await pinOf(admitted))?.recalled).to.deep.equal([readable.memoryId]);
-      expect(records.queries.map((q) => q.authorization)).to.deep.equal([`Bearer ${alice}`]);
+      expect((await pinOf(admitted))?.recalled).to.deep.equal([plain.memoryId]);
+      expect(records.queries).to.deep.equal([]);
     });
 
-    it('AD-5: agent mode: an agent run is given the agent\'s memories that pass for its actor; chat is not', async () => {
+    it('AD-5: agent mode: an agent run is given the agent\'s memories learned from no source; chat is not', async () => {
       await setPolicy({ mode: 'agent', review: 'auto' });
       records.grant(`Bearer ${alice}`, 'r1');
-      const agentMemory = await seed({ ownerId: bob, scope: 'agent', agentKey: 'agent-1', label: labelOf('r1') });
-      await seed({ ownerId: bob, scope: 'agent', agentKey: 'agent-1', label: labelOf('r9') });
+      const agentMemory = await seed({ ownerId: bob, scope: 'agent', agentKey: 'agent-1' });
+      await seed({ ownerId: bob, scope: 'agent', agentKey: 'agent-1', label: labelOf('r1') });
       await seed({ ownerId: bob, scope: 'agent', agentKey: 'agent-2' });
       const agentRun = await send(alice, { agentKey: 'agent-1' });
       expect(await pinOf(agentRun)).to.deep.equal({ recalled: [agentMemory.memoryId], writeScopes: ['user', 'session', 'agent'] });
@@ -578,42 +580,49 @@ export function describeMemoryAdmissionContract(
           { callId: 'call-skill', skillLabels: [{ skill: 'q3-summary', label: { ...labelOf('r1'), ...said } }] },
           { critical: false },
         );
-      /** A turn that did `before` and kept a memory, and what another chat is then given and finds of it. */
+      const TEXT = 'Works in the Berlin office';
+      /** Whether another chat is given `memoryId` unasked, and what a search there finds of it. */
+      const inAnotherChat = async (memoryId: string) => {
+        const next = await send(alice);
+        await h.claim(next.run);
+        const given = (await memories.recallForRun(orgId, next.run.runId)).some((m) => m.memoryId === memoryId);
+        const found = (await memories.searchForRun(orgId, next.run.runId, 'Berlin office')).filter((m) => m.memoryId === memoryId);
+        await cancel(next.run);
+        return { given, found };
+      };
+      /** A turn that did `before` and kept a memory: what the memory says, and whether another chat is given it. */
       const keptAfter = async (before: ReturnType<typeof workerEvent>[], sessionId?: string) => {
         const admitted = await send(alice, sessionId === undefined ? {} : { sessionId });
         const run = await h.claim(admitted.run, 'worker-a');
-        const content = `Works in the Berlin office (${admitted.run.runId}).`;
+        const content = `${TEXT} (${admitted.run.runId}).`;
         const { memoryId } = await memories.propose(orgId, admitted.run.runId, { content, kind: 'fact', scope: 'user' });
-        await answerWith(h, run, cleanOf('r1'), before);
+        await answerWith(h, run, cleanOf(), before);
         await Promise.all(settling);
-        const next = await send(alice);
-        await h.claim(next.run);
-        const found = [
-          ...(await memories.recallForRun(orgId, next.run.runId)),
-          ...(await memories.searchForRun(orgId, next.run.runId, 'Berlin office')),
-        ].filter((memory) => memory.memoryId === memoryId);
-        await cancel(next.run);
-        expect(found).to.have.length(2);
+        const { given } = await inAnotherChat(memoryId);
+        const kept = await store.get(orgId, memoryId);
         // The label itself stays as an older worker reads it.
-        for (const memory of found) expect(memory.label).to.deep.equal(cleanOf('r1'));
-        return { sessionId: admitted.sessionId, said: found.map((memory) => memory.unnamedReads) };
+        expect(kept?.label).to.deep.equal(cleanOf());
+        return { sessionId: admitted.sessionId, memoryId, result: { given, unnamedReads: kept?.unnamedReads } };
       };
+      const GIVEN = { given: true, unnamedReads: false };
+      const HELD = { given: false, unnamedReads: true };
 
       beforeEach(async () => {
         await setPolicy({ mode: 'user', review: 'auto' });
         records.grant(`Bearer ${alice}`, 'r1');
       });
 
-      it('no: nothing it was given lacks a read', async () => {
-        expect((await keptAfter([])).said).to.deep.equal([false, false]);
-        expect((await keptAfter([skill({ unnamedReads: false })])).said).to.deep.equal([false, false]);
+      it('no: nothing it was given lacks a read, and the memory is given', async () => {
+        expect((await keptAfter([])).result).to.deep.equal(GIVEN);
+        expect((await keptAfter([skill({ unnamedReads: false })])).result).to.deep.equal(GIVEN);
       });
 
-      it('yes: it loaded a skill whose label says so, or says nothing, and so for a later turn of that chat', async () => {
-        const { sessionId, said } = await keptAfter([skill({ unnamedReads: true })]);
-        expect(said).to.deep.equal([true, true]);
-        expect((await keptAfter([], sessionId)).said).to.deep.equal([true, true]);
-        expect((await keptAfter([skill({})])).said).to.deep.equal([true, true]);
+      it('yes: it loaded a skill whose label says so, or says nothing, and so for a later turn of that chat; it is only looked up', async () => {
+        const { sessionId, memoryId, result } = await keptAfter([skill({ unnamedReads: true })]);
+        expect(result).to.deep.equal(HELD);
+        expect((await inAnotherChat(memoryId)).found).to.have.length(1);
+        expect((await keptAfter([], sessionId)).result).to.deep.equal(HELD);
+        expect((await keptAfter([skill({})])).result).to.deep.equal(HELD);
       });
 
       it('yes: a worker that does not say it marks what no id names took part, and so for a later turn of that chat', async () => {
@@ -623,19 +632,29 @@ export function describeMemoryAdmissionContract(
           { skillLabels: [{ skill: 'harness/marks_unnamed/attempt-worker-a', label: { ...labelOf(), unnamedReads: false } }] },
           { critical: false },
         );
-        expect((await keptAfter([began, marks])).said).to.deep.equal([false, false]);
-        const { sessionId, said } = await keptAfter([began]);
-        expect(said).to.deep.equal([true, true]);
-        expect((await keptAfter([began, marks], sessionId)).said).to.deep.equal([true, true]);
+        expect((await keptAfter([began, marks])).result).to.deep.equal(GIVEN);
+        const { sessionId, result } = await keptAfter([began]);
+        expect(result).to.deep.equal(HELD);
+        expect((await keptAfter([began, marks], sessionId)).result).to.deep.equal(HELD);
       });
 
-      it('one stored before memories said it says nothing', async () => {
-        const older = await seed({ ownerId: alice, label: labelOf('r1') });
-        const admitted = await send(alice);
-        await h.claim(admitted.run);
-        const [served] = await memories.recallForRun(orgId, admitted.run.runId);
-        expect(served?.memoryId).to.equal(older.memoryId);
-        expect(served).to.not.have.property('unnamedReads');
+      it('one that does not say it is found, never given; one kept in a turn that was not given it is given', async () => {
+        const older = await seed({ ownerId: alice, content: `${TEXT} since May.`, label: labelOf(), unnamedReads: undefined });
+        const { given, found } = await inAnotherChat(older.memoryId);
+        expect(given).to.equal(false);
+        expect(found).to.have.length(1);
+        expect(found[0]).to.not.have.property('unnamedReads');
+        expect((await keptAfter([])).result).to.deep.equal(GIVEN);
+      });
+
+      it('kept in a turn that looked such a one up: it rests on it, and says so', async () => {
+        const older = await seed({ ownerId: alice, content: `${TEXT} since May.`, label: labelOf(), unnamedReads: undefined });
+        const lookedUp = workerEvent(
+          'x.pipeshub.memory.recalled',
+          { entries: [{ memoryId: older.memoryId, scope: 'user', kind: 'fact', label: labelOf() }], chars: 30, truncated: false },
+          { critical: false },
+        );
+        expect((await keptAfter([lookedUp])).result).to.deep.equal(HELD);
       });
     });
 
@@ -998,7 +1017,7 @@ export function describeMemoryAdmissionContract(
         expect(got.searched).to.include(here.memoryId);
       });
 
-      it('A1-09 LEAK-revoked-admission: a memory whose source the reader cannot read is not admitted, searched or fetched', async () => {
+      it('A1-09 LEAK-revoked-admission: a memory with a source is only found by a search, and only while its reader can read it', async () => {
         memories = serviceOver(store);
         await setPolicy({ mode: 'user', review: 'auto' });
         records.grant(`Bearer ${alice}`, 'r1');
@@ -1006,27 +1025,29 @@ export function describeMemoryAdmissionContract(
         const lost = await seed({ ownerId: alice, label: labelOf('r9'), content: `${TOKEN} from a source alice lost.` });
         const got = await surfaces(memories, await send(alice, asked(TOKEN)), TOKEN);
         expect(leaked(got, [lost.memoryId])).to.deep.equal({ pinned: 0, fetched: 0, searched: 0 });
-        expect(got.pinned).to.deep.equal([readable.memoryId]);
+        expect(got.pinned).to.deep.equal([]);
         expect(got.searched).to.deep.equal([readable.memoryId]);
       });
 
-      it('A1-10 KNOWN-NO-SERVE-RECHECK-revoked-mid-run: access revoked after admission is still served by the worker fetch today (MEM-05j must flip this)', async () => {
+      it('A1-10 revoked-mid-run: a memory with a source is never fetched, not even one a pin from before still names', async () => {
         memories = serviceOver(store);
         await setPolicy({ mode: 'user', review: 'auto' });
         records.grant(`Bearer ${alice}`, 'r1');
         const entry = await seed({ ownerId: alice, label: labelOf('r1'), content: `${TOKEN} from a source.` });
+        // Given when the run was admitted; its sources are written after, as a pin from before names them.
+        await store.update(orgId, entry.memoryId, { label: labelOf(), updatedAt: 1 });
         const admitted = await send(alice, asked(TOKEN));
+        expect((await pinOf(admitted))?.recalled).to.deep.equal([entry.memoryId]);
         await h.claim(admitted.run);
+        await store.update(orgId, entry.memoryId, { label: labelOf('r1'), updatedAt: 2 });
+        expect((await memories.recallForRun(orgId, admitted.run.runId)).map((m) => m.memoryId)).to.deep.equal([]);
+        const found = async () => (await memories.searchForRun(orgId, admitted.run.runId, TOKEN)).map((m) => m.memoryId);
+        expect(await found()).to.deep.equal([entry.memoryId]);
         records.revoke(`Bearer ${alice}`, 'r1');
-        // The search re-checks the label as the person; the worker's fetch of the pin does not.
         expect(
-          (await memories.searchForRun(orgId, admitted.run.runId, TOKEN)).map((m) => m.memoryId),
+          await found(),
           'search re-checks access',
         ).to.deep.equal([]);
-        expect(
-          (await memories.recallForRun(orgId, admitted.run.runId)).map((m) => m.memoryId),
-          'KNOWN-NO-SERVE-RECHECK fixed: recallForRun now re-checks access; delete this declaration and assert []',
-        ).to.deep.equal([entry.memoryId]);
       });
 
       /** Proposes `rows` with the given createdAt, a batch at a time (the real stores are slow one by one). */

@@ -64,6 +64,8 @@ function generate(seed: number): GeneratedWorld {
       content: `Note ${wordOf(i)} filed.`,
       status: rng.next() < 0.9 ? 'accepted' : 'proposed',
       label,
+      // Some say that their label leaves a read out, and some do not say.
+      ...(labelRoll < 0.5 || labelRoll >= 0.65 ? { unnamedReads: false } : labelRoll < 0.58 ? { unnamedReads: true } : {}),
       createdAt: 1_000 + i,
       updatedAt: 1_000 + i,
       reviewedBy: null,
@@ -125,6 +127,10 @@ function servable(row: MemoryEntry, s: Subject, readable: ReadonlySet<string>): 
   }
 }
 
+/** What a run is given unasked: of what it may find, only what is known to be learned from no source. */
+const givable = (row: MemoryEntry, s: Subject, readable: ReadonlySet<string>): boolean =>
+  servable(row, s, readable) && row.label?.sources.length === 0 && row.unnamedReads === false;
+
 const seeds = (process.env['MEMORY_RECALL_WORLD_SEEDS'] ?? '7,12345,424242')
   .split(',')
   .map((x) => Number(x.trim()))
@@ -168,7 +174,7 @@ describe('MEM-05a.1 generated worlds: the read path against an independent refer
 
   for (const seed of seeds) {
     for (const subject of SUBJECTS) {
-      it(`seed ${String(seed)}, ${subject.name}: a search answers exactly the servable row, the pin holds only servable rows`, async () => {
+      it(`seed ${String(seed)}, ${subject.name}: a search answers exactly the servable row, the pin holds only givable rows`, async () => {
         const { rows } = generate(seed);
         const store = new InMemoryMemoryStore();
         for (const row of rows) await store.propose(row);
@@ -205,7 +211,7 @@ describe('MEM-05a.1 generated worlds: the read path against an independent refer
         pinned = { spec: { extensions: { 'x.pipeshub': { memory: pin } } } };
         const byId = new Map(rows.map((r) => [r.memoryId, r]));
         for (const id of pin.recalled) {
-          expect(servable(byId.get(id)!, subject, readable), `pinned ${id}`).to.equal(true);
+          expect(givable(byId.get(id)!, subject, readable), `pinned ${id}`).to.equal(true);
         }
         expect(pin.recalled.length).to.be.at.most(MAX_RECALLED_MEMORIES);
         for (const row of rows) {
@@ -215,7 +221,7 @@ describe('MEM-05a.1 generated worlds: the read path against an independent refer
           expect(found, `search for ${row.memoryId}`).to.deep.equal(servable(row, subject, readable) ? [row.memoryId] : []);
         }
         const fetched = (await service.recallForRun(RECALL_ORG, 'run-w')).map((m) => m.memoryId);
-        for (const id of fetched) expect(servable(byId.get(id)!, subject, readable), `fetched ${id}`).to.equal(true);
+        for (const id of fetched) expect(givable(byId.get(id)!, subject, readable), `fetched ${id}`).to.equal(true);
       });
     }
   }

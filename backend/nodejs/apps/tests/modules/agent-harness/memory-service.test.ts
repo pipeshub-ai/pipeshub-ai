@@ -262,8 +262,8 @@ describe('P7.3 memory service (SV)', () => {
     expect(settlement('user', cleanOf('r1'), PERSONAL_MEMORY)).to.equal('accepted');
     expect(settlement('user', labelOf('r1'), PERSONAL_MEMORY)).to.equal('proposed');
     const subject = { actorId: 'alice', agentKey: 'agent-1', sessionId: 'ses-1' };
-    const own = memoryFixture({ orgId: ORG, ownerId: 'alice', status: 'accepted', label: labelOf('r1') });
-    const shared = memoryFixture({ orgId: ORG, ownerId: 'bob', scope: 'agent', agentKey: 'agent-1', status: 'accepted', label: labelOf('r1') });
+    const own = memoryFixture({ orgId: ORG, ownerId: 'alice', status: 'accepted', label: labelOf() });
+    const shared = memoryFixture({ orgId: ORG, ownerId: 'bob', scope: 'agent', agentKey: 'agent-1', status: 'accepted', label: labelOf() });
     expect(recallCandidates([own, shared], subject, PERSONAL_MEMORY).map((m) => m.memoryId)).to.deep.equal([own.memoryId]);
     const personal = new MemoryService({
       store,
@@ -553,6 +553,35 @@ describe('P7.3 memory service (SV)', () => {
       expect((await store.get(ORG, ownFix.memoryId))?.replaces).to.equal(null);
     });
 
+    it('a memory with sources is corrected from a look-up: it is in no pin', async () => {
+      const learned = await seed({ ownerId: 'alice', content: 'Our fiscal year starts in April.', label: labelOf('r1') });
+      const others = await seed({ ownerId: 'bob', label: labelOf('r1') });
+      const waiting = await seed({ ownerId: 'alice', status: 'proposed', label: labelOf('r1') });
+      pinning([]);
+      const july = await correct(learned.memoryId);
+      expect(await refusal(correct(others.memoryId))).to.equal('MEMORY_REPLACE_UNKNOWN');
+      expect(await refusal(correct(waiting.memoryId))).to.equal('MEMORY_REPLACE_UNKNOWN');
+      await service.settleRun(RUN, cleanOf('r1'));
+      expect((await store.get(ORG, learned.memoryId))?.supersededBy).to.equal(july.memoryId);
+      // Retired: nothing corrects it again.
+      expect(await refusal(service.propose(ORG, RUN.runId, { content: 'It starts in May.', kind: 'fact', scope: 'user', replaces: learned.memoryId }))).to.equal(
+        'MEMORY_REPLACE_UNKNOWN',
+      );
+    });
+
+    it('a fact kept with sources and said again takes the older one\'s place, and is given once it has none', async () => {
+      const learned = await seed({ ownerId: 'alice', content: 'Prefers short answers.', label: labelOf('r1') });
+      const elsewhere = await seed({ ownerId: 'bob', content: 'Prefers short answers.', label: labelOf('r1') });
+      pinning([]);
+      const again = await service.propose(ORG, RUN.runId, { content: 'prefers  short answers', kind: 'preference', scope: 'user' });
+      await service.settleRun(RUN, cleanOf());
+      expect(await store.get(ORG, again.memoryId)).to.deep.include({ status: 'accepted', replaces: learned.memoryId });
+      expect((await store.get(ORG, learned.memoryId))?.supersededBy).to.equal(again.memoryId);
+      expect((await store.get(ORG, elsewhere.memoryId))?.supersededBy ?? null).to.equal(null);
+      const admitted = await service.admission({ orgId: ORG, actorId: 'alice', authorization: 'Bearer alice' });
+      expect(admitted?.recalled.map((m) => m.memoryId)).to.deep.equal([again.memoryId]);
+    });
+
     it('a chain of corrections in one turn retires what the first one replaced', async () => {
       const april = await seed({ ownerId: 'alice', sessionId: 'ses-taught', content: 'Our fiscal year starts in April.' });
       pinning([april.memoryId]);
@@ -636,6 +665,8 @@ describe('P7.3 memory service (SV)', () => {
           readClaimSubject: async (_org: string, runId: string) => (subjects.get(runId) ?? null) as typeof subject,
           readEnding: async () => null,
         },
+        // Nothing these runs were told leaves a read out.
+        journal: { runEvents: async () => [], unnamedReads: async () => false },
         logger,
         now: () => 5_000,
       });

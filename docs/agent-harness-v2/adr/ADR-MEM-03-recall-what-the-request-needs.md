@@ -66,6 +66,14 @@ the pin's slice, in Node, over the memory store's own list (no new store, no ind
   fewer eligible memories is given exactly the same set as today, only ordered differently. The pin stays fixed for
   the run (journal replay and every attempt see the same text).
 
+**Given only when learned from no source** (2026-12-23). A run is given a memory only when the turn it was learned in
+is known to have read nothing; one with sources is found by `recall_memories` (D3). A given memory's sources count for
+the answer, so a standing preference learned beside a private file made every later answer, on any subject, readable
+only by who can open that file. Looked up, it counts for the answer that used it alone. The rule holds for a person's,
+a conversation's and an agent's memories, before the bounds above are filled, and again when the worker fetches the
+pin. A correction may name a memory with sources, though no pin holds it. As ADR-MEM-02's pass is not shown those
+either, an exact repeat of one takes its place at settlement (`replaces`); a reworded repeat is kept beside it.
+
 ADR-MEM-02's pass benefits at no cost: its "known" list is the run's recalled set, so a candidate is checked against
 the memories most like the message, not the newest 20.
 
