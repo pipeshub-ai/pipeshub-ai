@@ -28,6 +28,7 @@ from app.modules.parsers.markdown.image_references import (
     extract_and_replace_images as _extract_and_replace_images,
 )
 from app.modules.parsers.text_decoding import decode_text
+from app.modules.parsers.unaddressed_images import unaddressed_images_metadata
 from app.utils.converters.caption_map import apply_caption_map
 
 if TYPE_CHECKING:
@@ -89,6 +90,7 @@ class DoclingMarkdownParser:
 
         # Collect all image URLs
         urls_to_convert = [image["url"] for image in images]
+        base64_urls: list[str | None] = []
 
         # Convert URLs to base64 if there are any images
         if urls_to_convert:
@@ -108,9 +110,14 @@ class DoclingMarkdownParser:
         filename = f"{Path(record_name).stem}.md" if record_name else "document.md"
         doc = await processor.parse_document(filename, html_bytes)
 
+        raw_document = doc.model_dump_json()
         return ParseResult(
-            raw_document=doc.model_dump_json(),
-            metadata={"record_name": record_name, "caption_map": caption_map or None},
+            raw_document=raw_document,
+            metadata={
+                "record_name": record_name,
+                "caption_map": caption_map or None,
+                **unaddressed_images_metadata(images, base64_urls, raw_document),
+            },
         )
     # ------------------------------------------------------------------
     # Public API

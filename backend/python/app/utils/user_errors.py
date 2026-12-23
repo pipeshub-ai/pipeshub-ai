@@ -322,6 +322,21 @@ def is_page_detection_failed_note(value: object) -> bool:
     return value == _PAGE_DETECTION_FAILED_NOTE
 
 
+_IMAGES_WITHOUT_ADDRESS_NOTE = (
+    "Some images could not be read because their full web address (starting with https://) is not given, "
+    "so they are missing from search and chat."
+)
+
+
+def images_without_address_note() -> str:
+    """The note on a record whose images were left out because it does not say where on the web they are."""
+    return _IMAGES_WITHOUT_ADDRESS_NOTE
+
+
+def is_images_without_address_note(value: object) -> bool:
+    return value == _IMAGES_WITHOUT_ADDRESS_NOTE
+
+
 def is_unreadable_pages_note(value: object) -> bool:
     return isinstance(value, str) and value.endswith(_UNREADABLE_PAGES_SUFFIX)
 

@@ -41,6 +41,7 @@ from app.services.parsing.interface import (
 from app.services.resource_governor.kinds import ParseKind
 from app.utils.user_errors import (
     is_image_partly_read_note,
+    is_images_without_address_note,
     is_page_detection_failed_note,
     is_unreadable_pages_note,
 )
@@ -78,7 +79,7 @@ def is_clearable_parse_note(value: object) -> bool:
     """A note a parse writes about how it read the file, which a later parse that reads it cleanly drops."""
     return (
         is_text_fallback_note(value) or is_unreadable_pages_note(value) or is_page_detection_failed_note(value)
-        or is_image_partly_read_note(value)
+        or is_image_partly_read_note(value) or is_images_without_address_note(value)
     )
 
 
