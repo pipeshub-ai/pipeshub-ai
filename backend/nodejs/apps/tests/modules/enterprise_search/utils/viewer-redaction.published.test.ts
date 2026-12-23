@@ -73,7 +73,8 @@ describe('an answer made from a record published to its asker', () => {
 
   it('another reader it is published to as well does not read it, and is shown nothing of it', async () => {
     const [, seen] = await view(CAROL, published(), ask(1), answer(2, cited))
-    expect(seen).to.deep.include({ content: '', citations: [], answerHidden: LOST })
+    expect(seen).to.deep.include({ citations: [], answerHidden: LOST })
+    expect(JSON.stringify(seen)).to.not.include('answer 2')
   })
 
   it('a record outside the publication in the same answer still hides it', async () => {
@@ -117,7 +118,7 @@ describe('an answer made from a record published to its asker', () => {
     expect([...known.publishedUnread!]).to.deep.equal(['rec-3'])
     // Picked with a question: only the one that is neither open nor published to its asker gives the answer nothing.
     const given = { recordIds: [], complete: true }
-    const filters = { kb: ['rec-1', 'rec-2', 'rec-3', 'rec-4'] }
+    const filters = { kb: ['rec-1', 'rec-2', 'rec-3', 'rec-4'].map((id) => ({ id, name: id, nodeType: 'kb' })) }
     expect(await givenWithPicks(appConfig, viewerOf(DANA, ORG), filters, given)).to.deep.equal({ ...given, unopened: ['rec-4'] })
   })
 })

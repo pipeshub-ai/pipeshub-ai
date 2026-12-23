@@ -245,7 +245,10 @@ describe('agent-harness projection: RunStreamService', () => {
       const last = sink.frames().filter((f) => f.type === 'STATE_SNAPSHOT').at(-1)!['snapshot'] as Record<string, unknown>;
       expect(last).to.deep.include({ final: true, answer: isHidden ? '' : TEXT });
       expect(JSON.stringify(last).includes('25 days')).to.equal(!isHidden);
-      expect(((last['parts'] ?? []) as unknown[]).length > 0).to.equal(!isHidden);
+      // Hidden, it keeps the one part that ends it, with no word in it, as a fresh stream of it does; and no step.
+      const parts = (last['parts'] ?? []) as Array<Record<string, unknown>>;
+      if (isHidden) expect(parts.map((p) => [p['type'], p['content']])).to.deep.equal([['text', '']]);
+      else expect(parts.map((p) => p['type'])).to.include('tool_call');
     }
   });
 
