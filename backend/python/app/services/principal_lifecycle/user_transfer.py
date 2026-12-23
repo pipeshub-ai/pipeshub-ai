@@ -152,7 +152,7 @@ async def transfer_user_ownership(
     if record is not None and planned:
         await record([
             # An absent isActive reads as active; other absent fields stay as the hand-over left them.
-            {"c": c, "id": key, "at": now, "set": {
+            {"c": c, "id": key, "at": now, **({"name": update.get("name", doc.get("name"))} if c == _APPS else {}), "set": {
                 f: v for f in update if f != "updatedAtTimestamp"
                 if (v := doc.get(f, True if f == "isActive" else None)) is not None
             }}
@@ -165,6 +165,12 @@ async def transfer_user_ownership(
                 graph, user_key, heir_key, key, _APPS, externalPermissionId="", lastUpdatedTimestampAtSource=now,
             )
             await graph.ensure_app_membership(heir_key, _USERS, key, is_external=False)
+            if user_key:
+                # Left behind, it would let the person read the collection again once they are restored.
+                await graph.batch_delete_edges(
+                    [{"from_id": user_key, "from_collection": _USERS, "to_id": key, "to_collection": _APPS}],
+                    CollectionNames.USER_APP_RELATION.value,
+                )
             result.kbs += 1
         else:
             await _move_owner_edge(graph, user_key, heir_key, key, collection)
