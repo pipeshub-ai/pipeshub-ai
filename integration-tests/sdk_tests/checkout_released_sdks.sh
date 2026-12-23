@@ -33,8 +33,10 @@ listed() {
 }
 
 # "|| return 1" on every command: errexit is off inside a function called from an || list.
+# Built in a .partial folder and moved into place only when complete: a folder named
+# pipeshub-sdk-<language> is always a released SDK with its release-day tests.
 prepare() {
-  local lang=$1 tag commit sdk="$DEST/pipeshub-sdk-$1"
+  local lang=$1 tag commit sdk="$DEST/.pipeshub-sdk-$1.partial"
   tag=$(listed "$lang")
   commit=$(listed "$lang-tests")
   [ -n "$tag" ] || { echo "no release listed for $lang in $RELEASES"; return 1; }
@@ -60,14 +62,16 @@ prepare() {
   git -C "$HISTORY/repo" archive "$commit" integration-tests/sdk_tests/handwritten \
     | tar -x -C "$HISTORY/tree" || return 1
   "$INSTALL" "$lang" "$sdk" "$HISTORY/tree/integration-tests/sdk_tests/handwritten/$lang" || return 1
+  mv "$sdk" "$DEST/pipeshub-sdk-$lang" || return 1
   echo "pipeshub-sdk-$lang $tag: hand-written tests from pipeshub-ai $commit"
 }
 
 failed=()
 for lang in "${LANGS[@]}"; do
   [ -z "${SDK_REPORTS_DIR:-}" ] || rm -f "$SDK_REPORTS_DIR/previous-$lang.checkout-error"
+  rm -rf "$DEST/pipeshub-sdk-$lang" "$DEST/.pipeshub-sdk-$lang.partial"
   if ! reason=$(prepare "$lang" 2>&1); then
-    rm -rf "$DEST/pipeshub-sdk-$lang"
+    rm -rf "$DEST/pipeshub-sdk-$lang" "$DEST/.pipeshub-sdk-$lang.partial"
     failed+=("$lang")
     echo "$reason" >&2
     if [ -n "${SDK_REPORTS_DIR:-}" ]; then

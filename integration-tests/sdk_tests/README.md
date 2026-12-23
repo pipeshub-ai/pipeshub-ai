@@ -118,13 +118,19 @@ python provision_sdk_test_env.py
 # 3. Current run, then the previous run for the SDKs that passed. with_oauth_app.py
 #    gives each run an OAuth app and a session JWT (the PIPESHUB_* variables).
 ./with_oauth_app.py ./run_sdk_tests.sh current /tmp/sdk-work /tmp/sdk-reports
-#    Each command runs only if the one before it worked: a checkout that did not get its
-#    release-day tests would otherwise run the tag's few tests alone and look fine. The rm
-#    keeps an earlier attempt's results out of the report when the chain stops early.
-rm -f /tmp/sdk-reports/previous-*
-./find_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml \
-  && ./checkout_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml /tmp/sdk-released \
-  && ./with_oauth_app.py ./run_sdk_tests.sh previous /tmp/sdk-released /tmp/sdk-reports
+#    The previous run takes only the languages whose released SDK was prepared, as CI does: a
+#    failed one is left out, with its reason in the reports folder. The rm keeps an earlier
+#    attempt's checkouts and results out of this one.
+rm -rf /tmp/sdk-released && rm -f /tmp/sdk-reports/previous-*
+if ./find_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml; then
+  SDK_REPORTS_DIR=/tmp/sdk-reports ./checkout_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml /tmp/sdk-released
+  ready=()
+  for lang in typescript python go; do
+    [ ! -d "/tmp/sdk-released/pipeshub-sdk-$lang" ] || ready+=("$lang")
+  done
+  # With no language, run_sdk_tests.sh would run all three.
+  [ ${#ready[@]} -eq 0 ] || ./with_oauth_app.py ./run_sdk_tests.sh previous /tmp/sdk-released /tmp/sdk-reports "${ready[@]}"
+fi
 
 # 4. Verdict and report.
 python report.py /tmp/sdk-reports --out /tmp/sdk-reports/report --releases /tmp/sdk-reports/released-sdks.yaml
