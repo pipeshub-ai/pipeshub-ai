@@ -1913,7 +1913,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     children, new_parent_external_id=None, new_parent_type=None
                 )
             await self.data_entities_processor.on_record_deleted(record.id)
-            self.logger.info(
+            self.logger.debug(
                 "Retired unreachable Notion database container %s and detached %d child record(s)",
                 record.external_record_id, len(children),
             )
@@ -1946,7 +1946,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             )
 
         await self.data_entities_processor.on_record_deleted(record.id)
-        self.logger.info(
+        self.logger.debug(
             "Retired leftover Notion database container %s and re-homed %d child record(s)",
             record.external_record_id, len(children),
         )
@@ -3366,7 +3366,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     )
                     # None is valid when database parent is workspace
                 except _DatabaseGone as e:
-                    self.logger.info(
+                    self.logger.debug(
                         "Skipping data source %s: parent database %s is gone", obj_id, database_id,
                     )
                     # Notion also answers 404 for a database not shared with the integration, so
@@ -3704,7 +3704,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             property_items_fetcher=property_items_fetcher(datasource, self.logger),
         )
 
-        self.logger.info(f"Fetched data source {data_source_id}: {len(block_groups)} tables, {len(blocks)} rows")
+        self.logger.debug(f"Fetched data source {data_source_id}: {len(block_groups)} tables, {len(blocks)} rows")
 
         return BlocksContainer(blocks=blocks, block_groups=block_groups)
 
@@ -4015,7 +4015,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             (comment, block_id) for block_id, comments in zip(block_ids, comment_results) for comment in comments
         )
 
-        self.logger.info(f"Fetched {len(all_comments)} total comments for page {page_id} ({len(block_ids)} blocks)")
+        self.logger.debug(f"Fetched {len(all_comments)} total comments for page {page_id} ({len(block_ids)} blocks)")
         return all_comments
 
     async def _extract_block_text_content(
@@ -4382,7 +4382,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         except HTTPException as e:
             if children_block_id == block_id or e.status_code != _NOT_FOUND_STATUS:
                 raise
-            self.logger.info(
+            self.logger.debug(
                 "Synced block %s: original %s is not readable; rendering it empty", block_id, children_block_id,
             )
             return []
@@ -4671,7 +4671,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
             # Batch create all missing records in one call
             await self.data_entities_processor.on_new_records(records_to_create)
-            self.logger.info(f"Created {len(records_to_create)} placeholder records")
+            self.logger.debug(f"Created {len(records_to_create)} placeholder records")
             # After the write: a record the sync stored since the lookup keeps its id, and the
             # processor hands that id back on the record, so the block points at what is stored.
             for minimal_record, _ in records_to_create:
@@ -4721,7 +4721,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     )
                 )
             except _DatabaseGone as e:
-                self.logger.info(
+                self.logger.debug(
                     "Parent of database %s is gone; its data sources get no parent: %s",
                     database_id, e,
                 )
@@ -4749,7 +4749,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             else:
                 child_records = []
 
-            self.logger.info(f"Resolved database {database_id} to {len(child_records)} data_sources")
+            self.logger.debug(f"Resolved database {database_id} to {len(child_records)} data_sources")
             return child_records
 
         except Exception as e:
@@ -5756,7 +5756,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                                 await self._resolve_database_id_as_record_parent(database_id)
                             )
                         except _DatabaseGone:
-                            self.logger.info(
+                            self.logger.debug(
                                 "Database parent %s of %s is gone; syncing it without a parent",
                                 database_id, obj_id,
                             )

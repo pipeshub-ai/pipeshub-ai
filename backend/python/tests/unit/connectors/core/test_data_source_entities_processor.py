@@ -2640,7 +2640,7 @@ class TestDeletePermissionFromRecord:
             collection="permission",
         )
         tx_store.delete_edge.assert_not_awaited()
-        proc.logger.info.assert_called()
+        proc.logger.debug.assert_called()
 
     @pytest.mark.asyncio
     async def test_a_failed_delete_is_raised(self) -> None:
@@ -3219,7 +3219,7 @@ class TestOnUpdatedRecordPermissionsAdditional:
         await proc.on_updated_record_permissions(record, [])
 
         # _process_record was called (it calls batch_upsert_records)
-        proc.logger.info.assert_called()
+        proc.logger.debug.assert_called()
 
 
 # ===========================================================================

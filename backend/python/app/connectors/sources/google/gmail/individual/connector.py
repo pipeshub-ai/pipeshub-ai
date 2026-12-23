@@ -885,7 +885,8 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     if is_missing_scope_error(e):
                         # A record here could never be downloaded, so it would only
                         # sit in the index as a failed file.
-                        self.logger.debug(
+                        self.logger.log(
+                            self._sync_health.drive_skip_level(),
                             f"Skipping the Google Drive file {drive_file_id} linked from message "
                             f"{message_id}: this Gmail connection is allowed to read mail but "
                             "not Google Drive, so the file can't be opened. The email itself "

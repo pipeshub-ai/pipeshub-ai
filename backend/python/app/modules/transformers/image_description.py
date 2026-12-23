@@ -183,14 +183,14 @@ class ImageDescriber:
         if cap <= 0:
             return reused
         if len(pending) > cap:
-            self.logger.info(
+            self.logger.debug(
                 "Describing the first %d of %d images in this record (%s caps it)",
                 cap, len(pending), MAX_IMAGES_ENV_VAR,
             )
             pending = pending[:cap]
 
         written = await self._describe_all(pending, vlm, budget_s)
-        self.logger.info(
+        self.logger.debug(
             "Described %d image(s), reused %d from the previous version", written, reused,
         )
         return written + reused

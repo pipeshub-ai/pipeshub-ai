@@ -545,7 +545,7 @@ class DocumentExtraction(Transformer):
                 allow_remote_image_uri=not record_is_push_origin(record),
             )
         except LLMNotConfiguredError as e:
-            self.logger.info("⏭️ Extraction skipped for record %s: %s", record.id, e)
+            self.logger.debug("⏭️ Extraction skipped for record %s: %s", record.id, e)
             record.semantic_metadata = None
             ctx.extraction_skip_reason = str(e)
             return

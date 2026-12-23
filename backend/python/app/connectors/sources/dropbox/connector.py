@@ -1494,6 +1494,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         relisting = older or cursor is None
         listed: set[str] = set()
         held = restart = False
+        entries_read = 0
         self.logger.info(f"Starting sync loop for: {sync_log_name} (cursor: {bool(cursor)})")
         while True:
             try:
@@ -1524,6 +1525,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 return
 
             entries = result.data.entries
+            entries_read += len(entries)
             self.logger.debug(f"[{sync_log_name}] Got {len(entries)} entries. Has_more: {result.data.has_more}")
             page_problems = len(self._health.problems)
             updates = []
@@ -1558,7 +1560,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 lambda record: self._team_item_still_exists(record, user_id), self.logger,
             )
             self._note_delete_outcome(outcome)
-        self.logger.info(f"Completed sync loop for: {sync_log_name}")
+        self.logger.info(f"Completed sync loop for: {sync_log_name} | entries={entries_read}")
 
     async def _write_updates(self, updates: List[RecordUpdate], sync_log_name: str) -> None:
         """Write a page's records in the order Dropbox listed them.

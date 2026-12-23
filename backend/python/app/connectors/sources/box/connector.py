@@ -5145,7 +5145,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
             # 5. Commit any remaining records
             if batch_records:
-                self.logger.info(f"Processing batch of {len(batch_records)} records from folder sync")
+                self.logger.debug(f"Processing batch of {len(batch_records)} records from folder sync")
                 await self.data_entities_processor.on_new_records(batch_records)
 
         except Exception as e:

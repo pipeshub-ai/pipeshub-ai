@@ -944,7 +944,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                         # Drive scope fails here while minting the token (unauthorized_client),
                         # not on the call: this client asks for the Drive scope alone, and the
                         # mailbox it was built for has just been read with the Gmail scope.
-                        self.logger.debug(
+                        self.logger.log(
+                            self._sync_health.drive_skip_level(),
                             f"Skipping the Google Drive file {drive_file_id} linked from message "
                             f"{message_id}: this Gmail connection is allowed to read mail but "
                             "not Google Drive, so the file can't be opened. The email itself "

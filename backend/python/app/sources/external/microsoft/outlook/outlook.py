@@ -585,9 +585,9 @@ class OutlookCalendarContactsDataSource:
         continuation_url = saved_delta_link
         is_first_request = True
 
-        logger.info(f"Starting delta fetch for user {user_id}, folder {mailFolder_id}")
+        logger.debug(f"Starting delta fetch for user {user_id}, folder {mailFolder_id}")
         if saved_delta_link:
-            logger.info("Using saved delta link for incremental sync")
+            logger.debug("Using saved delta link for incremental sync")
 
         while True:
             # On first request without saved delta, use initial params
@@ -628,7 +628,7 @@ class OutlookCalendarContactsDataSource:
                 continue
             elif delta_link:
                 # Sync complete - save this for next round
-                logger.info(f"Delta sync complete. Total messages: {len(all_messages)}")
+                logger.debug(f"Delta sync complete. Total messages: {len(all_messages)}")
                 return all_messages, delta_link
             else:
                 raise Exception("Response missing both odata_next_link and odata_delta_link")
@@ -660,9 +660,9 @@ class OutlookCalendarContactsDataSource:
         continuation_url = saved_delta_link
         is_first_request = True
 
-        logger.info(f"Starting delta fetch for /me folder {mailFolder_id}")
+        logger.debug(f"Starting delta fetch for /me folder {mailFolder_id}")
         if saved_delta_link:
-            logger.info("Using saved delta link for incremental sync")
+            logger.debug("Using saved delta link for incremental sync")
 
         while True:
             # On first request without saved delta, use initial params
@@ -701,7 +701,7 @@ class OutlookCalendarContactsDataSource:
                 continue
             elif delta_link:
                 # Sync complete - save this for next round
-                logger.info(f"Delta sync complete. Total messages: {len(all_messages)}")
+                logger.debug(f"Delta sync complete. Total messages: {len(all_messages)}")
                 return all_messages, delta_link
             else:
                 raise Exception("Response missing both odata_next_link and odata_delta_link")

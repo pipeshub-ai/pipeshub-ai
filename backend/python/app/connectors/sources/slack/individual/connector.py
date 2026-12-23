@@ -1865,7 +1865,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 parent_external_group_id=ctx.channel_id,
                 inherit_permissions=True,
             )
-            self.logger.info(
+            self.logger.debug(
                 f"[ThreadRG] Built SLACK_THREAD RecordGroup: "
                 f"ext_id={ext_group_id}, parent_ext_id={ctx.channel_id}, "
                 f"name={name[:60]}, auto_id={rg.id}"
@@ -1997,7 +1997,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
         """
         ts = parent_msg.get("ts", "")
         reply_count = parent_msg.get("reply_count", 0)
-        self.logger.info(
+        self.logger.debug(
             f"[ThreadProcess] Starting full thread processing: "
             f"ts={ts}, channel={ctx.channel_id}, reply_count={reply_count}, "
             f"channel_rg_id={rg_id}"
@@ -2022,7 +2022,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
             raise
 
         thread_rg_id = thread_rg.id or ""
-        self.logger.info(
+        self.logger.debug(
             f"[ThreadProcess] Thread RecordGroup persisted: "
             f"id={thread_rg_id}, ext_id={thread_rg.external_group_id}, "
             f"group_type={thread_rg.group_type}"
@@ -2038,7 +2038,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
             return None
         all_msgs = [parent_msg] + replies
         await self._warm_user_cache_for_messages(all_msgs, ctx)
-        self.logger.info(
+        self.logger.debug(
             f"[ThreadProcess] Fetched {len(replies)} replies for thread ts={ts}"
         )
 
@@ -2123,7 +2123,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
             burst_file_count = sum(
                 1 for r, _ in burst_recs_batch if getattr(r, 'record_type', None) == RecordType.FILE
             )
-            self.logger.info(
+            self.logger.debug(
                 f"[ThreadProcess] Creating {burst_msg_count} burst records and "
                 f"{burst_file_count} file records for thread ts={ts}"
             )
@@ -2132,7 +2132,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 thread_group_id(ctx.channel_id, ts), unsaved=set(), delete=bool(replies_complete),
             )
 
-        self.logger.info(
+        self.logger.debug(
             f"[ThreadProcess] Completed thread processing for ts={ts}, "
             f"channel={ctx.channel_id}: thread_rg_id={thread_rg_id}, "
             f"{len(burst_recs_batch)} burst/file records"
@@ -2167,7 +2167,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
             return replies_complete
         await self._warm_user_cache_for_messages(new_replies, ctx)
 
-        self.logger.info(
+        self.logger.debug(
             f"  Thread {thread_ts}: {len(new_replies)} new replies "
             f"(after ts={last_reply_ts})"
         )
@@ -2393,7 +2393,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 deferred_threads.append(DeferredThread(msg=msg, ctx=ctx, rg_id=rg_id))
 
         if deferred_threads:
-            self.logger.info(
+            self.logger.debug(
                 f"[BurstThread] Found {len(deferred_threads)} thread parent(s) "
                 f"in burst, channel={ctx.channel_id} (deferred)"
             )
@@ -3617,7 +3617,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
         # No checkpoint, or checkpoint exists but RG node missing/lookup
         # failed (orphan sync_point) ⇒ full path that rebuilds the RG.
         if not last_reply_ts or not thread_rg_id:
-            self.logger.info(
+            self.logger.debug(
                 f"[ThreadGrowth] Fresh sync for thread ts={ts}, channel={channel_id}, "
                 f"reply_count={md.get('reply_count')}, channel_rg_id={rg_id}"
             )

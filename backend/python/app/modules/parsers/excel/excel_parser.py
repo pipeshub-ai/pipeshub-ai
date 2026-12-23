@@ -639,7 +639,7 @@ class ExcelParser:
         becomes the compact model it sends back, never an openpyxl workbook.
         A workbook the worker cannot hold raises ``ParseError(EXCEL_TOO_LARGE)``.
         """
-        self.logger.info("Loading workbook from binary data")
+        self.logger.debug("Loading workbook from binary data")
         self.file_binary = file_binary
         self._load(file_binary, len(file_binary) if file_binary else 0)
 
@@ -647,7 +647,7 @@ class ExcelParser:
         """``load_workbook_from_binary`` for a record's spool file: the load job carries the path and the worker opens
         the file read-only, so neither this process nor the job holds the workbook's bytes. The caller keeps the
         handle until this returns. Blocks the calling thread."""
-        self.logger.info("Loading workbook from the spool file")
+        self.logger.debug("Loading workbook from the spool file")
         self._load(handle.path if handle.size else b"", handle.size)
 
     def _load(self, source: bytes | str, size: int) -> None:
@@ -697,15 +697,15 @@ class ExcelParser:
         ``EXCEL_MAX_TABLE_ROWS_TO_INDEX`` say so in its summary and its ``row_cap`` entry, as the plain path does,
         and shows a percentage as the sheet does; without it the output is the cloud's, unchanged.
         """
-        self.logger.info("Starting block creation from workbook with LLM")
+        self.logger.debug("Starting block creation from workbook with LLM")
         self._private_mode = private_mode
         try:
             result = await self.get_blocks_from_workbook(llm)
-            self.logger.info(f"Block creation completed. Generated {len(result.blocks)} blocks and {len(result.block_groups)} block groups")
+            self.logger.debug(f"Block creation completed. Generated {len(result.blocks)} blocks and {len(result.block_groups)} block groups")
             return result
         finally:
             if self.workbook:
-                self.logger.info("Closing workbook")
+                self.logger.debug("Closing workbook")
                 self.workbook.close()
 
     async def parse_workbook(self, content: bytes) -> BlocksContainer:
@@ -740,12 +740,12 @@ class ExcelParser:
         ``private`` (a Private AI mode) reads each sheet by its layout and its cells as shown
         (``_process_sheet``); without it the output is the cloud's, unchanged.
         """
-        self.logger.info("Starting lightweight (no-LLM) block creation from workbook")
+        self.logger.debug("Starting lightweight (no-LLM) block creation from workbook")
         try:
             return await asyncio.to_thread(self._build_basic_block_container, max_rows, max_table_rows, private)
         finally:
             if self.workbook:
-                self.logger.info("Closing workbook")
+                self.logger.debug("Closing workbook")
                 self.workbook.close()
 
     def _build_basic_block_container(
@@ -1019,7 +1019,7 @@ class ExcelParser:
     async def find_tables(self, sheet: Worksheet, llm: BaseChatModel) -> list[dict[str, Any]]:
         """Find and process all tables in a sheet with LLM-based header detection/generation"""
         try:
-            self.logger.info(f"Finding tables in sheet: {sheet.title}")
+            self.logger.debug(f"Finding tables in sheet: {sheet.title}")
             tables = []
             visited_ranges: list[tuple[int, int, int, int]] = []
 
@@ -1057,11 +1057,11 @@ class ExcelParser:
                     effective_max_col = max(c for _, c in non_empty_positions)
 
             if not non_empty_positions:
-                self.logger.info(f"Sheet '{sheet.title}' has no data, skipping")
+                self.logger.debug(f"Sheet '{sheet.title}' has no data, skipping")
                 return []
 
             if effective_max_row < sheet.max_row or effective_max_col < sheet.max_column:
-                self.logger.info(
+                self.logger.debug(
                     f"Sheet '{sheet.title}': effective dimensions {effective_max_row}\u00d7{effective_max_col} "
                     f"(openpyxl reported {sheet.max_row}\u00d7{sheet.max_column})"
                 )
@@ -1309,7 +1309,7 @@ class ExcelParser:
                     row += 1
                     continue
 
-            self.logger.info(f"Found {len(tables)} tables in sheet: {sheet.title}")
+            self.logger.debug(f"Found {len(tables)} tables in sheet: {sheet.title}")
             return tables
 
         except Exception as e:
@@ -1451,7 +1451,7 @@ class ExcelParser:
         Returns:
             ExcelHeaderDetection with has_headers, num_header_rows, confidence, and reasoning
         """
-        self.logger.info(f"Detecting headers with LLM for {len(first_rows)} rows")
+        self.logger.debug(f"Detecting headers with LLM for {len(first_rows)} rows")
         try:
             # Handle edge case: no rows available
             if not first_rows:
@@ -1473,7 +1473,7 @@ class ExcelParser:
 
             rows_text = "\n".join(rows_text_lines)
 
-            self.logger.info("Calling LLM for header detection")
+            self.logger.debug("Calling LLM for header detection")
             messages = excel_header_detection_prompt.format_messages(
                 rows_text=rows_text
             )
@@ -1492,7 +1492,7 @@ class ExcelParser:
             )
 
             if parsed_response is not None:
-                self.logger.info(f"LLM header detection successful: {parsed_response.reasoning}")
+                self.logger.debug(f"LLM header detection successful: {parsed_response.reasoning}")
                 # Validate num_header_rows is sensible
                 if parsed_response.num_header_rows < 0:
                     parsed_response.num_header_rows = 0
@@ -1544,7 +1544,7 @@ class ExcelParser:
         Returns:
             List of generated header names (always exactly column_count items)
         """
-        self.logger.info(f"Generating headers with LLM for {column_count} columns using {len(sample_rows)} sample rows")
+        self.logger.debug(f"Generating headers with LLM for {column_count} columns using {len(sample_rows)} sample rows")
 
         try:
             # Format sample data for display
@@ -1568,9 +1568,9 @@ class ExcelParser:
             # Retry loop for count mismatches
             for attempt in range(MAX_HEADER_COUNT_RETRIES + 1):
                 if attempt > 0:
-                    self.logger.info(f"Retry attempt {attempt}/{MAX_HEADER_COUNT_RETRIES} for header generation")
+                    self.logger.debug(f"Retry attempt {attempt}/{MAX_HEADER_COUNT_RETRIES} for header generation")
                 else:
-                    self.logger.info("Calling LLM for header generation (initial attempt)")
+                    self.logger.debug("Calling LLM for header generation (initial attempt)")
 
                 # Use centralized utility with reflection for parse errors
                 parsed_response = await cached_model_call(
@@ -1588,11 +1588,11 @@ class ExcelParser:
 
                 if parsed_response is not None and parsed_response.headers:
                     generated_headers = parsed_response.headers
-                    self.logger.info(f"LLM generated {len(generated_headers)} headers (expected {column_count})")
+                    self.logger.debug(f"LLM generated {len(generated_headers)} headers (expected {column_count})")
 
                     # Validate header count matches column count
                     if len(generated_headers) == column_count:
-                        self.logger.info(f"Successfully generated headers matching expected column count ({column_count})")
+                        self.logger.debug(f"Successfully generated headers matching expected column count ({column_count})")
                         return generated_headers
                     else:
                         self.logger.warning(
@@ -1602,7 +1602,7 @@ class ExcelParser:
 
                         # If we have retries left, add reflection message for count correction
                         if attempt < MAX_HEADER_COUNT_RETRIES:
-                            self.logger.info("Adding reflection message to correct header count")
+                            self.logger.debug("Adding reflection message to correct header count")
 
                             # Convert messages to list if not already
                             messages_list = list(messages)
@@ -1666,7 +1666,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
         Returns:
             List of concatenated header strings
         """
-        self.logger.info(f"Using simple concatenation for {len(multirow_headers)} header rows")
+        self.logger.debug(f"Using simple concatenation for {len(multirow_headers)} header rows")
         consolidated = []
 
         for col_idx in range(column_count):
@@ -1707,7 +1707,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
         Note: Header detection and generation is now handled in find_tables() method,
         so this method simply returns the tables with properly detected/generated headers.
         """
-        self.logger.info(f"Getting tables in sheet: {sheet_name}")
+        self.logger.debug(f"Getting tables in sheet: {sheet_name}")
         try:
             if not self.workbook:
                 raise DocumentProcessingError(
@@ -1723,7 +1723,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
             # find_tables now handles header detection/generation internally
             tables = await self.find_tables(sheet, llm)
 
-            self.logger.info(f"Retrieved {len(tables)} tables from sheet: {sheet_name}")
+            self.logger.debug(f"Retrieved {len(tables)} tables from sheet: {sheet_name}")
             return tables
 
         except Exception as e:
@@ -1838,7 +1838,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
         text for that row alone (a short batch is split and retried first), never another row's
         description.
         """
-        self.logger.info(f"Converting {len(rows)} rows to natural language text")
+        self.logger.debug(f"Converting {len(rows)} rows to natural language text")
         try:
             # A batch of wide rows is a lot of cells: build the dicts row by row and hand the event
             # loop back between rows. (The prompt guard that follows is a synchronous context manager
@@ -1867,7 +1867,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                 # The output budget's refusal ends the load; it is not a model failure.
                 propagate=(ParseError,),
             )
-            self.logger.info(f"Generated natural language descriptions for {len(descriptions)} rows")
+            self.logger.debug(f"Generated natural language descriptions for {len(descriptions)} rows")
             return descriptions
         except Exception as e:
             self.logger.debug(f"Error converting rows to natural language text: {e}")
@@ -2070,7 +2070,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
 
         Mirrors the CSV blocks structure, but nests tables under sheet groups.
         """
-        self.logger.info("Building blocks from workbook")
+        self.logger.debug("Building blocks from workbook")
         blocks: list[Block] = []
         block_groups: list[BlockGroup] = []
 
@@ -2079,7 +2079,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
 
         # Iterate sheets and build hierarchy
         assert self.workbook is not None, "Workbook must be loaded before calling get_blocks_from_workbook"
-        self.logger.info(f"Processing {len(self.workbook.sheetnames)} sheets: {self.workbook.sheetnames}")
+        self.logger.debug(f"Processing {len(self.workbook.sheetnames)} sheets: {self.workbook.sheetnames}")
         for sheet_idx, sheet_name in enumerate(self.workbook.sheetnames, 1):
             self.logger.debug(f"Processing sheet {sheet_idx}/{len(self.workbook.sheetnames)}: {sheet_name}")
             sheet_result = await self.process_sheet_with_summaries(llm, sheet_name, cumulative_row_count)

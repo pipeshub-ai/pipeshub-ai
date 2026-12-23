@@ -469,7 +469,7 @@ class CSVParser:
             if total > len(row_indices):
                 block_groups[tg_idx].data[ROW_CAP_KEY] = row_cap_entry(table_idx, len(row_indices), total)
 
-        logger.info(
+        logger.debug(
             "Lightweight CSV parsing complete: %d blocks, %d block groups (max_rows=%d)",
             len(blocks),
             len(block_groups),
@@ -638,7 +638,7 @@ class CSVParser:
         Returns:
             List of concatenated header strings
         """
-        logger.info(f"Concatenating {len(multirow_headers)} header rows")
+        logger.debug(f"Concatenating {len(multirow_headers)} header rows")
         consolidated = []
 
         for col_idx in range(column_count):
