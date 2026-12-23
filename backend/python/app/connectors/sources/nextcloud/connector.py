@@ -85,7 +85,10 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import Permission
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    in_connector_trash,
+)
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.nextcloud.nextcloud import (
     NextcloudClient,
@@ -939,14 +942,15 @@ class NextcloudConnector(BaseConnector):
                 )
 
             # Detect changes
-            is_new = existing_record is None
+            # An item back from Nextcloud's trash is written as new: only that write takes its record out of ours.
+            is_new = existing_record is None or in_connector_trash(existing_record)
             is_updated = False
             metadata_changed = False
             content_changed = False
 
             old_parent_id = existing_record.parent_external_record_id if existing_record else None
 
-            if existing_record:
+            if not is_new:
                 if existing_record.record_name != display_name:
                     metadata_changed = True
                     is_updated = True
@@ -986,7 +990,7 @@ class NextcloudConnector(BaseConnector):
                             )
 
             # A move keeps the etag; it is saved in place (see _handle_record_updates), not re-indexed.
-            if existing_record and old_parent_id != parent_external_record_id:
+            if not is_new and old_parent_id != parent_external_record_id:
                 metadata_changed = True
                 is_updated = True
                 self.logger.info(
@@ -1971,7 +1975,8 @@ class NextcloudConnector(BaseConnector):
             elif found:
                 path = "/" + path_inside_user_home(href, user_id)
                 modified_paths.add(path)
-                if await self.data_entities_processor.get_record_by_external_id(self.connector_id, file_id) is None:
+                stored = await self.data_entities_processor.get_record_by_external_id(self.connector_id, file_id)
+                if stored is None or in_connector_trash(stored):
                     with_contents.add(path)
                 self.logger.info(f"🤝 Share change: {path} (ID: {file_id}) is in the drive")
             else:
@@ -2584,7 +2589,7 @@ class NextcloudConnector(BaseConnector):
                 existing = await self.data_entities_processor.get_record_by_external_id(
                     self.connector_id, entry['file_id']
                 )
-                if existing is None:
+                if existing is None or in_connector_trash(existing):
                     update = await self._process_nextcloud_entry(
                         entry=entry,
                         user_id=user_id,

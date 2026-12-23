@@ -91,7 +91,10 @@ from app.modules.parsers.code_parser.path_policy import (
     PathPolicy,
     exclude_meaning_stale,
 )
-from app.services.graph_db.common.record_visibility import is_live_record
+from app.services.graph_db.common.record_visibility import (
+    in_connector_trash,
+    is_live_record,
+)
 from app.utils.error_class import log_skipped_part
 from app.utils.user_errors import unsupported_file_type
 
@@ -2672,7 +2675,8 @@ class ReposSync:
         stored = await self._stored_by_external_ids([_code_tree_web_path(project_path, p) for p in ordered])
         for prefix in ordered:
             web_path = _code_tree_web_path(project_path, prefix)
-            if web_path in stored:
+            # One emptied earlier is in the trash (_cleanup_emptied_folders); it holds a file again, so it comes back.
+            if web_path in stored and not in_connector_trash(stored[web_path]):
                 continue
             parent_prefix = prefix.rpartition("/")[0] if "/" in prefix else None
             tree_record = self._build_folder_record(

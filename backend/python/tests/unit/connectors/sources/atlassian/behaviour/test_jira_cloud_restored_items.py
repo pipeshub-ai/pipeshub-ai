@@ -1,0 +1,92 @@
+"""An issue comes back from our trash when its Jira project returns to the sync.
+
+A project that is archived, or hidden from the connector's account, is removed with its issues; one that returns is read
+in full. The connector, its client and the entities processor are real; Jira is the stub the sync tests use, and our
+store keeps what a sync deletes in the trash (``tests/support/trash_store.py``).
+"""
+
+from __future__ import annotations
+
+import pytest
+from atlassian_behaviour_fakes import AtlassianApiStub, json_response
+from test_jira_cloud_sync_behaviour import (  # noqa: F401 - api: the fixture, used by name
+    CONNECTOR_ID,
+    JIRA,
+    IssueSearch,
+    api,
+    issue,
+    project,
+    ready_connector,
+)
+
+from app.config.constants.arangodb import AccessRule
+from tests.support.trash_store import LIVE, TRASH, RestoredItemContract, TrashWorld
+
+WRITTEN = "2024-05-01T10:00:00.000+0000"
+LEVELS = f"{JIRA}/project/ENG/issuesecuritylevelscheme"
+
+
+class _Jira:
+    """The projects ENG, with the issue 1, and OPS. Jira stops listing ENG, then lists it again."""
+
+    item = "1"
+    version_step = 0
+
+    def __init__(self, stub: AtlassianApiStub) -> None:
+        self.stub = stub
+        self.trash = TrashWorld(CONNECTOR_ID)
+        self.projects = {"ENG": "10000", "OPS": "10001"}
+        search = IssueSearch()
+        search.add("ENG", None, {"issues": [issue(1, WRITTEN)]})
+        stub.on("POST", f"{JIRA}/search/jql", search)
+        no_scheme = json_response({"errorMessages": ["Security level for project does not exist."]}, status=404)
+        for key in self.projects:
+            stub.on("GET", f"{JIRA}/project/{key}/issuesecuritylevelscheme", no_scheme)
+        stub.on("GET", f"{JIRA}/project/10000", json_response({"errorMessages": ["No project could be found"]}, status=404))
+        self.connector = None
+
+    async def sync(self) -> None:
+        if self.connector is None:
+            self.connector, _ = await ready_connector(self.trash.processor, self.trash.provider)
+        listed = [project(key, project_id) for key, project_id in self.projects.items()]
+        await self.trash.processor.on_new_record_groups(listed)
+        await self.connector._remove_projects_no_longer_synced(set(self.projects.values()))
+        await self.connector._sync_all_project_issues(listed, [], None)
+
+    def delete(self) -> None:
+        del self.projects["ENG"]
+
+    def restore(self) -> None:
+        self.projects["ENG"] = "10000"
+
+
+@pytest.fixture
+def source(api: AtlassianApiStub) -> _Jira:  # noqa: F811
+    return _Jira(api)
+
+
+class TestJiraCloud(RestoredItemContract):
+    async def test_an_issue_whose_level_cannot_be_read_comes_back_to_nobody(self, source: _Jira) -> None:
+        """A live issue keeps its grants while its level is unread, until the next sync asks again. Nothing followed
+        the grants of one in the trash, so it does not come back with them."""
+        await self.deleted_at_the_source(source)
+        source.trash.grant("1", self.REVOKED)
+
+        source.stub.on("GET", LEVELS, json_response({"errorMessages": ["Service Unavailable"]}, status=503))
+        source.restore()
+        await source.sync()
+
+        assert source.trash.where("1") == LIVE
+        assert source.trash.readers("1") == set()
+        assert source.trash.row("1")["accessRule"] == AccessRule.RESTRICTED.value
+
+    async def test_a_pass_over_the_access_of_stored_issues_does_not_bring_it_back(self, source: _Jira) -> None:
+        """That pass applies no date filter, so what it finds may be left out of the sync."""
+        await self.deleted_at_the_source(source)
+
+        async for records, _more, _last in source.connector._fetch_issues_batched(
+            "ENG", "10000", [], None, None, is_new_project=True, stored_only=True,
+        ):
+            await source.connector._process_new_records(records, "ENG", {"new_count": 0, "updated_count": 0})
+
+        assert source.trash.where("1") == TRASH

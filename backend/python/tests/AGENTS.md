@@ -35,11 +35,12 @@ flowchart LR
 | `support/descriptors.py` | `open_under(folder)`: this process's open descriptors under one folder, for a no-leak check (the whole process's count moves with other tests' threads) |
 | `support/page_ocr_model.py`, `support/page_ocr_fixtures.py` | A configured multimodal model whose answer per page a test chooses (`ai_config`, `fake_vlm`), and the PDFs with pages without a text layer that the page OCR tests and the cost job use |
 | `support/knowledge_fetch.py` | The knowledge-graph fetch suites' shared setup: stored records, a stand-in context (Cloud or cpu), the fetch run end to end, and readers of what it showed |
+| `support/trash_store.py` | A graph store that keeps trashed records, under the real entities processor, and `RestoredItemContract`: what a connector does with an item deleted and then restored at the source. A connector suite whose fake deletes for good cannot see an item left in the trash |
 | `support/` (the rest) | Shared fakes and worlds: graph, vector, Redis, Kafka, config, LLM server, storage |
 | `hang_dump.py` | Keeps the `faulthandler_timeout` stack dump armed through a failed test's teardown |
 | `unit/core/test_org_context_guards.py`, `org_context_baseline.json` | Per-file ratchet over all of `app/`: direct org reads and bare `create_task` |
 | `unit/schema/` | Schema parity and no-new-field checks across the graph backends |
-| `unit/test_sys_modules_guard.py`, `unit/test_log_capture_support.py`, `unit/test_fresh_module.py`, `unit/test_descriptors_support.py`, `unit/test_knowledge_fetch_support.py`, `unit/test_page_ocr_model_support.py`, `unit/modules/parsers/test_page_ocr_fixtures.py` | Tests of the helpers above |
+| `unit/test_sys_modules_guard.py`, `unit/test_log_capture_support.py`, `unit/test_fresh_module.py`, `unit/test_descriptors_support.py`, `unit/test_trash_store_support.py`, `unit/test_knowledge_fetch_support.py`, `unit/test_page_ocr_model_support.py`, `unit/modules/parsers/test_page_ocr_fixtures.py` | Tests of the helpers above |
 | `integration/` | Real services; each folder's tests skip when their service is missing |
 | `worldgen/` | The synthetic world generator: one org's seeded world built through the write paths, with a manifest of oracle facts (`python -m tests.worldgen`, its `README.md`) |
 | `permissions/`, `perf/`, `evals/` | Permission conformance (`permission-conformance.yml`), benchmarks (`perf-*.yml`), answer-quality evals (`evals/README.md`) |

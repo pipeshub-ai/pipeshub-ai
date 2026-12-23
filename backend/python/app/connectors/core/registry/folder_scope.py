@@ -25,7 +25,10 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     name_passes_filter,
 )
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    in_connector_trash,
+)
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.path_glob import name_regex
 
@@ -701,8 +704,7 @@ async def _records_in(
     """This connector's records in ``container_name`` with their paths, a page at a time.
 
     Record ids are ``<container>/<path>``. Trashed records are included: a removal
-    scan must still delete one the source no longer has, and a listed object whose
-    record is in the trash is a known object, not an unrecorded one.
+    scan must still delete one the source no longer has.
     """
     prefix = f"{container_name}/"
     after_key = None
@@ -724,10 +726,16 @@ async def recorded_ids(
     connector_id: str,
     container_name: str,
 ) -> set[str]:
-    """The ids of this connector's records in ``container_name``, read before a listing."""
+    """The ids of this connector's records in ``container_name``, read before a listing.
+
+    One the connector itself put in the trash is left out: an object listed again, its time
+    unchanged, is then processed as one with no record, which restores it. One a person
+    deleted is a known object, so it is not processed again on every sync.
+    """
     return {
         record.external_record_id
         async for record, _ in _records_in(data_entities_processor, connector_id, container_name)
+        if not in_connector_trash(record)
     }
 
 
@@ -738,12 +746,13 @@ async def recorded_record_ids(
 ) -> dict[str, str]:
     """External id -> record id of this connector's records in ``container_name``, read before a listing.
 
-    Kept for the removal pass too (``remove_recorded_not_listed``), so a sync reads the container's
-    records once instead of before and again after the listing.
+    Leaves out what ``recorded_ids`` does. Kept for the removal pass too (``remove_recorded_not_listed``), so a
+    sync reads the container's records once instead of before and again after the listing.
     """
     return {
         record.external_record_id: record.id
         async for record, _ in _records_in(data_entities_processor, connector_id, container_name)
+        if not in_connector_trash(record)
     }
 
 

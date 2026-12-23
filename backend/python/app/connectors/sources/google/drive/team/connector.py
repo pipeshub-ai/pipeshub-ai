@@ -201,7 +201,7 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import RecordVisibility, in_connector_trash
 from app.sources.client.google.google import GoogleClient
 from app.sources.client.utils.utils import merge_scopes
 from app.sources.external.google.admin.admin import GoogleAdminDataSource
@@ -4152,14 +4152,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             )
 
             # Detect changes
-            is_new = existing_record is None
+            is_new = existing_record is None or in_connector_trash(existing_record)
             is_updated = False
             metadata_changed = False
             content_changed = False
             permissions_changed = False
             parent_changed = False
 
-            if existing_record:
+            if not is_new:
 
                 if existing_record.record_name != metadata.get("name", "Untitled"):
                     metadata_changed = True
@@ -4249,7 +4249,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 is_updated = True
                 metadata_changed = True
 
-            if existing_record and not content_changed:
+            if not is_new and not content_changed:
                 self.logger.debug(f"No content change for file {file_record.record_name} setting indexing status as prev value")
                 file_record.parsing_status = existing_record.parsing_status
                 file_record.indexing_status = existing_record.indexing_status
@@ -4342,6 +4342,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         shared_with_me_record_group_ids.append(group_id)
 
             file_record.shared_with_me_record_group_ids = shared_with_me_record_group_ids
+
+            if is_new:
+                # A file back from Drive's trash too, whatever changed: only the write of a new record takes it out of
+                # ours, and it stores the grants given here alone, even when this user could not read the whole list.
+                is_updated = False
 
             return RecordUpdate(
                 record=file_record,

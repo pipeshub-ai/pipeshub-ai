@@ -200,7 +200,10 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission
 from app.modules.record_index.stores import ConfigCatalogStore
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    in_connector_trash,
+)
 from app.services.notification.types import (
     NotificationOutcome,
     NotificationSeverity,
@@ -5267,11 +5270,14 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             external_record_id=issue_id,
         )
 
-        if stored_only and (existing_record is None or existing_record.is_placeholder):
+        # One that went to the trash with its project is not stored: read again now that the project is back, it is
+        # written as new, with the grants read here. An access pass leaves it, as no filter applies there.
+        is_new = existing_record is None or in_connector_trash(existing_record)
+
+        if stored_only and (is_new or existing_record.is_placeholder):
             return records, delete_ids, True
 
         record_id = existing_record.id if existing_record else str(uuid4())
-        is_new = existing_record is None
 
         # A placeholder is a stub created by _handle_parent_record when a child arrives
         # before its parent, or refreshed by the sweep. Promoting one to a real record is
