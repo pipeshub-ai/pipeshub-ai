@@ -705,8 +705,12 @@ secure_secret_key() { # args: hardened(true|false); reads and may set SECRET_KEY
   fi
   warn "SECRET_KEY in $ENV_FILE $weak. Generating a new random key; the old one is kept as SECRET_KEY_PREVIOUS so"
   warn "everything stored under it still opens. Once PipesHub is up, move your data to the new key:"
-  warn "  docker compose exec pipeshub-ai node dist/modules/agent-harness/ops/rotate-secret-key-cli.js rotate"
-  warn "  docker compose exec pipeshub-ai node dist/modules/agent-harness/ops/rotate-secret-key-cli.js retire"
+  # an install without the repository has no scripts/, and no compose files but docker-compose.yml
+  local step compose="docker compose"
+  [[ ! -f scripts/pipeshub-compose.sh ]] || compose="scripts/pipeshub-compose.sh"
+  for step in rotate retire; do   # single quotes: the container's shell expands $MONGO_URI (unused with every store on PostgreSQL)
+    warn "  ${compose} exec -w /app/backend pipeshub-ai sh -c 'node dist/modules/agent-harness/ops/rotate-secret-key-cli.js ${step} --mongo-uri \"\$MONGO_URI\" --db \"\$MONGO_DB_NAME\"'"
+  done
   warn "then remove SECRET_KEY_PREVIOUS from $ENV_FILE and run ./install.sh again."
   SECRET_KEY_PREVIOUS="$SECRET_KEY"
   SECRET_KEY="$(gen_secret 32)"
