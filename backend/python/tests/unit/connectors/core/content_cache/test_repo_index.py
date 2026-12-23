@@ -113,6 +113,14 @@ def test_held_one_per_sha_chunks_and_sizes(index: RepoIndex) -> None:
     assert [(h.sha, h.chunk) for h in index.held()] == [(A, 3), (B, None)]
 
 
+def test_sizes_are_looked_up_by_sha_and_one_that_was_not_measured_is_left_out(index: RepoIndex) -> None:
+    shas = [f"{i:040x}" for i in range(1200)]  # more than one query holds
+    index.set_sizes((sha, i) for i, sha in enumerate(shas) if i != 700)
+    found = index.sizes(shas)
+    assert len(found) == 1199 and shas[700] not in found
+    assert found[shas[0]] == 0 and found[shas[1199]] == 1199, "an empty file has a size: 0 is not 'unknown'"
+
+
 def test_prune_set_pages_over_batch_boundary(index: RepoIndex) -> None:
     index.add_stored([row(b"%06d" % i, A) for i in range(12000)])
     index.add_kept([KeptEntry(b"%06d" % i, A, 0o100644) for i in range(0, 12000, 2)])
