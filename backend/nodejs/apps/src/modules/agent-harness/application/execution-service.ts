@@ -1723,7 +1723,11 @@ export class ExecutionService {
         continue;
       }
       const own = await this.runEvents(orgId, child);
-      children.push(await this.sourcesReadOf(orgId, own, child, depth + 1));
+      children.push(
+        (await this.sourcesReadOf(orgId, own, child, depth + 1)) ??
+          readNothingOf(own, child) ??
+          null,
+      );
     }
     return sourcesReadOfRun(events, runId, children);
   }

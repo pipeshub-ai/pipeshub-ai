@@ -85,7 +85,7 @@ type RunEvent = Pick<JournalEvent, 'type' | 'runId' | 'data'>;
 
 /**
  * What `runId`'s own tool calls read, from its journal; `children` are its child runs' (`sourcesReadOfRun` each, or
- * undefined for a child that could not be read). Undefined when the run read no record.
+ * null for a child that can't say what it read). Undefined when the run read no record.
  */
 export function sourcesReadOfRun(
   events: readonly RunEvent[],
