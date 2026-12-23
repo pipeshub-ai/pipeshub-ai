@@ -6929,7 +6929,7 @@ const withDeletedMarked = <M extends object>(
 /**
  * Another person's row names none of their runs (a reader follows no run of anyone else's) and holds none of the
  * people they filtered by: those are the asker's alone (`appliedFiltersFor`). The viewer's own row stays, with each
- * source it was asked with that is among `deleted` marked so: the composer does not put it back.
+ * source it was asked with that is among `deleted` marked so: the composer shows it as one that can't be opened, or leaves it out.
  */
 const othersWithoutRunIds = <M extends object>(
   view: M,

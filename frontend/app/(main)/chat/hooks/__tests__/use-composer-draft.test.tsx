@@ -476,6 +476,57 @@ describe('useComposerDraft — a message that was just sent', () => {
     expect(loadDraft(KEY_A)).toBe('refused message');
   });
 
+  describe('and the reader opened another conversation meanwhile', () => {
+    const sendFrom = (text: string) => {
+      type(text);
+      let from: ReturnType<NonNullable<typeof controls>['markSent']> | undefined;
+      act(() => {
+        from = controls?.markSent();
+      });
+      type('');
+      return from;
+    };
+    const refuse = (text: string, from: ReturnType<typeof sendFrom>) => {
+      let here: boolean | undefined;
+      act(() => {
+        here = controls?.unmarkSent(text, from);
+      });
+      return here;
+    };
+
+    it('files the text under the conversation it was asked in, before what was typed there since', () => {
+      saveDraft(KEY_B, 'draft of B');
+      const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      const from = sendFrom('refused message');
+      type('typed since');
+      rerender(<Harness draftKey={KEY_B} slotId="s2" />);
+
+      expect(refuse('refused message', from)).toBe(false);
+      wait(DRAFT_SAVE_DEBOUNCE_MS + 10);
+      expect(box().value).toBe('draft of B');
+      expect(loadDraft(KEY_B)).toBe('draft of B');
+      rerender(<Harness draftKey={KEY_A} slotId="s1" />);
+      expect(box().value).toBe('refused message\ntyped since');
+    });
+
+    it('follows a new chat that only got its id', () => {
+      const { rerender } = render(<Harness draftKey={KEY_NEW} slotId="s1" />);
+      const from = sendFrom('refused message');
+      rerender(<Harness draftKey={KEY_A} slotId="s1" />);
+      expect(refuse('refused message', from)).toBe(true);
+      expect(loadDraft(KEY_A)).toBe('refused message');
+    });
+
+    it('keeps nothing once somebody else is signed in', () => {
+      const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      const from = sendFrom('refused message');
+      rerender(<Harness draftKey="pipeshub-chat-draft:u2:-:conv-a" slotId="s1" userId="u2" />);
+      expect(refuse('refused message', from)).toBe(false);
+      expect(box().value).toBe('');
+      expect(window.localStorage.length).toBe(0);
+    });
+  });
+
   it('does not restore a draft for text that is not the reader\u2019s own', () => {
     const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
     rerender(<Harness draftKey={KEY_A} slotId="s1" paused />);

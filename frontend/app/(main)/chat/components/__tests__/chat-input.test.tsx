@@ -210,6 +210,7 @@ import { applyConversationModelInfoToStore } from '@/chat/utils/apply-conversati
 import { useCommandStore } from '@/lib/store/command-store';
 import { toast, useToastStore } from '@/lib/store/toast-store';
 import { sayNothingOpen } from '@/chat/utils/open-scope';
+import { restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
 import { useCommandCatalog } from '@/chat/commands';
 import { useWorkspaceHeads } from '@/chat/builtin-results';
 import { chatSlots, useAuthStore } from '@/config';
@@ -2078,6 +2079,17 @@ describe('ChatInput — @ in agent and project chats', () => {
     expect(screen.queryByTestId('nothing-open')).toBeNull();
     act(() => sayNothingOpen('picked'));
     expect(toasts()).toBe(before + 1);
+  });
+
+  it('a source deleted since shows as a chip without its name, and can be removed', () => {
+    const gone = { id: 'gone', name: 'Old handbook', nodeType: 'app', connector: 'KB', deleted: true };
+    restoreAppliedFilters({ apps: [gone], kb: [] }, false);
+    renderInput();
+    expect(screen.getByTestId('nothing-open')).toBeTruthy();
+    expect(screen.queryByText('Old handbook')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: "Remove A source you can't open" }));
+    expect(useChatStore.getState().settings.filters.apps).toEqual([]);
+    expect(screen.queryByTestId('nothing-open')).toBeNull();
   });
 
   it('names no chip outside a project chat, and sends every chip', () => {

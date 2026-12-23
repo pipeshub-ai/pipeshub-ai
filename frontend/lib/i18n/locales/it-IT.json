@@ -2039,6 +2039,7 @@
     "mentionYourApps": "Le tue app",
     "mentionCollections": "Raccolte",
     "sourceUnavailable": "Una fonte che non puoi aprire",
+    "notSentChatChanged": "La tua domanda non è stata inviata perché nel frattempo la chat è cambiata. Torna a quella chat e chiedi di nuovo.",
     "nothingOpen": {
       "picked": "Non puoi aprire nessuna delle fonti a cui è limitata questa chat. Scegli altre fonti oppure rimuovi queste per chiedere in tutto ciò che puoi aprire.",
       "question": "Non puoi aprire nessuna delle fonti in cui è stata posta questa domanda. Scegli altre fonti, poi chiedi di nuovo."

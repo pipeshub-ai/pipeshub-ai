@@ -25,6 +25,12 @@ export function isPlainChat(
   return !agentId && !slot?.threadAgentId && !slot?.projectId && !state.projectScope && !state.activeProjectId;
 }
 
+/** Which chat is open, a new one of the assistant's, an agent's or a project's too: to tell, after a wait, if it still is. */
+export const openChatNow = (): string => {
+  const { activeSlotId, activeProjectId } = useChatStore.getState();
+  return [activeSlotId, activeProjectId, agentInAddress()].join('|');
+};
+
 /** A selection without the sources a lookup said the person can't open. The same object when all can be. */
 export const withoutClosedSources = <T extends Lists>(filters: T, meta: MetaCache): T =>
   openSources(filters, (id) => isHiddenSource(id) || meta[id]?.unavailable === true);

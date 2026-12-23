@@ -2057,15 +2057,15 @@ export function ChatInput({
       };
       // The text leaves the box before the send: the page may swap this composer for another while it is in flight.
       const sentText = message;
-      draft.markSent();
+      const sentFrom = draft.markSent();
       const text = stripMentionPads(resolved.text, inBox);
       const question = quotedExcerpt ? formatQuotedSelection(quotedExcerpt, text) : text;
       const files = refs.length > 0 ? refs : undefined;
       const nodes = sent.length > 0 ? sent : undefined;
       setMessage('');
       const putBack = () => {
-        setMessage((current) => (current === '' ? sentText : current));
-        draft.unmarkSent(sentText);
+        const quote = { excerpt: quotedExcerpt, truncated: quotedExcerptTruncated };
+        if (draft.unmarkSent(sentText, sentFrom, quote)) setMessage((current) => (current === '' ? sentText : current));
       };
       // A fourth argument only when there is something extra, so a caller sees the usual three-argument call.
       const sending = resolved.extra ? onSend(question, files, nodes, resolved.extra) : onSend(question, files, nodes);

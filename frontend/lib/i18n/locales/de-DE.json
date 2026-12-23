@@ -1990,6 +1990,7 @@
     "mentionYourApps": "Ihre Apps",
     "mentionCollections": "Sammlungen",
     "sourceUnavailable": "Eine Quelle, die du nicht öffnen kannst",
+    "notSentChatChanged": "Deine Frage wurde nicht gesendet, weil sich der Chat inzwischen geändert hat. Geh zu diesem Chat zurück und frag noch einmal.",
     "nothingOpen": {
       "picked": "Du kannst keine der Quellen öffnen, auf die dieser Chat beschränkt ist. Wähle andere Quellen aus oder entferne diese, um in allem zu fragen, was du öffnen kannst.",
       "question": "Du kannst keine der Quellen öffnen, in denen diese Frage gestellt wurde. Wähle andere Quellen aus und frag dann noch einmal."

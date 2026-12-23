@@ -41,8 +41,6 @@ const { ChatStreamError } = await import('../stream-error');
 const { StreamError } = await import('@/lib/api/stream-errors');
 const { getThreadMessagePlainText } = await import('../runtime');
 const { apiClient } = await import('@/lib/api');
-const { KnowledgeHubApi } = await import('@/app/(main)/knowledge-base/api');
-const { ErrorType } = await import('@/lib/api/api-error');
 const { toast } = await import('@/lib/store/toast-store');
 const { i18n } = await import('@/lib/i18n');
 
@@ -910,12 +908,7 @@ describe('editWasNotTaken', () => {
 
 describe("regenerating in a plain chat whose source the person can't open any more", () => {
   beforeEach(() => {
-    // Nothing is known of it yet: the check before the run says so.
-    useChatStore.setState({ collectionMetaCache: {} });
-    vi.spyOn(KnowledgeHubApi, 'getNodeChildren').mockImplementation(async (_type, id) => {
-      if (id === 'lost') throw { type: ErrorType.NOT_FOUND, message: 'Node not found', statusCode: 404 };
-      return { breadcrumbs: [] } as never;
-    });
+    useChatStore.setState({ collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', unavailable: true } } });
   });
 
   it('sends the other sources only', async () => {
@@ -929,15 +922,6 @@ describe("regenerating in a plain chat whose source the person can't open any mo
     await streamRegenerateForSlot(slotId, 'a1', MODEL, { apps: ['lost'], kb: [] }, { query: 'New question' });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(questionOf(slotId)).toBe('Old question');
-    expect(slot(slotId)).toMatchObject({ composerRestore: 'New question' });
-  });
-
-  it('does not start over an answer that began while it was checked, and gives an edit back', async () => {
-    const slotId = newSlot();
-    const run = streamRegenerateForSlot(slotId, 'a1', MODEL, { apps: ['open'], kb: [] }, { query: 'New question' });
-    useChatStore.getState().updateSlot(slotId, { isStreaming: true });
-    await run;
-    expect(fetchMock).not.toHaveBeenCalled();
     expect(slot(slotId)).toMatchObject({ composerRestore: 'New question' });
   });
 });

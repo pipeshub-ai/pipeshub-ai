@@ -9,7 +9,7 @@ import { useEffectiveAgentId } from '@/chat/hooks/use-effective-agent-id';
 import { fetchModelsForContext } from '@/chat/utils/fetch-models-for-context';
 import { ChatApi } from '@/chat/api';
 import { sourceChecksDone } from '@/chat/utils/check-sources';
-import { isPlainChat, picksAreClosed, sayNothingOpen } from '@/chat/utils/open-scope';
+import { isPlainChat, openChatNow, picksAreClosed, sayNothingOpen } from '@/chat/utils/open-scope';
 import { runSearch } from '@/chat/utils/run-search';
 import { useComposerPrefill } from '@/chat/commands';
 import type { AttachmentRef } from '@/chat/types';
@@ -131,11 +131,14 @@ export function ChatInputWrapper() {
     // A restored source may still be being checked: the question waits to know which of them can be opened.
     const checks = sourceChecksDone();
     if (checks) {
-      const askedIn = store.activeSlotId;
+      const askedIn = openChatNow();
       await checks;
       store = useChatStore.getState();
-      // Another chat was opened meanwhile: it is not asked there.
-      if (store.activeSlotId !== askedIn) return false;
+      // Another chat was opened meanwhile: it is not asked there, and the composer files it as the first one's draft.
+      if (openChatNow() !== askedIn) {
+        toast.info(i18n.t('chat.notSentChatChanged'));
+        return false;
+      }
     }
     // None of the picked sources can be opened any more: said here, and the question stays in the box.
     const nothingOpen = (): boolean => {

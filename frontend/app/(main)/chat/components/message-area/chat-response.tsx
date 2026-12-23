@@ -107,8 +107,9 @@ import type { ChatResponseLayout, ChatResponseParts } from '../../chat-extension
 import { allProjectSourcesOff, withoutFailedTurn, type MessagePair, type RetryTurn } from './message-pairs';
 import { useCommandStore } from '@/lib/store/command-store';
 import { useChatStore } from '../../store';
+import { toast } from '@/lib/store/toast-store';
 import { checkSources } from '../../utils/check-sources';
-import { isPlainChat, openTurnScope, picksAreClosed, sayNothingOpen } from '../../utils/open-scope';
+import { isPlainChat, openChatNow, openTurnScope, picksAreClosed, sayNothingOpen } from '../../utils/open-scope';
 import { resendScope } from '../../utils/restore-applied-filters';
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
 import { debugLog } from '../../debug-logger';
@@ -479,13 +480,16 @@ export const ChatResponse = React.memo(function ChatResponse({
     let scope = appliedFilters;
     const plain = isPlainChat(useChatStore.getState(), answerSlotId);
     if (plain && scope && hasAnyFilter(scope)) {
-      const openChat = useChatStore.getState().activeSlotId;
+      const openChat = openChatNow();
       setCheckingSources(true);
       await checkSources(scope);
       setCheckingSources(false);
       slot = useChatStore.getState().slots[answerSlotId];
-      // Another chat was opened meanwhile: it is not asked there.
-      if (!slot || slot.isStreaming || useChatStore.getState().activeSlotId !== openChat) return;
+      // Another chat was opened, or another answer started: it is not asked there.
+      if (!slot || slot.isStreaming || openChatNow() !== openChat) {
+        toast.info(t('chat.notSentChatChanged'));
+        return;
+      }
       const open = openTurnScope(scope);
       if (!open) return;
       scope = open;
@@ -520,7 +524,7 @@ export const ChatResponse = React.memo(function ChatResponse({
     else delete request.noSources;
     if (attachments && attachments.length > 0) request.attachments = attachments;
     void streamMessageForSlot(answerSlotId, question, withTurnComposerFilters(request, scope));
-  }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain, checkingSources]);
+  }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain, checkingSources, t]);
   const activeExpandedMessageId = useChatStore((s) =>
     answerSlotId ? s.slots[answerSlotId]?.activeExpandedMessageId ?? null : null
   );
@@ -1121,10 +1125,9 @@ export const ChatResponse = React.memo(function ChatResponse({
     questionPending && !(pendingAskUserQuestion && isAskUserQuestionExpired(pendingAskUserQuestion.payload));
   // Only the newest answer can be redone in its place: an older failed one of the viewer's is asked again as a new message.
   const canAskAgain = !isLastMessage && !columnMode && ext.allowRegenerate && !cannotRun(streamError);
-  const retry = async () => {
-    if (checkingSources) return;
+  const retry = () => {
     const slotId = answerSlotIdNow(scopedSlotId);
-    let slot = slotId ? useChatStore.getState().slots[slotId] : undefined;
+    const slot = slotId ? useChatStore.getState().slots[slotId] : undefined;
     // The newest answer the server stored as stopped or failed is asked again in its place, as Regenerate does: the
     // question shows once, for everyone, and the new answer takes the old one's place. A failure only this tab holds
     // (not stored, or not read back yet) is asked anew.
@@ -1144,19 +1147,9 @@ export const ChatResponse = React.memo(function ChatResponse({
       return;
     }
     // Nothing the question can be asked in: said before its failed copy goes.
-    let state = useChatStore.getState();
+    const state = useChatStore.getState();
     if (slotId && isPlainChat(state, slotId)) {
       if (appliedFilters && hasAnyFilter(appliedFilters)) {
-        const checks = checkSources(appliedFilters);
-        if (checks) {
-          const openChat = state.activeSlotId;
-          setCheckingSources(true);
-          await checks;
-          setCheckingSources(false);
-          state = useChatStore.getState();
-          slot = state.slots[slotId];
-          if (!slot || slot.isStreaming || state.activeSlotId !== openChat) return;
-        }
         if (!openTurnScope(appliedFilters)) return;
       } else if (picksAreClosed(state)) {
         sayNothingOpen('picked');
@@ -1320,6 +1313,7 @@ export const ChatResponse = React.memo(function ChatResponse({
                 message={cutOffNotice ?? answer}
                 onRetry={stepIsNotARetry ? undefined : canRetry ? retry : canAskAgain ? askAgain : undefined}
                 askAgain={!stepIsNotARetry && !canRetry && canAskAgain}
+                retryDisabled={checkingSources}
               />
               {stepIsNotARetry && isLastMessage && !blockedTools && <ErrorNextStep error={streamError} question={question} />}
             </Box>

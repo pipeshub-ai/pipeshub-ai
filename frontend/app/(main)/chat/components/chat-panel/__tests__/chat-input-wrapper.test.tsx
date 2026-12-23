@@ -294,6 +294,25 @@ describe("ChatInputWrapper with a picked source the person can't open any more",
     });
   });
 
+  it.each([
+    ['another chat', () => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-2') })],
+    ["an agent's new chat", () => window.history.replaceState(null, '', '/chat/?agentId=agent-9')],
+  ])('asks nothing in %s opened while it waited, and says so', async (_label, open) => {
+    useChatStore.getState().setMode('search');
+    pick(['open']);
+    checks.running = Promise.resolve().then(open);
+    render(<ChatInputWrapper />);
+
+    try {
+      await expect((captured.props?.onSend as Send)('alpha')).resolves.toBe(false);
+      expect(search).not.toHaveBeenCalled();
+      expect(useToastStore.getState().toasts).toHaveLength(1);
+    } finally {
+      window.history.replaceState(null, '', '/');
+      checks.running = null;
+    }
+  });
+
   it('waits for a check still running before it decides', async () => {
     useChatStore.setState({ collectionMetaCache: {} });
     useChatStore.getState().setMode('search');
