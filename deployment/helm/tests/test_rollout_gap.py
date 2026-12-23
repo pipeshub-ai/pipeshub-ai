@@ -53,6 +53,12 @@ class Judge(unittest.TestCase):
     def test_a_rollout_that_keeps_a_pod_ready_passes(self) -> None:
         self.assertEqual(rollout_gap.judge(series(2, 2, 1, 1, 1, 2, 2, 2, 2, 2), 3)[0], 0)
 
+    def test_a_pass_reports_the_sampled_guarantee_and_its_widest_gap(self) -> None:
+        rows = [row(t, 2) for t in (0, 2, 4, 9, 11, 13, 15, 17, 19, 21)]
+        code, message = rollout_gap.judge(rows, 3)
+        self.assertEqual(code, 0, message)
+        self.assertIn("at every poll, widest poll gap 5 s", message)
+
     def test_no_poll_at_all_is_not_observed_even_with_min_samples_zero(self) -> None:
         code, message = rollout_gap.judge([], 0)
         self.assertEqual(code, 2, message)
@@ -69,6 +75,13 @@ class Judge(unittest.TestCase):
             with self.subTest(t=t):
                 code, message = rollout_gap.judge([{"t": t, "ready": 1, "terminating": 0, "restarts": {}}], 1)
                 self.assertEqual(code, 2, message)
+
+    def test_an_integer_time_too_large_for_a_float_is_malformed_not_a_crash(self) -> None:
+        rows = [row(t, 2) for t in range(0, 20, 2)]
+        rows[5]["t"] = 10 ** 400   # valid JSON; float(t) overflows
+        code, message = rollout_gap.judge(rows, 3)
+        self.assertEqual(code, 2, message)
+        self.assertEqual(rollout_gap.judge([row(1_766_000_000 + t, 2) for t in range(0, 20, 2)], 3)[0], 0)
 
     def test_a_backward_or_nan_poll_gap_is_not_observed(self) -> None:
         rows = [row(t, 2) for t in range(0, 20, 2)]
