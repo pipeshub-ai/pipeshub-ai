@@ -14,7 +14,8 @@ When the settle cap is hit a `{"settle_cap": true}` row is written and `check` s
 `snapshot` records the window start and per-pod restart counts; `window-check` (given the samples file, so pods deleted mid-rollout still count) fails (1) on an Evicted event or
 an OOMKilled container inside that window, and returns 2 when it cannot tell.
 
-`check` exits 0 when the app always had a Ready pod and no app container restarted, 1 for a real finding (a sample with
+`check` exits 0 when every poll saw a Ready app pod and no app container restarted (a sampled guarantee: an outage
+shorter than the widest poll gap, reported in the pass message, is not ruled out), 1 for a real finding (a sample with
 no Ready pod, or a restart, of any pod seen, old ones included), and 2 when the run cannot be trusted: malformed
 input, an errored poll, too few polls, or no Ready pod in the first poll.
 """
@@ -219,7 +220,12 @@ def _valid_poll(row) -> bool:
         return isinstance(v, int) and not isinstance(v, bool) and v >= 0
     t = row.get("t") if isinstance(row, dict) else None
     # A boolean is an int to isinstance, and NaN or infinity would slip past every gap comparison.
-    if not isinstance(t, (int, float)) or isinstance(t, bool) or not math.isfinite(t):
+    if not isinstance(t, (int, float)) or isinstance(t, bool):
+        return False
+    try:
+        if not math.isfinite(t):
+            return False
+    except OverflowError:   # a JSON integer too large for a float
         return False
     if "err" in row:
         return isinstance(row["err"], str)
@@ -260,7 +266,9 @@ def _judge(rows: list, min_samples: int, max_gap: float = DEFAULT_MAX_GAP) -> tu
         return 1, f"{summary}; no Ready app pod from {bad[0]} to {bad[-1]} ({bad[-1] - bad[0]}s+)"
     if restarted:
         return 1, f"{summary}; the app container restarted: {restarted}"
-    return 0, summary
+    widest = max((g for g, _ in gaps), default=0)
+    # A sampled guarantee: every poll saw a Ready pod; an outage shorter than the widest gap could still fall between two.
+    return 0, f"{summary}; a Ready app pod at every poll, widest poll gap {widest:g} s (shorter outages are not ruled out)"
 
 
 def check(path: str, min_samples: int, max_gap: float = DEFAULT_MAX_GAP) -> int:

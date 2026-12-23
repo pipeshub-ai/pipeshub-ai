@@ -53,6 +53,12 @@ class Judge(unittest.TestCase):
     def test_a_rollout_that_keeps_a_pod_ready_passes(self) -> None:
         self.assertEqual(rollout_gap.judge(series(2, 2, 1, 1, 1, 2, 2, 2, 2, 2), 3)[0], 0)
 
+    def test_a_pass_reports_the_sampled_guarantee_and_its_widest_gap(self) -> None:
+        rows = [row(t, 2) for t in (0, 2, 4, 9, 11, 13, 15, 17, 19, 21)]
+        code, message = rollout_gap.judge(rows, 3)
+        self.assertEqual(code, 0, message)
+        self.assertIn("at every poll, widest poll gap 5 s", message)
+
     def test_no_poll_at_all_is_not_observed_even_with_min_samples_zero(self) -> None:
         code, message = rollout_gap.judge([], 0)
         self.assertEqual(code, 2, message)
@@ -69,6 +75,13 @@ class Judge(unittest.TestCase):
             with self.subTest(t=t):
                 code, message = rollout_gap.judge([{"t": t, "ready": 1, "terminating": 0, "restarts": {}}], 1)
                 self.assertEqual(code, 2, message)
+
+    def test_an_integer_time_too_large_for_a_float_is_malformed_not_a_crash(self) -> None:
+        rows = [row(t, 2) for t in range(0, 20, 2)]
+        rows[5]["t"] = 10 ** 400   # valid JSON; float(t) overflows
+        code, message = rollout_gap.judge(rows, 3)
+        self.assertEqual(code, 2, message)
+        self.assertEqual(rollout_gap.judge([row(1_766_000_000 + t, 2) for t in range(0, 20, 2)], 3)[0], 0)
 
     def test_a_backward_or_nan_poll_gap_is_not_observed(self) -> None:
         rows = [row(t, 2) for t in range(0, 20, 2)]
@@ -499,9 +512,10 @@ class SmokeStep(unittest.TestCase):
     def test_the_step_runs_on_two_nodes_with_scaled_down_requests(self) -> None:
         self.assertIn('"$KIND_NODES" -lt 2 ]]; then KIND_NODES=2', self.script)
         scale = self.script.split("ROLLOUT_SCALE_ARGS=(", 1)[1].split("\n)", 1)[0]
-        for part in ("replicaCount=2", "persistence.enabled=false", "requests.cpu=200m",
-                     "rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1"):
+        for part in ("replicaCount=2", "persistence.enabled=false", "requests.cpu=200m"):
             self.assertIn(part, scale)
+        # The chart decides the app's rollout strategy (surge-first); the smoke does not override it.
+        self.assertNotIn("--set rollingUpdate.", scale)
 
     def test_the_free_disk_step_runs_only_on_the_rollout_leg_and_before_kind(self) -> None:
         workflow = yaml.safe_load((HERE.parents[2] / ".github/workflows/helm-chart.yml").read_text())
@@ -544,7 +558,8 @@ class ScaledRenders(unittest.TestCase):
         app = next(d for d in yaml.safe_load_all(out.stdout)
                    if d and d["kind"] == "Deployment" and d["metadata"]["name"] == "ci-pipeshub-ai")
         self.assertEqual(app["spec"]["replicas"], 2)
-        self.assertEqual(app["spec"]["strategy"]["rollingUpdate"], {"maxSurge": 0, "maxUnavailable": 1})
+        # The chart rolls a diskless app surge-first whatever the values ask (pipeshub-ai.appRollout).
+        self.assertEqual(app["spec"]["strategy"]["rollingUpdate"], {"maxSurge": 1, "maxUnavailable": 0})
 
 
 FAKE_HELM = """#!/usr/bin/env bash
@@ -624,7 +639,8 @@ class SmokeBehaviour(unittest.TestCase):
         self.assertEqual(len(upgrades), 2)
         self.assertEqual(len(statuses), 2)
         self.assertGreater(statuses[1], upgrades[1])  # the window is not cut at `helm --wait`
-        self.assertIn("rollingUpdate.maxSurge=0", calls[upgrades[0]])
+        self.assertIn("replicaCount=2", calls[upgrades[0]])
+        self.assertNotIn("rollingUpdate.", calls[upgrades[0]])
         self.assertNotIn("replicaCount", calls[upgrades[1]])
 
     def test_a_second_rollout_status_that_fails_fails_the_step(self) -> None:

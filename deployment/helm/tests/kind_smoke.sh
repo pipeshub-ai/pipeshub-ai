@@ -100,8 +100,8 @@ esac
 ROLLOUT_SCALE_ARGS=(
   --set replicaCount=2 --set persistence.enabled=false
   --set resources.requests.cpu=200m --set sandbox.dind.resources.requests.cpu=100m
-  # At most two app pods: the runner has 16 GB, and this is the path the spread helps (a vacated node).
-  --set rollingUpdate.maxSurge=0 --set rollingUpdate.maxUnavailable=1
+  # No rollingUpdate override: the chart rolls the app surge-first (pipeshub-ai.appRollout), so a rollout runs at most
+  # three app pods (two plus one surge pod) and never fewer than two Ready.
 )
 if [[ "${SMOKE_ROLLOUT:-}" == "1" && "$KIND_NODES" -lt 2 ]]; then KIND_NODES=2; fi
 
