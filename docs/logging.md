@@ -1095,6 +1095,7 @@ is always text-hidden, so an `exc_info` record of it prints each exception as `T
 | `container_search.verification_unavailable` | marks the attempt degraded | `vrid_count` |
 | `search.notice_gate_failed`, `search.demo_setting_failed`, `demo_data.list_failed`, `record_open.demo_setting_failed` | no access notices / excludes no demo connector / opens the record by id (a record route) | the `log_failure` fields |
 | `search.batch_fetch_failed` | fetches the records one by one | `collection` (`files`, `mails`) |
+| `search.record_storage_unavailable` (ERROR) | leaves that record out (storage could not say whether its stored text exists: unknown, not gone) and sets `searchIncomplete` and `searchDegraded` | the `log_failure` fields, `record_id` |
 | `search.diversity_read_failed`, `search.connector_types_unreadable` | keeps the plain result / searches every collection | the `log_failure` fields |
 | `search.location_access_failed`, `search.location_failed` | shows an App-only Location when permitted and available; otherwise omits it | the `log_failure` fields |
 

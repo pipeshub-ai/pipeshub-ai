@@ -18,9 +18,10 @@ from app.modules.retrieval.retrieval_service import (
     ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE,
     DEFAULT_SEARCH_LIMIT,
     PERMISSION_CHECK_UNAVAILABLE_MESSAGE,
+    SEARCH_STORAGE_UNAVAILABLE_MESSAGE,
     RetrievalService,
 )
-from app.modules.transformers.blob_storage import StorageDocumentNotFoundError
+from app.modules.transformers.blob_storage import StorageDocumentNotFoundError, StorageLookupUnavailableError
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.services.vector_db.search_retry import VectorSearchUnavailableError
 from app.utils.chat_helpers import attach_connector_instance_names
@@ -2281,6 +2282,44 @@ class TestSearchWithFilters:
         gone.assert_awaited()
         assert result["status"] == "success"
         assert [sr["content"] for sr in result["searchResults"]] == ["still here"]
+
+    @pytest.mark.asyncio
+    async def test_a_record_whose_storage_cannot_say_is_left_out_and_the_page_says_so(
+        self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Storage could not tell whether one record's stored text exists (its mapping re-read failed after a 404).
+        That record is unknown, not gone: the search still answers with the others, says it may have missed
+        documents, and logs the record at ERROR. It is never silent and never fails the whole search."""
+        mock_graph_provider.get_accessible_virtual_record_ids.return_value = {"vr1": "rec1", "vr2": "rec2"}
+        mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "u@t.com"}
+        mock_graph_provider.get_records_by_record_ids.return_value = [
+            {"_key": f"rec{n}", "virtualRecordId": f"vr{n}", "origin": "UPLOAD", "recordName": f"Doc {n}",
+             "webUrl": "https://example.com/doc", "mimeType": "application/pdf"}
+            for n in (1, 2)
+        ]
+        retrieval_service._execute_parallel_searches = AsyncMock(return_value=[
+            {"score": 0.9, "content": "unknown", "citationType": "vectordb|document",
+             "metadata": {"virtualRecordId": "vr1", "orgId": "o1", "isBlockGroup": True}},
+            {"score": 0.8, "content": "still here", "citationType": "vectordb|document",
+             "metadata": {"virtualRecordId": "vr2", "orgId": "o1", "origin": "UPLOAD", "recordName": "Doc 2",
+                          "recordId": "rec2", "mimeType": "application/pdf"}},
+        ])
+        retrieval_service.logger = logging.getLogger("tests.retrieval.storage")
+        down = AsyncMock(side_effect=StorageLookupUnavailableError("mapping-secret not re-read"))
+        with patch("app.modules.retrieval.retrieval_service.get_record", new=down), \
+                caplog.at_level(logging.DEBUG, logger="tests.retrieval.storage"):
+            result = await retrieval_service.search_with_filters(
+                queries=["test"], user_id="u1", org_id="o1", knowledge_search=True,
+            )
+        down.assert_awaited()
+        assert result["status"] == "success"
+        assert [sr["content"] for sr in result["searchResults"]] == ["still here"]
+        assert result["searchIncomplete"] == SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert result["searchDegraded"] is True
+        lines = [r for r in caplog.records if r.getMessage() == "search.record_storage_unavailable"]
+        assert [r.levelno for r in lines] == [logging.ERROR]
+        assert getattr(lines[0], "record_id", None) == "rec1" or "rec1" in str(lines[0].__dict__)
+        assert_text_free(lines, "mapping-secret")
 
     async def _knowledge_search_over_a_thread(
         self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,

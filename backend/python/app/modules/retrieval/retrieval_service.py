@@ -129,6 +129,7 @@ from app.modules.retrieval.source_diversity import (
 from app.modules.transformers.blob_storage import (
     BlobStorage,
     StorageDocumentNotFoundError,
+    StorageLookupUnavailableError,
 )
 from app.services.graph_db.common.record_filter_spec import PeopleSpec
 from app.services.graph_db.interface.graph_db_provider import (
@@ -527,6 +528,8 @@ class _QueryPlan:
         reasons = self.degraded_reasons - _COMPLETE_DEGRADED_REASONS
         if reasons & _OUT_OF_TIME_REASONS:
             return SEARCH_DEGRADED_MESSAGE
+        if _STORAGE_UNAVAILABLE in reasons:
+            return SEARCH_STORAGE_UNAVAILABLE_MESSAGE
         return SEARCH_PARTIAL_MESSAGE if reasons else None
 
 # User-facing guidance when the graph/permissions yield no searchable corpus
@@ -609,6 +612,12 @@ SEARCH_DEGRADED_MESSAGE = (
 SEARCH_PARTIAL_MESSAGE = (
     "Part of this search could not run in full, so this search may have missed documents."
 )
+# ... or storage could not say whether a matching document's stored text exists (its mapping could not be read), so that document is left out.
+SEARCH_STORAGE_UNAVAILABLE_MESSAGE = (
+    "Some matching documents could not be read just now, so they are left out and this search may have "
+    "missed documents."
+)
+_STORAGE_UNAVAILABLE = "storage_unavailable"
 _OUT_OF_TIME_REASONS = frozenset({"timeout", "admission", "overload"})
 # Flagged but complete: with the bit index off pgvector reads exactly (or the index with a deeper rerank), and misses nothing a full search finds.
 _COMPLETE_DEGRADED_REASONS = frozenset({"quantization"})
@@ -2360,6 +2369,14 @@ class RetrievalService:
                                         # Its stored text is gone (a restored database, a lost file): the other hits still answer.
                                         self.logger.warning("Search left out record %s: its stored content is missing", record_id)
                                         virtual_record_id_to_record[virtual_id] = None
+                                    except StorageLookupUnavailableError as exc:
+                                        # Unknown, not gone: one record's storage outage leaves it out of the page, which says so.
+                                        log_failure(self.logger, "search.record_storage_unavailable", exc, level=logging.ERROR,
+                                                    include_error_text=False, record_id=record_id)
+                                        virtual_record_id_to_record[virtual_id] = None
+                                        plan.degraded = True
+                                        plan.degraded_reasons.add(_STORAGE_UNAVAILABLE)
+                                        degraded_notice.note(_STORAGE_UNAVAILABLE)
                                 if virtual_record_id_to_record[virtual_id] is None:
                                     continue
                                 new_type_results.append(result)
