@@ -508,6 +508,27 @@ const mcpPin = (
 
 const AT_FIRST_USE = 'at_first_use' as const;
 
+/** Every MCP tool's full name starts so (Python `agents/mcp/naming.py`). It says "an MCP tool", never whose. */
+const MCP_TOOL_PREFIX = 'mcp_';
+
+/** The MCP tools a client's tool list names, by full name. */
+export const pickedMcpTools = (
+  tools: readonly string[] | undefined,
+): string[] => (tools ?? []).filter((name) => name.startsWith(MCP_TOOL_PREFIX));
+
+/** The full names two servers granted whole both have: a pick of one does not say which server was meant. */
+const sharedMcpNames = (definition: AgentRunDefinition): Set<string> => {
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const server of definition.mcpServers) {
+    if (server.atFirstUse !== true) continue;
+    for (const { fullName } of server.tools) {
+      (seen.has(fullName) ? shared : seen).add(fullName);
+    }
+  }
+  return shared;
+};
+
 /** Whether a pinned spec carries version-2 pins: a worker that claims it must verify them. */
 export const pinsDescriptors = (spec: RunSpec): boolean =>
   spec.grants.tools.some((grant) => grant.digestVersion !== undefined) ||
@@ -562,11 +583,12 @@ function grantedTools(
     }
   }
   const mcp: PipeshubRunSpecExtension['mcp'] = [];
+  const ambiguous = sharedMcpNames(definition);
   for (const server of definition.mcpServers) {
-    if (server.atFirstUse === true) {
+    if (server.atFirstUse === true && requested === null) {
       // Granted whole (D-LAZY-2): the tools its first listing in the run offers, pinned by the worker then; the run's
-      // tool grants name none of them, and the client's tool list cannot name what nobody has listed yet.
-      if (ID.test(server.instanceId) && requested === null) {
+      // tool grants name none of them. A client's tool list grants no server whole, only the tools it names (below).
+      if (ID.test(server.instanceId)) {
         mcp.push({
           instanceId: server.instanceId,
           manifestDigest: canonicalDigest({
@@ -580,7 +602,7 @@ function grantedTools(
       continue;
     }
     const kept = server.tools
-      .filter((tool) => allowed(tool.fullName))
+      .filter((tool) => allowed(tool.fullName) && !ambiguous.has(tool.fullName))
       .filter((tool) =>
         add(
           toolId('mcp', server.instanceId, tool.name),

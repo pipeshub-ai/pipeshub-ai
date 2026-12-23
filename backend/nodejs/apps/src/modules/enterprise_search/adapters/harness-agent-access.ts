@@ -29,6 +29,7 @@ export class HarnessAgentAccessPolicy implements AgentAccessPolicy {
       query.set('version', String(request.agentVersion));
     }
     if (request.mcpFirstUse === true) query.set('mcpFirstUse', 'true');
+    if (request.mcpNames === true) query.set('mcpNames', 'true');
     const pinned = query.size > 0 ? `?${query.toString()}` : '';
     const response = await new AIServiceCommand({
       uri: `${this.aiBackend()}/api/v1/agent/${encodeURIComponent(request.agentKey)}/run-definition${pinned}`,

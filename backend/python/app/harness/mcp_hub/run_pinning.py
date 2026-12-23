@@ -100,6 +100,22 @@ class LiveMcpPinning:
 LIVE_MCP_PINNING = LiveMcpPinning()
 
 
+async def name_first_use_servers(
+    servers: list[dict[str, Any]], base: ToolDescriptorSource, listing: McpListing
+) -> list[dict[str, Any]]:
+    """The servers granted whole with the tools ``listing`` names, so a client's pick can be matched to a tool of one
+    server; nothing here pins them. One it cannot name is no longer granted whole, and says why."""
+    from app.agents.run_definition import assistant_mcp_servers
+    from app.harness.assembly.descriptor_pins import LiveMcpDescriptors
+
+    whole = [server for server in servers if server.get("atFirstUse")]
+    named = await assistant_mcp_servers(whole, LiveMcpDescriptors(base, listing.live), failures=listing.failures)
+    by_instance = {
+        server["instanceId"]: server if server["tools"] else {**server, "atFirstUse": False} for server in named
+    }
+    return [by_instance.get(server.get("instanceId"), server) for server in servers]
+
+
 async def mcp_run_pinning(org_id: str, config_service: ManifestConfig, *, hub: bool) -> McpRunPinning:
     """The edition's pinning for the org's harness runs where the MCP hub governs them (``hub``); else the live
     listing's."""
@@ -110,4 +126,4 @@ async def mcp_run_pinning(org_id: str, config_service: ManifestConfig, *, hub: b
     return await mcp_tool_admission().run_pinning(org_id, config_service)
 
 
-__all__ = ["LIVE_MCP_PINNING", "LiveMcpPinning", "McpListing", "McpRunPinning", "mcp_run_pinning"]
+__all__ = ["LIVE_MCP_PINNING", "LiveMcpPinning", "McpListing", "McpRunPinning", "mcp_run_pinning", "name_first_use_servers"]

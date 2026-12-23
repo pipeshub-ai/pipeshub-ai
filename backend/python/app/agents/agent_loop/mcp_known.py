@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.agents.agent_loop.connected_sources import source_summary
+from app.agents.agent_loop.mcp_access import MCPAccessResolver
 from app.agents.mcp import tool_cache
 from app.agents.mcp.service import instance_config_from_dict
 
@@ -92,6 +93,12 @@ async def known_servers(context: AgentContext, servers: Iterable[ResolvedMCPServ
     return [await known_server(context, server) for server in servers]
 
 
+async def stored_tool_names(context: AgentContext) -> dict[str, list[str]]:
+    """The tools this sign-in's stored catalog names, per attached server; a server with none stored is absent."""
+    known = await known_servers(context, await MCPAccessResolver.resolve(context))
+    return {server.instance_id: [tool.name for tool in server.tools] for server in known if server.tools}
+
+
 async def remember_listing(
     context: AgentContext, server: ResolvedMCPServer, listed: Iterable[ToolDescriptor], instructions: str | None,
 ) -> None:
@@ -122,4 +129,4 @@ async def remember_listing(
     )
 
 
-__all__ = ["KnownServer", "KnownTool", "known_server", "known_servers", "remember_listing", "template_description"]
+__all__ = ["KnownServer", "KnownTool", "known_server", "known_servers", "remember_listing", "stored_tool_names", "template_description"]

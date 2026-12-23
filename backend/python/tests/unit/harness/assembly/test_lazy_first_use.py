@@ -99,6 +99,19 @@ async def test_fu2_a_search_that_answers_the_server_lists_it_once_and_journals_t
     assert runtime.tools.describe(PRS).tool_id == MCP_PRS  # type: ignore[union-attr]
 
 
+async def test_fu2_a_servers_tools_the_run_was_not_granted_stay_out_after_its_listing(listings: list[str]) -> None:
+    [offered] = w.MCP_TOOLS[w.MCP]
+    other = offered.model_copy(update={"name": "drop_repo", "namespaced_name": "mcp_github_drop_repo"})
+    with patch.dict(w.MCP_TOOLS, {w.MCP: [offered, other]}):
+        runtime = await _build(tool_ids=[JIRA_SEARCH, MCP_PRS], mcp=[w.MCP])
+        found = await runtime.tools.execute(ToolCall(id="c1", name="search_tools", arguments={"query": "github"}), CTX)
+        refused = await runtime.tools.execute(ToolCall(id="c2", name="mcp_github_drop_repo", arguments={"repo": "r"}), CTX)
+    assert listings == [w.MCP]
+    assert set(found.slots[PINS_SLOT][w.MCP]) == {"list_prs"}  # type: ignore[index, arg-type, call-overload]
+    assert "drop_repo" not in str(found.content)
+    assert refused.status == "error"
+
+
 async def test_fu3_a_call_with_no_search_first_lists_the_server_before_it_runs(listings: list[str]) -> None:
     runtime = await _build(tool_ids=[MCP_PRS], mcp=[w.MCP])
     assert runtime.prepare_calls is not None

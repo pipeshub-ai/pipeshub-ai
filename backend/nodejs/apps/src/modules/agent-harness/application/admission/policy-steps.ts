@@ -34,6 +34,7 @@ import {
   ExecutorResolver,
   grantedModel,
   OPAQUE_ID,
+  pickedMcpTools,
 } from '../../domain/run-spec';
 import { OUTPUT_LOCALE_FEATURE } from '../../domain/output-locale';
 import { KEYWORD_SEARCH_BUDGET_FEATURE } from '../../domain/worker-input';
@@ -113,15 +114,31 @@ export const definitionKeyFor = (
     ? ASSISTANT_AGENT_DEFINITION_KEY
     : undefined);
 
+const missesMcpTool = (
+  definition: AgentRunDefinition,
+  requested: readonly string[] | undefined,
+): boolean => {
+  if (requested === undefined) return true;
+  const named = new Set(
+    definition.mcpServers.flatMap((server) =>
+      server.tools.map((tool) => tool.fullName),
+    ),
+  );
+  return pickedMcpTools(requested).some((name) => !named.has(name));
+};
+
 /**
  * MCP servers the system definition names with no tool: the run gets none of them, and the person reads each one, why,
  * and which server to sign in to (a sign-in only they can redo, here) or an admin approves (`not_approved`)
- * (MCPNOTE-1). An older authority sends no reason: the server is still named.
+ * (MCPNOTE-1). An older authority sends no reason: the server is still named. A turn that picked its tools is told
+ * only when one it picked is on no server that answered: a server it did not pick is not missing.
  */
 export const unlistedMcpNotices = (
   definition: AgentRunDefinition,
+  requested?: readonly string[],
 ): McpUnavailableNotice[] =>
-  definition.agentKey === ASSISTANT_AGENT_DEFINITION_KEY
+  definition.agentKey === ASSISTANT_AGENT_DEFINITION_KEY &&
+  missesMcpTool(definition, requested)
     ? definition.mcpServers
         // A server granted whole names its tools at the run's first use of it (D-LAZY-2): nothing to tell yet.
         .filter(
@@ -298,7 +315,10 @@ export class AgentAuthorizer implements PolicyStep {
   private noteUnlistedMcp(context: PolicyContext): void {
     const definition = context.agentDefinition;
     const held = definition === null ? [] : heldMcpNotices(definition);
-    const notices = definition === null ? [] : unlistedMcpNotices(definition);
+    const notices =
+      definition === null
+        ? []
+        : unlistedMcpNotices(definition, context.request.input.tools);
     if (held.length > 0) {
       this.logger?.info(
         'run.mcp_tools_held',
@@ -366,6 +386,12 @@ export class AgentAuthorizer implements PolicyStep {
           ? { agentVersion: request.agentVersion }
           : {}),
         ...(mcpFirstUse ? { mcpFirstUse } : {}),
+        // Only the assistant's servers are granted whole; a saved agent's always name their tools.
+        ...(mcpFirstUse &&
+        agentKey === ASSISTANT_AGENT_DEFINITION_KEY &&
+        pickedMcpTools(request.input.tools).length > 0
+          ? { mcpNames: true }
+          : {}),
       });
     } catch {
       throw new HarnessUnavailableError('Agent access could not be verified');

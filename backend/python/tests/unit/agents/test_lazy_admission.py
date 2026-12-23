@@ -115,3 +115,77 @@ async def test_la5_the_default_chat_for_an_older_worker_is_named_by_its_listing(
     listing.assert_awaited_once()
     [server] = definition["mcpServers"]
     assert "atFirstUse" not in server and [t["name"] for t in server["tools"]] == ["lookup_note"]
+
+
+# ---- a turn that picks MCP tools (``mcpNames``) ----
+
+
+async def _picked(
+    *, stored: dict[str, list[str]], live: dict[str, dict[str, str]] | None = None,
+    failures: tuple[dict[str, Any], ...] = (), servers: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The default chat's definition for a turn that picks MCP tools, and the servers that were listed."""
+    from app.api.routes.agent import get_agent_run_definition
+
+    attached = servers or list(assist._ASSISTANT["mcpServers"])
+    asked: list[str] = []
+
+    async def live_listing(_self: object, context: Any) -> tuple[dict[str, dict[str, str]], frozenset[str]]:  # noqa: ANN401
+        asked.extend(s["instanceId"] for s in context.mcp_servers)
+        context.mcp_tool_load_failures.extend(failures)
+        return dict(live or {}), frozenset(live or {})
+
+    configs = {s["instanceId"]: {"instance": {"_id": s["instanceId"]}, "auth": {}} for s in attached}
+    with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=assist._services()), \
+         patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"_key": "uk1"}), \
+         patch("app.api.routes.agent.get_assistant_agent",
+               AsyncMock(return_value=({**assist._ASSISTANT, "mcpServers": attached}, {}))), \
+         patch("app.api.routes.agent.resolve_web_search", new_callable=AsyncMock, return_value=None), \
+         patch("app.services.featureflag.platform_settings.is_actions_enabled", new_callable=AsyncMock,
+               return_value=True), \
+         patch("app.agents.mcp.service.is_mcp_enabled", new_callable=AsyncMock, return_value=True), \
+         patch("app.api.routes.agent._resolve_mcp_server_configs",
+               AsyncMock(return_value=(configs, attached, [], []))), \
+         patch("app.agents.agent_loop.mcp_known.stored_tool_names", AsyncMock(return_value=stored)), \
+         patch("app.agents.agent_loop.mcp_tool_loader.MCPToolProvider.live_listing", live_listing):
+        response = await get_agent_run_definition(
+            assist._request(assist._SESSION), ASSISTANT_AGENT_KEY, first_use=True, mcp_names=True
+        )
+    return json.loads(response.body)["definition"]["mcpServers"], asked
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_approvals_open")
+async def test_la6_a_pick_is_named_from_the_stored_catalog_and_nothing_is_listed() -> None:
+    from app.agents.mcp.service import mcp_tool_full_name
+
+    [attached] = assist._ASSISTANT["mcpServers"]
+    [server], asked = await _picked(stored={"mcp-1": ["lookup_note", "write_note"]})
+    assert asked == []
+    assert server["atFirstUse"] is True
+    assert [(t["name"], t["fullName"]) for t in server["tools"]] == [
+        (name, mcp_tool_full_name(attached, name)) for name in ("lookup_note", "write_note")
+    ]
+    assert all(t.get("descriptorDigest") is None for t in server["tools"]), "pinned at the run's first use, not here"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_approvals_open")
+async def test_la7_only_a_server_with_nothing_stored_is_listed_for_a_pick() -> None:
+    [first] = assist._ASSISTANT["mcpServers"]
+    second = {**first, "instanceId": "mcp-2", "name": "Docs", "namespace": "docs"}
+    servers, asked = await _picked(
+        stored={"mcp-1": ["lookup_note"]}, live={"mcp-2": {"find": "sha256:" + "a" * 64}}, servers=[first, second],
+    )
+    assert asked == ["mcp-2"]
+    assert {s["instanceId"]: [t["name"] for t in s["tools"]] for s in servers} == {
+        "mcp-1": ["lookup_note"], "mcp-2": ["find"],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_approvals_open")
+async def test_la8_a_server_a_pick_cannot_be_named_on_is_not_granted_whole_and_says_why() -> None:
+    [server], _ = await _picked(stored={}, failures=({"instanceId": "mcp-1", "reason": "unauthorized"},))
+    assert server["tools"] == [] and "atFirstUse" not in server
+    assert server["unavailable"]["reason"] == "sign_in"

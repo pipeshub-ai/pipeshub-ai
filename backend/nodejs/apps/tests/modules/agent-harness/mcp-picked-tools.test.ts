@@ -1,0 +1,160 @@
+/**
+ * A turn of the assistant that picks MCP tools runs with exactly those (ADR-OWD-07 D-LAZY-2): the authority names what
+ * each server granted whole is known to offer, and the pick is matched to those full names, never to a prefix.
+ */
+import 'reflect-metadata';
+import { expect } from 'chai';
+import sinon from 'sinon';
+import { AIServiceCommand } from '../../../src/libs/commands/ai_service/ai.service.command';
+import { HarnessAgentAccessPolicy } from '../../../src/modules/enterprise_search/adapters/harness-agent-access';
+import { AgentAuthorizer } from '../../../src/modules/agent-harness/application/admission/policy-steps';
+import { policyContext, SubmitDurableRun } from '../../../src/modules/agent-harness/application/admission/context';
+import { AgentRunDefinition } from '../../../src/modules/agent-harness/domain/agent-definition';
+import { capabilitySnapshot, LEAST_CAPABILITIES } from '../../../src/modules/agent-harness/domain/capabilities';
+import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
+import { ASSISTANT_AGENT_DEFINITION_KEY } from '../../../src/modules/agent-harness/domain/rollout';
+import { MCP_FIRST_USE_FEATURE, resolveRunSpec } from '../../../src/modules/agent-harness/domain/run-spec';
+import { agentDefinition } from './support/agent-definition';
+
+const DURABLE = capabilitySnapshot({ ...LEAST_CAPABILITIES, 'journal.durable': true }, 1);
+
+const server = (
+  instanceId: string,
+  namespace: string,
+  tools: string[],
+  atFirstUse = true,
+): AgentRunDefinition['mcpServers'][number] => ({
+  instanceId,
+  name: instanceId,
+  typeId: null,
+  tools: tools.map((name) => ({ name, fullName: `mcp_${namespace}_${name}` })),
+  ...(atFirstUse ? { atFirstUse } : {}),
+});
+
+const assistant = (...mcpServers: AgentRunDefinition['mcpServers']): AgentRunDefinition =>
+  agentDefinition({
+    agentKey: ASSISTANT_AGENT_DEFINITION_KEY,
+    definitionVersion: 1,
+    models: [],
+    defaultReasoningEffort: null,
+    skills: [],
+    webSearch: null,
+    mcpServers,
+  });
+
+const input = (tools?: string[]) => ({
+  query: 'q', recordIds: [], filters: {}, attachments: [], model: { chatMode: 'agent' },
+  ...(tools !== undefined ? { tools } : {}),
+});
+
+const granted = (definition: AgentRunDefinition, tools?: string[]) => {
+  const run = {
+    runId: 'run-1', orgId: 'org-1', sessionId: 'ses-1', actorId: 'user-1', userMessageKey: 'm-1',
+    idempotencyKey: 'k-1', payloadHash: 'h', harnessMajor: 2, profile: 'dispatched', status: 'queued',
+    outcome: null, revision: 0, fence: 0, attemptId: null, workerId: null, leaseExpiresAt: null,
+    absoluteDeadlineAt: Date.UTC(2026, 10, 11, 12), checkpoint: null, input: input(tools),
+    createdAt: Date.UTC(2026, 10, 11, 11), updatedAt: Date.UTC(2026, 10, 11, 11),
+    requires: { foldVersion: 1, features: [MCP_FIRST_USE_FEATURE] },
+  } as unknown as HarnessRun;
+  const spec = resolveRunSpec({ run, agentDefinition: definition, via: 'session' }, DURABLE);
+  const ext = spec.extensions?.['x.pipeshub'] as { mcp: Array<{ instanceId: string; tools?: string }> };
+  return {
+    servers: ext.mcp.map(({ instanceId, tools: whole }) => [instanceId, whole ?? 'named']),
+    tools: spec.grants.tools.map((grant) => grant.toolId).filter((id) => id.startsWith('mcp@')),
+  };
+};
+
+describe('a turn that picks MCP tools runs with exactly those', () => {
+  afterEach(() => sinon.restore());
+
+  const both = assistant(server('srv-notes', 'notes', ['find', 'write']), server('srv-docs', 'docs', ['find']));
+
+  it('a picked server is in the run with the picked tool only, and a server nothing was picked of stays out', () => {
+    expect(granted(both, ['mcp_notes_find'])).to.deep.equal({
+      servers: [['srv-notes', 'named']],
+      tools: ['mcp@srv-notes/find'],
+    });
+  });
+
+  it('nothing ticked grants every server whole, as before', () => {
+    expect(granted(both)).to.deep.equal({
+      servers: [['srv-docs', 'at_first_use'], ['srv-notes', 'at_first_use']],
+      tools: [],
+    });
+  });
+
+  it('a list that picks no MCP tool, or one no server is known to offer, grants no server', () => {
+    for (const tools of [[], ['jira.search'], ['mcp_notes_delete'], ['mcp_notes_'], ['mcp_notes']]) {
+      expect(granted(both, tools), JSON.stringify(tools)).to.deep.equal({ servers: [], tools: [] });
+    }
+    expect(granted(assistant(server('srv-notes', 'notes', [])), ['mcp_notes_find'])).to.deep.equal({
+      servers: [],
+      tools: [],
+    });
+  });
+
+  it('servers whose names start alike are told apart', () => {
+    const alike = assistant(server('srv-a', 'a', ['find', 'b_find']), server('srv-ab', 'a_b', ['write', 'read']));
+    expect(granted(alike, ['mcp_a_b_write']).tools).to.deep.equal(['mcp@srv-ab/write']);
+    expect(granted(alike, ['mcp_a_b_find']).tools).to.deep.equal(['mcp@srv-a/b_find']);
+  });
+
+  it('a full name two servers share grants neither: the pick does not say which was meant', () => {
+    const shared = assistant(server('srv-a', 'a', ['b_find', 'read']), server('srv-ab', 'a_b', ['find']));
+    expect(granted(shared, ['mcp_a_b_find', 'mcp_a_read'])).to.deep.equal({
+      servers: [['srv-a', 'named']],
+      tools: ['mcp@srv-a/read'],
+    });
+  });
+
+  const authorize = async (
+    tools: string[] | undefined,
+    { live = true, agentKey, definition = both }: { live?: boolean; agentKey?: string; definition?: AgentRunDefinition } = {},
+  ) => {
+    const asked: Array<Record<string, unknown>> = [];
+    const context = policyContext(
+      {
+        orgId: 'org-1', actorId: 'user-1', idempotencyKey: 'k', deadlineMs: 60_000, authorization: 'Bearer caller',
+        input: input(tools), ...(agentKey !== undefined ? { agentKey } : {}),
+      } as SubmitDurableRun,
+      {},
+    );
+    await new AgentAuthorizer(
+      { authorizeRun: async (r: Record<string, unknown>) => (asked.push(r), definition) } as never,
+      { info: () => undefined } as never,
+      { live: async () => live } as never,
+    ).run(context);
+    return { asked: asked[0]!, notices: context.notices ?? [] };
+  };
+
+  it('the authority names the tools only for an assistant turn that picks one, on a worker that lists at first use', async () => {
+    expect((await authorize(['mcp_notes_find'])).asked['mcpNames']).to.equal(true);
+    expect((await authorize(undefined)).asked).to.not.have.property('mcpNames');
+    expect((await authorize(['jira.search'])).asked).to.not.have.property('mcpNames');
+    expect((await authorize(['mcp_notes_find'], { live: false })).asked).to.not.have.property('mcpNames');
+    expect((await authorize(['mcp_notes_find'], { agentKey: 'agent-1' })).asked).to.not.have.property('mcpNames');
+  });
+
+  it('the adapter asks the authority for the names', async () => {
+    const execute = sinon
+      .stub(AIServiceCommand.prototype, 'execute')
+      .resolves({ statusCode: 200, data: { definition: agentDefinition({ agentKey: 'agent-1' }) }, msg: '' } as never);
+    await new HarnessAgentAccessPolicy(() => 'http://q').authorizeRun({
+      orgId: 'org-1', actorId: 'user-1', agentKey: 'agent-1', authorization: 'Bearer t', mcpFirstUse: true, mcpNames: true,
+    });
+    expect((execute.firstCall.thisValue as unknown as { uri: string }).uri).to.equal(
+      'http://q/api/v1/agent/agent-1/run-definition?mcpFirstUse=true&mcpNames=true',
+    );
+  });
+
+  it('a server that could not be named is told only when a picked tool is on no server that was', async () => {
+    const definition = assistant(server('srv-notes', 'notes', ['find']), {
+      ...server('srv-docs', 'docs', [], false),
+      unavailable: { reason: 'sign_in', signInHere: true },
+    });
+    const told = async (tools: string[]) =>
+      (await authorize(tools, { definition })).notices.map((n) => (typeof n === 'string' ? n : (n as { instance?: string }).instance));
+    expect(await told(['mcp_notes_find'])).to.deep.equal([]);
+    expect(await told(['mcp_docs_find'])).to.deep.equal(['srv-docs']);
+  });
+});

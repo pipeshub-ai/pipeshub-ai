@@ -17,6 +17,11 @@ export interface AgentUseRequest {
    * needs it.
    */
   mcpFirstUse?: boolean;
+  /**
+   * With `mcpFirstUse`: the run's client picked MCP tools by name, so the servers granted whole also name the tools
+   * they are known to offer, for the pick to be matched against. Absent: they name none.
+   */
+  mcpNames?: boolean;
 }
 
 /**
