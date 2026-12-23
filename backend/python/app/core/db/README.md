@@ -5,7 +5,7 @@ unless a feature selects PostgreSQL; the existing stores are untouched.
 
 ```python
 db = KernelDB(DbConfig.from_env("query"))        # PG_CORE_URL, PG_JOBS_URL, PG_POOLER, PG_STRICT
-await db.start()                                 # pools, capability probe, profile epoch
+await db.start()                                 # pools, login check, capability probe, profile epoch
 
 async with db.uow(write=True) as tx:             # one attempt; the org comes from app.core.org_context
     rows = await tx.fetch("/* pipeshub:docs.list */ SELECT id FROM docs WHERE org_id = $1", org_id)
@@ -48,6 +48,11 @@ result = await db.run(fn, write=True)            # re-runs fn on 40001 / 40P01 a
 * **Timeouts by class** (`config.py`): query 5 s, api 15 s, indexing 60 s, jobs 15 min; an `org_limits` hook
   (`KernelDB(cfg, org_limits=async fn(org) -> OrgLimits | None)`, default `app.edition.db_org_limits()`) can only lower them.
 * **Capabilities** (`capabilities.py`, `backend/db/capabilities.yaml`): floors and tested-up-to versions as data.
+* **Login check** (`login_check.py`, `backend/db/lib/login_check.sql`): `start` refuses, whatever `PG_STRICT` says, when the main or
+  the jobs login reaches a role that can read around row security: a superuser, BYPASSRLS, REPLICATION, CREATEROLE, a managed
+  service's administrator group, `pg_read_all_data`/`pg_write_all_data`, the server-file roles, or an owner of a table with row
+  security. The role switch is no boundary (any statement can `RESET ROLE`), so membership counts with or without INHERIT or
+  SET. A runtime connects with a `pipeshub_<service>_login` or `pipeshub_jobs`, never an administrator or `pipeshub_migrate`.
 * **Catalog and lints** (`catalog.py`, `sql_lint.py`): tag every statement `/* pipeshub:<module>.<fn> */`; record with
   `catalog.recording()`, export JSON, and run `explain_gate` in tests; `sql_lint.scan_paths` flags session SQL,
   string-built SQL and untagged statements in modules that use the runtime; `org_predicate_violations` (needs

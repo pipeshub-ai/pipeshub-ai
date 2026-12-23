@@ -7,6 +7,7 @@ Exit codes: 0 healthy | 1 the check itself failed | 2 bad configuration | 4 a pr
 """
 import os
 import sys
+from pathlib import Path
 
 import psycopg
 from sqlalchemy.engine import make_url
@@ -15,12 +16,18 @@ from db import boot_assert, migrate
 from db.migrate import EXIT_CHECK, EXIT_CONFIG, EXIT_FAILED, RunnerError
 from db.schema_requirements import heads
 
+LOGIN_CHECK = Path(__file__).with_name("lib") / "login_check.sql"   # the services' start-up check (app.core.db.login_check)
+
 
 def log(msg: str) -> None:
     print(f"doctor: {msg}", flush=True)  # noqa: T201 - a command-line tool; its report is its output
 
 
 def check(conn: psycopg.Connection) -> None:
+    # reported, not refused: the doctor's own login is the migration login, which owns the tables by design; the services refuse
+    # their own logins at start-up, and the catalog checks below refuse a role that reaches around row security
+    _, tls, version, io_method = conn.execute(LOGIN_CHECK.read_text(encoding="utf-8")).fetchone()
+    log(f"server TLS {f'on ({version})' if tls else 'off'}, io_method {io_method or 'n/a'}")
     rows: dict[str, tuple[int, int]] = {}
     if conn.execute("SELECT to_regclass('kernel.schema_epoch') IS NOT NULL").fetchone()[0]:
         rows = {b: (e, m) for b, e, m in conn.execute("SELECT branch, epoch, min_code_epoch FROM kernel.schema_epoch")}

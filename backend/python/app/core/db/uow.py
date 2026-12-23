@@ -40,7 +40,7 @@ import asyncpg
 from app import edition, platform_events
 from app.core import org_context
 from app.core.db import capabilities as caps_mod
-from app.core.db import catalog
+from app.core.db import catalog, login_check
 from app.core.db.config import TIMEOUT_CLASSES, DbConfig
 from app.core.db.errors import (
     CachedPlanInvalidated,
@@ -574,6 +574,7 @@ class KernelDB:
         self._ending: set[asyncio.Task[None]] = set()  # reads whose COMMIT no caller waits for (the loop keeps tasks only weakly)
         self._side_pools: dict[asyncio.AbstractEventLoop, dict[bool, asyncio.Future[asyncpg.Pool]]] = {}
         self.capabilities: caps_mod.Capabilities | None = None
+        self.login: login_check.LoginCheck | None = None
         self.profile_epoch: int | None = None
         # set by app.services.graph_db.postgres.kg.flush.install: asked before a statement that writes the graph, and awaited before COMMIT of every write unit
         self.graph_write_hook: Callable[[Tx, str], None] | None = None
@@ -594,6 +595,8 @@ class KernelDB:
                                                     application_name=name + "/jobs", idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min)
             table = caps_mod.load_table()
             async with self._open(self._pool, role=cfg.role, org_id="", request_id="boot", klass=cfg.timeout_class, write=False) as tx:
+                self.login = login_check.evaluate(await tx.fetchrow(login_check.CHECK_SQL))
+                login_check.refuse(self.login, "main")
                 sql, names = caps_mod.probe_sql(table)
                 row = await tx.fetchrow(sql, names)
                 self.capabilities = caps_mod.evaluate(row, table, strict=cfg.strict, want=cfg.want_extensions)
@@ -601,7 +604,11 @@ class KernelDB:
                     self.profile_epoch = await tx.fetchval("/* pipeshub:kernel.profile_epoch */ SELECT kernel.profile_epoch()")
                     if self.profile_epoch is None:
                         raise DbConfigError("the deployment profile has no row")
-            logger.info("database ready service=%s %s epoch=%s", cfg.service, self.capabilities.summary(), self.profile_epoch)
+            if self._jobs_pool is not None:  # its own login: an administrator DSN is most likely pasted here
+                async with self._open(self._jobs_pool, role=JOBS_ROLE, org_id="", request_id="boot", klass="jobs", write=False) as tx:
+                    login_check.refuse(login_check.evaluate(await tx.fetchrow(login_check.CHECK_SQL)), "jobs")
+            logger.info("database ready service=%s %s %s epoch=%s", cfg.service, self.capabilities.summary(), self.login.summary(),
+                        self.profile_epoch)
         except BaseException:
             await self.close()
             raise
