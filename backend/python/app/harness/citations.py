@@ -395,8 +395,13 @@ class CitationJournal:
         registry: Any = None,  # noqa: ANN401 - the run's ToolRegistry
         log: HarnessLog | None = None,
         names_reader: bool = False,
+        attempt_id: str | None = None,
     ) -> None:
-        """``names_reader``: the claim's journal accepts ``asAgent`` (``AGENT_READS``), whose records these are."""
+        """``names_reader``: the claim's journal accepts ``asAgent`` (``AGENT_READS``), whose records these are.
+        ``attempt_id``: this is that attempt's own journal, whose first delta says that it marks what no id names
+        (``MARKS_UNNAMED``), where the claim's journal accepts it."""
+        self._unsaid = attempt_id
+        self._attempt_id = attempt_id
         self._context = context
         self._names_reader = names_reader
         self._registry = registry
@@ -428,6 +433,11 @@ class CitationJournal:
     @property
     def _state(self) -> dict[str, Any]:
         return self._context.tool_state
+
+    @property
+    def unsaid(self) -> bool:
+        """The attempt has yet to say that it marks what no id names, and can."""
+        return self._unsaid is not None and isinstance(self._state.get("skill_labels"), list)
 
     # ---- recording ----
 
@@ -570,6 +580,7 @@ class CitationJournal:
             FETCH_SELECTED_RECORDS_KEY,
         )
         from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
+        from app.harness.labels import marks_unnamed
 
         names = state.get("known_record_names")
         if isinstance(names, dict):
@@ -598,11 +609,13 @@ class CitationJournal:
             data["mcpSignIn"] = _plain(sign_in)
             self._sign_in = _plain(sign_in)
         skill_labels = state.get(SKILL_LABELS_STATE)
-        if isinstance(skill_labels, list) and len(skill_labels) > self._skill_labels:
+        said = [marks_unnamed(self._unsaid)] if self._unsaid and isinstance(skill_labels, list) else []
+        if isinstance(skill_labels, list) and (said or len(skill_labels) > self._skill_labels):
             # The labels of agent-written skill content the call handed the model (FOLLOWUPS1-1): label evidence,
             # nothing to restore.
-            data["skillLabels"] = _plain(skill_labels[self._skill_labels :])
+            data["skillLabels"] = _plain([*said, *skill_labels[self._skill_labels :]])
             self._skill_labels = len(skill_labels)
+            self._unsaid = None
 
     # ---- restoring ----
 
@@ -696,6 +709,8 @@ class CitationJournal:
                 merge_sign_in(self._context, entry)
         # What was restored is already journaled: the next delta starts after it.
         _ = self.delta()
+        # Not what this attempt has yet to say.
+        self._unsaid = self._attempt_id
         self._resume_telemetry(events)
         if state.get("virtual_record_id_to_result") or state.get("known_record_ids"):
             ensure_fetch_full_record_available(self._context, registry=self._registry)

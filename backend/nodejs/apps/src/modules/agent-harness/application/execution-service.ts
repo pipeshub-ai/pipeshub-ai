@@ -95,6 +95,7 @@ import {
 import { RunTranscript } from '../ports/conversation-writer';
 import { runTranscript } from '../projection/transcript';
 import {
+  AttemptMarks,
   joinLabels,
   mayLackReads,
   MAX_LABEL_CHILD_DEPTH,
@@ -107,6 +108,7 @@ import {
   SourcesRead,
   readNothingOf,
   sourcesReadOfRun,
+  withAllNamed,
 } from '../domain/sources-read';
 import {
   assertControlCurrent,
@@ -1669,8 +1671,12 @@ export class ExecutionService {
     if (transcript === null) return undefined;
     const label = await this.turnLabel(run, events);
     // What the run's tools read, cited or not, goes on its answer as a classic turn's does, and on its failure.
-    const read =
-      (await this.sourcesRead(run, events)) ?? readNothingOf(events, run.runId);
+    const read = withAllNamed(
+      (await this.sourcesRead(run, events)) ?? readNothingOf(events, run.runId),
+      run.sourcesGiven,
+      events,
+      run.runId,
+    );
     if (transcript.kind !== 'answer') {
       return {
         ...transcript,
@@ -2279,7 +2285,7 @@ export class ExecutionService {
   }
 
   /**
-   * Whether what `runId` was told may rest on reads its label does not name (`mayLackReads`): the session up to the
+   * Whether what `runId` was told may rest on reads its label does not name (`mayLackReads`, `AttemptMarks`): the session up to the
    * run's end, whose turns it can have seen, and the children of its runs. Undefined: the journal does not say.
    */
   async unnamedReads(
@@ -2290,6 +2296,7 @@ export class ExecutionService {
     const last = (await this.runEvents(orgId, runId)).pop();
     if (last?.streamId !== sessionId) return undefined;
     const seen: JournalEvent[] = [];
+    const marks = new AttemptMarks();
     for (let after = 0; after < last.seq;) {
       const from = after;
       const page = await this.journals.readResolved(() =>
@@ -2298,10 +2305,11 @@ export class ExecutionService {
       const read = page.filter((event) => event.seq <= last.seq);
       if (read.length === 0) return undefined;
       if (mayLackReads(read)) return true;
+      marks.note(read);
       seen.push(...read.filter((event) => event.type === 'child.spawned'));
       after = read[read.length - 1]?.seq ?? last.seq;
     }
-    return this.childrenLackReads(orgId, seen, 0);
+    return marks.lacking || this.childrenLackReads(orgId, seen, 0);
   }
 
   private async childrenLackReads(
@@ -2315,6 +2323,7 @@ export class ExecutionService {
         const own = await this.runEvents(orgId, child);
         if (
           mayLackReads(own) ||
+          new AttemptMarks().note(own).lacking ||
           (await this.childrenLackReads(orgId, own, depth + 1))
         )
           return true;

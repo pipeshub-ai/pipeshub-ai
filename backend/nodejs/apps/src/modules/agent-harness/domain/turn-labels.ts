@@ -202,6 +202,60 @@ export function mayLackReads(
   });
 }
 
+/**
+ * The name under which an attempt says, among its first `skillLabels`, that it marks whatever it hands the model that no
+ * id names (`<name>/<attempt id>`). A worker from before it did says nothing.
+ */
+const MARKS_UNNAMED = 'harness/marks_unnamed';
+
+const TOOK_IN: Readonly<
+  Record<string, (data: Record<string, unknown>) => boolean>
+> = {
+  // The steps before the first model call.
+  'loop.state_saved': ({ slots }) =>
+    holds(slots) && Object.keys(slots).some((key) => key.startsWith('pre_run.')),
+  // An engine's own answer takes nothing in that its calls and its files did not.
+  'model.response': ({ provider }) => provider !== 'engine',
+  'turn.started': ({ inputs }) => Array.isArray(inputs) && inputs.length > 0,
+  'tool.outcome': ({ status }) => status !== 'cancelled',
+};
+
+/**
+ * Which attempts took something in, and which said that they mark what no id names: noted page by page, asked at the
+ * end, since an attempt says it beside what it first took in. The worker's ledger reads its session by the same rule.
+ */
+export class AttemptMarks {
+  private readonly took = new Set<string>();
+  private readonly said = new Set<string>();
+
+  note(
+    events: ReadonlyArray<
+      Pick<JournalEvent, 'type' | 'data' | 'writer' | 'runId' | 'attemptId'>
+    >,
+  ): this {
+    for (const { type, data, writer, runId, attemptId } of events) {
+      if (writer !== 'worker') continue;
+      const attempt = JSON.stringify([runId, attemptId]);
+      if (TOOK_IN[type]?.(data ?? {}) === true) this.took.add(attempt);
+      const labels = type === CITATIONS_EVENT ? data?.['skillLabels'] : null;
+      if (
+        Array.isArray(labels) &&
+        labels.some(
+          (entry: unknown) =>
+            holds(entry) && entry['skill'] === `${MARKS_UNNAMED}/${attemptId}`,
+        )
+      )
+        this.said.add(attempt);
+    }
+    return this;
+  }
+
+  /** Whether an attempt that took something in never said it. */
+  get lacking(): boolean {
+    return [...this.took].some((attempt) => !this.said.has(attempt));
+  }
+}
+
 /** The child runs `runId` spawned, in spawn order. */
 export function spawnedChildren(
   events: readonly RunEvent[],

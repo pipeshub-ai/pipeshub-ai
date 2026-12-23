@@ -25,7 +25,7 @@ from typing import Any
 
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
-from app.agent_loop_lib.tools.tags import TAG_SINK_NONE
+from app.agent_loop_lib.tools.tags import TAG_OUTPUT_DERIVED, TAG_SINK_NONE
 from app.agents.agent_loop.protocol.formatter import AGUI_FORMATTER, LEGACY_FORMATTER, ArtifactSSEPayload
 from app.connectors.core.registry.auth_builder import AuthBuilder
 from app.connectors.core.registry.tool_builder import (
@@ -218,7 +218,11 @@ class ArtifactManager:
                 ),
             ),
         ],
-        tags=[Tag(key="category", value="utility"), Tag(key="type", value="action"), Tag(key="effect", value="write"), TAG_SINK_NONE],
+        # The answer is a receipt: the name the call gave, an id and a status.
+        tags=[
+            Tag(key="category", value="utility"), Tag(key="type", value="action"), Tag(key="effect", value="write"), TAG_SINK_NONE,
+            TAG_OUTPUT_DERIVED,
+        ],
     )
     async def save_artifact(
         self,

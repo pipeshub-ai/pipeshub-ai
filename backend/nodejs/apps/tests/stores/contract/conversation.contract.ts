@@ -3362,9 +3362,9 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const org = fx.newId(), user = fx.newId();
         const session = await open(org, user);
         const none = { recordIds: [], complete: true };
-        const code = { recordIds: ['rec-1'], complete: true, namesAll: true };
+        const code = { recordIds: ['rec-1'], complete: true, allNamed: true };
         const given = {
-          recordIds: ['rec-1'], urls: ['https://a.test/x'], read: ['rec-2'], mayLack: ['rec-2'], readCut: true, namesAll: true, complete: true,
+          recordIds: ['rec-1'], urls: ['https://a.test/x'], read: ['rec-2'], mayLack: ['rec-2'], readCut: true, allNamed: true, complete: true,
         };
         await repo.appendMessages(session._id, org, [
           botMsg('read nothing', { sourcesRead: none, sourcesGiven: none } as Partial<NewMessage>),

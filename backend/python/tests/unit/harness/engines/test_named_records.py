@@ -8,7 +8,8 @@ import itertools
 import json
 from dataclasses import replace
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
+from uuid import uuid4
 
 import pytest
 
@@ -17,11 +18,13 @@ from app.agents.agent_loop.artifact_provenance import (
     adds_no_content,
     bind_session_records,
     note_artifact_inputs,
+    note_unlabelled_workspace,
     noted_inputs,
     reads_chat_file,
     request_provenance,
     request_sources,
 )
+from app.agents.agent_loop.domain_agents import DOMAIN_AGENT_DEFINITIONS
 from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
 from app.config.constants.arangodb import CollectionNames
 from app.harness.artifacts.registry_store import RegistryArtifactStore
@@ -30,17 +33,24 @@ from app.harness.citations import CitationJournal, citations_event
 from app.harness.engines.inputs import run_input_source
 from app.harness.engines.presenter import PipesHubEngineRunPresenter
 from app.harness.labels import (
+    ANSWER_SOURCES,
     HISTORY_LABELLED_EVENT,
     INHERITED_LABEL_KEY,
     MEMORY_RECALLED_EVENT,
+    SUB_AGENTS,
     LabelSource,
     SessionSourceLedger,
+    call_said,
+    citation_sources,
     inherited_label,
     inherited_records,
     inherited_unnamed_reads,
     label_from_wire,
+    marks_unnamed,
     unknown_label,
 )
+from app.harness.presentation import PipesHubPresenter
+from app.harness.web_reachability import PageReview, mark_org_only_reads
 from app.models.entities import ArtifactType
 from app.modules.agents.privacy.ledger import remember_named
 from app.services.artifact_registry.access import ArtifactNotFoundError
@@ -53,11 +63,33 @@ from harness_core.effects.log import RequestEffectLog
 from harness_core.engines.durable.ports import ProgressStamp
 from harness_core.interactions.ports import RunBinding
 from harness_core.journal.types import InputArtifactRef
+from harness_core.kernel.core.messages import AssistantMessage
+from harness_core.kernel.core.types import ToolCall, ToolResult
+from harness_core.kernel.hooks.events import HookEvent
+from harness_core.kernel.hooks.middleware.context import (
+    ToolCallContext,
+    ToolResultContext,
+)
+from harness_core.kernel.hooks.registry import HookRegistry
 from harness_core.logs import HarnessLog
 from harness_core.memories import MEMORY_LABEL_PREFIX
 from harness_core.security.labels import SourceLabel, file_records, named_records
-from harness_core.testing.contracts.source_ledger import EARLIER, ENGINE, Stream
+from harness_core.security.reachability import PublicReachability
+from harness_core.testing.contracts.source_ledger import (
+    ATTEMPT,
+    EARLIER,
+    ENGINE,
+    Stream,
+)
 from harness_core.testing.engines.durable import engine_profile
+from harness_core.tools.base import ToolOutput
+from harness_core.tools.registry import ToolRegistry
+from harness_core.tools.tags import (
+    TAG_SINK_EXTERNAL,
+    TAG_SINK_NONE,
+    TAG_SINK_SELF,
+    Tag,
+)
 from harness_core.workspace.forks import session_scope
 from harness_core.workspace.memory import InMemoryBinaryObjectStore
 from tests.unit.harness.assembly import world as w
@@ -72,7 +104,7 @@ from tests.unit.harness.pinning.support import EngineRig, PendingHold
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
     from harness_core.journal.types import NewEvent
 
@@ -82,7 +114,14 @@ RUN = RunBinding(ORG, "conv-1", ENGINE)
 
 
 def _admit(stream: Stream, run_id: str, principal: str) -> None:
+    """The run is admitted, and its first attempt says that it marks what no id names."""
     _ = stream.add("run.admitted", {"runKind": "interactive", "principalRef": principal}, run_id=run_id, writer="node")
+    _marks(stream, run_id)
+
+
+def _marks(stream: Stream, run_id: str, *, attempt_id: str = ATTEMPT, of: str | None = None) -> None:
+    said = {"skillLabels": [marks_unnamed(of or attempt_id)]}
+    _ = stream.add(CITATIONS_EVENT, said, run_id=run_id, attempt_id=attempt_id)
 
 
 def _history_named(stream: Stream, run_id: str, *records: str) -> None:
@@ -297,44 +336,38 @@ def test_code_that_ran_adds_nothing_the_session_does_not_name() -> None:
     assert _every(_ran_code, accounted=lambda _: False) is None
 
 
-async def _read_back(registry: ArtifactRegistryService, artifact_id: str) -> dict[str, Any]:
-    """What a call of `get_artifact_content` journals of the file it read."""
-    state: dict[str, Any] = {SKILL_LABELS_STATE: []}
-    await note_artifact_inputs(state, registry, OWNER, [{"artifact_id": artifact_id, "version": 1}], read_back=True)
-    return CitationJournal(SimpleNamespace(tool_state=state)).delta("inv-r") or {}
+READ_BACK = "artifacts__get_artifact_content"
 
 
-@pytest.mark.parametrize("name", ["get_artifact_content", "artifacts__get_artifact_content"])
-@pytest.mark.parametrize("run", [EARLIER, ENGINE])
+@pytest.mark.parametrize("tool_id", ["pipeshub@artifacts/get_artifact_content", f"pipeshub@artifacts/{READ_BACK}"])
+@pytest.mark.parametrize("earlier", [False, True], ids=["this-turn", "an-earlier-turn"])
 async def test_a_file_made_after_one_was_read_back_names_what_that_one_was_made_from(
-    world: tuple[FakeGraphProvider, ArtifactRegistryService], run: str, name: str,
+    world: tuple[FakeGraphProvider, ArtifactRegistryService], earlier: bool, tool_id: str,
 ) -> None:
     graph, registry = world
     graph.add_record("rec-file", org_id=ORG, readers=("owner",))
     store = RegistryArtifactStore(registry, OWNER)
-    known = await _read_back(registry, await _published(store, sources=frozenset({"rec-file"}), named=None))
-    unknown = await _read_back(registry, await _published(store, sources=None, named=None))
+    known = await _published(store, sources=frozenset({"rec-file"}), named=None)
 
-    def every(*journaled: dict[str, Any] | None, tool_id: str = f"pipeshub@artifacts/{name}") -> frozenset[str] | None:
-        stream, fed = Stream(), PipesHubLedgerWorld()
-        ledger = SessionSourceLedger(tool_names=TOOL_NAMES)
-        _admit(stream, EARLIER, "p_alice")
-        fed.recorded(stream, EARLIER, "inv-e", ["rec-earlier"])
-        _admit(stream, ENGINE, "p_alice")
-        fed.recorded(stream, ENGINE, "inv-1", ["rec-1"])
-        for i, said in enumerate(journaled):
-            _intent(stream, run, f"inv-r{i}", tool_id)
-            _outcome(stream, run, f"inv-r{i}")
-            if said is not None:
-                _ = stream.add(CITATIONS_EVENT, {**said, "callId": f"inv-r{i}"}, run_id=run)
-        ledger.apply(stream.events)
-        return ledger.every_source(ENGINE, accounted=adds_no_content, reads_file=reads_chat_file)
+    async def every(*files: str | None, tool_id: str = tool_id) -> frozenset[str] | None:
+        """One call for each of `files`; `None`: one by a worker that did not look."""
+        turn = _Turn(run_id=EARLIER if earlier else ENGINE)
+        for file in files:
+            call, invocation = turn.asked(READ_BACK, tool_id)
+            if file is not None:
+                await note_artifact_inputs(turn.state, registry, OWNER, [{"artifact_id": file, "version": 1}], read_back=True)
+            turn.worked(READ_BACK)
+            if file is not None:
+                await turn.answered(call)
+            _outcome(turn.stream, turn.run_id, invocation)
+        return _Turn(stream=turn.stream).every() if earlier else turn.every()
 
-    assert every(known) == every(known, known) == READ | {"rec-file"}
-    assert every(unknown) is None
+    assert await every(known) == await every(known, known) == {"rec-file"}
     # A worker that did not look, or the read of somebody else's tool, says nothing.
-    assert every(None) is every(known, None) is None
-    assert every(known, tool_id="mcp-1@artifacts/get_artifact_content") is None
+    assert await every(None) is await every(known, None) is None
+    assert await every(known, tool_id="mcp-1@artifacts/get_artifact_content") is None
+    # Its next version was made from what nobody can name.
+    assert await every(await _published(store, sources=None, named=None)) is None
 
 
 @pytest.mark.parametrize("how", ["cut-off-then-again", "side-by-side"])
@@ -360,13 +393,11 @@ async def test_a_read_of_a_file_never_goes_by_a_look_up_that_did_not_end(
     if how == "cut-off-then-again":
         first.cancel()
         _ = await asyncio.wait([first])
-    assert state[SKILL_LABELS_STATE] == []
     monkeypatch.setattr(registry.lineage, "sources_of", look)
     await read()
     state["all_tool_results"].append({"tool_name": "artifacts__get_artifact_content", "status": "success"})
     assert request_sources(state) == {"rec-file"}
-    said = CitationJournal(SimpleNamespace(tool_state=state)).delta("inv-r") or {}
-    assert said["knownRecordIds"] == ["rec-file"] and len(said["skillLabels"]) == 1
+    assert CitationJournal(SimpleNamespace(tool_state=state)).delta("inv-r") == {"callId": "inv-r", "knownRecordIds": ["rec-file"]}
     # A second read that no look-up stands for is not known, whatever the first one said.
     state["all_tool_results"].append({"tool_name": "artifacts__get_artifact_content", "status": "success"})
     assert request_sources(state) is None
@@ -391,33 +422,17 @@ async def test_a_file_written_after_one_was_read_back_opens_with_that_one_s_sour
 
     monkeypatch.setattr("app.agents.actions.util.blob_staging.fetch_blob_bytes", fetch)
     made = await _published(RegistryArtifactStore(registry, OWNER), sources=frozenset({"rec-file"}), named=None)
-    stream, ledger = Stream(), SessionSourceLedger(tool_names=TOOL_NAMES)
-
-    def turn(run_id: str) -> dict[str, Any]:
-        _admit(stream, run_id, "p_alice")
-        state: dict[str, Any] = {
-            "org_id": ORG, "user_id": "owner", "conversation_id": "conv-1", "graph_provider": graph, "blob_store": blob,
-            SKILL_LABELS_STATE: [], "all_tool_results": [],
-        }
-
-        def every() -> frozenset[str] | None:
-            ledger.apply(stream.events)
-            return ledger.every_source(run_id, accounted=adds_no_content, reads_file=reads_chat_file)
-
-        bind_session_records(state, lambda: ledger.named_records(run_id), every)
-        return state
-
-    state = turn(EARLIER)
-    ok, body = await ArtifactManager(state).get_artifact_content(made)  # type: ignore[arg-type]
+    tools = {"conversation_id": "conv-1", "graph_provider": graph, "blob_store": blob}
+    turn = _Turn(run_id=EARLIER, **tools)
+    call, invocation = turn.asked(READ_BACK, "pipeshub@artifacts/get_artifact_content")
+    ok, body = await ArtifactManager(turn.state).get_artifact_content(made)  # type: ignore[arg-type]
     assert ok, body
-    state["all_tool_results"].append({"tool_name": "artifacts__get_artifact_content", "status": "success"})
-    _intent(stream, EARLIER, "inv-r", "pipeshub@artifacts/get_artifact_content")
-    said = CitationJournal(SimpleNamespace(tool_state=state)).delta("inv-r")
-    _ = stream.add(CITATIONS_EVENT, dict(said or {}), run_id=EARLIER)
-    _outcome(stream, EARLIER, "inv-r")
+    turn.worked(READ_BACK)
+    await turn.answered(call)
+    _outcome(turn.stream, EARLIER, invocation)
     if later_turn:
-        state = turn(ENGINE)
-    manager = ArtifactManager(state)  # type: ignore[arg-type]
+        turn = _Turn(stream=turn.stream, **tools)
+    manager = ArtifactManager(turn.state)  # type: ignore[arg-type]
     if write == "save_artifact":
         ok, body = await manager.save_artifact(name="a.md", content="# v2", mime_type="text/markdown")
     else:
@@ -685,8 +700,9 @@ async def test_what_a_run_s_input_files_were_made_from_is_among_its_sources(
     assert ledger.answer_label(ENGINE)["complete"] is (sources is not None)
 
 
+@pytest.mark.parametrize("marked", [True, False])
 @pytest.mark.parametrize("files", [("art-1",), ()])
-async def test_an_engine_run_is_built_to_say_what_its_input_files_were_made_from(files: tuple[str, ...]) -> None:
+async def test_an_engine_run_is_built_to_say_what_its_input_files_were_made_from(files: tuple[str, ...], marked: bool) -> None:
     rig, seen = EngineRig(), []
     environment = rig.assembler._environment_factory
 
@@ -699,6 +715,8 @@ async def test_an_engine_run_is_built_to_say_what_its_input_files_were_made_from
     claimed = await rig.world.journal.claim("run-in", worker_id="w-in")
     assert claimed is not None
     claim = replace(w.node_claim(claimed), input_artifacts=tuple(InputArtifactRef(f) for f in files))
+    if not marked:
+        claim = replace(claim, accepts=frozenset())
     built = await rig.assembler.build(replace(
         rig.world.kernel().attempt_of(claim, engine_profile()), hold=PendingHold(), effect_log=RequestEffectLog(),
     ))
@@ -706,7 +724,419 @@ async def test_an_engine_run_is_built_to_say_what_its_input_files_were_made_from
     assert built.inputs is not None and built.inputs._state is state
     remember_named(state, ["rec-1"])
     events = built.presenter.started(ProgressStamp("t", "turn-1", itertools.count(1).__next__), "sum it up")
-    assert [e.data["knownRecordIds"] for e in events if e.type == CITATIONS_EVENT] == ([["rec-1"]] if files else [])
+    said = {"knownRecordIds": ["rec-1"], "skillLabels": [marks_unnamed(claim.attempt_id)]}
+    # A journal that can't take the mark is told of the files' sources alone.
+    assert [e.data for e in events if e.type == CITATIONS_EVENT] == [said if marked else {"knownRecordIds": ["rec-1"]}][: marked or len(files)]
+
+
+LATER = "att-later"
+RESPONSE: dict[str, Any] = {"messageRef": {"sha256": "0" * 64, "size": 1}, "toolCalls": []}
+TOOK_IN = pytest.mark.parametrize(("event", "data"), [
+    ("loop.state_saved", {"slots": {"pre_run.goal": {}}}),
+    ("model.response", {**RESPONSE, "provider": "anthropic"}),
+    ("model.response", RESPONSE),
+    ("turn.started", {"turn": 1, "inputs": [{"artifactId": "art-1"}]}),
+    ("tool.outcome", {"invocationId": "inv-1", "status": "ok"}),
+    ("tool.outcome", {"invocationId": "inv-1", "status": "error"}),
+], ids=["before-the-first-call", "a-model-call", "a-call-of-no-provider", "an-engine-s-files", "a-result", "an-error"])
+
+
+@TOOK_IN
+@pytest.mark.parametrize("run", [EARLIER, ENGINE], ids=["an-earlier-turn", "this-run"])
+def test_a_file_names_every_source_only_when_each_attempt_marks_what_no_id_names(
+    event: str, data: dict[str, Any], run: str,
+) -> None:
+    """A worker from before the mark says nothing of the files it told the model of: whatever it took in is not known."""
+
+    def lacks(*say: Callable[[Stream], None]) -> bool:
+        stream, ledger = Stream(), SessionSourceLedger()
+        _admit(stream, EARLIER, "p_alice")
+        _admit(stream, ENGINE, "p_alice")
+        _ = stream.add(event, data, run_id=run, attempt_id=LATER)
+        for each in say:
+            each(stream)
+        ledger.apply(stream.events)
+        if ledger.unnamed_reads(ENGINE):
+            assert ledger.every_source(ENGINE, accounted=adds_no_content) is None
+            assert file_records(ledger, ENGINE) is None
+            assert ledger.context_label(ENGINE)["unnamedReads"] is True
+        return ledger.unnamed_reads(ENGINE)
+
+    assert lacks()
+    assert not lacks(lambda s: _marks(s, run, attempt_id=LATER))
+    # Another run's word, or another attempt's repeated in this one, is not this attempt's.
+    other = ENGINE if run == EARLIER else EARLIER
+    assert lacks(lambda s: _marks(s, other, attempt_id=LATER))
+    assert lacks(lambda s: _marks(s, run, attempt_id=LATER, of=ATTEMPT))
+
+
+@pytest.mark.parametrize(("event", "data", "writer"), [
+    ("model.response", {**RESPONSE, "provider": "engine"}, "worker"),
+    ("turn.started", {"turn": 2}, "worker"),
+    ("loop.state_saved", {"slots": {"budget": 1}}, "worker"),
+    ("tool.outcome", {"invocationId": "inv-1", "status": "cancelled"}, "worker"),
+    ("tool.outcome", {"invocationId": "inv-1", "status": "error"}, "node"),
+], ids=["an-engine-s-answer", "a-turn-without-files", "the-loop-s-own-state", "a-cancelled-call", "node-s-own"])
+def test_an_attempt_that_took_nothing_in_need_not_say_it(event: str, data: dict[str, Any], writer: str) -> None:
+    stream, ledger = Stream(), SessionSourceLedger()
+    _admit(stream, EARLIER, "p_alice")
+    _ = stream.add(event, data, run_id=EARLIER, writer=writer, attempt_id=LATER)
+    ledger.apply(stream.events)
+    assert not ledger.unnamed_reads(EARLIER)
+
+
+async def test_each_attempt_says_once_that_it_marks_what_no_id_names() -> None:
+    state: dict[str, Any] = {SKILL_LABELS_STATE: [], "known_record_ids": {"rec-1"}}
+    journal = CitationJournal(SimpleNamespace(tool_state=state), attempt_id=ATTEMPT)
+    first = journal.delta()
+    assert first == {"knownRecordIds": ["rec-1"], "skillLabels": [marks_unnamed(ATTEMPT)]}
+    assert journal.delta() is None
+    # The next attempt reads that back, and says it for itself.
+    stream = Stream()
+    _ = stream.add(CITATIONS_EVENT, dict(first), run_id=ENGINE)
+    resumed = CitationJournal(SimpleNamespace(tool_state={SKILL_LABELS_STATE: []}, root_agent_spec=None), attempt_id=LATER)
+    await resumed.restore(stream.events)
+    assert resumed.delta("c1") == {"callId": "c1", "skillLabels": [marks_unnamed(LATER)]}
+    # What an answer or a sub-agent's journal reads of the state is not the attempt's word, nor can every journal take it.
+    assert CitationJournal(SimpleNamespace(tool_state={SKILL_LABELS_STATE: []})).delta() is None
+    assert CitationJournal(SimpleNamespace(tool_state={}), attempt_id=ATTEMPT).delta() is None
+
+
+def test_an_attempt_that_takes_over_says_it_with_its_first_response() -> None:
+    context: Any = SimpleNamespace(tool_state={SKILL_LABELS_STATE: []}, chat_state={}, include_retrieval_context=False)
+    presenter = PipesHubPresenter(context, ToolRegistry(), citations=CitationJournal(context, attempt_id=LATER))
+    first = presenter.response(AssistantMessage(content="Hello"))
+    assert first[0].type == CITATIONS_EVENT and first[0].data == {"skillLabels": [marks_unnamed(LATER)]}
+    assert [e for e in presenter.response(AssistantMessage(content="Hello again")) if e.type == CITATIONS_EVENT] == []
+
+
+class _Turn:
+    """A run whose calls are presented and journaled as the loop does it, with sub-agents that work on its own state."""
+
+    def __init__(self, *, stream: Stream | None = None, run_id: str = ENGINE, **state: object) -> None:
+        self.state: dict[str, Any] = {
+            "org_id": ORG, "user_id": "owner", SKILL_LABELS_STATE: [], "all_tool_results": [], "virtual_record_id_to_result": {},
+            **state,
+        }
+        self.stream, self.ledger, self.turns, self.run_id = stream or Stream(), SessionSourceLedger(), 0, run_id
+        context = SimpleNamespace(tool_state=self.state, root_agent_spec=None, conversation_id=None)
+        self.presenter = PipesHubPresenter(
+            context, ToolRegistry(), citations=CitationJournal(context, attempt_id=ATTEMPT), lists_sources=True,
+        )
+        _ = self.stream.add("run.admitted", {"runKind": "interactive", "principalRef": "p_alice"}, run_id=run_id, writer="node")
+        bind_session_records(self.state, lambda: self.ledger.named_records(run_id), self.every)
+
+    def every(self) -> frozenset[str] | None:
+        self.ledger.apply(self.stream.events)
+        return self.ledger.every_source(self.run_id, accounted=adds_no_content, reads_file=reads_chat_file)
+
+    def asked(self, name: str, tool_id: str | None = None, *, call_id: str | None = None) -> tuple[ToolCall, str]:
+        self.turns += 1
+        call, invocation = ToolCall(id=call_id or f"call-{self.turns}", name=name, arguments={"goal": "g"}), f"t{self.turns}.0"
+        asked: Any = [{"callId": call.id, "modelName": name, "argsDigest": DIGEST}]
+        usage: Any = {"inputTokens": 1, "outputTokens": 1}
+        ref: Any = {"ref": "cas/m", "hash": DIGEST, "size": 1}
+        _ = self.stream.add("turn.started", {"turn": self.turns}, run_id=self.run_id)
+        _ = self.stream.add("model.response", {
+            "messageRef": ref, "toolCalls": asked, "usage": usage, "provider": "p", "transport": "t",
+        }, run_id=self.run_id)
+        self.add(self.presenter.response(AssistantMessage(content="", tool_calls=[call])))
+        _intent(self.stream, self.run_id, invocation, tool_id or f"pipeshub@agents/{name}")
+        return call, invocation
+
+    def add(self, events: Iterable[NewEvent]) -> None:
+        for event in events:
+            _ = self.stream.add(event.type, dict(event.data), run_id=self.run_id)
+
+    def worked(self, *tools: str, reads: Iterable[str] = ()) -> None:
+        self.state["all_tool_results"] += [{"tool_name": tool, "status": "success"} for tool in tools]
+        self.state["virtual_record_id_to_result"] |= {
+            f"vr-{r}": {"id": r, "connector_name": "CONFLUENCE"} for r in reads
+        }
+
+    async def answered(self, call: ToolCall, *, error: bool = False) -> None:
+        result = ToolResult(tool_call_id=call.id, name=call.name, content="done", is_error=error)
+        self.add(await self.presenter.result(call, result))
+
+    async def sub_agent(self, name: str, *tools: str, reads: Iterable[str] = (), error: bool = False) -> None:
+        call, invocation = self.asked(name)
+        self.worked(*tools, reads=reads)
+        self.worked(name)
+        await self.answered(call, error=error)
+        _outcome(self.stream, self.run_id, invocation, "error" if error else "ok")
+
+
+SEARCHED = ("internal_exploration_agent", "knowledgegraph__search")
+
+
+async def test_a_file_made_after_several_sub_agents_opens_for_whoever_can_open_every_source_of_each(
+    world: tuple[FakeGraphProvider, ArtifactRegistryService],
+) -> None:
+    graph, registry = world
+    turn, sources = _Turn(), ["rec-1", "rec-2", "rec-3"]
+    await turn.sub_agent(*SEARCHED, reads=["rec-1", "rec-2"])
+    await turn.sub_agent("coding_agent", "run_code")
+    await turn.sub_agent("coding_agent", "dynamic__web_search", "web_agent", "run_code", reads=["rec-3"])
+    # The third works on what those before it read, and its own code's files are made while it is still at work.
+    _ = turn.asked("coding_agent")
+    turn.worked("run_code")
+    assert turn.every() == request_sources(turn.state) == frozenset(sources)
+    made = await registry.register(
+        actor=OWNER, name="report.md", artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown", content=b"v1", conversation_id="conv-1",
+    )
+    await registry.record_derivation(
+        output_artifact_id=made.artifact_id, output_version=1, provenance=request_provenance(turn.state, task_id="t"),
+    )
+    for person in ("all", "lacks-first", "lacks-last"):
+        graph.add_user(person)
+        graph.access.user(person, ORG)
+        graph.access.grant(made.artifact_id, user=person)
+    await graph.batch_create_edges([{
+        "from_id": person, "from_collection": "users", "to_id": made.artifact_id, "to_collection": CollectionNames.RECORDS.value,
+        "role": "READER", "type": "USER",
+    } for person in ("all", "lacks-first", "lacks-last")], CollectionNames.PERMISSION.value)
+    for record in sources:
+        graph.add_record(record, org_id=ORG, readers=(
+            "owner", "all", *(["lacks-first"] if record != "rec-1" else []), *(["lacks-last"] if record != "rec-3" else []),
+        ))
+    assert await registry.get_content(actor=Actor(org_id=ORG, user_id="all"), artifact_id=made.artifact_id) == b"v1"
+    for person in ("lacks-first", "lacks-last"):
+        with pytest.raises(ArtifactNotFoundError):
+            _ = await registry.get_content(actor=Actor(org_id=ORG, user_id=person), artifact_id=made.artifact_id)
+
+
+async def test_an_answer_that_ran_code_lists_all_that_reached_it_and_nothing_when_something_is_not_known() -> None:
+    turn = _Turn()
+    await turn.sub_agent(*SEARCHED, reads=["rec-2", "rec-1"])
+    await turn.sub_agent("coding_agent", "run_code")
+    listed = turn.presenter._answer_sources()
+    assert listed is not None and listed.type == CITATIONS_EVENT
+    [entry] = listed.data["skillLabels"]
+    assert entry == {"skill": ANSWER_SOURCES, "label": {
+        "complete": True, "unnamedReads": False,
+        "sources": [{"kind": "indexed", "recordId": "rec-1"}, {"kind": "indexed", "recordId": "rec-2"}],
+    }}
+    # It told the run nothing: the run's label and what a later turn is told are as before.
+    label = citation_sources(listed.data)
+    assert label.complete and not label.sources
+    turn.add([listed])
+    assert turn.every() == frozenset({"rec-1", "rec-2"})
+
+    await turn.sub_agent("coding_agent", "mcp_atlassian_search", "run_code")
+    assert turn.presenter._answer_sources() is None
+
+
+def _page(url: str | None, **more: object) -> str:
+    return json.dumps({"ok": True, "result_type": "url_content", **({"url": url} if url else {}), "blocks": [], **more})
+
+
+def _addressed(turn: _Turn, entries: list[str] | None) -> HookRegistry:
+    """The hooks of a run whose organization declares `entries` as its own addresses; `None`: they can't be read."""
+
+    async def reachability() -> PublicReachability:
+        if entries is None:
+            raise RuntimeError("not read")
+        return PublicReachability.of(entries)
+
+    async def resolve(host: str) -> list[str]:
+        return {"wiki.example.com": ["203.0.113.4"], "docs.example.org": ["151.101.0.223"]}[host]
+
+    hooks = HookRegistry()
+    mark_org_only_reads(hooks, PageReview(reachability, resolve), turn.state)
+    return hooks
+
+
+def _scope(name: str) -> Any:  # noqa: ANN401
+    """The scope of a call as `resolve_tool_name` reads it, whichever agent of the run makes it."""
+    tools = SimpleNamespace(has_path=lambda _path: True, resolve=lambda _path: SimpleNamespace(name=name))
+    return SimpleNamespace(turn=SimpleNamespace(run=SimpleNamespace(runtime=SimpleNamespace(tool_registry=tools))))
+
+
+async def _fetched(hooks: HookRegistry, content: str, *, name: str = "dynamic__fetch_url", success: bool = True) -> None:
+    _ = await hooks.on(HookEvent.POST_TOOL_USE).dispatch(ToolResultContext(
+        tool_path="/dynamic/fetch_url", tool_use_id=uuid4(), tool_response=ToolOutput(success=success, data=content),
+        scope=_scope(name),
+    ))
+
+
+async def _runs_code(hooks: HookRegistry, *tags: Tag, denied: bool = False) -> None:
+    ctx = ToolCallContext(tool_path="/toolsets/coding_sandbox/run_code", tool_input={}, tags=tags)
+    if denied:
+        ctx.deny("no")
+    _ = await hooks.on(HookEvent.PRE_TOOL_USE).dispatch(ctx)
+
+
+def _whole(turn: _Turn) -> tuple[bool, bool, bool]:
+    """Whether the run, a file made now and an answer written now each name all that reached them."""
+    return turn.every() is not None, request_sources(turn.state) is not None, turn.presenter._answer_sources() is not None
+
+
+OWN_PAGES = [
+    (["203.0.113.0/24"], _page("https://wiki.example.com/plan")),
+    (["*.example.com"], _page("https://wiki.example.com/plan")),
+    # An address no lookup answers for, a result that names no page, and a list that can't be read: not checked.
+    (["203.0.113.0/24"], _page("https://gone.example.net/")),
+    (["wiki.example.com"], _page(None)),
+    (None, _page("https://docs.example.org/3/")),
+]
+
+
+@pytest.mark.parametrize(("entries", "content"), OWN_PAGES, ids=["a-range", "a-name", "unresolved", "no-address", "unread"])
+@pytest.mark.parametrize(("agent", "tools"), [
+    ("web_agent", ("dynamic__fetch_url",)), ("coding_agent", ("dynamic__fetch_url", "web_agent", "run_code")),
+])
+async def test_a_sub_agent_s_page_from_an_address_only_the_organization_reaches_leaves_the_run_unnamed(
+    entries: list[str] | None, content: str, agent: str, tools: tuple[str, ...],
+) -> None:
+    turn = _Turn()
+    hooks = _addressed(turn, entries)
+    await turn.sub_agent(*SEARCHED, reads=["rec-1"])
+    await turn.sub_agent("coding_agent", "run_code")
+    assert _whole(turn) == (True, True, True)
+    call, invocation = turn.asked(agent)
+    await _fetched(hooks, content)
+    turn.worked(*tools, agent)
+    # A file made while the sub-agent is still at work is not said to be whole either.
+    assert request_sources(turn.state) is None
+    await turn.answered(call)
+    _outcome(turn.stream, turn.run_id, invocation, "ok")
+    assert _whole(turn) == (False, False, False)
+
+
+@pytest.mark.parametrize(("entries", "content", "success"), [
+    (["203.0.113.0/24"], _page("https://docs.example.org/3/"), True),
+    (["wiki.example.com"], _page("https://gone.example.net/"), True),
+    ([], _page("https://wiki.example.com/plan"), True),
+    ([], _page(None), True),
+    (["203.0.113.0/24"], json.dumps({"ok": False, "error_type": "blocked"}), True),
+    (None, json.dumps({"ok": False, "error_type": "blocked"}), True),
+    (["203.0.113.0/24"], "", False),
+], ids=["a-public-page", "names-only", "none-declared", "none-declared-no-address", "failed", "failed-unread", "error"])
+async def test_a_sub_agent_s_public_page_or_one_it_could_not_read_leaves_the_run_named(
+    entries: list[str] | None, content: str, success: bool,
+) -> None:
+    turn = _Turn()
+    hooks = _addressed(turn, entries)
+    call, invocation = turn.asked("coding_agent")
+    await _fetched(hooks, content, success=success)
+    turn.worked("dynamic__fetch_url", "web_agent", "run_code", "coding_agent")
+    await turn.answered(call)
+    _outcome(turn.stream, turn.run_id, invocation, "ok")
+    assert _whole(turn) == (True, True, True)
+
+
+@pytest.mark.parametrize("agent", ["coding_agent", None], ids=["a-sub-agent-s", "the-run-s-own"])
+async def test_code_that_reaches_the_network_is_unnamed_where_the_organization_declares_addresses(agent: str | None) -> None:
+    for entries, tags, whole in (
+        (["wiki.example.com"], (), False),
+        (["203.0.113.0/24"], (TAG_SINK_EXTERNAL,), False),
+        (None, (), False),
+        ([], (), True),
+        (["wiki.example.com"], (TAG_SINK_NONE,), True),
+        (["wiki.example.com"], (TAG_SINK_SELF,), True),
+    ):
+        turn = _Turn()
+        hooks = _addressed(turn, entries)
+        call, invocation = turn.asked(agent or "run_code", None if agent else "pipeshub@coding_sandbox/run_code")
+        await _runs_code(hooks, *tags, denied=True)
+        assert request_sources(turn.state) is not None
+        await _runs_code(hooks, *tags)
+        # Noted before the code runs: the files it leaves are registered with its result.
+        assert (request_sources(turn.state) is not None) is whole, (entries, tags)
+        turn.worked("run_code", *([agent] if agent else []))
+        await turn.answered(call)
+        _outcome(turn.stream, turn.run_id, invocation, "ok")
+        assert _whole(turn) == (whole, whole, whole), (entries, tags)
+
+
+async def test_an_answer_lists_nothing_it_can_t_list_whole_or_to_a_node_that_does_not_read_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    turn = _Turn()
+    await turn.sub_agent(*SEARCHED, reads=["rec-1", "rec-2"])
+    assert turn.presenter._answer_sources() is not None
+    turn.presenter._lists_sources = False
+    assert turn.presenter._answer_sources() is None
+    turn.presenter._lists_sources = True
+    monkeypatch.setattr("app.harness.labels.MAX_LABEL_SOURCES", 1)
+    assert turn.presenter._answer_sources() is None
+
+
+@pytest.mark.parametrize("tools", [("jira__search_issues",), ("mcp_atlassian_search",), ("spawn_agent",)], ids=[
+    "a-connector-s-action", "a-server-s-tool", "a-sub-agent-of-another-kind",
+])
+async def test_a_sub_agent_that_used_what_names_no_record_says_so(tools: tuple[str, ...]) -> None:
+    turn = _Turn()
+    await turn.sub_agent("coding_agent", *tools, reads=["rec-1"])
+    assert turn.every() is None and turn.ledger.unnamed_reads(ENGINE)
+    # So for the rest of the chat, whatever a later one says of itself.
+    await turn.sub_agent(*SEARCHED, reads=["rec-2"])
+    assert turn.every() is None
+
+
+async def test_a_sub_agent_that_failed_is_not_known_whatever_it_read_before() -> None:
+    turn = _Turn()
+    await turn.sub_agent(*SEARCHED, reads=["rec-1"])
+    assert turn.every() == {"rec-1"}
+    await turn.sub_agent("coding_agent", "run_code", error=True)
+    assert turn.every() is None and request_sources(turn.state) is None
+
+
+async def test_a_workspace_whose_files_nobody_labelled_is_not_known_after_a_sub_agent() -> None:
+    turn = _Turn()
+    note_unlabelled_workspace(cast("Any", SimpleNamespace(tool_state=turn.state)))
+    await turn.sub_agent("coding_agent", "run_code")
+    assert turn.every() is None
+
+
+@pytest.mark.parametrize("status", ["ok", "error"])
+async def test_each_sub_agent_s_call_must_say_it_itself(status: str) -> None:
+    """One whose process ended before it was presented left no word; another's does not stand for it."""
+    turn = _Turn()
+    await turn.sub_agent(*SEARCHED, reads=["rec-1"])
+    call, invocation = turn.asked("coding_agent")
+    assert turn.every() == {"rec-1"}
+    _outcome(turn.stream, ENGINE, invocation, status)
+    assert turn.every() is None
+    _ = turn.stream.add(CITATIONS_EVENT, {"skillLabels": [call_said("call-1", named=True)]}, run_id=ENGINE)
+    assert turn.every() is None
+    _ = turn.stream.add(CITATIONS_EVENT, {"skillLabels": [call_said(call.id, named=True)]}, run_id=ENGINE)
+    assert turn.every() == {"rec-1"}
+
+
+async def test_one_word_never_stands_for_two_calls_of_one_id() -> None:
+    """A provider can number its calls anew each turn."""
+    turn = _Turn()
+    for named in (frozenset(), None):
+        call, invocation = turn.asked("coding_agent", call_id="call_0")
+        turn.worked("coding_agent")
+        if named is not None:
+            await turn.answered(call)
+        _outcome(turn.stream, ENGINE, invocation)
+        assert turn.every() == named
+
+
+async def test_a_sub_agent_s_word_is_needed_where_its_call_was_not_presented() -> None:
+    for name in ("coding_agent", "call_tool"):
+        turn = _Turn()
+        _, invocation = turn.asked(name, "pipeshub@agents/coding_agent")
+        _outcome(turn.stream, ENGINE, invocation)
+        turn.stream.events[:] = [e for e in turn.stream.events if e.type != "x.pipeshub.tool.call_presented"]
+        assert turn.every() is None, name
+
+
+async def test_a_call_refused_or_cancelled_brought_nothing() -> None:
+    turn = _Turn()
+    _, refused = turn.asked("coding_agent")
+    _ = turn.stream.add("tool.denied", {"invocationId": refused, "rule": "policy"}, run_id=ENGINE)
+    _, cancelled = turn.asked("internal_exploration_agent")
+    _outcome(turn.stream, ENGINE, cancelled, "cancelled")
+    assert turn.every() == frozenset()
+
+
+def test_every_composed_sub_agent_is_one_that_says_what_it_read() -> None:
+    """A new one is not known until it is added, on purpose, to those that work on their caller's state."""
+    assert {d.name for d in DOMAIN_AGENT_DEFINITIONS} == SUB_AGENTS
 
 
 def test_a_ledger_without_the_facet_names_nothing_apart() -> None:

@@ -4030,7 +4030,7 @@ components:
         features: { type: array, maxItems: 64, items: { type: string } }
     AgentHarnessNodeCapabilities:
       type: object
-      description: What this Node accepts from a worker beyond every v2 Node (UX2), sent with every claim; a worker writes a newer shape only when its claim names it here (approval_reasons, child_labels, child_grants for a child admission carrying inheritedGrants, child_mcp_pins for one carrying mcpPins, label_unnamed_reads for a label carrying unnamedReads, command_activity for x.pipeshub.command.finished, followups for POST /agent-harness/internal/runs/{runId}/followups after the run's terminal commit). Older Nodes send none, and a worker then behaves as before those shapes.
+      description: What this Node accepts from a worker beyond every v2 Node (UX2), sent with every claim; a worker writes a newer shape only when its claim names it here (approval_reasons, child_labels, child_grants for a child admission carrying inheritedGrants, child_mcp_pins for one carrying mcpPins, label_unnamed_reads for a label carrying unnamedReads, answer_sources for the list of all that reached an answer, command_activity for x.pipeshub.command.finished, followups for POST /agent-harness/internal/runs/{runId}/followups after the run's terminal commit). Older Nodes send none, and a worker then behaves as before those shapes.
       required: [harnessMajor, features]
       properties:
         harnessMajor: { type: integer, enum: [2] }

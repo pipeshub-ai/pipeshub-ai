@@ -40,8 +40,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from app.harness.citations import CitationJournal
 from app.harness.labels import (
-    FILE_READ_BACK,
-    UNNAMED_READS_KEY,
+    SUB_AGENTS,
     brought_unnamed_reads,
     citation_sources,
     label_from_wire,
@@ -74,10 +73,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "READ_ARTIFACT",
     "SANDBOX_TOOL_NAMES",
     "adds_no_content",
     "answer_names_all",
     "bind_session_records",
+    "names_own_reads",
     "note_artifact_inputs",
     "note_given_inputs",
     "note_listed_files",
@@ -94,8 +95,6 @@ __all__ = [
 # The sandbox's own tools: what they return comes from the code and the staged
 # inputs, whose sources are accounted for here.
 SANDBOX_TOOL_NAMES = frozenset({"run_code", "install_packages", "read_sandbox_file"})
-# A composed delegate's own calls write the same citation state and tool list.
-_DELEGATES = frozenset({"internal_exploration_agent"})
 # Tools whose results bring the model nothing beyond what it already had: the legacy code
 # toolsets run the model's own code offline (SQLite holds only the model's SQL; PostgreSQL,
 # an operator's database, is not listed), and the artifact writers answer with an id and a status.
@@ -114,7 +113,7 @@ _NO_NEW_CONTENT = frozenset(
     )
     for sep in ("__", "_")
 )
-_READ_ARTIFACT = frozenset(f"artifacts{sep}get_artifact_content" for sep in ("__", "_"))
+READ_ARTIFACT = frozenset(f"artifacts{sep}get_artifact_content" for sep in ("__", "_"))
 _PINS_KEY = "artifact_provenance_staged_inputs"
 # Those of them whose sources were looked up, whatever the look-up said.
 _LOOKED_KEY = "artifact_provenance_looked_up"
@@ -184,7 +183,7 @@ async def note_artifact_inputs(
     """`note_staged_inputs`, with what those versions were made from, so that it counts for whatever the model makes or
     says next. The records of it `actor` can open join those the request's tools surfaced: the answer names them, and a
     run that goes on in another process, or a later one of the chat, still knows them. So do the uploads among
-    `resolved` (`record_id`). `read_back`: a call of `get_artifact_content` gave them (`_READ_ARTIFACT`).
+    `resolved` (`record_id`). `read_back`: a call of `get_artifact_content` gave them (`READ_ARTIFACT`).
 
     Only what was looked up to the end counts as looked up: a call that is cut off, or still waits for the answer, says
     nothing for the next one, which looks itself."""
@@ -218,9 +217,6 @@ async def note_artifact_inputs(
             state[_MARKED_KEY] = True
     if read_back and len(asked) == len(resolved):
         state[_READ_BACK_KEY] = state.get(_READ_BACK_KEY, 0) + 1
-    if read_back and isinstance(labels, list):
-        # Each such call says that it looked: its sources are among the known records, or the mark above was left.
-        labels.append({"skill": FILE_READ_BACK, "label": {"complete": True, "sources": [], UNNAMED_READS_KEY: False}})
     if named:
         known = state.get("known_record_ids")
         state["known_record_ids"] = (known if isinstance(known, set) else set()) | named
@@ -283,8 +279,23 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
     """The records this request showed the model; `None` when something it saw names no record."""
     state = _state_of(holder)
     earlier = None if state.get(_UNLABELLED_KEY) else _earlier_turns(state)
-    if earlier is None:
-        return None
+    # The answers before this turn may have been written with an agent's own access: what they used counts for everyone
+    # the file is shared with, and for its owner as far as they could open it (`_owner_view`).
+    return union_sources(earlier, _own_sources(state)) if earlier is not None else None
+
+
+def names_own_reads(state: Mapping[str, Any]) -> bool:
+    """Whether all that this request's calls read is named so far, its sub-agents' among them: they write the same
+    citation state and tool list."""
+    try:
+        return not state.get(_UNLABELLED_KEY) and _own_sources(state) is not None
+    except Exception:
+        logger.warning("artifacts.own_sources_unreadable", exc_info=True)
+        return False
+
+
+def _own_sources(state: Mapping[str, Any]) -> frozenset[str] | None:
+    """The records this request's own calls showed the model; `None` when something it saw names no record."""
     calls = state.get("all_tool_results")
     if not isinstance(calls, list):
         return None
@@ -292,9 +303,12 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
     read_calls = 0
     for call in calls:
         name = str(call.get("tool_name") or "") if isinstance(call, dict) else ""
+        if name in SUB_AGENTS and call.get("status") == "error":
+            # What it says of a work it did not finish is not known.
+            return None
         if _accounted_here(name):
             continue
-        if name in _READ_ARTIFACT:
+        if name in READ_ARTIFACT:
             # A read that failed showed the model nothing.
             read_calls += call.get("status") != "error"
             continue
@@ -310,9 +324,7 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
     label = citation_sources(cited)
     if brought_unnamed_reads(cited) or not label.complete or any(source.kind == LIVE_SOURCE_KIND for source in label.sources):
         return None
-    # The answers before this turn may have been written with an agent's own access: what they used counts for everyone
-    # the file is shared with, and for its owner as far as they could open it (`_owner_view`).
-    return union_sources(frozenset(source.record_id for source in label.sources), earlier, *reads)
+    return union_sources(frozenset(source.record_id for source in label.sources), *reads)
 
 
 def answer_names_all(state: Mapping[str, Any], read: Mapping[str, Any]) -> bool:
@@ -323,7 +335,7 @@ def answer_names_all(state: Mapping[str, Any], read: Mapping[str, Any]) -> bool:
     if callable(state.get(_SESSION_ALL_KEY)) or not isinstance(calls, list) or read.get("complete") is not True:
         return False
     names = [str(call.get("tool_name") or "") for call in calls if isinstance(call, dict)]
-    if not any(_accounted_here(name) or name in _READ_ARTIFACT for name in names):
+    if not any(_accounted_here(name) or name in READ_ARTIFACT for name in names):
         return False
     try:
         sources = request_sources(state)
@@ -337,7 +349,7 @@ def answer_names_all(state: Mapping[str, Any], read: Mapping[str, Any]) -> bool:
 
 def _accounted_here(name: str) -> bool:
     """Whether what the tool brings the model is accounted for by `request_sources`, not by its kind."""
-    return name in SANDBOX_TOOL_NAMES or name in _DELEGATES or name in _NO_NEW_CONTENT
+    return name in SANDBOX_TOOL_NAMES or name in SUB_AGENTS or name in _NO_NEW_CONTENT
 
 
 def _answers_used(state: Mapping[str, Any], field: str = "recordIds") -> frozenset[str]:

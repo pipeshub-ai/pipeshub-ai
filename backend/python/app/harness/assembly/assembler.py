@@ -172,6 +172,7 @@ from app.harness.schedules import (
 from app.harness.schedules import schedule_tools as schedule_toolset
 from app.harness.tool_provenance import added_rules, platform_rule
 from app.harness.web_addresses import run_addresses
+from app.harness.web_reachability import PageReview, mark_org_only_reads
 from app.harness.worker.claimer import RUN_JOB_SOURCE
 from app.harness.write_identity.ports import write_identity_port
 from app.harness.write_identity.settings import use_write_identity
@@ -202,6 +203,7 @@ from harness_core.gates.spec import dry_run, verify_gate
 from harness_core.ids import RandomIds
 from harness_core.journal.types import (
     AGENT_READS,
+    ANSWER_SOURCES,
     ATTACHMENT_COUNT,
     LABEL_UNNAMED_READS,
     OUTCOME_LEDGER,
@@ -1067,12 +1069,15 @@ class PipesHubRuntimeAssembler:
         *,
         tool_disclosure: str | None = None,
         write_identity: WriteIdentitySettings | None = None,
-        review: ResultReview | None = None,
+        review: PageReview | None = None,
     ) -> _BuiltParts:
         """Everything the loop runs with beside the model: hooks, composition, shaping, deep mode, steps."""
         registry, skills = tools.registry, tools.skills
         skill_manager = skills.manager if skills is not None else None
         sandbox = await self._sandbox(claim, env, model, tools, skill_manager, log)
+        if review is not None:
+            # The port reviews the calls of the run's own loop; a sub-agent's and code's reach it through the hooks.
+            mark_org_only_reads(sandbox.hooks.registry, review, env.context.tool_state)
         if write_identity is not None:
             # OWD-18: last of the call hooks, so the disclosure joins the arguments exactly as they are sent.
             _ = use_write_identity(sandbox.hooks.registry, write_identity, registry)
@@ -1523,10 +1528,9 @@ class _Shaping:
     plan: TaskLedger
 
 
-def page_review(policy: RunPolicy, log: HarnessLog) -> ResultReview:
+def page_review(policy: RunPolicy, log: HarnessLog) -> PageReview:
     """WP83-FU-3: the run's review of each page fetch, so a page from an address only the org reaches is not public."""
     from app.harness.repositories import org_reachability
-    from app.harness.web_reachability import PageReview
 
     return PageReview(org_reachability(policy), log=log)
 
@@ -1561,7 +1565,8 @@ def _shape(
         **{f"from_{name}": count for name, count in sorted(tools.by_source.items())},
     )
     citations = CitationJournal(
-        env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS)
+        env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS),
+        attempt_id=claim.attempt_id,
     )
     presenter = PipesHubPresenter(
         env.context,
@@ -1573,6 +1578,7 @@ def _shape(
         model=run.model.model_name,
         history_pinned=run.history_pinned,
         memory_notice=claim.journal_accepts(MEMORY_UNAVAILABLE_NOTICE),
+        lists_sources=claim.journal_accepts(ANSWER_SOURCES) and claim.journal_accepts(LABEL_UNNAMED_READS),
     )
     lazy = lazy_servers(tools.sources)
     disclosure = Disclosure(
