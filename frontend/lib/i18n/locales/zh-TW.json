@@ -3039,7 +3039,7 @@
         "revokeTypedConfirmBodyLine2": "為此應用程式核發的所有存取與重新整理 token 將立即失效。使用者需要重新授權才能取得新的 token。",
         "suspendTypedConfirmTitle": "停權應用程式",
         "suspendTypedConfirmBodyLine1": "確定要停權 {{name}} 嗎？在您重新啟用此應用程式之前，新的 token 與使用可能會被封鎖。",
-        "suspendTypedConfirmBodyLine2": "現有的 token 在到期或被撤銷之前可能仍可繼續使用。",
+        "suspendTypedConfirmBodyLine2": "現有的 token 會立即失效。重新啟用後，使用者需要重新登入。",
         "suspendTypedConfirmAction": "停權應用程式",
         "suspendTypedConfirmSuspending": "停權中…",
         "suspendSuccessTitle": "應用程式已停權",

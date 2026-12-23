@@ -3192,7 +3192,7 @@
         "revokeTypedConfirmBodyLine2": "Všechny přístupové a obnovovací tokeny vydané pro tuto aplikaci budou okamžitě zneplatněny. Uživatelé se budou muset znovu autorizovat, aby získali nové tokeny.",
         "suspendTypedConfirmTitle": "Pozastavit aplikaci",
         "suspendTypedConfirmBodyLine1": "Opravdu chcete pozastavit {{name}}? Nové tokeny a používání mohou být blokovány, dokud aplikaci znovu neaktivujete.",
-        "suspendTypedConfirmBodyLine2": "Stávající tokeny mohou dále fungovat, dokud nevyprší nebo nebudou odvolány.",
+        "suspendTypedConfirmBodyLine2": "Stávající tokeny přestanou okamžitě fungovat. Po opětovné aktivaci se lidé musí znovu přihlásit.",
         "suspendTypedConfirmAction": "Pozastavit aplikaci",
         "suspendTypedConfirmSuspending": "Pozastavování…",
         "suspendSuccessTitle": "Aplikace byla pozastavena",

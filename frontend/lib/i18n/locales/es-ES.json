@@ -3110,7 +3110,7 @@
         "revokeTypedConfirmBodyLine2": "Todos los tokens de acceso y actualización emitidos para esta aplicación dejarán de ser válidos de inmediato. Los usuarios deberán volver a autorizar para obtener tokens nuevos.",
         "suspendTypedConfirmTitle": "Suspender aplicación",
         "suspendTypedConfirmBodyLine1": "¿Seguro que desea suspender {{name}}? Es posible que se bloqueen tokens nuevos y el uso hasta que reactive la aplicación.",
-        "suspendTypedConfirmBodyLine2": "Los tokens existentes pueden seguir funcionando hasta que caduquen o se revoquen.",
+        "suspendTypedConfirmBodyLine2": "Los tokens existentes dejan de funcionar de inmediato. Las personas deberán iniciar sesión de nuevo cuando la actives.",
         "suspendTypedConfirmAction": "Suspender aplicación",
         "suspendTypedConfirmSuspending": "Suspendiendo…",
         "suspendSuccessTitle": "Aplicación suspendida",

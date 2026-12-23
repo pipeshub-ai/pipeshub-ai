@@ -3050,7 +3050,7 @@
         "revokeTypedConfirmBodyLine2": "Alle Access- und Refresh-Tokens für diese Anwendung werden sofort ungültig. Nutzer müssen sich erneut autorisieren, um neue Tokens zu erhalten.",
         "suspendTypedConfirmTitle": "Anwendung aussetzen",
         "suspendTypedConfirmBodyLine1": "Möchten Sie {{name}} wirklich aussetzen? Neue Tokens und Nutzung können blockiert sein, bis Sie die Anwendung wieder aktivieren.",
-        "suspendTypedConfirmBodyLine2": "Bestehende Tokens können weiter funktionieren, bis sie ablaufen oder widerrufen werden.",
+        "suspendTypedConfirmBodyLine2": "Bestehende Tokens funktionieren sofort nicht mehr. Nach dem Aktivieren müssen sich alle neu anmelden.",
         "suspendTypedConfirmAction": "Anwendung aussetzen",
         "suspendTypedConfirmSuspending": "Wird ausgesetzt...",
         "suspendSuccessTitle": "Anwendung ausgesetzt",
