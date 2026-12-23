@@ -1414,7 +1414,7 @@ async def run_sync_task(
         )
         outcome = _run_outcome(
             stopped=stopped, failed=failed, skipped=skipped_code is not None, finished=finished, lost=lease_lost,
-            partial=full_sync_cut_short or source_read_in_part,
+            partial=full_sync_cut_short or source_read_in_part or run_stats.parts_unread > 0,
         )
         stop_cause = _stop_cause(lease, coordinator, lost=lease_lost) if outcome is SyncRunOutcome.STOPPED else None
         end_fields: dict[str, Any] = {
@@ -1450,7 +1450,7 @@ async def run_sync_task(
             partial = outcome is SyncRunOutcome.PARTIAL
             log_event(
                 logger, "sync_run.end",
-                level=logging.WARNING if full_sync_cut_short or run_stats.parts_failed else logging.INFO,
+                level=logging.WARNING if full_sync_cut_short or run_stats.parts_failed or run_stats.parts_unread else logging.INFO,
                 outcome="partial" if partial else "success", **end_fields,
             )
         # Run the finalizer as its own task: a second cancel (another stop

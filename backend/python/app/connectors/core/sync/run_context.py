@@ -11,6 +11,7 @@ reference, so every task of the run adds to the one object its `sync_run.end`
 line reads.
 """
 
+import logging
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -86,6 +87,8 @@ class SyncRunStats:
     records: Counter[RecordOutcome] = field(default_factory=Counter)
     skipped: Counter[SkipReason] = field(default_factory=Counter)
     backoff_wait_s: float = 0.0
+    # Folders, drives, spaces, mailboxes or listings the run left unread after an error (``note_unread_parts``).
+    parts_unread: int = 0
     # Folders, users, items or pages that failed while the run went on (``error_class.log_skipped_part``).
     parts_failed: int = 0
 
@@ -102,6 +105,7 @@ class SyncRunStats:
             **{f"skipped_{reason}": self.skipped[reason] or None for reason in SkipReason},
             "backoff_wait_ms": round(self.backoff_wait_s * 1000) or None,
             "parts_failed": self.parts_failed or None,
+            "parts_unread": self.parts_unread or None,
         }
 
 
@@ -125,6 +129,31 @@ def note_skipped_part() -> None:
     stats = _run_stats.get()
     if stats is not None:
         stats.parts_failed += 1
+
+
+def note_unread_parts(count: int = 1) -> None:
+    """Count parts of the source (a folder, a drive, a space, a mailbox, a whole listing) this run left unread after an
+    error and went past: a run with any ends ``partial``, full or incremental. Not for one item that failed while its
+    folder was read, which the connector retries. ``full_sync_coverage`` cannot answer this for an incremental run: it says
+    what a full sync may unlink, so a run that only reads changes is never complete by it. Outside a run it does nothing."""
+    stats = _run_stats.get()
+    if stats is not None and count > 0:
+        stats.parts_unread += count
+
+
+def unread_parts() -> int:
+    """How many parts this run has left unread so far; 0 outside a run."""
+    stats = _run_stats.get()
+    return stats.parts_unread if stats is not None else 0
+
+
+def log_sync_finished(logger: logging.Logger, name: str, *, items_to_retry: int = 0) -> None:
+    """A connector's last line of a run that reached its end: a success only when nothing was left out of it, otherwise how much was."""
+    counts = [f"{what} {count}" for what, count in (("parts not read", unread_parts()), ("items to retry", items_to_retry)) if count]
+    if counts:
+        logger.info("%s sync finished in part: %s", name, ", ".join(counts))
+    else:
+        logger.info("%s sync completed successfully", name)
 
 
 def note_backoff_wait(seconds: float) -> None:

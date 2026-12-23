@@ -1491,7 +1491,7 @@ _event(
 )
 _event(
     "connector.sync.completed",
-    "A sync run ended: success, partial (a full sync cut short, so another full sync is owed) or failure (it raised, or was stopped). Not announced for a run the connector declined to start",
+    "A sync run ended: success, partial (it left part of the source unread, or a full sync was cut short, so another is owed) or failure (it raised, or was stopped). Not announced for a run the connector declined to start",
     "org_id",
     "connector",
     "connector_id",

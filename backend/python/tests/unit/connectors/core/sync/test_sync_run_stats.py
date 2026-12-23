@@ -52,7 +52,7 @@ P7A_END_FIELDS = {"run_id", "connector_id", "sync_type", "duration_ms", "outcome
 COUNT_FIELDS = [
     "records_new", "records_updated", "records_unchanged", "records_deleted", "records_failed",
     "records_skipped", "skipped_owned_elsewhere", "skipped_in_trash", "skipped_not_content", "backoff_wait_ms",
-    "parts_failed",
+    "parts_failed", "parts_unread",
 ]
 
 
