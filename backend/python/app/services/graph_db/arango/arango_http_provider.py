@@ -32018,7 +32018,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_team_with_users")
             return None
 
-    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict]:
+    async def get_user_team_roles(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
         query = """
         FOR permission IN @@permission_collection
         FILTER permission._from == @userId AND STARTS_WITH(permission._to, @teams_collection_prefix)
@@ -32032,7 +32032,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             "@permission_collection": CollectionNames.PERMISSION.value,
             "teams_collection_prefix": f"{CollectionNames.TEAMS.value}/",
             "orgId": org_id,
-        }) or [])
+        }, transaction=transaction) or [])
 
     async def get_user_teams(
         self,

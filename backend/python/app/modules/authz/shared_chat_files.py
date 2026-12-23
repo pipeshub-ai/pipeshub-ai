@@ -147,7 +147,7 @@ async def _closed(
     ]
     if user_key not in people or not files:
         return ClosedChatFiles(set(owners), set())
-    teams = [str(row["teamId"]) for row in await graph.get_user_team_roles(user_key, org_id)]
+    teams = [str(row["teamId"]) for row in await graph.get_user_team_roles(user_key, org_id, transaction=transaction)]
     readable, undecided = await _open_now(graph, org_id, people[user_key], teams, files)
     return ClosedChatFiles(set(owners) - readable, undecided - readable)
 

@@ -1,6 +1,7 @@
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { AIServiceCommand } from '../../../../../../src/libs/commands/ai_service/ai.service.command'
+import { getConversationRepository } from '../../../../../../src/libs/repositories/conversation'
 import {
   RecordPermissionChatContentAccess,
   viewSyncBreaker,
@@ -87,6 +88,7 @@ describe('a viewer’s file permission syncs', () => {
       sent.push([userId, this.uri.split('/').at(-2)!, this.body.userIds])
       return { statusCode: 200, data: {}, msg: '' } as never
     })
+    sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').resolves(view().messages as never)
     const access = new RecordPermissionChatContentAccess()
 
     await access.viewed(view({ earlierOwnerIds: [bob], viewerId: ann }))
@@ -100,5 +102,31 @@ describe('a viewer’s file permission syncs', () => {
     sent.length = 0
     await access.viewed(view({ earlierOwnerIds: [bob], viewerId: bob }))
     expect(new Set(sent.map(([owner]) => owner)), 'never for their own files').to.deep.equal(new Set([ann]))
+  })
+
+  it('the first page of a chat taken over asks for the attachments of every page, before the files made from them', async () => {
+    const [ann, bob] = ['aaaaaaaaaaaaaaaaaaaaaaaa', 'eeeeeeeeeeeeeeeeeeeeeeee']
+    const sent: Array<[string, string[] | undefined]> = []
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: { uri: string; body: { recordIds?: string[] } }) {
+      sent.push([this.uri.split('/').at(-2)!, this.body.recordIds])
+      return { statusCode: 200, data: {}, msg: '' } as never
+    })
+    const stored = sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords')
+    stored.resolves(['att-1', 'att-old'].map((recordId) => ({ messageType: 'user_query', attachments: [{ recordId }] })) as never)
+    const access = new RecordPermissionChatContentAccess()
+    const taken = { earlierOwnerIds: [bob], viewerId: ann }
+
+    await access.viewed(view(taken))
+    expect(sent).to.deep.equal([['attachments', ['att-1', 'att-old']], ['artifacts', undefined]])
+
+    // A later page, and a first page whose chat could not be read, ask for the page's own.
+    sent.length = 0
+    await access.viewed(view({ ...taken, page: 2 }))
+    expect(sent).to.deep.equal([['attachments', ['att-1']]])
+    expect(stored.callCount).to.equal(1)
+    sent.length = 0
+    stored.rejects(new Error('store down'))
+    await access.viewed(view(taken))
+    expect(sent).to.deep.equal([['attachments', ['att-1']], ['artifacts', undefined]])
   })
 })

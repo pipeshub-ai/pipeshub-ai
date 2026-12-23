@@ -8586,7 +8586,7 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
-    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict]:
+    async def get_user_team_roles(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
         """
         Every team of ``org_id`` the user is in, with their role there (``OWNER`` administers it).
 

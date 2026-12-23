@@ -23,6 +23,7 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes
 from app.core.org_context import current_org_id
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.modules.authz.chat_content_access import can_read_record, is_chat_content
 from app.modules.demo_data.access import refuse_hidden_demo_record
 from app.modules.pipeline.parse_now import ParseNow, optional_redis
 from app.modules.retrieval.selection_scope import within_connection
@@ -46,7 +47,7 @@ from app.utils.record_reader import (
     read_record,
     read_thread,
 )
-from app.utils.user_lookup import get_document_or_503
+from app.utils.user_lookup import get_document_or_503, read_or_503
 from app.utils.user_messages import DATABASE_UNREACHABLE
 
 if TYPE_CHECKING:
@@ -67,10 +68,15 @@ async def _check_access(request: Request, graph_provider: Any, record_id: str) -
     user_id = request.state.user.get("userId")
     org_id = request.state.user.get("orgId")
     try:
-        accessible = await accessible_node_ids(graph_provider, {record_id}, user_id, org_id, opening=True)
+        doc = await get_document_or_503(graph_provider, record_id, CollectionNames.RECORDS.value)
+        if is_chat_content(doc):
+            # The installed chat access may open a file the graph alone does not, as on the content route.
+            granted = await read_or_503(can_read_record(graph_provider, user_id=user_id, org_id=org_id, record=doc))
+            accessible = {record_id} if granted else set[str]()
+        else:
+            accessible = await accessible_node_ids(graph_provider, {record_id}, user_id, org_id, opening=True)
         if record_id not in accessible:
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
-        doc = await get_document_or_503(graph_provider, record_id, CollectionNames.RECORDS.value)
         await refuse_hidden_demo_record(
             graph_provider, container.config_service(), org_id, user_id, (doc or {}).get("connectorId"),
         )

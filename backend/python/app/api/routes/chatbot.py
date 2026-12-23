@@ -1624,6 +1624,16 @@ async def _records_of_a_removed(
     ]
 
 
+async def _records_theirs_to_give(
+    graph_provider: IGraphDBProvider, org_id: str, grantor_user_id: str, record_ids: list[str]
+) -> set[str]:
+    """The records whose chat grants are the grantor's to give and take: those they own, or, once their account is
+    gone, those that name them."""
+    return await _records_owned_by(graph_provider, org_id, grantor_user_id, record_ids) or {
+        row["id"] for row in await _records_of_a_removed(graph_provider, org_id, grantor_user_id, record_ids)
+    }
+
+
 async def _user_record_pairs(
     graph_provider: IGraphDBProvider, org_id: str, user_ids: list[str], record_ids: list[str]
 ) -> tuple[list[tuple[str, str]], list[dict[str, Any] | None]]:
@@ -1663,9 +1673,7 @@ async def _grant_reader_permissions(
         return 0
 
     wanted = list(dict.fromkeys([rid for _, rid in missing] + [rid for (_, rid), _ in direct_only]))
-    owned = await _records_owned_by(graph_provider, org_id, grantor_user_id, wanted) or {
-        row["id"] for row in await _records_of_a_removed(graph_provider, org_id, grantor_user_id, wanted)
-    }
+    owned = await _records_theirs_to_give(graph_provider, org_id, grantor_user_id, wanted)
     ts = get_epoch_timestamp_in_ms()
     edges: list[dict[str, Any]] = [
         {
@@ -1723,7 +1731,7 @@ async def _revoke_reader_permissions(
     if not readers and not also_direct:
         return 0
 
-    owned = await _records_owned_by(
+    owned = await _records_theirs_to_give(
         graph_provider,
         org_id,
         grantor_user_id,
