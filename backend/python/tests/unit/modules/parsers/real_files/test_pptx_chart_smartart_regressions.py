@@ -179,7 +179,7 @@ def test_a_huge_title_axis_title_or_series_name_is_cut_so_every_block_still_fits
     head = blocks[0].split("\n")
     assert head[0] == f"Chart: TITLE{'t' * (MAX_CHART_LABEL_CHARS - 6)}… (column clustered)"
     cat, ser, second = head[2].strip("| ").split(" | ")
-    assert cat.startswith("CAT") and cat.endswith("\u2026") and ser.startswith("SER") and ser.endswith("\u2026")
+    assert cat.startswith("CAT") and "\u2026" in cat and ser.startswith("SER") and "\u2026" in ser
     assert second == "Second"
     assert len(blocks) < 300  # several rows to a block, not one block a row
 
@@ -202,18 +202,23 @@ def _multilevel_chart(leaves: int, duplicates: int) -> Any:  # noqa: ANN401
     return chart
 
 
-def test_duplicate_parent_level_indexes_cost_one_lookup_per_leaf_not_a_scan() -> None:
-    import time
-
-    from app.modules.parsers.pptx.chart_smartart import chart_text
+def test_duplicate_parent_level_indexes_cost_one_lookup_per_leaf_not_a_scan(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.parsers.pptx import chart_smartart
 
     chart = _multilevel_chart(2_000, 200_000)
-    started = time.perf_counter()
-    blocks = chart_text(chart, 1)
-    elapsed = time.perf_counter() - started
+    lookups: list[int] = []
+    real = chart_smartart._spanning
+
+    def counted(starts: list[int], labels: dict[int, str], leaf: int) -> str:
+        lookups.append(len(starts))
+        return real(starts, labels, leaf)
+
+    monkeypatch.setattr(chart_smartart, "_spanning", counted)
+    blocks = chart_smartart.chart_text(chart, 1)
     rows = [line for block in blocks for line in block.split("\n") if line.startswith("| ")][2:]
     assert "| G1 / L1-0 | 1000 |" in rows and "| G0 / L0-1 | 1 |" in rows
-    assert elapsed < 5, f"chart_text took {elapsed:.1f}s on 200,000 duplicate indexes"  # a scan per leaf takes > 10 s
+    # One lookup a leaf, each among the parent level's 2 distinct starts, not its 200,002 points.
+    assert (len(lookups), max(lookups)) == (2_000, 2)
 
 
 @pytest.mark.parametrize("reader", ["chart_text", "diagram_lines"])
@@ -306,10 +311,8 @@ def _crafted_series(name: str, points: int, declared: int | None = None) -> str:
             f'</c:numCache></c:numRef></c:val></c:ser>')
 
 
-def test_series_with_no_values_are_skipped_and_cost_nothing() -> None:
-    import time
-
-    from app.modules.parsers.pptx.chart_smartart import chart_text
+def test_series_with_no_values_are_skipped_and_cost_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.parsers.pptx import chart_smartart
 
     prs, slide = _deck()
     chart = _chart(slide)
@@ -318,21 +321,33 @@ def test_series_with_no_values_are_skipped_and_cost_nothing() -> None:
     after = plot.xpath("./c:ser")[-1]
     for _ in range(5_000):
         after.addnext(copy.deepcopy(template))
+    read = _count_value_reads(monkeypatch, chart_smartart)
     tracemalloc.start()
-    started = time.perf_counter()
-    blocks = chart_text(chart, 1)
-    elapsed = time.perf_counter() - started
+    blocks = chart_smartart.chart_text(chart, 1)
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     assert blocks == ["Chart (column clustered)\n| Category | Ships qz3d |\n| --- | --- |\n| c0 | 3 |\n| c1 | 4 |"]
-    assert elapsed < 5 and peak < 20_000_000, (elapsed, peak)
+    assert read == [2_000]  # only the real series is read; no row or cell is built for the empty ones
+    assert peak < 20_000_000, peak
+
+
+def _count_value_reads(monkeypatch: pytest.MonkeyPatch, module: Any) -> list[int]:  # noqa: ANN401
+    """The row limit of every series read, in order."""
+    limits: list[int] = []
+    real = module._values
+
+    def counted(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        limits.append(kwargs["limit"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, "_values", counted)
+    return limits
 
 
 def test_a_huge_series_by_rows_grid_keeps_every_series_and_cuts_rows_at_the_cell_cap(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import logging
-    import time
 
     from app.modules.parsers.pptx import chart_smartart
     from tests.support.log_capture import assert_not_logged, logged_line
@@ -350,11 +365,10 @@ def test_a_huge_series_by_rows_grid_keeps_every_series_and_cuts_rows_at_the_cell
         ser.find(f"{{{_C}}}tx/{{{_C}}}v").text = f"GRID{s:03d}"
         anchor.addnext(ser)
     kept = chart_smartart.MAX_CHART_CELLS // (series + 1)
+    read = _count_value_reads(monkeypatch, chart_smartart)
     tracemalloc.start()
-    started = time.perf_counter()
     with caplog.at_level(logging.INFO, logger=chart_smartart.__name__):
         blocks = chart_smartart.chart_text(chart, 3)
-    elapsed = time.perf_counter() - started
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     headers = [block.split("\n")[1] for block in blocks]
@@ -365,4 +379,41 @@ def test_a_huge_series_by_rows_grid_keeps_every_series_and_cuts_rows_at_the_cell
     line = logged_line(caplog.records, logging.INFO, "pptx.chart_cells_capped")
     assert (line.slide_number, line.column_count, line.row_count, line.kept_count) == (3, series + 1, points, kept)
     assert_not_logged(caplog.records, "GRID0")
-    assert elapsed < 30 and peak < 200_000_000, (elapsed, peak)
+    assert read == [kept] * series  # every series read, each only up to the kept rows: 400 x 498 cells built
+    assert peak < 200_000_000, peak
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Net revenue North America segment {year}", "Net revenue for the North America segment in {year}, all sales channels combined"],
+    ids=["shared-prefix", "differs-in-the-middle"],
+)
+def test_series_names_cut_to_fit_a_header_stay_distinct(name: str) -> None:
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+
+    from app.modules.parsers.pptx.chart_smartart import chart_text
+
+    prs, slide = _deck()
+    data = CategoryChartData(number_format="0")
+    data.categories = ["East", "West"]
+    years = range(2017, 2025)
+    for year in years:
+        data.add_series(name.format(year=year), (year, year + 1))
+    chart = slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, 0, 0, 3000000, 2000000, data).chart
+    chart.has_title = True
+    chart.chart_title.text_frame.text = "TITLE" + "t" * 200
+    chart.category_axis.axis_title.text_frame.text = "CAT" + "a" * 200
+    chart.value_axis.axis_title.text_frame.text = "VAL" + "v" * 200
+    cells: dict[str, set[str]] = {}
+    for block in chart_text(chart, 1):
+        header, _, *rows = block.split("\n")[2:]
+        names = header.strip("| ").split(" | ")[1:]
+        assert len(set(names)) == len(names), names
+        for row in rows:
+            for cell, value in zip(names, row.strip("| ").split(" | ")[1:], strict=True):
+                cells.setdefault(cell, set()).add(value)
+    assert len(cells) == len(years), sorted(cells)  # one distinct header cell a series, across every group
+    assert sorted(min(values) for values in cells.values()) == [str(year) for year in years]
+    if name.endswith("{year}"):  # the distinguishing tail is kept
+        assert sorted(cell[-4:] for cell in cells) == [str(year) for year in years]

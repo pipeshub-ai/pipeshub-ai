@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import TYPE_CHECKING, Any
 
 from docling.backend.mspowerpoint_backend import (
@@ -375,9 +375,31 @@ def _xy_table(
     return _axis_line(("X", "Y"), titles), header, rows, total
 
 
-def _markdown_line(cells: list[str], cell_chars: int | None = None) -> str:
-    escaped = (str(c).replace("|", "\\|").replace("\n", " ") for c in cells)
-    return "| " + " | ".join(_cut(c, cell_chars) if cell_chars else c for c in escaped) + " |"
+def _markdown_line(cells: list[str]) -> str:
+    return "| " + " | ".join(map(_escaped, cells)) + " |"
+
+
+def _escaped(cell: object) -> str:
+    return str(cell).replace("|", "\\|").replace("\n", " ")
+
+
+def _header_cells(cells: list[str], numbers: list[int], limit: int) -> list[str]:
+    """*cells* cut to *limit* from the middle, so names that share a start keep the tail that tells them apart
+    ("Net revenue Nort…ment 2017"). Cut cells that still collide get their column number ("…#3") instead."""
+    shown = [_middle_cut(cell, limit) for cell in cells]
+    counts = Counter(shown)
+    return [
+        _cut(cell, limit - len(f"#{number}")) + f"#{number}"
+        if counts[cut] > 1 and cut != cell and limit > len(f"#{number}") + 1 else cut
+        for cell, cut, number in zip(cells, shown, numbers, strict=True)
+    ]
+
+
+def _middle_cut(text: str, limit: int) -> str:
+    if len(text) <= limit or limit < 8:
+        return _cut(text, limit)
+    tail = (limit - 1) // 3
+    return text[:limit - 1 - tail] + "\u2026" + text[-tail:]
 
 
 def _blocks(lead: list[str], header: list[str], rows: list[list[str]], *, grouped: bool) -> list[str]:
@@ -397,7 +419,7 @@ def _blocks(lead: list[str], header: list[str], rows: list[list[str]], *, groupe
     blocks: list[str] = []
     for group in groups:
         columns = [0, *group]
-        blocks.extend(_packed(lead_text, share, [header[c] for c in columns], [[row[c] for c in columns] for row in rows]))
+        blocks.extend(_packed(lead_text, share, columns, [header[c] for c in columns], [[row[c] for c in columns] for row in rows]))
     return blocks
 
 
@@ -406,10 +428,12 @@ def _header_width(cell: str) -> int:
     return min(len(cell), MIN_HEADER_CELL_CHARS) + 9
 
 
-def _packed(lead_text: str, share: int, header: list[str], rows: list[list[str]]) -> list[str]:
-    """*rows* packed into blocks under the chart's lines and *header*, its cells cut to fit *share* (one row at least)."""
+def _packed(lead_text: str, share: int, columns: list[int], header: list[str], rows: list[list[str]]) -> list[str]:
+    """*rows* packed into blocks under the chart's lines and *header* (the table's *columns*), its cells cut to fit
+    *share* (one row at least)."""
     cell_chars = max((share - 9 * len(header) - 4) // len(header), 1)
-    head = "\n".join([lead_text, _markdown_line(header, cell_chars), _markdown_line(["---"] * len(header))])
+    cells = _header_cells([_escaped(cell) for cell in header], [c + 1 for c in columns], cell_chars)
+    head = "\n".join([lead_text, "| " + " | ".join(cells) + " |", _markdown_line(["---"] * len(header))])
     blocks, current, size = [], [], len(head)
     for row in rows:
         line = _markdown_line(row)

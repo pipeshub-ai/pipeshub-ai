@@ -78,6 +78,14 @@ def test_a_markdown_table_block_is_one_point_not_a_sentence_point_per_row(monkey
     assert [(d.page_content, d.metadata["isBlock"]) for d in docs] == [(TABLE_TEXT, True)]
 
 
+@pytest.mark.parametrize(
+    ("separator", "table"),
+    [("| --- | --- |", True), ("|:---:|---:|", True), ("| - | - |", False), ("| -- | -- |", False)],
+)
+def test_only_a_separator_of_three_dashes_or_more_marks_a_table(separator: str, table: bool) -> None:
+    assert vs._is_table_text(f"Intro line\n| a | b |\n{separator}\n| 1 | 2 |") is table
+
+
 def test_prose_after_a_table_keeps_its_sentence_points(monkeypatch: pytest.MonkeyPatch) -> None:
     docs = _points(None, monkeypatch, TABLE_TEXT + "\n" + LONG)
     assert len(docs) > 1 and docs[-1].metadata["isBlock"]
