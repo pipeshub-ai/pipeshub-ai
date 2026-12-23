@@ -169,6 +169,12 @@ export const AGENT_READS_FEATURE = 'agent_reads';
  */
 export const RESOLVED_NOTES_NODE_FEATURE = 'resolved_notes';
 
+/**
+ * `x.pipeshub.run.notice` `memory_unavailable` from a worker: memory could not be checked once the run had started.
+ * Without it the worker leaves the notice out (this Node's schema would refuse the code); the model still gets the note.
+ */
+export const MEMORY_UNAVAILABLE_NOTICE_FEATURE = 'memory_unavailable_notice';
+
 export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
   harnessMajor: 2 as const,
   features: [
@@ -207,6 +213,7 @@ export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
     CAPABILITY_ANNOUNCEMENTS_FEATURE,
     APPROVAL_NOT_APPROVABLE_FEATURE,
     AGENT_READS_FEATURE,
+    MEMORY_UNAVAILABLE_NOTICE_FEATURE,
   ],
 });
 
