@@ -3,7 +3,8 @@
 Every command attaches to the running job and goes on from its checkpoints. One process at a time may change it: it holds a session
 advisory lock, which PostgreSQL releases when the process ends however it ends, so a killed copy can be resumed at once. That process saves
 after the page's write committed, so a page written and not yet saved is written again (an upsert) and never skipped. The migrate login
-(``PG_MIGRATE_URL``) runs the vetted job functions.
+(``PG_MIGRATE_URL``) runs the vetted job functions. It must be a direct address: through a transaction-pooling PgBouncer the session lock
+would stay on a pooled server connection, so ``lock`` refuses a connection whose server process changes between statements.
 """
 from __future__ import annotations
 
@@ -19,6 +20,10 @@ LOCK = 0x67726170_68327067      # one copier per install: the lock's key, "graph
 
 class CopyRunning(RuntimeError):
     """Another process holds the copy's lock."""
+
+
+class PooledConnection(RuntimeError):
+    """``PG_MIGRATE_URL`` reaches PostgreSQL through a transaction pooler, where the copy's session lock does not hold."""
 
 
 def asyncpg_url(url: str) -> str:
@@ -45,7 +50,12 @@ class CheckpointStore:
 
     async def lock(self) -> None:
         """Take the copy's lock for this process; raises ``CopyRunning`` when another process holds it."""
-        if not await (await self._c()).fetchval("/* pipeshub:graph_to_pg.lock */ SELECT pg_try_advisory_lock($1)", LOCK):
+        con = await self._c()
+        pid = await con.fetchval("/* pipeshub:graph_to_pg.backend */ SELECT pg_backend_pid()")
+        got = await con.fetchval("/* pipeshub:graph_to_pg.lock */ SELECT pg_try_advisory_lock($1)", LOCK)
+        if await con.fetchval("/* pipeshub:graph_to_pg.backend */ SELECT pg_backend_pid()") != pid:
+            raise PooledConnection("PG_MIGRATE_URL must be a direct address to PostgreSQL, not a transaction pooler: the copy's lock is a session lock")
+        if not got:
             raise CopyRunning("another graph copy process is running (bulk, verify, fill or reset); wait for it to end, or stop it")
 
     async def running(self) -> dict[str, Any] | None:

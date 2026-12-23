@@ -13,7 +13,11 @@ import pytest
 from app.migrations.graph_to_pg import __main__ as cli
 from app.migrations.graph_to_pg import stage as stage_mod
 from app.migrations.graph_to_pg.__main__ import Usage, main, parse, read_accept
-from app.migrations.graph_to_pg.checkpoints import MAX_PROGRESS
+from app.migrations.graph_to_pg.checkpoints import (
+    MAX_PROGRESS,
+    CheckpointStore,
+    PooledConnection,
+)
 from app.migrations.graph_to_pg.model import (
     EDGE,
     NODE,
@@ -240,3 +244,46 @@ def test_a_row_is_judged_by_its_digests_in_any_order() -> None:
     assert _classify("r", [3, 3], [3]) == ("collapsed_equal", [])
     assert _classify("r", [1, 2], [2])[0] == "collapsed"
     assert _classify("r", [1], [])[0] == "missing" and _classify("r", [], [1])[0] == "extra" and _classify("r", [1], [2])[0] == "changed"
+
+
+def test_an_accepted_collapse_covers_only_postgres_keeping_the_sources_own_rows() -> None:
+    preflight = {entry("r", "collapsed", 1), entry("r", "collapsed", 2)}       # what preflight printed for two grants of one pair
+    diff, entries = _classify("r", [1, 2], [2])                                # PostgreSQL kept one of them: the reviewed loss
+    assert diff == "collapsed" and set(entries) <= preflight
+    for got, want_diff in (([9], "changed"), ([], "missing"), ([2, 9], "changed")):     # another grant, no grant, the kept one plus another
+        diff, entries = _classify("r", [1, 2], got)
+        assert diff == want_diff and not set(entries) <= preflight, got
+
+
+async def test_bulk_reads_the_source_clock_with_the_read_only_probe_before_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage, _ = _stage(1, 0, monkeypatch)
+    calls: list[str] = []
+    reader = stage.s.reader
+    for name in ("read_only", "uptime", "organizations"):
+        orig = getattr(reader, name)
+
+        async def spy(*a, _n=name, _o=orig):  # noqa: ANN202
+            calls.append(_n)
+            return await _o(*a)
+        monkeypatch.setattr(reader, name, spy)
+    await stage.bulk()
+    assert calls[:3] == ["read_only", "uptime", "organizations"]
+
+
+class _Con:
+    def __init__(self, pids: list[int]) -> None:
+        self.pids = pids
+
+    async def fetchval(self, sql: str, *args: object) -> object:
+        return self.pids.pop(0) if "pg_backend_pid" in sql else True
+
+
+@pytest.mark.parametrize(("pids", "error"), [([7, 7], None), ([7, 8], PooledConnection)], ids=["direct", "pooled"])
+async def test_the_lock_is_refused_through_a_pooler_whose_server_process_changes(pids: list[int], error: type | None) -> None:
+    store = CheckpointStore("postgresql://x@127.0.0.1/db")
+    store._con = _Con(pids)  # type: ignore[assignment]
+    if error is None:
+        await store.lock()
+    else:
+        with pytest.raises(error, match="direct address"):
+            await store.lock()

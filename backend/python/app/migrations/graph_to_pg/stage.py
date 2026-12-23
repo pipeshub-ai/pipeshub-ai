@@ -122,13 +122,13 @@ class GraphStage:
     async def bulk(self, *, workers: int = 4, stop_after: int | None = None, accept: Accept = frozenset()) -> tuple[int, dict[str, Any]]:
         jobs = self.s.jobs
         await jobs.lock()
-        # First, so preflight judges the source as it will be copied.
+        # First, so preflight judges the source as it will be copied; the clock with it, so a restart during preflight is seen.
         if not await self.s.reader.read_only():
             return RED, {"ok": False, "error": "source_writable", "detail": "an offline copy needs the source in read-only mode first"}
+        uptime = await self.s.reader.uptime()
         code, pre, org = await self.preflight(accept)
         if code != OK or org is None:
             return RED, {"ok": False, "preflight": pre}
-        uptime = await self.s.reader.uptime()
         progress = await jobs.running()
         if progress is None:
             if census := await PgGraphReader(self.s.db, org).census():
@@ -149,6 +149,8 @@ class GraphStage:
                 while not st["done"]:
                     page = await self.s.reader.page(stream, st["after"], PAGE[stream.kind])
                     refused = await writer.write(page.rows)
+                    # Grants of one pair share an ident, so a refusal may keep the other grant's digest: it then matches no accept
+                    # entry and stays red (fails closed).
                     by_ident: dict[str, Row] = {r.ident: r for r in page.rows}
                     async with lock:      # the one writer of the job's progress, after the page committed
                         st["after"], st["done"], st["rows"] = page.after, page.after is None, st["rows"] + len(page.rows)
@@ -201,6 +203,8 @@ class GraphStage:
             granted: list[str] = []
             if user_id := u.doc.get("userId"):
                 with for_org(org, job=JOB):
+                    # shortcut: lists every record the user can open before sampling (about 1M ids for org-wide access in a 1M-record
+                    # org); measure in the 1M run and, if heavy, sample the user's records on the source by key range.
                     copies = await self.s.source.get_accessible_virtual_record_copies(user_id, org)
                 ids = sorted({i for t in copies.values() for i in t})
                 granted = rng.sample(ids, min(len(ids), ACCESS_NODES))
@@ -243,7 +247,8 @@ class GraphStage:
         return OK, {"running": progress is not None, "job": self.s.jobs.job, "progress": progress}
 
     async def reset(self, *, wipe_org: str | None = None) -> tuple[int, dict[str, Any]]:
-        """End the running copy's job; with ``wipe_org`` (the copy's org, typed again) first delete what the copy wrote into PostgreSQL."""
+        """End the running copy's job; with ``wipe_org`` (the copy's org, typed again) first delete every row of that org in the PostgreSQL
+        graph: what the copy wrote, and anything the services wrote there since, so wipe before they run on PostgreSQL."""
         await self.s.jobs.lock()
         progress = await self.s.jobs.running()
         if progress is None:

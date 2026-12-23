@@ -10,14 +10,15 @@
 
 The source is the store ``DATA_STORE`` names (the one the install runs on now), read with the install's graph settings. The copy is
 written with the connectors login (``PG_CORE_URL``), the install's org is read with the jobs login (``PG_JOBS_URL``), and the copy's state
-and ``ANALYZE`` use the migrate login (``PG_MIGRATE_URL``).
+and ``ANALYZE`` use the migrate login (``PG_MIGRATE_URL``), which must be a direct address, not a transaction pooler: one copy process
+runs at a time under a session lock, and a pooled connection is refused.
 
 ``fill-source`` runs the source's own backfill of fields one collection keeps in step with another; run it while the source still takes
 writes, when preflight reports ``derived_fields_pending``. ``bulk --offline`` needs the source in read-only mode first, and ``verify``
 checks it still is and has not restarted. ``--accept FILE`` is a JSON list of entries a report printed (``{"row", "diff", "digest"}``),
 each a difference reviewed and accepted as not copied exactly; an entry covers that difference at that digest only. ``reset --yes`` ends
-the copy's job and keeps what it wrote; ``reset --wipe-target`` also deletes the org's rows from the PostgreSQL graph, which the copy
-started empty.
+the copy's job and keeps what it wrote; ``reset --wipe-target`` also deletes every row of the org in the PostgreSQL graph, which the copy
+started empty: use it before the services run on PostgreSQL, since it deletes what they wrote there too.
 
 The report is JSON on stdout, one event per line on stderr. Exit codes: 0 done, 1 failed, 2 usage, 3 the copy is not exact.
 """
@@ -30,7 +31,7 @@ import os
 import sys
 from typing import TYPE_CHECKING, Any
 
-from app.migrations.graph_to_pg.checkpoints import CopyRunning
+from app.migrations.graph_to_pg.checkpoints import CopyRunning, PooledConnection
 from app.migrations.graph_to_pg.ports import UnknownShape
 from app.migrations.graph_to_pg.stage import ERROR, USAGE, GraphStage, Stores
 
@@ -48,7 +49,7 @@ FLAGS: dict[str, dict[str, bool]] = {
 }
 _INTS = ("--workers", "--stop-after-batches", "--sample", "--seed")
 # Errors whose text is the copy's own: printed. Any other (a driver's, a store's) is reported by its class only: its text can hold content.
-_OWN = (CopyRunning, UnknownShape)
+_OWN = (CopyRunning, PooledConnection, UnknownShape)
 
 
 class Usage(ValueError):

@@ -71,13 +71,15 @@ def _classify(ident: str, want: list[int], got: list[int]) -> tuple[str, list[tu
         return None          # the same rows, read in another order (two grants of a pair written in one call both stand)
     if len(want) > 1 and len(set(want)) == 1 and got == want[:1]:
         return "collapsed_equal", []      # the same row twice: nothing is lost
-    if len(want) > 1:
-        return "collapsed", [entry(ident, "collapsed", w) for w in sorted(want)]
+    if len(want) > 1 and got and set(got) <= set(want):
+        # PostgreSQL kept some of the source's own rows. The entries are those rows, the kept ones among them, so a reviewed collapse
+        # covers no other content: another document, an extra row or no row at all is changed or missing below.
+        return "collapsed", [entry(ident, "collapsed", w) for w in sorted(set(want))]
     if not got:
-        return "missing", [entry(ident, "missing", want[0])]
+        return "missing", [entry(ident, "missing", w) for w in sorted(set(want))]
     if not want:
         return "extra", [entry(ident, "extra", *sorted(got))]
-    return "changed", [entry(ident, "changed", want[0], *sorted(got))]
+    return "changed", [entry(ident, "changed", *sorted(want), *sorted(got))]
 
 
 async def verify(reader: SourceGraphReader, pg: PgGraphReader, *, accept: frozenset[tuple[str, str, str]] = frozenset(),
