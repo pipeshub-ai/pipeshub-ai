@@ -94,6 +94,7 @@ from app.services.graph_db.common.record_visibility import (
 )
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.nextcloud.nextcloud import (
+    NextcloudAddressNotAllowedError,
     NextcloudClient,
     NextcloudRESTClientViaUsernamePassword,
 )
@@ -642,6 +643,10 @@ class NextcloudConnector(BaseConnector):
         # is saved with the connector off, and turning it on makes a new connector.
         self.app_password_rejected = False
         self._remote_wipe_asked = False
+        # Why the server's address was refused, for the connection test and the sync to tell: init() doesn't raise it,
+        # because nobody sees what a start in the background raises. A name that doesn't exist reads the same as a
+        # private address, so a personal connector doesn't show which names the internal network has.
+        self._address_refusal: str | None = None
         self.sync_filters: FilterCollection = FilterCollection()
         self.indexing_filters: FilterCollection = FilterCollection()
         self._activity_app_missing_noted = False
@@ -727,6 +732,7 @@ class NextcloudConnector(BaseConnector):
         differ from it (an email or LDAP login). The email is only used in log lines: access
         goes to the person who created the connector, never to whoever has this address.
         """
+        self._address_refusal = None
         try:
             response = await data_source.get_current_user()
             await self._raise_if_app_password_rejected(response, data_source)
@@ -740,6 +746,8 @@ class NextcloudConnector(BaseConnector):
             raise
         except Exception as e:
             self.logger.warning(f"Could not read the Nextcloud user: {e}")
+            if isinstance(e, NextcloudAddressNotAllowedError):
+                self._address_refusal = f"{e}. Check the server URL."
             return None, None
 
     async def _raise_if_app_password_rejected(
@@ -1180,7 +1188,10 @@ class NextcloudConnector(BaseConnector):
 
             try:
                 entries, unreadable = await self._list_tree(user_id, "")
-            except (NextcloudAppPasswordRejectedError, NextcloudNoFilesystemAccessError, NextcloudSyncError):
+            except (
+                NextcloudAddressNotAllowedError, NextcloudAppPasswordRejectedError,
+                NextcloudNoFilesystemAccessError, NextcloudSyncError,
+            ):
                 raise
             except Exception as e:
                 log_skipped_part(self.logger, e, f"❌ Could not list the drive of {user_email}: {e}")
@@ -1309,7 +1320,7 @@ class NextcloudConnector(BaseConnector):
                 return False
             return all_saved
 
-        except (NextcloudAppPasswordRejectedError, NextcloudNoFilesystemAccessError):
+        except (NextcloudAddressNotAllowedError, NextcloudAppPasswordRejectedError, NextcloudNoFilesystemAccessError):
             raise
         except Exception as e:
             log_skipped_part(self.logger, e, f"Error syncing files for {user_email}: {e}")
@@ -1603,7 +1614,8 @@ class NextcloudConnector(BaseConnector):
                 self.current_user_id, self.current_user_email = await self._read_current_user(self.data_source)
             if not self.current_user_id:
                 raise NextcloudSyncError(
-                    "Could not read the signed-in Nextcloud user, so nothing was synced; the next sync tries again."
+                    self._address_refusal
+                    or "Could not read the signed-in Nextcloud user, so nothing was synced; the next sync tries again."
                 )
 
             # 1. Check if we have an existing activity cursor
@@ -1627,11 +1639,14 @@ class NextcloudConnector(BaseConnector):
                 # the address (429), so the sync's own requests never see a 401 to report.
                 await self._app_password_rejected()
             if not isinstance(ex, ALREADY_NOTIFIED_ERRORS):
+                reason = str(ex) or type(ex).__name__
+                if isinstance(ex, NextcloudAddressNotAllowedError):
+                    reason = f"{reason}. Check the server URL."
                 await self.notify(
                     type=NotificationType.CONNECTOR_SYNC_ERROR,
                     severity=NotificationSeverity.ERROR,
                     title=f"{self.display_name}: Nextcloud sync failed",
-                    message=f"{self.display_name}: {redact_urls_in_text(str(ex) or type(ex).__name__)}",
+                    message=f"{self.display_name}: {redact_urls_in_text(reason)}",
                 )
             raise
 
@@ -2720,7 +2735,8 @@ class NextcloudConnector(BaseConnector):
         """
         if not self.data_source or not self.current_user_id:
             raise ConnectorInitError(
-                "Could not connect to Nextcloud or read the signed-in user. Check the server URL, "
+                self._address_refusal
+                or "Could not connect to Nextcloud or read the signed-in user. Check the server URL, "
                 "user name and app password."
             )
         try:

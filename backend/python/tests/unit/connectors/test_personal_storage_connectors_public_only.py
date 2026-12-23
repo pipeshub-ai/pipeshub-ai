@@ -28,6 +28,7 @@ from aiohttp import web
 from azure.core.credentials import AzureNamedKeyCredential
 from azure.storage.blob.aio import BlobClient
 from azure.storage.fileshare.aio import ShareFileClient
+from fastapi import HTTPException
 
 from app.connectors.sources.web.address_guard import UnsafeAddressError
 from app.sources.client.azure.azure_blob import (
@@ -67,6 +68,8 @@ from app.utils.url_fetcher import PRIVATE_ADDRESS_SWITCH_ENV
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+
+    from app.connectors.sources.nextcloud.connector import NextcloudConnector
 
 _REAL_GAI = socket.getaddrinfo
 _REAL_CONNECT = socket.socket.connect
@@ -772,6 +775,102 @@ class TestEveryConnectorPassesItsScope:
                 patch.object(Connector, "_notify_problem", new=AsyncMock(), create=True):
             await connector.init()
         assert build.await_args.kwargs["public_only"] is (scope != "team")
+
+
+class TestNextcloudSaysWhyItsAddressWasRefused:
+    """Saving checks only what the URL itself shows; its name is looked up when the connector starts, so that is where
+    the person learns that the name leads to an address it may not reach."""
+
+    @staticmethod
+    def _connector() -> NextcloudConnector:
+        from app.connectors.sources.nextcloud.connector import NextcloudConnector
+
+        config_service = MagicMock()
+        config_service.get_config = AsyncMock(return_value={"auth": {
+            "authType": "BASIC_AUTH", "baseUrl": "https://cloud.corp.example", "username": "u", "password": "p",
+        }})
+        with patch("app.connectors.sources.nextcloud.connector.NextcloudApp"):
+            connector = NextcloudConnector(
+                logging.getLogger("test.nextcloud"), MagicMock(), MagicMock(), config_service, "n1", "personal", "u1",
+            )
+        connector.notify = AsyncMock()
+        return connector
+
+    async def _told(self, monkeypatch: pytest.MonkeyPatch, answer: list[str] | None) -> tuple[int, str]:
+        """The status and the text of turning the connector on while its server's name has this answer (None: no such name)."""
+        from app.connectors.api.router import _raise_setup_failure
+
+        _fake_dns(monkeypatch, {"cloud.corp.example": [answer]} if answer else {})
+        connector = self._connector()
+        with pytest.raises(Exception) as failure:  # the route maps whatever starting raises
+            await connector.init()
+            await connector.test_connection_and_access()
+        with pytest.raises(HTTPException) as told:
+            _raise_setup_failure(failure.value, connector, logging.getLogger("test.nextcloud"), "n1")
+        return told.value.status_code, told.value.detail
+
+    @pytest.mark.parametrize("answer", _PRIVATE_ANSWERS, ids=str)
+    async def test_the_reason_is_the_address_not_the_password(
+        self, monkeypatch: pytest.MonkeyPatch, connects: list, answer: list[str]
+    ) -> None:
+        status, text = await self._told(monkeypatch, answer)
+
+        assert status == 400
+        assert "it must be a public address" in text and "Check the server URL" in text
+        assert "password" not in text, "the password was never tried"
+        assert connects == []
+
+    async def test_a_name_that_does_not_exist_reads_like_a_private_one(self, monkeypatch: pytest.MonkeyPatch, connects: list) -> None:
+        """Any user can create a personal connector: told apart, the two would list the names of the internal network."""
+        assert await self._told(monkeypatch, None) == await self._told(monkeypatch, ["10.0.0.7"])
+
+    async def test_a_public_server_that_does_not_answer_is_still_a_connection_problem(
+        self, monkeypatch: pytest.MonkeyPatch, connects: list
+    ) -> None:
+        _status, text = await self._told(monkeypatch, [_PUBLIC_IP])
+
+        assert "Check the server URL, user name and app password" in text
+        assert connects, "the control: the public address was dialled"
+
+    async def test_a_connector_already_set_up_is_told_by_its_next_sync(self, monkeypatch: pytest.MonkeyPatch, connects: list) -> None:
+        _fake_dns(monkeypatch, {"cloud.corp.example": [["10.0.0.7"]]})
+        connector = self._connector()
+        assert await connector.init() is True, "raised here, a start in the background would end before the sync that tells the person"
+        with patch("app.connectors.sources.nextcloud.connector.load_connector_filters", new=AsyncMock(return_value=(MagicMock(), MagicMock()))), \
+                patch.object(connector, "_get_date_filters", return_value=(None, None)), \
+                pytest.raises(Exception, match="it must be a public address"):
+            await connector.run_sync()
+
+        assert "it must be a public address" in connector.notify.await_args.kwargs["message"]
+        assert connects == []
+
+    @pytest.mark.parametrize("cursor", [None, {"cursor": "7", "last_full_sync_ms": 4102444800000}], ids=["full", "incremental"])
+    async def test_a_connector_that_already_read_its_user_is_told_too(
+        self, monkeypatch: pytest.MonkeyPatch, connects: list, cursor: dict | None
+    ) -> None:
+        """The signed-in user is kept once read, so here the file listing or the activity request is what is refused."""
+        _fake_dns(monkeypatch, {"cloud.corp.example": [["10.0.0.7"]]})
+        connector = self._connector()
+        assert await connector.init() is True
+        connector.current_user_id, connector.current_user_email = "u", "u@example.com"
+        connector.activity_sync_point = MagicMock(read_sync_point=AsyncMock(return_value=cursor), update_sync_point=AsyncMock())
+        group = MagicMock(external_group_id="u")
+        connector.data_entities_processor = MagicMock(
+            org_id="org-1", get_record_group_by_external_id=AsyncMock(return_value=group), on_new_record_groups=AsyncMock(),
+        )
+        connector._link_creator_to_app = AsyncMock()
+        connector._newest_activity_id = AsyncMock(return_value="7")
+        incremental = AsyncMock(wraps=connector._run_incremental_sync_internal)
+        with patch("app.connectors.sources.nextcloud.connector.load_connector_filters", new=AsyncMock(return_value=(MagicMock(), MagicMock()))), \
+                patch.object(connector, "_get_date_filters", return_value=(None, None)), \
+                patch.object(connector, "_run_incremental_sync_internal", new=incremental), \
+                pytest.raises(Exception, match="it must be a public address"):
+            await connector.run_sync()
+
+        assert incremental.await_count == (1 if cursor else 0), "the scenario did not happen"
+        message = connector.notify.await_args.kwargs["message"]
+        assert "it must be a public address" in message and message.endswith("Check the server URL.")
+        assert connects == []
 
 
 class TestNextcloudBearerClientFromServices:
