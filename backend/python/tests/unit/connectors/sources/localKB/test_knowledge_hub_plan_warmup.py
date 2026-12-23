@@ -135,3 +135,32 @@ async def test_every_read_is_made_inside_the_samples_own_org(service) -> None:
     assert bound[:2] == [("org-1", "org-1"), ("org-2", "org-2")]
     assert bound[2:] == [("org-2", "org-2")] * 7
     assert org_context.peek() is None
+
+
+@pytest.mark.asyncio
+async def test_opening_a_record_is_warmed_in_the_samples_org(service) -> None:
+    """No browse makes the check of opening a record, so the sample's own record is opened for the sample user."""
+    service.graph_provider.get_knowledge_hub_warm_samples.return_value = [SAMPLE]
+    bound: list[str | None] = []
+
+    async def opened(*_args: str) -> None:
+        bound.append(org_context.current_org_id())
+
+    service.graph_provider.check_record_access_with_details = AsyncMock(side_effect=opened)
+    assert await service.warm_browse_plans() == 7
+    service.graph_provider.check_record_access_with_details.assert_awaited_once_with("u-1", "org-1", "record-1")
+    assert bound == ["org-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_sample_without_a_record_opens_none_and_a_failing_open_stops_nothing(service) -> None:
+    opened = service.graph_provider.check_record_access_with_details
+    service.graph_provider.get_knowledge_hub_warm_samples.return_value = [{**SAMPLE, "recordId": None}]
+    await service.warm_browse_plans()
+    opened.assert_not_awaited()
+
+    opened.side_effect = RuntimeError("graph unavailable")
+    service.graph_provider.get_knowledge_hub_warm_samples.return_value = [SAMPLE]
+    service.get_nodes.reset_mock()
+    assert await service.warm_browse_plans() == 7
+    assert service.get_nodes.await_count == 7
