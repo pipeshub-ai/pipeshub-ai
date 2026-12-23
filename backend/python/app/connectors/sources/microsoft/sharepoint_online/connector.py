@@ -1474,7 +1474,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         """
         site_id = site_record_group.external_group_id
         site_name = site_record_group.name
-        self.logger.info(f"Starting sync for site: '{site_name}' (ID: {site_id})")
+        self.logger.debug(f"Starting sync for site: '{site_name}' (ID: {site_id})")
         batch_records: list[tuple[Record, list[Permission]]] = []
         total_processed = 0
 
@@ -1763,7 +1763,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             filtered_out_drive_ids,
             lambda drive_id: self._forget_library(site_id, drive_id),
         )
-        self.logger.info(f"Found {len(drive_record_groups_with_permissions)} drive record groups to process.")
+        self.logger.debug(f"Found {len(drive_record_groups_with_permissions)} drive record groups to process.")
         if drive_record_groups_with_permissions:
             await self.data_entities_processor.on_new_record_groups(drive_record_groups_with_permissions)
 
@@ -3297,7 +3297,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 return
 
             lists = lists_response.value
-            self.logger.info(f"Found {len(lists)} lists in site")
+            self.logger.debug(f"Found {len(lists)} lists in site")
 
             for list_obj in lists:
                 try:
@@ -3777,7 +3777,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
         yield DRIVE_CHECKPOINT
         await self._remove_deleted_pages(site_id, listed, site_url)
-        self.logger.info(f"✅ Processed {pages_processed_count} pages for site {site_name}")
+        self.logger.debug(f"✅ Processed {pages_processed_count} pages for site {site_name}")
 
     async def _create_page_record(self, page: SitePage, site_id: str, site_name: str, existing_record: Optional[SharePointPageRecord] = None) -> Optional[SharePointPageRecord]:
         """

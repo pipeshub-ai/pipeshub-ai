@@ -1127,7 +1127,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             # Process remaining groups
             if user_groups_batch:
                 await self.data_entities_processor.on_new_user_groups(user_groups_batch)
-                self.logger.info(f"Processed final batch of {len(user_groups_batch)} groups")
+                self.logger.debug(f"Processed final batch of {len(user_groups_batch)} groups")
             for read_id in batch_read:
                 grace.read(read_id)
             await grace.finish()

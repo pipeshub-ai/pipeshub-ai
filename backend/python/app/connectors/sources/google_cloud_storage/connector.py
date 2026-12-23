@@ -2055,7 +2055,7 @@ class GCSConnector(BaseConnector):
             if not bucket_name:
                 continue
             try:
-                self.logger.info(f"Incremental sync for bucket: {bucket_name}")
+                self.logger.debug(f"Incremental sync for bucket: {bucket_name}")
                 await self._sync_bucket(bucket_name)
             except Exception as e:
                 log_skipped_failure(

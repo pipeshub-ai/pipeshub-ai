@@ -2631,7 +2631,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             Tuple of (empty batch_records, zero batch_count)
         """
         if batch_records:
-            self.logger.info(
+            self.logger.debug(
                 f"💾 Processing final batch of {len(batch_records)} records from {context_name}"
             )
             await self._flush_batch(batch_records)
@@ -4843,7 +4843,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         """
         try:
             _withdrawals.set(_SyncWithdrawals(user.email.lower()))  # its own task: other users' syncs keep theirs
-            self.logger.info(f"Starting Google Drive sync for user {user.email}")
+            self.logger.debug(f"Starting Google Drive sync for user {user.email}")
 
             # 1-2. Create a Drive data source impersonating this user
             user_drive_data_source = await self._build_user_drive_data_source(user)
@@ -4916,7 +4916,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 synced_drive_ids={drive_id} | synced_shared_drive_ids,
             )
 
-            self.logger.info(f"Completed Google Drive sync for user {user.email}")
+            self.logger.debug(f"Completed Google Drive sync for user {user.email}")
 
         except Exception:
             # The batch that ran this user decides how to report it: once per run for a setup problem.
@@ -5639,7 +5639,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         if walk.incomplete:
             self._sync_ledger.note_incomplete()
 
-        self.logger.info(
+        self.logger.debug(
             f"✅ Synced {total_files} shared with me item(s) for user {user.email}"
         )
 

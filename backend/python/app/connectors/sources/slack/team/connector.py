@@ -1545,7 +1545,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         The checkpoint is written ONLY after ALL pages succeed, guaranteeing
         at-least-once delivery even if the process crashes mid-channel.
         """
-        self.logger.info(f"📨 Syncing messages — channel: {channel_id}")
+        self.logger.debug(f"📨 Syncing messages — channel: {channel_id}")
         if channel_id in self._members_unread_channel_ids:
             # Written now, its new messages would open to the stored grants, which
             # may still hold someone removed from the channel. Read them once the

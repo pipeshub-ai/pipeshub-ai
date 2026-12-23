@@ -322,7 +322,7 @@ class UsersSync:
                 return False, 0
 
         for i, group_path in enumerate(group_paths, start=1):
-            self.logger.info(
+            self.logger.debug(
                 "syncing users for configured group %s/%s (%s)",
                 i, len(group_paths), group_path,
             )
@@ -406,7 +406,7 @@ class UsersSync:
         if configured:
             self._project_read_started = get_epoch_timestamp_in_ms()
         for i, project_path in enumerate(project_paths, start=1):
-            self.logger.info(
+            self.logger.debug(
                 "syncing users for configured project %s/%s (%s)",
                 i, len(project_paths), project_path,
             )

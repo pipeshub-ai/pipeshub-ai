@@ -509,7 +509,7 @@ class RSSConnector(BaseConnector):
             FeedUnreadableError: the feed could not be fetched or parsed. Its
                 stored records are left as they are.
         """
-        self.logger.info(f"📡 Processing feed: {redact_url(feed_url)}")
+        self.logger.debug(f"📡 Processing feed: {redact_url(feed_url)}")
 
         problems: list[str] = []
         feed = await self._fetch_and_parse_feed(feed_url, problems=problems)
@@ -523,7 +523,7 @@ class RSSConnector(BaseConnector):
             self.logger.debug(f"📭 Feed '{feed_title}' has no entries")
             return 0
 
-        self.logger.info(f"📰 Feed '{feed_title}' has {len(feed.entries)} entries")
+        self.logger.debug(f"📰 Feed '{feed_title}' has {len(feed.entries)} entries")
 
         # Process entries in batches
         records_batch: List[Tuple[FileRecord, List[Permission]]] = []
@@ -555,7 +555,7 @@ class RSSConnector(BaseConnector):
         # Flush remaining records
         if records_batch:
             await self.data_entities_processor.on_new_records(records_batch)
-            self.logger.info(
+            self.logger.debug(
                 f"  📦 Flushed final batch of {len(records_batch)} records"
             )
 

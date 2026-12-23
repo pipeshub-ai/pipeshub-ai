@@ -1803,10 +1803,12 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   (`raise … from e`), they do not log and re-raise.
 - **Levels**: ERROR = our fault, needs a human. WARNING = degraded, retried, or an upstream 4xx. INFO = lifecycle, about one line
   per unit of work. DEBUG = per item.
-  In a sync, a unit of work is the run, or one container the run syncs as a whole (a project, a space, a mailbox, a channel, a
-  bucket): one INFO line each, the finish line with its counts where there is one (its start line is then DEBUG). A record, file, message, folder or attachment inside one is an item. So is a container that had
-  nothing to do, a container that was removed, a line that only adds detail about a container (its filters, its sync mode,
-  its checkpoint, the query it sends), and one handled change event.
+  In a sync, the run's own steps (users, groups, the list of containers) keep their lifecycle lines. A container the run syncs
+  as a whole (a project, a space, a mailbox, a channel, a bucket, a site, one user's drive) gets one INFO line: its finish line
+  with counts where there is one, otherwise its start line. Everything else about a container is DEBUG: an item inside it (a
+  record, file, message, folder, attachment), its start line when it has a finish line, a line for one type or one batch of it,
+  its filters, sync mode, checkpoint or query, a container with nothing to do, a container that was removed, and one handled
+  change event.
 - **Never log** secrets, tokens, request or response bodies, prompts, document content, emails or names. Log ids, sizes, counts and
   enums. Org and user ids are opaque ids and may be logged; the provider can hash or hide them. Emails and names: see "Personal
   data", which CI checks.

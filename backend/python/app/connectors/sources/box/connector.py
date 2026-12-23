@@ -2027,7 +2027,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         With ``readers``, the account's stored records the walk did not reach are then read again by the sweep's rule
         (``_sweep_returning``): while the account could not be acted as, no sweep could read them."""
         try:
-            self.logger.info("Starting the walk of a Box account's files", extra={"source_user_id": user.source_user_id})
+            self.logger.debug("Starting the walk of a Box account's files", extra={"source_user_id": user.source_user_id})
             walk = BoxWalk(
                 self, [user], {**self._linked_users, user.source_user_id: user}, await self.data_source.service_account_id(),
                 budget=self._walk_budget,

@@ -1660,7 +1660,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     synced_any=total_synced > 0,
                 )
 
-            self.logger.info(f"✅ {content_type.capitalize()} sync complete. {content_type.capitalize()}s: {total_synced}, Attachments: {total_attachments_synced}, Comments: {total_comments_synced}, Permissions: {total_permissions_synced}")
+            self.logger.debug(f"✅ {content_type.capitalize()} sync complete. {content_type.capitalize()}s: {total_synced}, Attachments: {total_attachments_synced}, Comments: {total_comments_synced}, Permissions: {total_permissions_synced}")
             # A given-up item the search didn't return again is unchanged; syncing it by id would only fail again.
             return ContentListing(
                 full=not last_sync_time, complete=listing_complete, seen=frozenset(seen | set(given_up)),
@@ -1681,6 +1681,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
         at most ``MAX_FAILED_PAGE_ATTEMPTS`` syncs before it is given up on.
         """
         for space in spaces:
+            self.logger.info(f"Syncing space: {space.name} ({space.short_name})")
             for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
                 self.logger.debug(f"Syncing {record_type.value} records for space: {space.name} ({space.short_name})")
                 listing = await self._sync_content(space.short_name, record_type, defer_checkpoint=True)

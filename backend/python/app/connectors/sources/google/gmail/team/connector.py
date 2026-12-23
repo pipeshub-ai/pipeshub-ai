@@ -1107,7 +1107,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
 
     async def _run_sync_with_yield(self, user_email: str) -> None:
         """Syncs one user's mailbox: a full read, or the changes since the last sync (`GmailMailboxSync`)."""
-        self.logger.info(f"Starting sync for user {user_email}")
+        self.logger.debug(f"Starting sync for user {user_email}")
         user_gmail_datasource = await self._create_user_gmail_client(user_email)
 
         async def datasource() -> GoogleGmailDataSource:

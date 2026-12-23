@@ -1469,7 +1469,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
         The checkpoint is written ONLY after ALL pages succeed, guaranteeing
         at-least-once delivery even if the process crashes mid-channel.
         """
-        self.logger.info(f"📨 Syncing messages — channel: {channel_id}")
+        self.logger.debug(f"📨 Syncing messages — channel: {channel_id}")
 
         # Per-channel (per-RecordGroup) sync point
         sync_key      = generate_record_sync_point_key(

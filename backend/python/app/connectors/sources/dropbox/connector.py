@@ -1449,13 +1449,13 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             user_id: The Dropbox team member ID of the user to sync.
             user_email: The email of the user to sync.
         """
-        self.logger.info(f"Starting Dropbox sync with yield for member {user_id}")
+        self.logger.debug(f"Starting Dropbox sync with yield for member {user_id}")
         self.logger.info(f"Will sync {len(shared_folder_ids)} shared folder(s) as {user_id}")
         for folder_id in [None, *shared_folder_ids]:
             await self._sync_namespace(user_id, user_email, folder_id, known_shared_folders)
             if self._health.auth_error is not None:
                 return
-        self.logger.info(f"Completed all Dropbox sync loops for user {user_id}")
+        self.logger.debug(f"Completed all Dropbox sync loops for user {user_id}")
 
     async def _sync_namespace(
         self, user_id: str, user_email: str, folder_id: str | None, known_shared_folders: frozenset[str],

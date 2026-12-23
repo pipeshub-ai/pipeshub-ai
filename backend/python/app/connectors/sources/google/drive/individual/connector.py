@@ -1304,7 +1304,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                         await asyncio.sleep(0)
 
         if batch_records:
-            self.logger.info(f"💾 Processing final batch of {len(batch_records)} records")
+            self.logger.debug(f"💾 Processing final batch of {len(batch_records)} records")
             await self.data_entities_processor.on_new_records(batch_records)
 
         if walk.stopped_on_repeat:
@@ -1522,7 +1522,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 break
 
         if batch_records:
-            self.logger.info(f"💾 Processing final batch of {len(batch_records)} shared with me records")
+            self.logger.debug(f"💾 Processing final batch of {len(batch_records)} shared with me records")
             await self.data_entities_processor.on_new_records(batch_records)
 
         if holds is not None:

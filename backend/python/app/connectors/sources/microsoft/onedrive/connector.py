@@ -1276,7 +1276,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             user_id: The user identifier
         """
         try:
-            self.logger.info(f"Starting sync for user {user_id}")
+            self.logger.debug(f"Starting sync for user {user_id}")
 
             # Get current sync state
             root_url = f"/users/{user_id}/drive/root/delta"

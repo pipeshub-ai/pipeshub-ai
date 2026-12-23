@@ -520,6 +520,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
         # Sync content per space; each type's sync also removes what left the space
         for space in spaces:
             space_key = space.short_name
+            self.logger.info(f"Syncing space: {space.name} ({space_key})")
 
             # Pages
             self.logger.debug(f"Syncing pages for space: {space.name} ({space_key})")
@@ -1212,7 +1213,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             # Using current time instead of last item's time avoids re-fetching due to the 24-hour offset
             if only_ids is not None:
                 self._id_sync_failed_items.extend(failed_items)
-                self.logger.info(f"✅ {content_type.capitalize()} sync by id complete. {content_type.capitalize()}s: {total_synced}, Attachments: {total_attachments_synced}, Comments: {total_comments_synced}")
+                self.logger.debug(f"✅ {content_type.capitalize()} sync by id complete. {content_type.capitalize()}s: {total_synced}, Attachments: {total_attachments_synced}, Comments: {total_comments_synced}")
                 return listing_complete and not failed_items
 
             settled = True
@@ -1243,7 +1244,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                     content_type, space_key, synced_any=total_synced > 0, hold=not settled,
                 )
 
-            self.logger.info(f"✅ {content_type.capitalize()} sync complete. {content_type.capitalize()}s: {total_synced}, Attachments: {total_attachments_synced}, Comments: {total_comments_synced}")
+            self.logger.debug(f"✅ {content_type.capitalize()} sync complete. {content_type.capitalize()}s: {total_synced}, Attachments: {total_attachments_synced}, Comments: {total_comments_synced}")
             return listing_complete
 
         except Exception as e:

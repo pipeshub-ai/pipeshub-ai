@@ -2390,7 +2390,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 await self.pages_sync_point.update_sync_point(sync_point_key, {"last_sync_time": current_sync_time})
                 self.logger.debug(f"Updated folders sync checkpoint to {current_sync_time}")
 
-            self.logger.info(f"✅ Folder sync complete. Folders: {total_synced}, Permissions: {total_permissions_synced}")
+            self.logger.debug(f"✅ Folder sync complete. Folders: {total_synced}, Permissions: {total_permissions_synced}")
             return saved
 
         except Exception as e:
@@ -2947,7 +2947,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     )
                     self.logger.debug(f"Updated {content_type}s sync checkpoint to {current_sync_time}")
 
-            self.logger.info(f"✅ {content_type.capitalize()} sync complete. {content_type.capitalize()}s: {total_synced}, Attachments: {total_attachments_synced}, Permissions: {total_permissions_synced}")
+            self.logger.debug(f"✅ {content_type.capitalize()} sync complete. {content_type.capitalize()}s: {total_synced}, Attachments: {total_attachments_synced}, Permissions: {total_permissions_synced}")
             return ContentListing(
                 full=not last_sync_time, complete=listing_complete, seen=frozenset(seen),
                 checkpoint_key=sync_point_key, checkpoint_time=current_sync_time,
@@ -3177,7 +3177,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         """One space's folders, pages and blog posts, then what left it."""
         space_key = space.short_name
 
-        self.logger.debug(f"Syncing folders for space: {space.name} ({space_key})")
+        self.logger.info(f"Syncing space: {space.name} ({space_key})")
         await self._remove_folders_gone(space, await self._sync_folders(space_key))
 
         try:

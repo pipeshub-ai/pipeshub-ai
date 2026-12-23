@@ -834,7 +834,7 @@ class AzureBlobConnector(BaseConnector):
         async def sync_one(container_name: str) -> None:
             async with semaphore:
                 try:
-                    self.logger.info(f"Syncing container: {container_name}")
+                    self.logger.debug(f"Syncing container: {container_name}")
                     await self._sync_container(container_name)
                 except Exception as e:
                     failed[container_name] = self._log_failure(f"Error syncing container {container_name}", e)

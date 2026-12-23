@@ -82,7 +82,7 @@ class SlackFullSyncKeepMixin:
         pending_before = list(pending_threads)
         handled_ts: set[str] = set()
         if deferred_threads:
-            self.logger.info(
+            self.logger.debug(
                 f"Processing {len(deferred_threads)} deferred threads for channel {channel_id}"
             )
             for dt in deferred_threads:
