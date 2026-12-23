@@ -4267,12 +4267,8 @@ async def reindex_connector(
             graph_provider = request.app.state.graph_provider
             app_doc = await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value)
             
-            if (
-                app_doc
-                and app_doc.get("type") == Connectors.KNOWLEDGE_BASE.value
-                and await connector_registry.belongs_to_org(app_doc, org_id)
-            ):
-                # This is a KB collection of the caller's organization, check KB permissions
+            if app_doc and app_doc.get("type") == Connectors.KNOWLEDGE_BASE.value:
+                # This is a KB collection, check KB permissions
                 user = await get_user_or_503(graph_provider, user_id)
                 user_role = user and await graph_provider.get_user_kb_permission(
                     connector_id, user.get("_key"), org_id=org_id
