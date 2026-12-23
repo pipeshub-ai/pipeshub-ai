@@ -109,16 +109,17 @@ async def test_a_record_that_cannot_be_read_deletes_nothing() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role", ["READER", None])
-async def test_a_refused_delete_publishes_nothing_and_keeps_the_providers_answer(role: str | None) -> None:
+async def test_a_refused_delete_publishes_and_deletes_nothing(role: str | None) -> None:
     provider, kafka = _provider(), AsyncMock()
     provider.get_user_kb_permission = AsyncMock(return_value=role)
-    provider.delete_record = AsyncMock(return_value={"success": False, "code": 403, "reason": "the provider's words"})
 
     with pytest.raises(HTTPException) as caught:
         await delete_record("r1", _request(), provider, kafka)
 
-    assert (caught.value.status_code, caught.value.detail) == (403, "the provider's words")
+    assert (caught.value.status_code, caught.value.detail) == (403, "User lacks permission to delete records")
     kafka.publish_event.assert_not_awaited()
+    # A role given just now would let the provider delete the record with no removal scheduled for its file.
+    provider.delete_record.assert_not_awaited()
 
 
 @pytest.mark.asyncio

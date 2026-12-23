@@ -3502,10 +3502,10 @@ async def delete_record(
             )
 
         # A collection delete is permanent: the trash only holds what a connector's source deleted.
-        # A refused delete schedules nothing: its record stays, so the removal would be retried for a day. The provider
-        # still answers the refusal, in its own words.
-        if await _may_delete_upload(graph_provider, record_id, user_id, org_id):
-            await _schedule_upload_removal(graph_provider, kafka_service, logger, record_id, org_id)
+        # A refused delete schedules nothing: its record stays, so the removal would be retried for a day. It ends here,
+        # so a role given a moment later cannot let the delete go on with no removal scheduled.
+        await _require_upload_delete_role(graph_provider, record_id, user_id, org_id)
+        await _schedule_upload_removal(graph_provider, kafka_service, logger, record_id, org_id)
 
         result = await graph_provider.delete_record(
             record_id=record_id,
@@ -3651,10 +3651,10 @@ async def _publish_title_deletes(
         logger.warning("Record title deletes were not published (%s); the entity index sweep removes them", e)
 
 
-async def _may_delete_upload(
+async def _require_upload_delete_role(
     graph_provider: IGraphDBProvider, record_id: str, user_id: str, org_id: str
-) -> bool:
-    """Whether ``delete_record`` will let the user delete this upload: OWNER or WRITER of its knowledge base."""
+) -> None:
+    """Refuse, as ``delete_record`` does, a user who is not OWNER or WRITER of this upload's knowledge base."""
     kb = await await_or_503(graph_provider._get_kb_context_for_record(record_id))
     if not kb:
         # A failed read can also answer None. Going on could then delete the record with no removal scheduled for its
@@ -3665,11 +3665,14 @@ async def _may_delete_upload(
         )
     user = await get_user_or_503(graph_provider, user_id, org_id=org_id)
     if not user:
-        return False
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=f"User not found: {user_id}")
     role = await await_or_503(
         graph_provider.get_user_kb_permission(kb.get("kb_id"), user.get("id") or user.get("_key"), org_id=org_id)
     )
-    return role in ("OWNER", "WRITER")
+    if role not in ("OWNER", "WRITER"):
+        raise HTTPException(
+            status_code=HttpStatusCode.FORBIDDEN.value, detail="User lacks permission to delete records",
+        )
 
 
 async def _schedule_upload_removal(

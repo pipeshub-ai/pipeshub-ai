@@ -2210,8 +2210,8 @@ class RecordEventHandler(BaseEventService):
                 "_retry_not_before": time.time() + stored_documents_retry_delay_seconds(reschedules),
             },
             # One key per scheduled removal, not per connector: where messages of a key are delivered in order, a waiting
-            # one holds back those behind it.
-            key=f"{payload.get('connectorId')}:{scheduled_at}",
+            # one holds back those behind it. Removals scheduled together share the time, but no file.
+            key=f"{payload.get('connectorId')}:{scheduled_at}:{min(still_listed | not_removed)}",
         )
 
     async def _org_ids_to_sweep(self) -> list[str]:
