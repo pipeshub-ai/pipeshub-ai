@@ -66,6 +66,7 @@ NAMED: dict[int, tuple[str, ...]] = {
         "tests/integration/graph_db/test_agent_engine_profile.py",  # 4 / 1 s
         "tests/integration/graph_db/test_knowledge_hub_file_size_fallback.py",  # 16 / 2 s
         "tests/integration/graph_db/test_hidden_collection_grep_scope_real_backends.py",  # 0 / 1 s
+        "tests/integration/graph_db/test_project_access_end_real_backends.py",  # new, not measured
         # Balanced from run 48950648844: shard 4 ran 26 min on Neo4j and 33 min on ArangoDB of tests, shards 2 and 3 7 to 16.
         "tests/integration/graph_db/test_agent_people_real_backends.py",  # 90 / 108 s
         "tests/integration/graph_db/test_arango_edge_race_processes.py",  # - / 134 s

@@ -7,6 +7,7 @@ import { UserController } from '../../src/modules/user_management/controller/use
 import { Logger } from '../../src/libs/services/logger.service';
 import { setGroupRepository } from '../../src/libs/repositories/group';
 import { setActivityRepository } from '../../src/libs/repositories/activity';
+import { ProjectFileAccessService } from '../../src/modules/user_management/services/project-file-access.service';
 
 type Invite = (orgId: string, emails: string[]) => Promise<unknown>;
 
@@ -21,7 +22,11 @@ export const noopInviteActivity = { recordMany: async () => undefined };
 export function withoutSideStores(): () => void {
   setGroupRepository(noopInviteGroups as never);
   setActivityRepository(noopInviteActivity as never);
+  // Not a sinon stub: a suite's `sinon.restore()` between its tests would take it away.
+  const { endForRestore } = ProjectFileAccessService;
+  ProjectFileAccessService.endForRestore = async () => undefined;
   return () => {
+    ProjectFileAccessService.endForRestore = endForRestore;
     setGroupRepository();
     setActivityRepository();
   };

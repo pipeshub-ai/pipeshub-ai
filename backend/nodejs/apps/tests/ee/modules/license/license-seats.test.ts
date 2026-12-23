@@ -47,6 +47,7 @@ import {
 import { MongoUserRepository } from '../../../../src/libs/repositories/user/mongo';
 import { JitProvisioningService } from '../../../../src/modules/auth/services/jit-provisioning.service';
 import { UserController } from '../../../../src/modules/user_management/controller/users.controller';
+import { ProjectFileAccessService } from '../../../../src/modules/user_management/services/project-file-access.service';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -419,6 +420,7 @@ describe('licence seat limit', () => {
       } as never);
       setGroupRepository({ addToEveryone: async () => undefined } as never);
       setActivityRepository({ recordMany: async () => undefined } as never);
+      sinon.stub(ProjectFileAccessService, 'endForRestore').resolves();
     });
 
     afterEach(() => {

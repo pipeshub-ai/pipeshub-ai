@@ -94430,6 +94430,65 @@ paths:
           description: The body names anything but one user id
         '503':
           description: Some keys could not be erased yet; call again
+  /entity/internal/project-access/end:
+    post:
+      tags:
+        - Entity
+      summary: End a user's own access to the files of projects
+      description: |
+        Internal service-to-service call from Node, made before a user is removed and
+        before a removed user is restored, and repeated until it answers 200. Takes the
+        user's own grants and memberships on the hidden file collections of projects,
+        except the collections in `keep`, whoever created them. Access through a team or
+        the organization, and every other collection, stays. The service JWT must include
+        `principal:erase`; the org is taken from that token, never the body, and a user
+        that org does not have answers `closed: 0`.
+      operationId: endProjectFileAccess
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - userId
+                - keep
+              properties:
+                userId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]*$'
+                keep:
+                  type: array
+                  description: The file collections of the projects that stay the user's.
+                  items:
+                    type: string
+      responses:
+        '200':
+          description: Nothing of the user's own access is left outside `keep`
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - closed
+                properties:
+                  closed:
+                    type: integer
+                    minimum: 0
+                    description: How many collections were closed to the user by this call.
+        '401':
+          description: The service token names no org
+        '403':
+          description: Service token missing principal:erase
+        '422':
+          description: The body names no user, no `keep`, or anything else
+        '503':
+          description: The access could not be ended yet; call again
   /connectors/internal/all-scheduled:
     get:
       tags:

@@ -34,6 +34,7 @@ from app.services.personal_instance_erasure import (
     PersonalDataRemainsError,
     erase_personal_instances,
 )
+from app.services.principal_lifecycle.project_access import end_project_file_access
 from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -1191,3 +1192,37 @@ async def erase_personal_instances_route(request: Request, body: PersonalInstanc
         # The control plane drops the user's installations now; a deleted org's go with its stores.
         await sync_capabilities(config_service, org_id)
     return JSONResponse(status_code=200, content=erased)
+
+
+class ProjectAccessEndRequest(BaseModel):
+    """Whose own access to project files ends, and the collections of the projects that stay theirs. ``keep`` has no
+    default: a caller that could not tell must not have an owner's access taken."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    userId: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
+    keep: list[str]
+
+
+@router.post(
+    "/internal/project-access/end",
+    dependencies=[Depends(require_service_token(TokenScopes.PRINCIPAL_ERASE))],
+)
+async def end_project_access_route(request: Request, body: ProjectAccessEndRequest) -> JSONResponse:
+    """Take a person's own access to the hidden file collections of projects, except those in ``keep``.
+
+    Node calls it before it removes an account and before it restores one, and again after a failure. The org is the
+    token's, never the body's; a user that org does not have answers as one with nothing to take.
+    """
+    services = await get_services(request)
+    logger = services["logger"]
+    org_id = service_token_org(request.state.user)
+    try:
+        closed = await end_project_file_access(
+            services["graph_provider"], request.app.container.config_service(), org_id, body.userId, keep=body.keep,
+        )
+    except Exception as e:
+        logger.error("project_access.end_failed orgId=%s userId=%s errorType=%s", org_id, body.userId, type(e).__name__)
+        raise HTTPException(status_code=503, detail="The access could not be ended yet; try again") from e
+    logger.info("project_access.ended orgId=%s userId=%s collections=%d", org_id, body.userId, closed)
+    return JSONResponse(status_code=200, content={"closed": closed})

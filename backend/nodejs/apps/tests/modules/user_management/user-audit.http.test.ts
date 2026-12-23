@@ -48,6 +48,7 @@ import * as orgRepo from '../../../src/libs/repositories/org';
 import * as oauthAppRepo from '../../../src/libs/repositories/oauth-app';
 import * as oauthTokenRepo from '../../../src/libs/repositories/oauth-token';
 import { ProjectService } from '../../../src/modules/projects/services/project.service';
+import { ProjectFileAccessService } from '../../../src/modules/user_management/services/project-file-access.service';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
 import { recordOrgHarnessReader } from '../../../src/modules/agent-harness/config';
@@ -297,7 +298,8 @@ describe('user and group audit lines (HTTP)', function () {
       revokeAgentRegistrationsForUser: async () => undefined,
       deleteUnusedCodesForUser: async () => undefined,
     }));
-    sinon.stub(ProjectService, 'findProjectsWithLinkedKbForUser').resolves([]);
+    sinon.stub(ProjectFileAccessService, 'endForRemoval').resolves();
+    sinon.stub(ProjectFileAccessService, 'endForRestore').resolves();
     sinon.stub(ProjectService, 'removeUserFromAllProjects').resolves(undefined as any);
     nock(CM).persist().get(/smtpConfig/).reply(200, { host: 'smtp.acme.test', port: 25, fromEmail: 'noreply@acme.test' });
 

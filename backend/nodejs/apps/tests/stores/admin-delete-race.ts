@@ -16,6 +16,7 @@ import { setOAuthAppRepository } from '../../src/libs/repositories/oauth-app';
 import { setDelegationRepository } from '../../src/libs/repositories/delegation';
 import { setProjectRepository } from '../../src/libs/repositories/project';
 import { ProjectService } from '../../src/modules/projects/services/project.service';
+import { ProjectFileAccessService } from '../../src/modules/user_management/services/project-file-access.service';
 import { noopInviteActivity, noopInviteGroups, raceController } from './admin-invite-race';
 
 /** What the delete answered: `refused` carries the error it passed to `next`. */
@@ -67,7 +68,8 @@ export function deleteRace(rsAvailable: boolean): DeleteRace {
   } as never);
   setActivityRepository({ ...noopInviteActivity, record: async () => undefined } as never);
   const projectStubs = [
-    sinon.stub(ProjectService, 'findProjectsWithLinkedKbForUser').resolves([]),
+    sinon.stub(ProjectFileAccessService, 'endForRemoval').resolves(),
+    sinon.stub(ProjectFileAccessService, 'endForRestore').resolves(),
     sinon.stub(ProjectService, 'removeUserFromAllProjects').resolves(),
   ];
   const controller = raceController(rsAvailable) as unknown as {

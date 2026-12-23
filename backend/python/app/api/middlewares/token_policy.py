@@ -40,7 +40,7 @@ ACCEPTED_SERVICE_SCOPES: Final[frozenset[str]] = frozenset(
         TokenScopes.DOCUMENT_PARSE.value,  # indexing -> parsing
         TokenScopes.DOCUMENT_CLASSIFY.value,  # indexing -> extraction
         TokenScopes.ENTITY_USER_WRITE.value,  # Node verified-email change -> connectors graph
-        TokenScopes.PRINCIPAL_ERASE.value,  # Node user and org deletion -> connectors personal instances (C-14)
+        TokenScopes.PRINCIPAL_ERASE.value,  # Node user and org deletion -> connectors personal instances (C-14), project access
         TokenScopes.USER_NODE_ENSURE.value,  # query -> connectors: a new caller's graph user
     }
 )

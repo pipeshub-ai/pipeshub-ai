@@ -102,6 +102,8 @@ _SERVICE_TOKEN_ROUTES = {
     ("entity", "PATCH", "/api/v1/entity/user/email"): {"entity:user:write"},
     # Node user and org deletion (C-14): a deleted principal's personal toolset and MCP instances.
     ("entity", "POST", "/api/v1/entity/internal/personal-instances/erase"): {"principal:erase"},
+    # Node user deletion and restore: the person's own access to project files, org from the token.
+    ("entity", "POST", "/api/v1/entity/internal/project-access/end"): {"principal:erase"},
     ("entity", "POST", "/api/v1/entity/internal/user-node"): {"entity:user:ensure"},
     ("extraction", "POST", "/api/v1/extract/entities"): {"document:classify"},
 }

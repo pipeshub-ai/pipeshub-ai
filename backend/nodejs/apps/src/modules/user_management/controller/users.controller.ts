@@ -175,7 +175,7 @@ import {
   revokeUserSessions,
   userDeletedEvent,
 } from '../services/user-lifecycle.service';
-import { ProjectKnowledgeBaseService } from '../../projects/services/project-kb.service';
+import { ProjectFileAccessService } from '../services/project-file-access.service';
 import { withoutHiddenEmail } from '../utils/hide-email';
 import { minuteBucket } from '../../notification/registry/audiences';
 import { notify } from '../../notification/registry/notifier';
@@ -2036,29 +2036,6 @@ export class UserController {
     );
   }
 
-  /**
-   * The deleted user's KB permission on each project they are a member of. It waits on the connectors service, so
-   * the delete runs it before it changes anything of its own; the memberships are pulled later
-   * (`ProjectService.removeUserFromAllProjects`), so a failed revocation leaves them for the retry to find.
-   */
-  protected async revokeDeletedUserProjectAccess(
-    req: AuthenticatedUserRequest,
-    orgId: string,
-    userId: string,
-  ): Promise<void> {
-    const projectsWithLinkedKb =
-      await ProjectService.findProjectsWithLinkedKbForUser(orgId, userId);
-    for (const project of projectsWithLinkedKb) {
-      await ProjectKnowledgeBaseService.revokePrincipalPermission(
-        this.config,
-        req.headers as Record<string, string>,
-        project,
-        userId,
-        'user',
-      );
-    }
-  }
-
   private async handOverConversations(
     orgId: string,
     userId: string,
@@ -2154,7 +2131,8 @@ export class UserController {
 
       // The steps that wait on the connectors service come next, before anything of theirs changes: when that service
       // is down or hung the delete fails here and the account is left as it was, not live and half stripped.
-      await this.revokeDeletedUserProjectAccess(req, orgId, userId);
+      // Their own access to project files; on a service token, as the administrator may have no say over a project.
+      await ProjectFileAccessService.endForRemoval(this.config, orgId, userId);
       // Their own toolset and MCP instances (main #4324) with the sign-ins and rules stored for them.
       await this.personalInstances?.eraseUser(orgId, userId);
 
@@ -2950,6 +2928,17 @@ export class UserController {
     // Its erasure has started: restoring it now would race the purge (the restore also skips such an account).
     if (deletedUsers.some((user) => user.purge?.requestedAt !== undefined)) {
       throw new ConflictError(USER_BEING_PURGED);
+    }
+
+    // Access to project files that an earlier removal left them. For all of them before any comes back: when one fails,
+    // nobody is restored and the invite can be sent again.
+    for (const removed of deletedUsers) {
+      await ProjectFileAccessService.endForRestore(
+        this.config,
+        orgId,
+        removed._id,
+        removed.purge,
+      );
     }
 
     if (deletedUsers.length > 0) {
