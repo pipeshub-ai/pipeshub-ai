@@ -657,6 +657,27 @@ describe('ProjectKnowledgeBaseService', () => {
 
       expect(exec.callCount).to.equal(1);
     });
+
+    it('checks each project the caller owns once, and again only after an outage', async () => {
+      const own = { ...project, _id: 'own-listed' };
+      const foreign = { ...project, _id: 'foreign-listed', userId: 'someone-else' };
+      const empty = { ...project, _id: 'no-files-listed', linkedKnowledgeBaseId: undefined };
+      const list = (): Promise<void> =>
+        ProjectKnowledgeBaseService.reconcileOwnedOnce(appConfig, HEADERS, OWNER_ID, [own, foreign, empty] as any);
+      sinon.stub(Project, 'findOne').resolves(project);
+      stubList(503, []);
+      await list();
+      expect(exec.callCount).to.equal(1);
+
+      stubList(200, [grant(OWNER_ID, 'OWNER'), grant('stray-1', 'WRITER')]);
+      await list();
+      await list();
+
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal([
+        { userIds: ['stray-1'], teamIds: [] },
+      ]);
+      expect(exec.getCalls().filter((call) => call.args[1] === HttpMethod.GET)).to.have.length(2);
+    });
   });
 
   describe('revokePrincipalPermission', () => {

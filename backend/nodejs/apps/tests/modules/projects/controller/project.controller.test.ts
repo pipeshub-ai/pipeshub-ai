@@ -153,6 +153,7 @@ describe('project.controller', () => {
       stubNoTeamMemberships()
       const rows = [makeProjectDoc()]
       sinon.stub(ProjectService, 'list').resolves({ projects: rows as any, totalCount: 25 })
+      const reconcile = sinon.stub(ProjectKnowledgeBaseService, 'reconcileOwnedOnce').resolves()
 
       const req = createMockRequest({
         query: { page: 1, limit: 10, scope: 'mine', includeArchived: false },
@@ -168,6 +169,7 @@ describe('project.controller', () => {
       const body = res.json.firstCall.args[0]
       expect(body.projects).to.equal(rows)
       expect(body.pagination).to.deep.equal({ page: 1, limit: 10, totalCount: 25, totalPages: 3 })
+      expect(reconcile.firstCall.args.slice(2)).to.deep.equal([VALID_OID, rows])
     })
 
     it('passes the exact archive filter and the guard list filter through to ProjectService.list', async () => {
