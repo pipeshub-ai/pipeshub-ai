@@ -39,8 +39,10 @@ Admins see a notice on **Workspace → Authentication** that names the methods t
   # Docker Compose
   docker compose exec pipeshub-ai sh -c 'cd /app/backend && node dist/scripts/set-password-link.js person@example.com'
 
-  # Kubernetes (Helm): use the app Service, which selects only the app pods. Its name is the chart's fullname: the
-  # release name when it contains "pipeshub-ai", otherwise <release>-pipeshub-ai; fullnameOverride replaces it.
+  # Kubernetes (Helm): use the app Service, which selects only the app pods. Its name is the chart's fullname:
+  # fullnameOverride when set; otherwise the release name when it contains the chart name (nameOverride, default
+  # "pipeshub-ai"), else <release>-<that name>; cut to 63 characters. To read it from the cluster:
+  #   kubectl get deployment -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=main -o name
   kubectl exec svc/<release fullname> -c pipeshub-ai -- sh -c 'cd /app/backend && node dist/scripts/set-password-link.js person@example.com'
   # If your role may not read Services, use an app pod named by its labels instead of svc/…
   kubectl get pods -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=main -o name

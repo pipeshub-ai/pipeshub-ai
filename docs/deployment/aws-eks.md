@@ -553,7 +553,13 @@ Verify:
 kubectl exec -n "$NAMESPACE" svc/pipeshub-ai -c pipeshub-ai -- env | grep AWS_CONTAINER_CREDENTIALS_FULL_URI
 ```
 
-Expect a line that ends with `169.254.170.23/v1/credentials`.
+Expect a line that ends with `169.254.170.23/v1/credentials`. If your role may not read Services, the refusal says
+nothing about Pod Identity: run the same check on an app pod named by its labels instead of `svc/pipeshub-ai`:
+
+```bash
+POD=$(kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/instance=pipeshub-ai,app.kubernetes.io/component=main -o name | head -n 1)
+kubectl exec -n "$NAMESPACE" "$POD" -c pipeshub-ai -- env | grep AWS_CONTAINER_CREDENTIALS_FULL_URI
+```
 
 During onboarding, on the Storage step, choose S3. Enter `$BUCKET` and `$AWS_REGION` from this section. Leave the access key and secret key empty, so the app uses the Pod Identity role. Save before uploading documents or connecting sources.
 

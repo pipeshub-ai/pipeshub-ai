@@ -16,6 +16,9 @@ release). Everything else that picks app pods names the component, so it never r
 - WS-6: no doc or script names a chart object in a `kubectl` command as `<release>-pipeshub-ai`: the chart's fullname
   is the release name alone when that contains `pipeshub-ai`, and `fullnameOverride` replaces it, so the command
   would fail with NotFound. They write `<release fullname>`.
+- WS-7: a doc that spells out how the release fullname is made states the whole `pipeshub-ai.fullname` rule:
+  `fullnameOverride`, `nameOverride` and the cut to 63 characters. A partial rule sends `nameOverride` users to a
+  name that does not exist.
 """
 
 import re
@@ -172,6 +175,22 @@ class AppDeploymentExec(unittest.TestCase):
     def test_ws6_kubectl_names_the_release_fullname(self) -> None:
         hits = [f"{where}: {line.strip()}" for where, line in scanned_lines() if FIXED_SUFFIX_NAME.search(line)]
         self.assertEqual(hits, [], "write <release fullname>, not <release>-pipeshub-ai:\n" + "\n".join(hits))
+
+
+    def test_ws7_a_spelled_out_fullname_rule_is_the_whole_rule(self) -> None:
+        explained = {}
+        for where, line in scanned_lines():
+            path = where.rsplit(":", 1)[0]
+            if path.endswith((".md", ".mdx")):
+                explained.setdefault(path, []).append(line)
+        hits = []
+        for path, lines in explained.items():
+            text = "\n".join(lines)
+            if "fullnameOverride" in text and re.search(r"release name when it contains", text):
+                missing = [term for term in ("nameOverride", "63") if not re.search(rf"(?<!full){term}", text)]
+                if missing:
+                    hits.append(f"{path}: missing {missing}")
+        self.assertEqual(hits, [], "state the whole pipeshub-ai.fullname rule:\n" + "\n".join(hits))
 
 
 if __name__ == "__main__":
