@@ -389,7 +389,7 @@ export function buildStreamChatRequestForSlot(
   // A plain chat never sends a source the person can't open any more: its answer would be kept from them too. With
   // nothing else picked or named the question is not sent, since without a source it would ask everything.
   const plain = isPlainChat(currentState, slotId, effectiveAgentId);
-  const noSource = isWebSearch || (isUniversalAgentMode && !currentState.settings.agentCapabilities.internalSearch);
+  const noSource = isWebSearch || (isUniversalAgentMode && !chatSwitches(currentState, currentSlot).internalSearch);
   const resent = plain && stored ? openTurnScope(stored, noSource) : stored;
   if (resent === null) return null;
   const allClosed =

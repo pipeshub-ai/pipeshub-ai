@@ -1,7 +1,7 @@
 import { i18n } from '@/lib/i18n';
 import { toast } from '@/lib/store/toast-store';
 import { isHiddenSource } from '@/chat/project-types';
-import { inNoProject, useChatStore } from '@/chat/store';
+import { chatSwitches, inNoProject, useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters, CollectionMeta } from '@/chat/types';
 import { getCurrentUserId } from '@/chat/utils/current-user-id';
 import { hasAnyFilter, openSources, SELECTION_KEYS } from '@/chat/utils/tree-selection';
@@ -43,14 +43,17 @@ export const nothingOpenIn = (filters: Lists, meta: MetaCache): boolean =>
 
 /**
  * Whether a question of a plain chat looks in none of its sources, so a closed one doesn't hold it up: web search, and
- * agent mode with internal search off. The other modes don't send that switch and search whatever it says.
+ * agent mode with internal search off, read as the question is sent (`chatSwitches`). The other modes don't send that
+ * switch and search whatever it says.
  */
-export const looksInNoSource = ({ queryMode, agentCapabilities }: ChatState['settings']): boolean =>
-  queryMode === 'web-search' || (queryMode === 'agent' && !agentCapabilities.internalSearch);
+export const looksInNoSource = (state: ChatState, slotId = state.activeSlotId): boolean =>
+  state.settings.queryMode === 'web-search' ||
+  (state.settings.queryMode === 'agent' &&
+    !chatSwitches(state, slotId ? state.slots[slotId] : undefined).internalSearch);
 
 /** `nothingOpenIn` for what the composer of a plain chat has picked. */
-export const picksAreClosed = (state: Pick<ChatState, 'settings' | 'collectionMetaCache'>): boolean =>
-  (state.settings.mode === 'search' || !looksInNoSource(state.settings)) &&
+export const picksAreClosed = (state: ChatState, slotId = state.activeSlotId): boolean =>
+  (state.settings.mode === 'search' || !looksInNoSource(state, slotId)) &&
   nothingOpenIn(state.settings.filters, state.collectionMetaCache);
 
 /** None of the sources picked in the composer, or stored with the question, can be opened. */
@@ -80,7 +83,7 @@ export const sayNothingOpen = (which: 'picked' | 'question'): void => {
  */
 export function openTurnScope(
   turn: AppliedFilters,
-  noSource = looksInNoSource(useChatStore.getState().settings)
+  noSource = looksInNoSource(useChatStore.getState())
 ): AppliedFilters | null {
   const { collectionMetaCache: meta, collectionNamesCache: names, settings } = useChatStore.getState();
   const open = withoutClosedSources(turn, meta);

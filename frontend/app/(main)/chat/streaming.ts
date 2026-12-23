@@ -2450,7 +2450,7 @@ export async function streamRegenerateForSlot(
   // A plain chat's question is not asked again in sources the person can't open any more, nor, with none left, in all.
   if (isPlainChat(store, slotId)) {
     const asked = originalFilters ?? store.settings.filters;
-    if (!looksInNoSource(store.settings) && nothingOpenIn(asked, store.collectionMetaCache)) {
+    if (!looksInNoSource(store, slotId) && nothingOpenIn(asked, store.collectionMetaCache)) {
       sayNothingOpen(originalFilters ? 'question' : 'picked');
       if (edit) store.updateSlot(editBoxSlotId, { composerRestore: edit.query });
       return;

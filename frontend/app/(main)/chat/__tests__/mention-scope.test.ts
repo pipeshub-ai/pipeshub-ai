@@ -32,7 +32,8 @@ vi.mock('@/lib/api', () => ({
   withToast: vi.fn(),
 }));
 
-const { useChatStore } = await import('../store');
+const { projectCapabilitiesKey, useChatStore } = await import('../store');
+const { picksAreClosed } = await import('../utils/open-scope');
 const { buildStreamChatRequestForSlot } = await import('../runtime');
 const { restoreAppliedFilters } = await import('../utils/restore-applied-filters');
 const { queueSend, queueOf } = await import('../utils/queued-send');
@@ -219,6 +220,23 @@ describe("a plain chat whose picked source the person can't open any more", () =
     const request = buildStreamChatRequestForSlot(useChatStore.getState().createSlot(null), 'Q');
     expect(request).toMatchObject({ chatMode: 'agent', filters: { apps: [], kb: [] }, agentCapabilities: { internalSearch: false } });
     expect(JSON.stringify(request)).not.toContain('a1');
+  });
+
+  it('is held up while the switches it is sent with search, whatever the general one says', () => {
+    lose('a1');
+    const { settings } = useChatStore.getState();
+    const slotId = useChatStore.getState().createSlot('conv-1');
+    // Where the chat is could not be read yet: it is sent with the switches of the project the address names.
+    useChatStore.setState({
+      addressProjectId: 'p1',
+      scopedAgentCapabilities: { [projectCapabilitiesKey('p1')]: { ...settings.agentCapabilities, internalSearch: true } },
+      settings: { ...settings, queryMode: 'agent', agentCapabilities: { ...settings.agentCapabilities, internalSearch: false } },
+    });
+    expect(picksAreClosed(useChatStore.getState(), slotId)).toBe(true);
+    expect(buildStreamChatRequestForSlot(slotId, 'Q')).toBeNull();
+    useChatStore.setState({ addressProjectId: null });
+    expect(picksAreClosed(useChatStore.getState(), slotId)).toBe(false);
+    expect(buildStreamChatRequestForSlot(slotId, 'Q')).toMatchObject({ agentCapabilities: { internalSearch: false } });
   });
 
   it('after a reload a deleted source counts as closed: alone nothing is sent, beside an open one only that one goes', () => {
