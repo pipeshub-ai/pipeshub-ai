@@ -17,12 +17,15 @@ from fastapi.responses import Response
 
 from app.agents.actions.artifacts.artifacts import ArtifactManager
 from app.agents.agent_loop.artifact_provenance import note_listed_files
+from app.agents.agent_loop.context import AgentContext
+from app.agents.agent_loop.hooks.artifact_context import artifact_context_reminder
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
     OriginTypes,
 )
 from app.harness.citations import CitationJournal
+from app.harness.engines.inputs import input_listing
 from app.models.entities import ArtifactType, LifecycleStatus, RecordType
 from app.modules.agents.privacy.sources_read import (
     MAX_SOURCES_READ,
@@ -50,6 +53,7 @@ from app.services.artifact_registry.source_access import withheld_versions
 from app.services.artifact_registry.viewer_access import artifact_viewer_access
 from app.services.record_content.authorizer import TieredRecordAuthorizer
 from app.services.record_content.models import RecordAccessDeniedError
+from harness_core.journal.types import InputArtifactRef
 from tests.support.knowledge_publications import (
     DISCLOSED_READS,
     NOW,
@@ -298,6 +302,47 @@ async def test_an_answer_told_of_a_file_read_what_the_file_was_made_from(world: 
     given = {"recordIds": ["other"], "complete": True}
     assert await _read_by_listing(world, sources_given=given) == {"recordIds": ["src"], "complete": True}
     assert await _read_by_listing(world, sources_given={"recordIds": ["other", "src"], "complete": True}) is None
+
+
+@pytest.mark.parametrize("way", ["list", "reminder", "message"])
+async def test_a_service_agent_s_run_is_told_of_the_files_the_agent_can_open_alone(world: World, way: str) -> None:
+    """The others are not named, and the answer is as whole as if they were not there."""
+    opened, closed = await world.make(["other"], name="open.md"), await world.make(["src"], name="closed.md")
+    renamed = await world.make(["src"], name="first.md")
+    _ = await world.make(["other"], name="first.md", content=b"v2")
+    unknown = await world.make(None, name="unknown.md")
+    world.lose(user_id="reader")
+
+    async def told(**fields: Any) -> tuple[set[str], dict[str, Any] | None]:  # noqa: ANN401
+        context = AgentContext(
+            org_id=ORG, user_id="maker", user_email="m@example.com", conversation_id=CHAT, previous_conversations=[{}],
+            graph_provider=world.graph, blob_store=world.blob, **fields,
+        )
+        state = context.tool_state
+        if way == "list":
+            manager = ArtifactManager(state)  # type: ignore[arg-type]
+            manager._registry = lambda: world.registry  # type: ignore[method-assign]
+            _, text = await manager.list_artifacts()
+        elif way == "reminder":
+            goal = SimpleNamespace(constraints=[])
+            turn = SimpleNamespace(turn_index=0, scope=SimpleNamespace(run=SimpleNamespace(goal=goal)))
+            with patch.object(AgentContext, "artifact_registry", world.registry):
+                await artifact_context_reminder(context)(turn, AsyncMock())  # type: ignore[arg-type]
+            text = " ".join(goal.constraints)
+        else:
+            refs = [InputArtifactRef(a) for a in (opened, closed, renamed, unknown)]
+            text = await input_listing(world.registry, MAKER, refs, CHAT, state=state)
+        names = {n for n in ("open.md", "closed.md", "first.md", "unknown.md") if n in text}
+        return names, sources_read_of_state(state)
+
+    as_agent = {"service_agent": True, "knowledge_user_id": "reader"}
+    assert await told(**as_agent) == ({"open.md"}, {"recordIds": ["other"], "complete": True, "asAgent": True})
+    # A run that reads as its asker is told of all of them.
+    assert (await told())[0] == {"open.md", "closed.md", "first.md", "unknown.md"}
+    world.restore(user_id="reader")
+    names, read = await told(**as_agent)
+    assert names == {"open.md", "closed.md", "first.md"}
+    assert read == {"recordIds": ["other", "src"], "complete": True, "asAgent": True}
 
 
 @pytest.mark.parametrize("sources", [["src"], None], ids=["known", "unknown"])

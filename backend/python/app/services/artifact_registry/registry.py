@@ -57,7 +57,7 @@ from .versioning import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Container, Mapping
+    from collections.abc import Container, Iterable, Mapping
 
     from app.modules.agents.context.told_files import ToldFiles
     from app.modules.authz.chat_content_access import ChatContentAccess
@@ -841,11 +841,12 @@ class ArtifactRegistryService:
         )
         # One check for every version of every file listed, over the documents just read.
         withheld = await withheld_versions(self._graph_provider, actor, docs)
+        untold = await self.untold_versions(told, docs)
         results: list[ArtifactMetadata] = []
         for start in range(0, len(docs), _AUTHORIZE_WINDOW):
             window = docs[start:start + _AUTHORIZE_WINDOW]
             records = await asyncio.gather(
-                *(self._authorized_record(actor, d, told, withheld) for d in window)
+                *(self._authorized_record(actor, d, told, withheld, untold) for d in window)
             )
             for artifact_doc, authorized in zip(window, records):
                 if authorized is None:
@@ -864,9 +865,18 @@ class ArtifactRegistryService:
                     return results
         return results
 
+    async def untold_versions(
+        self, told: ToldFiles | None, artifacts: Iterable[str | Mapping[str, Any]],
+    ) -> Mapping[str, Container[int]]:
+        """Per artifact, the versions the service agent a run reads as can't open the sources of, or whose sources are
+        not known: the run is not told of them, whoever owns them. Nothing for a run that reads as its asker."""
+        if told is None or told.read_as is None:
+            return {}
+        return await withheld_versions(self._graph_provider, told.read_as, artifacts, owned=())
+
     async def _authorized_record(
         self, actor: Actor, artifact_doc: dict, told: ToldFiles | None = None,
-        withheld: Mapping[str, Container[int]] | None = None,
+        withheld: Mapping[str, Container[int]] | None = None, untold: Mapping[str, Container[int]] | None = None,
     ) -> tuple[dict, int] | None:
         """The record and the version of it `actor` is shown: the newest they may open, or, where `told` names only
         what every member of the chat may open, the newest every member may (a file the request picked, as for
@@ -880,6 +890,10 @@ class ArtifactRegistryService:
             else:
                 record, served = await self._access.authorize_version(actor, artifact_id, withheld=closed)
         except Exception:
+            return None
+        # The name shown is the first version's.
+        hidden = (untold or {}).get(artifact_id, ())
+        if served in hidden or 1 in hidden:
             return None
         # A listing names it; the reminder puts that name in front of a model.
         _note_read(artifact_id, artifact_doc, served, record)
