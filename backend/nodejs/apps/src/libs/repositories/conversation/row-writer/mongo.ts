@@ -26,8 +26,8 @@ import { toPlain } from '../../plain';
 import { sessionOf } from '../../mongo';
 import type { Tx } from '../../uow';
 import { orgOfCall } from '../mongo-org';
-import { filesPutByAfterEdit } from '../chat-files';
-import type { MessageDto, NewMessage, QuestionFiles } from '../types';
+import { filesPutByAfterEdit, type QuestionFiles } from '../chat-files';
+import type { MessageDto, NewMessage } from '../types';
 import { appendChanges, inChangeUnit } from '../change-rows/mongo';
 
 type Session = ClientSession | null | undefined;

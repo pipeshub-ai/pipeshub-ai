@@ -97,8 +97,8 @@ describe('TokenScopes', () => {
     expect(TokenScopes.RECORD_DOWNLOAD).to.equal('record:download');
   });
 
-  it('should have exactly 29 scopes', () => {
-    expect(Object.keys(TokenScopes)).to.have.lengthOf(29);
+  it('should have exactly 30 scopes', () => {
+    expect(Object.keys(TokenScopes)).to.have.lengthOf(30);
   });
 
   it('should contain only the expected keys', () => {

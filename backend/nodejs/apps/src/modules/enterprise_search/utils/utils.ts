@@ -93,6 +93,7 @@ import {
   extensionRelays,
   PreviousToolResult,
   viewMessages,
+  viewWriters,
 } from '../services/conversation/conversation-extensions';
 import {
   LeaseHandle,
@@ -822,7 +823,10 @@ export const redactRunConversationFor = async (
         userId,
       ),
     }),
-    messages: await withShownProvenance(appConfig, viewer, rows, settled),
+    messages: viewWriters(
+      await withShownProvenance(appConfig, viewer, rows, settled),
+      userId,
+    ),
   };
 };
 
@@ -961,13 +965,19 @@ export const conversationForViewer = async <C extends { messages?: unknown }>(
           ),
         }
       : judged;
-  return withViewerSources(
+  const sourced = await withViewerSources(
     shown,
     viewer,
     Array.isArray(conversation.messages)
       ? (conversation.messages as object[])
       : undefined,
   );
+  return Array.isArray(sourced.messages)
+    ? {
+        ...sourced,
+        messages: viewWriters(sourced.messages as object[], viewer.userId),
+      }
+    : sourced;
 };
 
 /** Who a turn's response frames are for: the run's requester, else the owner of a single-user chat. */

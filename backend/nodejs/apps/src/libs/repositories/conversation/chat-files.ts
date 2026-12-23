@@ -1,6 +1,8 @@
 import type { FilePutBy } from '../../../modules/enterprise_search/types/conversation.interfaces';
 import type { ChatFileRef, ChatHoldingFiles } from './types';
 
+export type { QuestionFiles } from './types';
+
 /** The session metadata key that says whom a chat was taken over from (`transferOwners`). */
 export const HANDED_OVER = 'handedOver';
 

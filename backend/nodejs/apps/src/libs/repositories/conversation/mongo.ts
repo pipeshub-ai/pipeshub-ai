@@ -4460,6 +4460,12 @@ export class MongoConversationRepository implements ConversationRepository {
           .lean()
       ).map((r) => String(r._id));
       if (ids.length === 0) return 0;
+      // An archive of the owner it leaves is the next owner's, as the chat is. First, while the chat is still `from`'s.
+      await ChatSession.updateMany(
+        { ...owned, archivedBy: oid(fromUserId) },
+        { $set: { archivedBy: to } },
+        opts(unit),
+      );
       const result = await ChatSession.updateMany(
         owned,
         [

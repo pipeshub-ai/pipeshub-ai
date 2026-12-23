@@ -180,6 +180,7 @@ import {
   ConversationExtensions,
   conversationExtensions,
   type ProjectPlacement,
+  viewWriters,
 } from '../services/conversation/conversation-extensions';
 import { attachUpstreamAbort, runGuarded } from '../utils/stream-lifecycle';
 import { ChatStreamRun, type StreamEnd } from '../utils/chat-stream-run';
@@ -1860,7 +1861,7 @@ export const getConversationById =
         ),
       );
       conversationResponse.messages = sortMessages(
-        redacted as unknown as IMessageDocument[],
+        viewWriters(redacted, String(userId)) as unknown as IMessageDocument[],
         messageSortOptions as { field: keyof IMessage },
       ) as unknown as typeof redacted;
 
@@ -4859,7 +4860,7 @@ export const listAllArchivesConversation =
         storedMessages,
       );
       const messagesBySession = new Map<string, any[]>();
-      for (const message of allMessages) {
+      for (const message of viewWriters(allMessages, String(userId))) {
         const key = message.sessionId;
         const bucket = messagesBySession.get(key);
         if (bucket) {
@@ -7304,7 +7305,7 @@ export const getAgentConversationById =
         ),
       );
       conversationResponse.messages = sortMessages(
-        redacted as unknown as IMessageDocument[],
+        viewWriters(redacted, String(userId)) as unknown as IMessageDocument[],
         messageSortOptions as { field: keyof IMessage },
       ) as unknown as typeof redacted;
 

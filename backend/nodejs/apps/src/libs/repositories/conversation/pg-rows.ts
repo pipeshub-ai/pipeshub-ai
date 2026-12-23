@@ -329,11 +329,9 @@ export function messageDto(
   // Absent when none, as the document schema kept it.
   if (r.unavailable_tools.length) o.unavailableTools = r.unavailable_tools;
   put(o, 'senderId', r.sender_id);
-  if (r.harness) {
-    // Who put the files there stays in the store.
-    const { filesPutBy: _filesPutBy, ...harness } = r.harness;
-    Object.assign(o, harness);
-  }
+  if (r.harness) Object.assign(o, r.harness);
+  // Who put the files there stays in the store.
+  delete o.filesPutBy;
   put(o, 'label', r.label);
   // The answer's provenance and its label history stay in their columns: a row read back never carries them.
   put(o, 'labelVer', r.label_ver);

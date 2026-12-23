@@ -2941,6 +2941,17 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await ask(org, user, ['none'], ['not-an-id'])).to.deep.equal([]);
     });
 
+    it('an archive of the owner a chat leaves is the next owner\'s, and one someone else made stays theirs', async () => {
+      const org = fx.newId(), bob = fx.newId(), ann = fx.newId(), eve = fx.newId();
+      const own = await open(org, bob), others = await open(org, bob), live = await open(org, bob);
+      await repo.setArchived(CHAT, own._id, org, { by: bob });
+      await repo.setArchived(CHAT, others._id, org, { by: eve });
+      expect(await repo.transferOwners(org, [own._id, others._id, live._id], bob, ann)).to.equal(3);
+      expect(await repo.findById(own._id)).to.include({ userId: ann, initiator: ann, isArchived: true, archivedBy: ann });
+      expect((await repo.findById(others._id))!.archivedBy).to.equal(eve);
+      expect((await repo.findById(live._id))!.archivedBy ?? null).to.equal(null);
+    });
+
     it('a chat handed over keeps the files its earlier owners put in it, and opens none it names later', async () => {
       const org = fx.newId(), bob = fx.newId(), ann = fx.newId(), eve = fx.newId();
       const att = (recordId: string, over: Record<string, unknown> = {}) =>
@@ -3647,12 +3658,25 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(moved).to.not.have.property('metadata');
       const listed = (await repo.listSessions(q(org, admin))).rows;
       expect(listed).to.have.length(1);
-      for (const read of [moved, await repo.findLive(CHAT, shared._id, org), await repo.findDetail(CHAT, shared._id, org), (await repo.findHarnessSession(shared._id, org))!.session, ...listed])
+      const summary = await repo.findVisibleSummary(q(org, admin, { id: shared._id }));
+      // By property: where the row holds a Map, JSON would write it as `{}`.
+      for (const read of [await repo.findLive(CHAT, shared._id, org), await repo.findDetail(CHAT, shared._id, org), (await repo.findHarnessSession(shared._id, org))!.session, summary, ...listed]) {
+        expect(read).to.include({ _id: shared._id });
+        expect(read).to.not.have.property('metadata');
         expect(JSON.stringify(read)).to.not.include(user);
+      }
       await repo.setArchived(CHAT, shared._id, org, { by: admin });
       const archived = (await repo.searchArchived({ orgId: org, userId: admin, escapedSearch: 'chat', contentMatchIds: [], deletedAgentKeys: null, skip: 0, limit: 10 })).rows;
       expect(archived.map((r) => r._id)).to.deep.equal([shared._id]);
       expect(archived[0]).to.not.have.property('metadata');
+      const agentKey = `agent-${fx.newId()}`;
+      const agentChat = await open(org, user, { sessionType: 'agent', agentKey });
+      expect(await repo.transferOwners(org, [agentChat._id], user, admin)).to.equal(1);
+      expect(await repo.renameSession(agent(agentKey), agentChat._id, org, 'renamed'), 'renamed').to.include({ title: 'renamed' }).and.not.have.property('metadata');
+      await repo.setArchived(agent(agentKey), agentChat._id, org, { by: admin });
+      const { groups } = await repo.listArchivedAgentGroups({ orgId: org, userId: admin, deletedAgentKeys: null, agentSkip: 0, agentLimit: 10, chatsPerAgent: 3 });
+      expect(groups.flatMap((g) => g.conversations.map((c) => c._id))).to.deep.equal([agentChat._id]);
+      expect(groups[0]!.conversations[0]).to.not.have.property('metadata');
       expect((await repo.listOwnedForHandover(org, user)).map((r) => r.sessionId)).to.deep.equal([own._id]);
     });
 

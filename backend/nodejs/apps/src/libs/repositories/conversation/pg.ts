@@ -5079,6 +5079,7 @@ export class PgConversationRepository
       const { rows } = await k.query<{ id: string }>(
         `/* pipeshub:conversation.transfer_owners */ UPDATE conversation.chat_sessions s
             SET user_id = $3::text, initiator = $3::text, version = s.version + 1, updated_at = $4,
+                archived_by = CASE WHEN s.archived_by = $5::text THEN $3::text ELSE s.archived_by END,
                 metadata = COALESCE(s.metadata, '{}'::jsonb) || jsonb_build_object('${HANDED_OVER}',
                   COALESCE(s.metadata->'${HANDED_OVER}', '[]'::jsonb)
                     || jsonb_build_array(jsonb_build_object('from', $5::text, 'seq', s.next_seq)))
