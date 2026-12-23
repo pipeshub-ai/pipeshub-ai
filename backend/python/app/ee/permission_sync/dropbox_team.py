@@ -492,7 +492,7 @@ class DropboxPermissionsMixin:
 
             # 6. Save the final, most recent cursor back to the database
             if latest_cursor_to_save:
-                self.logger.info(f"Storing latest group sync cursor for key {sync_point_key}")
+                self.logger.debug(f"Storing latest group sync cursor for key {sync_point_key}")
                 await self.dropbox_cursor_sync_point.update_sync_point(
                     sync_point_key,
                     sync_point_data={
@@ -1061,7 +1061,7 @@ class DropboxPermissionsMixin:
 
         self.logger.info("Read the sharing changes", extra={"events": sharing_events, "complete": complete})
         # 6. Save the final cursor
-        self.logger.info(f"Storing latest sharing sync cursor for key {sync_point_key}")
+        self.logger.debug(f"Storing latest sharing sync cursor for key {sync_point_key}")
         await self.dropbox_cursor_sync_point.update_sync_point(
             sync_point_key,
             sync_point_data={"cursor": latest_cursor_to_save}

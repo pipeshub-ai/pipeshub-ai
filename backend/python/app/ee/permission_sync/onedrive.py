@@ -530,7 +530,7 @@ class OneDrivePermissionsMixin:
         Returns:
             The deltaLink string, or None if unable to obtain one.
         """
-        self.logger.info("Obtaining delta link checkpoint before full sync...")
+        self.logger.debug("Obtaining delta link checkpoint before full sync...")
 
         url = "https://graph.microsoft.com/v1.0/groups/delta"
 
@@ -545,7 +545,7 @@ class OneDrivePermissionsMixin:
                 if result.get('next_link'):
                     url = result.get('next_link')
                 elif result.get('delta_link'):
-                    self.logger.info("Delta link obtained successfully")
+                    self.logger.debug("Delta link obtained successfully")
                     return result.get('delta_link')
                 else:
                     self.logger.warning("Delta initialization: no next_link or delta_link received")

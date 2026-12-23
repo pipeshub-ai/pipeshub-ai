@@ -4083,7 +4083,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 self._blocked_folder_ids | expansion.blocked
             ) - self._expanded_folder_ids
 
-            self.logger.info(
+            self.logger.debug(
                 f"📁 Expanded {len(expansion.expanded)} folder(s) into "
                 f"{len(expansion.tracked)} tracked folder(s); "
                 f"{len(self._tracked_folder_ids)} tracked in total, "

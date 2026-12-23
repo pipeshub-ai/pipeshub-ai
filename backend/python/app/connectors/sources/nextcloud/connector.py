@@ -1772,7 +1772,7 @@ class NextcloudConnector(BaseConnector):
         done: dict[str, object] = {"last_full_sync_ms": started_ms, "held_attempts": 0}
         if anchor is not None:
             done["cursor"] = anchor
-            self.logger.info(f"⚓ [Full Sync] Anchored activity cursor to: {anchor}")
+            self.logger.debug(f"⚓ [Full Sync] Anchored activity cursor to: {anchor}")
         else:
             self.logger.warning("⚠️ [Full Sync] No activity cursor; the next sync lists the drive again")
         await self.activity_sync_point.update_sync_point(sync_point_key, done)

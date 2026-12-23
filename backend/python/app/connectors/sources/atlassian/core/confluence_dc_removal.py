@@ -226,7 +226,7 @@ class ConfluenceDataCenterRemovalMixin:
         elif not hold and (synced_any or counts_changed):
             # Given-up items are kept until they change: by-id sync would otherwise retry one the search no longer returns.
             checkpoint = {"last_sync_time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")}
-            self.logger.info(f"Updated {content_type}s sync checkpoint to {checkpoint['last_sync_time']}")
+            self.logger.debug(f"Updated {content_type}s sync checkpoint to {checkpoint['last_sync_time']}")
         else:
             return
 

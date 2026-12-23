@@ -1825,7 +1825,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             sharing_sync_point = await self.dropbox_cursor_sync_point.read_sync_point(sharing_sync_key)
 
             if not sharing_sync_point.get('cursor'):
-                self.logger.info("Initializing cursor for sharing events...")
+                self.logger.debug("Initializing cursor for sharing events...")
                 activity_log_missing = await self._initialize_event_cursor(sharing_sync_key, EventCategory.sharing) \
                     or activity_log_missing
             else:
@@ -1873,7 +1873,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 await self.dropbox_cursor_sync_point.update_sync_point(
                     sync_key, {"cursor": response.data.cursor, **pending}
                 )
-                self.logger.info(f"✓ Initialized cursor for {category} from {current_time}")
+                self.logger.debug(f"✓ Initialized cursor for {category} from {current_time}")
                 return None
             error = response.error if not response.success else 'No cursor returned'
             self.logger.warning(f"Could not initialize cursor for {category}: {error_kind(error)}")
