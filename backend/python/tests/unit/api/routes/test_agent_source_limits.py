@@ -39,6 +39,8 @@ STORED = {"records": ["f1", "f2"], "recordGroups": ["g1"]}
 NOT_WIDER = (400, "You can keep, reduce or remove what this agent searches in a source you can't open, not extend it. "
                   "Load the agent again if it has changed.")
 NOT_BACK = (400, "This version searches a source that is gone or that you can't open, so it can't be brought back.")
+NOT_REBOUND = (400, "This agent has a source that is gone or that you can't open, so what it searches as can't be changed. "
+                    "Remove that source and try again.")
 CHANGED = (409, "This agent was changed while you were saving. Reload it to see the change, then save again.")
 
 
@@ -174,14 +176,19 @@ def test_a_source_attached_beside_it_does_not_lift_the_limit(client: TestClient,
 
 
 @pytest.mark.parametrize("source", CLOSED)
-def test_choosing_another_account_does_not_let_the_limit_be_widened(
+def test_another_account_is_chosen_only_once_the_closed_source_is_removed(
     client: TestClient, graph: InMemoryGraph, source: str,
 ) -> None:
     graph.add_node(USERS_COLL, {"_key": "k-svc2", "userId": "u-svc2", "orgId": "org-1", "kind": "service", "isActive": True})
     agent = _agent(graph, "sa-bound", source, STORED)
     with patch("app.api.routes.agent._only_an_administrator_may_bind", new_callable=AsyncMock):
         assert _save(client, agent, source, {}, serviceAccountUserId="u-svc2") == NOT_WIDER
-        assert _save(client, agent, source, STORED, serviceAccountUserId="u-svc2")[0] == 200
+        assert _save(client, agent, source, STORED, serviceAccountUserId="u-svc2") == NOT_REBOUND
+        assert graph.nodes[AGENTS][agent]["serviceAccountUserId"] == "u-svc"
+        assert _knowledge(graph, agent) == {source: STORED}
+        assert _save(client, agent, source, serviceAccountUserId="u-svc2")[0] == 200
+    assert graph.nodes[AGENTS][agent]["serviceAccountUserId"] == "u-svc2"
+    assert _knowledge(graph, agent) == {}
 
 
 @pytest.mark.parametrize("kind", SERVICE_AGENTS)
@@ -356,6 +363,8 @@ def test_a_plain_save_does_not_turn_a_service_agent_back(client: TestClient, gra
 def test_an_agent_whose_limit_was_removed_meanwhile_is_not_turned_into_a_service_agent(
     client: TestClient, graph: InMemoryGraph, sends_sources: bool,
 ) -> None:
+    # With the limit gone, the second save adds its folders and records anew: alice can open them.
+    graph.let_open("alice", *STORED["records"], *STORED["recordGroups"])
     agent = _agent(graph, "plain", "drive-team", STORED)
     body: dict[str, Any] = {"isServiceAccount": True}
     if sends_sources:

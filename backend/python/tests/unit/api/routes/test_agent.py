@@ -3100,6 +3100,7 @@ class TestUpdateAgent:
                 [{"from_id": "o1", "from_collection": "organizations", "to_id": "a1",
                   "to_collection": "agentInstances"}],
                 "permission",
+                transaction=None,
             )
             services["graph_provider"].delete_edge.assert_not_awaited()
 
