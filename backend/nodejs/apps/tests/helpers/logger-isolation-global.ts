@@ -57,7 +57,7 @@ const checkLevels = (file: string): void => {
 };
 
 // Runs in the main process only (workers skip global fixtures), with the runner as `this`.
-export function mochaGlobalSetup(this: Mocha.Runner): void {
+export function mochaGlobalSetup(this: Mocha.Runner & { isParallelMode(): boolean }): void {
   if (this.isParallelMode()) return;
   this.on('suite', (suite: Mocha.Suite) => {
     if (suite.parent?.root) noteCurrentRoot();
