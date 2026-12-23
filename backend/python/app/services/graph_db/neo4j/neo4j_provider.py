@@ -16670,6 +16670,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             user_role = None
 
             # Check permissions based on origin type
+            # No access answers as a missing record does, so the answer does not tell that the id exists.
             if origin == OriginTypes.UPLOAD.value:
                 # KB record - check KB permissions
                 kb_context = await self._get_kb_context_for_record(record_id)
@@ -16677,15 +16678,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     return {
                         "success": False,
                         "code": 404,
-                        "reason": f"Knowledge base context not found for record {record_id}"
+                        "reason": f"Record not found: {record_id}"
                     }
 
                 user_role = await self.get_user_kb_permission(kb_context.get("kb_id") or kb_context.get("id"), user_key, org_id=org_id)
                 if not user_role:
                     return {
                         "success": False,
-                        "code": 403,
-                        "reason": "Insufficient KB permissions. Required: OWNER, WRITER, READER"
+                        "code": 404,
+                        "reason": f"Record not found: {record_id}"
                     }
 
             elif origin == OriginTypes.CONNECTOR.value:
@@ -16696,8 +16697,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 )).node_ids:
                     return {
                         "success": False,
-                        "code": 403,
-                        "reason": "You do not have access to this record"
+                        "code": 404,
+                        "reason": f"Record not found: {record_id}"
                     }
 
                 # Check if connector is enabled before allowing reindex
