@@ -371,10 +371,16 @@ class StorageReleaseReconciler:
 
     async def _finish_kb_delete(self, finisher: Callable[[str, str], Awaitable[dict[str, Any]]], intent: dict[str, Any], org_id: str, kb_id: str) -> str | None:
         """Complete the delete of a KB or connector stuck DELETING, after the grace period. None: a delete is under way."""
-        # A hint only: correctness never depends on it (the cascade is idempotent).
-        if self.lease_held is not None and await self.lease_held(kb_id):
-            return None
-        self.logger.info("KB delete resumed | org=%s kb=%s attempts=%d", org_id, kb_id, int(intent.get("attempts") or 0))
+        # A hint only: correctness never depends on it (the cascade is idempotent). Read in the intent's org, as the delete
+        # wrote it: a store that keys settings by org refuses the read without one, and a failed read counts as held.
+        if self.lease_held is not None:
+            with for_org(org_id, job="storage_release"):
+                held = await self.lease_held(kb_id)
+            if held:
+                self.logger.info("Interrupted delete not resumed yet: its lease is held | org=%s connector=%s", org_id, kb_id)
+                return None
+        attempts = int(intent.get("attempts") or 0)
+        self.logger.info("Interrupted delete resumed | org=%s connector=%s attempts=%d", org_id, kb_id, attempts)
 
         async def keep_leadership() -> None:
             while True:
@@ -390,7 +396,7 @@ class StorageReleaseReconciler:
             with for_org(org_id, job="storage_release"):
                 result = await finisher(org_id, kb_id)
         except Exception:
-            self.logger.exception("KB delete could not be resumed | org=%s kb=%s", org_id, kb_id)
+            self.logger.exception("Interrupted delete could not be resumed | org=%s connector=%s", org_id, kb_id)
             result = {"success": False}
         finally:
             heartbeat.cancel()
@@ -399,6 +405,10 @@ class StorageReleaseReconciler:
         if result.get("success"):
             # The storage release is owed still; the next pass finds the KB gone and runs it.
             return "deleted"
+        self.logger.warning(
+            "Interrupted delete still unfinished; kept for retry | org=%s connector=%s attempts=%d retry_in_s=%d",
+            org_id, kb_id, attempts + 1, retry_delay_ms(attempts) // 1000,
+        )
         await self._reschedule(intent, self.now_ms())
         return "retrying"
 

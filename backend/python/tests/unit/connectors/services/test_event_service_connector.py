@@ -1580,8 +1580,8 @@ class TestHandleDelete:
             })
         assert result is True
         service.graph_provider.batch_upsert_nodes.assert_not_awaited()
-        # Its credentials and storage are left to the release its intent keeps.
-        config_svc.delete_config.assert_not_awaited()
+        # Its credentials and storage are left to the release its intent keeps: only the delete's own lease goes.
+        assert [c.args[0] for c in config_svc.delete_config.await_args_list] == ["/services/connectors/c1/deleteLease"]
 
     async def _delete_gone(self, service, pre_read: dict | None) -> tuple[bool, AsyncMock]:
         """The cascade's answer is lost and the connector then reads as gone; *pre_read* is the app read before it."""
@@ -1874,7 +1874,8 @@ class TestConfigServiceFor:
         config_for.assert_called_once_with("org1")
         assert release.await_args.kwargs["org_config_service"] is org_config
         org_config.delete_config.assert_not_awaited()
-        service.app_container.config_service.return_value.delete_config.assert_not_awaited()
+        dropped = service.app_container.config_service.return_value.delete_config.await_args_list
+        assert [c.args[0] for c in dropped] == ["/services/connectors/c1/deleteLease"]  # the delete's lease, not the config
         # Cleanup intents are service-wide: the reconcilers read them back.
         written = [c.args[0] for c in service.app_container.config_service.return_value.set_config.await_args_list]
         assert written[:2] == ["/services/entityCleanup/pending/org1/c1/r", "/services/storageRelease/pending/org1/c1/r"]

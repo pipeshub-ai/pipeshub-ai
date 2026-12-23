@@ -16,6 +16,10 @@ from app.connectors.services.storage_release import (
     record_pending_storage_release,
     retry_delay_ms,
 )
+from app.connectors.sources.localKB.handlers.delete_lease import (
+    lease_is_held,
+    lease_key,
+)
 from app.core.org_context import ambient_org, current_org_id
 from tests.support.config_double import bridge_cas_class
 
@@ -126,6 +130,42 @@ async def test_the_finish_runs_bound_to_the_intents_org(monkeypatch: pytest.Monk
 
     assert await r.tick() == "deleted"
     assert seen == [ORG, ORG]
+
+
+@pytest.mark.asyncio
+async def test_the_lease_is_read_in_the_intents_org_so_the_delete_resumes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A store that keys settings by org refuses the read with no org bound, and a refused read counts as held: read
+    outside the org, the delete was never resumed and nothing said so."""
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+
+    class ByOrg(Config):
+        async def get_config(self, key, default=None, use_cache=True, **_kw) -> object:
+            if key.startswith("/services/connectors/"):
+                ambient_org(None, site="settings")
+                key = f"{current_org_id()}{key}"
+            return self.kv.get(key, default)
+
+    settings = ByOrg()
+    finish = AsyncMock(return_value={"success": True})
+    r, _, _ = await reconciler(DELETING_KB, age_ms=GRACE_MS + 1, finish=finish, lease=lambda kb: lease_is_held(settings, kb))
+
+    settings.kv[f"{ORG}{lease_key(KB)}"] = {"owner": "a running delete"}
+    assert await r.tick() == "idle"
+    finish.assert_not_awaited()
+
+    settings.kv.clear()
+    assert await r.tick() == "deleted"
+    finish.assert_awaited_once_with(ORG, KB)
+
+
+@pytest.mark.asyncio
+async def test_a_delete_that_keeps_failing_says_so_with_its_next_try() -> None:
+    finish = AsyncMock(return_value={"success": False})
+    r, _, _ = await reconciler(DELETING_KB, age_ms=GRACE_MS + 1, finish=finish, attempts=2)
+
+    assert await r.tick() == "retrying"
+    said = [c.args for c in r.logger.warning.call_args_list if "still unfinished" in c.args[0]]
+    assert [a[1:] for a in said] == [(ORG, KB, 3, retry_delay_ms(2) // 1000)]
 
 
 @pytest.mark.asyncio

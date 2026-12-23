@@ -9,6 +9,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Coroutine
 from typing import Any, Protocol, cast
+from uuid import uuid4
 
 from dependency_injector import providers
 
@@ -87,6 +88,7 @@ from app.connectors.services.vector_cleanup_events import (
 )
 from app.connectors.sources.local_repo.cleanup import remove_mirror
 from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME
+from app.connectors.sources.localKB.handlers.delete_lease import hold_delete_lease
 from app.containers.connector import ConnectorAppContainer
 from app.core.org_context import spawn_detached
 from app.edition_services import (
@@ -2162,10 +2164,12 @@ class EventService:
 
             # Delete from graph DB
             try:
-                result = await self.graph_provider.delete_connector_instance(
-                    connector_id=connector_id,
-                    org_id=org_id
-                )
+                # Held while it runs, so that the storage-release loop does not start a second copy of a long delete.
+                async with hold_delete_lease(config_service, connector_id, f"connector-delete:{uuid4().hex}", self.logger):
+                    result = await self.graph_provider.delete_connector_instance(
+                        connector_id=connector_id,
+                        org_id=org_id
+                    )
             finally:
                 # Whether or not it finished, the cascade may have removed the app's grants.
                 await notify_principals_changed(org_id)

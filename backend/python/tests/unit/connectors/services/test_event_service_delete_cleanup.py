@@ -6,6 +6,7 @@ import fakeredis.aioredis
 import pytest
 
 from app.connectors.services.event_service import EventService
+from app.connectors.sources.localKB.handlers.delete_lease import lease_key
 from app.modules.indexing import replay_set
 
 MODULE = "app.connectors.services.event_service"
@@ -108,6 +109,36 @@ class TestDeletedConnectorLeavesNoCacheEntries:
         with patch(f"{MODULE}.notify_connector_deleted", notify):
             assert await _delete(_service({"success": False, "partial": True, "error": "x"}), MagicMock()) is False
         notify.assert_not_awaited()
+
+
+class TestDeleteLease:
+    """While the delete runs, the storage-release loop must see it and not start a second copy."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("result", [{"success": True}, {"success": False, "partial": True, "error": "x"}])
+    async def test_the_lease_is_held_during_the_graph_delete_only(self, result: dict) -> None:
+        svc = _service(result)
+        held: list[bool] = []
+        leases: set[str] = set()
+        config = svc.app_container.config_service.return_value
+
+        async def take(key: str, *_a: object, **_k: object) -> bool:
+            leases.add(key)
+            return True
+
+        async def drop(key: str) -> bool:
+            leases.discard(key)
+            return True
+
+        async def delete(**_k: object) -> dict:
+            held.append(lease_key("c1") in leases)
+            return result
+
+        config.create_config_if_absent, config.delete_config = take, drop
+        svc.graph_provider.delete_connector_instance = delete
+
+        assert await _delete(svc, MagicMock()) is result["success"]
+        assert held == [True] and lease_key("c1") not in leases
 
 
 class TestPartialDelete:
