@@ -1355,7 +1355,7 @@ class LookupsMixin(PgBase):
 
     async def get_version_time_pending_page(self, connector_id: str, limit: int, before: tuple[int, str] | None = None,
                                             transaction: str | None = None) -> list[dict]:
-        """Through the vetted ``graph.records_version_time_pending`` (graph_0043): under row-level security a plain statement cannot seek its partial index."""
+        """Through the vetted ``graph.records_version_time_pending`` (graph_0045): under row-level security a plain statement cannot seek its partial index."""
         n = max(1, min(int(limit), PENDING_PAGE_MAX))
         at, key = before if before is not None else (None, "")
         rows = await self._lrows("/* pipeshub:graph.records_version_time_pending */ SELECT node_id AS id, doc FROM graph.records_version_time_pending($1, $2, $3, $4)",
