@@ -5,6 +5,9 @@ and that runs a search says which route it means, through ``SEARCH_CONTAINER_FIL
 Search keeps the record-scoped path unless the deployment turns the container filter on, and the value is read once at import.
 A test written for the container route that does not turn the switch on still passes, on the other route, and stops testing
 what it names. Integration suites run on few pull requests, so this reads every test file instead of waiting for them to run.
+
+A fast hint only: it reads source, so a helper, an alias or a mocked store gets past it. The check that holds is
+``tests/support/search_route_guard.py``, which watches the scope resolver while integration tests run.
 """
 
 from __future__ import annotations

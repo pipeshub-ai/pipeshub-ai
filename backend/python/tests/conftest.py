@@ -89,7 +89,7 @@ from tests.support.stress_marker import skip_stress_tests  # noqa: E402 - after 
 
 # Loaded before any test module is collected, so module-level sys.modules edits are checked too. Registered only here:
 # importing it directly as well would import it before pytest can rewrite its asserts.
-pytest_plugins = ("tests.support.sys_modules_guard",)
+pytest_plugins = ("tests.support.sys_modules_guard", "tests.support.search_route_guard")
 # Before the optional-package probes below load onnxruntime, whose uploader is native and bypasses NetworkGuard.
 disable_vendor_telemetry()
 

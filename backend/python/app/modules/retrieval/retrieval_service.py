@@ -2024,6 +2024,10 @@ class RetrievalService:
                 code_vector_scope=code_vector_scope,
             )
             if permission_filter is None:
+                if containers is None and narrowing is not None and accessible_virtual_id_to_record_id:
+                    # The user reads records and the narrowing shares none of them: on the container route this is a search
+                    # that matched nothing, so it answers the same here, not "no documents are available to you".
+                    return empty(NO_RELEVANT_DOCUMENTS_MESSAGE, Status.EMPTY_RESPONSE)
                 return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
             filter, scope_virtual_ids = permission_filter
             if use_containers and self._planner is not None and self.vector_db_service.supports_scope_filter:
