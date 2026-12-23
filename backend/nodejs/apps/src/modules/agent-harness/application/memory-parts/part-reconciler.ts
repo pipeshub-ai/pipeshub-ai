@@ -61,7 +61,7 @@ export class PartReconciler {
       holderId: string;
       logger: HarnessLogger;
       /** Memory's chat nodes (CHAT-3), reconciled in the same pass; absent: none are kept. */
-      chatNodes?: Pick<ChatNodeReconciler, 'reconcileOrg'>;
+      chatNodes?: Pick<ChatNodeReconciler, 'reconcileOrg' | 'eraseOrg'>;
     },
   ) {}
 
@@ -106,7 +106,20 @@ export class PartReconciler {
         skipped: 0,
         erasedOrgs: 0,
       };
-      if (only === undefined) total.erasedOrgs = await this.sweepGoneOrgs(orgs);
+      // A registry that cannot list its orgs fails only the sweep: no org is taken as deleted, and the chat nodes and
+      // parts of the listed orgs are still reconciled below.
+      if (only === undefined)
+        total.erasedOrgs = await this.sweepGoneOrgs(orgs).catch(
+          (error: unknown) => {
+            this.deps.logger.warn(
+              'memory_parts.sweep_failed',
+              harnessLogMeta('memory_parts.sweep_failed', {
+                errorType: error instanceof Error ? error.name : typeof error,
+              }),
+            );
+            return 0;
+          },
+        );
       for (const orgId of orgs) {
         this.asked.delete(orgId);
         try {
@@ -246,6 +259,10 @@ export class PartReconciler {
     if (this.deps.chatNodes === undefined) return;
     try {
       const r = await this.deps.chatNodes.reconcileOrg(orgId);
+      // No pass visits a deleted org again, and its erasure may have run while this one wrote its nodes. Read after the
+      // writes, its deletion either comes after them (the erasure then takes them) or is seen here.
+      if (await this.deps.orgDeleted(orgId))
+        await this.deps.chatNodes.eraseOrg(orgId);
       this.deps.logger.info(
         'memory_chat_nodes.reconciled',
         harnessLogMeta('memory_chat_nodes.reconciled', { orgId, ...r }),

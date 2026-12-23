@@ -15,7 +15,7 @@ import { MongoService } from '../../../src/libs/services/mongo.service';
 import { MongoConversationRepository } from '../../../src/libs/repositories/conversation/mongo';
 import { createPartRegistry } from '../../../src/libs/repositories/agent-harness/memory-parts';
 import { createMessageProducerForBrokerType } from '../../../src/libs/services/message-broker.factory';
-import { BaseRedisStreamsConsumerConnection } from '../../../src/libs/services/redis-streams.service';
+import { BaseRedisStreamsConsumerConnection, RENEW_OWN_CLAIM } from '../../../src/libs/services/redis-streams.service';
 import { Logger } from '../../../src/libs/services/logger.service';
 import { BrokerTopic, IMessageProducer, MessageBrokerType } from '../../../src/libs/types/messaging.types';
 import { PartIngestion } from '../../../src/modules/agent-harness/application/memory-parts/part-ingestion';
@@ -124,11 +124,39 @@ describe('MEM-V2 parts registry: one failing conversation on a real Redis broker
       expect(await held(later)).to.equal(1);
       expect(await held(bad)).to.equal(0);
       expect(badCalls).to.equal(calls);
-      const groups = (await redis.xinfo('GROUPS', BrokerTopic.CONVERSATION_CHANGES)) as unknown[][];
-      const pending = groups.map((row) => row[row.indexOf('pending') + 1]);
+      // XACK follows the handler, so a holder can be visible before its delivery is acknowledged.
+      const pendingCounts = async () =>
+        ((await redis.xinfo('GROUPS', BrokerTopic.CONVERSATION_CHANGES)) as unknown[][]).map(
+          (row) => row[row.indexOf('pending') + 1],
+        );
+      const t2 = Date.now();
+      let pending = await pendingCounts();
+      while (pending.some((n) => n !== 0) && Date.now() - t2 < 10_000) {
+        await sleep(100);
+        pending = await pendingCounts();
+      }
       expect(pending).to.deep.equal([0]);
     } finally {
       await consumer.stop();
     }
+  });
+  it('a heartbeat renews only the claim its consumer still owns', async () => {
+    const stream = `heartbeat-${randomUUID().slice(0, 8)}`;
+    await redis.xgroup('CREATE', stream, 'g', '$', 'MKSTREAM');
+    const id = (await redis.xadd(stream, '*', 'k', 'v'))!;
+    await redis.xreadgroup('GROUP', 'g', 'a', 'COUNT', 1, 'STREAMS', stream, '>');
+    // b reclaims the entry while a is paused
+    await redis.xclaim(stream, 'g', 'b', 0, id);
+    await sleep(20);
+    const entry = async () => (await redis.xpending(stream, 'g', '-', '+', 1)) as Array<[string, string, number, number]>;
+    const [, , idleBefore, deliveries] = (await entry())[0]!;
+    expect(await redis.eval(RENEW_OWN_CLAIM, 1, stream, 'g', 'a', id)).to.equal(0);
+    const [[, owner, idle, count]] = (await entry()) as [[string, string, number, number]];
+    expect([owner, count]).to.deep.equal(['b', deliveries]);
+    expect(idle).to.be.at.least(idleBefore);
+    expect(await redis.eval(RENEW_OWN_CLAIM, 1, stream, 'g', 'b', id)).to.equal(1);
+    const [[, ownerAfter, idleAfter, countAfter]] = (await entry()) as [[string, string, number, number]];
+    expect([ownerAfter, countAfter]).to.deep.equal(['b', deliveries]);
+    expect(idleAfter).to.be.below(idle);
   });
 });

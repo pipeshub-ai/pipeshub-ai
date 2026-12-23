@@ -38,6 +38,27 @@ async def test_an_unconfirmed_write_raises() -> None:
         await MemoryGraph(_graph(delete=False, page=[{"_key": "o1:chat:a"}])).remove_chat_nodes("o1", ["chat:a"])
 
 
+async def test_a_node_another_caller_removed_first_is_removed() -> None:
+    graph = _graph(delete=False)
+    graph.get_documents_paginated.side_effect = [[{"_key": "o1:chat:a"}, {"_key": "o1:chat:b"}], []]
+    assert await MemoryGraph(graph).remove_chat_nodes("o1", ["chat:a", "chat:b"]) == 2
+    _, kwargs = graph.get_documents_paginated.call_args
+    assert kwargs["conditions"] == (Cond("_key", ONE_OF, ["o1:chat:a", "o1:chat:b"]),)
+    assert kwargs["raise_on_error"] is True
+    graph.get_documents_paginated.side_effect = [[{"_key": "o1:chat:a"}], [{"_key": "o1:chat:a"}]]
+    with pytest.raises(MemoryGraphWriteError):
+        await MemoryGraph(graph).remove_chat_nodes("o1", ["chat:a"])
+
+
+async def test_an_erasure_page_another_caller_emptied_first_is_done() -> None:
+    graph = _graph(delete=False)
+    graph.get_documents_paginated.side_effect = [[{"_key": "o1:chat:a"}], []]
+    assert await MemoryGraph(graph).erase_org_page("o1", 5) == (1, False)
+    graph.get_documents_paginated.side_effect = [[{"_key": "o1:chat:a"}], [{"_key": "o1:chat:a"}]]
+    with pytest.raises(MemoryGraphWriteError):
+        await MemoryGraph(graph).erase_org_page("o1", 5)
+
+
 async def test_removal_names_only_the_orgs_own_nodes() -> None:
     graph = _graph(page=[{"_key": "o1:chat:a"}])
     assert await MemoryGraph(graph).remove_chat_nodes("o1", ["chat:a", "chat:other-org"]) == 1

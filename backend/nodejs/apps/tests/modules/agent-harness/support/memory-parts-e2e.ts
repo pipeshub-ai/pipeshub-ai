@@ -124,7 +124,13 @@ export function describePartsE2e(
         logger,
       );
     });
+    // What a test started, stopped here too when it fails part-way: before the producer and stores below go.
+    const started: Array<() => Promise<unknown>> = [];
+    const stopStarted = async (): Promise<void> => {
+      for (const stop of started.splice(0)) await stop();
+    };
     after(async () => {
+      await stopStarted().catch(() => undefined);
       await producer?.disconnect();
       redis?.disconnect();
       if (mongo?.isConnected()) {
@@ -200,12 +206,16 @@ export function describePartsE2e(
         silent,
         partConsumerCount(),
       );
+      started.push(() => consumer.stop());
       // an unrelated group on the same stream
       let otherSeen = 0;
       const other = new E2eRedisConsumer(
         redisCfg('e2e-other', 'e2e-other-group'),
         logger,
       );
+      started.push(async () => {
+        if (other.isConnected()) await other.disconnect();
+      });
       const oid = (): string =>
         STORE === 'mongo'
           ? new mongoose.Types.ObjectId().toHexString()
@@ -251,6 +261,7 @@ export function describePartsE2e(
         );
 
       const [all, lane] = startOutboxDispatchers(producer, logger);
+      started.push(() => Promise.all([all.stop(), lane.stop()]));
       await consumer.start();
       await other.connect();
       await other.subscribe(['conversation-changes' as never], true);
@@ -537,9 +548,7 @@ export function describePartsE2e(
         200,
       );
       const xlen = await redis.xlen('conversation-changes');
-      await consumer.stop();
-      await other.disconnect();
-      await Promise.all([all.stop(), lane.stop()]);
+      await stopStarted();
       const report = {
         store: STORE,
         rate: RATE,

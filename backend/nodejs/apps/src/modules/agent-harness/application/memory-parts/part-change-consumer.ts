@@ -1,4 +1,8 @@
-import { detachedInterval, forOrg } from '../../../../libs/context/orgContext';
+import {
+  detachedInterval,
+  forOrg,
+  spawnDetached,
+} from '../../../../libs/context/orgContext';
 import { opsMetrics } from '../../../../libs/metrics';
 import { BrokerTopic } from '../../../../libs/types/messaging.types';
 import type {
@@ -172,6 +176,7 @@ export class PartChangeConsumer {
   private readonly ready: Ready[] = [];
   private flushTimer: NodeJS.Timeout | null = null;
   private stopping = false;
+  private starting: Promise<void> | null = null;
   /** Called on stop: held changes stop retrying, and their deliveries are left for another consumer. Each removes itself. */
   private readonly onStop = new Set<() => void>();
 
@@ -193,15 +198,32 @@ export class PartChangeConsumer {
     private readonly chatNodes?: Pick<ChatNodeReconciler, 'removeIfGone'>,
   ) {}
 
-  async start(): Promise<void> {
+  /** Composition does not await `start()`: `stop()` waits for it, so a consumer it connects late is still let go. */
+  start(): Promise<void> {
+    if (this.starting === null) {
+      const starting = this.startConsumers();
+      this.starting = starting;
+      starting.catch(() => {
+        if (this.starting === starting) this.starting = null;
+      });
+    }
+    return this.starting;
+  }
+
+  private async startConsumers(): Promise<void> {
     if (this.consumers.length > 0) return;
-    for (let i = 0; i < this.concurrency; i += 1) {
+    // Read after each await (a stop can land in any of them): stopped, `stop()` disconnects what is tracked once this
+    // returns, and nothing more subscribes or reads.
+    const stopped = (): boolean => this.stopping;
+    for (let i = 0; i < this.concurrency && !stopped(); i += 1) {
       const consumer = this.createConsumer(i);
       // Tracked before its setup, so a setup that fails part-way still lets it go.
       this.consumers.push(consumer);
       try {
         await consumer.connect();
+        if (stopped()) return;
         await consumer.subscribe([BrokerTopic.CONVERSATION_CHANGES], true);
+        if (stopped()) return;
         await consumer.consume((message) => this.handle(message));
       } catch (error) {
         this.consumers.pop();
@@ -215,6 +237,8 @@ export class PartChangeConsumer {
   async stop(): Promise<void> {
     this.stopping = true;
     for (const listener of [...this.onStop]) listener();
+    this.releaseReady();
+    await this.starting?.catch(() => undefined);
     const consumers = this.consumers;
     this.consumers = [];
     await Promise.all(
@@ -272,6 +296,11 @@ export class PartChangeConsumer {
       const run = (this.tails.get(key) ?? Promise.resolve()).then(
         () =>
           new Promise<void>((done) => {
+            // Stopped: not applied; the delivery was left unacknowledged for another consumer.
+            if (this.stopping) {
+              done();
+              return;
+            }
             this.ready.push({ key, batch, done });
             this.scheduleFlush();
           }),
@@ -301,15 +330,32 @@ export class PartChangeConsumer {
     });
   }
 
+  /**
+   * The timer is shared by every delivery whose batch is ready, so it carries none of their org contexts: started from
+   * one delivery's, it would refuse to bind another org's batch (`OrgMismatch`). `sync` binds each org.
+   */
   private scheduleFlush(): void {
-    if (this.flushTimer !== null) return;
-    this.flushTimer = setTimeout(() => {
-      this.flushTimer = null;
-      void this.flush();
-    }, FLUSH_MS);
+    if (this.flushTimer !== null || this.stopping) return;
+    this.flushTimer = spawnDetached(() =>
+      setTimeout(() => {
+        this.flushTimer = null;
+        void this.flush();
+      }, FLUSH_MS),
+    );
+  }
+
+  /** On stop: batches waiting for the timer are released without being applied, and the timer is cancelled. */
+  private releaseReady(): void {
+    if (this.flushTimer !== null) clearTimeout(this.flushTimer);
+    this.flushTimer = null;
+    for (const { done } of this.ready.splice(0)) done();
   }
 
   private async flush(): Promise<void> {
+    if (this.stopping) {
+      this.releaseReady();
+      return;
+    }
     const taken = this.ready.splice(0, FLUSH_MAX);
     if (this.ready.length > 0) this.scheduleFlush();
     // From here on, changes of these conversations open their next batch.

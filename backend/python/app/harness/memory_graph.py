@@ -70,8 +70,7 @@ class MemoryGraph:
             raise_on_error=True, return_fields=["_key"], conditions=(Cond("_key", ONE_OF, wanted),),
         )
         keys = [d["_key"] for d in own]
-        if keys and not await self._graph.delete_nodes(keys, MEMORY_ITEMS):
-            raise MemoryGraphWriteError("chat nodes were not removed")
+        await self._delete(org_id, keys)
         return len(keys)
 
     async def chat_node_ids(self, org_id: str, after: str | None = None, limit: int = MAX_PAGE) -> list[str]:
@@ -87,6 +86,17 @@ class MemoryGraph:
     async def erase_org_page(self, org_id: str, page: int) -> tuple[int, bool]:
         """One page of a deleted org's chat nodes, which no reconciliation visits any more: how many, and whether more."""
         ids = await self.chat_node_ids(org_id, None, page)
-        if ids and not await self._graph.delete_nodes([chat_node_key(org_id, i) for i in ids], MEMORY_ITEMS):
-            raise MemoryGraphWriteError("chat nodes were not removed")
+        await self._delete(org_id, [chat_node_key(org_id, i) for i in ids])
         return len(ids), len(ids) >= page
+
+    async def _delete(self, org_id: str, keys: list[str]) -> None:
+        if not keys or await self._graph.delete_nodes(keys, MEMORY_ITEMS):
+            return
+        # Every store answers False when it deleted fewer rows than asked, which a concurrent removal of the same node
+        # (a tombstone and a reconciliation) also causes: only a node still there is a failed removal.
+        left = await self._graph.get_documents_paginated(
+            MEMORY_ITEMS, skip=0, limit=len(keys), filters={"orgId": org_id, "kind": CHAT_KIND},
+            raise_on_error=True, return_fields=["_key"], conditions=(Cond("_key", ONE_OF, keys),),
+        )
+        if left:
+            raise MemoryGraphWriteError("chat nodes were not removed")
