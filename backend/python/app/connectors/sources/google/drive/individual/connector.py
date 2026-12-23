@@ -157,6 +157,7 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.google.google import GOOGLE_HTTP_TIMEOUT_SECONDS, GoogleClient
 from app.sources.client.google.send_safe_http import install_send_safe_http
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
@@ -539,13 +540,14 @@ class GoogleDriveIndividualConnector(BaseConnector):
             )
 
             # Detect changes
-            is_new = existing_record is None
+            # A file back from Drive's trash is written as new: only that write takes its record out of ours.
+            is_new = existing_record is None or in_connector_trash(existing_record)
             is_updated = False
             metadata_changed = False
             content_changed = False
             permissions_changed = False
 
-            if existing_record:
+            if not is_new:
                 if existing_record.record_name != metadata.get("name", "Untitled"):
                     metadata_changed = True
                     is_updated = True
@@ -623,7 +625,10 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 is_shared=is_shared,
             )
             held = held_metadata(existing_record)
-            if apply_source_metadata(file_record, existing_record, self._drive_metadata.fields_for(metadata, held)):
+            fields_changed = apply_source_metadata(
+                file_record, existing_record, self._drive_metadata.fields_for(metadata, held)
+            )
+            if fields_changed and not is_new:
                 is_updated = True
                 metadata_changed = True
 
@@ -640,7 +645,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 file_record.shared_with = await self._shared_with(metadata, grants, people.owners)
             set_drive_people(file_record, people)
 
-            if existing_record and not content_changed:
+            if not is_new and not content_changed:
                 self.logger.debug(f"No content change for file {file_record.record_name} setting indexing status as prev value")
                 file_record.parsing_status = existing_record.parsing_status
                 file_record.indexing_status = existing_record.indexing_status

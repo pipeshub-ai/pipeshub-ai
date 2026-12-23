@@ -152,6 +152,7 @@ from app.models.blocks import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.models.work_state import StateCategory, state_category_of
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.connectors.utils.value_mapper import map_status
 from app.services.notification.types import (
     NotificationOutcome,
@@ -4537,7 +4538,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
         if files_last_ts_ms:
             soql_datetime = to_soql_datetime(files_last_ts_ms)
-            soql = f"{base_files_soql} AND LastModifiedDate >= {soql_datetime} ORDER BY LastModifiedDate ASC"
+            # SystemModstamp, as for tasks: a file restored from the recycle bin keeps its LastModifiedDate.
+            soql = f"{base_files_soql} AND SystemModstamp >= {soql_datetime} ORDER BY SystemModstamp ASC"
             self.logger.debug("Incremental files sync: fetching since %s", soql_datetime)
         else:
             soql = f"{base_files_soql} ORDER BY LastModifiedDate ASC"
@@ -5534,6 +5536,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 node.get("externalRecordId"): node
                 for node in (opp_existing_nodes or [])
                 if node.get("externalRecordId") and node.get("connectorId") == self.connector_id
+                # One restored in Salesforce is new again: its files went to our trash with it, so they are owed too.
+                and not in_connector_trash(node)
             }
             new_opp_records = [r for r in records if r.external_record_id not in opp_stored]
             update_opp_records = [
@@ -5862,6 +5866,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 node.get("externalRecordId"): node
                 for node in (case_existing_nodes or [])
                 if node.get("externalRecordId") and node.get("connectorId") == self.connector_id
+                and not in_connector_trash(node)  # restored in Salesforce, as for deals
             }
             new_case_records = [r for r in records if r.external_record_id not in case_stored]
             update_case_records = [
@@ -5951,7 +5956,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 )
                 candidate_nodes = [
                     n for n in (_all_candidate_nodes or [])
-                    if n.get("connectorId") == self.connector_id
+                    # A parent in our trash is not synced: one that comes back owes its children (_owe_children).
+                    if n.get("connectorId") == self.connector_id and not in_connector_trash(n)
                 ]
                 _all_account_group_nodes = await _get_nodes_by_field_in_batched(
                     tx_store,
@@ -6072,14 +6078,19 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 for node in (task_existing_nodes or [])
                 if node.get("externalRecordId") and node.get("connectorId") == self.connector_id
             }
-            new_task_records = [r for r in records if r.external_record_id not in task_existing_by_ext_id]
+            # One restored in Salesforce is new again, as for deals, and its files are owed.
+            restored = {ext_id for ext_id, node in task_existing_by_ext_id.items() if in_connector_trash(node)}
+            new_task_records = [
+                r for r in records
+                if r.external_record_id not in task_existing_by_ext_id or r.external_record_id in restored
+            ]
             update_task_records = [
                 r for r in records
-                if r.external_record_id in task_existing_by_ext_id
+                if r.external_record_id in task_existing_by_ext_id and r.external_record_id not in restored
                 and not self._unchanged(task_existing_by_ext_id[r.external_record_id], r)
             ]
             self._note_written(records)
-            await self._owe_children(files=self._note_moves(task_existing_by_ext_id, records))
+            await self._owe_children(files=self._note_moves(task_existing_by_ext_id, records) | restored)
 
             if new_task_records:
                 await self.data_entities_processor.on_new_records(
@@ -6301,7 +6312,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     )
                     _candidate_nodes = [
                         n for n in (_all_candidate_nodes or [])
-                        if n.get("connectorId") == self.connector_id
+                        # A parent in our trash is not synced: one that comes back owes its children (_owe_children).
+                        if n.get("connectorId") == self.connector_id and not in_connector_trash(n)
                     ]
                     _all_account_group_nodes = await _get_nodes_by_field_in_batched(
                         tx_store,
@@ -6418,7 +6430,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     existing = await self.data_entities_processor.get_record_by_external_id(
                         self.connector_id, ext_id,
                     )
-                    if existing is None:
+                    if existing is None or in_connector_trash(existing):
+                        if existing is not None:
+                            # Back in Salesforce. Left at 0, the version is worked out from the stored record.
+                            rec.version = 0
                         new_records_batch.append((rec, []))
                         continue
 

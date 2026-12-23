@@ -13,6 +13,7 @@ from typing import Protocol
 
 from app.models.entities import Record
 from app.models.permission import Permission
+from app.services.graph_db.common.record_visibility import in_connector_trash
 
 
 class _RecordWriter(Protocol):
@@ -32,11 +33,12 @@ SyncedItem = tuple[Record, list[Permission], bool]
 def source_content_changed(existing: Record | None, incoming: Record) -> bool:
     """True when a stored, already-real record's source revision moved.
 
-    A first write and a placeholder being filled in stay new records. An
-    unchanged revision stays an upsert, which does not republish a completed
-    record.
+    A first write and a placeholder being filled in stay new records. So does
+    one back from the trash, whatever changed: a content update brings no grants,
+    and nothing followed the record's sharing while it was there. An unchanged
+    revision stays an upsert, which does not republish a completed record.
     """
-    if existing is None or getattr(existing, "is_placeholder", False):
+    if existing is None or getattr(existing, "is_placeholder", False) or in_connector_trash(existing):
         return False
     return getattr(existing, "external_revision_id", None) != getattr(
         incoming, "external_revision_id", None
