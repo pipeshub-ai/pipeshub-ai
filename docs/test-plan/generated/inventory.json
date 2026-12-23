@@ -19174,6 +19174,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_health_missing_v1.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_health_pgvector_fence.py",
      "level": "unit",
      "markers": []
