@@ -93,8 +93,9 @@ export const McpServersApi = {
 
   // ── Logos (custom servers only) ──
 
+  /** Read wherever a server is drawn, with MCP off too: a failure only shows the letter instead, so no toast. */
   async getLogos(): Promise<McpLogosResponse> {
-    const { data } = await apiClient.get(`${BASE_URL}/logos`);
+    const { data } = await apiClient.get(`${BASE_URL}/logos`, { suppressErrorToast: true });
     return data;
   },
 

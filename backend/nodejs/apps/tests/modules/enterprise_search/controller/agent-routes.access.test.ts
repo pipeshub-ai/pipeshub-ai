@@ -14,6 +14,7 @@ import { ACTORS as WORLD, ActorName as WorldActor, Env, NOT_FOUND as WORLD_NOT_F
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { linkSlackAccounts, slackCallerRequest, unlinkSlackAccounts, userRow } from '../helpers/slack-callers'
+import { AGENT_CHAT_NOT_IN_PROJECT_MESSAGE } from '../../../../src/modules/enterprise_search/utils/project-context'
 
 // The agent-kind rows of the shared actor world: A owner, B write, C read, P project viewer, D stranger, E other org.
 const ACTOR_OF = { owner: 'A', write: 'B', read: 'C', projectViewer: 'P', stranger: 'D', crossOrg: 'E' } as const
@@ -24,6 +25,8 @@ interface RouteCase extends ConversationRoute {
   /** Seed overrides for the actor. */
   seedFor?: (actor: ActorName) => Record<string, unknown>
   ok?: number
+  /** A caller the guard lets through whom the handler itself refuses (status, message). */
+  refused?: [number, string]
   /** What a permitted caller must leave behind; runs only for 'allow'. */
   effect?: (w: World, out: Outcome) => void
 }
@@ -47,9 +50,8 @@ const extras: Record<string, Partial<RouteCase>> = {
     expect(stored?.projectId, 'projectId unset').to.equal(undefined)
     expect(stored?.projectVisibility, 'projectVisibility unset').to.equal(undefined)
   } },
-  A11: { ok: 200, effect: (w) => {
-    expect(w.store.session(w.ids.agent)?.projectVisibility).to.equal('private')
-  } },
+  // An agent chat is never in a project, so the owner's visibility change is refused by the handler, with no write.
+  A11: { refused: [403, AGENT_CHAT_NOT_IN_PROJECT_MESSAGE], effect: (w) => nothingHappened(w) },
   A12: { ok: 200 },
   A13: { ok: 200, seedFor: () => ({ isArchived: true }) },
 }
@@ -107,10 +109,21 @@ function expectedFlagOff(actor: ActorName, op: ConversationOperation): Expectati
   return NOT_FOUND
 }
 
-function assertOutcome(out: Outcome, expected: Expectation, label: string, ok?: number, effect?: () => void): void {
+function assertOutcome(
+  out: Outcome,
+  expected: Expectation,
+  label: string,
+  ok?: number,
+  effect?: () => void,
+  refused?: [number, string],
+): void {
   if (expected === 'allow') {
     expect(guardCode(out), `${label}: guard let the request through`).to.equal(undefined)
-    if (ok !== undefined) {
+    if (refused !== undefined) {
+      expect(out.error?.statusCode, `${label}: handler status`).to.equal(refused[0])
+      expect(out.error?.message, `${label}: handler refusal`).to.equal(refused[1])
+      effect?.()
+    } else if (ok !== undefined) {
       expect(out.error, `${label}: handler succeeded`).to.equal(undefined)
       expect(out.status, `${label}: handler status`).to.equal(ok)
       effect?.()
@@ -141,7 +154,7 @@ describe('agent conversation routes: guard decisions through the router', () => 
           const w = seedWorld(route.seedFor?.(actor))
           const expected = expectedFlagOff(actor, route.op)
           const out = await call(route, w, actor)
-          assertOutcome(out, expected, `${route.id} ${actor}`, route.ok, () => route.effect?.(w, out))
+          assertOutcome(out, expected, `${route.id} ${actor}`, route.ok, () => route.effect?.(w, out), route.refused)
           if (expected !== 'allow') nothingHappened(w)
         })
       }

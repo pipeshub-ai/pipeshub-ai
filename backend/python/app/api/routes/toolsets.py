@@ -136,9 +136,23 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+
+@inject
+async def _require_actions_enabled(
+    config_service: ConfigurationService = Depends(Provide[ConnectorAppContainer.config_service]),
+) -> None:
+    """Every toolset route answers 403 while the ``ENABLE_ACTIONS`` platform flag is off, and 503 when the settings
+    cannot be read or reached, as the MCP and API toolset routes do. Agents read toolsets in process, not here."""
+    if not await is_actions_enabled(config_service, on_unreadable="raise"):
+        raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail="Actions are disabled for this organization.")
+
+
 router = APIRouter(
     prefix="/api/v1/toolsets", tags=["toolsets"],
-    dependencies=[Depends(path_log_fields(instance_id="toolset_id", agent_key="agent_id"))],
+    dependencies=[
+        Depends(_require_actions_enabled), Depends(path_log_fields(instance_id="toolset_id", agent_key="agent_id")),
+    ],
 )
 
 # What a token may send when it creates or renames a toolset instance. Everything else the
@@ -2036,9 +2050,10 @@ async def update_toolset_instance(
       - For non-OAuth types (e.g. BASIC_AUTH), replacing instance auth with body authConfig
         (same pattern as create_toolset_instance assigning validated authConfig to instance auth)
 
-    When OAuth credentials are updated OR oauthConfigId changes, ALL authenticated
-    users for this instance will be deauthenticated in parallel so they must
-    re-authenticate with the new credentials.
+    When OAuth credentials are updated, oauthConfigId changes, or the instance is moved
+    to another server address, ALL authenticated users for this instance will be
+    deauthenticated in parallel so they must re-authenticate: a saved token is never
+    sent to a server its owner did not give it to.
 
     A personal instance is updated by its owner only (`_update_personal_instance`).
     """
@@ -2085,6 +2100,7 @@ async def update_toolset_instance(
     # --- OAuth config switch (link to existing config by ID) ---
     new_oauth_config_id_from_body = text_field(body, "oauthConfigId") if auth_type == "OAUTH" else ""
     oauth_credentials_changed = False
+    server_changed = False
 
     if auth_type == "OAUTH":
         base_url = await resolve_oauth_base_url(config_service, text_field(body, "baseUrl"))
@@ -2142,9 +2158,12 @@ async def update_toolset_instance(
         auth_config = _validate_dict(
             value=body.get("authConfig"), field_name="authConfig", allow_empty=True
         )
-        instance["auth"] = _keep_stored_secrets(
-            auth_config, instance.get("auth"), _declared_destination_fields(request, toolset_type, auth_type),
-            _declared_field_defaults(request, toolset_type, auth_type),
+        stored_auth = instance.get("auth") or {}
+        address_fields = _declared_destination_fields(request, toolset_type, auth_type)
+        defaults = _declared_field_defaults(request, toolset_type, auth_type)
+        instance["auth"] = _keep_stored_secrets(auth_config, stored_auth, address_fields, defaults)
+        server_changed = any(
+            address_moved(instance["auth"].get(key), stored_auth.get(key), defaults.get(key)) for key in address_fields
         )
         _refuse_unusable_settings(toolset_type, auth_type, instance["auth"])
         _refuse_unreachable_addresses(request, toolset_type, auth_type, instance["auth"])
@@ -2174,12 +2193,12 @@ async def update_toolset_instance(
         raise_if_unavailable(e)
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to update toolset instance. Please try again.") from e
 
-    # Deauthenticate all users in parallel if credentials changed
+    # Deauthenticate all users in parallel if credentials changed, or the server their saved tokens are sent to
     deauthed_count = 0
-    if oauth_credentials_changed:
+    if oauth_credentials_changed or server_changed:
         deauthed_count = await _deauth_all_instance_users(instance_id, config_service, org_id)
         if deauthed_count > 0:
-            logger.info("Deauthenticated users after an OAuth config update", extra={"users": deauthed_count})
+            logger.info("Deauthenticated users after an update of the instance", extra={"users": deauthed_count})
 
     msg = "Toolset instance updated successfully."
     if deauthed_count > 0:

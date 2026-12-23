@@ -18,6 +18,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.sources.client.linear.linear import LinearClient
 from app.sources.external.linear.linear import LinearDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -158,7 +159,7 @@ class Linear:
             else:
                 return False, json.dumps({"error": response.message})
         except Exception as e:
-            logger.error(f"Error getting viewer: {e}")
+            logger.error(f"Error getting viewer: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -185,7 +186,7 @@ class Linear:
             else:
                 return False, json.dumps({"error": response.message})
         except Exception as e:
-            logger.error(f"Error getting user: {e}")
+            logger.error(f"Error getting user: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -225,7 +226,7 @@ class Linear:
                     return False, json.dumps({"error": error})
             return True, json.dumps({"data": response.data})
         except Exception as e:
-            logger.error(f"Error getting teams: {e}")
+            logger.error(f"Error getting teams: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     async def _read_all_members(self, team: dict) -> Optional[str]:
@@ -275,7 +276,7 @@ class Linear:
             else:
                 return False, json.dumps({"error": response.message})
         except Exception as e:
-            logger.error(f"Error getting team: {e}")
+            logger.error(f"Error getting team: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -329,7 +330,7 @@ class Linear:
             else:
                 return False, json.dumps({"error": response.message})
         except Exception as e:
-            logger.error(f"Error getting issues: {e}")
+            logger.error(f"Error getting issues: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -356,7 +357,7 @@ class Linear:
             else:
                 return False, json.dumps({"error": response.message})
         except Exception as e:
-            logger.error(f"Error getting issue: {e}")
+            logger.error(f"Error getting issue: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -432,7 +433,7 @@ class Linear:
             else:
                 return False, json.dumps({"error": response.message})
         except Exception as e:
-            logger.error(f"Error creating issue: {e}")
+            logger.error(f"Error creating issue: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -501,7 +502,7 @@ class Linear:
             else:
                 return False, json.dumps({"error": response.message})
         except Exception as e:
-            logger.error(f"Error updating issue: {e}")
+            logger.error(f"Error updating issue: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -528,5 +529,5 @@ class Linear:
             else:
                 return False, json.dumps({"error": response.message})
         except Exception as e:
-            logger.error(f"Error deleting issue: {e}")
+            logger.error(f"Error deleting issue: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Callout, Flex, Grid, IconButton, RadioGroup, Text, TextField, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
 import { toast } from '@/lib/store/toast-store';
 import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret-reveal-available';
@@ -937,7 +938,7 @@ export function McpInstanceConfigPanel({
         </button>
       </Box>
 
-      {advancedOpen && (
+      <Fold open={advancedOpen}>
         <Flex direction="column" gap="4" style={{ paddingLeft: 'var(--space-3)', borderLeft: '2px solid var(--olive-4)' }}>
           {oauthClientOptional && credentialsBox}
           <FormField label={t('workspace.mcpServers.form.description')} optional>
@@ -1014,7 +1015,7 @@ export function McpInstanceConfigPanel({
             </Grid>
           </Flex>
         </Flex>
-      )}
+      </Fold>
 
       {!isPersonal && (
         <McpManageAccess serverId={editingInstance?._id ?? null} disabled={isReadOnly} saveRef={manageAccessSave} />

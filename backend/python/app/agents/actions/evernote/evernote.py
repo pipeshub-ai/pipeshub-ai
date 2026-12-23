@@ -21,6 +21,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.sources.client.evernote.evernote import EvernoteClient, EvernoteResponse
 from app.sources.external.evernote.evernote import EvernoteDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +129,7 @@ class Evernote:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"Evernote shutdown encountered an issue: {exc}")
+            logger.warning(f"Evernote shutdown encountered an issue: {error_text(exc)}")
 
     def _handle_response(self, response: EvernoteResponse, success_message: str) -> tuple[bool, str]:
         if response.success:
@@ -141,7 +142,7 @@ class Evernote:
         try:
             return self._handle_response(await self._call(coro), success_message)
         except Exception as e:
-            logger.error(f"Error {action}: {e}")
+            logger.error(f"Error {action}: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     async def _current(self, fetch: Coroutine[Any, Any, EvernoteResponse], field: str) -> str | None:
@@ -263,7 +264,7 @@ class Evernote:
                     self.client.get_note(self._token(), note_guid, False, False, False, False), "title"
                 )
         except Exception as e:
-            logger.error(f"Error updating note: {e}")
+            logger.error(f"Error updating note: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
         Note, _, _, _ = _thrift_types()
         note = Note(
@@ -366,7 +367,7 @@ class Evernote:
                 # updateNotebook requires the name, even when it is not changing.
                 name = await self._current(self.client.get_notebook(self._token(), notebook_guid), "name")
         except Exception as e:
-            logger.error(f"Error updating notebook: {e}")
+            logger.error(f"Error updating notebook: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
         _, Notebook, _, _ = _thrift_types()
         notebook = Notebook(guid=notebook_guid, name=name, stack=stack, defaultNotebook=default_notebook)

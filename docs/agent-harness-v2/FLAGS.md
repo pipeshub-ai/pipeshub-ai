@@ -300,7 +300,7 @@ Durable runs are given the facts and preferences their actor (or agent) kept, la
 | Needs | On when | Otherwise | Reason |
 |---|---|---|---|
 | feature `durable_chat` | true | absent | the legacy route has no memory |
-| flag `/services/agentHarness/memory` | mode user or agent for the org | absent | absent: off (today's behaviour); unreadable or malformed: off (fail closed) |
+| flag `/services/agentHarness/memory` | mode user or agent for the org | absent | absent: off (today's behaviour); malformed: off; unreadable (the store cannot be read): memory is unavailable for the run, never off: the run is pinned `unavailable` and says so, and nothing settles until it can be read |
 | condition `worker_feature_governed_memory` | true | waits | a run whose spec pins memory is routed only to workers advertising governed_memory |
 
 ### `collaborator_turns`
@@ -765,6 +765,7 @@ so C-16 can tell "not a flag" from "forgotten".
 | `SANDBOX_BROKER_COMPONENT_KEY` | env | key material: the sandbox broker's own key, held by Node and the broker (ADR-KEY-02); install.sh generates it |
 | `EGRESS_PROXY_COMPONENT_KEY_PREVIOUS` | env | key material: the egress proxy's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02) |
 | `SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS` | env | key material: the sandbox broker's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02) |
+| `PG_CORE_CONNECTORS_URL` | env | deployment: the connector service's PostgreSQL login, which the sync point step of a SECRET_KEY rotation uses (ADR-KEY-01); unset, the process's own login |
 
 ## Deep-run defaults (WP-62, not flags)
 

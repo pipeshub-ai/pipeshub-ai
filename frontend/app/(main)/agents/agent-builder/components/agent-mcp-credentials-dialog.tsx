@@ -372,7 +372,7 @@ export function McpCredentialsDialog({
                   </Flex>
                 )}
                 <Box style={{ flexShrink: 0, marginInlineStart: 'auto' }}>
-                  <Button size="2" variant="soft" color="gray" onClick={() => !busy && onClose()} disabled={busy}>
+                  <Button size="2" variant="outline" color="gray" onClick={() => !busy && onClose()} disabled={busy}>
                     {isAuthenticated ? t('common.close') : t('action.cancel')}
                   </Button>
                 </Box>
@@ -406,7 +406,7 @@ export function McpCredentialsDialog({
           </Text>
           <Flex gap="2" justify="end">
             <Dialog.Close>
-              <Button variant="soft" color="gray" disabled={removing}>
+              <Button variant="outline" color="gray" disabled={removing}>
                 {t('action.cancel')}
               </Button>
             </Dialog.Close>

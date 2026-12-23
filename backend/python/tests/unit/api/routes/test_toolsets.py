@@ -5757,6 +5757,38 @@ class TestUpdateToolsetInstanceRoute:
         assert "database" not in result["instance"]["auth"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("address", "signed_out"), [("https://b.example.com", 2), ("https://a.example.com", 0)])
+    async def test_a_changed_server_address_signs_every_user_out(self, address: str, signed_out: int) -> None:
+        """A member's own token must not go to a server they did not give it to."""
+        from app.api.routes.toolsets import update_toolset_instance
+        cs = AsyncMock()
+        bridge_cas(cs)
+        _holds_the_instances(cs, lambda: instances)
+
+        instances = [
+            {
+                "_id": "i1",
+                "orgId": "o1",
+                "instanceName": "Team Jira",
+                "toolsetType": "jira",
+                "authType": "API_TOKEN",
+                "auth": {"baseUrl": "https://a.example.com"},
+            }
+        ]
+        req = _make_request(body_dict={"authConfig": {"baseUrl": address}})
+        with patch("app.api.routes.toolsets._check_user_is_admin", return_value=True), \
+             patch("app.api.routes.toolsets._load_instances_for_mutation", return_value=instances), \
+             patch("app.api.routes.toolsets._declared_destination_fields", return_value={"baseUrl"}), \
+             patch("app.api.routes.toolsets._declared_field_defaults", return_value={}), \
+             patch("app.api.routes.toolsets._refuse_unreachable_addresses"), \
+             patch("app.api.routes.toolsets._refuse_unusable_settings"), \
+             patch("app.api.routes.toolsets._secret_auth_fields", return_value=set()), \
+             patch("app.api.routes.toolsets._deauth_all_instance_users", return_value=2):
+            result = await update_toolset_instance("i1", req, cs)
+
+        assert result["deauthenticatedUserCount"] == signed_out
+
+    @pytest.mark.asyncio
     async def test_rename_conflict(self) -> None:
         from app.api.routes.toolsets import update_toolset_instance
         cs = AsyncMock()

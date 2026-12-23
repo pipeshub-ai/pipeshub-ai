@@ -1,5 +1,6 @@
 import type { SearchResultItem } from '@/chat/types';
 import type { CitationData, CitationOrigin } from '../message-area/response-tabs/citations/types';
+import { positionOf } from '../message-area/response-tabs/citations/utils';
 
 /**
  * Maps a keyword-search result to the normalized `CitationData` shape so it can
@@ -28,5 +29,6 @@ export function searchResultToCitationData(result: SearchResultItem): CitationDa
     citationType: result.citationType,
     origin: metadata.origin as CitationOrigin | undefined,
     boundingBox: metadata.bounding_box,
+    ...positionOf(metadata),
   };
 }

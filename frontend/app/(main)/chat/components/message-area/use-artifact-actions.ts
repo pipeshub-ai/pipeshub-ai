@@ -8,6 +8,7 @@ import {
   streamRecordForPreview,
 } from '@/app/components/file-preview/utils';
 import { useChatStore } from '../../store';
+import { downloadOriginal } from '../../utils/download-original';
 import { isSignedUrl, isTrustedApiUrl } from '../../utils/parse-download-markers';
 import type { ChatArtifact } from '../../types';
 import { isArtifactGone } from './artifacts-panel';
@@ -92,6 +93,7 @@ export function useArtifactActions(latestArtifactVersions?: ReadonlyMap<string, 
             size: artifact.sizeBytes,
             hideFileDetails: true,
             showDownload: true,
+            onDownload: () => void downloadOriginal(recordId, artifact.fileName, version),
             version,
             latestVersion: effectiveLatest,
             onVersionChange,

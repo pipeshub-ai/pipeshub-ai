@@ -18,6 +18,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.sources.client.notion.notion import NotionClient, notion_api_base_url
 from app.sources.external.notion.notion import NotionDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 # Notion's request limits: 2,000 characters per rich-text item, 100 children per request.
@@ -115,7 +116,7 @@ class Notion:
             return False, json.dumps({"error": error, "status_code": getattr(response, "status_code", None)})
 
         except Exception as e:
-            logger.error(f"Error handling response: {e}")
+            logger.error(f"Error handling response: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     async def _first_data_source(self, database_id: str) -> tuple[str, dict[str, object] | None]:
@@ -234,7 +235,7 @@ class Notion:
             return ok, result
 
         except Exception as e:
-            logger.error(f"Error creating page: {e}")
+            logger.error(f"Error creating page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -260,7 +261,7 @@ class Notion:
             return self._handle_response(response, "Page retrieved successfully")
 
         except Exception as e:
-            logger.error(f"Error getting page: {e}")
+            logger.error(f"Error getting page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -322,7 +323,7 @@ class Notion:
             return self._handle_response(response, "Page updated successfully")
 
         except Exception as e:
-            logger.error(f"Error updating page: {e}")
+            logger.error(f"Error updating page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -349,7 +350,7 @@ class Notion:
             return self._handle_response(response, "Page deleted successfully")
 
         except Exception as e:
-            logger.error(f"Error deleting page: {e}")
+            logger.error(f"Error deleting page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -410,7 +411,7 @@ class Notion:
             return self._handle_response(response, "Search completed successfully")
 
         except Exception as e:
-            logger.error(f"Error searching: {e}")
+            logger.error(f"Error searching: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -444,7 +445,7 @@ class Notion:
             return self._handle_response(response, "Users listed successfully")
 
         except Exception as e:
-            logger.error(f"Error listing users: {e}")
+            logger.error(f"Error listing users: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -470,7 +471,7 @@ class Notion:
             return self._handle_response(response, "User retrieved successfully")
 
         except Exception as e:
-            logger.error(f"Error retrieving user: {e}")
+            logger.error(f"Error retrieving user: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -525,7 +526,7 @@ class Notion:
             return self._handle_response(response, "Database created successfully")
 
         except Exception as e:
-            logger.error(f"Error creating database: {e}")
+            logger.error(f"Error creating database: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -582,7 +583,7 @@ class Notion:
             return self._handle_response(response, "Database queried successfully")
 
         except Exception as e:
-            logger.error(f"Error querying database: {e}")
+            logger.error(f"Error querying database: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -618,7 +619,7 @@ class Notion:
             return True, json.dumps({"message": "Database retrieved successfully", "data": database})
 
         except Exception as e:
-            logger.error(f"Error getting database: {e}")
+            logger.error(f"Error getting database: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -672,5 +673,5 @@ class Notion:
                                               bool(cursor and len(blocks) >= limit)}})
 
         except Exception as e:
-            logger.error(f"Error getting page content: {e}")
+            logger.error(f"Error getting page content: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
