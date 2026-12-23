@@ -68,6 +68,13 @@ export interface MentionGroupView {
   browse?: { label: string; open(): void };
   /** No "N more" row: the group shows `limit` rows and stops (its sibling carries the way on). */
   noMore?: boolean;
+  /**
+   * A line saying some of the group's rows could not be loaded, with a way to ask again: under the group's label, or
+   * above the list when other groups come first.
+   */
+  notice?: { text: string; onRetry?(): void };
+  /** A plain line under the group's rows, such as what a search left out. */
+  note?: string;
 }
 
 export type MentionMenuRow =
@@ -82,40 +89,55 @@ export interface MentionMenuSection {
 // A name's words: spaces and the separators file and app names use.
 const WORD_SPLIT = /[\s_\-./()[\]]+/;
 
-function wordsOf(label: string): string[] {
-  return label.toLowerCase().split(WORD_SPLIT).filter(Boolean);
+/** Lower-cased words, each led by one space: " src 45" for "SRC-45". A run of separators reads as one break. */
+function spacedWords(text: string): string {
+  const words = text.toLowerCase().split(WORD_SPLIT).filter(Boolean);
+  return words.length > 0 ? ` ${words.join(' ')}` : '';
+}
+
+/** The typed parts: split on spaces, each kept whole with its separators ("src-45" is one part, " src 45"). */
+function typedParts(query: string): string[] {
+  return query.split(/\s+/).map(spacedWords).filter(Boolean);
+}
+
+/**
+ * Whether each typed part starts a run of the name's words, in order. A part with separators ("src-45", "q4.rep")
+ * must match whole words in a row, the last one by its start, whatever separators the name uses.
+ */
+function partsInOrder(name: string, parts: readonly string[]): boolean {
+  let from = 0;
+  for (const part of parts) {
+    const index = name.indexOf(part, from);
+    if (index < 0) return false;
+    from = index + part.length;
+  }
+  return true;
 }
 
 /**
  * Whether a row matches what was typed after `@`. One word matches the start of any word of the name, or of the
  * handle; several words are a name typed in order, each starting a word of it ("jo sm" finds "John Michael Smith").
+ * A word typed with hyphens, underscores or dots matches those words of the name in a row ("src-4" finds "src-45").
  */
 export function mentionMatches(label: string, query: string, handle?: string): boolean {
   const q = query.trim().toLowerCase().replace(/^@/, '');
   if (!q) return true;
-  const words = wordsOf(label);
-  const tokens = q.split(/\s+/).filter(Boolean);
-  if (tokens.length === 1) {
-    const [token] = tokens;
-    return words.some((word) => word.startsWith(token)) || Boolean(handle && handle.toLowerCase().startsWith(token));
-  }
-  let at = 0;
-  for (const token of tokens) {
-    while (at < words.length && !words[at].startsWith(token)) at += 1;
-    if (at >= words.length) return false;
-    at += 1;
-  }
-  return true;
+  const parts = typedParts(q);
+  // Only separators typed: nothing to narrow by, as when nothing is typed.
+  if (parts.length === 0) return true;
+  if (partsInOrder(spacedWords(label), parts)) return true;
+  return parts.length === 1 && Boolean(handle && handle.toLowerCase().startsWith(q));
 }
 
 // 0: the first word or the handle starts with it; 1: another word does; 2: anything else the server matched.
 function matchTier(item: MentionMenuItem, query: string): number {
   const q = query.trim().toLowerCase().replace(/^@/, '');
   if (!q) return 0;
-  const words = wordsOf(item.label);
-  const first = q.split(/\s+/)[0] ?? '';
-  if ((words[0] ?? '').startsWith(first) || (item.handle ?? '').toLowerCase().startsWith(first)) return 0;
-  if (words.some((word) => word.startsWith(first))) return 1;
+  const first = typedParts(q)[0];
+  if (!first) return 0;
+  const at = spacedWords(item.label).indexOf(first);
+  if (at === 0 || (item.handle ?? '').toLowerCase().startsWith(q.split(/\s+/)[0] ?? '')) return 0;
+  if (at > 0) return 1;
   return 2;
 }
 
@@ -168,7 +190,7 @@ export function layoutMentionGroups(
     if (!group) return [];
     return [{ group, rows: group.items.map((item) => ({ type: 'item' as const, groupKey: group.key, item })) }];
   }
-  const live = groups.filter((g) => g.items.length > 0 || g.status !== 'ready' || g.browse);
+  const live = groups.filter((g) => g.items.length > 0 || g.status !== 'ready' || g.browse || g.notice || g.note);
   const pinned = live.map((g) => g.items.filter((item) => item.pinned));
   const rest = live.map((g) => g.items.filter((item) => !item.pinned));
   const shown = live.map((g, i) => Math.min(rest[i].length, Math.max(0, g.limit - pinned[i].length)));

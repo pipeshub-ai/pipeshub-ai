@@ -508,7 +508,11 @@
     "loadingList": "Benachrichtigungen werden geladen…",
     "emptyBody": "Freigaben, Erwähnungen und Änderungen an Ihren Chats erscheinen hier.",
     "showMore": "Mehr anzeigen",
-    "showLess": "Weniger anzeigen"
+    "showLess": "Weniger anzeigen",
+    "projectAdded": {
+      "title": "{{name}} hat Sie zum Projekt {{project}} hinzugefügt",
+      "body": "Sie können seine Chats und Dateien jetzt öffnen."
+    }
   },
   "action": {
     "find": "Finden",
@@ -1482,10 +1486,11 @@
       "deleteProject": "Projekt löschen",
       "shareProject": "Projekt teilen",
       "backToProjects": "Alle Projekte",
+      "unavailable": "Dieses Projekt ist für Sie nicht verfügbar",
+      "unavailableBody": "Es wurde möglicherweise gelöscht, oder Sie haben keinen Zugriff.",
       "backToProject": "Zurück zum Projekt",
       "newChatInProject": "Neuer Chat",
       "recentChats": "Letzte Chats",
-      "noChats": "Noch keine Chats in diesem Projekt",
       "startChatInProject": "Einen Chat in diesem Projekt starten",
       "createDialog": {
         "title": "Neues Projekt",
@@ -1668,7 +1673,8 @@
       "archiveSuccess": "Projekt archiviert",
       "archivedNoNewChats": "Dieses Projekt ist archiviert, daher können darin keine neuen Chats gestartet werden.",
       "archivedBanner": "Dieses Projekt ist archiviert. Heben Sie die Archivierung auf, um neue Chats zu starten.",
-      "archivedBannerMember": "Dieses Projekt ist archiviert, daher können keine neuen Chats gestartet werden. Bitten Sie den Eigentümer, die Archivierung aufzuheben."
+      "archivedBannerMember": "Dieses Projekt ist archiviert, daher können keine neuen Chats gestartet werden. Bitten Sie den Eigentümer, die Archivierung aufzuheben.",
+      "newOnlyYouChat": "Neuer Chat, den nur Sie sehen"
     },
     "scrollAttachmentsLeft": "Anhänge nach links scrollen",
     "scrollAttachmentsRight": "Anhänge nach rechts scrollen",
@@ -2036,7 +2042,11 @@
       "noMatches": "Keine Treffer",
       "keysHint": "↑ ↓ zum Wechseln · Eingabe zum Auswählen · → öffnet eine Quelle · Esc zum Schließen",
       "keysHintTick": "↑ ↓ zum Wechseln · Eingabe zum Auswählen · Alt+Eingabe zum Ankreuzen · → öffnet eine Quelle · Esc zum Schließen",
-      "tooManySources": "Eine Nachricht kann bis zu {{max}} Quellen nennen. Entfernen Sie einige und senden Sie erneut."
+      "tooManySources": "Eine Nachricht kann bis zu {{max}} Quellen nennen. Entfernen Sie einige und senden Sie erneut.",
+      "projectFiles": "Projektdateien",
+      "notInProject": "Nicht in diesem Projekt, daher nicht gesendet: {{names}}",
+      "projectSourcesFailed": "Einige Projektquellen konnten nicht geladen werden.",
+      "someSourcesNotSearched": "Einige Quellen wurden nicht durchsucht. Öffnen Sie eine Quelle, um darin zu suchen."
     },
     "answerFailedTitle": "Diese Antwort ist fehlgeschlagen",
     "answerFailedRetry": "Erneut versuchen",
