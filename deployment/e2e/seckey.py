@@ -39,6 +39,7 @@ security finding: its line names the canary and the place, never the value.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -194,10 +195,7 @@ def load_canaries(run_dir: Path, stack: Any) -> dict[str, str]:
     """The planted canaries (made once per field and kept, mode 600, so a rerun plants the same), the stack's own
     credentials and the platform's, from its environments and its config store."""
     kept = run_dir / "seckey-canaries.json"
-    if kept.exists():
-        planted = json.loads(kept.read_text())
-    else:
-        planted = {}
+    planted = json.loads(kept.read_text()) if kept.exists() else {}
     missing = {c.name: c.value for c in inv.plan() if c.name not in planted}
     if missing:
         planted.update(missing)
@@ -755,7 +753,6 @@ def release_kinds() -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    global sh, StackError
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("run_dir", type=Path)
     parser.add_argument("--engines", default="")
@@ -763,6 +760,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--keep", action="store_true", help="leave the planted canaries on the stack")
     args = parser.parse_args(argv)
     run_dir = args.run_dir.resolve()
+    with os.fdopen(os.open(run_dir / ".seckey.lock", os.O_CREAT | os.O_RDWR, 0o600), "r+") as owner:
+        try:
+            fcntl.flock(owner.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.stderr.write("seckey: another run already owns this stack\n")
+            return 1
+        return _run(args, run_dir)
+
+
+def _run(args: argparse.Namespace, run_dir: Path) -> int:
+    global sh, StackError
     os.environ["E2E_STATE_DIR"] = str(run_dir.parent)
     import smoke_human
 

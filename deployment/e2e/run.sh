@@ -1562,7 +1562,7 @@ case "${1:-harness}" in
     VENV_PY="$(cd "$E2E_SITE_PACKAGES/../../.." && pwd)/bin/python"
     [[ -x "$VENV_PY" ]] || die "seckey: no Python beside E2E_SITE_PACKAGES ($E2E_SITE_PACKAGES)"
     "$VENV_PY" "$HERE/seckey.py" "$WORK" --engines "${E2E_SECKEY_ENGINES:-}" \
-      | tee "$WORK/logs/seckey.log"
+      | tee -a "$WORK/logs/seckey.log"
     exit "${PIPESTATUS[0]}"
     ;;
   durable-specs)
