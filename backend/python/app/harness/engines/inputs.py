@@ -62,25 +62,32 @@ async def readable_input(
 
 
 async def input_listing(
-    registry: ArtifactRegistryService, actor: Actor, refs: Sequence[InputArtifactRef], conversation_id: str
+    registry: ArtifactRegistryService, actor: Actor, refs: Sequence[InputArtifactRef], conversation_id: str,
+    *, state: dict[str, Any],
 ) -> str:
     """What the loop is told of the files a turn names (CTL-6): each one's name, type, size and id, access-checked
     as an engine's inputs are; never its bytes. The loop reads one with its artifact tools, or hands them to
-    ``code_task``, whose engine finds them under ``in/``."""
+    ``code_task``, whose engine finds them under ``in/``. ``state``: the run's tool state, told what the files named
+    were made from."""
     if not refs:
         return ""
+    from app.agents.agent_loop.artifact_provenance import note_listed_files
+
     lines: list[str] = []
+    named: list[ArtifactMetadata] = []
     for ref in refs:
         found = await readable_input(registry, actor, ref, conversation_id)
         if found is None:
             lines.append(f"- {ref.artifact_id}: not available to you")
             continue
         metadata, version = found
+        named.append(metadata)
         name = metadata.logical_name or metadata.name
         lines.append(
             f"- {name} ({metadata.mime_type or 'application/octet-stream'}, {metadata.size_bytes} bytes; "
             f"artifact id {metadata.artifact_id}, version {version})"
         )
+    note_listed_files(state, named)
     return "Files attached to this message:\n" + "\n".join(lines)
 
 
@@ -151,6 +158,10 @@ class RegistryInputSource:
             return None
         if metadata.conversation_id != conversation_id:
             return None
+        if self._state is not None:
+            from app.agents.agent_loop.artifact_provenance import note_listed_files
+
+            note_listed_files(self._state, [metadata])
         return input_name(metadata.logical_name or metadata.name)
 
 

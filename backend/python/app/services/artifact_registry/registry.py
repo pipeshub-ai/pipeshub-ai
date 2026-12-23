@@ -665,7 +665,7 @@ class ArtifactRegistryService:
             from .access import ArtifactNotFoundError
             raise ArtifactNotFoundError(f"Artifact metadata missing for: {ref}")
         _note_read(ref, artifact_doc, served, record)
-        return await self._with_lineage(_metadata_at(record, artifact_doc, served))
+        return _with_sources(await self._with_lineage(_metadata_at(record, artifact_doc, served)), artifact_doc)
 
     async def resolve_by_logical_name(
         self, actor: Actor, name: str, *, conversation_id: str, writing: bool = False,
@@ -700,7 +700,7 @@ class ArtifactRegistryService:
                 continue
             if record.get("isDeleted"):
                 continue
-            return await self._with_lineage(_metadata_at(record, artifact_doc, served))
+            return _with_sources(await self._with_lineage(_metadata_at(record, artifact_doc, served)), artifact_doc)
         return None
 
     async def _resolve_by_logical_name_fuzzy(
@@ -897,6 +897,8 @@ class ArtifactRegistryService:
         for scheduling the SSE event and ``::artifact`` marker delivery
         after this returns — the registry only manages the stored state."""
         record = await self._access.authorize_write(actor, artifact_id)
+        # The answer names it, so it is given as `resolve` gives it: not one closed to its owner.
+        _ = await self._access.authorize_version(actor, artifact_id)
         artifact_doc = await self._graph_provider.get_document(artifact_id, CollectionNames.ARTIFACTS.value)
         if not artifact_doc:
             from .access import ArtifactNotFoundError
@@ -909,7 +911,7 @@ class ArtifactRegistryService:
             current_vis = ArtifactVisibility.VISIBLE
 
         if current_vis != ArtifactVisibility.STAGING:
-            return to_metadata_from_docs(record, artifact_doc)
+            return _with_sources(to_metadata_from_docs(record, artifact_doc), artifact_doc)
 
         await self._graph_provider.update_node(
             artifact_id, CollectionNames.ARTIFACTS.value,
@@ -917,7 +919,7 @@ class ArtifactRegistryService:
         )
         artifact_doc = {**artifact_doc, "visibility": ArtifactVisibility.VISIBLE.value}
         logger.info("Artifact %s promoted from STAGING to VISIBLE by user=%s", artifact_id, actor.user_id)
-        return await self._with_lineage(to_metadata_from_docs(record, artifact_doc))
+        return _with_sources(await self._with_lineage(to_metadata_from_docs(record, artifact_doc)), artifact_doc)
 
     async def set_lifecycle(
         self, *, actor: Actor, artifact_id: str, lifecycle_status: LifecycleStatus,

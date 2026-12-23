@@ -17,7 +17,11 @@ from fastapi.responses import Response
 
 from app.agents.actions.artifacts.artifacts import ArtifactManager
 from app.agents.agent_loop.artifact_provenance import note_listed_files
-from app.config.constants.arangodb import CollectionNames, Connectors
+from app.config.constants.arangodb import (
+    CollectionNames,
+    Connectors,
+    OriginTypes,
+)
 from app.harness.citations import CitationJournal
 from app.models.entities import ArtifactType, LifecycleStatus, RecordType
 from app.modules.agents.privacy.sources_read import (
@@ -267,6 +271,8 @@ async def test_the_model_is_neither_told_of_the_file_nor_given_its_text(world: W
     for ref in (report, "report.md"):
         ok, body = await manager.get_artifact_content(ref)
         assert not ok and "No artifact found" in json.loads(body)["error"]
+    ok, body = await manager.promote_artifact(report)
+    assert not ok and "report.md" not in body
     # What `list_artifacts` and the reminder at the start of a turn are built from.
     listed = await world.registry.list_for_conversation(actor=MAKER, conversation_id=CHAT)
     assert [m.artifact_id for m in listed] == [kept]
@@ -292,6 +298,42 @@ async def test_an_answer_told_of_a_file_read_what_the_file_was_made_from(world: 
     given = {"recordIds": ["other"], "complete": True}
     assert await _read_by_listing(world, sources_given=given) == {"recordIds": ["src"], "complete": True}
     assert await _read_by_listing(world, sources_given={"recordIds": ["other", "src"], "complete": True}) is None
+
+
+@pytest.mark.parametrize("sources", [["src"], None], ids=["known", "unknown"])
+@pytest.mark.parametrize("answer", ["promoted", "promoted already", "updated", "too large", "binary", "linked"])
+async def test_an_answer_of_a_file_tool_that_names_a_file_counts_what_it_was_made_from(
+    world: World, answer: str, sources: list[str] | None,
+) -> None:
+    """Each says the file's name and gives nothing of its content."""
+    report = await world.make(sources, content=b"\x89PNG\xff\x00" if answer == "binary" else b"v1")
+    doc, record = world.graph.nodes[ARTIFACTS][report], world.graph.nodes[RECORDS][report]
+    if answer == "promoted":
+        doc["visibility"] = "STAGING"
+    elif answer == "too large":
+        for node in (doc, record):
+            node["sizeBytes"] = node["sizeInBytes"] = 6_000_000
+    state: dict[str, Any] = {"org_id": ORG, "user_id": "maker", "conversation_id": CHAT}
+    manager = ArtifactManager(state)  # type: ignore[arg-type]
+    manager._registry = lambda: world.registry  # type: ignore[method-assign]
+    if answer == "linked":
+        graph = world.graph
+        graph.get_record_by_id = AsyncMock(return_value=SimpleNamespace(
+            id=report, org_id=ORG, record_name=record["recordName"], record_type=RecordType.ARTIFACT,
+            origin=OriginTypes.UPLOAD, external_record_id=record["externalRecordId"], mime_type="text/markdown",
+        ))
+        state |= {"graph_provider": graph, "blob_store": MagicMock(get_download_url=AsyncMock(return_value="https://s"))}
+        with patch("app.agents.actions.knowledge_graph.ops.scope.ids_outside_scope", AsyncMock(return_value=set())):
+            ok, body = await manager.get_record_download_url(report)
+    elif answer == "updated":
+        ok, body = await manager.update_artifact(report, "v2")
+    elif answer.startswith("promoted"):
+        ok, body = await manager.promote_artifact(report)
+    else:
+        ok, body = await manager.get_artifact_content(report)
+    assert ok is (answer not in ("too large", "binary")), body
+    assert "report.md" in body
+    assert sources_read_of_state(state) == {"recordIds": sources or [], "complete": sources is not None}
 
 
 async def test_a_list_of_more_sources_than_an_answer_can_name_names_the_most_and_is_not_whole(world: World) -> None:

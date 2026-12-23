@@ -2199,7 +2199,8 @@ async def _input_files(env: ToolEnvironment, run: RunContext, claim: NodeClaim) 
     from app.services.artifact_registry.models import Actor
 
     return await input_listing(
-        env.context.artifact_registry, Actor(org_id=run.org_id, user_id=run.actor_id), claim.input_artifacts, run.session_id
+        env.context.artifact_registry, Actor(org_id=run.org_id, user_id=run.actor_id), claim.input_artifacts, run.session_id,
+        state=env.context.tool_state,
     )
 
 
