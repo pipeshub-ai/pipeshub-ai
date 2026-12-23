@@ -361,6 +361,9 @@ class _FakeApi:
     def create_volume(self, **_: Any) -> dict[str, Any]:  # noqa: ANN401
         return {}
 
+    def inspect_volume(self, name: str) -> dict[str, Any]:
+        return {"Name": name}
+
     def create_container(self, image: str, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
         self.host_configs.append(kwargs["host_config"])
         raise RuntimeError("stop after recording")

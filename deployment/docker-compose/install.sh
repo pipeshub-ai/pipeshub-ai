@@ -134,9 +134,38 @@ env_copy_left() {
 }
 if _copy_steps="$(env_copy_left)"; then die "$_copy_steps"; fi
 COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
+# The KEY=value assignments of an env file, one per line, the blanks and an `export ` in front dropped (`. .env` and
+# Compose both read an indented line as an assignment). The lines inside a quoted value that runs over several lines
+# (Compose allows it) are that value's text, not assignments, and are left out.
+# With "lines" as a second argument, "FIRST LAST" for each line outside such a value instead: an assignment whose value
+# runs over several lines spans to the line that closes it. A value that never closes fails that mode. Quotes close as
+# `. .env` reads them: inside double quotes a backslash escapes the next character (\" and \\), inside single quotes
+# nothing is escaped. args: file [lines]
+env_assignments() {
+  awk -v lines="${2:-}" '
+    function closes(str, q,    i, ch) {
+      for (i = 1; i <= length(str); i++) {
+        ch = substr(str, i, 1)
+        if (q == "\"" && ch == "\\") i++
+        else if (ch == q) return i
+      }
+      return 0
+    }
+    q != "" { if (closes($0, q)) { q = ""; if (lines != "") print s, NR }; next }
+    { sub(/^[ \t]+/, ""); sub(/^export[ \t]+/, "") }
+    /^[A-Za-z_][A-Za-z0-9_]*=/ { if (lines == "") print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
+      if ((c == "\047" || c == "\"") && closes(substr(v, 2), c) == 0) { q = c; s = NR; next } }
+    lines != "" { print NR, NR }
+    END { if (lines != "" && q != "") exit 1 }' "$1"
+}
+
 # PIPESHUB_IMAGE and PIPESHUB_COMPOSE_OVERRIDES are saved in .env when the
 # installer writes it, so later runs (--stop, --upgrade, ...) keep using them.
-_saved_env_val() { [[ -f "$ENV_FILE" ]] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }
+# Read through env_assignments, as Compose reads the file: an `export KEY=` line counts, a line inside a quoted value does not.
+_saved_env_val() { [[ -f "$ENV_FILE" ]] && env_assignments "$ENV_FILE" | grep -E "^$1=" | tail -1 | cut -d= -f2- || true; }
+# Whether the saved .env assigns KEY, even to an empty value. The stream is read to its end: under pipefail a grep -q
+# that stops at the first match would leave awk writing into a closed pipe, and a large .env would read as "absent".
+_saved_env_has() { [[ -f "$ENV_FILE" && -n "$(env_assignments "$ENV_FILE" | grep -E "^$1=" | tail -n 1)" ]]; }
 # A .env value as Compose reads it: KEY="value" and KEY='value' without the quotes (and anything after the closing
 # one, such as a comment), an unquoted value without a ` # comment` and the blanks before it.
 _unquote() {
@@ -186,6 +215,9 @@ COMPOSE_FILES_SHOWN="$(printf '%q ' "${BASE_COMPOSE_FILES[@]}")"
 COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
 DEFAULT_APP_IMAGE_REPO="pipeshubai/pipeshub-ai"
 APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
+# Written by --ca-cert and kept, so later runs and upgrades still trust the CA.
+CA_DIR="${SCRIPT_DIR}/certs"
+CA_COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.ca.yml"
 DEFAULT_PROJECT="pipeshub-ai"
 PROJECT_NAME="$DEFAULT_PROJECT"
 INSTALL_SEPARATE=false
@@ -209,6 +241,7 @@ FLAG_BUILD=false
 FLAG_NO_PULL=false
 OFFLINE_BUNDLE="${PIPESHUB_OFFLINE_BUNDLE:-}"
 FLAG_ROTATE_SIGNING_SECRETS=false
+FLAG_REMOVE_CA_CERTS=false
 FLAG_SKIP_GVISOR=false
 FLAG_INSTALL_GVISOR=false
 FLAG_ENABLE_ENGINES=false
@@ -225,6 +258,7 @@ ENGINES_ENV_CHANGED=false
 ENGINES_BUILT=""
 ENGINES_PULLED=""
 CLI_VERSION=""
+CLI_CA_CERTS=()
 CLI_AI_MODE=""
 CLI_MODEL_URL=""
 CLI_MODEL_KEY_FILE=""
@@ -257,6 +291,12 @@ Options:
                        OAuth access token stops working. Requires an
                        existing .env. Combine with --upgrade to rotate during
                        an image refresh. Pass --yes to skip the confirm prompt.
+      --ca-cert FILE   Trust an internal CA (PEM or DER) for outbound HTTPS, e.g.
+                       to a self-hosted wiki. Repeat for several CAs (root and
+                       intermediates). Replaces any CAs set by an earlier run
+                       and stays in effect for later runs and upgrades.
+      --remove-ca-certs
+                       Stop trusting the CAs added with --ca-cert
       --skip-gvisor    Do not install gVisor (runsc); sandboxes use hardened runc
       --install-gvisor Install gVisor without asking, also under --yes (it edits
                        /etc/docker/daemon.json and reloads Docker; --yes alone never does)
@@ -379,6 +419,8 @@ while [[ $# -gt 0 ]]; do
     --model-key-file)    [[ $# -lt 2 ]] && die "--model-key-file requires a file"; CLI_MODEL_KEY_FILE="$2"; shift ;;
     --stop)              FLAG_STOP=true ;;
     --uninstall)         FLAG_UNINSTALL=true ;;
+    --ca-cert)           [[ $# -lt 2 ]] && die "--ca-cert requires a FILE argument (e.g. --ca-cert ./internal-ca.pem)"; CLI_CA_CERTS+=("$2"); shift ;;
+    --remove-ca-certs)   FLAG_REMOVE_CA_CERTS=true ;;
     --delete-postgres)   FLAG_DELETE_POSTGRES=true ;;
     -h|--help)           usage; exit 0 ;;
     *) die "Unknown option: $1. Use --help for usage." ;;
@@ -412,6 +454,18 @@ if $FLAG_ROTATE_SIGNING_SECRETS && $FLAG_STOP; then
 fi
 if $FLAG_ROTATE_SIGNING_SECRETS && $FLAG_UNINSTALL; then
   die "--rotate-signing-secrets cannot be combined with --uninstall."
+fi
+if [[ ${#CLI_CA_CERTS[@]} -gt 0 ]] && $FLAG_REMOVE_CA_CERTS; then
+  die "--ca-cert cannot be combined with --remove-ca-certs."
+fi
+if { [[ ${#CLI_CA_CERTS[@]} -gt 0 ]] || $FLAG_REMOVE_CA_CERTS; } && { $FLAG_STOP || $FLAG_UNINSTALL || $FLAG_DOCTOR || $FLAG_ADD_CLAUDE_CODE; }; then
+  die "--ca-cert and --remove-ca-certs cannot be combined with --stop, --uninstall, --doctor or --add-claude-code."
+fi
+# On an existing install these two flags run only the engine steps, which neither build the CA bundle nor recreate
+# the app for new CAs; an app restarted there would point SSL_CERT_FILE at a bundle that was never built.
+if { [[ ${#CLI_CA_CERTS[@]} -gt 0 ]] || $FLAG_REMOVE_CA_CERTS; } && { $FLAG_ENABLE_ENGINES || $FLAG_DISABLE_ENGINES; } \
+    && [[ -f "$ENV_FILE" ]] && ! $FLAG_UPGRADE && ! $FLAG_RECONFIGURE; then
+  die "--ca-cert and --remove-ca-certs run on their own on an existing install; run --enable-engines / --disable-engines separately."
 fi
 if $FLAG_ENABLE_ENGINES && $FLAG_DISABLE_ENGINES; then
   die "--enable-engines and --disable-engines cannot be combined."
@@ -727,31 +781,6 @@ pg_password_ok() {
   [[ "$1" != *[!A-Za-z0-9._~-]* ]]
 }
 
-# The KEY=value assignments of an env file, one per line, the blanks and an `export ` in front dropped (`. .env` and
-# Compose both read an indented line as an assignment). The lines inside a quoted value that runs over several lines
-# (Compose allows it) are that value's text, not assignments, and are left out.
-# With "lines" as a second argument, "FIRST LAST" for each line outside such a value instead: an assignment whose value
-# runs over several lines spans to the line that closes it. A value that never closes fails that mode. Quotes close as
-# `. .env` reads them: inside double quotes a backslash escapes the next character (\" and \\), inside single quotes
-# nothing is escaped. args: file [lines]
-env_assignments() {
-  awk -v lines="${2:-}" '
-    function closes(str, q,    i, ch) {
-      for (i = 1; i <= length(str); i++) {
-        ch = substr(str, i, 1)
-        if (q == "\"" && ch == "\\") i++
-        else if (ch == q) return i
-      }
-      return 0
-    }
-    q != "" { if (closes($0, q)) { q = ""; if (lines != "") print s, NR }; next }
-    { sub(/^[ \t]+/, ""); sub(/^export[ \t]+/, "") }
-    /^[A-Za-z_][A-Za-z0-9_]*=/ { if (lines == "") print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
-      if ((c == "\047" || c == "\"") && closes(substr(v, 2), c) == 0) { q = c; s = NR; next } }
-    lines != "" { print NR, NR }
-    END { if (lines != "" && q != "") exit 1 }' "$1"
-}
-
 # A key written twice counts as its last line, as Compose and `. .env` read it (a final `KEY=` is empty).
 get_existing_val() {
   local key="$1" default="$2" val=""
@@ -859,11 +888,61 @@ _APP_MEMORY_CAP_MB=32768
 # OOM-killing the container.
 _APP_SWAP_HEADROOM_MB=6144
 
+# A setting as the launch will read it, for code that runs before .env is written and sourced over the shell's
+# variables: the saved .env's value (the wizard keeps it), else the PIPESHUB_ENV_EXTRA file's (appended to a new .env,
+# and refused there for a key the installer writes), else the shell's.
+# A key written with no value (KEY=) is set to empty there and wins as such: the caller applies its own default.
+launch_env_val() {
+  local line
+  if [[ -n "${ENV_FILE:-}" ]] && _saved_env_has "$1"; then
+    _unquote "$(_saved_env_val "$1")"
+    return 0
+  fi
+  if [[ -n "${PIPESHUB_ENV_EXTRA:-}" && -f "$PIPESHUB_ENV_EXTRA" ]]; then
+    # Through env_assignments: a line inside a multi-line quoted value is part of that value, not a setting.
+    line="$(env_assignments "$PIPESHUB_ENV_EXTRA" | grep -E "^$1=" | tail -1 || true)"
+    if [[ -n "$line" ]]; then
+      _unquote "${line#*=}"
+      return 0
+    fi
+  fi
+  printf '%s' "${!1:-}"
+}
+
+# The bundled local model server's memory limit in MB when it runs on this host (profile local-ai, as opt_in_profiles
+# decides), else 0. It keeps its weights in memory with no swap, so none of it is the app's. A limit of 0 (none) still
+# holds the model's resident size; a size Compose cannot read counts as the default, which apply_ai_mode then refuses.
+local_llm_memory_mb() {
+  if [[ "$(ai_mode_floor)" != cpu ]] || ! ai_mode_uses_bundled_server; then echo 0; return 0; fi
+  local limit model mb
+  limit="$(launch_env_val LOCAL_LLM_MEMORY_LIMIT)"; limit="${limit:-12G}"
+  model="$(launch_env_val LOCAL_LLM_MODEL_FILE)"; model="${model:-gemma-4-E4B_q4_0-it.gguf}"
+  mb="$(_parse_mem_mb "$limit")" || mb="$(_parse_mem_mb 12G)"
+  (( mb > 0 )) || mb="$(local_llm_resident_mb "$model")"
+  echo "$mb"
+}
+
+# Refuse a local model memory limit the server cannot run under (args: limit model_file). No swap: a limit below what
+# the server holds restarts it in a loop, and a host smaller than the limit takes memory from the other services or
+# kills them. A size this cannot read is refused, so the floor always holds. 0 is no limit, and passes.
+check_local_llm_memory_limit() {
+  local limit_mb floor_mb
+  floor_mb="$(local_llm_resident_mb "$2")"
+  limit_mb="$(_parse_mem_mb "$1")" || die "LOCAL_LLM_MEMORY_LIMIT ($1) is not a size Compose reads (a number, then \
+optionally b, k, m, g, t or p, with or without i and b, such as 12G or 12GiB). Fix it in .env or unset it (default 12G)."
+  [[ "$limit_mb" == 0 ]] && return 0
+  (( limit_mb >= floor_mb )) || die "LOCAL_LLM_MEMORY_LIMIT ($1) is below the ${floor_mb} MB $2 holds in memory (it \
+gets no swap). Raise it in .env, or unset it (default 12G) for the default model."
+  (( ${TOTAL_RAM_MB:-0} == 0 || TOTAL_RAM_MB >= limit_mb )) || die "This machine has ${TOTAL_RAM_MB} MB of RAM, less \
+than the local model's LOCAL_LLM_MEMORY_LIMIT ($1), which it keeps in memory with no swap. Use a larger machine, \
+or run the model on its own machine (deployment/model-server, --model-url)."
+}
+
 # Largest APP_MEMORY_LIMIT this machine can give the app container, in MB.
 # Echoes nothing when the available memory cannot be determined, so the caller
 # falls back to the compose default rather than guessing.
 recommended_app_memory_mb() {
-  local available_mb=0 derived
+  local available_mb=0 derived llm_mb
   # On Docker Desktop the VM is the real ceiling, not host RAM: the host may
   # have 64 GB while the VM is capped at 8.
   if $IS_MACOS || $IS_WINDOWS; then
@@ -874,11 +953,51 @@ recommended_app_memory_mb() {
   fi
   (( available_mb > 0 )) || return 0
 
-  derived=$(( available_mb - _SIBLING_MEMORY_RESERVE_MB ))
-  (( derived < _APP_MEMORY_FLOOR_MB )) && derived=$_APP_MEMORY_FLOOR_MB
+  llm_mb="$(local_llm_memory_mb)"
+  derived=$(( available_mb - _SIBLING_MEMORY_RESERVE_MB - llm_mb ))
+  if (( derived < _APP_MEMORY_FLOOR_MB )); then
+    # Without the local model the floor is the historical default and says nothing; with it the limits add up to more
+    # than the machine has, and the kernel kills one of them under load.
+    (( llm_mb > 0 )) && warn "This machine has ${available_mb} MB of memory, less than the $(( _APP_MEMORY_FLOOR_MB \
++ _SIBLING_MEMORY_RESERVE_MB + llm_mb )) MB the app (at least ${_APP_MEMORY_FLOOR_MB} MB), the local model \
+(${llm_mb} MB, LOCAL_LLM_MEMORY_LIMIT) and the datastores (${_SIBLING_MEMORY_RESERVE_MB} MB) need together. Use a larger \
+machine, or run the model on its own machine (deployment/model-server, --model-url)." >&2
+    derived=$_APP_MEMORY_FLOOR_MB
+  fi
   (( derived > _APP_MEMORY_CAP_MB )) && derived=$_APP_MEMORY_CAP_MB
   # Whole gigabytes: the value goes into .env for humans to read and edit.
   echo $(( derived / 1024 * 1024 ))
+}
+
+# Whole MiB in a size as Compose reads it (go-units RAMInBytes): a decimal number (a fraction or exponent allowed), an
+# optional space, then optionally b, or k, m, g, t or p followed by nothing, b or ib, in any case; binary multiples; a
+# bare number is bytes. 0 means no limit and prints 0; any other size under 1 MiB prints 1. Status 1 for anything
+# Compose refuses: no number, a negative one, another suffix, or more bytes than fit in 64 bits.
+# shortcut: hexadecimal floats (0x1p4g), which Go also parses, are refused; nobody writes a memory size so.
+_parse_mem_mb() {
+  local v="$1" num sfx mul
+  [[ "$v" == *[0-9.\ ]* ]] || return 1
+  sfx="${v##*[0-9. ]}"
+  num="${v%"$sfx"}"
+  [[ "$num" == *" " ]] && num="${num% }"
+  [[ "$num" =~ ^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$ ]] || return 1
+  sfx="$(printf '%s' "$sfx" | tr 'A-Z' 'a-z')"
+  case "$sfx" in
+    ""|b) mul=1 ;;
+    k|kb|kib) mul=1024 ;;
+    m|mb|mib) mul=1048576 ;;
+    g|gb|gib) mul=1073741824 ;;
+    t|tb|tib) mul=1099511627776 ;;
+    p|pb|pib) mul=1125899906842624 ;;
+    *) return 1 ;;
+  esac
+  awk -v n="$num" -v m="$mul" 'BEGIN {
+    b = n * m
+    if (b < 0 || b > 9223372036854775808) exit 1
+    b = int(b); mib = int(b / 1048576)
+    if (mib == 0 && b > 0) mib = 1
+    printf "%.0f\n", mib
+  }'
 }
 
 optional_env_line() {
@@ -1005,7 +1124,8 @@ LOCAL_LLM_KEY_STARTED="${SCRIPT_DIR}/local-ai/.key-started"
 # Whether this install runs its own model server (profile local-ai) rather than one on another machine.
 ai_mode_uses_bundled_server() {
   local url="$CLI_MODEL_URL"
-  [[ -z "$url" && -z "$CLI_AI_MODE" ]] && url="$(_unquote "$(_saved_env_val PIPESHUB_LOCAL_LLM_URL)")"
+  # The saved URL is compared as apply_ai_mode reads it (no trailing slash); an explicit --model-url is taken as given.
+  [[ -z "$url" && -z "$CLI_AI_MODE" ]] && url="$(_unquote "$(_saved_env_val PIPESHUB_LOCAL_LLM_URL)")" && url="${url%/}"
   [[ -z "$url" || "$url" == "http://local-llm:8080/v1" ]]
 }
 
@@ -1156,23 +1276,11 @@ whose image labels cannot be read, set PIPESHUB_IMAGE_CAPABILITIES."
 which you are not in, or which cannot be checked. Re-run with sudo (the key then belongs to the model server's own \
 user, 0600), or set LOCAL_LLM_GID to a group only you are in."
     fi
-    # No swap: a limit below what the server holds restarts it in a loop, and a host smaller than the limit takes
-    # memory from the other services or kills them. A size this cannot read is refused, so the floor always holds.
-    local limit_mb floor_mb model_file="${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
-    floor_mb="$(local_llm_resident_mb "$model_file")"
-    limit_mb="$(_parse_mem_mb "${LOCAL_LLM_MEMORY_LIMIT:-12G}")" || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT}) \
-is not a size Compose reads (a number, then optionally b, k, m, g, t or p, with or without i and b, such as 12G or \
-12GiB). Fix it in .env or unset it (default 12G)."
-    if [[ "$limit_mb" == 0 ]]; then
+    check_local_llm_memory_limit "${LOCAL_LLM_MEMORY_LIMIT:-12G}" "${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
+    if [[ "$(_parse_mem_mb "${LOCAL_LLM_MEMORY_LIMIT:-12G}")" == 0 ]]; then
       # Compose reads 0 as no limit: nothing can restart the server for its size, but its memory may be swapped out.
       warn "LOCAL_LLM_MEMORY_LIMIT=${LOCAL_LLM_MEMORY_LIMIT} sets no memory limit on the local model, so its weights \
 may be swapped out and answers slow to a crawl. Set a size (default 12G) to keep it in memory."
-    else
-      (( limit_mb >= floor_mb )) || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}) is below the \
-${floor_mb} MB ${model_file} holds in memory (it gets no swap). Raise it in .env, or unset it (default 12G) for the default model."
-      (( ${TOTAL_RAM_MB:-0} == 0 || TOTAL_RAM_MB >= limit_mb )) || die "This machine has ${TOTAL_RAM_MB} MB of RAM, less \
-than the local model's LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}), which it keeps in memory with no swap. \
-Use a larger machine, or run the model on its own machine (deployment/model-server, --model-url)."
     fi
   fi
   ai_mode_set_env PIPESHUB_AI_MODE "$(ai_mode_floor)"
@@ -2053,6 +2161,12 @@ engines_compose_files() {
     for entry in "${entries[@]}"; do [[ "$entry" == "$f" ]] && have=true; done
     $have || files+=(-f "$f")
   done
+  # The CA override is not in BASE_COMPOSE_FILES; without it an engine restart recreates the app with no custom CAs.
+  if (( ${#files[@]} > 0 )) && [[ -f "$CA_COMPOSE_FILE" ]]; then
+    have=false
+    for entry in "${entries[@]}"; do [[ "$entry" -ef "$CA_COMPOSE_FILE" ]] && have=true; done
+    $have || files+=(-f "$CA_COMPOSE_FILE")
+  fi
   (( ${#files[@]} > 0 )) || return 0
   COMPOSE_FILES=("${files[@]}")
   COMPOSE_FILES_SHOWN="$(printf '%q ' "${files[@]}")"
@@ -2977,6 +3091,113 @@ compose_app_exec() {
   docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" exec -T pipeshub-ai "$@"
 }
 
+# True when every CERTIFICATE block in the file parses. Without openssl on the
+# host this cannot be told here; the bundle build checks again inside the image.
+pem_certs_parse() { # args: file
+  command -v openssl >/dev/null 2>&1 || return 0
+  local want got
+  want="$(grep -c -- '-----BEGIN CERTIFICATE-----' "$1")"
+  got="$(openssl crl2pkcs7 -nocrl -certfile "$1" 2>/dev/null \
+    | openssl pkcs7 -print_certs -noout 2>/dev/null | grep -c '^subject=' || true)"
+  [[ "$want" == "$got" ]]
+}
+
+# Write the certificates from each file to out_file as PEM. Only CERTIFICATE
+# blocks are copied, so a key that shares the file never reaches the container.
+collect_ca_certs() { # args: out_file cert_file...
+  local out="$1"; shift
+  local f
+  : >"$out"
+  for f in "$@"; do
+    [[ -f "$f" && -r "$f" ]] || { error "CA certificate not found or not readable: $f"; return 1; }
+    if grep -q -- '-----BEGIN CERTIFICATE-----' "$f"; then
+      if ! pem_certs_parse "$f"; then
+        error "$f has a CERTIFICATE block that is not a valid certificate."
+        return 1
+      fi
+      awk '{sub(/\r$/, "")} /-----BEGIN CERTIFICATE-----/{p=1} p{print} /-----END CERTIFICATE-----/{p=0}' "$f" >>"$out"
+    elif command -v openssl >/dev/null 2>&1 && openssl x509 -inform der -in "$f" -outform pem >>"$out" 2>/dev/null; then
+      :
+    else
+      error "$f is not a PEM or DER certificate. A PEM file contains -----BEGIN CERTIFICATE-----."
+      return 1
+    fi
+  done
+}
+
+write_ca_compose_file() { # args: path
+  cat >"$1" <<'EOF'
+# Generated by install.sh --ca-cert; remove with ./install.sh --remove-ca-certs.
+# Do not edit: the next --ca-cert run overwrites it.
+services:
+  pipeshub-ai:
+    environment:
+      # Python TLS clients (httpx, aiohttp, requests) use this bundle instead of
+      # their own list, so it holds the public CAs as well as the custom ones.
+      - SSL_CERT_FILE=/etc/pipeshub/certs/ca-bundle.pem
+      - REQUESTS_CA_BUNDLE=/etc/pipeshub/certs/ca-bundle.pem
+      # Node adds these to its built-in list.
+      - NODE_EXTRA_CA_CERTS=/etc/pipeshub/certs/custom-ca.pem
+    volumes:
+      - ./certs:/etc/pipeshub/certs:ro
+EOF
+}
+
+# Reads the custom CAs on stdin, refuses any the image's TLS stack cannot load,
+# and prints the image's public CA list followed by them.
+CA_BUNDLE_PY='import certifi, ssl, sys; custom = sys.stdin.read(); ssl.create_default_context().load_verify_locations(cadata=custom); sys.stdout.write(open(certifi.where()).read() + "\n" + custom)'
+
+# Rebuild ca_dir/ca-bundle.pem from the image's public CA list plus
+# ca_dir/custom-ca.pem, so an upgraded image's CA list is picked up too.
+build_ca_bundle() { # args: image ca_dir
+  local image="$1" dir="$2"
+  local tmp="$dir/ca-bundle.pem.tmp"
+  if ! docker run --rm -i --network none --entrypoint python3 "$image" -c "$CA_BUNDLE_PY" \
+      <"$dir/custom-ca.pem" >"$tmp" 2>/dev/null \
+      || ! grep -q -- '-----BEGIN CERTIFICATE-----' "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  chmod 644 "$tmp"
+  mv "$tmp" "$dir/ca-bundle.pem"
+  cp "$dir/custom-ca.pem" "$dir/ca-bundle.src.pem"
+}
+
+# True when ca_dir/ca-bundle.pem was built from the current custom-ca.pem.
+# Compared against a copy taken at build time, not the bundle's tail: dropping
+# the first of two CAs leaves a file the old bundle still ends with.
+ca_bundle_is_current() { # args: ca_dir
+  local dir="$1"
+  [[ -f "$dir/ca-bundle.pem" && -f "$dir/custom-ca.pem" ]] || return 1
+  cmp -s "$dir/custom-ca.pem" "$dir/ca-bundle.src.pem"
+}
+
+remove_ca_files() {
+  rm -f "$CA_DIR/custom-ca.pem" "$CA_DIR/ca-bundle.pem" "$CA_DIR/ca-bundle.src.pem"
+  rmdir "$CA_DIR" 2>/dev/null || true
+}
+
+# Make sure the bundle the CA compose file points at exists before the app starts:
+# SSL_CERT_FILE naming a missing file breaks every HTTPS call the app makes.
+ensure_ca_bundle() { # args: image
+  [[ -f "$CA_COMPOSE_FILE" ]] || return 0
+  local stale=false
+  # An existing bundle built from other CAs is what the running app loaded, so new CAs need it recreated. Checked
+  # here, not only where --ca-cert writes the file, so a retry after a failed build still recreates it.
+  [[ -f "$CA_DIR/ca-bundle.pem" ]] && ! ca_bundle_is_current "$CA_DIR" && stale=true
+  info "Building the CA bundle from $1 and the custom CAs in ${CA_DIR}..."
+  if build_ca_bundle "$1" "$CA_DIR"; then
+    $stale && _CA_CHANGED=true
+    success "CA bundle ready (${CA_DIR}/ca-bundle.pem)"
+  elif ca_bundle_is_current "$CA_DIR"; then
+    warn "Could not rebuild the CA bundle; keeping the existing ${CA_DIR}/ca-bundle.pem."
+  elif [[ -f "$CA_DIR/ca-bundle.pem" ]]; then
+    die "Could not rebuild the CA bundle for the changed CA certificates, and the existing bundle holds the previous ones. Re-run once $1 is available, or run ./install.sh --remove-ca-certs."
+  else
+    die "Could not build the CA bundle: $1 is not available locally. Re-run once the image can be pulled, or run ./install.sh --remove-ca-certs."
+  fi
+}
+
 app_service_is_running() {
   docker ps \
     --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
@@ -3298,6 +3519,40 @@ require_valid_project_name "$PROJECT_NAME"
 if [[ "$PROJECT_NAME" != "$DEFAULT_PROJECT" && -z "${PIPESHUB_PORT:-}" ]]; then
   DEFAULT_APP_PORT=3200
 fi
+
+# ==============================================================================
+# 2a. CUSTOM CA CERTIFICATES (--ca-cert, --remove-ca-certs)
+# The app container trusts the CAs through docker-compose.ca.yml, which every
+# compose call below includes while it exists.
+# ==============================================================================
+_CA_CHANGED=false
+if [[ ${#CLI_CA_CERTS[@]} -gt 0 ]]; then
+  mkdir -p "$CA_DIR"
+  chmod 755 "$CA_DIR"
+  _old_ca="$(cat "$CA_DIR/custom-ca.pem" 2>/dev/null || true)"
+  if ! collect_ca_certs "$CA_DIR/custom-ca.pem.tmp" "${CLI_CA_CERTS[@]}"; then
+    rm -f "$CA_DIR/custom-ca.pem.tmp"
+    die "No CA settings were changed."
+  fi
+  chmod 644 "$CA_DIR/custom-ca.pem.tmp"
+  mv "$CA_DIR/custom-ca.pem.tmp" "$CA_DIR/custom-ca.pem"
+  # A new compose file changes the container config, so `up` recreates the app
+  # by itself; only a changed CA under an existing file needs a forced recreate.
+  if [[ -f "$CA_COMPOSE_FILE" && "$_old_ca" != "$(cat "$CA_DIR/custom-ca.pem")" ]]; then
+    _CA_CHANGED=true
+  fi
+  write_ca_compose_file "$CA_COMPOSE_FILE"
+  success "Trusting $(grep -c -- '-----BEGIN CERTIFICATE-----' "$CA_DIR/custom-ca.pem") custom CA certificate(s) (${CA_DIR}/custom-ca.pem)"
+elif $FLAG_REMOVE_CA_CERTS; then
+  # The running app still has the certificates mounted; they are deleted once
+  # it has been recreated without the override (remove_ca_files).
+  rm -f "$CA_COMPOSE_FILE"
+  success "Removed the custom CA certificates from the configuration; the app will use the default CA list."
+fi
+
+[[ -f "$CA_COMPOSE_FILE" ]] && COMPOSE_FILES+=(-f "$CA_COMPOSE_FILE")
+COMPOSE_FILES_SHOWN="$(printf '%q ' "${COMPOSE_FILES[@]}")"
+COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
 
 # ==============================================================================
 # 2b. EARLY-EXIT COMMANDS (--doctor, --stop, --uninstall)
@@ -4438,7 +4693,7 @@ if ! ${SKIP_WIZARD:-false}; then
             LOCAL_LLM_GID LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR LOCAL_LLM_SLOTS LOCAL_LLM_CTX LOCAL_LLM_THREADS \
             LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
             EMBEDDING_SERVER_THREADS; do
-    if [[ -f "$ENV_FILE" ]] && grep -qE "^${_k}=" "$ENV_FILE"; then
+    if _saved_env_has "$_k"; then
       AI_MODE_ENV_LINES="${AI_MODE_ENV_LINES}${_k}=$(get_existing_val "$_k" "")"$'\n'
     fi
   done
@@ -4453,10 +4708,17 @@ if ! ${SKIP_WIZARD:-false}; then
   APP_MEMORY_LIMIT="$(env_unquoted APP_MEMORY_LIMIT "${APP_MEMORY_LIMIT:-}")"
   APP_MEMSWAP_LIMIT="$(env_unquoted APP_MEMSWAP_LIMIT "${APP_MEMSWAP_LIMIT:-}")"
   if [[ -z "$APP_MEMORY_LIMIT" ]]; then
+    # The size leaves room for the local model's limit: one apply_ai_mode would refuse later is refused here, before
+    # anything is written, so no app limit sized for it is saved.
+    if [[ "$(local_llm_memory_mb)" != 0 ]]; then
+      _llm_limit="$(launch_env_val LOCAL_LLM_MEMORY_LIMIT)"; _llm_model="$(launch_env_val LOCAL_LLM_MODEL_FILE)"
+      check_local_llm_memory_limit "${_llm_limit:-12G}" "${_llm_model:-gemma-4-E4B_q4_0-it.gguf}"
+    fi
     _derived_app_mem_mb="$(recommended_app_memory_mb)"
     if [[ -n "$_derived_app_mem_mb" ]] && (( _derived_app_mem_mb > 0 )); then
       APP_MEMORY_LIMIT="$(( _derived_app_mem_mb / 1024 ))G"
-      info "Sizing app container memory: APP_MEMORY_LIMIT=${APP_MEMORY_LIMIT} (reserving $(( _SIBLING_MEMORY_RESERVE_MB / 1024 ))G for the datastores and OS). Override by setting APP_MEMORY_LIMIT before running, or edit .env."
+      _llm_mem_mb="$(local_llm_memory_mb)"
+      info "Sizing app container memory: APP_MEMORY_LIMIT=${APP_MEMORY_LIMIT} (reserving $(( _SIBLING_MEMORY_RESERVE_MB / 1024 ))G for the datastores and OS$( (( _llm_mem_mb > 0 )) && printf ', and %sM for the local model' "$_llm_mem_mb")). Override by setting APP_MEMORY_LIMIT before running, or edit .env."
       info "The memory limits of all containers can add up to more than this machine has: each is a maximum, not memory set aside."
       if [[ -z "$APP_MEMSWAP_LIMIT" ]]; then
         APP_MEMSWAP_LIMIT="$(( (_derived_app_mem_mb + _APP_SWAP_HEADROOM_MB) / 1024 ))G"
@@ -4877,36 +5139,6 @@ PROJECT_NAME="$_project_name"
 # otherwise only surface as a cryptic Docker error at container start. Only
 # checked for sizes _parse_mem_mb reads — anything else (e.g. -1) is left to
 # Docker's own validation.
-# Whole MiB in a size as Compose reads it (go-units RAMInBytes): a decimal number (a fraction or exponent allowed), an
-# optional space, then optionally b, or k, m, g, t or p followed by nothing, b or ib, in any case; binary multiples; a
-# bare number is bytes. 0 means no limit and prints 0; any other size under 1 MiB prints 1. Status 1 for anything
-# Compose refuses: no number, a negative one, another suffix, or more bytes than fit in 64 bits.
-# shortcut: hexadecimal floats (0x1p4g), which Go also parses, are refused; nobody writes a memory size so.
-_parse_mem_mb() {
-  local v="$1" num sfx mul
-  [[ "$v" == *[0-9.\ ]* ]] || return 1
-  sfx="${v##*[0-9. ]}"
-  num="${v%"$sfx"}"
-  [[ "$num" == *" " ]] && num="${num% }"
-  [[ "$num" =~ ^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$ ]] || return 1
-  sfx="$(printf '%s' "$sfx" | tr 'A-Z' 'a-z')"
-  case "$sfx" in
-    ""|b) mul=1 ;;
-    k|kb|kib) mul=1024 ;;
-    m|mb|mib) mul=1048576 ;;
-    g|gb|gib) mul=1073741824 ;;
-    t|tb|tib) mul=1099511627776 ;;
-    p|pb|pib) mul=1125899906842624 ;;
-    *) return 1 ;;
-  esac
-  awk -v n="$num" -v m="$mul" 'BEGIN {
-    b = n * m
-    if (b < 0 || b > 9223372036854775808) exit 1
-    b = int(b); mib = int(b / 1048576)
-    if (mib == 0 && b > 0) mib = 1
-    printf "%.0f\n", mib
-  }'
-}
 _app_mem_mb="$(_parse_mem_mb "${APP_MEMORY_LIMIT:-10G}")" || _app_mem_mb=""
 _app_memswap_mb="$(_parse_mem_mb "${APP_MEMSWAP_LIMIT:-16G}")" || _app_memswap_mb=""
 # 0 is Docker's "not set" (no swap limit of its own): only a positive swap limit is compared.
@@ -5253,9 +5485,24 @@ fi
 # --print-env-only: show the compose command and exit
 if $FLAG_PRINT_ENV_ONLY; then
   persist_requested_image_source
+  _ca_image="${APP_IMAGE_REPO}:${IMAGE_TAG:-latest}"
+  _ca_bundle_step=""
+  if [[ -f "$CA_COMPOSE_FILE" ]] && ! ca_bundle_is_current "$CA_DIR"; then
+    if docker image inspect "$_ca_image" >/dev/null 2>&1; then
+      ensure_ca_bundle "$_ca_image"
+    else
+      # This mode starts nothing, so it does not pull either; the bundle is
+      # built by the printed command once the image is on this host.
+      _ca_bundle_step="docker run --rm -i --network none --entrypoint python3 ${_ca_image} -c '${CA_BUNDLE_PY}' <${CA_DIR}/custom-ca.pem >${CA_DIR}/ca-bundle.pem.tmp && chmod 644 ${CA_DIR}/ca-bundle.pem.tmp && mv ${CA_DIR}/ca-bundle.pem.tmp ${CA_DIR}/ca-bundle.pem && cp ${CA_DIR}/custom-ca.pem ${CA_DIR}/ca-bundle.src.pem || rm -f ${CA_DIR}/ca-bundle.pem.tmp"
+    fi
+  fi
   _build_flag=""
   [[ "${IMAGE_SOURCE:-prebuilt}" == "local" ]] && _build_flag=" --build"
   printf "\n"
+  if [[ -n "$_ca_bundle_step" ]]; then
+    warn "${_ca_image} is not on this host, so the CA bundle is not built yet. Once the image is pulled or loaded, build it first:"
+    printf "\n  ${BOLD}%s${RESET}\n\n" "$_ca_bundle_step"
+  fi
   _pf_mode="$(ai_mode_floor)"
   if [[ -n "$_pf_mode" && "$_pf_mode" != cloud ]]; then
     # process_monitor.sh holds the hub clients offline in a Private mode: without its models in the volume, the first embed fails.
@@ -6765,10 +7012,11 @@ if $_USE_BUILD; then
   # build with the service's image, and a pinned digest there is a tag Docker refuses. Written to .env only below,
   # once the run can no longer be declined.
   export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""
-  if [[ "$SANDBOX_PLAN" == "migrate" ]]; then
-    # The broker runs from the app image, so it is built before the switch.
+  # The broker runs from the app image, and the CA bundle is cut from it, so build it before anything starts.
+  if [[ "$SANDBOX_PLAN" == "migrate" || -f "$CA_COMPOSE_FILE" ]]; then
     docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \
       || die "Fix the build error above and re-run install.sh."
+    ensure_ca_bundle "$_APP_IMAGE"
   fi
   # Before anything starts: Compose would start the pinned Qdrant on storage the walk has not yet upgraded. Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's cannot be undone.
@@ -6837,6 +7085,8 @@ else
     fi
   fi
   pin_release_images "$_DO_PULL" "$([[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]] && echo true || echo false)"
+  # After the signature check, so the bundle is never cut from an image that failed it.
+  ensure_ca_bundle "$_APP_IMAGE"
   # After the images are verified (a refused image must leave the running deployment and its storage untouched) and
   # before anything starts (Compose would start the pinned Qdrant on storage the walk has not yet upgraded). Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's conversion cannot be undone.
@@ -6873,6 +7123,19 @@ if $FLAG_ROTATE_SIGNING_SECRETS; then
       up -d --force-recreate --no-deps pipeshub-ai; then
     die "Failed to recreate pipeshub-ai after writing ROTATE_SIGNING_SECRETS. Signing secrets may not have rotated."
   fi
+elif $_CA_CHANGED; then
+  # aiohttp loads the CA list once at import, so a running app keeps the old CAs.
+  info "Recreating the app container so it loads the new CA certificates..."
+  if ! docker compose "${_PROGRESS[@]}" \
+      "${COMPOSE_FILES[@]}" \
+      -p "$PROJECT_NAME" \
+      --env-file "$ENV_FILE" \
+      up -d --force-recreate --no-deps pipeshub-ai; then
+    die "Failed to recreate pipeshub-ai with the new CA certificates."
+  fi
+fi
+if $FLAG_REMOVE_CA_CERTS; then
+  remove_ca_files
 fi
 record_qdrant_storage_version
 
