@@ -27,6 +27,7 @@ except Exception:
     svg2png = None
 
 from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
+from app.utils.error_class import error_text
 
 VALID_IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp','.svg']
 # Image URLs come from document bodies (uploads, synced mail, crawled pages), so a
@@ -68,7 +69,7 @@ class ImageParser:
                 png_base64 = self.svg_base64_to_png_base64(base64_encoded_content)
                 base64_image = f"data:image/png;base64,{png_base64}"
             except Exception as e:
-                self.logger.warning(f"Failed to convert SVG to PNG: {e}")
+                self.logger.warning(f"Failed to convert SVG to PNG: {error_text(e)}")
                 raise DocumentProcessingError(
                     f"Failed to convert SVG to PNG: {e}",
                     details={"error": str(e)},
@@ -138,16 +139,16 @@ class ImageParser:
         if status == HTTPStatus.FORBIDDEN:
             if 'X-Amz-Expires' in url:
                 log.warning(
-                    f"⚠️ Access denied (403) for signed URL - likely expired or invalid signature: {redact_url(url)}"
+                    f"Access denied (403) for signed URL - likely expired or invalid signature: {redact_url(url)}"
                 )
             else:
-                log.warning(f"⚠️ Access denied (403) for URL - insufficient permissions: {redact_url(url)}")
+                log.warning(f"Access denied (403) for URL - insufficient permissions: {redact_url(url)}")
         elif status == HTTPStatus.NOT_FOUND:
-            log.warning(f"⚠️ Image not found (404) at URL: {redact_url(url)}")
+            log.warning(f"Image not found (404) at URL: {redact_url(url)}")
         elif status >= HTTPStatus.INTERNAL_SERVER_ERROR:
-            log.warning(f"⚠️ Server error ({status}) when fetching URL: {redact_url(url)}")
+            log.warning(f"Server error ({status}) when fetching URL: {redact_url(url)}")
         else:
-            log.warning(f"⚠️ HTTP error ({status}) when fetching URL: {redact_url(url)}")
+            log.warning(f"HTTP error ({status}) when fetching URL: {redact_url(url)}")
 
     @staticmethod
     def _svg_data_url_as_base64(url: str) -> str:
@@ -185,21 +186,21 @@ class ImageParser:
                 return url
 
             if not allow_remote_fetch or fetcher is None:
-                log.warning(f"⚠️ Remote image not fetched for this content: {redact_url(url)}")
+                log.warning(f"Remote image not fetched for this content: {redact_url(url)}")
                 return None
 
             # Validate URL format before attempting to fetch
             if not ImageParser._is_valid_image_url(url):
-                log.warning(f"⚠️ URL does not appear to be an image URL: {redact_url(url)}")
+                log.warning(f"URL does not appear to be an image URL: {redact_url(url)}")
                 return None
 
             try:
                 response = await fetcher.get(url, _IMAGE_FETCH_LIMITS)
             except UnsafeUrlError as e:
-                log.warning(f"⚠️ Skipping image on a non-public address: {redact_url(url)} ({e})")
+                log.warning(f"Skipping image on a non-public address: {redact_url(url)} ({error_text(e)})")
                 return None
             except PublicFetchError as e:
-                log.warning(f"⚠️ Network error when fetching URL: {redact_url(url)} (Error: {e})")
+                log.warning(f"Network error when fetching URL: {redact_url(url)} (Error: {error_text(e)})")
                 return None
 
             if not HTTPStatus.OK <= response.status_code < HTTPStatus.MULTIPLE_CHOICES:
@@ -212,21 +213,21 @@ class ImageParser:
             log.debug(f"GET content-type for URL {redact_url(url)} => {get_content_type}")
 
             if not is_valid:
-                log.info(f"⚠️ Content-type invalid during GET: {get_content_type} from URL: {redact_url(url)}")
+                log.info(f"Content-type invalid during GET: {get_content_type} from URL: {redact_url(url)}")
                 return None
 
             extension = get_extension_from_mimetype(get_content_type)
             if not extension:
-                log.info(f"⚠️ Extension couldn't be determined for URL: {redact_url(url)}; skipping image")
+                log.info(f"Extension couldn't be determined for URL: {redact_url(url)}; skipping image")
                 return None
 
             if f".{extension}" not in VALID_IMAGE_EXTENSIONS:
-                log.info(f"⚠️ Extension {extension} not in valid image extensions, from URL: {redact_url(url)}; skipping image")
+                log.info(f"Extension {extension} not in valid image extensions, from URL: {redact_url(url)}; skipping image")
                 return None
 
             content = response.content
             if not content:
-                log.info(f"⚠️ Empty content received from URL: {redact_url(url)}")
+                log.info(f"Empty content received from URL: {redact_url(url)}")
                 return None
 
             base64_encoded = base64.b64encode(content).decode('utf-8')
@@ -238,7 +239,7 @@ class ImageParser:
             return f"data:image/{extension};base64,{base64_encoded}"
 
         except Exception as e:
-            log.error(f"⚠️ Failed to convert URL to base64: {redact_url(url)}, error: {str(e)}")
+            log.error(f"Failed to convert URL to base64: {redact_url(url)}, error: {error_text(e)}")
             return None
 
     @staticmethod

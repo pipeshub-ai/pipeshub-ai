@@ -381,6 +381,7 @@
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/spec-pinning.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/actions-off-definition.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/effective-policy.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/canary-definition.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/descriptor-pins.test.ts",
