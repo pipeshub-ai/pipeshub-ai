@@ -1207,7 +1207,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 user_id=user_id, email=email, token="", source_user_id=owner.user_id, source_email=owner.email or "",
                 workspace_id=self.workspace_id, method=METHOD_CONNECTOR, connected_at=now,
             ))
-        self.logger.info("Notion per-user sync: user %s is connected through the connector's sign-in", user_id)
+        self.logger.debug("Notion per-user sync: user %s is connected through the connector's sign-in", user_id)
         return True
 
     async def _still_connected(self, connection: UserConnection) -> bool:
@@ -1477,7 +1477,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 elif verdict[0] == "gone":
                     lost.append(granted[record.external_record_id])
             if lost:
-                self.logger.info(
+                self.logger.debug(
                     "Notion per-user sync: user %s can no longer open %d %s(s)", connection.user_id, len(lost), object_type
                 )
                 await self.data_entities_processor.remove_user_grants(self.connector_id, user.id, lost)

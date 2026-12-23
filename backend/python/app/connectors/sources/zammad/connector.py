@@ -1844,7 +1844,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                 group_id, group_name, list(by_ticket), full_listing_recent=full_listing_recent,
             )
             if outcome is None:
-                self.logger.info(
+                self.logger.debug(
                     f"Zammad can't count tickets (before 6.5); group '{group_name}' was fully checked for "
                     "deleted tickets less than a day ago, so it is not listed again this sync"
                 )
@@ -1865,7 +1865,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                     settled_all = False
                     self.logger.warning(f"Could not settle ticket {ticket_id} of group '{group_name}': {e}")
             if removed:
-                self.logger.info(f"🗑️ Settled {removed} tickets no longer listed in group '{group_name}'")
+                self.logger.debug(f"🗑️ Settled {removed} tickets no longer listed in group '{group_name}'")
             if not (all_read and settled_all):
                 self._incomplete.append(f"the check for deleted tickets of group '{group_name}'")
             # Only a full listing that read everything and settled everything starts the next interval.
@@ -1936,7 +1936,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                 reason = "group excluded by filter" if group_id in excluded else "group is inactive in Zammad"
                 by_ticket = await self._records_by_ticket_in_group(external_group_id)
                 if by_ticket:
-                    self.logger.info(f"🗑️ Settling {len(by_ticket)} tickets of group {group_id} ({reason})")
+                    self.logger.debug(f"🗑️ Settling {len(by_ticket)} tickets of group {group_id} ({reason})")
                 for ticket_id, record_ids in by_ticket.items():
                     try:
                         if group_id in inactive and group_id not in excluded:

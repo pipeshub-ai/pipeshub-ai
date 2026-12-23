@@ -832,7 +832,7 @@ class AzureFilesConnector(BaseConnector):
             if node.get("externalRecordId") not in seen and (node.get("_key") or node.get("id"))
         ]
         if stale:
-            self.logger.info(f"Removing {len(stale)} records of items no longer in share {share_name}")
+            self.logger.debug(f"Removing {len(stale)} records of items no longer in share {share_name}")
         return stale
 
     async def _delete_records(self, record_ids: list[str]) -> None:

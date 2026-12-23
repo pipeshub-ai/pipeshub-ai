@@ -121,7 +121,7 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
             return
 
         all_issues = issues_res.data or []
-        self.logger.info("Fetched %s issues for project %s; processing in batches", len(all_issues), project_id)
+        self.logger.debug("Fetched %s issues for project %s; processing in batches", len(all_issues), project_id)
 
         # The sweep owns checkpoint advancement. The listing is sorted
         # ``updated asc``, so committing a later batch's timestamp after an

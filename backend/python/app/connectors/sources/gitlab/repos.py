@@ -592,7 +592,7 @@ class ReposSync:
                     return
                 # The walk that was left open ran at an older commit: the records are now that commit's, and the changes since
                 # then are applied the way any change is.
-                self.logger.info(
+                self.logger.debug(
                     "Project %s: the walk finished at %s; syncing the changes up to %s", project_id, walk_sha[:8], current_sha[:8],
                 )
                 last_sha = walk_sha
@@ -1181,7 +1181,7 @@ class ReposSync:
         self._facts.update(facts)
         self._fact_shas.setdefault(project_id, set()).update(facts)
         self._content_done[project_id] = (session.head_sha, tree_total, digest)
-        self.logger.info(
+        self.logger.debug(
             "Contents of project %s: %s sized, %s over the limit, %s unknown (%s fetches, %s bytes, %s)",
             project_id, len(result.sizes), len(result.over), len(result.unknown | result.uncached) if result.unknown else len(result.uncached),
             result.fetches, result.bytes_received, "no tip" if result.full else "tip",
@@ -1267,7 +1267,7 @@ class ReposSync:
                     )
                 if marked:
                     await tx_store.batch_update_nodes(marked, CollectionNames.CODE_FILES.value)
-            self.logger.info("Project %s: %s stored sizes and %s over-limit marks added to existing records", project_id, len(sized), len(marked))
+            self.logger.debug("Project %s: %s stored sizes and %s over-limit marks added to existing records", project_id, len(sized), len(marked))
         except Exception as e:
             self.logger.warning("Could not add the stored sizes to the records of project %s: %s", project_id, e)
             return False
@@ -1633,7 +1633,7 @@ class ReposSync:
             log_skipped_part(self.logger, e, "Could not remove the skipped folders of project %s: %s", project_id, e)
             return
         if gone:
-            self.logger.info("Removed %s folder record(s) inside skipped trees of project %s", len(gone), project_id)
+            self.logger.debug("Removed %s folder record(s) inside skipped trees of project %s", len(gone), project_id)
         await self._note_folder_policy(project_id)
 
     async def _record_synced_commit(self, project_id: int, commit_sha: str) -> None:
@@ -1957,7 +1957,7 @@ class ReposSync:
             log_skipped_part(self.logger, e, "Could not remove files the walk of project %s did not find: %s", project_id, e)
             return False
         if gone:
-            self.logger.info("Removed %s file/folder record(s) no longer in project %s", len(gone), project_id)
+            self.logger.debug("Removed %s file/folder record(s) no longer in project %s", len(gone), project_id)
         return True
 
     async def _persist_folder_records(
@@ -2353,7 +2353,7 @@ class ReposSync:
             return False
 
         deletes, adds, modifies, renames = _classify_compare_diffs(diffs, self._policy)
-        self.logger.info(
+        self.logger.debug(
             "Incremental code sync for project %s: %s deletes, %s adds, %s modifies, %s renames (before SHA reconcile)",
             project_id, len(deletes), len(adds), len(modifies), len(renames),
         )
@@ -2361,7 +2361,7 @@ class ReposSync:
         deletes, adds, extra_renames = await self._reconcile_sha_moves(project_id, project_path, deletes, adds, ref=to_sha)
         renames = renames + extra_renames
         if extra_renames:
-            self.logger.info("SHA reconcile promoted %s delete+add pair(s) to rename for project %s", len(extra_renames), project_id)
+            self.logger.debug("SHA reconcile promoted %s delete+add pair(s) to rename for project %s", len(extra_renames), project_id)
 
         self.logger.info(
             "Incremental code sync for project %s (final): %s deletes, %s adds, %s modifies, %s renames",
@@ -2740,7 +2740,7 @@ class ReposSync:
             doomed.append(folder.id)
         if doomed:
             await self._delete_records(doomed)
-            self.logger.info("Folder cleanup removed %d emptied folder record(s) for project %s", len(doomed), project_id)
+            self.logger.debug("Folder cleanup removed %d emptied folder record(s) for project %s", len(doomed), project_id)
 
     # ------------------------------------------------------------------
     # Code file record building
@@ -3221,7 +3221,7 @@ class ReposSync:
             if walked is not None:
                 pending -= walked  # git ran: a file it did not date waits for the next run, no per-file call
                 if pending:
-                    self.logger.info("Project %s: %s code file(s) not dated by the history.", project_id, len(pending))
+                    self.logger.debug("Project %s: %s code file(s) not dated by the history.", project_id, len(pending))
                 return
             await self._backfill_by_api(project_id, sorted(pending), path_to_record_ids)
         except Exception as e:
@@ -3255,7 +3255,7 @@ class ReposSync:
         # A refused history fetch is a refusal of the project: its cached blobs go as a refused listing's do, not only its dates.
         await self.git.drop_if_refused(self.git.key_of(project_id), outcome.failure)
         if outcome.action == "defer":
-            self.logger.info("Project %s: file dates wait for the next run (%s).", project_id, outcome.reason)
+            self.logger.debug("Project %s: file dates wait for the next run (%s).", project_id, outcome.reason)
             return set()
         if outcome.action == "api":
             return None
@@ -3313,7 +3313,7 @@ class ReposSync:
         batch_size = 100
         if not file_paths or not self.dates.backoff.due(project_id):
             return
-        self.logger.info("Timestamp backfill for project %s: %s file(s) pending.", project_id, len(file_paths))
+        self.logger.debug("Timestamp backfill for project %s: %s file(s) pending.", project_id, len(file_paths))
         self.dates.budget.new_run()
         left = 0
         for offset in range(0, len(file_paths), batch_size):

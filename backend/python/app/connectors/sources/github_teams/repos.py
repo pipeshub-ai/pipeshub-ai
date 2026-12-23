@@ -614,7 +614,7 @@ class ReposSync:
             return LinguistExclusions()
         rules = parse_linguist_exclusions(text)
         if rules:
-            self.logger.info(
+            self.logger.debug(
                 "%s: %s linguist-generated/vendored rule(s) from .gitattributes", repo.full_name, len(rules.rules)
             )
         return rules
@@ -967,7 +967,7 @@ class ReposSync:
                 len(missing), repo.full_name,
             )
             return True
-        self.logger.info(
+        self.logger.debug(
             "Pruning %s deleted code record(s) from %s", len(stale) + len(stale_trashed), repo.full_name
         )
         # Deepest-first so a stale folder is deleted only after its stale
@@ -1094,7 +1094,7 @@ class ReposSync:
                 adds.pop(new_path, None)
             renames = renames + edited
         if extra_renames:
-            self.logger.info(
+            self.logger.debug(
                 "SHA reconcile promoted %s delete+add pair(s) to rename for %s", len(extra_renames), repo.full_name
             )
         deletes, adds, modifies, renames = self._drop_excluded_changes(deletes, adds, modifies, renames)
@@ -1392,7 +1392,7 @@ class ReposSync:
             await c.data_entities_processor.on_record_deleted(folder.id)
             deleted_count += 1
         if deleted_count:
-            self.logger.info("Folder cleanup removed %s emptied folder record(s) for %s", deleted_count, repo.full_name)
+            self.logger.debug("Folder cleanup removed %s emptied folder record(s) for %s", deleted_count, repo.full_name)
 
     # ------------------------------------------------------------------
     # 5. Record builders + persistence

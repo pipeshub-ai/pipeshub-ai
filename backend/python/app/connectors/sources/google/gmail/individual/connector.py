@@ -1064,7 +1064,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
             batch_size=self.batch_size,
         )
         await mailbox.run()
-        self.logger.info(f"Finished sync for user {user_email}: {mailbox.stats}")
+        self.logger.info(f"Finished sync for the mailbox: {mailbox.stats}")
 
     async def _records_for_message(
         self, user_email: str, message: Dict, thread_id: str

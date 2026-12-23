@@ -1450,7 +1450,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             user_email: The email of the user to sync.
         """
         self.logger.debug(f"Starting Dropbox sync with yield for member {user_id}")
-        self.logger.info(f"Will sync {len(shared_folder_ids)} shared folder(s) as {user_id}")
+        self.logger.debug(f"Will sync {len(shared_folder_ids)} shared folder(s) as {user_id}")
         for folder_id in [None, *shared_folder_ids]:
             await self._sync_namespace(user_id, user_email, folder_id, known_shared_folders)
             if self._health.auth_error is not None:
@@ -2004,7 +2004,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 cursor = members_continue.data.cursor
                 has_more = getattr(members_continue.data, 'has_more', False)
 
-            self.logger.info(
+            self.logger.debug(
                 f"Fetched {len(all_users_list)} users and {len(all_groups_list)} groups "
                 f"for folder '{folder_name}'"
             )

@@ -544,7 +544,7 @@ class ConfluenceCloudPermissionsMixin:
                     # One the search did not return (its index behind) is checked again next sync.
                     failed.update(chunk if not result.complete else set(chunk) - set(result.seen))
                 if changed:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Synced {len(changed)} {record_type.value} items in space {space.short_name} again: "
                         "their read restriction changed"
                     )

@@ -758,7 +758,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                 return 0
             if self._listed_item_filtered_out(str(item_id), self._listed_item(item_data, "current"), record_type):
                 # Removal would take it out again next sync; both follow the same filter check.
-                self.logger.info("Not backfilling space homepage %s: the sync filters leave it out", item_id)
+                self.logger.debug("Not backfilling space homepage %s: the sync filters leave it out", item_id)
                 return 0
 
             existing_record = await self.data_entities_processor.get_record_by_external_id(
@@ -781,9 +781,8 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                 self.data_entities_processor,
                 [synced(webpage_record, permissions, existing_record)],
             )
-            self.logger.info(
-                "Backfilled space homepage %s (%s) for space %s — omitted from CQL search",
-                item_title,
+            self.logger.debug(
+                "Backfilled space homepage %s for space %s — omitted from CQL search",
                 item_id,
                 space_key,
             )
@@ -924,7 +923,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             given_up = stored_map((last_sync_data or {}).get("givenUpPages"))
             if space_homepage_id and homepage_modified and given_up.get(space_homepage_id) == homepage_modified:
                 # Unchanged since it was given up on, so a backfill would only fail again.
-                self.logger.info("Not backfilling space homepage %s: given up on until it changes", space_homepage_id)
+                self.logger.debug("Not backfilling space homepage %s: given up on until it changes", space_homepage_id)
                 space_homepage_id = None
 
             if record_type == RecordType.CONFLUENCE_PAGE and space_homepage_id:

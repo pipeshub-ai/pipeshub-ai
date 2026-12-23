@@ -1325,7 +1325,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
                         # Save the RecordGroup
                         await self.data_entities_processor.on_new_record_groups([(record_group, [owner_permission])])
-                        self.logger.info(f"Created RecordGroup for user {user_id} with drive ID {drive.id}")
+                        self.logger.debug(f"Created RecordGroup for user {user_id} with drive ID {drive.id}")
                     else:
                         self.logger.warning(f"Could not fetch user info for {user_id}, skipping RecordGroup creation")
                         await self._keep_stored_record_group(getattr(drive, "id", None))

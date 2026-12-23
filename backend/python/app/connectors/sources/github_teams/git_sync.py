@@ -1113,7 +1113,7 @@ class GitSync:
             self.rates.observe("paths_total", counts.kept + counts.folders)
             self._settle_listing(key, counts.kept + counts.folders)
             self._top_folders[key] = sum(1 for path in folders if "/" not in path)
-            logger.info(
+            logger.debug(
                 "github.git_sync.listed folders=%d kept=%d excluded=%d gitlinks=%d",
                 counts.folders, counts.kept, counts.excluded, counts.gitlinks,
             )
@@ -1250,7 +1250,7 @@ class GitSync:
             n_need, n_known, known_bytes = index.held_stats()
         source = await self._choose(repo, key, index, n_need, n_known, known_bytes)
         self.stats.source = source
-        logger.info("github.git_sync.content_source source=%s held=%d", source, n_need)
+        logger.debug("github.git_sync.content_source source=%s held=%d", source, n_need)
         if source == "api":
             for batch in index.iter_held_paths():
                 await self._gate(run, watchdog)
@@ -1356,7 +1356,7 @@ class GitSync:
 
     async def _choose(self, repo: GhObject, key: RepoKey, index: RepoIndex, n_need: int, n_known: int, known: int) -> str:
         decision = await self._price(n_need, n_known, known)
-        logger.info(
+        logger.debug(
             "github.git_sync.decision source=%s reason=%s t_git_s=%.1f t_api_s=%.1f chunks=%d",
             decision.source.value, decision.reason.value, decision.t_git_s, decision.t_api_s, decision.chunks,
         )
@@ -1377,7 +1377,7 @@ class GitSync:
         saved = max(0, math.ceil(n_unknown * self._blob_p99() / cap) - math.ceil(n_unknown * mean / cap)) if cap > 0 else 0
         oversize = int(self.rates.estimate("oversize_per_blob_bytes", 0.0) * n_unknown)
         walk = use_size_walk(max(1, top_folders), self._account_window().price, oversize, rates, saved)
-        logger.info("github.git_sync.size_walk walk=%s unknown=%d chunks_saved=%d calls=%d", walk, n_unknown, saved, max(1, top_folders))
+        logger.debug("github.git_sync.size_walk walk=%s unknown=%d chunks_saved=%d calls=%d", walk, n_unknown, saved, max(1, top_folders))
         return walk
 
     async def _size_walk(self, repo: GhObject, head_sha: str, index: RepoIndex, run: _Run, watchdog: lifecycle.Watchdog) -> None:
@@ -1506,7 +1506,7 @@ class GitSync:
         ordered = [*blob_ids, *deepest_first]
         if not ordered:
             return True
-        logger.info("github.git_sync.pruning records=%d", len(ordered))
+        logger.debug("github.git_sync.pruning records=%d", len(ordered))
         for start in range(0, len(ordered), PRUNE_BATCH):
             if gate is not None:
                 await gate()

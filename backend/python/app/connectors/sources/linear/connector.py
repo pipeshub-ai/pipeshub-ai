@@ -1494,7 +1494,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     indexing_off=bool(self.indexing_filters)
                     and not self.indexing_filters.is_enabled(IndexingFilterKey.ISSUES),
                 )
-                self.logger.info(
+                self.logger.debug(
                     "Cycles of team %s: %d new, %d updated, %d unchanged",
                     team.short_name or team.name, stats.new, stats.updated, stats.unchanged,
                 )

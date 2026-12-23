@@ -3005,7 +3005,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             ):
                 records.append(record)
         if records:
-            self.logger.info(f"Re-indexing {len(records)} pages and blog posts in space {space_key} whose comments changed")
+            self.logger.debug(f"Re-indexing {len(records)} pages and blog posts in space {space_key} whose comments changed")
             await self._fix_legacy_mime_types(records)
             await self.data_entities_processor.reindex_existing_records(records)
             await self._drop_legacy_comment_records(self._saved_as_blocks(records, every_page=True))
@@ -3086,7 +3086,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 )
                 complete = complete and result.complete
             if ids:
-                self.logger.info(f"Synced {len(ids)} {kind}s in space {space_key} again: their attachments changed")
+                self.logger.debug(f"Synced {len(ids)} {kind}s in space {space_key} again: their attachments changed")
         if complete:
             await self.pages_sync_point.update_sync_point(key, {"checked_at": searched_at})
         else:
@@ -3269,7 +3269,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     self.data_entities_processor.note_kept_records(self.connector_id, kept)
         doomed = [r for r in stored if r.external_record_id not in existing]
         if doomed:
-            self.logger.info(
+            self.logger.debug(
                 f"Removing {len(doomed)} {record_type.value} records the account can no longer find "
                 f"in space {space.short_name}"
             )
@@ -3304,7 +3304,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                         settled = False
                     left_out = [r for r in stored if r.external_record_id in excluded]
                     if left_out:
-                        self.logger.info(
+                        self.logger.debug(
                             f"Removing {len(left_out)} {record_type.value} records the sync filters now leave out "
                             f"in space {space.short_name}"
                         )
@@ -3348,7 +3348,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             if not result.complete:
                 failed.update(chunk)
         if moved:
-            self.logger.info(f"Synced {len(moved)} pages in space {space.short_name} again: their parent changed")
+            self.logger.debug(f"Synced {len(moved)} pages in space {space.short_name} again: their parent changed")
         # A failed page is left out, so the next sync tries it again.
         remembered = {i: parent for i, parent in listed_differs.items() if i not in failed}
         await self.pages_sync_point.update_sync_point(key, {"differs": json.dumps(remembered, sort_keys=True)})
@@ -3414,7 +3414,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         unseen = sorted(unstored - not_returned)
         if not unseen:
             return True
-        self.logger.info(
+        self.logger.debug(
             f"Syncing {len(unseen)} {record_type.value} items space {space.short_name} lists but PipesHub does not hold"
         )
         complete = True
@@ -3712,7 +3712,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 if data.get("status") in ("trashed", "deleted") or moved:
                     gone.append(folder)
         if gone:
-            self.logger.info(f"Removing {len(gone)} folders space {space.short_name} no longer has")
+            self.logger.debug(f"Removing {len(gone)} folders space {space.short_name} no longer has")
             if not await self._delete_content_records(gone):
                 self._note_problem(
                     f"Space {space.short_name}: couldn't remove some deleted folders; the next sync tries again",

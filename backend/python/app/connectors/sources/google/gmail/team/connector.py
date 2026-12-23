@@ -1105,7 +1105,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 log_skipped_part(self.logger, e, f"Error processing attachment in generator: {e}")
                 continue
 
-    async def _run_sync_with_yield(self, user_email: str) -> None:
+    async def _run_sync_with_yield(self, user_email: str, source_user_id: str | None = None) -> None:
         """Syncs one user's mailbox: a full read, or the changes since the last sync (`GmailMailboxSync`)."""
         self.logger.debug(f"Starting sync for user {user_email}")
         user_gmail_datasource = await self._create_user_gmail_client(user_email)
@@ -1138,7 +1138,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             write_lock=self._mailbox_write_lock,
         )
         await mailbox.run()
-        self.logger.info(f"Finished sync for user {user_email}: {mailbox.stats}")
+        self.logger.info(f"Finished sync for user {source_user_id}: {mailbox.stats}")
 
     async def _records_for_message(
         self, user_email: str, message: Dict, thread_id: str
@@ -1268,7 +1268,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             batch = active_users[i:i + self.max_concurrent_batches]
             self.logger.debug(f"Processing batch {i // self.max_concurrent_batches + 1} with {len(batch)} users")
             results = await asyncio.gather(
-                *(self._run_sync_with_yield(user.email) for user in batch), return_exceptions=True
+                *(self._run_sync_with_yield(user.email, user.source_user_id) for user in batch), return_exceptions=True
             )
             for user, result in zip(batch, results):
                 if isinstance(result, asyncio.CancelledError):

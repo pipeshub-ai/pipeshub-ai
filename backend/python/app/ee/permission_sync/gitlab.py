@@ -224,7 +224,7 @@ class GitLabProjectsPermissionsMixin:
         project_id = project.id
         project_name = project.name
         dict_member: dict[int, GroupMember] = {}
-        self.logger.info("Syncing users for project %s", project_name)
+        self.logger.debug("Syncing users for project %s", project_name)
         c._project_reader_ids.pop(int(project_id), None)
         members_res = await c.runtime.ds_call(WholePages(c.data_source.list_project_members_all), project_id=project_id)
         listing_failed = not members_res.success

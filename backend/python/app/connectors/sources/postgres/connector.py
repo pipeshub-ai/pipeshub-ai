@@ -1587,7 +1587,7 @@ class PostgreSQLConnector(BaseConnector):
         if not tables:
             return synced
 
-        self.logger.info(f"Processing {len(tables)} updated tables in {schema_name}")
+        self.logger.debug(f"Processing {len(tables)} updated tables in {schema_name}")
 
         for table in tables:
             fqn = table_fqn(schema_name, table.name)
@@ -1614,7 +1614,7 @@ class PostgreSQLConnector(BaseConnector):
                 self.sync_stats.errors += 1
                 log_skipped_part(self.logger, e, f"Error syncing updated table {fqn}: {e}")
 
-        self.logger.info(f"Completed syncing {len(synced)} of {len(tables)} updated tables in {schema_name}")
+        self.logger.debug(f"Completed syncing {len(synced)} of {len(tables)} updated tables in {schema_name}")
         return synced
 
     async def stream_record(

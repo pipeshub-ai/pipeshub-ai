@@ -2108,7 +2108,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self.logger.debug(f"Fetching permissions for drive '{drive_name}' ({drive_id})")
             permissions = await self._drive_acl(drive_id)
 
-            self.logger.info(
+            self.logger.debug(
                 f"Fetched {len(permissions)} permissions for drive '{drive_name}'"
             )
 
@@ -3506,7 +3506,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 # "CUSTOMER: The member represents all users in a domain", with no email returned
                 # (https://developers.google.com/workspace/admin/directory/reference/rest/v1/members): who it holds is
                 # not listed here, so the group is unknown, as one the directory refuses to list.
-                self.logger.info(f"Group {group_email} holds every user of a domain; its people are not listed")
+                self.logger.debug(f"Group {group_email} holds every user of a domain; its people are not listed")
                 found = None
                 self._group_people[group_email] = None
             else:
@@ -4680,7 +4680,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
         total = 0
         while frontier:
-            self.logger.info(
+            self.logger.debug(
                 f"📁 Placeholder sweep: backfilling {len(frontier)} ancestor(s) in drive {drive_id}"
             )
             metadata_by_id = await fetch_ancestor_metadata(
@@ -5105,7 +5105,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             )
             await self._trim_feed_queue(user, rest)
 
-            self.logger.info(f"✅ Full sync completed for user {user.email}. Processed {total_files} files. Saved page token: {start_page_token[:20]}...")
+            self.logger.info(f"✅ Full sync completed for user {user.source_user_id}. Processed {total_files} files. Saved page token: {start_page_token[:20]}...")
 
         # 7. If pageToken exists (incremental sync)
         else:
@@ -5360,7 +5360,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 if held_removals.folder_ids():
                     checkpoint[HELD_REMOVED_CHANGES] = []
                 await self.drive_delta_sync_point.update_sync_point(sync_point_key, checkpoint)
-                self.logger.info(f"✅ Incremental sync completed for user {user.email}. Processed {total_changes} changes.")
+                self.logger.info(f"✅ Incremental sync completed for user {user.source_user_id}. Processed {total_changes} changes.")
             elif reseeded:
                 await self.drive_delta_sync_point.update_sync_point(sync_point_key, reseeded)
             else:

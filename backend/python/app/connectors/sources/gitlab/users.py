@@ -395,7 +395,7 @@ class UsersSync:
                     total_member_rows_seen += n_rows
                 else:
                     total_projects_skipped += 1
-            self.logger.info(
+            self.logger.debug(
                 "Group %s subgroup-expansion: %s/%s project(s) walked, %s member row(s) "
                 "(running unique members: %s)",
                 group_path, group_projects_walked, total,
@@ -419,7 +419,7 @@ class UsersSync:
                 any_success = True
                 total_projects_synced += 1
                 total_member_rows_seen += n_rows
-                self.logger.info("Configured project %s: members_all returned %s row(s)", project_path, n_rows)
+                self.logger.debug("Configured project %s: members_all returned %s row(s)", project_path, n_rows)
             else:
                 total_projects_skipped += 1
         if configured:
