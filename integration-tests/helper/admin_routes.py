@@ -67,7 +67,7 @@ _MOUNT = re.compile(
 _PLUGIN_MOUNT = re.compile(r"\bctx\.useRouter\(\s*([A-Z][A-Z0-9_]*)\s*,")
 _HANDED = re.compile(r"\b(serve\w+With)\(\s*(create\w+Router)\b")
 _IMPORT = re.compile(r"\bimport\s*\{([^}]*)\}\s*from\s*'(\.[^']+)'", re.S)
-_PATH_CONST = re.compile(r"\b(?:export\s+)?const\s+([A-Z][A-Z0-9_]*)\s*=\s*'([^']+)'\s*;")
+_PATH_CONST = re.compile(r"\bconst\s+([A-Z][A-Z0-9_]*)\s*=\s*'([^']+)'\s*;")
 _CONST_ARRAY = re.compile(r"\bconst\s+(\w+)\s*=\s*\[")
 _STRING = re.compile(r"""^\s*(['"`])(.*?)\1\s*$""", re.S)
 
@@ -85,6 +85,18 @@ class DiscoveredRoute:
     after_admin: tuple[str, ...] = ()
 
 
+def _read(path: Path) -> str:
+    # The readers here pass over every source file several times.
+    stat = path.stat()
+    return _read_cached(path, stat.st_mtime_ns, stat.st_size)
+
+
+@functools.lru_cache(maxsize=16384)
+def _read_cached(path: Path, _mtime_ns: int, _size: int) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+@functools.lru_cache(maxsize=16384)
 def _strip_comments(text: str) -> str:
     text = re.sub(r"/\*.*?\*/", lambda m: " " * len(m.group(0)), text, flags=re.S)
     return re.sub(r"(?<![:'\"`])//[^\n]*", lambda m: " " * len(m.group(0)), text)
@@ -144,7 +156,7 @@ def _path_constants(sources: list[Path]) -> dict[str, str]:
     values in different files is left out, so its mounts stay unread."""
     values: dict[str, set[str]] = {}
     for path in sources:
-        for match in _PATH_CONST.finditer(_strip_comments(path.read_text(encoding="utf-8"))):
+        for match in _PATH_CONST.finditer(_strip_comments(_read(path))):
             values.setdefault(match.group(1), set()).add(match.group(2))
     return {name: next(iter(found)) for name, found in values.items() if len(found) == 1}
 
@@ -161,7 +173,7 @@ def router_mounts(node_src: Path = NODE_SRC) -> dict[str, set[str]]:
     constants = _path_constants(sources)
     mounts: dict[str, set[str]] = {}
     for path in sources:
-        text = path.read_text(encoding="utf-8")
+        text = _read(path)
         if "app.use(" not in text:
             continue
         for match in _MOUNT.finditer(text):
@@ -175,7 +187,7 @@ def router_mounts(node_src: Path = NODE_SRC) -> dict[str, set[str]]:
             if prefix is not None:
                 mounts.setdefault(match.group(3), set()).add(prefix)
     for path in sources:
-        text = path.read_text(encoding="utf-8")
+        text = _read(path)
         if "ctx.useRouter(" not in text:
             continue
         imported = {name.strip(): module for names, module in _IMPORT.findall(text) for name in names.split(",")}
@@ -183,7 +195,7 @@ def router_mounts(node_src: Path = NODE_SRC) -> dict[str, set[str]]:
             routes_module = (path.parent / f"{imported[name]}.ts") if name in imported else None
             if name not in constants or routes_module is None or not routes_module.is_file():
                 continue
-            for factory in _FACTORY.findall(routes_module.read_text(encoding="utf-8")):
+            for factory in _FACTORY.findall(_read(routes_module)):
                 mounts.setdefault(factory, set()).add(constants[name])
     # A plug-in may hand its own factory to a function of such a routes module (``serve...With(createXRouter``),
     # which builds the router the module's plug-in mounts in place of the module's own (``replaced_router_factories``):
@@ -197,13 +209,13 @@ def _handoffs(sources: list[Path]) -> list[tuple[str, str]]:
     """(handed factory, routes module factory it replaces) for each ``serve...With(createXRouter`` in the tree."""
     pairs = []
     for path in sources:
-        text = _strip_comments(path.read_text(encoding="utf-8"))
+        text = _strip_comments(_read(path))
         imported = {name.strip(): module for names, module in _IMPORT.findall(text) for name in names.split(",")}
         for called, factory in _HANDED.findall(text):
             routes_module = (path.parent / f"{imported[called]}.ts") if called in imported else None
             if routes_module is None or not routes_module.is_file():
                 continue
-            pairs += [(factory, own) for own in _FACTORY.findall(routes_module.read_text(encoding="utf-8")) if own != factory]
+            pairs += [(factory, own) for own in _FACTORY.findall(_read(routes_module)) if own != factory]
     return pairs
 
 
@@ -233,7 +245,7 @@ def admin_routes_in_file(
 ) -> list[DiscoveredRoute]:
     """The admin routes in *path* (only those between *span*'s offsets, when
     given), joined to *prefix*."""
-    text = _strip_comments(path.read_text(encoding="utf-8"))
+    text = _strip_comments(_read(path))
     start, end = span if span is not None else (0, len(text))
     # Middleware lists spread into a route (``...guard``), by the const name.
     lists = {m.group(1): _call_arguments(text, m.end() - 1) for m in _CONST_ARRAY.finditer(text)}
@@ -294,7 +306,7 @@ def discover_admin_routes_in_source(node_src: Path = NODE_SRC) -> list[Discovere
     routes: list[DiscoveredRoute] = []
     unmounted: list[str] = []
     for path in _sources(node_src):
-        text = path.read_text(encoding="utf-8")
+        text = _read(path)
         if not any(name in text for name in ADMIN_MIDDLEWARES):
             continue
         # Each router has its own prefix, so a file holding several is read router by router.
@@ -319,38 +331,257 @@ def discover_admin_routes_in_source(node_src: Path = NODE_SRC) -> list[Discovere
     return routes
 
 
-# Any route a router registers, every method included (``all``).
-_ANY_ROUTE_CALL = re.compile(r"\brouter\s*\.\s*(get|post|put|patch|delete|all)\s*\(")
-_MOUNT_CALL = re.compile(r"\b(?:app\.use|ctx\.useRouter)\(")
+# Any route a router registers, every method included (``all``). ``receiver.router`` is not one: that is the Slack
+# bot's own server, which listens on its own port.
+_ANY_ROUTE_CALL = re.compile(r"(?<![\w.])router\s*\.\s*(get|post|put|patch|delete|all)\s*\(")
+_APP_MOUNT_CALL = re.compile(r"\bapp\.use\(")
+_PLUGIN_MOUNT_CALL = re.compile(r"\bctx\.useRouter\(")
 _FACTORY_NAME = re.compile(r"\b(create\w+Router)\b")
+_FACTORY_CALL = re.compile(r"\b(create\w+Router)\s*\(")
+# Every router factory, exported or not: a module may build its router in a private one its exported ones return.
+_ANY_FACTORY = re.compile(r"\b(?:function|const)\s+(create\w+Router)\b")
+# A named function: ``function name(``, ``const name = (...) =>``, or a member ``name: (...) =>`` of an object.
+_CALLABLE = re.compile(
+    r"\bfunction\s+(\w+)\s*[<(]|\b(?:const|let)\s+(\w+)\s*=\s*(?:async\s*)?\(|(?:^|(?<=[{,;]))\s*(\w+)\s*:\s*(?:async\s*)?\(",
+    re.M)
+_IMPORT_EXPORT_LIST = re.compile(r"\b(?:import|export)\s+(?:type\s+)?\{[^}]*\}")
+# Route forms this reader does not pin down. Each reads as served (``routes_serving``: never as gone).
+_VERBS = "get|post|put|patch|delete|all"
+_ROUTER_BINDING = re.compile(r"\b(\w+)\s*(?::\s*[\w.<>]+\s*)?=\s*(?:express\s*\.\s*)?Router\s*\(")
+_THIS_ROUTE_CALL = re.compile(rf"\bthis\s*\.\s*(\w+)\s*\.\s*({_VERBS})\s*\(")
+_APP_ROUTE_CALL = re.compile(rf"\bapp\s*\.\s*({_VERBS})\s*\(")
+_NEW_ROUTER = re.compile(r"(?:express\s*\.\s*)?Router\s*\(\s*\)")
+_PLUGIN_ROUTER = re.compile(r"\bctx\.useRouter\(\s*([A-Z][A-Z0-9_]*)\s*,\s*(\w+)\s*\)")
+_TERNARY = re.compile(r"""^.*?\?\s*(['"`][^'"`]*['"`])\s*:\s*(['"`][^'"`]*['"`])\s*$""", re.DOTALL)
+
+
+def _in_comment(text: str, offset: int) -> bool:
+    line = text[text.rfind("\n", 0, offset) + 1:offset].lstrip()
+    return line.startswith(("*", "//", "/*"))
+
+
+def _destructured(text: str, start: int, end: int) -> str | None:
+    """For a name at ``text[start:end]``: "alias" when it is a key renamed in a destructuring (``const { name: x } =``),
+    "plain" when it is bound under its own name there (``const { name } =``), None when it is not in a destructuring."""
+    open_brace, close_brace = text.rfind("{", 0, start), text.find("}", end)
+    if open_brace < 0 or close_brace < 0 or "}" in text[open_brace:start] or "{" in text[end:close_brace]:
+        return None
+    if not re.search(r"\b(?:const|let|var)\s*$", text[:open_brace]) or not re.match(r"\s*=", text[close_brace + 1:]):
+        return None
+    return "alias" if re.match(r"\s*:\s*\w", text[end:]) else "plain"
+
+
+_RESPONDS = re.compile(r"\.\s*(?:send|sendStatus|sendFile|json|jsonp|end|redirect|render|download|write|pipe)\s*\(")
+
+
+def _passes_on(text: str, handler: str) -> bool:
+    """Whether a ``use`` handler is middleware that hands every request on: a function, inline or defined in ``text``,
+    that calls ``next(`` and answers nothing itself. Anything else (a name defined elsewhere, a proxy) may answer."""
+    body = handler
+    if re.fullmatch(r"\w+", handler):
+        definition = re.search(
+            rf"\bfunction\s+{re.escape(handler)}\s*\(|\b(?:const|let)\s+{re.escape(handler)}\s*(?::[^=]+)?=\s*(?:async\s*)?\(",
+            text,
+        )
+        span = _body_span(text, definition.start(), len(text)) if definition else None
+        if span is None:
+            return False
+        body = text[span[0]:span[1]]
+    return bool(re.search(r"\bnext\s*\(", body)) and not _RESPONDS.search(body)
+
+
+def _brace_depths(text: str) -> list[int]:
+    """The ``{}`` depth at each offset of *text*, strings and template text skipped."""
+    depths = [-1] * (len(text) + 1)
+    depth, i, quote = 0, 0, None
+    modes: list[int] = []  # depth at each open ``${`` of a template string
+    in_template = False
+    while i < len(text):
+        ch = text[i]
+        depths[i] = depth
+        if in_template:
+            if ch == "\\":
+                i += 1
+            elif ch == "`":
+                in_template = False
+            elif ch == "$" and text[i + 1:i + 2] == "{":
+                modes.append(depth)
+                depth += 1
+                in_template = False
+                i += 1
+        elif quote:
+            if ch == "\\":
+                i += 1
+            elif ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "`":
+            in_template = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if modes and depth == modes[-1]:
+                modes.pop()
+                in_template = True
+        i += 1
+    depths[len(text)] = depth
+    # An escaped character or the ``{`` of a ``${`` was stepped over: it holds the depth before it.
+    for i in range(1, len(text)):
+        if depths[i] == -1:
+            depths[i] = depths[i - 1]
+    return depths
+
+
+def _local_paths(text: str, name: str, at: int, constants: dict[str, str], depths: list[int]) -> list[str] | None:
+    """What a ``const`` name used at offset ``at`` holds: the nearest binding before it that is still in scope there
+    (the brace depth never drops below the binding's in between). None when there is none or it cannot be read."""
+    binds = re.compile(rf"\bconst\s+{re.escape(name)}\s*(?::[^=;]+)?=\s*([^;]+);")
+    for binding in reversed(list(binds.finditer(text, 0, at))):
+        if min(depths[binding.start():at + 1]) >= depths[binding.start()]:
+            return _paths_of(binding.group(1).strip(), constants)
+    return None
+
+
+_TEMPLATE_NAME = re.compile(r"\$\{\s*(\w+)\s*\}")
+
+
+def _expand(path: str, text: str, at: int, constants: dict[str, str], depths: list[int], depth: int = 0) -> list[str]:
+    """``path`` with each ``${name}`` a local ``const`` in scope at ``at`` holds put in, every choice of each. A part
+    that cannot be read is left, so it still matches any segments."""
+    match = _TEMPLATE_NAME.search(path)
+    if match is None or depth > 4:
+        return [path]
+    held = _local_paths(text, match.group(1), at, constants, depths)
+    if held is None:
+        head, tail = path[:match.end()], path[match.end():]
+        return [head + rest for rest in _expand(tail, text, at, constants, depths, depth)]
+    return [
+        expanded
+        for value in held
+        for expanded in _expand(path[:match.start()] + value + path[match.end():], text, at, constants, depths, depth + 1)
+    ]
+
+
+def _paths_of(expr: str, constants: dict[str, str]) -> list[str] | None:
+    """Every path an expression can be: a string, a string constant, or ``cond ? 'a' : 'b'``. None when it cannot be
+    read."""
+    literal = _STRING.match(expr)
+    if literal:
+        return [literal.group(2)]
+    if expr in constants:
+        return [constants[expr]]
+    choice = _TERNARY.match(expr)
+    if choice:
+        return [_STRING.match(side).group(2) for side in choice.groups()]
+    return None
+
+
+def _mount_prefixes(arg: str, constants: dict[str, str]) -> list[str] | None:
+    """The prefixes an ``app.use`` first argument names: a string, a string constant, or an array of those."""
+    if arg.startswith("[") and arg.endswith("]"):
+        found: list[str] = []
+        for item in _call_arguments(arg, 0):
+            paths = _paths_of(item, constants)
+            if paths is None:
+                return None
+            found += paths
+        return found or None
+    paths = _paths_of(arg, constants)
+    return paths if paths is not None and all(paths) and not any("${" in p for p in paths) else None
+
+
+def _app_mounts(sources: list[Path], constants: dict[str, str]) -> tuple[dict[str, set[str]], set[str]]:
+    """Every ``app.use`` that mounts a router factory: (factory -> read prefixes, factories mounted somewhere unread).
+
+    The router may come after other middleware (``app.use('/docs', csp, createDocsRouter())``), and may be a local
+    name bound to a factory's router (``const r = createXRouter(); app.use(['/a', '/b'], r)``).
+    """
+    mounts: dict[str, set[str]] = {}
+    unread: set[str] = set()
+    for path in sources:
+        text = _read(path)
+        if "app.use(" not in text:
+            continue
+        bound = dict(re.findall(r"\bconst\s+(\w+)\s*=\s*(?:\w+\(\s*)?(create\w+Router)\s*\(", text))
+        for match in _APP_MOUNT_CALL.finditer(text):
+            if _in_comment(text, match.start()):
+                continue
+            args = _call_arguments(text, match.end() - 1)
+            if not args:
+                continue
+            routers = set(_FACTORY_NAME.findall(",".join(args[1:])))
+            routers |= {bound[arg] for arg in args[1:] if arg in bound}
+            prefixes = _mount_prefixes(args[0], constants)
+            if prefixes is None:
+                # A mount with no prefix argument, or one that cannot be read.
+                routers |= set(_FACTORY_NAME.findall(args[0]))
+                unread |= routers
+                continue
+            for factory in routers:
+                mounts.setdefault(factory, set()).update(prefixes)
+    return mounts, unread
 
 
 def _unread_mounts(sources: list[Path], constants: dict[str, str]) -> set[str]:
-    """Router factories mounted at least once at a prefix that cannot be read: a mount whose first argument is not a
-    string or a string constant names them, or a plug-in mounts their module at a constant this tree gives no one value."""
-    unread: set[str] = set()
+    """Router factories mounted at least once at a prefix that cannot be read: an ``app.use`` whose prefix is not a
+    string, a string constant or an array of those names them, or a plug-in mounts their module at a constant this
+    tree gives no one value."""
+    unread = set(_app_mounts(sources, constants)[1])
     for path in sources:
-        text = path.read_text(encoding="utf-8")
-        if "app.use(" not in text and "ctx.useRouter(" not in text:
+        text = _read(path)
+        if "ctx.useRouter(" not in text:
             continue
         imported = {name.strip(): module for names, module in _IMPORT.findall(text) for name in names.split(",")}
-        for match in _MOUNT_CALL.finditer(text):
-            line = text[text.rfind("\n", 0, match.start()) + 1:match.start()].lstrip()
-            if line.startswith(("*", "//", "/*")):
+        for match in _PLUGIN_MOUNT_CALL.finditer(text):
+            if _in_comment(text, match.start()):
                 continue
             args = _call_arguments(text, match.end() - 1)
-            # The prefixes router_mounts reads: a single-quoted string or a string constant.
-            if args and (re.fullmatch(r"'[^']+'", args[0]) or args[0] in constants):
+            if args and args[0] in constants:
                 continue
             unread.update(_FACTORY_NAME.findall(",".join(args)))
-            module = imported.get(args[0]) if match.group(0).startswith("ctx") and args else None
+            module = imported.get(args[0]) if args else None
             routes_module = (path.parent / f"{module}.ts") if module else None
             if routes_module is not None and routes_module.is_file():
-                unread.update(_FACTORY.findall(routes_module.read_text(encoding="utf-8")))
+                unread.update(_FACTORY.findall(_read(routes_module)))
     for factory, own in _handoffs(sources):
         if own in unread:
             unread.add(factory)
     return unread
+
+
+def _plugin_helper_mounts(sources: list[Path], constants: dict[str, str]) -> dict[Path, str]:
+    """Routes module -> the prefix its plug-in mounts it at, for a module whose routes a helper adds outside any
+    factory (``addXRoute(router)``) and whose helpers only that plug-in's own files call."""
+    pinned: dict[Path, str] = {}
+    texts = {path: _strip_comments(_read(path)) for path in sources}
+    for path, text in texts.items():
+        imported = {name.strip(): module for names, module in _IMPORT.findall(text) for name in names.split(",")}
+        for name in _PLUGIN_MOUNT.findall(text):
+            routes_module = (path.parent / f"{imported[name]}.ts") if name in imported else None
+            if name not in constants or routes_module is None or routes_module not in texts:
+                continue
+            module_text = texts[routes_module]
+            spans = _all_factory_spans(module_text)
+            head = module_text[:spans[0][1]] if spans else module_text
+            helpers = re.findall(r"\bexport\s+(?:async\s+)?function\s+(\w+)", head)
+            called_elsewhere = any(
+                re.search(rf"\b{re.escape(helper)}\s*\(", other)
+                for other_path, other in texts.items()
+                if other_path.parent != path.parent
+                for helper in helpers
+            )
+            if helpers and not called_elsewhere:
+                pinned[routes_module] = constants[name]
+    return pinned
+
+
+def _all_factory_spans(text: str) -> list[tuple[str, int, int]]:
+    """Each router factory in *text*, exported or not, from where it starts to where the next one does."""
+    starts = [(m.group(1), m.start()) for m in _ANY_FACTORY.finditer(text)]
+    ends = [start for _, start in starts[1:]] + [len(text)]
+    return [(name, start, end) for (name, start), end in zip(starts, ends)]
 
 
 _TEMPLATE_PART = re.compile(r"\$\{[^}]*\}")
@@ -365,17 +596,46 @@ def _tokens(path: str | None) -> tuple[tuple[str, ...], ...]:
     if path is None:
         return (_ANY,)
     tokens = []
-    for segment in _TEMPLATE_PART.sub("\0", path).split("/"):
+    # Groups first: one may hold a "/" (``(a|b/c)``), so splitting before would leave half of it as a literal.
+    for segment in _groups_marked(_TEMPLATE_PART.sub("\0", path)).split("/"):
         if not segment:
             continue
-        if any(mark in segment for mark in ("\0", "*", "(", "?")):
+        if any(mark in segment for mark in ("\0", "*", "(", ")", "?", "+")):
             tokens.append(_ANY)
-        elif segment.startswith((":", "{")):
+        elif segment.startswith((":", "{")) or ":" in segment:
+            # A parameter, at the start or after a literal (``push:kind``): either way one segment of some value.
             tokens.append(_ONE)
         else:
-            # Express matches paths without regard to case (its routers' default, which this API keeps).
+            # Express matches paths and mount prefixes ignoring case (no router here sets caseSensitive).
             tokens.append(("lit", segment.lower()))
     return tuple(tokens)
+
+
+def _groups_marked(path: str) -> str:
+    """``path`` with every regex group, nested ones included and any ``?``, ``*`` or ``+`` after it, replaced by a NUL
+    character, which ``_tokens`` reads as a part that may span segments. An unbalanced group runs to the end of the path."""
+    out, depth = [], 0
+    i = 0
+    while i < len(path):
+        ch = path[i]
+        if ch == "\\" and i + 1 < len(path):
+            if depth == 0:
+                out.append(path[i:i + 2])
+            i += 2
+            continue
+        if ch == "(":
+            if depth == 0:
+                out.append("\0")
+            depth += 1
+        elif ch == ")" and depth:
+            depth -= 1
+            if depth == 0:
+                while i + 1 < len(path) and path[i + 1] in "?*+":
+                    i += 1
+        elif depth == 0:
+            out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 @functools.lru_cache(maxsize=4096)
@@ -390,25 +650,78 @@ def _overlap(a: tuple[tuple[str, ...], ...], b: tuple[tuple[str, ...], ...]) -> 
     return (a[0] == b[0] or _ONE in (a[0], b[0])) and _overlap(a[1:], b[1:])
 
 
+def _body_span(text: str, start: int, end: int) -> tuple[int, int] | None:
+    """Where the braced body of the factory defined at ``start`` runs, or None when it has no braced body."""
+    open_paren = text.find("(", start, end)
+    if open_paren < 0:
+        return None
+    depth, i, quote = 0, open_paren, None
+    while i < end:  # the closing ``)`` of the parameters
+        ch = text[i]
+        if quote:
+            if ch == "\\":
+                i += 2
+                continue
+            quote = None if ch == quote else quote
+        elif ch in "'\"`":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        i += 1
+    # The body is the first ``{`` after the parameters, unless an arrow returns an expression first (``=> createX(...)``).
+    arrow_or_type = re.match(r"[^{;]*?(\{)", text[i:end], re.DOTALL)
+    if not arrow_or_type or re.search(r"=>\s*[^{\s]", arrow_or_type.group(0)):
+        return None
+    body_open = i + arrow_or_type.start(1)
+    depth, j, quote = 0, body_open, None
+    while j < len(text):
+        ch = text[j]
+        if quote:
+            if ch == "\\":
+                j += 2
+                continue
+            quote = None if ch == quote else quote
+        elif ch in "'\"`":
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return body_open, j + 1
+        j += 1
+    return None
+
+
 @functools.lru_cache(maxsize=8)
 def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] | None, str], ...]:
     """(method, own path or None if unread, the read prefixes it is pinned to or None, source) of every route."""
     sources = _sources(node_src)
     constants = _path_constants(sources)
-    mounts = router_mounts(node_src)
+    mounts = {factory: set(prefixes) for factory, prefixes in router_mounts(node_src).items()}
+    for factory, prefixes in _app_mounts(sources, constants)[0].items():
+        mounts.setdefault(factory, set()).update(prefixes)
     unread = _unread_mounts(sources, constants)
     replaced = replaced_router_factories(node_src)
-    texts = {source: _strip_comments(source.read_text(encoding="utf-8")) for source in sources}
+    helper_pins = _plugin_helper_mounts(sources, constants)
+    texts = {source: _strip_comments(_read(source)) for source in sources}
     # A router mounted on another router's sub-path (``router.use('/links', createLinkRouter(...))``) is served at
-    # every prefix of that router joined to the sub-path.
+    # every prefix of that router joined to the sub-path; one a factory returns (``return createXRouter(...)``) at
+    # every prefix of that factory.
     nested: dict[str, set[tuple[str, str]]] = {}
     for text in texts.values():
-        for factory, start, end in _factory_spans(text):
+        for factory, start, end in _all_factory_spans(text):
+            used: set[int] = set()
             for match in _ROUTE_CALL.finditer(text, start, end):
                 if match.group(1) != "use":
                     continue
                 args = _call_arguments(text, match.end() - 1)
                 children = _FACTORY_NAME.findall(",".join(args[1:]))
+                used.update(m.start() for m in _FACTORY_CALL.finditer(text, match.end(), end) if m.group(1) in children)
                 literal = _STRING.match(args[0]) if args else None
                 sub = literal.group(2) if literal else constants.get(args[0]) if args else None
                 if sub is not None and "${" in sub:
@@ -418,6 +731,22 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
                         unread.add(child)
                     else:
                         nested.setdefault(child, set()).add((factory, sub))
+            body = _body_span(text, start, end)
+            if body is None:
+                # An arrow that returns another factory's router (``(...): Router => createXRouter(...)``).
+                returned = re.match(r"[^;{]*?=>\s*(create\w+Router)\s*\(", text[start:end], re.DOTALL)
+                if returned and returned.group(1) != factory:
+                    nested.setdefault(returned.group(1), set()).add((factory, "/"))
+                continue
+            for call in _FACTORY_CALL.finditer(text, *body):
+                child = call.group(1)
+                if child == factory or call.start() in used:
+                    continue
+                if re.search(r"\breturn\s+$", text[body[0]:call.start()]):
+                    nested.setdefault(child, set()).add((factory, "/"))
+                else:
+                    # Built inside another router in a way not read here: it may be served under that router.
+                    unread.add(child)
     pinned_at: dict[str, frozenset[str] | None] = {}
 
     def prefixes(factory: str, seen: frozenset[str] = frozenset()) -> frozenset[str] | None:
@@ -436,19 +765,187 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
         pinned_at[factory] = frozenset(found) or None
         return pinned_at[factory]
 
+    # Every named function body: factories, ``function name(`` and ``name: (...) => {`` / ``name = (...) => {``.
+    factory_bodies = {
+        source: [(factory, *body) for factory, start, end in _all_factory_spans(text) if (body := _body_span(text, start, end))]
+        for source, text in texts.items()
+    }
+    read_callables: dict[Path, tuple[list[tuple[str, int, int]], set[int]]] = {}
+
+    def callables(source: Path) -> tuple[list[tuple[str, int, int]], set[int]]:
+        """(name, body start, body end) of each named function in ``source`` but its factories, and where each name
+        is defined. Read only for the files a helper or its callers are in."""
+        if source not in read_callables:
+            text, found, defined = texts[source], [], set()
+            for match in _CALLABLE.finditer(text):
+                name = match.group(match.lastindex)
+                if _FACTORY_NAME.fullmatch(name) or (body := _body_span(text, match.start(), len(text))) is None:
+                    continue
+                found.append((name, *body))
+                defined.add(match.start(match.lastindex))
+            read_callables[source] = found, defined
+        return read_callables[source]
+
+    helper_pinned: dict[str, frozenset[str] | None] = {}
+
+    def enclosing(source: Path, at: int) -> tuple[str, bool] | None:
+        """The innermost named function whose body holds offset ``at``, and whether it is a router factory."""
+        held = [(end - start, name, True) for name, start, end in factory_bodies[source] if start <= at < end]
+        held += [(end - start, name, False) for name, start, end in callables(source)[0] if start <= at < end]
+        return min(held)[1:] if held else None
+
+    read_depths: dict[Path, list[int]] = {}
+
+    def depths_of(source: Path) -> list[int]:
+        if source not in read_depths:
+            read_depths[source] = _brace_depths(texts[source])
+        return read_depths[source]
+
+    def plugin_router_prefixes(source: Path, args: list[str], at: int) -> frozenset[str] | None:
+        """The prefix of a router a plug-in built here and mounted at a constant (``const r = Router();
+        ctx.useRouter(MOUNT_PATH, r)``), when one of ``args`` names it in scope at ``at``. None otherwise."""
+        text = texts[source]
+        if "ctx.useRouter(" not in text:
+            return None
+        depths = depths_of(source)
+        for arg in args:
+            for mount in reversed(list(_PLUGIN_ROUTER.finditer(text, 0, at))):
+                if mount.group(2) != arg or mount.group(1) not in constants:
+                    continue
+                binding = re.compile(rf"\b(?:const|let)\s+{re.escape(arg)}\s*(?::[^=;]+)?=\s*(?:express\s*\.\s*)?Router\s*\(")
+                bound = [b for b in binding.finditer(text, 0, mount.start())]
+                if bound and min(depths[bound[-1].start():at + 1]) >= depths[bound[-1].start()]:
+                    return frozenset({constants[mount.group(1)]})
+        return None
+
+    def pinned_at_callers(helper: str, seen: frozenset[str] = frozenset()) -> frozenset[str] | None:
+        """Every prefix of a router a helper is handed, when each place that names it is a call handing it ``router``
+        from a factory (that factory's prefixes) or from a helper pinned the same way. None when any other place names
+        it: a value handed on, a call from elsewhere or with another router may reach a router mounted anywhere."""
+        if helper in helper_pinned:
+            return helper_pinned[helper]
+        if helper in seen:
+            return None
+        found: set[str] = set()
+        named = re.compile(rf"(?<![\w$]){re.escape(helper)}\b")
+        aliased = re.compile(rf"(?<![\w$]){re.escape(helper)}\s+as\s+\w")
+        for source, text in texts.items():
+            if helper not in text:
+                continue
+            # Called under another name (``import { helper as x }``, ``export { helper as x }``, a default export), the
+            # helper's calls are not all read here: it may be handed a router mounted anywhere.
+            lists = _IMPORT_EXPORT_LIST.findall(text)
+            if any(aliased.search(listed) for listed in lists) or re.search(
+                rf"\bexport\s+default\s+(?:async\s+)?(?:function\s+)?{re.escape(helper)}\b", text,
+            ):
+                helper_pinned[helper] = None
+                return None
+            # Names in ``import { ... }`` and ``export { ... }`` lists are not uses; blanked to the same length.
+            unlisted = _IMPORT_EXPORT_LIST.sub(lambda m: " " * len(m.group(0)), text)
+            for match in named.finditer(unlisted):
+                if match.start() in callables(source)[1]:
+                    continue
+                after = text[match.end():match.end() + 200].lstrip()
+                destructured = _destructured(text, match.start(), match.end())
+                if destructured == "alias":
+                    helper_pinned[helper] = None  # ``const { helper: x } = ...``: called as x, which is not read
+                    return None
+                if destructured == "plain":
+                    continue  # ``const { helper } = await import(...)``: binds the same name, whose calls are read
+                if after.startswith(":") and re.search(r"(?:^|[{,;])\s*$", text[:match.start()][-200:]):
+                    continue  # a member's key, in its definition or its type: not a use
+                if not after.startswith("("):
+                    helper_pinned[helper] = None
+                    return None
+                args = _call_arguments(text, text.index("(", match.end()))
+                if args and all(re.match(r"\w+\??\s*:", arg) for arg in args):
+                    continue  # a typed signature (an interface member), not a call
+                caller = enclosing(source, match.start())
+                above = plugin_router_prefixes(source, args, match.start())
+                if above is None and "router" in args and caller is not None:
+                    above = prefixes(caller[0]) if caller[1] else pinned_at_callers(caller[0], seen | {helper})
+                if above is None and caller is not None and caller[1] and any(_NEW_ROUTER.fullmatch(arg) for arg in args) \
+                        and re.search(r"\breturn\s+$", text[:match.start()]):
+                    above = prefixes(caller[0])  # ``return helper(Router(), ...)`` in a factory: that factory's router
+                if above is None:
+                    helper_pinned[helper] = None
+                    return None
+                found |= above
+        helper_pinned[helper] = frozenset(found) or None
+        return helper_pinned[helper]
+
     index = []
     for source, text in texts.items():
-        spans = _factory_spans(text)
-        # Text ahead of the first factory belongs to none: a helper that adds routes to a router it is handed.
-        for factory, start, end in [(None, 0, spans[0][1] if spans else len(text)), *spans]:
+        depths = depths_of(source) if ("router" in text or "app." in text) else []
+        helper_pin = frozenset({helper_pins[source]}) if source in helper_pins else None
+        # A route is pinned to the factory whose braced body holds it. One outside every body, before, between or after the
+        # factories, belongs to none: it is a helper's, pinned where every caller of that helper is read.
+        bodies = factory_bodies[source]
+
+        def pin_of(at: int) -> tuple[bool, frozenset[str] | None]:
+            """(whether a handed factory replaced the router there, the prefixes the router ``router`` at ``at`` has)."""
+            factory = next((name for name, start, end in reversed(bodies) if start <= at < end), None)
             if factory in replaced:
+                return True, None
+            if factory:
+                return False, prefixes(factory)
+            helper = enclosing(source, at)
+            return False, (pinned_at_callers(helper[0]) if helper else None) or helper_pin
+
+        def own_paths(args: list[str], at: int) -> list[str | None]:
+            owns = _paths_of(args[0], constants) if args else None
+            if owns is None and args and args[0].startswith("["):
+                owns = _mount_prefixes(args[0], constants)  # ``app.get(['/a', '/a/'], ...)``
+            if owns is None and args and re.fullmatch(r"\w+", args[0]):
+                owns = _local_paths(text, args[0], at, constants, depths)
+            if owns is not None:
+                owns = [whole for own in owns for whole in _expand(own, text, at, constants, depths)]
+            return list(owns) if owns is not None else [None]
+
+        def add(verb: str, owns: list[str | None], pinned: frozenset[str] | None) -> None:
+            index.extend((verb, own, pinned, _source(source)) for own in owns)
+
+        for match in _ANY_ROUTE_CALL.finditer(text):
+            gone, pinned = pin_of(match.start())
+            if not gone:
+                add(match.group(1), own_paths(_call_arguments(text, match.end() - 1), match.start()), pinned)
+
+        # The forms below are not pinned to a mount here; each route reads as served under any prefix it could have.
+        others = {m.group(1) for m in _ROUTER_BINDING.finditer(text)} - {"router"}
+        receivers = "|".join(["router", *sorted(map(re.escape, others))])
+        if others:  # a router held in another name (``const api = Router(); api.patch(...)``)
+            for match in re.finditer(rf"(?<![\w.])(?:{'|'.join(sorted(map(re.escape, others)))})\s*\.\s*({_VERBS})\s*\(", text):
+                add(match.group(1), own_paths(_call_arguments(text, match.end() - 1), match.start()), None)
+        for match in _THIS_ROUTE_CALL.finditer(text):  # a router held on ``this`` (``this.router.patch(...)``)
+            if match.group(1) == "router" or match.group(1) in others:
+                add(match.group(2), own_paths(_call_arguments(text, match.end() - 1), match.start()), None)
+        # A method chosen at run time (``router[spec.method](...)``, ``router['patch'](...)``): any method, any path.
+        for match in re.finditer(rf"(?<![\w.])({receivers})\s*\[[^\]]+\]\s*\(", text):
+            gone, pinned = pin_of(match.start()) if match.group(1) == "router" else (False, None)
+            if not gone:
+                add("all", [None], pinned)
+        # ``router.route(path).patch(...)``: any method at that path.
+        for match in re.finditer(rf"(?<![\w.])({receivers})\s*\.\s*route\s*\(", text):
+            gone, pinned = pin_of(match.start()) if match.group(1) == "router" else (False, None)
+            if not gone:
+                add("all", own_paths(_call_arguments(text, match.end() - 1), match.start()), pinned)
+        # ``router.use(path, handler)`` with no router factory among the handlers: a handler that may answer every method
+        # under that path (a proxy). A nested factory is read above, with its own routes.
+        for match in re.finditer(rf"(?<![\w.])({receivers})\s*\.\s*use\s*\(", text):
+            args = _call_arguments(text, match.end() - 1)
+            if len(args) < 2 or _FACTORY_NAME.search(",".join(args[1:])):
                 continue
-            pinned = prefixes(factory) if factory else None
-            for match in _ANY_ROUTE_CALL.finditer(text, start, end):
-                args = _call_arguments(text, match.end() - 1)
-                literal = _STRING.match(args[0]) if args else None
-                own = literal.group(2) if literal else constants.get(args[0]) if args else None
-                index.append((match.group(1), own, pinned, _source(source)))
+            subs = _paths_of(args[0], constants)
+            if subs is None:
+                continue  # no path: middleware for the whole router, or a router held in a name (read above)
+            if all(_passes_on(text, handler) for handler in args[1:]):
+                continue  # middleware that always hands on to the routes after it (``noStore``)
+            gone, pinned = pin_of(match.start()) if match.group(1) == "router" else (False, None)
+            if not gone:
+                add("all", [_join(sub, "*") for sub in subs], pinned)
+        # ``app.patch(path, ...)``: a route of the app itself, at its own path.
+        for match in _APP_ROUTE_CALL.finditer(text):
+            add(match.group(1), own_paths(_call_arguments(text, match.end() - 1), match.start()), frozenset({"/"}))
     return tuple(index)
 
 
@@ -463,15 +960,20 @@ def routes_serving_in_source(method: str, path: str, node_src: Path = NODE_SRC) 
     """The source files with a route, admin-gated or not, that may answer ``method path``.
 
     A route of a router mounted only at prefixes that were read matches when one of them joined to its path is
-    ``path``. Any other route (its router has an unread mount or none, it is added outside a router factory, or its
-    path is a name that is not a string constant) matches when it could be ``path`` under some prefix: its path is
-    ``/``, ``path`` ends with it, or it cannot be read. Paths are compared as patterns (``_tokens``): they match when
-    some path fits both, so a parameter on either side matches any one segment. What the reader cannot pin down reads
-    as served, never as gone.
+    ``path``. Mounts are read through middleware ahead of the router, arrays of prefixes, routers held in a name, routers
+    nested on a sub-path or returned by an exported factory, and a plug-in's route helpers. A helper that adds routes
+    to a router it is handed is pinned to the prefixes of every router handed to it, when each place that names it is a
+    call handing it ``router`` from a factory or from another helper pinned this way (``pinned_at_callers``). A route's own path is read
+    from a string, a string constant, a ``cond ? 'a' : 'b'`` choice, or a local ``const`` in scope where it is used,
+    ``${...}`` parts included. Any other route (its router has an unread mount or none, or it is built inside another
+    router in a way not read here) matches when it could be ``path`` under some prefix, and a path that cannot be read
+    matches any. Paths are compared as patterns (``_tokens``): they match when some path fits both, so a parameter on
+    either side matches any one segment. What the reader cannot pin down reads as served, never as gone. The Slack
+    bot's ``receiver.router`` is its own server, not this app.
 
     Kept only as a cross-check of ``routes_serving``, which reads the route inventory, until it is deleted (issue
-    #8323): it cannot prove GET or POST routes unserved, since a few routers have a root, template or unreadable path
-    behind a mount it does not follow.
+    #8323): a few routers have a root, template or unreadable path behind a mount it does not follow, so it cannot
+    prove most GET, POST, PUT and DELETE routes unserved.
     """
     listed = _tokens(path)
     found: set[str] = set()
@@ -698,7 +1200,7 @@ def discover_python_admin_handlers(app_root: Path = PYTHON_APP) -> dict[str, str
     for path in sorted(app_root.rglob("*.py")):
         if "/tests/" in str(path):
             continue
-        text = path.read_text(encoding="utf-8")
+        text = _read(path)
         if not any(name in text for name in PYTHON_ADMIN_CHECKS):
             continue
         tree = ast.parse(text)

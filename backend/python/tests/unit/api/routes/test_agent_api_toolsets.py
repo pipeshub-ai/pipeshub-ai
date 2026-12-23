@@ -145,7 +145,9 @@ def test_the_chat_selection_narrows_the_attached_operations(chat_tools: list[str
 
 
 class TestAssistant:
-    async def _assistant(self, services: dict[str, Any], *, enabled: bool = True) -> dict[str, Any]:
+    async def _assistant(
+        self, services: dict[str, Any], *, enabled: bool = True, api_toolsets: bool = True,
+    ) -> dict[str, Any]:
         from app.api.routes.agent import get_assistant_agent
 
         graph = AsyncMock()
@@ -155,6 +157,7 @@ class TestAssistant:
         with patch("app.services.featureflag.platform_settings.is_api_toolsets_enabled", new_callable=AsyncMock, return_value=enabled):
             agent, _ = await get_assistant_agent(
                 "u1", "o1", services["config_service"], graph, None, MagicMock(), actions_enabled=False, mcp_enabled=False,
+                api_toolsets=api_toolsets,
             )
         return agent
 
@@ -164,6 +167,18 @@ class TestAssistant:
         await store.save_credentials(SHARED, SHARED_CREDENTIAL_OWNER, ApiToolsetCredentials(api_key="k"))
 
         assert (await self._assistant(services))["apiToolsetTools"] == [f"{SHARED}:list_tickets"]
+
+    async def test_nothing_and_no_credential_read_with_the_actions_switch_off(self) -> None:
+        services = await _services()
+        await ApiToolsetStore(services["config_service"]).save_credentials(
+            SHARED, SHARED_CREDENTIAL_OWNER, ApiToolsetCredentials(api_key="k"),
+        )
+
+        with patch("app.api.routes.agent.connected_tool_refs", new_callable=AsyncMock) as listed:
+            agent = await self._assistant(services, api_toolsets=False)
+
+        assert agent["apiToolsetTools"] == []
+        listed.assert_not_called()
 
     async def test_nothing_with_the_labs_flag_off(self) -> None:
         services = await _services()

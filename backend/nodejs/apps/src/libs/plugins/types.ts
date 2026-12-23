@@ -14,7 +14,9 @@ export interface PluginContext {
    * Mounts an Express router at `path`, next to the application's own routes.
    * Add its routes from `onRoutes`: the route inventory runs those hooks and no
    * others, so a route added from a start hook is served but never listed. The
-   * plug-in authenticates its own routes.
+   * plug-in authenticates its own routes. Mount under `/api`: a GET elsewhere is
+   * taken for a page of the web app, whose query the input check
+   * (`xss-sanitization.middleware.ts`) leaves alone.
    */
   useRouter(path: string, router: Router): void;
   /**

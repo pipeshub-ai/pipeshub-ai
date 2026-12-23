@@ -76,8 +76,8 @@ class NotServed:
     """A row's route that this build does not serve at all, and why.
 
     The row is taken out of ``NODE_ADMIN_ROUTES``, so no test calls it.
-    ``unit/test_admin_route_inventory.py`` fails while any router still serves the
-    route, admin-gated or not, so an entry cannot hide a dropped admin check.
+    ``unit/test_admin_route_inventory.py`` fails while the route inventory lists a route
+    that answers it, admin-gated or not, so an entry cannot hide a dropped admin check.
     """
 
     method: str

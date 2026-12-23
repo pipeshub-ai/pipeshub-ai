@@ -8,6 +8,7 @@ from aiobotocore.session import AioSession
 
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 
 def create_aio_session(
@@ -290,7 +291,7 @@ class S3Client(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build S3 client from services: {str(e)}")
+            logger.error(f"Failed to build S3 client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -302,5 +303,5 @@ class S3Client(IClient):
                 raise ValueError(f"Failed to get S3 connector configuration for instance {connector_instance_id}")
             return config
         except Exception as e:
-            logger.error(f"Failed to get S3 connector config: {e}")
+            logger.error(f"Failed to get S3 connector config: {error_text(e)}")
             raise ValueError(f"Failed to get S3 connector configuration for instance {connector_instance_id}")

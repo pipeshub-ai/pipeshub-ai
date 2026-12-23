@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { Box, Flex, Text } from '@radix-ui/themes';
 import { useThemeAppearance } from '@/app/components/theme-provider';
+import { PreviewLoader } from '../preview-loader';
 import type { PreviewCitation } from '../types';
 import { sanitizePreviewHtml } from '../sandboxed-html';
 import { SandboxedHtmlFrame } from '../sandboxed-html-frame';
@@ -62,9 +63,7 @@ export function HtmlRenderer({ fileUrl, fileName, citations, activeCitationId, c
 
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', padding: 'var(--space-6)' }}>
-        <Text size="2" color="gray">Loading HTML...</Text>
-      </Flex>
+      <PreviewLoader label="Loading HTML…" />
     );
   }
 

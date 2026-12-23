@@ -2567,7 +2567,8 @@
     "requireSessionAuth",
     "requireScopes",
     "userAdminCheck",
-    "validateRequest"
+    "validateRequest",
+    "<anonymous>"
    ]
   },
   {
@@ -2591,7 +2592,8 @@
     "requireSessionAuth",
     "requireScopes",
     "userAdminCheck",
-    "validateRequest"
+    "validateRequest",
+    "<anonymous>"
    ]
   },
   {
@@ -2600,6 +2602,7 @@
    "middleware": [
     "<anonymous>",
     "authenticate",
+    "requireScopes",
     "userAdminCheck"
    ]
   },
@@ -5234,6 +5237,14 @@
   },
   {
    "method": "GET",
+   "path": "/api/v1/knowledgeBase/upload-readiness",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
    "path": "/api/v1/license",
    "middleware": [
     "authenticate",
@@ -5737,6 +5748,7 @@
    "path": "/api/v1/notifications",
    "middleware": [
     "authenticate",
+    "requireScopes",
     "validateRequest"
    ]
   },
@@ -5745,6 +5757,7 @@
    "path": "/api/v1/notifications/:id",
    "middleware": [
     "authenticate",
+    "requireScopes",
     "validateRequest"
    ]
   },
@@ -5753,6 +5766,7 @@
    "path": "/api/v1/notifications/:id/archive",
    "middleware": [
     "authenticate",
+    "requireScopes",
     "validateRequest"
    ]
   },
@@ -5761,6 +5775,7 @@
    "path": "/api/v1/notifications/:id/read",
    "middleware": [
     "authenticate",
+    "requireScopes",
     "validateRequest"
    ]
   },
@@ -5769,6 +5784,7 @@
    "path": "/api/v1/notifications/:id/unarchive",
    "middleware": [
     "authenticate",
+    "requireScopes",
     "validateRequest"
    ]
   },
@@ -5777,6 +5793,7 @@
    "path": "/api/v1/notifications/:id/unread",
    "middleware": [
     "authenticate",
+    "requireScopes",
     "validateRequest"
    ]
   },
@@ -5785,6 +5802,7 @@
    "path": "/api/v1/notifications/read-all",
    "middleware": [
     "authenticate",
+    "requireScopes",
     "validateRequest"
    ]
   },
@@ -5793,6 +5811,7 @@
    "path": "/api/v1/notifications/stats",
    "middleware": [
     "authenticate",
+    "requireScopes",
     "validateRequest"
    ]
   },
@@ -7386,7 +7405,8 @@
    "method": "GET",
    "path": "/api/v1/support/context",
    "middleware": [
-    "authenticate"
+    "authenticate",
+    "requireSessionAuth"
    ]
   },
   {
@@ -8039,7 +8059,8 @@
     "requireScopes",
     "validateRequest",
     "userAdminOrSelfCheck",
-    "userExists"
+    "userExists",
+    "<anonymous>"
    ]
   },
   {
@@ -8094,6 +8115,7 @@
     "validateRequest",
     "userAdminOrSelfCheck",
     "userExists",
+    "<anonymous>",
     "<anonymous>"
    ]
   },

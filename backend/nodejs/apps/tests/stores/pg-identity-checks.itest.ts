@@ -796,6 +796,62 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect(await orgs.getFirstLive()).to.not.equal(undefined);
       });
 
+      it('of several creations of the only organisation at the same moment, one succeeds; a removed one does not count', async () => {
+        await world.newOrg();
+        const mk = () => {
+          const ids = orgs.allocateIds();
+          return asAccount(ids.orgId, ids.adminUserId, 'org-create', () =>
+            new PgUnitOfWork().run((tx) =>
+              orgs.createWithAdmin(
+                {
+                  ids,
+                  org: {
+                    registeredName: 'Only',
+                    domain: 'only.example.com',
+                    contactEmail: email('o'),
+                    accountType: 'business',
+                  },
+                  admin: { fullName: 'A', email: email('a') },
+                  passwordHash: 'hash-value-1',
+                  ipAddress: '10.0.0.9',
+                  onlyOrg: true,
+                },
+                tx,
+              ),
+            ),
+          );
+        };
+        expect(await mk().catch((e: Error) => e)).to.be.instanceOf(
+          BadRequestError,
+        );
+        const live = await stack.admin(async (c) =>
+          (
+            await c.query(
+              'UPDATE identity.orgs SET is_deleted = true WHERE NOT is_deleted RETURNING org_id',
+            )
+          ).rows.map((r: { org_id: string }) => r.org_id),
+        );
+        try {
+          const made = await Promise.allSettled([mk(), mk(), mk()]);
+          const refused = made.flatMap((m) =>
+            m.status === 'rejected' ? [m.reason as Error] : [],
+          );
+          expect(refused).to.have.length(2);
+          for (const e of refused) {
+            expect(e).to.be.instanceOf(BadRequestError);
+            expect(e.message).to.equal('There is already an organization');
+          }
+          expect(await orgs.countLive()).to.equal(1);
+        } finally {
+          await stack.admin((c) =>
+            c.query(
+              'UPDATE identity.orgs SET is_deleted = false WHERE org_id = ANY($1)',
+              [live],
+            ),
+          );
+        }
+      });
+
       it('every statement the repositories sent carries a tag', () => {
         expect(
           [...stack.catalog.untagged].filter((sql) => /identity\./.test(sql)),
