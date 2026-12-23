@@ -28,7 +28,7 @@ flowchart LR
 | `support/mock_config_ai_mode.py` | A mock configuration service reads as cloud to the AI-mode resolver; resets the AI mode's process state after each test |
 | `support/ai_mode_world.py`, `support/fake_llama.py` | A configuration service with a settable AI mode, and a fake llama.cpp (per-slot prompt cache) behind `httpx.MockTransport` |
 | `support/sys_modules_guard.py` | Fails a test or a module import that leaves `sys.modules` changed |
-| `support/search_route_guard.py` | Fails an integration test that runs a search where the store serves containers without requesting `container_filter_on` or `container_filter_off` (registered by `conftest.py`; tested by `unit/test_search_route_guard.py`) |
+| `support/search_route_guard.py` | Fails an integration test that runs a search (in its setup, body or teardown) where the store serves containers, unless it requests `container_filter_on`/`container_filter_off` or sets the module constant in its body; it reads a test double without calling it, so call counts and side-effect lists are untouched (registered by `conftest.py`; tested by `unit/test_search_route_guard.py`) |
 | `support/fresh_module.py` | `fresh_copy(module)`: a private copy of a module, in place of `importlib.reload` |
 | `support/log_capture.py` | `assert_not_logged`, `assert_text_free`, `failure_line`, `logged_line`, `assert_not_logged_mock` |
 | `support/graph_read_errors.py` | Graph errors whose text carries a host, a query and content, and their `SENTINELS` |
