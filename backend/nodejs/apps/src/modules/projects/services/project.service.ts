@@ -9,6 +9,8 @@ import {
   getProjectRepository,
   type ProjectPatch,
 } from '../../../libs/repositories/project';
+import { projectChangedError } from '../../../libs/repositories/project/expected';
+import { VersionConflictError } from '../../../libs/repositories/errors';
 import { Logger } from '../../../libs/services/logger.service';
 import {
   BadRequestError,
@@ -698,7 +700,35 @@ export class ProjectService {
     return new Set(users.map((u) => u._id));
   }
 
+  /**
+   * Runs a change of the members, and once more when another save came in
+   * between. `change` reads the project and judges the caller itself, so the
+   * second try goes by the project as it is then. PostgreSQL locks the project
+   * for the write instead and never needs it.
+   */
+  private static async oncePerConflict<T>(
+    change: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await change();
+    } catch (error) {
+      if (!(error instanceof VersionConflictError)) throw error;
+    }
+    try {
+      return await change();
+    } catch (error) {
+      if (error instanceof VersionConflictError) throw projectChangedError();
+      throw error;
+    }
+  }
+
   static async upsertMembers(
+    ...args: Parameters<typeof ProjectService.upsertMembersOnce>
+  ): Promise<ProjectDto> {
+    return this.oncePerConflict(() => this.upsertMembersOnce(...args));
+  }
+
+  private static async upsertMembersOnce(
     orgId: string,
     userId: string,
     projectId: string,
@@ -750,9 +780,16 @@ export class ProjectService {
    * `beforeSave` runs once a row matched and before the removal is stored: the
    * caller revokes the member's access to the files collection there, so a
    * failed revoke leaves the membership in place to retry instead of a former
-   * member who can still read the project's files.
+   * member who can still read the project's files. It runs again when the
+   * removal is tried again.
    */
   static async removeMember(
+    ...args: Parameters<typeof ProjectService.removeMemberOnce>
+  ): Promise<{ project: ProjectDto; removed: boolean }> {
+    return this.oncePerConflict(() => this.removeMemberOnce(...args));
+  }
+
+  private static async removeMemberOnce(
     orgId: string,
     userId: string,
     projectId: string,

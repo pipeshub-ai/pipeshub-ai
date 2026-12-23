@@ -6,6 +6,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { ValidationError } from '../../../src/libs/errors/validation.error';
+import { VersionConflictError } from '../../../src/libs/repositories/errors';
 import type { NewOrgIds, NewOrgWithAdmin, OrgRepository } from '../../../src/libs/repositories/org/types';
 import type { ProjectRepository } from '../../../src/libs/repositories/project/types';
 import type { ConnectorsConfigRepository } from '../../../src/libs/repositories/connectors-config/types';
@@ -487,6 +488,20 @@ export function describeRemainingContract(
       expect(d?.members).to.have.length(1);
       expect(await projects.upsertMembers(fx.newId(), [], owner)).to.equal(null);
       expect(await projects.removeMember(fx.newId(), u, 'user')).to.equal(null);
+    });
+
+    it('two people taken off at once: a removal is stored or refused as a conflict, and never undoes the other', async () => {
+      const [org, owner, u, v] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+      const p = await projects.create(org, owner, { ...base, name: 'Two at once' });
+      const viewer = (principalId: string) => ({ principalId, principalType: 'user' as const, role: 'viewer' as const });
+      for (let round = 0; round < 5; round++) {
+        await projects.upsertMembers(p._id, [viewer(u), viewer(v)], owner);
+        const results = await Promise.allSettled([u, v].map((id) => projects.removeMember(p._id, id, 'user')));
+        const stay = [u, v].filter((_, i) => results[i]!.status === 'rejected');
+        for (const r of results) if (r.status === 'rejected') expect(r.reason).to.be.instanceOf(VersionConflictError);
+        expect((await projects.getLive(p._id))?.members.map((m) => m.principalId)).to.deep.equal(stay);
+        for (const id of stay) expect((await projects.removeMember(p._id, id, 'user'))?.members).to.deep.equal([]);
+      }
     });
 
     it('finds projects with a linked collection for a member, pulls a person out, lists accessible ids', async () => {

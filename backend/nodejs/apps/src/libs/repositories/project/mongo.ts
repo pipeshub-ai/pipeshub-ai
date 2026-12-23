@@ -3,7 +3,7 @@ import {
   IProjectDocument,
   Project,
 } from '../../../modules/projects/schema/project.schema';
-import { ambientOrgId, sessionOf } from '../mongo';
+import { ambientOrgId, mapMongoError, sessionOf } from '../mongo';
 import { toPlain } from '../plain';
 import type { Tx } from '../uow';
 import { assertExpected, projectChangedError } from './expected';
@@ -20,6 +20,14 @@ const Types = mongoose.Types;
 /** Tries of one compared save, when other saves of the project land between its read and its write. */
 const UPDATE_ATTEMPTS = 5;
 const dto = (row: unknown): ProjectDto => toPlain<ProjectDto>(row);
+/** Rejects with `VersionConflictError` when another save changed the members since `project` was read. */
+const saveMembers = async (project: IProjectDocument): Promise<ProjectDto> => {
+  try {
+    return dto(await project.save());
+  } catch (error) {
+    throw mapMongoError(error);
+  }
+};
 
 /**
  * Filter clauses matching projects where the person is a member directly or
@@ -313,7 +321,7 @@ export class MongoProjectRepository implements ProjectRepository {
         });
       }
     }
-    return dto(await project.save());
+    return saveMembers(project);
   }
 
   async removeMember(
@@ -334,7 +342,7 @@ export class MongoProjectRepository implements ProjectRepository {
           m.principalId.toString() === principalId
         ),
     );
-    return dto(await project.save());
+    return saveMembers(project);
   }
 
   async listWithLinkedKbForMember(
