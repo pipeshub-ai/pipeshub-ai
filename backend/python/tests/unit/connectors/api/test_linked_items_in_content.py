@@ -12,10 +12,12 @@ from fastapi import HTTPException
 from fastapi.responses import Response, StreamingResponse
 
 import app.edition_config  # noqa: F401  (binds the edition seams before the router loads)
+from app.api import connection_limit
 from app.config.constants.arangodb import Connectors
 from app.connectors.api import router
 from app.connectors.api.linked_items import with_openable_links
 from app.connectors.sources.notion.block_parser import NotionBlockParser
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.blocks import (
     Block,
     BlockComment,
@@ -254,15 +256,6 @@ async def test_a_table_whose_pages_are_all_open_stays_as_it_is() -> None:
     assert await body_of(response) == container.model_dump_json()
 
 
-async def test_no_link_is_named_when_the_check_cannot_answer() -> None:
-    asked = AsyncMock(side_effect=RuntimeError("graph down"))
-    container = BlocksContainer(block_groups=[group(children_records=[child("id-open"), child("id-closed")])])
-    text = await body_of(await with_openable_links(answer(container), record(), asked))
-    assert "Open item" not in text
-    assert CLOSED["id-closed"] not in text
-    assert BlocksContainer.model_validate_json(text).block_groups[0].data == "Body"
-
-
 async def test_a_link_without_an_id_is_left_out() -> None:
     container = {"blocks": [], "block_groups": [
         {"index": 0, "type": "text_section", "data": "Body", "children_records": [{"child_type": "record", "child_name": "Harbour ledger"}]},
@@ -342,6 +335,25 @@ async def test_a_person_gets_the_links_they_can_open(monkeypatch, changes: dict[
     assert await linked(await serve(request, **changes)) == list(OPEN.values())
     check.assert_awaited_once()
     assert check.await_args.args[1:] == ({*OPEN, "id-closed"}, "u1", "org-1")
+
+
+@pytest.mark.parametrize("content", ["a table", "links alone"])
+@pytest.mark.parametrize("down", ["access", "limit"])
+async def test_a_check_that_cannot_answer_is_a_503_and_not_shorter_content(monkeypatch, content: str, down: str) -> None:
+    check, request = wire(monkeypatch)
+    if content == "a table":
+        table = await notion_table()
+        connector = MagicMock()
+        connector.stream_record = AsyncMock(side_effect=lambda *_a: answer(table, "application/octet-stream"))
+        monkeypatch.setattr(router, "_get_streaming_connector", AsyncMock(return_value=connector))
+    if down == "access":
+        check.side_effect = PermissionVerificationUnavailableError()
+    else:
+        monkeypatch.setattr(router, "connection_limit", lambda _user: {"apps": ["conn-1"]})
+        monkeypatch.setattr(connection_limit, "outside_connection", AsyncMock(side_effect=PermissionVerificationUnavailableError()))
+    with pytest.raises(HTTPException) as refused:
+        await serve(request)
+    assert refused.value.status_code == 503
 
 
 async def test_a_connected_app_gets_the_links_inside_its_limit(monkeypatch) -> None:

@@ -1206,10 +1206,11 @@ def _validator_headers(etag: str | None, *, ranges: bool = False) -> dict[str, s
 
 
 def _openable_by_caller(request: Request, graph_provider: IGraphDBProvider, user_id: str, org_id: str) -> OpenIds:
-    """Which of some records the caller can open: the user's access, less what a connected app's limit leaves out."""
+    """Which of some records the caller can open: the user's access, less what a connected app's limit leaves out.
+    A 503 when the graph cannot answer, as for the access to the record itself."""
 
     async def open_ids(ids: set[str]) -> set[str]:
-        found = await accessible_node_ids(graph_provider, ids, user_id, org_id)
+        found = await read_or_503(accessible_node_ids(graph_provider, ids, user_id, org_id))
         if found and connection_limit(request.state.user) is not None:
             found -= await ids_outside_connection(request, graph_provider, org_id, user_id, found)
         return found

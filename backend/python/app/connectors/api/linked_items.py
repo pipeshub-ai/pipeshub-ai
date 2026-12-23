@@ -46,7 +46,7 @@ async def with_openable_links(
 ) -> Response | StreamingResponse | None:
     """``response``, its blocks naming only the linked items ``open_ids`` admits. Anything but blocks is returned as it is.
 
-    One question for all the links. When it cannot be answered, no linked item is named.
+    One question for all the links. When it cannot be answered nothing is served: its error is the answer.
     """
     if not _holds_blocks(response, record):
         return response
@@ -61,11 +61,7 @@ async def with_openable_links(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("open this file"),
         ) from exc
     named = _linked_ids(container)
-    try:
-        opened = await open_ids(named) if named else set()
-    except Exception as exc:
-        logger.warning("Linked items of record %s are left out: %s", record.id, type(exc).__name__)
-        opened = set()
+    opened = await open_ids(named) if named else set()
     return _with_body(response, await asyncio.to_thread(_rewritten, container, opened, body))
 
 
@@ -263,6 +259,8 @@ def _without_names(text: str, names: Iterable[str]) -> str:
     """``text``, a list of names joined with ", ", without ``names``."""
     left = text
     for name in sorted(set(names), key=len, reverse=True):
+        if name not in left:
+            continue
         left = re.sub(rf"(?:\A|(?<=, )){re.escape(name)}(?:, |\Z)", "", left)
     return left if left == text else left.removesuffix(", ")
 
