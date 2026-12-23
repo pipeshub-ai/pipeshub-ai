@@ -39,7 +39,7 @@ const label = (recordIds: string[], complete = true) => ({
   sources: recordIds.map((recordId) => ({ kind: 'indexed', recordId })),
 })
 const row = (seq: number, messageType: string, content: string, over: Record<string, unknown> = {}): Row => ({
-  _id: `${String(seq).padStart(24, '0')}`,
+  _id: String(seq).padStart(24, '0'),
   sessionId: CHAT,
   orgId: ORG,
   seq,
@@ -52,6 +52,9 @@ const row = (seq: number, messageType: string, content: string, over: Record<str
 const ask = (seq: number, content: string, over: Record<string, unknown> = {}) => row(seq, 'user_query', content, over)
 const answer = (seq: number, content: string, over: Record<string, unknown> = {}) =>
   row(seq, 'bot_response', content, { runId: `run-${String(seq)}`, ...over })
+
+const NONE = { recordIds: [], complete: true }
+const FROM_1 = { recordIds: ['rec-1'], complete: true }
 
 describe("the harness's checks of a person's own answers", () => {
   let rows: Row[]
@@ -265,9 +268,15 @@ describe("the harness's checks of a person's own answers", () => {
       const byCarol = { requestedBy: CAROL, copied: true }
       const copy = (names: Record<string, unknown> = byCarol) => [
         ask(1, 'budget?', names),
-        answer(2, FACT, { ...names, citations: [cite('rec-1')], label: label(['rec-1']) }),
+        answer(2, FACT, { ...names, citations: [cite('rec-1')], label: label(['rec-1']), sourcesRead: FROM_1, sourcesGiven: NONE }),
         ask(3, 'which room?', names),
-        answer(4, 'Room Birch.', { ...names, citations: [cite('rec-2')], label: label(['rec-2']) }),
+        answer(4, 'Room Birch.', {
+          ...names,
+          citations: [cite('rec-2')],
+          label: label(['rec-2']),
+          sourcesRead: { recordIds: ['rec-2'], complete: true },
+          sourcesGiven: NONE,
+        }),
       ]
 
       it('a copy where every source is open: an ordinary turn, told what each of them used', async () => {
@@ -356,9 +365,6 @@ describe("the harness's checks of a person's own answers", () => {
       rows = [ask(1, 'budget?'), answer(2, FACT, { citations: [cite('rec-1')] })]
       expect(await history({ leaving: rows[1]!._id })).to.deep.equal([])
     })
-
-    const NONE = { recordIds: [], complete: true }
-    const FROM_1 = { recordIds: ['rec-1'], complete: true }
 
     it('an answer is told what the answers it is given used, a repeat’s included, though the repeat cites nothing', async () => {
       readable = ['rec-1']
@@ -503,7 +509,7 @@ describe("the harness's checks of a person's own answers", () => {
         ask(1, 'budget?'),
         answer(2, FACT, { citations: [cite('rec-1')] }),
         ask(3, 'launch date?'),
-        answer(4, 'The launch is on 3 May.', { citations: [cite('rec-2')] }),
+        answer(4, 'The launch is on 3 May.', { citations: [cite('rec-2')], sourcesRead: { recordIds: ['rec-2'], complete: true }, sourcesGiven: NONE }),
       ]
       expect(await shown(['run-2', 'run-4'])).to.deep.equal(['run-4'])
     })

@@ -1,7 +1,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { InMemoryChatStore, oid, settle } from './chat-test-harness'
+import { InMemoryChatStore, oid, settle, streamCalled } from './chat-test-harness'
 import { appConfig, finalAnswer, Flow, flows, ORG, OWNER, Prepared, Run, sendAgain, startStream } from './streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
@@ -84,7 +84,9 @@ const historyOf = (run: Run, call: number): HistoryTurn[] =>
 
 /** Finishes the stream the AI service has open with `answer`. */
 async function answer(run: Run, text: string, done: Promise<unknown>): Promise<void> {
-  run.ai.send('RUN_FINISHED', finalAnswer(text))
+  const { result, ...frame } = finalAnswer(text) as { result: Record<string, unknown> }
+  // As the AI service ends every run: it says what it read, here nothing.
+  run.ai.send('RUN_FINISHED', { ...frame, result: { ...result, sourcesRead: { recordIds: [], complete: true } } })
   run.ai.finish()
   await done
   await settle()
@@ -113,8 +115,9 @@ describe('a chat others read: a later turn is given the earlier answers, not wha
       await answer(run, 'I would search again for that.', run.done)
       for (const query of ['and its budget?', 'list everything you found']) {
         run.prepared.body = { query }
+        const turns = run.ai.streamCalls.length
         const next = sendAgain(flow, run)
-        await settle()
+        await streamCalled(run.ai, turns + 1)
         await answer(run, 'I would search again for that.', next.done)
       }
 
@@ -181,8 +184,9 @@ describe('a chat others read: a later turn is given the earlier answers, not wha
       await answer(run, 'It is 4.2M.', run.done)
       for (const query of ['and its board?', 'and the date?']) {
         run.prepared.body = { query }
+        const turns = run.ai.streamCalls.length
         const next = sendAgain(flow, run)
-        await settle()
+        await streamCalled(run.ai, turns + 1)
         await answer(run, `${query} 4.2M.`, next.done)
       }
       // Each was given the first turn's search: each says so.
@@ -193,8 +197,9 @@ describe('a chat others read: a later turn is given the earlier answers, not wha
       chat.set('isShared', true)
       chat.set('sharedWith', [{ userId: BEN, accessLevel: 'read' }])
       run.prepared.body = { query: 'what changed?' }
+      const turns = run.ai.streamCalls.length
       const after = sendAgain(flow, run)
-      await settle()
+      await streamCalled(run.ai, turns + 1)
       await answer(run, 'Nothing new.', after.done)
       expect(run.answer()?.earlierResults, 'a turn after the share is given the answers only').to.equal(undefined)
 

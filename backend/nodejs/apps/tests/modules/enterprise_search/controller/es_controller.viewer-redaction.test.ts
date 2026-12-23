@@ -823,6 +823,8 @@ describe('lost access hides the whole answer, for the owner too', () => {
 describe('a hidden answer takes its turn with it; web links are not records', () => {
   afterEach(() => sinon.restore())
   const lost = { redacted: true, reason: 'no_longer_accessible' }
+  /** An answer whose run read nothing and was given no earlier answer. */
+  const READ_NOTHING = { sourcesRead: { recordIds: [], complete: true }, sourcesGiven: { recordIds: [], complete: true } }
   const at = (i: number) => ({ createdAt: new Date(1000 + i) })
   const card = (i: number) => ({ messageType: 'tool_call', content: SECRET, tools: [{ toolName: 'ask_user_question', toolResult: { questions: [{ question: SECRET }] } }], ...at(i) })
   const fetchRows = async (userId: string) => {
@@ -840,7 +842,7 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
       { messageType: 'user_query', content: 'User selections: A', ...at(3) },
       card(4),
       { messageType: 'user_query', content: 'Next question', ...at(5) },
-      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...at(6) },
+      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...READ_NOTHING, ...at(6) },
       { messageType: 'tool_call', content: 'kept card', tools: [{ toolName: 'ask_user_question', toolResult: 'kept' }], ...at(7) },
     ])
     const rows = await fetchRows(OWNER)
@@ -1072,7 +1074,7 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
       { messageType: 'user_query', content: QUESTION },
       answer(),
       { messageType: 'user_query', content: 'And in plain words?' },
-      { messageType: 'bot_response', content: SECRET, citations: [] },
+      { messageType: 'bot_response', content: SECRET, citations: [], ...READ_NOTHING },
     ]
 
     it('is withheld from a shared viewer', async () => {
@@ -1124,7 +1126,7 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
       { ...answer(), ...at(1) },
       card(2),
       { messageType: 'user_query', content: 'Next question', ...at(3) },
-      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...at(4) },
+      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...READ_NOTHING, ...at(4) },
       { messageType: 'tool_call', content: 'kept card', tools: [{ toolName: 'ask_user_question', toolResult: 'kept' }], ...at(5) },
     ])
     const r = res()

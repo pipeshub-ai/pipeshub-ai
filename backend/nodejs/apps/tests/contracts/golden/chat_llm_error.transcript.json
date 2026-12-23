@@ -86,7 +86,9 @@
       ],
       "labelVer": "oid-6",
       "sourcesRead": {
-        "recordIds": [],
+        "recordIds": [
+          "rec-refund"
+        ],
         "complete": true
       },
       "sourcesGiven": {

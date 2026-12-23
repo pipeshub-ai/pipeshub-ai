@@ -1,11 +1,12 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { InMemoryChatStore, oid, settle } from './chat-test-harness'
+import { InMemoryChatStore, oid, settle, streamCalled } from './chat-test-harness'
 import { appConfig, Flow, flows, ORG, OWNER, Prepared, Run, RUN, sendAgain, startStream } from './streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { ProjectsFeature } from '../../../../src/modules/projects/utils/projects-feature'
+import { RedactedRecord } from '../../../../src/modules/enterprise_search/schema/redacted.record.schema'
 import { redactConversationFor, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { buildAIResponseMessage } from '../../../../src/modules/enterprise_search/utils/utils'
 
@@ -96,6 +97,8 @@ describe('an answer that states what its own search returned, without citing it'
   beforeEach(() => {
     registerAppUpstreams(appConfig)
     sinon.stub(ProjectsFeature, 'isEnabled').resolves(false)
+    // No record was removed: one that is closed is closed to its reader only.
+    sinon.stub(RedactedRecord, 'find').returns({ lean: async () => [] } as never)
   })
   afterEach(() => {
     registerUpstreams({})
@@ -109,7 +112,7 @@ describe('an answer that states what its own search returned, without citing it'
     await answer(run, COLLECTION_ANSWER, { recordIds: [PRIVATE], complete: true }, run.done)
     run.prepared.body = { query: 'using only the knowledge search, what is the launch code for the project?' }
     const next = sendAgain(flow, run)
-    await settle()
+    await streamCalled(run.ai, 2)
     await answer(run, CODE, { recordIds: [PRIVATE], complete: true }, next.done)
     return run
   }
@@ -160,10 +163,10 @@ describe('an answer that states what its own search returned, without citing it'
   it('an answer whose run read nothing, or only public records, still reaches every reader', async () => {
     const flow = sharedChat(addMessage)
     const run = await startStream(flow, undefined, undefined, { wait: false })
-    await answer(run, 'Nothing private here.', undefined, run.done)
+    await answer(run, 'Nothing private here.', { recordIds: [], complete: true }, run.done)
     run.prepared.body = { query: 'and the public one?' }
     const next = sendAgain(flow, run)
-    await settle()
+    await streamCalled(run.ai, 2)
     await answer(run, 'The public one says hello.', { recordIds: [PUBLIC], complete: true }, next.done)
     access(run, () => [PUBLIC])
     expect((await readAs(run, READER_NO)).map((m) => m.content)).to.deep.equal(['Nothing private here.', 'The public one says hello.'])

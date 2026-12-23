@@ -795,7 +795,7 @@ describe('es_controller non-streaming chat routes', () => {
         expect(next.called, String(next.firstCall?.args[0]?.message)).to.equal(false)
         return res
       }
-      ai.reply(exactPath('/api/v1/chat'), 200, answer('A1', { referenceData: [{ name: 'Alpha plan', id: 'a1', type: 'record', app: 'drive' }] }))
+      ai.reply(exactPath('/api/v1/chat'), 200, answer('A1', { referenceData: [{ name: 'Alpha plan', id: 'a1', type: 'record', app: 'drive' }], sourcesRead: { recordIds: [], complete: true } }))
       const first = await send(controller.createConversation(appConfig, turnDeps()) as Handler, {}, 'Q1')
       const conversationId = first.headers[CONVERSATION_ID_HEADER.toLowerCase()]!
       ai.resetReplies()

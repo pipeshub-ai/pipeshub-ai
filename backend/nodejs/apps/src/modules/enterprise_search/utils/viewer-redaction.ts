@@ -1524,15 +1524,43 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     }
     if (answerVerdict[i] !== null && !ofAnother(m)) ownHidden = true;
   });
-  if (unread.length > 0 && opts.whole !== true) {
+  // A list that holds every row before the answer settles it; the rest are read from the store.
+  const placeOf = (m: M): string | undefined =>
+    idOfValue((m as { sessionId?: unknown }).sessionId) ?? opts.sessionId;
+  const held = new Map<string | undefined, Map<number, number>>();
+  if (unread.length > 0 && opts.whole !== true)
+    messages.forEach((m, i) => {
+      const seq = seqOf(m);
+      if (seq === undefined) return;
+      const places = held.get(placeOf(m)) ?? new Map<number, number>();
+      held.set(placeOf(m), places.set(seq, i));
+    });
+  const toRead = unread.filter((i) => {
+    if (opts.whole === true) return false;
+    const m = messages[i] as M;
+    const places = held.get(placeOf(m));
+    const at = seqOf(m);
+    if (places === undefined || placeOf(m) === undefined || at === undefined)
+      return true;
+    let isBuilt = false;
+    for (let seq = 1; seq < at; seq += 1) {
+      const before = places.get(seq);
+      if (before === undefined) return true;
+      isBuilt ||=
+        answerVerdict[before] !== null && !ofAnother(messages[before] as M);
+    }
+    if (isBuilt) answerVerdict[i] = ANSWER_UNCONFIRMED;
+    return false;
+  });
+  if (toRead.length > 0) {
     const built = await builtOnHidden(
       appConfig,
       viewer,
-      unread.map((i) => messages[i] as M),
+      toRead.map((i) => messages[i] as M),
       ownerOf as (message: ViewerMessage) => string | undefined,
       opts as RedactOptions<ViewerMessage>,
     );
-    unread.forEach((i) => {
+    toRead.forEach((i) => {
       if (built.has(messages[i] as M)) answerVerdict[i] = ANSWER_UNCONFIRMED;
     });
   }
@@ -1673,7 +1701,7 @@ export type RowsBefore = (
 
 /** The person a row says sent it or asked for it; undefined when it names nobody (the chat owner's). */
 const actorNamedBy = (m: ViewerMessage): string | undefined =>
-  idOfValue(m.senderId) ?? rowAuthorOf(m as ReaderRow, undefined);
+  idOfValue(m.senderId) ?? rowAuthorOf(m, undefined);
 
 /** Rows read per step, and steps allowed, when an answer's chat is read back to its start (`builtOnHidden`). */
 const CHAT_READ_ROWS = 500;
@@ -2272,6 +2300,12 @@ const NAMES_RECORDS = /^(knowledgegraph|retrieval)_|fetch_full_record/;
 const RECORD_ID_TEXT =
   /\brecord[ _]?ids?["']?\s*[:=]\s*\[?\s*["']?([A-Za-z0-9_-]{8,128})/gi;
 
+/** The tool a stored step names; empty when it names none. */
+const toolNameOf = (part: object): string => {
+  const { toolName } = part as { toolName?: unknown };
+  return typeof toolName === 'string' ? toolName : '';
+};
+
 /** The records an answer's search and read steps name: what each asked for, and what its stored result lists. */
 const recordsInSteps = (parts: readonly unknown[] | undefined): string[] =>
   (parts ?? []).flatMap((entry) => {
@@ -2284,7 +2318,7 @@ const recordsInSteps = (parts: readonly unknown[] | undefined): string[] =>
       parts?: unknown[];
     };
     const nested = Array.isArray(part.parts) ? recordsInSteps(part.parts) : [];
-    if (!NAMES_RECORDS.test(String(part.toolName ?? ''))) return nested;
+    if (!NAMES_RECORDS.test(toolNameOf(part))) return nested;
     const texts = [part.args, part.resultPreview, part.resultSummary].filter(
       (text): text is string => typeof text === 'string',
     );
@@ -2329,7 +2363,7 @@ export const resultsUnlisted = (row: object): boolean => {
     (m.referenceData ?? []).length > 0 ||
     (m.parts ?? []).some((part) => {
       if (part === null || WORDS.has(String(part.type))) return false;
-      const tool = String((part as { toolName?: unknown }).toolName ?? '');
+      const tool = toolNameOf(part);
       return !OPEN_TOOLS.has(tool) && !tool.includes('ask_user_question');
     })
   );
@@ -2470,7 +2504,7 @@ export const withoutToolResults = <M extends ViewerMessage>(m: M): M => ({
   referenceData: [],
   parts: (m.parts ?? []).map((part) => {
     if (part === null || WORDS.has(String(part.type))) return part;
-    const tool = String((part as { toolName?: unknown }).toolName ?? '');
+    const tool = toolNameOf(part);
     return tool.includes('ask_user_question') ? part : { type: part.type };
   }),
 });
@@ -2566,8 +2600,7 @@ export const sourcesGivenBy = async (
       [...new Set(bare)],
       viewer.orgId,
     );
-    for (const doc of docs)
-      if (doc._id) metas.set(doc._id, doc.metadata as CitedMeta | undefined);
+    for (const doc of docs) if (doc._id) metas.set(doc._id, doc.metadata);
   }
   const brought = broughtByAsker(rows);
   const isTold = new Set(answers);
@@ -2712,11 +2745,11 @@ export const namesAllItRead = (row: object): boolean => {
   }
   if (m.copied === true || m.messageType === 'error' || m.status === 'stopped')
     return false;
-  return ((m.parts ?? []) as Array<PartEntry | null>).every((part) => {
+  return (m.parts ?? []).every((part) => {
     if (part === null) return true;
     if (WORDS.has(String(part.type))) return true;
     if (part.type !== 'tool_call') return false;
-    const tool = String((part as { toolName?: unknown }).toolName ?? '');
+    const tool = toolNameOf(part);
     return OPEN_TOOLS.has(tool) || (saysRead && RECORD_TOOLS.has(tool));
   });
 };
@@ -2799,7 +2832,7 @@ export const readAsAgentBy = (
   m: ViewerMessage,
   brought: ReadonlySet<string>,
 ): ReadonlySet<string> | undefined => {
-  const byLabel = readAsServiceAgent(m as ReaderRow);
+  const byLabel = readAsServiceAgent(m);
   if (byLabel !== undefined) return byLabel;
   const stored = (m as { sourcesRead?: { asAgent?: unknown } | null })
     .sourcesRead;

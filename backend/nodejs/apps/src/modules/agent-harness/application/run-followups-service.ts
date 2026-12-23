@@ -69,7 +69,7 @@ export class RunFollowupsService {
     const stored = run.followups ?? [];
     const settled = run.status === 'failed' || run.status === 'cancelled';
     if (stored.length > 0 || settled || waitMs <= 0) return stored;
-    return new FollowupsWait(
+    const found = await new FollowupsWait(
       this.deps,
       this.timers,
       this.logger,
@@ -78,6 +78,12 @@ export class RunFollowupsService {
       Math.min(waitMs, MAX_FOLLOWUPS_WAIT_MS),
       signal,
     ).result;
+    if (found.length === 0 || this.deps.ownRuns === undefined) return found;
+    // Asked again after the wait: the run may have ended meanwhile, and its answer be hidden.
+    const now = await this.deps.executions
+      .get(run.orgId, runId)
+      .catch(() => null);
+    return now === null || (await this.deps.ownRuns.hidden(now)) ? [] : found;
   }
 }
 

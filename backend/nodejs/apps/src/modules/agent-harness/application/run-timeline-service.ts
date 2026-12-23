@@ -304,15 +304,17 @@ export class RunTimelineService {
       runId: run.runId,
       parentRunId: run.parent?.runId ?? null,
       status: run.status,
-      parts: (
-        records.parts(
-          withSteps(buildParts(timeline), timeline),
-        ) as MessagePart[]
-      ).map((part) =>
-        typeof part['toolCallId'] === 'string'
-          ? records.tool(part as MessagePart & { toolCallId: string })
-          : part,
-      ),
+      parts: hidden
+        ? []
+        : (
+            records.parts(
+              withSteps(buildParts(timeline), timeline),
+            ) as MessagePart[]
+          ).map((part) =>
+            typeof part['toolCallId'] === 'string'
+              ? records.tool(part as MessagePart & { toolCallId: string })
+              : part,
+          ),
       engine: timeline.engine,
       approvals: timeline.approvals.map(
         ({ afterTurns: _a, seq: _s, ...approval }) => approval,
