@@ -803,7 +803,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 group = await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, drive_id)
                 exists = await self._shared_drive_exists(drive_id) if group is not None else False
                 if exists is False:
-                    self.logger.info(f"Shared drive {drive_id} is gone or not this Workspace's; folder {folder_id} is dropped")
+                    self.logger.debug(f"Shared drive {drive_id} is gone or not this Workspace's; folder {folder_id} is dropped")
                     continue
                 if exists is None:  # unknown this run: kept, and its members are not read
                     if state.get("stripped"):  # grants to give back are waiting on it

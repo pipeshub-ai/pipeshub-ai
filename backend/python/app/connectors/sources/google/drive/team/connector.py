@@ -4988,7 +4988,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 self._sync_ledger.note_incomplete()
                 return
 
-            self.logger.info(f"📋 Start page token: {start_page_token[:20]}...")
+            self.logger.debug(f"📋 Start page token: {start_page_token[:20]}...")
 
             # Fetch all files with pagination using files_list
             current_page_token = None

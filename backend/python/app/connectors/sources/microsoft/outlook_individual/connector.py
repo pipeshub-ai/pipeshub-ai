@@ -829,7 +829,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             try:
                 thread_edges_created = await self._create_all_thread_edges_for_user(org_id, user, all_mail_records)
                 if thread_edges_created > 0:
-                    self.logger.info(f"Created {thread_edges_created} thread edges for user {user.email}")
+                    self.logger.debug(f"Created {thread_edges_created} thread edges for user {user.email}")
             except Exception as e:
                 log_skipped_part(self.logger, e, f"Error creating thread edges for user {user.email}: {e}")
 
@@ -1123,7 +1123,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
 
                 page_num += 1
 
-            self.logger.info(f"Retrieved {len(top_level_folders)} top-level folders across {page_num} page(s)")
+            self.logger.debug(f"Retrieved {len(top_level_folders)} top-level folders across {page_num} page(s)")
 
             # Deleted Items, with the folders deleted in Outlook under it, is synced only when
             # the IN filter selects it. Dropped before the walk, so its subtree is never read.
@@ -1147,12 +1147,12 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
 
             total_nested = len(all_folders) - len(top_level_folders)
             if total_nested > 0:
-                self.logger.info(
+                self.logger.debug(
                     f"Total: {len(top_level_folders)} top-level + "
                     f"{total_nested} nested = {len(all_folders)} total folders"
                 )
             else:
-                self.logger.info(f"Total: {len(all_folders)} folders (no nested folders found)")
+                self.logger.debug(f"Total: {len(all_folders)} folders (no nested folders found)")
 
             # Build folder parent map for hierarchy traversal
             folder_parent_map = {}
@@ -1177,7 +1177,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                     ]
 
                     nested_count = len(filtered_folders) - len([f for f in filtered_folders if f.id in selected_ids_set])
-                    self.logger.info(
+                    self.logger.debug(
                         f"Including {len(filtered_folders)} folders "
                         f"({len(selected_folder_ids)} selected + {nested_count} nested) "
                         f"out of {len(all_folders)} total"
@@ -1193,7 +1193,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                     ]
 
                     excluded_count = len(all_folders) - len(filtered_folders)
-                    self.logger.info(
+                    self.logger.debug(
                         f"Excluding {excluded_count} folders (selected + descendants), "
                         f"{len(filtered_folders)} remaining out of {len(all_folders)} total"
                     )
@@ -1229,7 +1229,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 raise Exception(f"Failed to read the {name} folder: {response.error}")
         if not folders:
             raise _Refused(f"Failed to get folders page 1: {root_error}")
-        self.logger.info(
+        self.logger.debug(
             "A shared mailbox: no access to its folder list; "
             f"{len(folders)} standard folder(s) open: {', '.join(f.display_name or '?' for f in folders.values())}"
         )
@@ -1361,7 +1361,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 if selected_folder_ids:
                     filter_operator = folders_filter.get_operator()
                     operator_str = filter_operator.value if hasattr(filter_operator, 'value') else str(filter_operator)
-                    self.logger.info(f"Folder filter: {operator_str} with {len(selected_folder_ids)} folders")
+                    self.logger.debug(f"Folder filter: {operator_str} with {len(selected_folder_ids)} folders")
 
             # Get folders for authenticated user with filtering applied
             self._folder_listing_complete, self._folders_maybe_present = True, set()
@@ -1386,7 +1386,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 if record_group:
                     record_groups.append(record_group)
 
-            self.logger.info(f"Syncing {len(record_groups)} folders for user {user.email}")
+            self.logger.debug(f"Syncing {len(record_groups)} folders for user {user.email}")
 
             if record_groups:
                 await self.data_entities_processor.on_new_record_groups(
@@ -2242,7 +2242,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         non_updated_records: list[Record] = []
 
         try:
-            self.logger.info(f"Checking {len(records)} records at source for creator {self.creator_email}")
+            self.logger.debug(f"Checking {len(records)} records at source for creator {self.creator_email}")
 
             org_id = self.data_entities_processor.org_id
 
@@ -2260,7 +2260,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                     log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
-            self.logger.info(f"Completed source check: {len(updated_records_with_permissions)} updated, {len(non_updated_records)} unchanged")
+            self.logger.debug(f"Completed source check: {len(updated_records_with_permissions)} updated, {len(non_updated_records)} unchanged")
 
         except Exception as e:
             self.logger.error(f"Error reindexing records: {e}")

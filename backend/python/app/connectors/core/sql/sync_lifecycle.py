@@ -278,7 +278,7 @@ class SqlSyncLifecycleMixin:
                 return {}, {}
         done = {old: renamed[old] for old in moves}
         for old_fqn, new_fqn in sorted(done.items()):
-            self.logger.info(f"Table {old_fqn} is now {new_fqn}; kept its record")
+            self.logger.debug(f"Table {old_fqn} is now {new_fqn}; kept its record")
         return done, moves
 
     async def _finish_interrupted_moves(self, stored: Mapping[str, Any]) -> None:

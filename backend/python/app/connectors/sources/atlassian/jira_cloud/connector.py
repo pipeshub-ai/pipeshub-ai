@@ -3620,7 +3620,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # replaces the stored ACL, which would hide the project from everyone until a later
             # sync succeeds. run_sync keeps the stored ACL and still syncs the project's issues.
             if project_permissions:
-                self.logger.info(f"🔐 Project {project_key}: {len(project_permissions)} permission grants from scheme")
+                self.logger.debug(f"🔐 Project {project_key}: {len(project_permissions)} permission grants from scheme")
 
             return (record_group, project_permissions)
 

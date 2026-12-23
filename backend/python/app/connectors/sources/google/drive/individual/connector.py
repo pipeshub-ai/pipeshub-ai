@@ -1257,7 +1257,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
             self._sync_ledger.note_incomplete()
             return
 
-        self.logger.info(f"📋 Start page token: {start_page_token[:20]}...")
+        self.logger.debug(f"📋 Start page token: {start_page_token[:20]}...")
         self._sync_ledger.note_full_listing()
         failures_before = self._sync_ledger.item_failures
         stored_point = await self.drive_delta_sync_point.read_sync_point(sync_point_key)
