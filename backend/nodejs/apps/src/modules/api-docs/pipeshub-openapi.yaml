@@ -11459,11 +11459,15 @@ components:
 
         `content` is the literal `No record found` when the caller may read
         an indexed record but it has no stored content to return (the graph
-        or the blob store finds none). That is a `200`, not an error status.
-        When the store fails while loading the content (a read error, not an
-        empty answer), the read answers `502` instead. An id that does not
-        exist, a record in the trash, and a record the caller may not read
-        all answer `403`.
+        or the blob store finds none, or the blob store says the mapped
+        document no longer exists). That is a `200`, not an error status.
+        When the store fails while loading the content of a whole-record or
+        budgeted read (a read error, not an empty answer), the read answers
+        `502` instead. A thread read (`mode=thread`) does not: a reply whose
+        content fails to load is left out, and its id is listed in
+        `unreadableRecordIds` of a `200`, so check that list before reading
+        the thread as complete. An id that does not exist, a record in the
+        trash, and a record the caller may not read all answer `403`.
 
         An unbudgeted read returns at most 140,000 characters of `content`. A
         longer record is cut there, the content ends with a marker line, and
@@ -72671,8 +72675,11 @@ paths:
             indexing status. When the record is indexed but has no stored
             content to return, `content` is the literal `No record found`.
             Neither is an error status. When the store fails while loading the
-            content, the read answers `502`. An id that does not exist, or a
-            record the caller may not read, answers `403`.
+            content of a whole-record or budgeted read, the read answers `502`.
+            A thread read (`mode=thread`) instead leaves out each reply whose
+            content fails to load and lists its id in `unreadableRecordIds`,
+            still with a `200`. An id that does not exist, or a record the
+            caller may not read, answers `403`.
           content:
             application/json:
               schema:
