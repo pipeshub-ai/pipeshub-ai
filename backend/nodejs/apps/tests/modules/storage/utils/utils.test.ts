@@ -509,6 +509,45 @@ describe('storage/utils/utils', () => {
         expect(error).to.be.instanceOf(NotFoundError)
       }
     })
+
+    // Only a path that is not there is a missing file (404, which the reader takes as "the document is gone").
+    // Any other failure to open it is the disk failing us: a 500, never a 404.
+    const openFailure = (code: string): unknown => {
+      sinon.stub(fs, 'openSync').throws(Object.assign(new Error(`${code}: /srv/secret/path`), { code }))
+      const doc = { local: { localPath: 'file:///srv/secret/path.pdf' }, documentName: 'doc', extension: '.pdf' } as any
+      try {
+        serveFileFromLocalStorage(doc, {} as any)
+      } catch (error) {
+        return error
+      }
+      return expect.fail('Should have thrown')
+    }
+
+    for (const code of ['ENOENT', 'ENOTDIR']) {
+      it(`a file open that fails with ${code} is a 404 whose cause is the OS code`, () => {
+        const error = openFailure(code) as NotFoundError
+        expect(error).to.be.instanceOf(NotFoundError)
+        expect(error.statusCode).to.equal(404)
+        expect((error as { cause?: unknown }).cause).to.deep.equal({ code })
+      })
+    }
+
+    for (const code of ['EACCES', 'EPERM', 'EMFILE', 'ENFILE', 'EIO', 'ELOOP', 'EBUSY']) {
+      it(`a file open that fails with ${code} is a 500, not a 404, with no path in its message`, () => {
+        const error = openFailure(code) as InternalServerError
+        expect(error).to.be.instanceOf(InternalServerError)
+        expect(error).to.not.be.instanceOf(NotFoundError)
+        expect(error.statusCode).to.equal(500)
+        expect((error as { cause?: unknown }).cause).to.deep.equal({ code })
+        expect(error.message).to.not.contain('/srv/secret')
+      })
+    }
+
+    it('a file open that fails with no OS code is a 500', () => {
+      sinon.stub(fs, 'openSync').throws(new Error('no code'))
+      const doc = { local: { localPath: '/srv/x.pdf' }, documentName: 'doc', extension: '.pdf' } as any
+      expect(() => serveFileFromLocalStorage(doc, {} as any)).to.throw(InternalServerError)
+    })
   })
 
   // -------------------------------------------------------------------------
