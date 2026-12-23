@@ -15,6 +15,15 @@ export interface SourcesRead {
   recordIds: string[];
   /** False when the run read something these ids do not name. */
   complete: boolean;
+  /** The knowledge limit of the token that asked: the run could reach nothing outside it (`madeWithin`). */
+  within?: KnowledgeScope;
+}
+
+/** What a token limited to some sources may reach. */
+export interface KnowledgeScope {
+  apps: string[];
+  recordGroups: string[];
+  records: string[];
 }
 
 /** Ids kept at most; past it the list is incomplete. */
@@ -112,6 +121,21 @@ export function sourcesReadOfRun(
     else out.merge(child);
   }
   return out.result();
+}
+
+const sameIds = (a: unknown, b: readonly string[]): boolean =>
+  Array.isArray(a) &&
+  JSON.stringify([...(a as unknown[])].sort()) === JSON.stringify([...b].sort());
+
+/** Whether the answer that stores `sourcesRead` was asked for with a token limited to exactly `limit`. */
+export function madeWithin(value: unknown, limit: KnowledgeScope): boolean {
+  if (!isObject(value) || !isObject(value.within)) return false;
+  const { apps, recordGroups, records } = value.within;
+  return (
+    sameIds(apps, limit.apps) &&
+    sameIds(recordGroups, limit.recordGroups) &&
+    sameIds(records, limit.records)
+  );
 }
 
 /** A stored or sent `sourcesRead`, checked; undefined when absent or malformed (the caller decides what that means). */
