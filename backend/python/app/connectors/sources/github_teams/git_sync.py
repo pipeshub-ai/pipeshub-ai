@@ -1251,6 +1251,7 @@ class GitSync:
             ok = await r._process_records([build(k) for k in now]) and ok
         n_need, n_known, known_bytes = index.held_stats()
         if n_need == 0:
+            self._stalled_syncs.pop(key, None)  # a sync with no stall ends the run, as in _git_content
             return ok
         if n_need > n_known and await self._size_walk_pays(n_need - n_known, self._top_folders.get(key, 1)):
             await self._size_walk(repo, head_sha, index, run, watchdog)
@@ -1263,6 +1264,7 @@ class GitSync:
                 await self._gate(run, watchdog)
                 ok = await r._process_records(self._held_records(build, batch)) and ok
             await self._owed(repo, key, n_need, persisted=True)
+            self._stalled_syncs.pop(key, None)
             return ok
         return await self._git_content(repo, head_sha, key, index, run, watchdog, code_on=code_on, tests_on=tests_on) and ok
 

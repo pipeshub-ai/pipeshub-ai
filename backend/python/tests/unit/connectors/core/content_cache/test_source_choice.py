@@ -591,6 +591,17 @@ def test_small_finished_chunks_teach_latency_not_a_per_want_wait() -> None:
     assert grown <= 4 * SLACK * 12.5, grown
 
 
+def test_a_small_chunk_slower_than_the_listing_teaches_no_per_want_wait() -> None:
+    """A 1-want chunk that starts 0.14 s after the listing did is round-trip jitter: priced per want it would give a silent
+    9,333-want chunk about 2,600 s a kill instead of the floor."""
+    rates = ObservedRates()
+    observe_fetch(rates, chunk_fetch(kind="listing", first_progress_s=0.06, elapsed_s=0.5, units=500, bytes_received=20_000))
+    for first in (0.20, 0.35, 0.11):
+        observe_fetch(rates, chunk_fetch(first_progress_s=first, elapsed_s=first + 0.1, units=1))
+    assert "first_byte_per_want_s" not in rates.to_dict()
+    assert first_byte_limit_s(rates, 9_333, kind="chunk") == pytest.approx(SLACK * 12.5)
+
+
 def test_rates_saved_before_the_per_want_key_price_listings_as_before_and_chunks_at_the_prior() -> None:
     rates = ObservedRates.from_dict({"connect_s": [0.4], "first_byte_per_unit_s": [1e-5]})
     assert first_byte_limit_s(rates, 97_000) == pytest.approx(SLACK * (0.4 + 97_000 * 1e-5))

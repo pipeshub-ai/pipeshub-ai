@@ -509,6 +509,30 @@ async def test_a_sync_whose_chunks_stalled_is_recovered_by_git_at_the_next_sync_
     assert not repos.git._stalled_syncs
 
 
+async def test_a_full_sync_that_reads_per_file_or_holds_nothing_ends_the_stall_streak(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stalls must be consecutive to switch a repository to per-file reads: a full sync that chose the API, or had no held
+    file to fetch, did not stall."""
+    repos, _ = rig.repos()
+    g = repos.git
+    key = g.key_of(rig.source.repo().id)
+
+    async def api(*_a: object, **_k: object) -> str:
+        return "api"
+
+    monkeypatch.setattr(g, "_choose", api)
+    g._stalled_syncs[key] = git_sync.STALLED_SYNCS_TO_REST - 1
+    assert await repos._full_sync(rig.source.repo(), rig.source.head()) is True
+    assert g.stats.source == "api" and key not in g._stalled_syncs
+    from app.connectors.core.base.content_cache.repo_index import RepoIndex
+
+    monkeypatch.setattr(RepoIndex, "held_stats", lambda _self: (0, 0, 0))
+    g._stalled_syncs[key] = git_sync.STALLED_SYNCS_TO_REST - 1
+    assert await repos._full_sync(rig.source.repo(), rig.source.head()) is True
+    assert key not in g._stalled_syncs, "a sync with nothing held kept the streak"
+
+
 async def test_a_silent_delta_fetch_leaves_the_next_plan_at_its_own_price(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
     """The delta path defers a stalled chunk too (REST reads its files at index time); its kills must not leave the next full
     sync's chunks starting at four times their price."""

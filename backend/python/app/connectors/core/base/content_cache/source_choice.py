@@ -246,6 +246,9 @@ SLACK = 2.0  # a host a little slower than anything observed is alive: the limit
 # A chunk's server builds its pack (delta compression) before the first byte, in time proportional to its wants: measured live,
 # 3.84 s for 9,333 wants and 8.72 s for 21,284 (0.41 ms each). A prior like the others; the account's own p90 replaces it when slower.
 PRIOR_FIRST_BYTE_PER_WANT_S = 0.5e-3
+# The fewest wants whose first byte prices a want: at the prior that is 0.5 s of pack build, above round-trip jitter. A smaller
+# chunk's first byte is latency, and divided by a handful of wants it would price every later chunk.
+MIN_WANTS_TO_PRICE = 1_000
 
 
 def first_byte_limit_s(
@@ -345,9 +348,8 @@ def observe_fetch(observed: ObservedRates, fetch: FetchObservation) -> None:
     if fetch.first_progress_s is not None:
         fastest = observed.estimate("connect_s", fetch.first_progress_s, 0.0)
         observed.observe("connect_s", fetch.first_progress_s)
-        if fetch.units > 0:
-            # the wait beyond the fastest first byte seen before (a full sync's listing, so a first chunk teaches its pack build):
-            # a small chunk's first byte is latency, and divided by a handful of wants it would price every later chunk
+        if fetch.units >= (MIN_WANTS_TO_PRICE if fetch.kind == "chunk" else 1):
+            # the wait beyond the fastest first byte seen before (a full sync's listing, so a first chunk teaches its pack build)
             per_unit = max(0.0, fetch.first_progress_s - fastest) / fetch.units
             observed.observe("first_byte_per_want_s" if fetch.kind == "chunk" else "first_byte_per_unit_s", per_unit)
         if fetch.kind == "chunk":
