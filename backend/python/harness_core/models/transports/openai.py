@@ -13,7 +13,6 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any, override
 
-
 # Private SDK symbol, imported deliberately rather than reimplemented: SSE
 # framing is fiddly (multi-line data, chunk boundaries) and the SDK's decoder is
 # the tested one. test_openai_responses.py pins it, so an SDK upgrade that moves
