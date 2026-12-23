@@ -97,11 +97,16 @@ async def test_a_key_given_twice_raises_and_writes_nothing(pg_provider, pg_db, o
 
 async def test_a_value_postgresql_cannot_store_is_refused_and_the_rest_written(pg_provider, pg_db, org, org_ctx) -> None:
     bad = [{"_key": "nan", "name": "Docs", "score": float("nan")}, {"_key": "inf", "name": "Docs", "deep": [{"score": float("-inf")}]},
-           {"_key": "nul", "name": "Docs", "deep": {"list": ["ok", "a\x00b"]}}, {"_key": "nulkey", "name": "Docs", "deep": {"a\x00": 1}}]
+           {"_key": "nul", "name": "Docs", "deep": {"list": ["ok", "a\x00b"]}}, {"_key": "nulkey", "name": "Docs", "deep": {"a\x00": 1}},
+           {"_key": "lone", "name": "Docs", "deep": ["\ud800"]}, {"_key": "lonekey", "name": "Docs", "deep": {"\udfff": 1}}]
     with org_ctx(org):
-        refused = await pg_provider.import_nodes([{"_key": "a1", "name": "Docs", "path": "C:\\u0000"}, *bad, {"_key": "a2", "name": "Docs"}], "apps")
-        assert [(r.key, r.reason) for r in refused] == [(d["_key"], "a value PostgreSQL cannot store (NaN, Infinity or U+0000)") for d in bad]
-        assert (await _stored(pg_db, org, "apps", "a1"))["path"] == "C:\\u0000"      # the text backslash-u-0000 is not U+0000
+        refused = await pg_provider.import_nodes(
+            [{"_key": "a1", "name": "Docs", "path": "C:\\u0000", "emoji": "\U0001F600 \\ud800"}, *bad, {"_key": "a2", "name": "Docs"}], "apps")
+        assert [(r.key, r.reason) for r in refused] == [
+            (d["_key"], "a value PostgreSQL cannot store (NaN, Infinity, U+0000 or an unpaired surrogate)") for d in bad]
+        a1 = await _stored(pg_db, org, "apps", "a1")
+        assert a1["path"] == "C:\\u0000"      # the text backslash-u-0000 is not U+0000
+        assert a1["emoji"] == "\U0001F600 \\ud800"      # a supplementary character and the text backslash-u-d800 are kept
         assert await _stored(pg_db, org, "apps", "a2") is not None
         assert [await _stored(pg_db, org, "apps", d["_key"]) for d in bad] == [None] * len(bad)
 
