@@ -686,6 +686,30 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(state()).to.deep.equal({ users: { [OWNER_ID]: 'OWNER', [added.id]: 'READER' }, teams: [] });
     });
 
+    it('takes back a raised role from a person removed meanwhile, and leaves it when the project cannot be read', async () => {
+      const raised = userMember('editor');
+      const start = () => {
+        users.set(raised.id, 'READER');
+        stored = project({ members: [raised.member] });
+      };
+
+      start();
+      after = {
+        method: HttpMethod.POST,
+        run: () => { (Project.findOne as unknown as sinon.SinonStub).onCall(1).rejects(new Error('store down')); stored = project(); },
+      };
+      await expectRejection(sync(), ServiceUnavailableError);
+      expect(users.has(raised.id), 'read again: no longer a member').to.equal(false);
+
+      start();
+      after = {
+        method: HttpMethod.POST,
+        run: () => { (Project.findOne as unknown as sinon.SinonStub).rejects(new Error('store down')); },
+      };
+      await expectRejection(sync(), ServiceUnavailableError);
+      expect(users.has(raised.id), 'not readable: had access before').to.equal(true);
+    });
+
     it('stops after a bounded number of passes when the access keeps changing', async () => {
       users.set('outsider', 'READER');
       const again = () => {
