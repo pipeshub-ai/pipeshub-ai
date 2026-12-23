@@ -73,6 +73,7 @@ const api = vi.hoisted(() => ({
     loadFolderData: vi.fn(),
     getAllRootItems: vi.fn(),
     getNodeChildren: vi.fn(),
+    searchNodes: vi.fn(),
   },
   kb: {
     getUploadLimits: vi.fn(),
@@ -430,6 +431,7 @@ function engineeringContents(items = [DESIGNS, SPEC, NOTES]) {
 }
 
 function withCollections(list = [ENGINEERING, SALES]) {
+  api.hub.searchNodes.mockResolvedValue(hubResponse([]));
   api.hub.getNavigationNodes.mockResolvedValue(hubResponse(list));
 }
 
@@ -983,6 +985,26 @@ describe('Knowledge base page — inside a collection', () => {
 });
 
 describe('Knowledge base page — find in Collections', () => {
+  it('lists the collections of that name in front of what is in them, and counts them', async () => {
+    const SALES_DECK = hubNode({ id: 'rec-deck', name: 'sales-deck.pdf', nodeType: 'record', parentId: 'kb-eng' });
+    withCollections();
+    openAt('/knowledge-base');
+    await screen.findByRole('row', { name: 'Engineering' });
+    api.hub.getNavigationNodes.mockResolvedValue(hubResponse([SALES_DECK]));
+    api.hub.searchNodes.mockResolvedValue(hubResponse([SALES]));
+
+    fireEvent.click(screen.getByRole('button', { name: /Find/ }));
+    typeInto(screen.getByPlaceholderText('eg: Sales Docs'), 'sales');
+
+    await screen.findByRole('row', { name: 'sales-deck.pdf' });
+    expect(screen.getAllByRole('row').map((r) => r.getAttribute('aria-label')).filter(Boolean)).toEqual(['Sales', 'sales-deck.pdf']);
+    // The server searches every collection, not only the ones a page of the sidebar has loaded.
+    expect(api.hub.searchNodes).toHaveBeenCalledWith(
+      expect.objectContaining({ q: 'sales', origins: 'COLLECTION', flattened: false }),
+    );
+    expect(useKnowledgeBaseStore.getState().collectionsPagination.totalItems).toBe(2);
+  });
+
   it('keeps the search box while a new word is typed after a search without results', async () => {
     api.hub.getNavigationNodes.mockImplementation(async (params: { q?: string }) => hubResponse(params?.q ? [] : [ENGINEERING, SALES]));
     openAt('/knowledge-base');
