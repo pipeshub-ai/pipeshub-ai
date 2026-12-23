@@ -222,7 +222,9 @@ describe('chat share adapter', () => {
     expect(createChatShareAdapter('conv-1', { agentId: 'agent-1' }).notice).toBeTruthy();
   });
 
-  it('has no notice for a plain chat', () => {
-    expect(createChatShareAdapter('conv-1').notice).toBeUndefined();
+  it('tells the owner of a plain chat that an answer shows only to people who can open its sources', () => {
+    const { notice } = createChatShareAdapter('conv-1');
+    expect(notice).toBeTruthy();
+    expect(notice).not.toBe(createChatShareAdapter('conv-1', { agentId: 'agent-1' }).notice);
   });
 });

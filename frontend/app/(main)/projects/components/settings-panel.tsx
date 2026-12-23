@@ -4,10 +4,12 @@ import React, { useId, useMemo, useState } from 'react';
 import { Box, Flex, IconButton, Text, TextArea, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { formatFileSize } from '@/app/components/file-preview/utils';
 import type { AppliedFilters } from '@/chat/types';
 import type { ProjectDetail, ProjectKnowledgeScope } from '@/chat/project-types';
+import { useUserStore } from '@/lib/store/user-store';
 import { CharCount, PROJECT_INSTRUCTIONS_MAX } from '@/chat/sidebar/dialogs/project-form-fields';
 import { ConnectorsCard } from './connectors-card';
 import { CollectionsCard } from './collections-card';
@@ -125,8 +127,10 @@ function SetupRow({
           )}
         </Flex>
       </Flex>
-      {expandable && (!lazy || hasExpanded) && (
-        <Box style={{ display: expanded ? 'block' : 'none', paddingBottom: 'var(--space-3)' }}>{children}</Box>
+      {expandable && (
+        <Fold open={expanded} keepMounted={!lazy || hasExpanded}>
+          <Box style={{ paddingBottom: 'var(--space-3)' }}>{children}</Box>
+        </Fold>
       )}
     </Box>
   );
@@ -234,6 +238,11 @@ export function ProjectSettingsPanel({
 }: ProjectSettingsPanelProps) {
   const { t } = useTranslation();
   const instructionsFieldId = useId();
+  const myUserId = useUserStore((s) => s.profile?.userId);
+  const isDirectEditor =
+    isOwner ||
+    !myUserId ||
+    project.members.some((m) => m.principalType === 'user' && m.principalId === myUserId && m.role === 'editor');
 
   // `FilesCard` stays mounted regardless of `expandedSection` (see `SetupRow`)
   // so this keeps reporting a live count/size for the collapsed-row status text.
@@ -296,12 +305,12 @@ export function ProjectSettingsPanel({
               <Tooltip content={t('chat.projects.workspace.editInstructions')}>
                 <IconButton
                   size="1"
-                  variant="soft"
-                  radius="large"
+                  variant="ghost"
+                  color="gray"
                   aria-label={t('chat.projects.workspace.editInstructions')}
                   onClick={onStartEditInstructions}
                 >
-                  <MaterialIcon name="edit" size={14} color="var(--accent-11)" />
+                  <MaterialIcon name="edit" size={16} color="var(--gray-11)" />
                 </IconButton>
               </Tooltip>
             ) : undefined
@@ -328,7 +337,7 @@ export function ProjectSettingsPanel({
                 <Flex gap="2">
                 <LoadingButton
                   size="1"
-                  variant="soft"
+                  variant="outline"
                   color="gray"
                   onClick={onCancelEditInstructions}
                   disabled={isSavingInstructions}
@@ -386,6 +395,7 @@ export function ProjectSettingsPanel({
             projectId={project._id}
             linkedKnowledgeBaseId={project.linkedKnowledgeBaseId}
             canEdit={canEdit}
+            isDirectEditor={isDirectEditor}
             onKbCreated={onKbCreated}
             onSummaryChange={setFileSummary}
           />

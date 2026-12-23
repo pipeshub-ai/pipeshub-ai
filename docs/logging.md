@@ -1103,8 +1103,8 @@ access line has `client_ip` and the same `request_id`.
 | `auth.sign_in` | `success`, `partial` (a step passed, more required), `failure` | `unknown_user`, `bad_password`, `no_password`, `bad_otp`, `no_otp`, `otp_expired`, `otp_already_used`, `locked`, `account_disabled`, `service_account`, `account_changed`, `method_not_allowed`, `captcha_failed`, `no_session`, `session_expired`, `sso_token_invalid`, `sso_token_expired`, `sso_wrong_tenant`, `sso_no_email`, `sso_email_mismatch`, `no_account`, `account_removed` | yes |
 | `auth.account.lock` | `success`, `reason=too_many_attempts` | | `password`, `otp` |
 | `auth.account.unlock` | `success`, `reason=block_expired` or `admin`; `target` = the account | | |
-| `auth.otp.send` | `success`, `failure` | `unknown_user`, `locked` | `otp` |
-| `auth.password_reset.request` | `success`, `failure` | `unknown_user`, `captcha_failed` | |
+| `auth.otp.send` | `success`, `failure` | `unknown_user`, `locked`, `account_disabled` | `otp` |
+| `auth.password_reset.request` | `success`, `failure` | `unknown_user`, `captcha_failed`, `account_disabled` | |
 | `auth.password_setup.request` | `success` | | |
 | `auth.password_reset.complete` | `success`, `failure` | `no_token`, `token_invalid`, `token_expired`, `link_used`, `locked`, `unknown_user` | |
 | `auth.password.change` | `success`, `failure` | `bad_current_password`, `captcha_failed`, `locked` | |

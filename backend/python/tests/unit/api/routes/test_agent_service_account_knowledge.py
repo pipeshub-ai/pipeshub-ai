@@ -46,6 +46,11 @@ def _knowledge(*ids: str) -> list[dict]:
     return [{"connectorId": i} for i in ids]
 
 
+def _bobs_collection(graph: InMemoryGraph) -> None:
+    graph.add_node("apps", {"_key": "kb-bob", "name": "Private plans", "type": "KB", "scope": "team", "orgId": "org-1",
+                            "createdBy": "u-bob"})
+
+
 def _attach(graph: InMemoryGraph, agent: str, *ids: str) -> None:
     for i in ids:
         graph.add_node("agentKnowledge", {"_key": f"k-{agent}-{i}", "connectorId": i})
@@ -127,6 +132,43 @@ class TestKnowledgeMustExist:
         assert response.status_code == 400
         assert "Knowledge source(s) not found: drive-org2" in response.json()["detail"]
         assert not graph.calls_to("begin_transaction")
+
+    @pytest.mark.parametrize("source", ["kb-bob", "drive-bob"])
+    def test_create_refuses_a_source_the_caller_cannot_open_in_the_same_words(self, client, graph, source) -> None:
+        # The agent would show its name to someone who cannot open it.
+        _bobs_collection(graph)
+        response = client.post("/api/v1/agent/create", headers=as_user("alice"), json={
+            "name": "Mine", "knowledge": _knowledge("drive-alice", source),
+        })
+        assert response.status_code == 400
+        detail = response.json()["detail"]
+        assert f"Knowledge source(s) not found: {source}." in detail
+        assert "name" not in detail
+        assert not graph.calls_to("begin_transaction")
+
+    def test_create_accepts_a_collection_shared_with_the_caller(self, client, graph) -> None:
+        _bobs_collection(graph)
+        graph.add_edge("permission", {"_from": "users/k-alice", "_to": "apps/kb-bob", "type": "USER", "role": "READER"})
+        response = client.post("/api/v1/agent/create", headers=as_user("alice"), json={
+            "name": "Mine", "knowledge": _knowledge("kb-bob"),
+        })
+        assert response.status_code == 200, response.json()
+
+    @pytest.mark.parametrize("agent", ["private", "sa-bound"])
+    def test_an_editor_keeps_a_source_they_cannot_open_and_cannot_add_one(self, client, graph, agent) -> None:
+        _bobs_collection(graph)
+        graph.add_node("apps", {"_key": "kb-bob-2", "name": "Second", "type": "KB", "scope": "team", "orgId": "org-1",
+                                "createdBy": "u-bob"})
+        _attach(graph, agent, "kb-bob")
+        kept = client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json={
+            "name": "Renamed", "knowledge": _knowledge("kb-bob"),
+        })
+        assert kept.status_code == 200, kept.json()
+        added = client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json={
+            "knowledge": _knowledge("kb-bob", "kb-bob-2"),
+        })
+        assert added.status_code == 400
+        assert "Knowledge source(s) not found: kb-bob-2." in added.json()["detail"]
 
     def test_create_accepts_the_callers_own_sources(self, client) -> None:
         response = client.post("/api/v1/agent/create", headers=as_user("alice"), json={

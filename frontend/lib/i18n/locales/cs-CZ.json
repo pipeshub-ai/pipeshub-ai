@@ -589,7 +589,7 @@
     "authors": "Autoři",
     "authorYou": "{{name}} (vy)",
     "authorUnlisted": "Osoba mimo tento seznam",
-    "authorsMinChars": "Zadejte alespoň 2 písmena pro hledání lidí.",
+    "authorsMinChars": "Zadejte alespoň 3 písmena pro hledání lidí.",
     "authorsNone": "Žádný autor neodpovídá. Zadejte více ze jména.",
     "authorsError": "Lidi se nepodařilo načíst. Zkuste to znovu.",
     "authorsLimit": "Filtrovat můžete nejvýše podle {{max}} autorů. Použije se jen prvních {{max}}.",
@@ -685,10 +685,13 @@
     "bulkDeleteConfirm_few": "Smazat {{count}} položky",
     "bulkDeleteConfirm_many": "Smazat {{count}} položky",
     "bulkDeleteConfirm_other": "Smazat {{count}} položek",
-    "replaceFileSupports": "Podporováno: pouze {{fileType}}",
+    "replaceFileLimits": "Pouze soubory .{{extension}}, max. {{maxMb}} MB",
+    "currentFile": "Aktuální soubor",
+    "newFile": "Nový soubor",
     "folderDetails": "Podrobnosti složky"
   },
   "table": {
+    "clearSelection": "Zrušit výběr",
     "fileName": "Název souboru",
     "resizeColumn": "Změnit šířku sloupce {{column}}",
     "name": "Název",
@@ -777,7 +780,6 @@
     "language": "Jazyk",
     "english": "Angličtina",
     "german": "Němčina",
-    "rotateLandscape": "Pro nejlepší zážitek otočte zařízení",
     "errorOccurred": "Došlo k chybě. Zkuste to prosím znovu.",
     "beta": {
       "label": "Beta",
@@ -826,7 +828,8 @@
     "discard": "Zahodit",
     "showDetails": "Zobrazit podrobnosti",
     "clearAll": "Vymazat vše",
-    "discardChanges": "Zahodit změny"
+    "discardChanges": "Zahodit změny",
+    "loadFailed": "Obsah se nepodařilo načíst"
   },
   "units": {
     "bytes": "bajtů",
@@ -1101,7 +1104,8 @@
     "askAboutPaste": "Zeptejte se na vložený obsah...",
     "hints": {
       "sources": "Napište @ a prohledejte kolekci nebo aplikaci",
-      "commands": "Napište / a zobrazte příkazy"
+      "commands": "Napište / a zobrazte příkazy",
+      "sourcesAndCommands": "Napište @ a prohledejte kolekci nebo aplikaci, nebo / a zobrazte příkazy"
     },
     "quick": "Rychlý",
     "listening": "Poslouchám...",
@@ -1273,6 +1277,7 @@
     "agentNameLoading": "Načítání…",
     "sharedAgentChat": "Sdílený chat s agentem",
     "sharedAgentChatNotice": "Lidé, se kterými tento chat sdílíte, ho mohou číst, ale agenta neotevřou, pokud s nimi nesdílíte i agenta.",
+    "sharedChatNotice": "Lidé uvidí odpověď, jen pokud mohou otevřít všechny zdroje, které použila.",
     "moreAgents": "Další agenti",
     "agentHeaderMenuAria": "Možnosti agenta",
     "agentMenuNewChat": "Nový chat",
@@ -1285,7 +1290,7 @@
     "deleteAgent": "Smazat agenta",
     "deleteAgentConfirm": "Smazat tohoto agenta?",
     "deleteAgentDescription": "Agent s názvem",
-    "deleteAgentWarning": "bude trvale odstraněn z Pipeshub. Chaty, které ho používají, nemusí nadále fungovat podle očekávání.",
+    "deleteAgentWarning": "bude trvale odstraněn z PipesHub. Smažou se i všechny chaty s ním, také chaty ostatních lidí.",
     "failedToDeleteAgent": "Nepodařilo se smazat agenta",
     "rename": "Přejmenovat",
     "archive": "Archivovat",
@@ -1615,6 +1620,7 @@
         "noDescription": "Bez popisu",
         "filesTitle": "Soubory",
         "filesSubtitle": "Soubory zde se prohledávají pouze v rámci tohoto projektu.",
+        "filesTeamEditorOnly": "Úpravy máte povolené přes tým, soubory proto můžete jen číst. Chcete-li je přidávat nebo odebírat, požádejte vlastníka projektu, aby vás přidal přímo jako editora.",
         "uploadFiles": "Nahrát soubory",
         "uploading": "Nahrávání…",
         "noFiles": "Zatím žádné soubory",
@@ -2439,7 +2445,7 @@
       "setCount_few": "{{count}} nastaveny",
       "setCount_many": "{{count}} nastaveno",
       "setCount_other": "{{count}} nastaveno",
-      "peopleMinChars": "Zadejte alespoň 2 písmena pro hledání lidí.",
+      "peopleMinChars": "Zadejte alespoň 3 písmena pro hledání lidí.",
       "peopleNone": "Nikdo neodpovídá. Zadejte víc z jména.",
       "peopleTypeMore": "Nikdo neodpovídá. Zadejte aspoň 3 písmena pro hledání části jména.",
       "peopleError": "Osoby se nepodařilo načíst.",
@@ -2496,7 +2502,8 @@
       "remove": "Odebrat nástroje vybrané z {{name}}",
       "unknown": "Nástroje"
     },
-    "copyFailed": "Kopírování se nezdařilo. Vyberte text a zkopírujte ho ručně."
+    "copyFailed": "Kopírování se nezdařilo. Vyberte text a zkopírujte ho ručně.",
+    "shareChat": "Sdílet chat"
   },
   "workspaceMenu": {
     "appearance": "Vzhled",
@@ -2563,14 +2570,14 @@
         "reactivate": "Znovu aktivovat",
         "deactivateTitle": "Deaktivovat uživatele {{name}}?",
         "deactivateStopsWork": "Nebude se moct přihlásit a veškerá práce, kterou pro něj agent právě dělá, se hned zastaví.",
-        "deactivatePausesSchedules": "Jeho plány a spouštěče se pozastaví.",
+        "deactivatePausesSchedules": "Jeho plány a spouštěče se pozastaví a jeho osobní konektory se vypnou.",
         "deactivateRevokesTokens": "Jeho přístupové tokeny se zneplatní. Jeho chaty a soubory zůstanou zachovány.",
         "deactivateButton": "Deaktivovat",
         "deactivateSuccess": "Uživatel deaktivován",
         "deactivateSuccessDescription": "{{name}} se už nemůže přihlásit a jeho práce byla zastavena",
         "deactivateError": "Uživatele se nepodařilo deaktivovat",
         "reactivateTitle": "Znovu aktivovat uživatele {{name}}?",
-        "reactivateNothingRestarts": "Bude se moct znovu přihlásit. Nic z toho, co se zastavilo, se znovu nespustí: jeho plány zůstanou pozastavené, dokud je sám neobnoví.",
+        "reactivateNothingRestarts": "Bude se moct znovu přihlásit. Nic z toho, co se zastavilo, se znovu nespustí: jeho plány zůstanou pozastavené a jeho osobní konektory vypnuté, dokud je sám znovu nezapne.",
         "reactivateNewTokens": "Bude si muset vytvořit nové přístupové tokeny.",
         "reactivateButton": "Znovu aktivovat",
         "reactivateSuccess": "Uživatel znovu aktivován",
@@ -2611,13 +2618,12 @@
         "name": "Jméno",
         "email": "E-mail",
         "role": "Role",
-        "companyDesignation": "Pozice ve společnosti",
         "groupsCount": "Počet skupin, jichž je členem",
-        "teamsCount": "Počet týmů, jichž je členem",
         "status": "Stav",
         "lastActive": "Naposledy aktivní",
         "dateJoined": "Datum připojení",
-        "invitedBy": "Pozval(a)"
+        "notFound": "Tuto osobu se nepodařilo najít",
+        "notFoundDescription": "Mohla být odebrána. Jinou osobu vyhledejte v seznamu."
       },
       "roles": {
         "admin": "Správce",
@@ -2733,7 +2739,17 @@
         "andMore_one": "a {{count}} další",
         "andMore_few": "a {{count}} další",
         "andMore_many": "a {{count}} dalšího",
-        "andMore_other": "a {{count}} dalších"
+        "andMore_other": "a {{count}} dalších",
+        "removeConfirmTitle_one": "Odebrat {{count}} uživatele?",
+        "removeConfirmTitle_few": "Odebrat {{count}} uživatele?",
+        "removeConfirmTitle_many": "Odebrat {{count}} uživatele?",
+        "removeConfirmTitle_other": "Odebrat {{count}} uživatelů?",
+        "removeConfirmErases": "Soukromé chaty, nahrané soubory, pracovní prostory, sandboxy pro kód a přihlášení k enginům vybraných osob budou vymazány. Nelze to vrátit zpět.",
+        "cancelConfirmTitle_one": "Zrušit {{count}} pozvánku?",
+        "cancelConfirmTitle_few": "Zrušit {{count}} pozvánky?",
+        "cancelConfirmTitle_many": "Zrušit {{count}} pozvánky?",
+        "cancelConfirmTitle_other": "Zrušit {{count}} pozvánek?",
+        "cancelConfirmMessage": "Vybrané osoby se už s obdrženou pozvánkou nebudou moci připojit."
       },
       "inviteDisabledSmtp": "SMTP není nakonfigurováno. Před pozváním uživatelů nastavte e-mail.",
       "bulkLabel": "Uživatelé"
@@ -3192,7 +3208,7 @@
         "revokeTypedConfirmBodyLine2": "Všechny přístupové a obnovovací tokeny vydané pro tuto aplikaci budou okamžitě zneplatněny. Uživatelé se budou muset znovu autorizovat, aby získali nové tokeny.",
         "suspendTypedConfirmTitle": "Pozastavit aplikaci",
         "suspendTypedConfirmBodyLine1": "Opravdu chcete pozastavit {{name}}? Nové tokeny a používání mohou být blokovány, dokud aplikaci znovu neaktivujete.",
-        "suspendTypedConfirmBodyLine2": "Stávající tokeny mohou dále fungovat, dokud nevyprší nebo nebudou odvolány.",
+        "suspendTypedConfirmBodyLine2": "Stávající tokeny přestanou okamžitě fungovat. Po opětovné aktivaci se lidé musí znovu přihlásit.",
         "suspendTypedConfirmAction": "Pozastavit aplikaci",
         "suspendTypedConfirmSuspending": "Pozastavování…",
         "suspendSuccessTitle": "Aplikace byla pozastavena",
@@ -4359,7 +4375,7 @@
         }
       },
       "appliesNote": "Změny se na nové požadavky MCP uplatní během několika sekund.",
-      "loadError": "Nastavení přístupu MCP se nepodařilo načíst. Zkuste stránku načíst znovu.",
+      "loadError": "Nastavení přístupu MCP se nepodařilo načíst",
       "toasts": {
         "saveSuccess": "Nastavení přístupu MCP uloženo",
         "saveError": "Nastavení přístupu MCP se nepodařilo uložit"
@@ -4420,13 +4436,10 @@
         "description": "Chat a globální agent odpovídají v tomto jazyce. Agenti vytvoření v Agent Builderu zůstávají u svých vlastních pokynů.",
         "default": "Podle otázky (výchozí)"
       },
-      "fileUploadLimitPlaceholder": "max. 1000",
+      "fileUploadLimitPlaceholder": "max. 1024",
       "callout": "Změny se okamžitě projeví u všech nahrávaných souborů, včetně Knowledge Hub a dalších nahrávání vynucovaných backendem",
       "toasts": {
-        "saveSuccess": "Limit velikosti nahrávaných souborů byl uložen",
-        "saveSuccessDescription": "Limit můžete kdykoli později změnit",
-        "languageSaveSuccess": "Jazyk odpovědí uložen",
-        "languageSaveSuccessDescription": "Nové odpovědi ho použijí od další zprávy",
+        "saveSuccess": "Nastavení Labs uloženo",
         "saveWarning": "Uloženo s upozorněním",
         "saveError": "Nepodařilo se aktualizovat nastavení Labs",
         "discardSuccess": "Úpravy byly zahozeny",
@@ -4434,8 +4447,9 @@
       },
       "errors": {
         "fileSizeRequired": "Zadejte prosím limit velikosti souboru",
-        "fileSizeMax": "Velikost souboru nesmí být větší než 1000 MB",
-        "fileSizeMin": "Limit velikosti souboru musí být větší než 0"
+        "fileSizeMax": "Velikost souboru nesmí být větší než 1024 MB",
+        "fileSizeMin": "Limit velikosti souboru musí být větší než 0",
+        "fileSizeWhole": "Zadejte celé číslo v MB"
       },
       "discardDialog": {
         "title": "Zahodit změny?",
@@ -4488,7 +4502,9 @@
       "methodsSubtitle": "Povolte jednu nebo více metod ověřování. Uživatelé se mohou přihlásit kteroukoli povolenou metodou.",
       "policyHeading": "Zásady metod ověřování",
       "policyDescription": "Současně může být aktivních více metod. Uživatelé si při přihlašování budou moci vybrat kteroukoli povolenou metodu.",
-      "smtpWarning": "⚠ SMTP není nakonfigurováno. Ověřování jednorázovým heslem vyžaduje SMTP. Nakonfigurujte je v sekci Pracovní prostor → Pošta.",
+      "smtpWarning": "⚠ E-mail není nastaven nebo je vypnutý. Ověřování jednorázovým heslem ho potřebuje. Nastavte ho nebo zapněte v sekci Pracovní prostor → Pošta.",
+      "loadError": "Nastavení ověřování se nepodařilo načíst. Zkuste to znovu.",
+      "multiStepNotice": "Přihlášení zde má více než jeden krok. Na této stránce lze změnit jen jednokrokové přihlášení, proto jsou úpravy vypnuté. Kroky změňte přes API.",
       "loadingConfig": "Načítání konfigurace…",
       "toasts": {
         "configureSuccess": "Ověřování {{label}} bylo úspěšně nakonfigurováno!",
@@ -4498,7 +4514,7 @@
         "saveError": "Nepodařilo se uložit nastavení ověřování"
       },
       "disabledReasons": {
-        "requiresSmtp": "Vyžaduje konfiguraci SMTP. Nejprve nakonfigurujte SMTP v nastavení Pošty.",
+        "requiresSmtp": "Vyžaduje e-mail. Nejprve e-mail nastavte nebo zapněte v nastavení Pošty.",
         "notConfigured": "Před povolením tuto metodu nejprve nakonfigurujte."
       },
       "badges": {
@@ -4669,13 +4685,13 @@
         "title": "Konektor je momentálně povolen",
         "message": "{{name}} je momentálně povolen. Aby bylo možné {{action}}, bude nejprve automaticky zakázán. Chcete pokračovat?",
         "messageNoName": "Tento konektor je momentálně povolen. Aby bylo možné {{action}}, bude nejprve automaticky zakázán. Chcete pokračovat?",
+        "removeMessage": "{{name}} bude zakázán a smazán se všemi svými záznamy. Tuto akci nelze vrátit zpět.",
         "proceed": "Zakázat a pokračovat",
         "proceeding": "Zakazování...",
         "cancel": "Zrušit",
         "errorTitle": "Konektor se nepodařilo zakázat",
         "errorFallback": "Konektor se nepodařilo zakázat. Zkuste to prosím znovu.",
         "actions": {
-          "removeInstance": "odebrat tuto instanci konektoru",
           "saveConfig": "uložit změny konfigurace",
           "saveAuth": "uložit nové přihlašovací údaje"
         }
@@ -4866,7 +4882,8 @@
             "succeeded": "Dokončeno",
             "failed": "Selhalo",
             "stopped": "Zastaveno",
-            "skipped": "Přeskočeno"
+            "skipped": "Přeskočeno",
+            "partial": "Neúplná"
           },
           "stopReason": {
             "max_pages": "Dosažen limit Maximum stránek",
@@ -4935,6 +4952,8 @@
           "needsAuthTooltip": "Konfigurace je uložena, ale tuto instanci je ještě třeba ověřit.",
           "ready": "Dokončeno",
           "readyTooltip": "Konfigurace je dokončena a ověřena. Po povolení může synchronizace běžet.",
+          "notTried": "Uloženo, zatím nepoužito",
+          "notTriedTooltip": "Nastavení je uloženo, ale zatím ho nepoužila žádná synchronizace. Zapněte synchronizaci, aby se ověřilo.",
           "desktopOffline": "Desktop je offline",
           "desktopOfflineTooltip": "Desktopová aplikace, která tuto složku vlastní, není připojena. Pro synchronizaci ji otevřete na daném počítači.",
           "actionNeeded": "Vyžaduje akci",
@@ -5347,7 +5366,7 @@
         "refresh": {
           "label": "Oprávnění",
           "succeeded": "Naposledy aktualizováno {{when}}.",
-          "failed": "Poslední aktualizace oprávnění selhala, takže nedávné změny ve zdroji nemusí být ještě uplatněny. Zkuste to znovu volbou „Synchronizovat oprávnění nyní“.",
+          "failed": "Poslední aktualizace oprávnění selhala, takže nedávné změny ve zdroji nemusí být ještě uplatněny. Zkuste to znovu volbou „Sync now“.",
           "never": "Oprávnění zatím nebyla aktualizována. Obsah tohoto konektoru zůstane skrytý, dokud neskončí první synchronizace.",
           "running": "Oprávnění se právě aktualizují.",
           "incomplete": "Poslední aktualizace oprávnění nedoběhla do konce."
@@ -5366,7 +5385,7 @@
           "label": "Vyžaduje pozornost ({{count}})",
           "none": "Nic nevyžaduje pozornost.",
           "warning": "Položek skrytých v {{container}}: {{items}}. Synchronizační účet nemůže číst oprávnění tohoto kontejneru.",
-          "fix": "Řešení: udělte synchronizačnímu účtu v {{vendor}} oprávnění {{permission}} a poté zvolte Synchronizovat oprávnění nyní.",
+          "fix": "Řešení: udělte synchronizačnímu účtu v {{vendor}} oprávnění {{permission}} a poté zvolte Sync now.",
           "showAll": "Zobrazit dalších {{count}}",
           "warningNoContainer": "Některé položky jsou skryté, protože synchronizační účet nemůže přečíst jejich oprávnění.",
           "rebuild": "Index oprávnění tohoto konektoru je nutné zcela znovu vytvořit. Do té doby vyhledávání kontroluje každý výsledek, takže kvůli tomu nic není skryto.",
@@ -6040,6 +6059,7 @@
         "createTitle": "Nová dovednost",
         "reviewTitle": "Posoudit a upravit kandidáta",
         "bodyHint": "Napište pokyny, kterými se bude agent při používání této dovednosti řídit. Používejte nadpisy, seznamy a bloky kódu v Markdownu.",
+        "metadataHint": "Všechna pole na této kartě jsou nepovinná.",
         "bodySourceMode": "Zobrazeno jako zdrojový Markdown: text obsahuje formátování, které by editor změnil (např. tabulku, obrázek, seznam úkolů nebo HTML). Uloží se přesně tak, jak je napsán.",
         "uploading": "Nahrávání {{percent}} %",
         "creating": "Vytváření…",
@@ -6478,7 +6498,6 @@
       "passwordSecurity": {
         "title": "Heslo a zabezpečení",
         "accountPassword": "Heslo účtu",
-        "followEmailDescription": "Dokončete nastavení hesla podle pokynů v e-mailu",
         "changePassword": "Změnit heslo",
         "setPassword": "Nastavit heslo",
         "setPasswordDescription": "Zatím jste si nenastavili heslo. Pošleme vám e-mailem odkaz pro jeho nastavení; pokud to váš pracovní prostor povoluje, budete se pak moci přihlašovat také e-mailem a heslem.",
@@ -6803,26 +6822,18 @@
         "connectors": "Konektory",
         "toolsets": "Akce"
       },
-      "typeSelector": {
-        "connectorLabel": "Typ konektoru",
-        "toolsetLabel": "Typ akce",
-        "loading": "Načítání…"
-      },
       "scope": {
         "team": "Tým",
         "personal": "Osobní"
       },
       "loading": "Načítání…",
       "search": {
-        "placeholder": "Hledat aplikace…"
+        "placeholder": "Hledat aplikace nebo služby…"
       },
       "empty": {
-        "title": "Žádné OAuth aplikace pro {{typeLabel}}",
-        "connectorDescription": "Přidejte OAuth aplikaci, aby se konektory tohoto typu mohly ověřovat pomocí vašich přihlašovacích údajů.",
-        "connectorDescriptionPersonal": "Přidejte OAuth aplikaci, aby se tento typ konektoru mohl ověřovat vaším jménem.",
-        "toolsetDescription": "Přidejte OAuth aplikaci, aby se akce tohoto typu mohly ověřovat pomocí vašich přihlašovacích údajů.",
-        "noSearchResults": "Vašemu hledání neodpovídají žádné OAuth aplikace.",
-        "addButton": "Přidat OAuth aplikaci"
+        "title": "Zatím žádné OAuth aplikace",
+        "description": "Přidejte ji, aby se konektory a akce mohly přihlašovat vašimi vlastními údaji.",
+        "noSearchResults": "Vašemu hledání neodpovídají žádné OAuth aplikace."
       },
       "form": {
         "titleCreate": "Přidat OAuth aplikaci pro {{typeName}}",
@@ -6851,8 +6862,8 @@
       "card": {
         "default": "Výchozí",
         "locked": "Uzamčeno",
-        "edit": "Upravit",
-        "delete": "Smazat"
+        "inheritedStatus": "Pouze pro čtení",
+        "managedByParent": "Nastavil ji správce platformy. Změnit ji může jen on."
       },
       "delete": {
         "title": "Smazat \"{{name}}\"?",
@@ -6865,10 +6876,23 @@
         "successMessage": "OAuth aplikace \"{{name}}\" byla smazána."
       },
       "errors": {
+        "load": "OAuth aplikace se nepodařilo načíst.",
         "loadTypes": "Dostupné typy OAuth aplikací se nepodařilo načíst.",
-        "loadConnectors": "OAuth aplikace konektorů se nepodařilo načíst.",
-        "loadToolsets": "OAuth aplikace akcí se nepodařilo načíst.",
         "deleteGeneric": "OAuth aplikaci se nepodařilo smazat."
+      },
+      "usedFor": "Použití",
+      "kind": {
+        "connector": "Konektor",
+        "action": "Akce"
+      },
+      "appCount_one": "{{count}} aplikace",
+      "appCount_few": "{{count}} aplikace",
+      "appCount_many": "{{count}} aplikace",
+      "appCount_other": "{{count}} aplikací",
+      "picker": {
+        "description": "Vyberte službu, ke které se tato aplikace přihlašuje.",
+        "search": "Hledat služby…",
+        "none": "Vašemu hledání neodpovídají žádné služby."
       }
     },
     "serviceAccounts": {
@@ -7182,7 +7206,7 @@
     "license": {
       "title": "Licence",
       "subtitle": "Nainstalujte licenční klíč Business pro tuto instalaci a podívejte se, co pokrývá.",
-      "loadFailed": "Stav licence se nepodařilo načíst. Obnovte stránku a zkuste to znovu.",
+      "loadFailed": "Stav licence se nepodařilo načíst.",
       "upgradeGrace": "Tato instalace přebírá přístupová práva ze svých zdrojů, k čemuž je potřeba licenční klíč. Synchronizace oprávnění zůstane zapnutá do {{date}}. Aby zůstala zapnutá i potom, nainstalujte klíč se synchronizací oprávnění, který bude v tu chvíli stále platit.",
       "permissionSyncOff": "Synchronizace oprávnění je vypnutá. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj.",
       "statusTitle": "Stav",
@@ -7335,6 +7359,7 @@
     "resizePreview": "Změnit velikost panelu náhledu souboru",
     "viewCitations": "Zobrazit citace",
     "preview": "Náhled",
+    "tooLarge": "Tento soubor je pro náhled příliš velký. Otevřete ho po stažení.",
     "fileDetails": "Podrobnosti o souboru",
     "recordDetails": "Podrobnosti záznamu",
     "openNamedInSource": "Otevřít {{name}} ve zdroji"
@@ -7391,7 +7416,7 @@
     "remove": "Odebrat",
     "palette": "Paleta",
     "addToCanvas": "Přidat na plátno",
-    "paletteDragHint": "Přetáhněte bloky na plátno",
+    "paletteDragHint": "Přetáhněte blok na plátno, nebo na něj najeďte a klikněte na +",
     "paletteTapHint": "Klepnutím na + přidáte blok na plátno",
     "loadingAgent": "Načítání agenta…",
     "agentLoadFailedTitle": "Tohoto agenta se nepodařilo načíst",
@@ -7468,6 +7493,7 @@
     "dropOnlyOneToolGroup": "Je povolena pouze jedna skupina nástrojů {{type}}. Nejprve odeberte stávající uzel.",
     "dropDuplicateConnector": "{{name}} je již k tomuto agentovi přidáno",
     "dropDuplicateKB": "{{name}} je již k tomuto agentovi přidáno",
+    "dropDuplicateModel": "{{name}} je již k tomuto agentovi přidáno",
     "dropDuplicateSkill": "{{name}} je již k tomuto agentovi přidáno",
     "coreNodeTitle": "Agent",
     "coreNodeBadge": "Jádro",
@@ -7656,8 +7682,6 @@
     "toolsetStatusAuthenticated": "Ověřeno a připraveno k použití",
     "toolsetStatusNeedsAuth": "Nakonfigurováno — přihlaste se pro ověření",
     "toolsetStatusRegistry": "Položka registru — není nakonfigurováno pro váš pracovní prostor",
-    "sidebarCollapseTools": "Sbalit nástroje",
-    "sidebarExpandTools": "Rozbalit nástroje",
     "configureShort": "Nastavit",
     "authenticateShort": "Ověřit",
     "coreNodeTemplateDescription": "Řídí nástroje, znalosti a modely",
@@ -8008,7 +8032,8 @@
       "ticketDescription": "Popis"
     },
     "previewConversionFailed": "Převod náhledu se nezdařil. Soubor si přesto můžete stáhnout.",
-    "missingRecordId": "Chybí ID záznamu"
+    "missingRecordId": "Chybí ID záznamu",
+    "deleteFailed": "Záznam se nepodařilo smazat"
   },
   "oauthConsent": {
     "workspace": "Pracovní prostor: {{name}}",
@@ -8191,6 +8216,9 @@
       "emailVerifiedDescription": "Vaše e-mailová adresa byla aktualizována. Přihlaste se svým novým e-mailem.",
       "emailVerifyFailedTitle": "Ověření e-mailu se nezdařilo",
       "emailVerifyFailedDescription": "Odkaz může být neplatný nebo jeho platnost vypršela.",
+      "emailVerifyMissingToken": "Tento odkaz není úplný. Otevřete celý odkaz z e-mailu.",
+      "emailVerifyLinkExpired": "Tento odkaz už byl použit nebo vypršela jeho platnost. Přihlaste se, a pokud se vaše e-mailová adresa nezměnila, požádejte o změnu znovu ve svém profilu.",
+      "emailVerifyEmailInUse": "Tuto e-mailovou adresu už používá jiný účet. Přihlaste se svou současnou adresou a zvolte jinou.",
       "samlErrorTitle": "Chyba při přihlašování pomocí SAML",
       "samlSignInFailedTitle": "Přihlášení se nezdařilo",
       "samlSignInFailedDescription": "SAML SSO se nepodařilo dokončit. Zkuste to prosím znovu.",
@@ -8204,7 +8232,9 @@
       "loadFailedDescription": "PipesHub se nepodařilo spojit se serverem a načíst možnosti přihlášení. Zkontrolujte své připojení nebo adresu serveru a zkuste to znovu.",
       "retry": "Zkusit znovu",
       "tabPassword": "Heslo",
-      "tabEmailOtp": "Kód e-mailem"
+      "tabEmailOtp": "Kód e-mailem",
+      "notCompletedTitle": "Přihlášení nebylo dokončeno",
+      "notCompletedDescription": "Tato stránka funguje jen během přihlašování. Vraťte se na přihlašovací stránku a zkuste to znovu."
     },
     "common": {
       "signIn": "Přihlásit se",
@@ -8566,6 +8596,7 @@
       "uppercase": "Heslo musí obsahovat velké písmeno.",
       "number": "Heslo musí obsahovat číslici.",
       "symbol": "Heslo musí obsahovat symbol.",
+      "tooLong": "Heslo je příliš dlouhé. Použijte nejvýše 72 znaků. Písmena s diakritikou, jiná písma a emoji se počítají jako více znaků.",
       "mismatch": "Hesla se neshodují."
     }
   },
@@ -8815,7 +8846,7 @@
       "emptyPrompt": "Vyhledejte nahoře funkci, metodu nebo třídu a uvidíte, co ji volá a co volá ona.",
       "disclosure": "Zobrazuje jen to, k čemu máte přístup.",
       "legendInferred": "Přerušovaná čára: odvozená vazba",
-      "disabled": "Graf kódu není povolen.",
+      "disabled": "Znalostní graf je vypnutý. Správce ho může zapnout v Labs.",
       "search": {
         "repo": "Repozitář",
         "repoPlaceholder": "Vyberte repozitář",
@@ -9402,7 +9433,6 @@
         "noSyscallFilter": "Programovací enginy běží v gVisoru bez jeho vlastního filtru systémových volání — o jednu vrstvu ochrany méně.",
         "syscallFilterGuide": "jak ho zapnout"
       },
-      "orgDescription": "Engine, kterému chaty v režimu Agent předávají práci s kódem a soubory, pokud si člověk nevybral jiný.",
       "setup": {
         "title": "Nastavení enginů",
         "count": "{{ok}} z {{total}} připraveno",
@@ -10524,6 +10554,7 @@
         "reason": {
           "noEngine": "Vyžaduje programovací engine. Nejprve nějaký vyberte.",
           "orgOff": "Vaše organizace nezapnula programovací enginy.",
+          "actionsOff": "Akce jsou pro vaši organizaci vypnuté.",
           "hasRepository": "Tento chat už pracuje na {{repo}}. Pro jiný repozitář založte nový chat."
         }
       }
@@ -11056,7 +11087,7 @@
       "title": "Smazat organizaci",
       "deleteLabel": "Smazat {{org}}",
       "deleteButton": "Smazat organizaci…",
-      "descriptionNow": "Smaže {{org}} a její data pro všechny, okamžitě. Nelze to vrátit zpět.",
+      "descriptionNow": "Okamžitě ukončí všem přístup k {{org}}. Nelze to vrátit zpět. Data se vymažou později, a jen pokud je mazání na tomto serveru zapnuté.",
       "deleteNow": "Všichni budou okamžitě odhlášeni a nikdo to nemůže zrušit."
     },
     "dialog": {
@@ -11068,7 +11099,7 @@
       "failed": "Organizaci se nepodařilo smazat",
       "nameMismatch": "Zadaný název nesouhlasí. Nic nebylo smazáno.",
       "typedMismatch": "Neshoduje se s názvem organizace",
-      "deletedNow": "Jakmile potvrdíte, všichni budou odhlášeni a nebudou se moci přihlásit, ani vy, a {{org}} se svými daty se okamžitě smaže. Nelze to vrátit zpět."
+      "deletedNow": "Jakmile potvrdíte, všichni budou odhlášeni a nebudou se moci přihlásit, ani vy. Nelze to vrátit zpět. Uložená data {{org}} se vymažou později: po čekací době (ve výchozím nastavení 30 dní), a jen pokud je mazání na tomto serveru zapnuté."
     }
   },
   "agentTransfer": {
