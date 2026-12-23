@@ -15,7 +15,6 @@ from datetime import datetime, timezone
 from itertools import accumulate
 from logging import Logger
 from typing import Any
-from urllib.parse import unquote
 
 from aiolimiter import AsyncLimiter
 from fastapi import HTTPException
@@ -1690,8 +1689,7 @@ class GCSConnector(BaseConnector):
                 key = external_record_id[len(f"{bucket_name}/"):]
             else:
                 key = external_record_id.lstrip("/")
-
-            key = unquote(key)
+            # Sync stores the object name as listed, so decoding it again names another object.
 
             self.logger.debug(
                 f"Generating signed URL - Bucket: {bucket_name}, "

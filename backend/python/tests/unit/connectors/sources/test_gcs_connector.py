@@ -1627,6 +1627,20 @@ class TestGetSignedUrl95:
         assert result == "https://signed.url"
 
     @pytest.mark.asyncio
+    async def test_signs_the_stored_name_without_url_decoding_it(self, connector) -> None:
+        connector.data_source = MagicMock()
+        connector.data_source.generate_signed_url = AsyncMock(
+            return_value=_make_response(True, {"url": "https://signed.url"})
+        )
+        record = MagicMock(id="r1", external_record_group_id="bucket",
+                           external_record_id="bucket/specials/percent%2Fnot-a-slash.txt",
+                           record_name="percent%2Fnot-a-slash.txt")
+        await connector.get_signed_url(record)
+        assert connector.data_source.generate_signed_url.await_args.kwargs["blob_name"] == (
+            "specials/percent%2Fnot-a-slash.txt"
+        )
+
+    @pytest.mark.asyncio
     async def test_access_denied(self, connector):
         connector.data_source = MagicMock()
         connector.data_source.generate_signed_url = AsyncMock(
