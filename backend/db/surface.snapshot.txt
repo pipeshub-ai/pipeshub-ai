@@ -821,6 +821,7 @@ column kernel.function_registry.class type=text notnull=true identity= generated
 column kernel.function_registry.content_ok type=boolean notnull=true identity= generated= default=false
 column kernel.function_registry.dedupe_rel type=regclass notnull=false identity= generated= default=-
 column kernel.function_registry.person_effect type=text notnull=false identity= generated= default=-
+column kernel.function_registry.planner_guard type=boolean notnull=true identity= generated= default=false
 column kernel.function_registry.proc type=regprocedure notnull=true identity= generated= default=-
 column kernel.function_registry.scope type=text notnull=true identity= generated= default='org'::text
 column kernel.function_registry.writer type=name notnull=false identity= generated= default=-
@@ -1802,6 +1803,7 @@ constraint kernel.function_registry function_registry_dedupe_is_write c def=67a4
 constraint kernel.function_registry function_registry_helper_is_read c def=896b8e8020b38effb9c48fd12314dc0f
 constraint kernel.function_registry function_registry_person_effect c def=d14e22f04683341c4c207d0471ecdded
 constraint kernel.function_registry function_registry_pkey p def=b664a5b1e44013a75f9cb4978b703ade
+constraint kernel.function_registry function_registry_planner_guard_not_prologue c def=b3cff41f8b8ce2aa7657b0e332b5c8ed
 constraint kernel.function_registry function_registry_scope_check c def=6f4985ec551f448f651cea213a30ade3
 constraint kernel.internal_policies internal_policies_pkey p def=74e071a9b98462e6a41a45a7ae39f66a
 constraint kernel.job_gate_grants job_gate_grants_pkey p def=27e717ec98bb52c36934560f5bc7b963
@@ -2140,6 +2142,7 @@ func kernel.require_job_done(text) owner=pipeshub_owner secdef=false leakproof=f
 func kernel.require_vetted_org_policy(regclass,text[]) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=732fa8ffff9eee3ae3a109dcba21d766 ext=-
 func kernel.restore_allows(text) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=sql config=search_path=pg_catalog, kernel, pg_temp body=121d24d8b4401d3a668330099e195751 ext=-
 func kernel.set_epoch(text,integer,integer) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=sql config=search_path=pg_catalog, kernel, pg_temp body=8f910d57b1a6285a77542f5a3a0eac76 ext=-
+func kernel.set_planner_guard(regprocedure,boolean) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=07d200d943deb049800c372061c2eb1a ext=-
 func kernel.src_text(text,boolean) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=search_path=pg_catalog, pg_temp body=3fc2fd51d3e06880f7956d4f18066887 ext=-
 func kernel.waive_sequence(regclass,regclass,name,text,text) owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kernel, pg_temp body=ce100d8398bc4d8937f3de3bc2a90b48 ext=-
 func kg.coll_code(text) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=- body=bff17b2e559aaf658f7f0db3bedc067d ext=-
@@ -3932,7 +3935,7 @@ rel kernel.internal_policies kind=r owner=pipeshub_owner rls=false force=false o
 rel kernel.job_gate_grants kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel kernel.lock_keys kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel kernel.org_policy_violations kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=2c948c472d9333acd152ec96adebfa6e
-rel kernel.person_violations kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=37a448d72ff69703da57b4c9f20168d3
+rel kernel.person_violations kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=54ed93ccb7a12b56e49f992f7b60d546
 rel kernel.pin_violations kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=752f845b6cc8d90eeb84d8b8e70a123f
 rel kernel.pin_writers kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel kernel.policy_template kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
