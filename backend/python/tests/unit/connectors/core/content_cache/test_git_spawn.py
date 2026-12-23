@@ -109,6 +109,18 @@ async def test_a_fetch_is_killed_when_no_byte_arrives_in_time_and_bytes_received
     assert stalled.stalled and stalled.stall == "first_byte"
 
 
+def test_a_fetch_trusts_the_certificate_file_the_server_is_set_up_with(tmp_path, monkeypatch) -> None:
+    """git starts with an empty environment, so ``SSL_CERT_FILE`` and its like reach it only as ``http.sslCAInfo``: without it a
+    GitLab behind a private certificate answers the API and refuses every fetch."""
+    url = "https://gitlab.example.com/acme/web.git"
+    for name in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
+        monkeypatch.delenv(name, raising=False)
+    assert not any("sslCAInfo" in a for a in fetch_config(tmp_path, url, threads=1))
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/etc/pki/company.pem")
+    assert "http.sslCAInfo=/etc/pki/company.pem" in fetch_config(tmp_path, url, threads=1)
+    assert "http.sslCAInfo=/given.pem" in fetch_config(tmp_path, url, threads=1, ca_file="/given.pem")
+
+
 def test_the_fetch_config_and_env_keep_the_token_off_argv_and_the_url_on_argv_only(tmp_path) -> None:
     url = "https://github.com/acme/widgets.git"
     args = fetch_config(tmp_path, url, threads=3)

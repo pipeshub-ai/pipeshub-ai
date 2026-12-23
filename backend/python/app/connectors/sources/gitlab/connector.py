@@ -94,7 +94,13 @@ from app.utils.oauth_config import resolve_instance_url
 
 from .attachments import AttachmentsHelper
 from .comments import CommentsHelper
-from .constants import GITLAB_CLOUD_URL
+from .constants import (
+    CONNECTION_TEST_RETRIES,
+    CONNECTION_TEST_TIMEOUT_S,
+    GITLAB_CLOUD_URL,
+    INIT_USER_RETRIES,
+    INIT_USER_TIMEOUT_S,
+)
 from .deleted_work_items import ISSUES, MERGE_REQUESTS, DeletedWorkItems, DeletionChecks
 from .filters import FiltersHelper
 from .issues import IssuesSync
@@ -115,6 +121,11 @@ if TYPE_CHECKING:
     from app.models.permission import Permission
 
 _GITLAB_EXECUTOR_MAX_WORKERS = 8
+
+
+def _token_role(me: Any) -> tuple[bool, bool]:  # noqa: ANN401
+    """Whether the account the token signs in as is an administrator, and an auditor (GitLab leaves out a flag that is not set)."""
+    return bool(getattr(me, "is_admin", False)), bool(getattr(me, "is_auditor", False))
 
 
 class GitLabSyncIncompleteError(SyncIncompleteError, IncompleteSyncError):
@@ -436,10 +447,11 @@ class GitLabConnector(BaseConnector):
         if self.data_source is None:
             return
         try:
-            me_res = await self.runtime.ds_call(self.data_source.get_user)
+            me_res = await self.runtime.ds_call(
+                self.data_source.get_user, max_retries=INIT_USER_RETRIES, _gitlab_timeout=INIT_USER_TIMEOUT_S,
+            )
             if me_res.success and me_res.data is not None:
-                self._is_admin = bool(getattr(me_res.data, "is_admin", False))
-                self._is_auditor = bool(getattr(me_res.data, "is_auditor", False))
+                self._is_admin, self._is_auditor = _token_role(me_res.data)
                 uid = getattr(me_res.data, "id", None)
                 if isinstance(uid, int):
                     self._gitlab_user_id = uid
@@ -462,7 +474,9 @@ class GitLabConnector(BaseConnector):
             return False
         try:
             await self.runtime.refresh_token_if_needed()
-            response = await self.runtime.call_with_auth_retry(lambda: self.data_source.get_user())
+            response = await self.runtime.call_with_auth_retry(
+                lambda: self.data_source.get_user(max_retries=CONNECTION_TEST_RETRIES), timeout=CONNECTION_TEST_TIMEOUT_S,
+            )
             if response.success and response.data:
                 self.logger.info("GitLab connection test successful.")
                 return True
@@ -498,6 +512,7 @@ class GitLabConnector(BaseConnector):
         self._token_account_read = True
         if not me_res.success or me_res.data is None:
             return
+        self._is_admin, self._is_auditor = _token_role(me_res.data)  # start-up may not have reached GitLab
         # `email` is the account's own address; `public_email` is all a restricted token sees.
         email = getattr(me_res.data, "email", None) or getattr(me_res.data, "public_email", None)
         source_user_id = getattr(me_res.data, "id", None)
@@ -515,6 +530,10 @@ class GitLabConnector(BaseConnector):
         if self._token_account_id is not None:
             return {self._token_account_id}
         return {str(self._gitlab_user_id)} if self._gitlab_user_id is not None else set()
+
+    def current_token_addresses(self, gitlab_id: str) -> set[str]:
+        """The addresses GitLab shows this run for the account the token signs in as; empty for any other id."""
+        return self._token_account_addresses if gitlab_id == self._token_account_id else set()
 
     def token_ids_known(self) -> bool:
         """Whether this run knows every GitLab id the token signs in as now and signed in as before."""

@@ -120,9 +120,9 @@ class TestGitLabSimScope:
     async def test_tc_glsim_filt_006_exclude_paths(self, gitlab_world: GitLabWorld) -> None:
         w = gitlab_world
         assert succeeded(await w.start(base_instance(), filters=sync_filters(exclude_paths={"operator": "in", "type": "list", "value": ["src/util/"]})))
-        w.scope.exclude = {"/acme/widgets/-/blob/HEAD/src/util/helpers.py"}      # the folder stays, empty
+        w.scope.exclude = {"/acme/widgets/-/blob/HEAD/src/util/helpers.py", "/acme/widgets/-/tree/HEAD/src/util"}
         await w.assert_matches_source("Exclude Paths")
-        assert "helpers.py" not in {r["recordName"] for r in await w.records()}
+        assert not {"helpers.py", "util"} & {r["recordName"] for r in await w.records()}
 
     @pytest.mark.xfail(strict=True, reason="the records of a project that is no longer the selected repository stay stored and "
                        "readable, even after a full sync: backend/python/app/connectors/sources/gitlab/projects.py "
