@@ -145,16 +145,17 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   const removedSourcesRef = useRef(new Set<string>());
   /** The same for tools that are not the person's own. */
   const removedToolsRef = useRef(new Set<string>());
-  /** Edits and finished saves so far, so a reload can tell that a list has changed here since it was asked for. */
-  const changesRef = useRef({ tools: 0, scope: 0 });
+  /** Edits and finished saves so far, so a reload can tell what has changed here since it was asked for. `rest`: answers
+   *  to a save, which hold the whole project. */
+  const changesRef = useRef({ tools: 0, scope: 0, rest: 0 });
   /** Whether a save of the list is under way: what a reload answers may be from before it. */
   const savingRef = useRef({ tools: false, scope: false });
   /** Reloads asked for so far, and the newest one shown. */
   const reloadsRef = useRef({ asked: 0, shown: 0 });
 
-  /** Shows `detail` as saved. A list in `changed` stays as it is here: it is newer than `detail`. */
+  /** Shows `detail` as saved. What is in `changed` stays as it is here: it is newer than `detail`. */
   const showDetail = useCallback(
-    (detail: ProjectDetail, changed: { tools?: boolean; scope?: boolean } = {}) => {
+    (detail: ProjectDetail, changed: { tools?: boolean; scope?: boolean; rest?: boolean } = {}) => {
       if (!changed.tools) {
         toolsRef.current = detail.tools ?? [];
         confirmedToolsRef.current = detail.tools ?? [];
@@ -167,11 +168,18 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
         scopeRef.current = scope;
         confirmedScopeRef.current = scope;
       }
-      setProject({
+      setProject((prev) => ({
         ...detail,
+        ...(changed.rest &&
+          prev && {
+            ...prev,
+            tools: detail.tools,
+            knowledgeScope: detail.knowledgeScope,
+            appliedFilters: detail.appliedFilters,
+          }),
         ...(changed.tools && { tools: toolsRef.current }),
         ...(changed.scope && scopeRef.current),
-      });
+      }));
     },
     [setProject],
   );
@@ -189,6 +197,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       showDetail(detail, {
         tools: savingRef.current.tools || changesRef.current.tools !== before.tools,
         scope: savingRef.current.scope || changesRef.current.scope !== before.scope,
+        rest: changesRef.current.rest !== before.rest,
       });
     },
     [projectId, showDetail],
@@ -253,6 +262,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   const applyServerProject = useCallback(
     (updated: ProjectDetail) => {
       const pendingScope = scopeRef.current;
+      changesRef.current.rest += 1;
       setProject({
         ...updated,
         tools: toolsRef.current,
