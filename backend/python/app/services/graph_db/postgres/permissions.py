@@ -922,6 +922,7 @@ class PermissionsMixin(PgBase):
             return None
         org = current_org_id()
         type_coll = {RecordTypes.FILE.value: CollectionNames.FILES.value, RecordTypes.MAIL.value: CollectionNames.MAILS.value, RecordTypes.TICKET.value: CollectionNames.TICKETS.value}.get(record.get("recordType"))
+        in_collection = record.get("connectorName") == Connectors.KNOWLEDGE_BASE.value
 
         async def go(tx: Tx) -> tuple:
             best = await self._role_on(tx, org, user_key, "records", record_id, _DETAIL_RANK)
@@ -929,8 +930,12 @@ class PermissionsMixin(PgBase):
                 JOIN graph.nodes m ON m.org_id = e.org_id AND m.coll = e.to_coll AND m.id = e.to_id
                 WHERE e.org_id = $1 AND e.from_coll = 'records' AND e.from_id = $2 AND e.coll IN ('belongsToDepartment', 'belongsToCategory', 'belongsToTopic', 'belongsToLanguage')
                   AND m.coll IN ('departments', 'categories', 'subcategories1', 'subcategories2', 'subcategories3', 'topics', 'languages')""", org, record_id)
-            return best, meta
-        best, meta = await self._q(go, transaction)
+            folder = await tx.fetchrow("""/* pipeshub:graph.record_folder */ SELECT n.id, n.doc->>'recordName' AS name FROM graph.edges e
+                JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = 'records' AND n.id = e.from_id
+                WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.doc->>'relationshipType' = 'PARENT_CHILD' AND e.from_coll = 'records'
+                  AND e.to_coll = 'records' AND e.to_id = $2 LIMIT 1""", org, record_id) if in_collection else None
+            return best, meta, folder
+        best, meta, folder = await self._q(go, transaction)
         extra = await self.get_document(record_id, type_coll, transaction, raise_on_error=True) if type_coll else None
         email, connector_name = (user or {}).get("email"), record.get("connectorName")
         if extra and extra.get("webUrl"):
@@ -944,7 +949,7 @@ class PermissionsMixin(PgBase):
                          "migrated": ed.get("migratedFrom") is not None}
             labels[m["mcoll"]].append(item)
         kb_info = None
-        app = await self.get_document(record.get("connectorId"), "apps", transaction, raise_on_error=True) if record.get("connectorId") and connector_name == Connectors.KNOWLEDGE_BASE.value else None
+        app = await self.get_document(record.get("connectorId"), "apps", transaction, raise_on_error=True) if record.get("connectorId") and in_collection else None
         if app and app.get("type") == _KB_TYPE and await self.get_user_kb_permission(app["id"], user_key, transaction=transaction):
             kb_info = {"id": app["id"], "name": app.get("name"), "orgId": org}
         role, source = best if best else ("READER", "CONNECTOR")      # a connector item carries no role; what the check admitted is read access
@@ -955,7 +960,7 @@ class PermissionsMixin(PgBase):
         rt = record.get("recordType")
         return {"record": {**record_out, "fileRecord": extra if rt == RecordTypes.FILE.value else None, "mailRecord": extra if rt == RecordTypes.MAIL.value else None,
                            "ticketRecord": extra if rt == RecordTypes.TICKET.value else None},
-                "knowledgeBase": kb_info, "folder": None, "metadata": own_record_labels(labels),
+                "knowledgeBase": kb_info, "folder": {"id": folder["id"], "name": folder["name"]} if kb_info and folder else None, "metadata": own_record_labels(labels),
                 "permissions": [{"id": record["id"], "name": record.get("recordName"), "type": rt, "relationship": role, "accessType": source}]}
 
     async def get_accessible_virtual_record_ids(self, user_id: str, org_id: str, filters: dict[str, list[str]] | None = None, time_range: dict[str, int] | None = None, *,

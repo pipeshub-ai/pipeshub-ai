@@ -21,6 +21,7 @@ from typing import (
 from app.config.constants.arangodb import (
     AccessRule,
     Connectors,
+    ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.sync_point.sync_point import (
@@ -575,6 +576,8 @@ class ConfluenceCloudPermissionsMixin:
             return None
         # A stub of an item the filters leave out stays a stub: only its access changes.
         record.is_placeholder = bool(getattr(existing_record, "is_placeholder", False))
+        if existing_record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value:
+            record.indexing_status = existing_record.indexing_status  # an access change does not ask for indexing
         permissions = await self._fetch_page_permissions(item_id)
         if permissions is None:
             raise ValueError(f"Restrictions for {item_id} could not be read; keeping what is stored")

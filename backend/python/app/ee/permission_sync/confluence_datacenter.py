@@ -17,6 +17,7 @@ from app.config.constants.arangodb import (
     AccessRule,
     CollectionNames,
     Connectors,
+    ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.sync_point.sync_point import (
@@ -590,6 +591,8 @@ class ConfluenceDataCenterPermissionsMixin:
                         webpage_record = self._transform_to_webpage_record(item_data, record_type, api_base_url=api_base_url)
                         if not webpage_record:
                             continue
+                        if existing_record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value:
+                            webpage_record.indexing_status = existing_record.indexing_status  # an access change does not ask for indexing
 
                         # Fetch current permissions. None means unreadable — skip.
                         permissions = await self._fetch_page_permissions(item_id)
@@ -719,6 +722,8 @@ class ConfluenceDataCenterPermissionsMixin:
                 webpage_record = self._transform_to_webpage_record(item_data, record_type)
                 if not webpage_record:
                     continue
+                if existing_record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value:
+                    webpage_record.indexing_status = existing_record.indexing_status  # an access change does not ask for indexing
 
                 # Fetch current permissions. None means unreadable — skip.
                 permissions = await self._fetch_page_permissions(content_id)

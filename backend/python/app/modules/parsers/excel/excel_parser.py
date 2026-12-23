@@ -693,9 +693,9 @@ class ExcelParser:
         """Create blocks from loaded workbook (involves LLM calls).
 
         This is the second phase - involves LLM calls for table summaries and row descriptions.
-        Must call load_workbook_from_binary() first. ``private_mode`` (a Private AI mode) makes a table cut at
-        ``EXCEL_MAX_TABLE_ROWS_TO_INDEX`` say so in its summary and its ``row_cap`` entry, as the plain path does,
-        and shows a percentage as the sheet does; without it the output is the cloud's, unchanged.
+        Must call load_workbook_from_binary() first. A table cut at ``EXCEL_MAX_TABLE_ROWS_TO_INDEX`` gets a ``row_cap``
+        entry, from which the record's note is made. ``private_mode`` (a Private AI mode) also says so in the table's
+        summary, as the plain path does, and shows a percentage as the sheet does.
         """
         self.logger.info("Starting block creation from workbook with LLM")
         self._private_mode = private_mode
@@ -2142,8 +2142,9 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
                     format=DataFormat.JSON,
                 )
                 indexed, total = table.get("rows_indexed", 0), table.get("rows_total", 0)
-                if getattr(self, "_private_mode", False) and total > indexed:
-                    table_group.data["table_summary"] = f"{row_cap_lead(indexed, total)} {table_group.data['table_summary']}"
+                if total > indexed:
+                    if getattr(self, "_private_mode", False):
+                        table_group.data["table_summary"] = f"{row_cap_lead(indexed, total)} {table_group.data['table_summary']}"
                     table_group.data[ROW_CAP_KEY] = {"indexed": indexed, "total": total, "where": f"sheet {sheet_name}"}
                 block_groups.append(table_group)
                 sheet_table_group_indices.append(table_group_index)

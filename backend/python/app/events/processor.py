@@ -1706,7 +1706,6 @@ class Processor:
             if llm is None:
                 blocks_containers = await document_parser.create_blocks_plain(private=private)
             else:
-                # Only a Private mode asks for the row cap's note: the cloud call stays as it was.
                 blocks_containers = await document_parser.create_blocks(llm, **({"private_mode": True} if private else {}))
             document_parser = None
 
