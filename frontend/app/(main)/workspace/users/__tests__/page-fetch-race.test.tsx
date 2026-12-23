@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, cleanup, act } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 
@@ -127,5 +127,37 @@ describe('Users page — list answers arriving out of order', () => {
     });
     expect(names()).toEqual(['Carol']);
     expect(useUsersStore.getState().isLoading).toBe(false);
+  });
+});
+
+describe('Users page — a list that cannot be loaded', () => {
+  beforeEach(() => {
+    pending.length = 0;
+    useUsersStore.setState({ searchQuery: '', page: 1, users: [], totalCount: 0, error: null });
+  });
+  afterEach(() => cleanup());
+
+  it('says so with Try again, and a refresh that fails keeps the rows', async () => {
+    render(
+      <Theme>
+        <UsersPage />
+      </Theme>,
+    );
+    const search = (query: string) => act(async () => useUsersStore.getState().setSearchQuery(query));
+    await act(async () => requestFor(undefined).reject(new Error('down')));
+    expect(screen.getByRole('alert').textContent).toContain('Try again');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await act(async () => requestFor(undefined).resolve({ users: [user('1', 'Alpha')], totalCount: 1 }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getAllByText('Alpha').length).toBeGreaterThan(0);
+
+    await search('x');
+    await act(async () => requestFor('x').reject(new Error('down')));
+    expect(screen.getByRole('alert')).toBeTruthy();
+    await search('');
+    await act(async () => requestFor(undefined).reject(new Error('down')));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getAllByText('Alpha').length).toBeGreaterThan(0);
   });
 });

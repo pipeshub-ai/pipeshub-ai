@@ -2279,6 +2279,8 @@ export interface ChatSlot {
   hasLoaded: boolean;
   /** Set while loading its history fails; a load that succeeds clears it. */
   failedLoad?: FailedLoad | null;
+  /** The server refused its history (gone, or not this person's), so it is not tried again. */
+  loadRefused?: boolean;
   /**
    * The loaded conversation was still `Inprogress` on the server — a run that kept going after this
    * tab's connection dropped (refresh, closed tab). Drives `startRemoteRunPoll`.

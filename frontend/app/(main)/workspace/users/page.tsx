@@ -202,8 +202,11 @@ function UsersPageContent() {
 
   // ── Fetch users (server-paginated + server-filtered) ──────────────────
   const beginRequest = useNewestRequest();
+  // The page, search and filters whose rows are shown: a refresh of them that fails keeps the rows.
+  const shownView = useRef<string | null>(null);
   const fetchUsers = useCallback(async () => {
     const isStale = beginRequest();
+    const view = JSON.stringify([page, limit, searchQuery, filters]);
     setLoading(true);
     setError(null);
     try {
@@ -270,6 +273,7 @@ function UsersPageContent() {
         return;
       }
       setUsers(result.users, result.totalCount);
+      shownView.current = view;
 
       // Restore profile panel when navigating directly to ?panel=profile&userId=xxx
       const pendingId = pendingProfileUserIdRef.current;
@@ -295,7 +299,7 @@ function UsersPageContent() {
     } catch (err: unknown) {
       if (isStale()) return;
       const message = getUserFacingErrorMessage(err, 'Failed to load users');
-      setError(message);
+      if (shownView.current !== view) setError(message);
     } finally {
       if (!isStale()) setLoading(false);
     }

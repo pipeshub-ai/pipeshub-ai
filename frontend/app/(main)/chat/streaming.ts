@@ -102,6 +102,7 @@ import {
   StreamDroppedError,
   StreamError,
 } from '@/lib/api/stream-errors';
+import { announceStreamFailure } from '@/lib/api/stream-failures';
 import {
   readAccessNotices,
   type AccessNotice,
@@ -652,6 +653,7 @@ function notifyRegenerateFailed(error: unknown, editLost: boolean): void {
   const fixedLine = own == null && error instanceof StreamError && error.kind === 'unavailable';
   if (editLost && (!reason || fixedLine)) toast.error(i18n.t('chat.editNotSaved'));
   else if (reason) toast.error(reason);
+  else announceStreamFailure(error);
 }
 
 /**
@@ -2243,6 +2245,9 @@ export async function streamMessageForSlot(
           debugLog.flush('stream-rejected', { slotId });
           return;
         }
+        // The run's own failure is in the server's logs, unless the connection was lost first. A resumed card's is a toast.
+        const sendFailure = error instanceof ChatStreamError ? lost : error;
+        if (sendFailure && !resumeAskUserQuestion && !reuseRowId) announceStreamFailure(sendFailure);
         // A queued question refused before its answer began goes back to the head of its queue with the reason, and
         // leaves the thread as it was, so it is not shown twice.
         const refused = !resumeAskUserQuestion && !reuseRowId && !isNewConversation ? refusedQueuedSend(request, error) : null;
@@ -2382,6 +2387,7 @@ export async function streamMessageForSlot(
     if (!slotIsOnRun(slotId, streamRunId)) return;
 
     console.error('[streaming] Fatal error for slot', slotId, error);
+    if (!resumeAskUserQuestion && !reuseRowId && !useChatStore.getState().slots[slotId]?.stopping) announceStreamFailure(error);
     const cardSays = cardSaysFailure(error);
     const slotNow = useChatStore.getState().slots[slotId];
     const pendingNow = slotNow?.pendingAskUserQuestion;

@@ -98,8 +98,11 @@ function GroupsPageContent() {
 
   // ── Fetch groups (server-paginated + server-filtered) ──────────────────
   const beginRequest = useNewestRequest();
+  // The page, search and filters whose rows are shown: a refresh of them that fails keeps the rows.
+  const shownView = useRef<string | null>(null);
   const fetchGroups = useCallback(async () => {
     const isStale = beginRequest();
+    const view = JSON.stringify([page, limit, searchQuery, filters]);
     setLoading(true);
     setError(null);
     try {
@@ -112,10 +115,11 @@ function GroupsPageContent() {
       });
       if (isStale()) return;
       setGroups(result.groups, result.totalCount);
+      shownView.current = view;
     } catch (err: unknown) {
       if (isStale()) return;
       const message = getUserFacingErrorMessage(err, 'Failed to load groups');
-      setError(message);
+      if (shownView.current !== view) setError(message);
     } finally {
       if (!isStale()) setLoading(false);
     }

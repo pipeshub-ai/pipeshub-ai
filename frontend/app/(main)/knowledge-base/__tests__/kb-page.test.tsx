@@ -966,6 +966,25 @@ describe('Knowledge base page — inside a collection', () => {
     expect(await screen.findByRole('row', { name: 'spec.pdf' })).toBeTruthy();
   });
 
+  it('keeps the rows when Refresh fails, and says so in their place when another listing does', async () => {
+    await openEngineering();
+    const loaded = api.hub.loadFolderData.getMockImplementation();
+    api.hub.loadFolderData.mockClear();
+    api.hub.loadFolderData.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down', statusCode: 500 });
+
+    fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
+    await waitFor(() => expect(api.hub.loadFolderData).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole('row', { name: 'spec.pdf' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    act(() => useKnowledgeBaseStore.getState().setSearchQuery('other'));
+    const retry = await screen.findByRole('button', { name: /Try again/ });
+    expect(screen.queryByRole('row', { name: 'spec.pdf' })).toBeNull();
+    api.hub.loadFolderData.mockImplementation(loaded!);
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
   it('loads the members of an open collection once, even as the tree fills in', async () => {
     await openEngineering();
     await waitFor(() => expect(share.getSharedMembers).toHaveBeenCalledTimes(1));

@@ -22,6 +22,7 @@ import { LimitedSourcesNote } from '@/app/components/license-notices/limited-sou
 import { AnswerContent } from './answer-content';
 import { QuoteSelectionLayer } from './quote-selection-toolbar';
 import { StatusMessageComponent } from './status-message';
+import { SlowAnswerNote } from './slow-answer-note';
 import { MessageActions } from './message-actions';
 import { SourcesTab } from './response-tabs/citations/sources-tab';
 import { CitationsTab } from './response-tabs/citations/citations-tab';
@@ -586,6 +587,7 @@ export const ChatResponse = React.memo(function ChatResponse({
     rowSlotId ? s.slots[rowSlotId]?.interactionWaiting ?? null : null
   );
   const paused = isStreaming && interactionWaiting?.paused === true;
+  const stopping = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.stopping === true : false));
   const queuedSteers = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.queuedSteers : undefined));
   const isOwner = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.isOwner : undefined));
   // Its run acts for whoever asked its question: they connect what it needs (the server lets nobody else).
@@ -1549,6 +1551,10 @@ export const ChatResponse = React.memo(function ChatResponse({
                 message" reason this one is placed last here. */}
             {isStreaming && streamingStatusToShow && !multiStep && (
               <StatusMessageComponent status={streamingStatusToShow} />
+            )}
+            {/* Only for who can stop it, and not while the run waits on a person. */}
+            {isStreaming && streamingStatusToShow && !paused && !stopping && waitingCount === 0 && runIsViewers && (
+              <SlowAnswerNote content={streamingContent} parts={streamingParts} status={streamingStatusToShow} />
             )}
 
             {/* Legacy download buttons */}

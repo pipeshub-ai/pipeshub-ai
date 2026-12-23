@@ -104,8 +104,11 @@ function TeamsPageContent() {
 
   // ── Fetch teams (server-paginated + server-filtered) ──
   const beginRequest = useNewestRequest();
+  // The page, search and filters whose rows are shown: a refresh of them that fails keeps the rows.
+  const shownView = useRef<string | null>(null);
   const fetchTeams = useCallback(async () => {
     const isStale = beginRequest();
+    const view = JSON.stringify([page, limit, searchQuery, filters]);
     setLoading(true);
     setError(null);
     try {
@@ -130,10 +133,11 @@ function TeamsPageContent() {
       const result = await TeamsApi.listTeams(params);
       if (isStale()) return;
       setTeams(result.teams, result.totalCount);
+      shownView.current = view;
     } catch (err: unknown) {
       if (isStale()) return;
       const message = getUserFacingErrorMessage(err, 'Failed to load teams');
-      setError(message);
+      if (shownView.current !== view) setError(message);
     } finally {
       if (!isStale()) setLoading(false);
     }
