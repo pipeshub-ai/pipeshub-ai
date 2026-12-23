@@ -331,6 +331,19 @@ export function describeRemainingContract(
       expect(await projects.update(fx.newId(), { tools: [] }, { tools: [] })).to.equal(null);
     });
 
+    it('saves of different lists at the same moment are all kept', async () => {
+      const owner = fx.newId();
+      const p = await projects.create(fx.newId(), owner, { ...base, name: 'E' });
+      const read = (await projects.getLive(p._id))!;
+      await Promise.all([
+        projects.update(p._id, { knowledgeScope: { kb: ['kb-1'] } }, { knowledgeScope: read.knowledgeScope }),
+        projects.update(p._id, { tools: ['jira.search'] }, { tools: read.tools }),
+      ]);
+      const after = await projects.getLive(p._id);
+      expect(after?.knowledgeScope?.kb).to.deep.equal(['kb-1']);
+      expect(after?.tools).to.deep.equal(['jira.search']);
+    });
+
     it('deletes softly and then is only found as deleted', async () => {
       const owner = fx.newId();
       const p = await projects.create(fx.newId(), owner, { ...base, name: 'D' });

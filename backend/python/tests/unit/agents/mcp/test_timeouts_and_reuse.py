@@ -274,6 +274,18 @@ class TestAListingDiscoversABoundedNumberOfServers:
         assert sum(bool(entry["tools"]) for entry in listed["instances"]) == 1
         assert sum(entry["toolsTimedOut"] for entry in listed["instances"]) == 2
 
+    async def test_a_caller_that_waits_one_second_gets_the_servers_that_answer_at_once(self) -> None:
+        from app.agents.mcp.models import MCPToolInfo
+
+        discover = AsyncMock(return_value=([MCPToolInfo(name="t", namespaced_name="mcp_t")], {}))
+        with patch.object(mcp_servers, "discover_tools_for_owner", new=discover), \
+             patch.object(mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=False)):
+            listed = await mcp_servers.get_my_mcp_servers(
+                route_request(_listing_store(2), user_id="u1"), include_tools=True, tools_within=1,
+            )
+
+        assert all(entry["tools"] for entry in listed["instances"])
+
     async def test_a_server_over_its_own_budget_is_named_as_slow(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def _discover(instance: dict, auth: dict, owner: str, cfg: object, **kwargs: Any) -> tuple:  # noqa: ANN401
             await asyncio.sleep(5)

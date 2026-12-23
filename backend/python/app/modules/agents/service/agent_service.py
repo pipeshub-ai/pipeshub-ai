@@ -774,17 +774,18 @@ class AgentService:
                 graph_provider, org_key,
             )
         if final_service_account and ("knowledge" in body or converting or "serviceAccountUserId" in body):
-            bound = bool(body.get("serviceAccountUserId", agent.get("serviceAccountUserId")))
+            stored_account = str(agent.get("serviceAccountUserId") or "").strip()
+            account = str(body.get("serviceAccountUserId", stored_account) or "").strip()
             await _assert_service_account_knowledge(
                 await self._settled_sources(
                     list(_parse_knowledge_sources(body.get("knowledge"))) if "knowledge" in body
                     else [str(k["connectorId"]).strip() for k in agent.get("knowledge") or [] if k.get("connectorId")],
-                    keep_closed=not converting and bound == bool(agent.get("serviceAccountUserId")),
+                    keep_closed=not converting and account == stored_account,
                 ),
                 graph_provider,
                 org_key,
                 user_context["userId"],
-                bound=bound,
+                bound=bool(account),
                 licensed=lambda: permission_sync_licensed(self._config),
             )
         # A service agent that keeps its own access takes only API actions with a shared credential.

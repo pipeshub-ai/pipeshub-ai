@@ -17,6 +17,8 @@ import type {
 } from './types';
 
 const Types = mongoose.Types;
+/** Tries of one compared save, when other saves of the project land between its read and its write. */
+const UPDATE_ATTEMPTS = 5;
 const dto = (row: unknown): ProjectDto => toPlain<ProjectDto>(row);
 
 /**
@@ -156,27 +158,29 @@ export class MongoProjectRepository implements ProjectRepository {
     patch: ProjectPatch,
     expected?: ProjectPatch,
   ): Promise<ProjectDto | null> {
-    const project = await Project.findOne({
-      _id: id,
-      orgId: ambientOrgId(),
-      isDeleted: false,
-    });
-    if (!project) return null;
-    if (!expected) {
+    for (let attempt = 1; attempt <= UPDATE_ATTEMPTS; attempt++) {
+      const project = await Project.findOne({
+        _id: id,
+        orgId: ambientOrgId(),
+        isDeleted: false,
+      });
+      if (!project) return null;
+      if (!expected) {
+        Object.assign(project, patch);
+        return dto(await project.save());
+      }
+      assertExpected(dto(project), expected);
       Object.assign(project, patch);
-      return dto(await project.save());
+      // Saves only at the version just read, and moves it on.
+      project.increment();
+      try {
+        return dto(await project.save());
+      } catch (error) {
+        // Another save landed in between. It may have changed something else, so what is expected is compared again.
+        if (!(error instanceof mongoose.Error.VersionError)) throw error;
+      }
     }
-    assertExpected(dto(project), expected);
-    Object.assign(project, patch);
-    // Saves only at the version just read, and moves it on.
-    project.increment();
-    try {
-      return dto(await project.save());
-    } catch (error) {
-      if (error instanceof mongoose.Error.VersionError)
-        throw projectChangedError();
-      throw error;
-    }
+    throw projectChangedError();
   }
 
   async setPinned(

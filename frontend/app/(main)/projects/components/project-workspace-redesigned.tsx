@@ -146,30 +146,45 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   const removedSourcesRef = useRef(new Set<string>());
   /** The same for tools that are not the person's own. */
   const removedToolsRef = useRef(new Set<string>());
+  /** Edits made so far, so a reload can tell a list the person changed while it was on its way. */
+  const editsRef = useRef({ tools: 0, scope: 0 });
 
+  /** Shows `detail` as saved. A list in `edited` is left to its own save: the person changed it after `detail` was asked for. */
   const showDetail = useCallback(
-    (detail: ProjectDetail) => {
-      toolsRef.current = detail.tools ?? [];
-      confirmedToolsRef.current = detail.tools ?? [];
-      const scope: ScopePatch = {
-        knowledgeScope: detail.knowledgeScope ?? { apps: [], kb: [] },
-        appliedFilters: detail.appliedFilters ?? { apps: [], kb: [] },
-      };
-      scopeRef.current = scope;
-      confirmedScopeRef.current = scope;
-      removedSourcesRef.current.clear();
-      removedToolsRef.current.clear();
-      setProject(detail);
+    (detail: ProjectDetail, edited: { tools?: boolean; scope?: boolean } = {}) => {
+      if (!edited.tools) {
+        toolsRef.current = detail.tools ?? [];
+        confirmedToolsRef.current = detail.tools ?? [];
+      }
+      if (!edited.scope) {
+        const scope: ScopePatch = {
+          knowledgeScope: detail.knowledgeScope ?? { apps: [], kb: [] },
+          appliedFilters: detail.appliedFilters ?? { apps: [], kb: [] },
+        };
+        scopeRef.current = scope;
+        confirmedScopeRef.current = scope;
+      }
+      setProject({
+        ...detail,
+        ...(edited.tools && { tools: toolsRef.current }),
+        ...(edited.scope && scopeRef.current),
+      });
     },
     [setProject],
   );
 
   /** After a save the server refused because what this page shows is out of date: show what is saved now. */
   const reloadIfChanged = useCallback(
-    async (error: unknown, statusCodes = [409]) => {
-      if (!isProcessedError(error) || !statusCodes.includes(error.statusCode ?? 0)) return;
+    async (error: unknown) => {
+      // 503: the access check, or a server that stopped answering, may have changed what a source or tool here is sent as.
+      if (!isProcessedError(error) || ![409, 503].includes(error.statusCode ?? 0)) return;
+      const before = { ...editsRef.current };
       const detail = await ProjectApi.get(projectId, { suppressErrorToast: true }).catch(() => null);
-      if (detail) showDetail(detail);
+      if (!detail) return;
+      showDetail(detail, {
+        tools: editsRef.current.tools !== before.tools,
+        scope: editsRef.current.scope !== before.scope,
+      });
     },
     [projectId, showDetail],
   );
@@ -177,6 +192,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   const load = useCallback(async () => {
     setIsLoading(true);
     setLoadError(false);
+    removedSourcesRef.current.clear();
+    removedToolsRef.current.clear();
     try {
       // Conversation rows render in the left sidebar
       // (`ProjectConversationsSidebar`); only the total is needed here, to keep
@@ -335,6 +352,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
 
   const handleScopeChange = useCallback(
     (patch: ScopePatch) => {
+      editsRef.current.scope += 1;
       const kept = new Set(patch.knowledgeScope.records);
       for (const id of kept) removedSourcesRef.current.delete(id);
       for (const node of scopeRef.current?.appliedFilters.records ?? []) {
@@ -381,8 +399,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
           removedToolsRef.current.clear();
           setProject((prev) => (prev ? { ...prev, tools: confirmedToolsRef.current } : prev));
           toastApiFailure(error, t('chat.projects.workspace.updateToolsFailed'));
-          // 503: a tool shown here may be of a server that stopped answering, and every save that names it is refused.
-          void reloadIfChanged(error, [409, 503]);
+          void reloadIfChanged(error);
         },
       }),
     [projectId, setProject, applyServerProject, reloadIfChanged, t],
@@ -390,6 +407,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
 
   const handleToolsChange = useCallback(
     (update: (previous: string[]) => string[]) => {
+      editsRef.current.tools += 1;
       const next = update(toolsRef.current);
       for (const tool of toolsRef.current) {
         if (isHiddenTool(tool) && !next.includes(tool)) removedToolsRef.current.add(tool);

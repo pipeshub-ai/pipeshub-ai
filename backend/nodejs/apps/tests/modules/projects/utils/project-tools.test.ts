@@ -2,7 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
-import { ServiceUnavailableError } from '../../../../src/libs/errors/http.errors'
+import { BadRequestError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors'
 import { toolsToSave, withVisibleTools } from '../../../../src/modules/projects/utils/project-tools'
 import { sourceHandle } from '../../../../src/modules/projects/utils/source-names'
 
@@ -72,6 +72,13 @@ describe("a project's tools as the caller sees and saves them", () => {
     servers()
     const sent = ['slack.send', ...STORED.slice(1).map(standIn)]
     expect(await saved(sent)).to.have.members(STORED)
+  })
+
+  it('counts the tools it keeps for the caller, so the list a read returns can always be sent back', async () => {
+    servers()
+    const others = (count: number) => Array.from({ length: count }, (_, i) => `jira.tool_${i}`)
+    expect(await saved(others(198))).to.have.length(200)
+    expect(await refusal(others(199))).to.be.instanceOf(BadRequestError)
   })
 
   it('refuses the save while the servers cannot be listed', async () => {

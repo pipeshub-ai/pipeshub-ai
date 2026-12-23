@@ -130,11 +130,13 @@ export function CollectionsCard({ knowledgeScope, appliedFilters, canEdit, onCha
           .map(({ id, saved }) => ({
             id,
             name: saved?.name ?? '',
+            // The server could not check it: shown as loading, never as a blank row, and not saved as its name.
+            label: saved?.name || t('chat.sourceLoading', { defaultValue: 'Loading…' }),
             nodeType: saved?.nodeType || BELOW_APPS[key],
             connector: 'KB',
           })),
       ),
-    [knowledgeScope, appliedFilters, metaCache],
+    [knowledgeScope, appliedFilters, metaCache, t],
   );
 
   const persist = useCallback(

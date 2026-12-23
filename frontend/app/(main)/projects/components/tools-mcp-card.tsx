@@ -57,6 +57,16 @@ function toCardRows(groups: CatalogToolGroupRow[], kind: 'toolset' | 'mcp'): Too
 
 const KIND_ORDER: Array<ToolKind | 'unknown'> = ['read', 'write', 'destructive', 'unknown'];
 
+/**
+ * `previous` with these tools (bare names) on or off. Every other entry stays as it is stored: a tool of the person's
+ * own server has the server's id in front, and without it the entry could name somebody else's tool.
+ */
+function withTools(previous: string[], fullNames: string[], enabled: boolean): string[] {
+  if (!enabled) return previous.filter((tool) => !fullNames.includes(bareToolFullName(tool)));
+  const on = new Set(previous.map(bareToolFullName));
+  return [...previous, ...fullNames.filter((fullName) => !on.has(fullName))];
+}
+
 /** A group's tools split by what they do to data — only when some of them are known. */
 function toolSections(group: ToolGroupRow): Array<{ kind: ToolKind | 'unknown' | null; fullNames: string[] }> {
   const known = group.fullNames.some((fn) => group.toolKinds[fn] && group.toolKinds[fn] !== 'destructive');
@@ -79,9 +89,9 @@ interface ToolsMcpCardProps {
 
 /**
  * Project Tools & MCP picker over the same catalog the composer uses
- * (`useToolCatalog`). Persists bare `fullName`s: the server compares
- * `project.tools` against the bare names on the wire, so a stored
- * `instanceId:` prefix would never match.
+ * (`useToolCatalog`). A tool ticked here is sent by its bare `fullName`; the
+ * server puts the server's id in front when it is of the person's own server,
+ * and an entry that came with one is sent back with it.
  */
 export function ToolsMcpCard({ selectedTools, canEdit, onChange }: ToolsMcpCardProps) {
   const { t } = useTranslation();
@@ -94,7 +104,7 @@ export function ToolsMcpCard({ selectedTools, canEdit, onChange }: ToolsMcpCardP
   const loadError = Boolean(error) && !catalog;
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
-  // Tolerate legacy `instanceId:`-prefixed entries already persisted on a project.
+  // An entry of the person's own server has the server's id in front.
   const selectedSet = useMemo(() => new Set(selectedTools.map(bareToolFullName)), [selectedTools]);
 
   // Not the person's own, so nothing here can name them: listed so an editor can see and remove them.
@@ -112,23 +122,14 @@ export function ToolsMcpCard({ selectedTools, canEdit, onChange }: ToolsMcpCardP
 
   const toggleTool = useCallback(
     (fullName: string) => {
-      onChange((previous) => {
-        const next = new Set(previous.map(bareToolFullName));
-        if (next.has(fullName)) next.delete(fullName);
-        else next.add(fullName);
-        return Array.from(next);
-      });
+      onChange((previous) => withTools(previous, [fullName], !previous.some((tool) => bareToolFullName(tool) === fullName)));
     },
     [onChange],
   );
 
   const toggleGroup = useCallback(
     (fullNames: string[], enabled: boolean) => {
-      onChange((previous) => {
-        const next = new Set(previous.map(bareToolFullName));
-        fullNames.forEach((fn) => (enabled ? next.add(fn) : next.delete(fn)));
-        return Array.from(next);
-      });
+      onChange((previous) => withTools(previous, fullNames, enabled));
     },
     [onChange],
   );

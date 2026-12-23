@@ -2402,6 +2402,8 @@ class _ListingDiscovery:
     def __init__(self, deadline_seconds: Optional[float] = None) -> None:
         self._slots = asyncio.Semaphore(LISTING_DISCOVERY_CONCURRENCY)
         self._deadline = asyncio.get_running_loop().time() + (deadline_seconds or LISTING_DISCOVERY_DEADLINE_SECONDS)
+        # Half of a short wait is enough to start a server: at 1 s, the whole second would never be left.
+        self._min_seconds = min(LISTING_DISCOVERY_MIN_SECONDS, deadline_seconds / 2) if deadline_seconds else LISTING_DISCOVERY_MIN_SECONDS
 
     @asynccontextmanager
     async def slot(self) -> AsyncIterator[float]:
@@ -2409,7 +2411,7 @@ class _ListingDiscovery:
         is left before the deadline."""
         async with self._slots:
             remaining = self._deadline - asyncio.get_running_loop().time()
-            yield min(LISTING_DISCOVERY_BUDGET_SECONDS, remaining) if remaining >= LISTING_DISCOVERY_MIN_SECONDS else 0
+            yield min(LISTING_DISCOVERY_BUDGET_SECONDS, remaining) if remaining >= self._min_seconds else 0
 
 
 def _discovery_error(error: BaseException) -> str:

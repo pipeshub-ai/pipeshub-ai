@@ -230,6 +230,52 @@ describe('a refused project change', () => {
     await waitFor(() => expect(h.update).toHaveBeenLastCalledWith('p1', { tools: ['hidden-1', 'jira.search'] }));
   });
 
+  it('reloads when the sources could not be checked', async () => {
+    h.update.mockRejectedValue({ type: 'SERVER_ERROR', statusCode: 503, message: "Sources can't be checked right now." });
+    const reader = readCache();
+    await renderWorkspace();
+    h.get.mockResolvedValue({ ...PROJECT, knowledgeScope: { apps: ['app-now'], kb: [] }, appliedFilters: { apps: [], kb: [] } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Tick a connector' }));
+
+    await waitFor(() => expect(reader.result.current?.knowledgeScope?.apps).toEqual(['app-now']));
+  });
+
+  it('keeps what was unticked while the reload was on its way', async () => {
+    const node = (id: string) => ({ id, name: '', nodeType: 'hidden', connector: '', unavailable: true });
+    const stored = {
+      ...PROJECT,
+      tools: ['hidden-1'],
+      knowledgeScope: { apps: ['app-1'], kb: [], records: ['hidden-a', 'hidden-b'] },
+      appliedFilters: { apps: [], kb: [], records: [node('hidden-a'), node('hidden-b')] },
+    };
+    h.get.mockResolvedValue(stored);
+    h.update.mockRejectedValueOnce({ type: 'CONFLICT', statusCode: 409, message: 'Changed.' });
+    let refused = (_: object) => {};
+    h.update.mockImplementationOnce(() => new Promise((_, reject) => { refused = reject; }));
+    h.update.mockResolvedValue(stored);
+    const reader = readCache();
+    await renderWorkspace();
+    let reloaded = (_: object) => {};
+    h.get.mockImplementation(() => new Promise((resolve) => { reloaded = resolve; }));
+    const asked = h.get.mock.calls.length;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Tick a connector' }));
+    await waitFor(() => expect(h.get).toHaveBeenCalledTimes(asked + 1));
+    // The save of this edit is still under way when the reload answers.
+    fireEvent.click(screen.getByRole('button', { name: 'Untick a source' }));
+    await waitFor(() => expect(h.update).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: 'Tick a connector' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Untick a source' }));
+    await act(async () => reloaded(stored));
+    expect(reader.result.current?.knowledgeScope?.records).toEqual(['hidden-b']);
+
+    await act(async () => refused({ type: 'SERVER_ERROR', statusCode: 500, message: 'x' }));
+
+    await waitFor(() => expect(h.update).toHaveBeenCalledTimes(3));
+    expect(h.update.mock.calls[2][1].removeSources).toEqual(['hidden-a']);
+  });
+
   it("says what failed and why, keeping the server's reason and reference", async () => {
     useToastStore.getState().clearAll();
     h.update.mockRejectedValue({
