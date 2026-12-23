@@ -95,7 +95,8 @@ function report(
     r.skipped.length;
   log(
     `rotated=${r.rotated} alreadyRotated=${r.alreadyRotated} plaintext=${r.plaintext} failed=${r.failed.length} ` +
-      `conflicts=${r.conflicts.length} writeErrors=${r.writeErrors.length} skipped=${r.skipped.length}`,
+      `conflicts=${r.conflicts.length} writeErrors=${r.writeErrors.length} skipped=${r.skipped.length}` +
+      (r.fence ? ` keyFence=${r.fence}` : ''),
   );
   for (const [label, keys] of [
     ['failed', r.failed],

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Card, Flex } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 
@@ -49,7 +49,7 @@ export function NodeMenu({ x, y, label, items, onClose }: { x: number; y: number
   }, [onClose]);
 
   return (
-    <Card ref={ref} size="1" role="menu" aria-label={label} style={{ position: 'absolute', left: at.left, top: at.top, minWidth: 200, maxWidth: 320, padding: 4, zIndex: 6, boxShadow: 'var(--shadow-4)' }}>
+    <Card ref={ref} size="1" role="menu" className="menu-in" aria-label={label} style={{ ...({ '--menu-origin': 'top left' } as CSSProperties), position: 'absolute', left: at.left, top: at.top, minWidth: 200, maxWidth: 320, padding: 4, zIndex: 6, boxShadow: 'var(--shadow-4)' }}>
       <Flex direction="column">
         {items.map((item) => (
           <MenuButton key={item.key} item={item} />

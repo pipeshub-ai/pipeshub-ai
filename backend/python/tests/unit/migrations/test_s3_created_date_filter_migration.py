@@ -12,6 +12,7 @@ from app.migrations.s3_created_date_filter_migration import (
     MIGRATION_FLAG_KEY,
     run_s3_created_date_filter_migration,
 )
+from tests.support.config_double import bridge_cas_class
 
 LOGGER = logging.getLogger("test-s3-created-filter-migration")
 ORG = "org-1"
@@ -46,6 +47,12 @@ class _MemoryConfigService:
         self.writes.append(path)
         self.store[path] = copy.deepcopy(value)
         return True
+
+bridge_cas_class(_MemoryConfigService)
+
+bridge_cas_class(_MemoryConfigService)
+
+bridge_cas_class(_MemoryConfigService)
 
 
 def _graph(**connectors_by_type: list[str]) -> AsyncMock:

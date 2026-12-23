@@ -32,6 +32,7 @@ from harness_core.journal.types import AttemptToken
 from harness_core.logs import HarnessLog
 from harness_core.memories import (
     MEMORY_SLOT,
+    UNAVAILABLE_NOTE,
     InMemoryMemorySource,
     MemoryContextHost,
     MemoryRecallStep,
@@ -154,6 +155,27 @@ async def test_py3_a_proposal_reaches_node_pending_with_the_run_s_actor_and_sess
     assert stored["runId"] == "run-memory-1" and stored["content"] == "Likes tea."
 
 
+async def test_b3_an_unreadable_policy_makes_memory_unavailable_for_the_run(node_server: _NodeServer) -> None:
+    """Node cannot read the org's memory policy: nothing is injected, the tool says the check could not run, and a
+    proposal is kept pending; once the policy reads again the run's memories are served."""
+    from harness_core.memories import MemoryProposal, RecallMemoriesTool
+    from harness_core.memories.recall_tool import CHECK_UNAVAILABLE_NOTE
+
+    world = _NodeWorld(node_server)
+    source = await world.source([PREF], ["user"])
+    _ = world.control.post("/memory/policy", json={"unreadable": True}).raise_for_status()
+    slot = await MemoryRecallStep(source, log=LOG).run("hi")
+    assert slot == {"text": UNAVAILABLE_NOTE, "entries": [], "chars": 0, "truncated": False, "unavailable": True}
+    labels: list[dict[str, Any]] = []
+    out = await RecallMemoriesTool(source, labels).execute(query="German")
+    assert out.success and out.data["reasons"] == ["check_unavailable"] and out.data["note"] == CHECK_UNAVAILABLE_NOTE
+    assert labels == []
+    proposed = await source.propose(MemoryProposal("Likes tea.", "preference", "user"))
+    assert proposed.status == "pending"
+    _ = world.control.post("/memory/policy", json={"mode": "user", "review": "auto"}).raise_for_status()
+    assert [m.memory_id for m in await source.recall()] == [PREF.memory_id]
+
+
 async def test_py5_the_pre_run_journals_what_it_recalled_without_content() -> None:
     slot = await MemoryRecallStep(InMemoryMemorySource([PREF, FROM_RECORD]), log=LOG).run("hi")
     data = recalled_data({MEMORY_SLOT: slot})
@@ -165,8 +187,14 @@ async def test_py5_the_pre_run_journals_what_it_recalled_without_content() -> No
     assert recalled_data({MEMORY_SLOT: {"text": "", "entries": []}}) is None
 
 
-def _run(memory: MemoryPinRef | None, timezone: str | None = None) -> Any:  # noqa: ANN401 - only the fields read
-    return SimpleNamespace(memory=memory, timezone=timezone)
+def _run(memory: MemoryPinRef | None, timezone: str | None = None, *, shared: bool = False) -> Any:  # noqa: ANN401 - only the fields read
+    return SimpleNamespace(
+        memory=memory,
+        timezone=timezone,
+        audience=SimpleNamespace() if shared else None,
+        history_answers_only=False,
+        history_pinned=False,
+    )
 
 
 def test_fl1_no_pin_adds_no_step_shaper_or_tool() -> None:
@@ -195,7 +223,41 @@ async def test_py8_an_engine_is_given_only_memories_derived_from_no_record_as_in
     assert nothing.text == ""
     down = InMemoryMemorySource([PREF])
     down.down = True
-    assert (await engine_memory(run, cast("Any", SimpleNamespace(memories=down)), LOG)).text == ""
+    # A store that cannot be reached is told to the engine, never silence it would read as nothing remembered.
+    assert (await engine_memory(run, cast("Any", SimpleNamespace(memories=down)), LOG)).text == UNAVAILABLE_NOTE
+
+
+async def test_b3_a_pin_marked_unavailable_tells_the_model_and_answers_every_memory_tool_incomplete() -> None:
+    """Admitted while memory could not be checked: the run gets the recall step (the note before the input), the
+    memory tools answering incomplete (check_unavailable), no forget tool, nothing that reaches Node; an engine gets
+    the note in its instructions."""
+    from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
+    from app.harness.assembly.assembler import (
+        forget_memory_tool,
+        recall_memories_tool,
+        remember_tool,
+    )
+    from harness_core.memories import MemoryRecallStep as Step
+    from harness_core.tools.registry import ToolRegistry
+
+    pin = MemoryPinRef(unavailable=True)
+    claim = cast("Any", SimpleNamespace(memories=None, spec=SimpleNamespace(run_kind="root"), trigger_context=None))
+    memory = run_memory(_run(pin), claim, LOG)
+    assert memory is not None and memory.unavailable and memory.recalled
+    slot = await Step(memory.source, log=LOG).run("hi")
+    assert slot["unavailable"] is True and slot["text"] == UNAVAILABLE_NOTE and slot["entries"] == []
+    registry = ToolRegistry()
+    assert recall_memories_tool(memory, registry, {SKILL_LABELS_STATE: []}) is not None
+    assert remember_tool(memory, registry) is not None
+    assert forget_memory_tool(memory, registry, cast("Any", SimpleNamespace(sub_agent=None)), claim) is None
+    searched = await registry.resolve_by_name("recall_memories").execute(query="German")  # type: ignore[attr-defined]
+    kept = await registry.resolve_by_name("remember").execute(  # type: ignore[attr-defined]
+        memories=[{"content": "Likes tea.", "kind": "preference", "scope": "user"}]
+    )
+    for out in (searched, kept):
+        assert out.data["outcome"] == "incomplete" and out.data["reasons"] == ["check_unavailable"]
+    rendered = await engine_memory(cast("Any", _run(pin)), claim, LOG)
+    assert rendered.text == UNAVAILABLE_NOTE and rendered.shown == ()
 
 
 def test_py8_the_engine_s_first_turn_journals_what_it_was_given() -> None:
@@ -279,3 +341,80 @@ async def test_every_reader_renders_the_learned_day_in_the_run_s_zone_and_utc_wi
     finally:
         monkeypatch.delenv("TZ")
         time.tzset()
+
+
+def test_b3_no_after_turn_extraction_for_a_run_whose_memory_could_not_be_checked() -> None:
+    """No model call over the person's message when their switch, or the policy, could not be
+    read: the unavailable run grants no write scope, so the extraction step is never built."""
+    from app.harness.assembly.memory_extraction import memory_extraction_steps
+
+    memory = run_memory(_run(MemoryPinRef(unavailable=True)), cast("Any", SimpleNamespace(memories=None)), LOG)
+    assert memory is not None and memory.write_scopes == ()
+    steps = memory_extraction_steps(
+        cast("Any", object()), memory.source, memory.write_scopes, message="I moved to Berlin", child=False, fired=False, log=LOG
+    )
+    assert steps == []
+
+
+def test_b3_remember_is_offered_only_with_the_scopes_the_chat_allows() -> None:
+    from app.harness.assembly.assembler import remember_tool
+    from harness_core.tools.registry import ToolRegistry
+
+    for shared, scopes in ((False, ["user", "session"]), (True, ["session"])):
+        memory = run_memory(_run(MemoryPinRef(unavailable=True), shared=shared), cast("Any", SimpleNamespace(memories=None)), LOG)
+        registry = ToolRegistry()
+        assert remember_tool(memory, registry) is not None
+        tool = registry.resolve_by_name("remember")
+        offered = [p.items["properties"]["scope"]["enum"] for p in tool.parameters if p.name == "memories"]  # type: ignore[index]
+        assert offered == [scopes], shared
+
+
+def test_b3_the_person_is_told_when_memory_fails_after_admission_and_not_twice_when_it_failed_at_admission() -> None:
+    from app.harness.assembly.code_task import NOTICE
+    from app.harness.citations import CitationJournal
+    from app.harness.presentation import PipesHubPresenter
+    from harness_core.tools.registry import ToolRegistry
+
+    def notices(slot: dict[str, Any], *, accepted: bool = True) -> list[Any]:
+        context = SimpleNamespace(tool_state={}, root_agent_spec=None, conversation_id=None)
+        presenter = PipesHubPresenter(context, ToolRegistry(), citations=CitationJournal(context), memory_notice=accepted)
+        return [e.data for e in presenter.pre_run({MEMORY_SLOT: slot}) if e.type == NOTICE]
+
+    after = {"text": UNAVAILABLE_NOTE, "entries": [], "chars": 0, "truncated": False, "unavailable": True}
+    assert notices(after) == [{"code": "memory_unavailable"}]
+    # A Node that predates the notice refuses its code: the worker leaves it out (the model still gets the note).
+    assert notices(after, accepted=False) == []
+    assert notices({**after, "atAdmission": True}) == []
+    assert notices({"text": "", "entries": [], "chars": 0, "truncated": False}) == []
+
+
+async def test_b3_an_engine_run_whose_recall_fails_after_admission_tells_the_person_once() -> None:
+    """The same notice as the loop path, from the same builder, journaled once with the engine's first turn; none
+    for a run pinned unavailable at admission (Node told the person) or a run whose memory was read."""
+    from app.harness.engines.durable import memory_unchecked_after_admission
+    from app.harness.memories import memory_unavailable_notice
+
+    down = InMemoryMemorySource([PREF])
+    down.down = True
+    checked = cast("Any", _run(MemoryPinRef(recalled=("mem_pref",))))
+    failed = await engine_memory(checked, cast("Any", SimpleNamespace(memories=down)), LOG)
+    assert memory_unchecked_after_admission(checked, failed)
+    read = await engine_memory(checked, cast("Any", SimpleNamespace(memories=InMemoryMemorySource([PREF]))), LOG)
+    assert not memory_unchecked_after_admission(checked, read)
+    at_admission = cast("Any", _run(MemoryPinRef(unavailable=True)))
+    assert not memory_unchecked_after_admission(
+        at_admission, await engine_memory(at_admission, cast("Any", SimpleNamespace(memories=None)), LOG)
+    )
+    from app.harness.engines.durable import engine_memory_notice
+
+    accepting = cast("Any", SimpleNamespace(journal_accepts=lambda feature: feature == "memory_unavailable_notice"))
+    older = cast("Any", SimpleNamespace(journal_accepts=lambda _feature: False))
+    assert engine_memory_notice(checked, accepting, failed) is not None
+    assert engine_memory_notice(checked, older, failed) is None
+    assert engine_memory_notice(checked, accepting, read) is None
+    notice = memory_unavailable_notice()
+    assert notice.type == "x.pipeshub.run.notice" and notice.data == {"code": "memory_unavailable"}
+    counter = iter(range(100))
+    stamp = ProgressStamp(task_id="t", turn_id="turn-1", allocate=lambda: next(counter))
+    started = PipesHubEngineRunPresenter(memory_notice=notice).started(stamp, "do it")
+    assert [e.data for e in started if e.type == "x.pipeshub.run.notice"] == [{"code": "memory_unavailable"}]

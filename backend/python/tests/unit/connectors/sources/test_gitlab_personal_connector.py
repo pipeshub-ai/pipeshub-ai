@@ -32,7 +32,6 @@ from app.connectors.sources.gitlab_personal.connector import GitLabPersonalConne
 from app.models.entities import AppUser, AppUserGroup, RecordGroupType
 from app.models.permission import EntityType, Permission, PermissionType
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -720,3 +719,44 @@ class TestPersonalCreateConnector:
         assert isinstance(connector, GitLabPersonalConnector)
         assert connector.connector_id == "conn-personal-1"
         assert connector.created_by == "creator-1"
+
+
+@pytest.mark.asyncio
+async def test_the_personal_connector_withdraws_and_rejudges_nothing() -> None:
+    """The personal connector syncs one person's own view: it reads no member list, so it has no evidence that anyone
+    left, and its issues carry no per-person grants to re-judge."""
+    connector = _make_connector()
+    connector.runtime = MagicMock()
+    connector.runtime.refresh_token_if_needed = AsyncMock()
+    connector.ensure_creator_user_app_relation = AsyncMock()
+    connector.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+    connector.data_entities_processor.withdraw_app_user_access = AsyncMock()
+    rejudge = AsyncMock()
+    connector.projects._rejudge_confidential_exceptions = rejudge
+    project = MagicMock(id=11, path_with_namespace="me/web", namespace={"full_path": "me"})
+    connector.projects._build_project_record_groups = MagicMock(return_value=[])
+
+    async def sync_all_projects() -> None:
+        await connector.projects._sync_project_members_as_pseudo(project)
+
+    connector.projects.sync_all_projects = AsyncMock(side_effect=sync_all_projects)
+    with patch(
+        "app.connectors.sources.gitlab_personal.connector.load_connector_filters",
+        new=AsyncMock(return_value=(MagicMock(), MagicMock())),
+    ):
+        await connector.run_sync()
+
+    rejudge.assert_not_awaited()
+    connector.data_entities_processor.get_app_user_links.assert_not_awaited()
+    connector.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
+
+
+class TestPinAndIncludeFieldsAreOffered:
+    @pytest.mark.parametrize("name", ["GitLabConnector", "GitLabPersonalConnector"])
+    def test_both_gitlab_connectors_offer_pinned_revisions_and_include_paths(self, name) -> None:
+        from app.connectors.sources.gitlab.connector import GitLabConnector
+
+        cls = {"GitLabConnector": GitLabConnector, "GitLabPersonalConnector": GitLabPersonalConnector}[name]
+        fields = {f["name"]: f for f in cls._connector_metadata["config"]["filters"]["sync"]["schema"]["fields"]}
+        assert {"pinned_revisions", "include_paths"} <= set(fields)
+        assert "group/project" in str(fields["include_paths"]), "project paths with subgroups are the documented form"

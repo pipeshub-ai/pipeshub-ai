@@ -40,3 +40,14 @@ async def test_a_summary_without_times_reports_nothing() -> None:
 
 async def test_a_summary_that_cannot_be_read_never_fails_the_query() -> None:
     assert await _server_ms(_Result(RuntimeError("closed"))) == []
+
+
+async def test_the_summary_s_facts_about_the_statement_are_reported() -> None:
+    """What db.query.slow says of the statement besides its time: the rows it returned, its kind and database, the time to the first row."""
+    facts: dict = {}
+    noted = dql._facts.set(facts)
+    try:
+        await _server_ms(_Result(SimpleNamespace(result_available_after=3, result_consumed_after=4, database="neo4j", query_type="r")))
+    finally:
+        dql._facts.reset(noted)
+    assert facts == {"rows": 1, "database": "neo4j", "query_type": "r", "available_ms": 3}

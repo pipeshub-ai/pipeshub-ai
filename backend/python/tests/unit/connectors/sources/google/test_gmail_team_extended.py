@@ -32,6 +32,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from tests.support.log_capture import assert_text_free
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import stub_source_accounts
 
 
 # ---------------------------------------------------------------------------
@@ -190,6 +191,7 @@ def connector():
             scope="personal",
             created_by="test-user-id",
         )
+        stub_source_accounts(conn)
         conn.sync_filters = FilterCollection()
         conn.indexing_filters = FilterCollection()
         conn.admin_client = MagicMock()
@@ -1282,6 +1284,22 @@ class TestUnreadableDriveLink:
         with pytest.raises(RecordsIncomplete) as incomplete:
             await connector._records_for_message("user@ex.com", {"id": "msg-1"}, "thread-1")
         assert incomplete.value.records == [(mail, [])]
+
+    async def test_a_failed_account_state_read_makes_the_message_incomplete_not_empty(self, connector: MagicMock) -> None:
+        """An empty build is a message with no records, so the mailbox sync would move past it for good; incomplete,
+        its thread is read again on the next sync."""
+        from app.connectors.sources.google.common.gmail_mailbox_sync import (
+            RecordsIncomplete,
+        )
+
+        connector.source_accounts = MagicMock(ensure_loaded=AsyncMock(side_effect=RuntimeError("store down")))
+        connector._process_gmail_message_generator = MagicMock()
+
+        with pytest.raises(RecordsIncomplete) as incomplete:
+            await connector._records_for_message("user@ex.com", {"id": "msg-1"}, "thread-1")
+
+        assert incomplete.value.records == []
+        connector._process_gmail_message_generator.assert_not_called()
 
     @patch("app.connectors.sources.google.gmail.team.connector.GoogleClient")
     async def test_metadata_read_covers_shared_drives_and_is_retried(self, mock_gc: MagicMock,

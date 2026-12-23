@@ -21,6 +21,10 @@ from harness_core.memories.render import (
     render_memories,
 )
 from harness_core.memories.types import MemoryUnavailable
+from harness_core.memories.unavailable import (
+    UNAVAILABLE_NOTE,
+    MemoryUncheckedAtAdmission,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -52,11 +56,14 @@ def memory_slot(rendered: RenderedMemories, *, unavailable: bool = False) -> dic
     }
     if unavailable:
         slot["unavailable"] = True
+        # The model is told memory could not be checked: an outage is never shown to it as nothing remembered.
+        slot["text"] = UNAVAILABLE_NOTE
     return slot
 
 
 def memory_text(slots: Mapping[str, JsonValue]) -> str:
-    """The rendered text a run journaled; empty when it recalled nothing."""
+    """The rendered text a run journaled (or the note that memory could not be checked); empty when it recalled
+    nothing."""
     slot = slots.get(MEMORY_SLOT)
     if not isinstance(slot, dict):
         return ""
@@ -88,7 +95,12 @@ class MemoryRecallStep:
         except MemoryUnavailable as exc:
             # A run without its memories is still the user's run: it goes on, and says so.
             self._log.warning("memory.recall_unavailable", reason=MemoryUnavailable.reason_code, errorType=type(exc).__name__)
-            return memory_slot(render_memories(()), unavailable=True)
+            slot = memory_slot(render_memories(()), unavailable=True)
+            # The host told the person already when it could not check memory at admission; only an outage that
+            # starts after admission is the run's to tell them about.
+            if isinstance(exc, MemoryUncheckedAtAdmission):
+                slot["atAdmission"] = True
+            return slot
         rendered = render_memories(recalled, self._limits, zone=self._zone)
         self._log.info(
             "memory.recalled",
