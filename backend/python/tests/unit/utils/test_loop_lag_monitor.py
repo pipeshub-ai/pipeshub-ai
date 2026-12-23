@@ -277,4 +277,23 @@ def test_env_can_switch_the_monitor_off_or_tune_it(monkeypatch, logger) -> None:
     monkeypatch.delenv("INDEXING_LOOP_STALL_STACK_SECONDS")
     monitor = loop_lag_monitor_from_env(logger, "worker")
     assert monitor is not None
-    assert (monitor.warn_after, monitor.stack_after) == (1.0, 5.0)
+    assert (monitor.warn_after, monitor.stack_after) == (1.0, 2.0)
+
+
+def test_by_default_a_stall_of_a_few_seconds_logs_its_stack(monkeypatch, logger, caplog) -> None:
+    monkeypatch.delenv("INDEXING_LOOP_LAG_WARN_SECONDS", raising=False)
+    monkeypatch.delenv("INDEXING_LOOP_STALL_STACK_SECONDS", raising=False)
+    monitor = loop_lag_monitor_from_env(logger, "worker")
+    assert monitor is not None
+    monitor._loop_thread_id = threading.get_ident()
+    monitor._last_tick = 1000.0
+    due = 1000.0 + monitor.interval
+
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        assert monitor.check_stalled(due + 1.5) is False
+        assert monitor.check_stalled(due + 4.0) is True
+
+    warnings = _warnings(caplog)
+    assert len(warnings) == 1
+    assert "has not run for 4.0s" in warnings[0]
+    assert "test_by_default_a_stall_of_a_few_seconds_logs_its_stack" in warnings[0]

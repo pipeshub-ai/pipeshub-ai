@@ -2048,7 +2048,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Avoid triggering another startup scan here to prevent duplicate scheduling attempts.
 
     # Syncs, indexing's content fetches and /health share this one loop. A
-    # stall warns after 1s and logs the blocking stack after 5s (the
+    # stall warns after 1s and logs the blocking stack after 2s (the
     # INDEXING_LOOP_* settings, as on the indexing worker loop).
     loop_lag_monitor = loop_lag_monitor_from_env(logger, "connector-main")
     if loop_lag_monitor is not None:
