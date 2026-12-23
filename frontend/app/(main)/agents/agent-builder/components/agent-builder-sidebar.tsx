@@ -213,7 +213,12 @@ export function AgentBuilderSidebar(props: {
     search,
     [skillsTitle],
     nodeTemplates.filter((t) => t.category === 'skills'),
-    (tmpl) => [tmpl.label, tmpl.description, tmpl.defaultConfig?.skillCategory as string]
+    (tmpl) => [
+      tmpl.label,
+      tmpl.description,
+      tmpl.defaultConfig?.skillCategory as string,
+      tmpl.defaultConfig?.skillName as string,
+    ]
   );
   const toolsSearch = matchesPaletteSearch(search, toolsTitle) ? '' : search;
   const mcpSearch = matchesPaletteSearch(search, mcpTitle) ? '' : search;

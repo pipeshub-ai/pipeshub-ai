@@ -88,6 +88,9 @@ describe('the skills editor Command tab', () => {
     expect(screen.queryByTestId('skill-command-problem')).toBeNull();
     fireEvent.blur(screen.getByRole('textbox', { name: 'Name' }));
     expect(screen.getByTestId('skill-command-problem').textContent).toMatch(/^Argument names use/);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'incident' } });
+    fireEvent.click(screen.getByRole('button', { name: /Add argument/ }));
+    expect(screen.queryByTestId('skill-command-problem')).toBeNull();
   });
 
   it('refuses an engine word as the name, as the server does', () => {
