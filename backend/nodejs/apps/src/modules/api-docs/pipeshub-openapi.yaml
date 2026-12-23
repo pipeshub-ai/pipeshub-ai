@@ -13952,6 +13952,10 @@ components:
         mentioned:
           type: boolean
           description: True when the node was picked with an @ mention in the message
+        deleted:
+          type: boolean
+          readOnly: true
+          description: True on the asker's own question when the source was deleted since. Ignored in a request.
     AppliedFilters:
       type: object
       additionalProperties: false
