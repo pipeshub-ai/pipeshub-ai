@@ -155,7 +155,7 @@ from app.services.chat_attachments.uploads import (
     uploads_tracked,
     write_attachment_graph,
 )
-from app.services.featureflag.platform_settings import is_user_context_enabled
+from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY, is_user_context_enabled
 from app.services.graph_db.interface.graph_db_provider import (
     ACCESS_CHECK_READ_TIMEOUT_SECONDS,
     IGraphDBProvider,
@@ -172,6 +172,7 @@ from app.services.opik_traces import erase_conversation_traces, opik_trace_store
 from app.services.org_erasure import ORG_ERASE_PAGE, erase_org_page
 from app.services.parsing.interface import ParseError
 from app.services.resource_governor.kinds import ParseKind
+from app.services.storage_documents import parse_upload_limit
 from app.services.vector_db.symbol_unit_kind import (
     NOT_READY_MESSAGE as SCOPE_NOT_READY_MESSAGE,
 )
@@ -781,6 +782,13 @@ def _attachment_too_large(file_name: str, max_bytes: int) -> str:
     )
 
 
+def _attachment_over_upload_limit(file_name: str, limit_bytes: int) -> str:
+    return (
+        f"{file_name} is larger than the {limit_bytes / (1024 * 1024):.4g} MB upload limit. "
+        "Make it smaller or split it, then attach it again."
+    )
+
+
 def _attachment_extension(file_name: str, mime_type: str) -> str:
     suffix = Path(file_name).suffix.strip().lower()
     if suffix:
@@ -1140,6 +1148,7 @@ async def _upload_chat_attachments(
 
     now = get_epoch_timestamp_in_ms()
     tracked = await uploads_tracked(config_service)
+    upload_limit = parse_upload_limit(await config_service.get_config(PLATFORM_SETTINGS_KEY, default={}))
     uploaded_refs: list[dict[str, Any]] = []
     record_docs: list[dict[str, Any]] = []
     file_docs: list[dict[str, Any]] = []
@@ -1196,6 +1205,8 @@ async def _upload_chat_attachments(
                 raise HTTPException(status_code=400, detail=f"{item.fileName} is empty. Attach a file that has content.")
             if len(file_binary) > max_bytes:
                 raise HTTPException(status_code=413, detail=_attachment_too_large(item.fileName, max_bytes))
+            if len(file_binary) > upload_limit:
+                raise HTTPException(status_code=413, detail=_attachment_over_upload_limit(item.fileName, upload_limit))
             request_bytes += len(file_binary)
             if request_bytes > CHAT_ATTACHMENT_MAX_REQUEST_BYTES:
                 raise HTTPException(
