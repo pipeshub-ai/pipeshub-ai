@@ -78,7 +78,7 @@ const parts = (specs: Spec[]): Part[] => {
 };
 /** Each part as `type:content`, the final text marked. */
 const read = (list: Part[]): string[] =>
-  list.map((part) => `${String(part['type'])}${part['isFinal'] === true ? '*' : ''}:${String(part['content'] ?? '')}`);
+  list.map((part) => `${String(part['type'])}${part['isFinal'] === true ? '*' : ''}:${(part['content'] as string | undefined) ?? ''}`);
 const words = (specs: Spec[]): string => {
   const transcript = runTranscript(journal(specs), RUN)!;
   return transcript.kind === 'failure' ? transcript.message : (transcript.completion['answer'] as string);
