@@ -11,6 +11,7 @@ installMemoryStorage();
 const { useChatStore } = await import('../../store');
 const { useToastStore } = await import('@/lib/store/toast-store');
 const { notifyAnswerFinishedInBackground } = await import('../background-finish');
+const { clearTemporaryChatSession, writeTemporaryChatSession } = await import('../temporary-chat-session');
 const { chatExtension } = await import('@/config');
 
 const initialState = useChatStore.getState();
@@ -235,7 +236,8 @@ describe('an answer that is not announced', () => {
     expect(unread()).toEqual([]);
   });
 
-  it.each(['other', 'none'] as const)('stays quiet for a temporary chat that was left, which deletes it (%s chat open)', (active) => {
+  it.each(['other', 'none'] as const)('stays quiet for a temporary chat that was deleted (%s chat open)', (active) => {
+    clearTemporaryChatSession();
     const slotId = seed('conv-1', { isTemporaryChat: true }, active);
 
     notifyAnswerFinishedInBackground(slotId, false, 'answer-7');
@@ -244,9 +246,18 @@ describe('an answer that is not announced', () => {
     expect(unread()).toEqual([]);
   });
 
-  it('still announces a temporary chat that waits behind a settings page', () => {
-    const slotId = seed('conv-1', { isTemporaryChat: true }, 'this');
-    open('/workspace/general/');
+  it('stays quiet for a deleted temporary chat after another one was started', () => {
+    writeTemporaryChatSession('conv-2');
+
+    notifyAnswerFinishedInBackground(seed('conv-1', { isTemporaryChat: true }), false);
+
+    expect(toasts()).toHaveLength(0);
+  });
+
+  it.each(['this', 'none'] as const)('still announces a temporary chat that was only left for another page (active slot: %s)', (active) => {
+    writeTemporaryChatSession('conv-1');
+    const slotId = seed('conv-1', { isTemporaryChat: true }, active);
+    open('/collections/');
 
     notifyAnswerFinishedInBackground(slotId, false);
 
