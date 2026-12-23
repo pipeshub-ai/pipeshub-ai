@@ -59,3 +59,75 @@ functions:
       RETURN FOUND;
     test:
       checks: [privileges, catalog]
+
+  # Which store of a kind ('graph') the deployment profile names, or NULL while none is declared. A process compares its own store
+  # setting with it at start (the graph provider factory); the service roles hold no privilege on the table.
+  - name: platform.profile_store
+    class: read
+    scope: global
+    args:
+      - {name: p_kind, type: text, enum: [graph]}
+    returns: text
+    reads: [platform.deployment_profile]
+    body: |
+      RETURN (SELECT d.profile -> 'stores' ->> p_kind FROM platform.deployment_profile d);
+    test:
+      checks: [privileges, catalog, shadowing]
+      args: [graph]
+
+  # The operator (the migrate role) records which store of a kind holds the data, at the epoch it read, without moving the epoch: no
+  # running process is refused. The profile's other keys (managed) and the other kinds are kept.
+  - name: platform.declare_profile_store
+    class: jobs
+    scope: global
+    grants: [pipeshub_owner]
+    args:
+      - {name: p_epoch, type: int, range: [1, 2147483646]}
+      - {name: p_kind, type: text, enum: [graph]}
+      - {name: p_backend, type: text, enum: [arangodb, neo4j, postgres]}
+    returns: int
+    reads: [platform.deployment_profile]
+    writes: [platform.deployment_profile]
+    body: |
+      UPDATE platform.deployment_profile SET profile = profile || jsonb_build_object('stores',
+          CASE WHEN jsonb_typeof(profile -> 'stores') = 'object' THEN profile -> 'stores' ELSE '{}'::jsonb END || jsonb_build_object(p_kind, p_backend))
+        WHERE epoch = p_epoch;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'the deployment profile epoch has moved' USING ERRCODE = '55000';
+      END IF;
+      RETURN p_epoch;
+    test:
+      checks: [privileges, catalog]
+
+  # The operator moves a kind's store and the epoch together. Every Python write unit asserts the epoch it started with under the
+  # barrier 7341 taken shared (kernel.assert_profile_epoch), so this waits for the units in flight, every new one is refused (25006)
+  # until it commits, and every unit of a process started before it fails afterwards (55000). The caller sets lock_timeout and
+  # retries: while this waits, every write unit is refused. A repeat after it committed answers the epoch it moved to.
+  - name: platform.switch_profile_store
+    class: jobs
+    scope: global
+    grants: [pipeshub_owner]
+    args:
+      - {name: p_epoch, type: int, range: [1, 2147483646]}
+      - {name: p_kind, type: text, enum: [graph]}
+      - {name: p_backend, type: text, enum: [arangodb, neo4j, postgres]}
+    returns: int
+    reads: [platform.deployment_profile]
+    writes: [platform.deployment_profile]
+    body: |
+      IF current_setting('lock_timeout') = '0' THEN
+        RAISE EXCEPTION 'set lock_timeout before switching: every write unit is refused while the switch waits' USING ERRCODE = '22023';
+      END IF;
+      PERFORM pg_advisory_xact_lock(7341, 1);
+      IF EXISTS (SELECT 1 FROM platform.deployment_profile d WHERE d.epoch = p_epoch + 1 AND d.profile -> 'stores' ->> p_kind = p_backend) THEN
+        RETURN p_epoch + 1;
+      END IF;
+      UPDATE platform.deployment_profile SET epoch = epoch + 1, profile = profile || jsonb_build_object('stores',
+          CASE WHEN jsonb_typeof(profile -> 'stores') = 'object' THEN profile -> 'stores' ELSE '{}'::jsonb END || jsonb_build_object(p_kind, p_backend))
+        WHERE epoch = p_epoch;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'the deployment profile epoch has moved' USING ERRCODE = '55000';
+      END IF;
+      RETURN p_epoch + 1;
+    test:
+      checks: [privileges, catalog]

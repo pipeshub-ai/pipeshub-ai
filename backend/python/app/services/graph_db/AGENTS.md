@@ -4,7 +4,7 @@ This folder is the knowledge graph behind `IGraphDBProvider`, with one provider 
 
 ## How it fits
 
-`GraphDBProviderFactory.create_provider` reads `DATA_STORE` and builds one provider for the process. It wraps that provider in `announce_store_calls`, which announces how long each call took. Callers only see `IGraphDBProvider`.
+`GraphDBProviderFactory.create_provider` reads `DATA_STORE` and builds one provider for the process. Before it builds one, `check_profile_graph_store` refuses to start when the deployment profile names another graph store (a store move declared it, `platform.profile_store`); with no `PG_CORE_URL` it reads nothing, and an unreachable database fails the start. It wraps that provider in `announce_store_calls`, which announces how long each call took. Callers only see `IGraphDBProvider`.
 
 ```mermaid
 flowchart LR

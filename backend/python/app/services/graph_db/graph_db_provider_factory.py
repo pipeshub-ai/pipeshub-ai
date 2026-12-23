@@ -23,6 +23,33 @@ if TYPE_CHECKING:
     from app.services.cache.interface import IAccessibleRecordsCache
 
 
+async def check_profile_graph_store(provider_type: str) -> None:
+    """Refuse to start on a graph store other than the one the deployment profile names.
+
+    A store move records the graph store in the profile (``platform.profile_store``); from then on a process configured for another
+    store would read and write where the data no longer is, so it raises instead. While the profile names none, any store starts.
+    Without PostgreSQL configured (no ``PG_CORE_URL``) no move is possible and nothing is read. Configured but unreachable, the
+    connection error is raised: an unanswered check is not a pass.
+    """
+    if not os.getenv("PG_CORE_URL"):
+        return
+    from app.core.db import DbConfig
+    from app.core.db.shared import acquire_db, release_db
+    from app.edition import check_runtime_settings
+    from app.services.pg_runtime import runtime_service
+
+    check_runtime_settings()             # before any pool opens, as for the PostgreSQL provider below
+    cfg = DbConfig.from_env(runtime_service())
+    db = await acquire_db(cfg)
+    try:
+        async with db.runtime_uow() as tx:
+            named = await tx.fetchval("/* pipeshub:platform.profile_store */ SELECT platform.profile_store('graph')")
+    finally:
+        await release_db(cfg)
+    if named is not None and named != provider_type:
+        raise RuntimeError(f"the deployment profile names the graph store {named}, but DATA_STORE is {provider_type}: set DATA_STORE={named}")
+
+
 class GraphDBProviderFactory:
     """
     Factory for creating graph database provider instances.
@@ -61,6 +88,7 @@ class GraphDBProviderFactory:
 
         Raises:
             ValueError: If DATA_STORE contains an unsupported provider type
+            RuntimeError: If the deployment profile names another graph store (check_profile_graph_store)
             ConnectionError: If unable to connect to the database
 
         Environment Variables:
@@ -82,6 +110,7 @@ class GraphDBProviderFactory:
         # Read provider type from DATA_STORE environment variable
         provider_type = os.getenv("DATA_STORE", "arangodb").lower()
         logger.info(f"Creating {provider_type} provider (from DATA_STORE env)...")
+        await check_profile_graph_store(provider_type)
 
         # Create HTTP-based ArangoDB provider
         if provider_type == "arangodb":
