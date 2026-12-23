@@ -39,7 +39,7 @@ from app.services.messaging.record_titles import (
     build_record_title_message,
     clean_record_title,
 )
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
@@ -232,13 +232,13 @@ class RecordTitleWriter:
                     held = self._pending.get(key)
                     if held is None or event.rank >= held.rank:
                         self._pending[key] = event
-                self.logger.warning("Record title batch of %d waits for the embedding precision: %s", len(batch), flip)
+                self.logger.warning("Record title batch of %d waits for the embedding precision: %s", len(batch), error_text(flip))
                 await asyncio.sleep(max(self._retry_first_seconds, 1.0))  # the idle flush loop must not spin on it
                 return False
             except Exception as exc:
                 reason = f"{type(exc).__name__}"
                 self.logger.warning(
-                    "Record title batch of %d failed (attempt %d/%d): %s", len(batch), attempt, attempts, exc,
+                    "Record title batch of %d failed (attempt %d/%d): %s", len(batch), attempt, attempts, error_text(exc),
                 )
             if not reason:
                 return True

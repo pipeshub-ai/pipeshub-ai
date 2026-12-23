@@ -20,6 +20,7 @@ from app.utils import error_class
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_flags import AGENT_HARNESS_WORKER_ENABLED, env_flag
 from app.utils.env_utils import high_accuracy_mode
+from app.utils.error_class import error_text
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
@@ -304,7 +305,7 @@ async def _platform_flag(
         service = FeatureFlagService.get_service()
     except Exception as e:
         fallback = False if fail_closed else platform_flag_default(flag)
-        logger.warning(f"FeatureFlagService unavailable for {flag}, treating it as {fallback}: {e}")
+        logger.warning(f"FeatureFlagService unavailable for {flag}, treating it as {fallback}: {error_text(e)}")
         return fallback
     if not service.flags_known() and flag_safe_value(flag) == "refuse":
         # The settings have never been read in this process: refused, as when they cannot be read.

@@ -90,6 +90,13 @@ describe('RecordViewShell reindex', () => {
     expect(reindexItem).toHaveBeenCalledWith('r1');
   });
 
+  it('offers no reindex for a file that can never index, and still offers delete', async () => {
+    env.status = 'FILE_TYPE_NOT_SUPPORTED';
+    renderShell();
+    expect(await screen.findByRole('button', { name: /Delete record/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Retry indexing|Force reindex|Reindex|Start indexing/ })).toBeNull();
+  });
+
   it("a refused reindex says why under its title: the call is quiet, so this toast is the only one", async () => {
     env.status = 'FAILED';
     useToastStore.getState().clearAll();

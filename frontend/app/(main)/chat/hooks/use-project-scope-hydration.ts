@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import useSWR, { type SWRResponse } from 'swr';
 import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
 import { ToolsetsApi, MAX_TOOLSETS_LIST_LIMIT } from '@/app/(main)/toolsets/api';
@@ -9,6 +9,8 @@ import type { McpMyServerEntry } from '@/app/(main)/workspace/mcp-servers/types'
 import { useFeatureFlagsStore, selectMcpEnabled } from '@/lib/store/feature-flags-store';
 import { useChatStore, type ProjectChatScope } from '@/chat/store';
 import type { ProjectDetail } from '@/chat/project-types';
+import { checkedSince } from '@/chat/project-api';
+import { useNodePlaces } from '@/app/(main)/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import {
   bareToolFullName,
   buildCatalogMcpGroups,
@@ -48,36 +50,68 @@ export function useToolCatalog(mcpEnabled: boolean, enabled = true): SWRResponse
   return useSWR(key, ([, params]: ToolCatalogKey) => fetchToolCatalog(params.mcpEnabled), SWR_POLICY.list5m);
 }
 
-/** Pure projection of a project's settings onto the composer allow-list. */
-export function buildProjectChatScope(project: ProjectDetail, catalog: ToolCatalog): ProjectChatScope {
+const BELOW_APPS = { recordGroups: 'recordGroup', records: 'folder' } as const;
+
+/**
+ * The project's sources saved without a name (a project saved through the API may give only ids), each with the type
+ * its place lookup needs. Their names are learnt from that lookup, never shown as ids.
+ */
+export function unnamedProjectSources(project: ProjectDetail | null): Array<{ id: string; nodeType: string }> {
+  if (!project) return [];
+  const scope = project.knowledgeScope;
+  // One the server says the person can't open is not looked up: it is shown as such at once.
+  const named = (key: 'apps' | 'kb' | 'recordGroups' | 'records', id: string) => {
+    const node = project.appliedFilters?.[key]?.find((n) => n.id === id);
+    return Boolean(node?.name || node?.unavailable);
+  };
+  return [
+    ...(['apps', 'kb'] as const).flatMap((key) => (scope?.[key] ?? []).filter((id) => !named(key, id)).map((id) => ({ id, nodeType: 'app' }))),
+    ...(['recordGroups', 'records'] as const).flatMap((key) =>
+      (scope?.[key] ?? []).filter((id) => !named(key, id)).map((id) => ({ id, nodeType: BELOW_APPS[key] }))
+    ),
+  ];
+}
+
+/**
+ * Pure projection of a project's settings onto the composer allow-list. `learnt` names the sources saved without a
+ * name, from their place lookup; a source with neither has an empty name, never its id.
+ */
+export function buildProjectChatScope(
+  project: ProjectDetail,
+  catalog: ToolCatalog,
+  learnt: Readonly<Record<string, string>> = {}
+): ProjectChatScope {
   const apps = project.knowledgeScope?.apps ?? [];
   const kb = project.knowledgeScope?.kb ?? [];
   const appliedApps = project.appliedFilters?.apps ?? [];
   const appliedKb = project.appliedFilters?.kb ?? [];
+  // A source the server says the person can't open has no name, whatever was learnt for it.
+  const nameOf = (node: { name?: string; unavailable?: boolean } | undefined, id: string) =>
+    node?.unavailable ? '' : node?.name || learnt[id] || '';
+  const closed = (node: { unavailable?: boolean } | undefined) => (node?.unavailable ? { unavailable: true } : {});
 
   const connectors: ProjectChatScope['connectors'] = apps.map((id) => {
     const node = appliedApps.find((n) => n.id === id);
-    return { id, label: node?.name ?? id, connectorKind: node?.connector ?? '' };
+    return { id, label: nameOf(node, id), connectorKind: node?.connector ?? '', ...closed(node) };
   });
   const knowledgeCollectionRows: ProjectChatScope['knowledgeCollectionRows'] = kb.map((id) => {
     const node = appliedKb.find((n) => n.id === id);
-    return { id, name: node?.name ?? id, sourceType: node?.connector || undefined };
+    return { id, name: nameOf(node, id), sourceType: node?.connector || undefined, ...closed(node) };
   });
   // A record group, folder or record the project lists is a row of its own,
   // beside the connectors or the collections it belongs to.
-  const belowApps = { recordGroups: 'recordGroup', records: 'folder' } as const;
   for (const key of ['recordGroups', 'records'] as const) {
     for (const id of project.knowledgeScope?.[key] ?? []) {
       const node = project.appliedFilters?.[key]?.find((n) => n.id === id);
-      const name = node?.name ?? id;
-      const nodeType = node?.nodeType || belowApps[key];
+      const name = nameOf(node, id);
+      const nodeType = node?.nodeType || BELOW_APPS[key];
       const kind = (node?.connector ?? '').trim();
       // A project stores the connector type of each node, not the connector it came from.
       const source = kind ? { id: `kind:${kind.toUpperCase()}`, label: '', kind } : undefined;
       if (kind.toUpperCase() === 'KB') {
-        knowledgeCollectionRows.push({ id, name, sourceType: 'KB', nodeType, source });
+        knowledgeCollectionRows.push({ id, name, sourceType: 'KB', nodeType, source, ...closed(node) });
       } else {
-        connectors.push({ id, label: name, connectorKind: kind, nodeType, source });
+        connectors.push({ id, label: name, connectorKind: kind, nodeType, source, ...closed(node) });
       }
     }
   }
@@ -113,12 +147,32 @@ export function useProjectScopeHydration(project: ProjectDetail | null): void {
   // Plain chat (no project) has no tool allow-list to build, so it asks for nothing.
   const { data: catalog } = useToolCatalog(mcpEnabled, project != null);
   const setProjectScope = useChatStore((s) => s.setProjectScope);
+  // A source saved without a name is named from its place lookup, as the @ menu learns it. A refused lookup names
+  // nothing: the source shows as one you can't open.
+  const unnamed = useMemo(() => unnamedProjectSources(project), [project]);
+  useNodePlaces(unnamed);
+  const learntKey = useChatStore((s) =>
+    unnamed
+      .map(({ id }) => {
+        const meta = s.collectionMetaCache[id];
+        return meta?.ancestorIds && !meta.unavailable && meta.name ? `${id}\u0000${meta.name}` : '';
+      })
+      .filter(Boolean)
+      .join('\u0001')
+  );
 
   useEffect(() => {
+    const learnt = Object.fromEntries(learntKey ? learntKey.split('\u0001').map((pair) => pair.split('\u0000')) : []);
     // Connectors/collections need no fetch, so they show at once; tools fill in when the
     // catalog arrives and stay empty if it fails.
-    setProjectScope(project ? buildProjectChatScope(project, catalog ?? EMPTY_CATALOG) : null);
-  }, [project, catalog, setProjectScope]);
+    if (!project) {
+      setProjectScope(null);
+      return;
+    }
+    setProjectScope(buildProjectChatScope(project, catalog ?? EMPTY_CATALOG, learnt), {
+      checkedSince: checkedSince(project),
+    });
+  }, [project, catalog, learntKey, setProjectScope]);
 
   useEffect(() => () => setProjectScope(null), [setProjectScope]);
 }

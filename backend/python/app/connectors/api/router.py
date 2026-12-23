@@ -261,6 +261,7 @@ from app.models.entities import (
     Record,
     RecordType,
     deserialize_artifact_versions,
+    shown_weburl,
 )
 from app.modules.authz.chat_content_access import (
     SERVED_VERSION,
@@ -3331,7 +3332,7 @@ async def _named_root_view(
             is_record=node.node_type in ("record", "folder"),
             has_children=node.node_type != "record",
             detail=None,
-            web_url=node.doc.get("webUrl"),
+            web_url=shown_weburl(node.doc),
             indexing_status=node.doc.get("indexingStatus"),
             source_created_at=node.created_at,
             source_modified_at=node.updated_at,

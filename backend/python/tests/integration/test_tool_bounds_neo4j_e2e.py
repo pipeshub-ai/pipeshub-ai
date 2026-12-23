@@ -158,6 +158,9 @@ async def _seed(g: Any) -> W:  # noqa: ANN401
 
 # Every node the seed wrote carries the test's org or App (a record's type node has its org and no connectorId), or its run suffix.
 _MINE = "n.orgId = $o OR n.connectorId = $a OR n.id IN [$a, $u] OR n.id ENDS WITH $sfx"
+# The EXPLAIN the provider sends to plan a cold listing statement before its read (`_kh_explain`): it reads nothing,
+# and PROFILE in front of it is refused.
+_PLAN_ONLY = re.compile(r"^\s*(?:CYPHER replan=\w+\s+)?EXPLAIN\s")
 
 
 def _mine(w: W) -> dict[str, str]:
@@ -305,7 +308,7 @@ async def _ladder(w, width: int, depth: int) -> list[str]:
 
 
 async def _seeds_with_statements(w, granted: list[str]) -> tuple[list[str], list[tuple[str, dict]], list[str]]:
-    """The seeds read's answer, every statement it sent the store as ``(text, parameters)`` with the plan prefix taken off, and the plan prefixes."""
+    """The seeds read's answer, every statement it read the store with as ``(text, parameters)`` with the plan prefix taken off, and the plan prefixes."""
     sent: list[tuple[str, dict]] = []
     prefixes: list[str] = []
     real = w.g.client.execute_query
@@ -319,7 +322,7 @@ async def _seeds_with_statements(w, granted: list[str]) -> tuple[list[str], list
         seeds = await w.g._kh_v3_app_seeds(w.app, granted, [], state=False, transaction=None, cross=None)
     finally:
         w.g.client.execute_query = real
-    return seeds, [x for x in sent if "kh_lists" in x[1]], prefixes
+    return seeds, [x for x in sent if "kh_lists" in x[1] and not _PLAN_ONLY.match(x[0])], prefixes
 
 
 async def _hits_of(statements: list[tuple[str, dict]]) -> int:
@@ -598,7 +601,7 @@ async def test_a_wide_folders_window_reads_its_edges_in_order_from_the_children_
     execute = w.g.client.execute_query
 
     async def capture(query: str, parameters: dict[str, Any] | None = None, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-        if "kh_ur.khFrom = $start_id" in query:
+        if "kh_ur.khFrom = $start_id" in query and not _PLAN_ONLY.match(query):
             ran.append((query, parameters or {}))
         return await execute(query, parameters, *args, **kwargs)
 

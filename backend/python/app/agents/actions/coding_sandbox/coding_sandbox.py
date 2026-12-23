@@ -31,6 +31,7 @@ from app.sandbox.package_policy import PackageNotAllowedError, get_allowlist
 from app.sandbox.redact import redact_sandbox_paths
 from app.services.artifact_registry.models import artifact_owner_id
 from app.utils.conversation_tasks import register_task
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -188,7 +189,7 @@ class CodingSandbox:
                     graph_provider=graph_provider,
                 )
             except (ImportError, OSError, RuntimeError, ValueError) as e:
-                logger.warning("Could not init BlobStorage for artifact upload: %s", e)
+                logger.warning("Could not init BlobStorage for artifact upload: %s", error_text(e))
                 return []
 
         if not (conversation_id and org_id and blob_store):

@@ -119,6 +119,10 @@ def _entity_state(person: str | None, candidates: dict[str, list[str]], **extra:
     }
 
 
+# The direct people lookup for a record the scope misses, kept before ``_wiring`` stands it in for every test here.
+_MATCHING_TURN_PEOPLE = turn_people._matching_turn_people
+
+
 @pytest.fixture(autouse=True)
 def _wiring(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(entity_filters, "get_entity_access_context", AsyncMock(return_value=CONTEXT))
@@ -238,6 +242,7 @@ class TestFetchRecord:
             if r in uploads else {"id": r, "orgId": "org-1", "origin": "CONNECTOR", "connectorId": JIRA}
             for r in ids
         ])
+        graph.org_node_kinds = AsyncMock(side_effect=lambda org, ids: {r: "records" for r in ids if org == "org-1"})
         context = SimpleNamespace(
             model_name="gpt-4", org_id="org-1", user_id="user-1", graph_provider=graph,
             full_records_fetched=set(), tool_state=tool_state, is_multimodal_llm=False, context_length=128_000,
@@ -339,9 +344,26 @@ def _record_rows(_collection: str, _field: str, ids: list[str], **_: object) -> 
     return [RECORD_NODES[i] for i in ids if i in RECORD_NODES]
 
 
+# org-1's apps and record groups (a knowledge base is a record group).
+ORG_CONTAINERS = {JIRA: "apps", "rg-1": "recordGroups", "kb-1": "recordGroups"}
+
+
+def _org_node_kinds(org_id: str, ids: list[str]) -> dict[str, str]:
+    """``org_node_kinds`` as every store answers it: org-1's live records, then its record groups and apps."""
+    kinds: dict[str, str] = {}
+    for i in ids:
+        row = RECORD_NODES.get(i)
+        if row is not None and not row.get("isDeleted") and _ORG_OF.get(i, "org-1") == org_id:
+            kinds[i] = "records"
+        elif org_id == "org-1" and i in ORG_CONTAINERS:
+            kinds[i] = ORG_CONTAINERS[i]
+    return kinds
+
+
 def _kg_state(person: str | None) -> dict:
     graph = AsyncMock()
     graph.get_nodes_by_field_in = AsyncMock(side_effect=_record_rows)
+    graph.org_node_kinds = AsyncMock(side_effect=_org_node_kinds)
     graph.get_knowledge_hub_filter_options = AsyncMock(return_value={"apps": []})
     graph.check_access = AsyncMock(side_effect=_grant_asked)
     graph.get_selection_nodes = AsyncMock(return_value={"groups": [], "records": []})
@@ -761,7 +783,9 @@ class TestSelectedNodes:
             "app.modules.retrieval.selection_scope.resolve_user_key", AsyncMock(return_value="ukey"),
         ), patch(
             "app.agents.actions.knowledge_graph.ops.scope.resolve_scope", AsyncMock(return_value=None),
-        ), patch("app.agents.actions.knowledge_graph.ops.scope.browsable_app_ids", return_value=[JIRA]):
+        ), patch("app.agents.actions.knowledge_graph.ops.scope.browsable_app_ids", return_value=[JIRA]), \
+                org_context.for_org("org-1", job="test"):
+            # The listing reads the org it lists for from the bound one, as every request binds it.
             ok, text = await KnowledgeGraph(state=state).list_files()
         assert ok, text
         assert DOM_REC in text
@@ -892,3 +916,687 @@ class TestCodeGraph:
 
     def test_without_people_it_is_unchanged(self) -> None:
         assert self._tool(None)._in_scope("conn-1") is None
+
+
+# ---------------------------------------------------------------------------
+# Records not indexed yet: the engine never lists them, the gate reads their own person edges
+# ---------------------------------------------------------------------------
+
+# Not indexed yet, each with a status a read may parse on demand. Dominic wrote Q_DOM; Robert wrote Q_ROB and Dominic
+# only edited it. Q_OTHER_ORG is another org's record whose author has Dominic's id there.
+Q_DOM, Q_ROB, Q_OTHER_ORG = "q-dom", "q-rob", "q-other-org"
+# Records the gate must refuse whoever wrote them: in the trash, a placeholder, a parse that ended for good, no status.
+Q_GONE, Q_STUB, Q_EMPTY, Q_NO_STATUS = "q-gone", "q-stub", "q-empty", "q-no-status"
+_UNINDEXED_EDGES = {
+    Q_DOM: [("AUTHORED_BY", DOMINIC)],
+    Q_ROB: [("AUTHORED_BY", ROBERT), ("LAST_MODIFIED_BY", DOMINIC)],
+    Q_OTHER_ORG: [("AUTHORED_BY", DOMINIC)],
+    Q_GONE: [("AUTHORED_BY", DOMINIC)], Q_STUB: [("AUTHORED_BY", DOMINIC)], Q_EMPTY: [("AUTHORED_BY", DOMINIC)],
+    Q_NO_STATUS: [("AUTHORED_BY", DOMINIC)],
+}
+_ORG_OF = {Q_OTHER_ORG: "org-2"}
+
+
+def _pending(record_id: str, status: str | None = "QUEUED", **extra: Any) -> dict:  # noqa: ANN401
+    return {"id": record_id, "isFile": True, "mimeType": "text/html", "indexingStatus": status, **extra}
+
+
+# Another org's indexed record and folder, as Neo4j and ArangoDB hold them beside org-1's (one graph for every org).
+R_ORG2, F_ORG2 = "r-org2", "f-org2"
+_ORG_OF.update({R_ORG2: "org-2", F_ORG2: "org-2"})
+
+RECORD_NODES.update({
+    R_ORG2: {"id": R_ORG2, "isFile": True, "mimeType": "text/plain", "indexingStatus": "COMPLETED"},
+    F_ORG2: {"id": F_ORG2, "isFile": False},
+    Q_DOM: _pending(Q_DOM), Q_ROB: _pending(Q_ROB), Q_OTHER_ORG: _pending(Q_OTHER_ORG),
+    Q_GONE: _pending(Q_GONE, isDeleted=True), Q_STUB: _pending(Q_STUB, isPlaceholder=True),
+    Q_EMPTY: _pending(Q_EMPTY, "EMPTY"), Q_NO_STATUS: _pending(Q_NO_STATUS, None),
+})
+
+
+class FakePeoplePredicate:
+    """``get_record_ids_matching`` as every store answers it: a live record of ``org_id`` (not a placeholder or
+    internal) on which every person ref holds, through an edge of the ref's types to one of its users. Records the
+    orgs it was read for and the org bound at the time."""
+
+    def __init__(self, edges: dict[str, list[tuple[str, str]]] | None = None) -> None:
+        self.edges = _UNINDEXED_EDGES if edges is None else edges
+        self.calls: list[tuple[str, str | None, list[str]]] = []
+
+    async def __call__(self, record_ids: list[str], org_id: str, *, people: list[dict]) -> frozenset[str]:
+        self.calls.append((org_id, org_context.bound_org_id(), list(record_ids)))
+        def plain(r: str) -> bool:
+            row = RECORD_NODES.get(r, {})
+            return not any(row.get(f) is True for f in ("isDeleted", "isPlaceholder", "isInternal"))
+        return frozenset(
+            r for r in record_ids
+            if _ORG_OF.get(r, "org-1") == org_id and plain(r)
+            and all(any(t in ref["outTypes"] and u in ref["userIds"] for t, u in self.edges.get(r, [])) for ref in people)
+        )
+
+
+async def _refs(_graph: Any, *, org_id: str, user_id: str, clauses: list[dict]) -> list[dict] | None:  # noqa: ANN401
+    """``resolve_people_refs`` over the users of the fixtures, with the product's role mapping."""
+    from app.modules.retrieval.entity_permissions import _person_ref
+    from app.modules.retrieval.person_roles import edge_types_for
+
+    known = {DOMINIC, ROBERT}
+    nodes = [[("users", i) for i in clause["ids"] if i in known] for clause in clauses]
+    if not all(nodes):
+        return None
+    return [_person_ref(n, edge_types_for(clause["roles"])) for n, clause in zip(nodes, clauses, strict=True)]
+
+
+@pytest.fixture
+def predicate(monkeypatch: pytest.MonkeyPatch) -> FakePeoplePredicate:
+    monkeypatch.setattr("app.modules.retrieval.people_filter.resolve_people_refs", _refs)
+    monkeypatch.setattr(turn_people, "_matching_turn_people", _MATCHING_TURN_PEOPLE)
+    return FakePeoplePredicate()
+
+
+def _unindexed_state(person: str | None, predicate: FakePeoplePredicate, *, roles: tuple[str, ...] = ("author",)) -> dict:
+    state = _kg_state(person)
+    if person:
+        state["filters"]["people"] = [{"roles": list(roles), "ids": [person]}]
+    state["graph_provider"].get_record_ids_matching = predicate
+    return state
+
+
+class TestRecordsTheScopeMissesUnderPeople:
+    """The production case: a Confluence page still QUEUED, linked AUTHORED_BY to the filtered person, was refused by
+    every tool that reaches records by id, so ``fetch_record`` never reached parse-now. A record the scope misses is
+    asked about directly (``get_record_ids_matching``), for the turn's org only."""
+
+    @pytest.mark.parametrize("status", ["QUEUED", "AUTO_INDEX_OFF", "NOT_STARTED", "FAILED", "IN_PROGRESS"])
+    async def test_an_unindexed_record_by_the_person_is_admitted(self, predicate: FakePeoplePredicate, status: str) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        RECORD_NODES["q-status"] = _pending("q-status", status)
+        predicate.edges = {**_UNINDEXED_EDGES, "q-status": [("AUTHORED_BY", DOMINIC)]}
+        try:
+            held = await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", ["q-status"])
+        finally:
+            del RECORD_NODES["q-status"]
+        assert held == {"q-status"}
+
+    async def test_an_unindexed_record_by_someone_else_is_refused(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        held = await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [Q_DOM, Q_ROB])
+        assert held == {Q_DOM}
+
+    async def test_the_role_mapping_is_the_engines(self, predicate: FakePeoplePredicate) -> None:
+        # Dominic only edited Q_ROB: an editor clause admits it, an author clause does not.
+        state = _unindexed_state(DOMINIC, predicate, roles=("editor",))
+        assert await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [Q_DOM, Q_ROB]) == {Q_ROB}
+
+    async def test_every_clause_must_hold(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        state["filters"]["people"] = [{"roles": ["author"], "ids": [ROBERT]}, {"roles": ["editor"], "ids": [DOMINIC]}]
+        assert await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [Q_DOM, Q_ROB]) == {Q_ROB}
+
+    async def test_another_orgs_record_is_refused(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        assert await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [Q_OTHER_ORG]) == set()
+        assert all(org == "org-1" for org, _, _ in predicate.calls)
+
+    async def test_the_edges_are_read_for_the_turns_org_inside_it(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [Q_DOM])
+        assert [(org, bound) for org, bound, _ in predicate.calls] == [("org-1", "org-1")]
+
+    @pytest.mark.parametrize("record_id", [Q_GONE, Q_STUB])
+    async def test_a_trashed_or_placeholder_record_is_refused(self, predicate: FakePeoplePredicate, record_id: str) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        assert await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [record_id]) == set()
+
+    async def test_a_filter_naming_nobody_admits_no_unindexed_record(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(NOBODY, predicate)
+        assert await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [Q_DOM, Q_ROB]) == set()
+
+    async def test_an_edge_read_that_fails_fails_closed(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        state["graph_provider"].get_record_ids_matching = AsyncMock(side_effect=RuntimeError("graph down"))
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [Q_DOM])
+
+    async def test_another_org_bound_fails_closed(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        await turn_people_scope(state)
+        with org_context.for_org("org-2", job="test"), pytest.raises(PermissionVerificationUnavailableError):
+            await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [Q_DOM])
+        assert predicate.calls == []
+
+    async def test_a_scope_in_hand_without_the_turn_keeps_only_what_it_names(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        people = turn_people.people_scope_of_checked({"v-dom": DOM_REC})
+        held = await turn_people.ids_by_people_scope(people, None, state["graph_provider"], "org-1", [DOM_REC, Q_DOM])
+        assert held == {DOM_REC}
+        assert predicate.calls == []
+
+    async def test_an_indexed_record_outside_the_people_stays_refused(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        held = await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [DOM_REC, ROB_REC, "folder-1"])
+        assert held == {DOM_REC, "folder-1"}
+
+    @pytest.mark.parametrize("asked_org", ["org-2", ""])
+    async def test_the_turns_scope_admits_nothing_for_another_org(
+        self, predicate: FakePeoplePredicate, asked_org: str,
+    ) -> None:
+        # The scope is read for the turn's org; asked for any other org, the gate fails closed and keeps none of it.
+        state = _unindexed_state(DOMINIC, predicate)
+        await turn_people_scope(state)
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await turn_people.ids_by_turn_people(state, state["graph_provider"], asked_org, [DOM_REC, Q_DOM, "folder-1"])
+        state["graph_provider"].org_node_kinds.assert_not_awaited()
+        assert predicate.calls == []
+
+    async def test_a_turn_without_people_reads_nothing(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(None, predicate)
+        assert await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [Q_DOM, Q_ROB]) is None
+        state["graph_provider"].get_nodes_by_field_in.assert_not_awaited()
+        assert predicate.calls == [] and state["retrieval_service"].calls == []
+
+
+class TestTheGateReadsOncePerToolCall:
+    """One tool call runs the people gate from one read per id, however many of its checks ask (navigate and
+    fetch_record ask two or three times); the next call reads again, so a record linked since then is seen."""
+
+    async def test_one_call_reads_each_id_once(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        graph = state["graph_provider"]
+        with turn_people.one_tool_call():
+            for _ in range(3):
+                held = await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM, Q_ROB, "folder-1"])
+                assert held == {Q_DOM, "folder-1"}
+            # A new id in the same call is read once more, alone.
+            assert await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM, ROB_REC]) == {Q_DOM}
+        assert [ids for *_, ids in predicate.calls] == [[Q_DOM, Q_ROB], [ROB_REC]]
+        assert [sorted(c.args[1]) for c in graph.org_node_kinds.await_args_list] == [
+            sorted([Q_DOM, Q_ROB, "folder-1"]), [ROB_REC],
+        ]
+
+    async def test_the_next_call_reads_again(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        graph = state["graph_provider"]
+        with turn_people.one_tool_call():
+            assert await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_ROB]) == set()
+        predicate.edges = {**_UNINDEXED_EDGES, Q_ROB: [("AUTHORED_BY", DOMINIC)]}  # linked between two calls
+        with turn_people.one_tool_call():
+            assert await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_ROB]) == {Q_ROB}
+        assert len(predicate.calls) == 2
+
+    async def test_without_a_call_nothing_is_remembered(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        for _ in range(2):
+            await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [Q_DOM])
+        assert len(predicate.calls) == 2
+
+    async def test_a_call_remembers_per_org(self, predicate: FakePeoplePredicate) -> None:
+        # The memo is keyed by org (and, for the people, by the clauses and reader): org-1's answer is never org-2's.
+        state = _unindexed_state(DOMINIC, predicate)
+        graph = state["graph_provider"]
+        with turn_people.one_tool_call():
+            assert await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM]) == {Q_DOM}
+            with pytest.raises(PermissionVerificationUnavailableError), org_context.for_org("org-2", job="test"):
+                await turn_people._org_node_kinds(graph, "org-1", [Q_DOM])
+            assert await turn_people._org_node_kinds(graph, "org-2", [Q_DOM]) == {}
+
+    async def test_a_failed_read_is_not_remembered(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        graph = state["graph_provider"]
+        working = graph.get_record_ids_matching
+        with turn_people.one_tool_call():
+            graph.get_record_ids_matching = AsyncMock(side_effect=RuntimeError("graph down"))
+            with pytest.raises(PermissionVerificationUnavailableError):
+                await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM])
+            graph.get_record_ids_matching = working
+            assert await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM]) == {Q_DOM}
+
+    async def test_a_failed_kinds_read_is_not_remembered(self, predicate: FakePeoplePredicate) -> None:
+        # A node-kinds read that fails is read again by the next check in the same call, not kept as "no node".
+        state = _unindexed_state(DOMINIC, predicate)
+        graph = state["graph_provider"]
+        working = graph.org_node_kinds
+        with turn_people.one_tool_call():
+            graph.org_node_kinds = AsyncMock(side_effect=RuntimeError("graph down"))
+            with pytest.raises(PermissionVerificationUnavailableError):
+                await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM])
+            graph.org_node_kinds = working
+            assert await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM]) == {Q_DOM}
+        working.assert_awaited()
+
+    async def test_a_match_kept_for_one_caller_is_not_reused_for_another(self, predicate: FakePeoplePredicate) -> None:
+        # The people lookup's answer is cut to what the run's caller can open: in one call, a run for a caller that
+        # resolves to no one (so opens nothing) must not reuse the answer kept for a run with no caller.
+        state = _unindexed_state(DOMINIC, predicate)
+        graph = state["graph_provider"]
+        known = graph.get_user_by_user_id.return_value
+        graph.get_user_by_user_id = AsyncMock(side_effect=lambda user_id, *_a, **_k: None if user_id == "ghost" else known)
+        with turn_people.one_tool_call():
+            assert await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM]) == {Q_DOM}
+            state["user_info"] = {**(state.get("user_info") or {}), "callerUserId": "ghost"}
+            assert Q_DOM not in await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM])
+
+    async def test_the_kinds_page_is_capped(self, predicate: FakePeoplePredicate, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.modules.retrieval.record_filter import budget
+
+        monkeypatch.setattr(budget, "page_size", lambda: 50_000)
+        graph = _unindexed_state(DOMINIC, predicate)["graph_provider"]
+        graph.org_node_kinds = AsyncMock(return_value={})
+        await turn_people._org_node_kinds(graph, "org-1", [f"id-{n}" for n in range(2500)])
+        assert [len(c.args[1]) for c in graph.org_node_kinds.await_args_list] == [1000, 1000, 500]
+
+    async def test_the_people_lookup_runs_a_bounded_number_of_batches_at_once(
+        self, predicate: FakePeoplePredicate, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import asyncio
+
+        state = _unindexed_state(DOMINIC, predicate)
+        ids = [f"bulk-{n}" for n in range(1000)]
+        RECORD_NODES.update({i: _pending(i) for i in ids})
+        live = peak = 0
+
+        async def slow(record_ids: list[str], org_id: str, *, people: list[dict]) -> frozenset[str]:
+            nonlocal live, peak
+            live += 1
+            peak = max(peak, live)
+            await asyncio.sleep(0)
+            live -= 1
+            return frozenset()
+
+        state["graph_provider"].get_record_ids_matching = slow
+        try:
+            assert await turn_people._matching_turn_people(state, state["graph_provider"], "org-1", ids) == set()
+        finally:
+            for i in ids:
+                del RECORD_NODES[i]
+        # A literal, not the module's constant: raising the constant must fail here.
+        assert 1 < peak <= 4
+
+    @staticmethod
+    def _runs_as_one_call(fn: Any) -> bool:  # noqa: ANN401
+        while fn is not None:
+            if getattr(fn, "runs_as_one_tool_call", False):
+                return True
+            fn = getattr(fn, "__wrapped__", None)
+        return False
+
+    @pytest.mark.parametrize("tool", ["navigate", "lookup_record", "list_files"])
+    def test_each_tool_runs_as_one_call(self, tool: str) -> None:
+        assert self._runs_as_one_call(getattr(KnowledgeGraph, tool)), tool
+
+    def test_fetch_record_runs_as_one_call(self) -> None:
+        assert self._runs_as_one_call(execute_fetch_record)
+
+
+class TestUnindexedRecordsReachTheTools:
+    async def test_fetch_record_hands_the_unindexed_record_to_the_reader(self, predicate: FakePeoplePredicate) -> None:
+        fake_tool = MagicMock()
+        fake_tool.coroutine = AsyncMock(return_value={"ok": False, "not_available_ids": []})
+        graph = AsyncMock()
+        graph.get_nodes_by_field_in = AsyncMock(side_effect=_record_rows)
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "ukey"})
+        graph.get_record_ids_matching = predicate
+        graph.org_node_kinds = AsyncMock(side_effect=_org_node_kinds)
+        tool_state = {
+            "org_id": "org-1", "user_id": "user-1", "filters": {"kb": [], "people": _people(DOMINIC)},
+            "retrieval_service": FakeRecordFilter(),
+        }
+        context = SimpleNamespace(
+            model_name="gpt-4", org_id="org-1", user_id="user-1", graph_provider=graph,
+            full_records_fetched=set(), tool_state=tool_state, is_multimodal_llm=False, context_length=128_000,
+            query="", retrieval_service=None,
+        )
+        with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=fake_tool), patch(
+            "app.utils.chat_helpers.get_record_id_shortener_if_enabled", return_value=None,
+        ):
+            await execute_fetch_record(
+                context=context, virtual_records={}, citation_ref_mapper=MagicMock(), record_ids=[Q_DOM, Q_ROB],
+            )
+        assert fake_tool.coroutine.await_args.kwargs["record_ids"] == [Q_DOM]
+
+    async def _fetch_through_the_reader(self, predicate: FakePeoplePredicate, *, readable: bool) -> tuple[Any, AsyncMock]:
+        """``fetch_record`` with the real reader (``fetch_full_record``: its access gate and parse-now)."""
+        from app.modules.pipeline.parse_now import ParseNow
+        from tests.support.record_access import InMemoryRecordAccess
+
+        doc = {"recordName": "Launch plan", "recordType": "WEBPAGE", "connectorId": JIRA, "isFile": True,
+               "mimeType": "text/html", "indexingStatus": "QUEUED", "contentRev": "rev-1", "virtualRecordId": "v-q"}
+        access = InMemoryRecordAccess().user("user-1", "org-1").record(Q_DOM, "org-1", **doc)
+        if readable:
+            access.grant(Q_DOM, user="user-1", role="READER")
+        graph = AsyncMock()
+        graph.config_service = None
+        access.serve(graph)
+        graph.get_document = AsyncMock(return_value={"id": Q_DOM, "orgId": "org-1", **doc})
+        graph.get_record_ids_matching = predicate
+        graph.org_node_kinds = AsyncMock(side_effect=_org_node_kinds)
+        config = MagicMock()
+        config.get_config = AsyncMock(return_value={})
+        tool_state = {
+            "org_id": "org-1", "user_id": "user-1", "filters": {"kb": [], "people": _people(DOMINIC)},
+            "retrieval_service": FakeRecordFilter(),
+        }
+        context = SimpleNamespace(
+            model_name="gpt-4", org_id="org-1", user_id="user-1", graph_provider=graph, config_service=config,
+            full_records_fetched=set(), tool_state=tool_state, is_multimodal_llm=False, context_length=128_000,
+            query="", retrieval_service=None,
+        )
+        asked = AsyncMock(return_value=True)
+        with patch.object(ParseNow, "request", asked), patch(
+            "app.modules.pipeline.parse_now.optional_redis", AsyncMock(return_value=None),
+        ), patch("app.utils.fetch_full_record.parse_now_wait_seconds", AsyncMock(return_value=0.05)), patch(
+            "app.utils.chat_helpers.get_record_id_shortener_if_enabled", return_value=None,
+        ):
+            output, _ = await execute_fetch_record(
+                context=context, virtual_records={}, citation_ref_mapper=MagicMock(), record_ids=[Q_DOM],
+            )
+        return output, asked
+
+    async def test_fetch_record_reaches_parse_now_for_a_reader_who_can_open_it(self, predicate: FakePeoplePredicate) -> None:
+        output, asked = await self._fetch_through_the_reader(predicate, readable=True)
+        asked.assert_awaited_once()
+        assert asked.await_args.args[0] == Q_DOM and asked.await_args.args[2] == "org-1"
+        assert "being prepared" in str(output.error or output.data)
+
+    async def test_fetch_record_refuses_a_reader_who_cannot_open_it(self, predicate: FakePeoplePredicate) -> None:
+        output, asked = await self._fetch_through_the_reader(predicate, readable=False)
+        asked.assert_not_awaited()
+        text = str(output.error or "") + str(output.data or "")
+        assert "Launch plan" not in text and "being prepared" not in text
+
+    async def test_list_files_lists_the_unindexed_record_by_the_person(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        with patch(
+            "app.connectors.sources.localKB.handlers.knowledge_hub_service.KnowledgeHubService.get_nodes",
+            new=AsyncMock(return_value=SimpleNamespace(success=True, error=None, total=3, items=[
+                SimpleNamespace(nodeType=SimpleNamespace(value=kind), id=node_id, name=f"Name {node_id}")
+                for node_id, kind in (("folder-1", "folder"), (Q_DOM, "record"), (Q_ROB, "record"))
+            ])),
+        ):
+            ok, text = await KnowledgeGraph(state=state).list_files()
+        assert ok, text
+        assert Q_DOM in text and "folder-1" in text
+        assert Q_ROB not in text
+
+    async def test_navigate_lists_the_unindexed_record_by_the_person(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes",
+            new=AsyncMock(return_value=_hub([_item("folder-1", "folder"), _item(Q_DOM), _item(Q_ROB)])),
+        ):
+            ok, text = await KnowledgeGraph(state=state).navigate()
+        assert ok, text
+        assert Q_DOM in text and Q_ROB not in text
+
+    async def test_navigate_opens_the_unindexed_record_by_the_person(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        view = NavigationView(
+            current=NodeRef(id=Q_DOM, name="Launch plan", node_type="record", sub_type="WEBPAGE", is_record=True),
+            breadcrumbs=[], rows=[], related=[], pagination=None, web_url=None, indexing_status="QUEUED", connector=None,
+        )
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate", new=AsyncMock(return_value=view),
+        ):
+            ok, text = await KnowledgeGraph(state=state).navigate(node_id=Q_DOM)
+        assert ok, text
+        assert "Launch plan" in text
+
+    async def test_lookup_resolves_the_unindexed_record_by_the_person(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        inside = await ids_within_scope(state, state["graph_provider"], "ukey", "org-1", [Q_DOM, Q_ROB, ROB_REC])
+        assert inside == {Q_DOM}
+
+
+# ---------------------------------------------------------------------------
+# An id the turn's org has no live node for: refused by the gate, as the tools' own checks refuse it
+# ---------------------------------------------------------------------------
+
+
+class KindsSpy:
+    """``org_node_kinds`` over the fixtures, recording the org asked and the org bound at the time."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str | None, list[str]]] = []
+
+    async def __call__(self, org_id: str, ids: list[str]) -> dict[str, str]:
+        self.calls.append((org_id, org_context.bound_org_id(), list(ids)))
+        return _org_node_kinds(org_id, ids)
+
+
+class TestIdsTheOrgHasNoNodeFor:
+    """On PostgreSQL the gate's record read is org-scoped, so another org's record came back as no row and the gate
+    kept it as "not a record". Now an id counts only when the store finds a live record, record group or app of the
+    turn's org; everything else is refused before any other read."""
+
+    async def test_the_orgs_apps_record_groups_knowledge_bases_and_folders_are_kept(
+        self, predicate: FakePeoplePredicate,
+    ) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        held = await turn_people.ids_by_turn_people(
+            state, state["graph_provider"], "org-1", [JIRA, "rg-1", "kb-1", "folder-1"],
+        )
+        assert held == {JIRA, "rg-1", "kb-1", "folder-1"}
+
+    @pytest.mark.parametrize("node_id", [
+        "guessed-id", R_ORG2, F_ORG2, Q_OTHER_ORG, "app-of-org-2", "rg-of-org-2", Q_GONE,
+    ])
+    async def test_an_id_the_org_has_no_live_node_for_is_refused(
+        self, predicate: FakePeoplePredicate, node_id: str,
+    ) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        held = await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [node_id, DOM_REC])
+        assert held == {DOM_REC}
+        # The people lookup for what the scope misses reads the turn's org alone, so it finds nothing here either.
+        assert {(org, bound) for org, bound, _ in predicate.calls} <= {("org-1", "org-1")}
+        asked_rows = [i for call in state["graph_provider"].get_nodes_by_field_in.await_args_list for i in call.args[2]]
+        assert node_id not in asked_rows
+
+    async def test_a_scope_in_hand_refuses_them_too(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        people = turn_people.people_scope_of_checked({"v-dom": DOM_REC})
+        held = await turn_people.ids_by_people_scope(
+            people, None, state["graph_provider"], "org-1", [DOM_REC, R_ORG2, F_ORG2, "guessed-id", JIRA],
+        )
+        assert held == {DOM_REC, JIRA}
+
+    async def test_the_store_is_asked_for_the_turns_org_inside_it(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        spy = KindsSpy()
+        state["graph_provider"].org_node_kinds = spy
+        await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [ROB_REC, R_ORG2, JIRA])
+        assert [(org, bound) for org, bound, _ in spy.calls] == [("org-1", "org-1")]
+        assert sorted(spy.calls[0][2]) == sorted([ROB_REC, R_ORG2, JIRA])
+
+    async def test_an_empty_org_fails_closed(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        await turn_people_scope(state)
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await turn_people.ids_by_turn_people(state, state["graph_provider"], "", [JIRA])
+        state["graph_provider"].org_node_kinds.assert_not_awaited()
+
+    async def test_another_org_bound_fails_closed_before_the_kinds_are_read(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        await turn_people_scope(state)
+        with org_context.for_org("org-2", job="test"), pytest.raises(PermissionVerificationUnavailableError):
+            await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [JIRA])
+        state["graph_provider"].org_node_kinds.assert_not_awaited()
+
+    @pytest.mark.parametrize("answer", [RuntimeError("graph down"), None, ["r-dom"]])
+    async def test_a_kinds_read_that_fails_or_answers_nonsense_fails_closed(
+        self, predicate: FakePeoplePredicate, answer: object,
+    ) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        state["graph_provider"].org_node_kinds = (
+            AsyncMock(side_effect=answer) if isinstance(answer, BaseException) else AsyncMock(return_value=answer)
+        )
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [JIRA])
+
+
+def _grant_existing(_user_key: str, org_id: str, node_ids: Any = (), **_: object) -> AccessCheck:  # noqa: ANN401
+    """The access check as the stores answer it: only nodes of ``org_id`` that exist are ever readable."""
+    ids = frozenset(i for i in (node_ids or ()) if i in _org_node_kinds(org_id, [i]))
+    return AccessCheck(node_ids=ids, node_ids_in_scope=ids)
+
+
+class TestUnknownIdsReadTheSameInEveryTool:
+    """What a tool says about an id the org has no node for does not change: the gate's refusal reads exactly as the
+    tool's own "not found"."""
+
+    async def _fetch(self, person: str | None, record_id: str) -> str:
+        """``fetch_record`` with the real reader over a world that holds only org-1's Q_DOM and org-2's R_ORG2."""
+        from tests.support.record_access import InMemoryRecordAccess
+
+        access = (
+            InMemoryRecordAccess().user("user-1", "org-1")
+            .record(Q_DOM, "org-1", connectorId=JIRA, indexingStatus="QUEUED")
+            .record(R_ORG2, "org-2", connectorId="jira-2", indexingStatus="COMPLETED")
+            .grant(Q_DOM, user="user-1").grant(R_ORG2, org="org-2")
+        )
+        graph = AsyncMock()
+        graph.config_service = None
+        access.serve(graph)
+        graph.get_document = AsyncMock(return_value=None)
+        config = MagicMock()
+        config.get_config = AsyncMock(return_value={})
+        tool_state = {
+            "org_id": "org-1", "user_id": "user-1",
+            "filters": {"kb": [], **({"people": _people(person)} if person else {})},
+            "retrieval_service": FakeRecordFilter(),
+        }
+        context = SimpleNamespace(
+            model_name="gpt-4", org_id="org-1", user_id="user-1", graph_provider=graph, config_service=config,
+            full_records_fetched=set(), tool_state=tool_state, is_multimodal_llm=False, context_length=128_000,
+            query="", retrieval_service=None,
+        )
+        with patch("app.utils.chat_helpers.get_record_id_shortener_if_enabled", return_value=None):
+            output, _ = await execute_fetch_record(
+                context=context, virtual_records={}, citation_ref_mapper=MagicMock(), record_ids=[record_id],
+            )
+        return f"{output.success}|{output.error}|{output.data}"
+
+    @pytest.mark.parametrize("record_id", ["guessed-id", R_ORG2])
+    async def test_fetch_record(self, record_id: str) -> None:
+        with_people = await self._fetch(DOMINIC, record_id)
+        assert with_people == await self._fetch(None, record_id)
+        assert with_people.startswith("False|")
+
+    async def test_navigate_opening_an_unknown_id(self) -> None:
+        texts = []
+        for person in (DOMINIC, None):
+            state = _kg_state(person)
+            state["graph_provider"].check_access = AsyncMock(side_effect=_grant_existing)
+            view = NavigationView(
+                current=None, breadcrumbs=[], rows=[], related=[], pagination=None, web_url=None,
+                indexing_status=None, connector=None,
+            )
+            with patch(
+                "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate", new=AsyncMock(return_value=view),
+            ):
+                texts.append(await KnowledgeGraph(state=state).navigate(node_id="guessed-id"))
+        assert texts[0] == texts[1] == (False, NODE_NOT_FOUND_MESSAGE)
+
+    async def test_navigate_opening_another_orgs_id_reads_as_not_found(self) -> None:
+        # Were a listing ever to hand back another org's node, the gate answers what an unknown id gets.
+        state = _kg_state(DOMINIC)
+        state["graph_provider"].check_access = AsyncMock(side_effect=_grant_existing)
+        view = NavigationView(
+            current=NodeRef(id=F_ORG2, name="Payroll", node_type="folder", sub_type=None, is_record=True),
+            breadcrumbs=[], rows=[], related=[], pagination=None, web_url=None, indexing_status=None, connector=None,
+        )
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate", new=AsyncMock(return_value=view),
+        ):
+            assert await KnowledgeGraph(state=state).navigate(node_id=F_ORG2) == (False, NODE_NOT_FOUND_MESSAGE)
+
+    async def test_list_files_leaves_no_trace_of_an_id_the_org_has_no_node_for(self) -> None:
+        def items(*extra: tuple[str, str]) -> Any:  # noqa: ANN401
+            listed = (("folder-1", "folder"), (JIRA, "app"), ("kb-1", "recordGroup"), (DOM_REC, "record"), *extra)
+            return SimpleNamespace(success=True, error=None, total=0, items=[
+                SimpleNamespace(nodeType=SimpleNamespace(value=kind), id=node_id, name="Name")
+                for node_id, kind in listed
+            ])
+
+        texts = []
+        for listed in (items(), items((R_ORG2, "record"), ("guessed-id", "record"))):
+            state = _kg_state(DOMINIC)
+            with patch(
+                "app.connectors.sources.localKB.handlers.knowledge_hub_service.KnowledgeHubService.get_nodes",
+                new=AsyncMock(return_value=listed),
+            ):
+                ok, text = await KnowledgeGraph(state=state).list_files()
+            assert ok, text
+            texts.append(text)
+        assert DOM_REC in texts[0] and JIRA in texts[0] and "kb-1" in texts[0] and "folder-1" in texts[0]
+        assert texts[1] == texts[0]
+
+    async def test_lookup_keeps_no_id_the_org_has_no_node_for(self) -> None:
+        state = _kg_state(DOMINIC)
+        inside = await ids_within_scope(
+            state, state["graph_provider"], "ukey", "org-1", [DOM_REC, R_ORG2, F_ORG2, "guessed-id"],
+        )
+        assert inside == {DOM_REC}
+
+
+class TestIdsWithANulByte:
+    """No stored id holds a NUL byte (PostgreSQL text refuses one): such an id is refused as unknown, before any read,
+    so it never fails a store's read and never counts as a failed check."""
+
+    async def test_it_is_refused_unread_and_the_rest_still_answer(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        spy = KindsSpy()
+
+        async def strict(org_id: str, ids: list[str]) -> dict[str, str]:
+            if any("\x00" in i for i in ids):
+                raise RuntimeError("invalid byte sequence for encoding UTF8: 0x00")
+            return await spy(org_id, ids)
+
+        state["graph_provider"].org_node_kinds = strict
+        asked = [f"{ROB_REC}\x00", f"{JIRA}\x00", "\x00", JIRA, DOM_REC]
+        held = await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", asked)
+        assert held == {JIRA, DOM_REC}
+        read = [i for _, _, ids in spy.calls for i in ids]
+        read += [i for call in state["graph_provider"].get_nodes_by_field_in.await_args_list for i in call.args[2]]
+        assert not any("\x00" in i for i in read)
+
+    async def test_a_scope_in_hand_refuses_it_too(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        people = turn_people.people_scope_of_checked({"v-dom": DOM_REC})
+        held = await turn_people.ids_by_people_scope(
+            people, None, state["graph_provider"], "org-1", [f"{DOM_REC}\x00", DOM_REC],
+        )
+        assert held == {DOM_REC}
+
+
+class TestIdsWithinScopeNarrowsAndDoesNotGrant:
+    """``ids_within_scope`` runs no access check on a turn with no selection, picked apps or bound, and the people gate
+    keeps records that are not indexed yet without one. So every caller must check access itself; a new caller has to
+    be added here, with the check it relies on, so its author reads that contract."""
+
+    # Each caller and the access check it applies to what ids_within_scope returns.
+    CALLERS = {
+        "app/agents/actions/knowledge_graph/knowledge_graph.py",  # RecordResolver matches only what the reader may open
+        "app/agents/actions/knowledge_graph/ops/listing.py",  # user-scoped hub listings
+        "app/agents/actions/knowledge_graph/ops/scope.py",  # the read gate and hub node access check the reader
+        "app/utils/fetch_slack_nearby_messages.py",  # filter_accessible_record_ids
+        "app/utils/fetch_slack_thread.py",  # filter_accessible_record_ids
+    }
+
+    def test_every_caller_is_listed_with_its_own_access_check(self) -> None:
+        import re
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[5]
+        calls = re.compile(r"\bids_within_scope\(")
+        found = {
+            str(path.relative_to(root)) for path in (root / "app").rglob("*.py")
+            if any(calls.search(line) and "def ids_within_scope" not in line for line in path.read_text().splitlines())
+        }
+        assert found == self.CALLERS
+
+    async def test_on_a_people_only_turn_it_checks_no_access(self, predicate: FakePeoplePredicate) -> None:
+        state = _unindexed_state(DOMINIC, predicate)
+        state["graph_provider"].check_access = AsyncMock(side_effect=AssertionError("no access check here"))
+        inside = await ids_within_scope(state, state["graph_provider"], "ukey", "org-1", [DOM_REC, Q_DOM])
+        assert inside == {DOM_REC, Q_DOM}
+        state["graph_provider"].check_access.assert_not_awaited()

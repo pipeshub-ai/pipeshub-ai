@@ -357,9 +357,12 @@ async def _system_assistant(
     try:
         # A toolset whose saved sign-in was withdrawn stays the actor's (WP-64): the pin's grant of it resolves, and
         # its tools wait on the connect card, as an agent's unconnected toolset's do, never a lost capability.
+        # Actions off: nothing of the assistant's toolsets or MCP servers is read. The repository's pull-request tool
+        # comes from the run's grant (`with_repository_toolset`), not from here.
+        off = {"actions_enabled": False, "mcp_enabled": False, "api_toolsets": False} if run.actions_off else {}
         agent, _ = await get_assistant_agent(
             run.actor_id, run.org_id, services.config_service(), graph, catalog, services.logger(),
-            include_withdrawn_toolsets=True,
+            include_withdrawn_toolsets=True, **off,
         )
     except MCPInstancesUnavailable as exc:
         raise RunRefused("mcp_server_config_missing", "the organization's MCP servers could not be read") from exc
