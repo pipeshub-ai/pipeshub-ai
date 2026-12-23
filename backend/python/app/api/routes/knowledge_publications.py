@@ -13,8 +13,13 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api.middlewares.auth import require_scopes
+from app.api.connection_limit import (
+    connector_outside_connection,
+    ids_outside_connection,
+)
+from app.api.middlewares.auth import connection_limit, require_scopes
 from app.api.middlewares.caller_role import fetch_caller_role
+from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import OAuthScopes
 from app.harness.knowledge.directory import PublicationStoreError
 from app.harness.knowledge.graph import doc, text
@@ -24,7 +29,7 @@ from app.harness.knowledge.service import (
     KnowledgePublications,
     container_id,
 )
-from harness_core.knowledge.errors import PublicationRefused
+from harness_core.knowledge.errors import PublicationNotFound, PublicationRefused
 from harness_core.knowledge.publications import (
     MAX_AUDIENCE_ENTRIES,
     Audience,
@@ -111,6 +116,39 @@ async def _context(request: Request) -> tuple[KnowledgePublications, Caller]:
     return KnowledgePublications(graph_provider, config_service), Caller(user_id, org_id, is_admin=role.is_admin)
 
 
+async def _container_outside_limit(request: Request, caller: Caller, qualified: str) -> bool:
+    """Whether the calling app's limit leaves the container out: a knowledge base it does not name whole, as on the
+    connector routes, or a record group it does not cover, as on the record group routes."""
+    collection, _, key = qualified.partition("/")
+    if collection == CollectionNames.APPS.value:
+        return connector_outside_connection(request, key)
+    graph_provider = await request.app.container.graph_provider()
+    return bool(await ids_outside_connection(request, graph_provider, caller.org_id, caller.user_id, [key]))
+
+
+async def _keep_container_inside_limit(
+    request: Request, publications: KnowledgePublications, caller: Caller, qualified: str,
+) -> None:
+    """A container outside the calling app's limit answers as one that does not exist."""
+    if connection_limit(request.state.user) is None:
+        return
+    await publications.require_enabled()
+    if await _container_outside_limit(request, caller, qualified):
+        raise PublicationNotFound("no such container in this org")
+
+
+async def _keep_publication_inside_limit(
+    request: Request, publications: KnowledgePublications, caller: Caller, publication_id: str,
+) -> None:
+    """A publication of a container outside the calling app's limit answers as one that does not exist."""
+    if connection_limit(request.state.user) is None:
+        return
+    await publications.require_enabled()
+    found = await publications.directory.get(caller.org_id, publication_id)
+    if found is not None and await _container_outside_limit(request, caller, found.container_id):
+        raise PublicationNotFound("no such publication in this org")
+
+
 def _http(error: Exception) -> HTTPException:
     if isinstance(error, PublicationRefused):
         logger.warning("publications.refused reason=%s", error.reason_code)
@@ -139,6 +177,7 @@ async def create_publication(request: Request, body: CreatePublicationBody) -> P
         expires_at_ms=body.expires_at,
     )
     try:
+        await _keep_container_inside_limit(request, publications, caller, draft.container_id)
         return view(await publications.create(caller, draft))
     except (PublicationRefused, PublicationStoreError) as error:
         raise _http(error) from error
@@ -154,8 +193,10 @@ async def list_publications(
     container_key: Annotated[str, Query(alias="containerId", min_length=1, max_length=256)],
 ) -> PublicationList:
     publications, caller = await _context(request)
+    qualified = container_id(container_kind, container_key)
     try:
-        found = await publications.list_for_container(caller, container_id(container_kind, container_key))
+        await _keep_container_inside_limit(request, publications, caller, qualified)
+        found = await publications.list_for_container(caller, qualified)
     except PublicationRefused as error:
         raise _http(error) from error
     return PublicationList(publications=[view(p) for p in found])
@@ -168,6 +209,7 @@ async def list_publications(
 async def revoke_publication(request: Request, publication_id: str) -> PublicationView:
     publications, caller = await _context(request)
     try:
+        await _keep_publication_inside_limit(request, publications, caller, publication_id)
         return view(await publications.revoke(caller, publication_id))
     except (PublicationRefused, PublicationStoreError) as error:
         raise _http(error) from error

@@ -160,6 +160,18 @@ describe('P2.13 knowledge publication routes (RT-4)', () => {
     expect([refused.status, refused.json.error.code]).to.deep.equal([403, 'HTTP_AGENT_HARNESS_PUBLICATION_FORBIDDEN']);
   });
 
+  it('a container or publication the query service does not find is 404 on every route', async () => {
+    authority.answer = { ok: false, status: 404, code: 'publication_not_found', message: 'no such container in this org' };
+    const answers = [
+      await call('POST', PUBLICATIONS_PREFIX, BODY),
+      await call('GET', `${PUBLICATIONS_PREFIX}?containerKind=kb&containerId=kb-hr`),
+      await call('DELETE', `${PUBLICATIONS_PREFIX}/pub-1`),
+    ];
+    expect(answers.map((r) => [r.status, r.json.error.code])).to.deep.equal(
+      Array(3).fill([404, 'HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND']),
+    );
+  });
+
   it('without a bearer the route is 401', async () => {
     expect((await call('POST', PUBLICATIONS_PREFIX, BODY, null)).status).to.equal(401);
   });

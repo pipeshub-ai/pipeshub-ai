@@ -19,6 +19,7 @@ from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.api.routes import knowledge_publications as routes
 from app.harness.knowledge.service import Caller, Container, KnowledgePublications
 from harness_core.knowledge.memory import InMemoryPublicationDirectory
+from tests.unit.api.test_connection_limit_routes import ROWS, _graph
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -166,3 +167,72 @@ def test_rt3_flag_off_every_route_is_404(client: TestClient, directory: InMemory
 
 def test_rt_unauthenticated_is_401(client: TestClient) -> None:
     assert client.post("/api/v1/knowledge/publications", json=BODY).status_code in (401, 403)
+
+
+# A token limited to some knowledge publishes, lists and revokes only for what its limit covers.
+GROUP_BODY = {**BODY, "containerKind": "recordGroup", "containerId": "rg-1"}
+
+
+def _limited(monkeypatch: pytest.MonkeyPatch, client: TestClient, who: str = "owner", **limit: list[str]) -> str:
+    """``who``'s token limited to ``limit``, over a graph where the record group rg-1 lies in the app app-in."""
+    name = f"{who}-token"
+    monkeypatch.setitem(USERS, name, {**USERS[who], "knowledgeLimit": {"apps": [], "recordGroups": [], "records": [], **limit}})
+    monkeypatch.setitem(ROWS, "rg-1", {"id": "rg-1", "connectorId": "app-in"})
+    graph = _graph()
+    graph.get_selection_nodes = AsyncMock(side_effect=lambda _org, **ids: {
+        "groups": [{"id": i, "connectorId": "app-in"} for i in ids["group_ids"]], "records": [],
+    })
+    client.app.container.graph_provider = AsyncMock(return_value=graph)  # type: ignore[attr-defined]
+    return name
+
+
+def _list(client: TestClient, who: str, body: dict[str, Any]) -> Any:  # noqa: ANN401
+    params = {k: body[k] for k in ("containerKind", "containerId")}
+    return client.get("/api/v1/knowledge/publications", params=params, headers={"x-test-user": who})
+
+
+def _answer(response: Any) -> tuple[int, Any]:  # noqa: ANN401
+    return response.status_code, response.json()
+
+
+@pytest.mark.parametrize("who", ["owner", "admin", "member"])
+@pytest.mark.parametrize("body", [BODY, GROUP_BODY], ids=["knowledge base", "record group"])
+def test_a_container_outside_the_limit_answers_as_one_that_does_not_exist(
+    client: TestClient, directory: InMemoryPublicationDirectory, monkeypatch: pytest.MonkeyPatch, who: str, body: dict[str, Any],
+) -> None:
+    assert _post(client, "owner", body).status_code == 201
+    token = _limited(monkeypatch, client, who, apps=["another-app"], records=["a-folder"])
+    absent = {**body, "containerId": "no-such-container"}
+    assert _answer(_post(client, token, body)) == _answer(_post(client, token, absent))
+    assert _answer(_list(client, token, body)) == _answer(_list(client, token, absent))
+    revoked, gone = (
+        client.delete(f"/api/v1/knowledge/publications/{i}", headers={"x-test-user": token}) for i in ("pub-0", "pub-9")
+    )
+    assert _answer(revoked) == _answer(gone)
+    assert revoked.status_code == _post(client, token, body).status_code == 404
+    (kept,) = _list(client, "owner", body).json()["publications"]
+    assert kept["revokedAt"] is None
+
+
+@pytest.mark.parametrize(("body", "limit"), [
+    (BODY, {"apps": ["kb-hr"]}), (GROUP_BODY, {"recordGroups": ["rg-1"]}), (GROUP_BODY, {"apps": ["app-in"]}),
+], ids=["the knowledge base", "the record group", "the app the record group is in"])
+def test_a_container_inside_the_limit_is_published_listed_and_revoked(
+    client: TestClient, directory: InMemoryPublicationDirectory, monkeypatch: pytest.MonkeyPatch,
+    body: dict[str, Any], limit: dict[str, list[str]],
+) -> None:
+    token = _limited(monkeypatch, client, **limit)
+    assert _post(client, token, body).status_code == 201
+    assert [p["id"] for p in _list(client, token, body).json()["publications"]] == ["pub-0"]
+    assert client.delete("/api/v1/knowledge/publications/pub-0", headers={"x-test-user": token}).status_code == 200
+    # The limit adds nothing to what the user may do.
+    assert _post(client, _limited(monkeypatch, client, "member", **limit), body).status_code == 403
+
+
+def test_with_publications_off_a_limited_token_gets_the_same_answer_for_any_container(
+    client: TestClient, directory: InMemoryPublicationDirectory, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _Publications.enabled_flag = False
+    token = _limited(monkeypatch, client, apps=["kb-hr"])
+    for container in ("kb-hr", "kb-other"):
+        assert _post(client, token, {**BODY, "containerId": container}).json()["detail"]["code"] == "publications_disabled"
