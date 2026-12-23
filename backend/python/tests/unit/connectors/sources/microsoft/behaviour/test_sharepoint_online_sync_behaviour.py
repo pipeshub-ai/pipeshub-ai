@@ -1440,6 +1440,59 @@ class TestPrincipalMapping:
 
         assert db.user_groups[f"{SITE_ID}-3"] == ["root@contoso.com"]
 
+    async def test_a_directory_role_whose_type_cannot_be_read_keeps_the_stored_members(self, connector, api, db) -> None:
+        """Taken for a group, the role is answered 404 and would be saved as a deleted group: with nobody in it."""
+        serve_site(api)
+        api.on("GET", GROUPS_DELTA, page([], delta_link=groups_delta_url("D1")))
+        api.on("GET", "/v1.0/groups", page([]))
+        api.on("GET", f"/v1.0/directoryObjects/{ADMIN_ROLE_ID}", graph_error(500, "generalException"))
+        api.on("GET", f"/v1.0/groups/{ADMIN_ROLE_ID}/transitiveMembers", graph_error(404, "Request_ResourceNotFound"))
+        api.on("GET", f"{SITE_REST}/sitegroups", rest_users({"Id": 3, "Title": "Site Owners"}))
+        api.on("GET", f"{SITE_REST}/sitegroups/GetById(3)/users", rest_users(
+            {"LoginName": f"c:0t.c|tenant|{ADMIN_ROLE_ID}", "Title": "Global Administrator", "PrincipalType": 4}))
+        db.user_groups[f"{SITE_ID}-3"] = ["root@contoso.com"]
+
+        await connector._sync_user_groups()
+
+        assert db.user_groups[f"{SITE_ID}-3"] == ["root@contoso.com"]
+        assert not connector._health.complete, "the run says the group's members were not read"
+
+    async def test_a_failed_directory_type_lookup_leaves_the_grants_unknown_and_is_not_remembered(
+        self, connector, api
+    ) -> None:
+        serve_site(api)
+        await connector._get_all_sites()
+        api.on("GET", f"/v1.0/directoryObjects/{ADMIN_ROLE_ID}", graph_error(500, "generalException"))
+        api.on("GET", f"/v1.0/directoryRoles/{ADMIN_ROLE_ID}/members", page([user_member("u-admin", "root@contoso.com")]))
+        api.on("GET", f"{SITE_REST}/roleassignments", rest_users(
+            role_assignment({"LoginName": f"c:0t.c|tenant|{ADMIN_ROLE_ID}", "Title": "Global Administrator",
+                             "PrincipalType": 4}, "Edit")))
+
+        assert await connector._get_site_permissions(SITE_ID) is None, "None keeps the stored grants"
+
+        api.on("GET", f"/v1.0/directoryObjects/{ADMIN_ROLE_ID}",
+               {"@odata.type": "#microsoft.graph.directoryRole", "id": ADMIN_ROLE_ID})
+        permissions = await connector._get_site_permissions(SITE_ID)
+
+        assert mapped(permissions) == {(EntityType.USER, "u-admin", PermissionType.WRITE)}
+
+    async def test_a_security_group_is_still_read_when_the_app_may_not_look_up_directory_objects(
+        self, connector, api, db
+    ) -> None:
+        serve_site(api)
+        api.on("GET", GROUPS_DELTA, page([], delta_link=groups_delta_url("D1")))
+        api.on("GET", "/v1.0/groups", page([]))
+        api.on("GET", f"/v1.0/directoryObjects/{SECURITY_GROUP_ID}", graph_error(403, "Authorization_RequestDenied"))
+        api.on("GET", f"/v1.0/groups/{SECURITY_GROUP_ID}/transitiveMembers", page([user_member("u1", "ana@contoso.com")]))
+        api.on("GET", f"{SITE_REST}/sitegroups", rest_users({"Id": 3, "Title": "Site Owners"}))
+        api.on("GET", f"{SITE_REST}/sitegroups/GetById(3)/users", rest_users(
+            {"LoginName": f"c:0t.c|tenant|{SECURITY_GROUP_ID}", "Title": "Finance", "PrincipalType": 4}))
+
+        await connector._sync_user_groups()
+
+        assert db.user_groups[f"{SITE_ID}-3"] == ["ana@contoso.com"]
+        assert connector._health.complete
+
 
 class TestGuests:
     async def test_users_carry_whether_the_directory_lists_them_as_guests(self, connector, api, db) -> None:

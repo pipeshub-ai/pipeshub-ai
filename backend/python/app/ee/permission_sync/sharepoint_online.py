@@ -527,7 +527,13 @@ class SharePointPermissionsMixin:
         return [Permission(external_id=object_id, email=None, type=role, entity_type=EntityType.GROUP)]
 
     async def _get_directory_object_type(self, object_id: str) -> str | None:
-        """The ``@odata.type`` of a directory object, or None when it can't be read."""
+        """The ``@odata.type`` of a directory object, or None when Graph has no such object or refuses the app
+        this lookup; the caller then treats it as a group.
+
+        Raises on any other failure, which is not kept for the rest of the run: a directory role taken for a
+        group is answered 404 as one, and would lose its members as a deleted group does. A refusal (403) does
+        not raise: it lasts until an admin grants the permission, and an app without it can still read groups.
+        """
         if object_id in self._directory_object_types:
             return self._directory_object_types[object_id]
         object_type = None
@@ -537,6 +543,8 @@ class SharePointPermissionsMixin:
             odata_type = getattr(directory_object, 'odata_type', None)
             object_type = odata_type if isinstance(odata_type, str) else None
         except Exception as e:
+            if getattr(e, 'response_status_code', None) not in (HTTPStatus.NOT_FOUND, HTTPStatus.FORBIDDEN):
+                raise
             self.logger.warning(f"Could not resolve directory object {object_id}; treating it as a group: {e}")
         self._directory_object_types[object_id] = object_type
         return object_type
