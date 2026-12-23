@@ -12440,7 +12440,8 @@
       "createCollectionFirst": "Crea primero una colección con + y luego sube archivos a ella.",
       "createSchedule": "Haz clic en Nueva programación para crear una.",
       "runSchedule": "Haz clic en Ejecutar ahora para probar esta programación.",
-      "createScheduleFirst": "Crea primero una programación con Nueva programación."
+      "createScheduleFirst": "Crea primero una programación con Nueva programación.",
+      "connectorPanel": "Rellena lo que se pide y pulsa este botón para continuar."
     },
     "back": "Atrás",
     "goals": {

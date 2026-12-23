@@ -4664,6 +4664,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/lib/api/__tests__/streaming.test.ts` unit
 - `frontend/lib/api/__tests__/swr-cache.test.ts` unit
 - `frontend/lib/api/__tests__/toast-api-failure.test.ts` unit
+- `frontend/lib/api/__tests__/upload-readiness.test.ts` unit
 - `frontend/lib/api/__tests__/upload-setup-required.test.ts` unit
 - `frontend/lib/api/__tests__/user-facing-message.test.ts` unit
 - `frontend/lib/auth/__tests__/desktop-oauth.test.ts` unit
