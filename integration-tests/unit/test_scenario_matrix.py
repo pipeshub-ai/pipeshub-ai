@@ -634,11 +634,16 @@ class _Probe:
         assert not self.path.startswith(path), f"{path!r} still holds {self.path!r}"
 
 
-def _moved_run(stored_at: str, graph_path: str) -> MatrixRun:
+def _moved_run(stored_at: str, graph_path: str, parents: tuple[str, ...] = ("c/kept/moved-x",)) -> MatrixRun:
     view = RecordView(id="r1", name="move-x.txt", virtual_record_id="v1", indexing_status="COMPLETED",
-                      version=1, revision=None, external_id=None)
+                      version=1, revision=None, external_id="c/kept/moved-x/move-x.txt")
+
+    async def incoming(connector_id: str, external_id: str, relation: str) -> list[str]:
+        assert (connector_id, external_id, relation) == ("c", view.external_id, "PARENT_CHILD")
+        return list(parents)
+
     adapter = SimpleNamespace(source="Fake", record_ids_survive_sync=True, owner=None,
-                              client=None, graph=None, connector_id="c")
+                              client=None, graph=SimpleNamespace(get_record_incoming_relations=incoming), connector_id="c")
     run = MatrixRun(adapter, unsupported={}, vector=None, storage_layout_exempt="no stores here")  # type: ignore[arg-type]
     run.added[Role.MOVE] = view
     run.items[Role.MOVE] = SourceItem(role=Role.MOVE, key="k", record_name="move-x.txt", text="t",
@@ -665,6 +670,25 @@ async def test_content_that_followed_the_move_passes(monkeypatch) -> None:
     monkeypatch.setattr(sm, "_admin_can_find", found)
     new = "records/c/kept/moved-x/move-x.txt"
     await _moved_run(new, new).assert_content_followed(Role.MOVE)
+
+
+async def test_a_folder_that_is_a_record_group_is_no_parent_record(monkeypatch) -> None:
+    async def found(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(sm, "_admin_can_find", found)
+    new = "records/c/kept/moved-x/move-x.txt"
+    await _moved_run(new, new, parents=()).assert_content_followed(Role.MOVE)
+
+
+async def test_an_item_still_listed_in_its_old_folder_fails_the_move(monkeypatch) -> None:
+    async def found(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(sm, "_admin_can_find", found)
+    new = "records/c/kept/moved-x/move-x.txt"
+    with pytest.raises(AssertionError, match="is listed in"):
+        await _moved_run(new, new, parents=("c/kept/moved-x", "c/kept")).assert_content_followed(Role.MOVE)
 
 
 async def test_content_left_at_the_old_path_fails_the_move(monkeypatch) -> None:

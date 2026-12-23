@@ -503,9 +503,10 @@ class AzureBlobConnector(BaseConnector):
 
     def _reset_run_state(self) -> None:
         """Per-sync bookkeeping, shared by the containers a sync lists at once."""
-        # Records moved during this sync: two new copies of a deleted blob
-        # must not both take its record before the batch naming it is saved.
-        self._moved_record_ids: set[str] = set()
+        # Records moved during this sync, with the external id each had before: two new copies
+        # of a deleted blob must not both take its record before the batch naming it is saved,
+        # and the save needs the old id to move it.
+        self._moved_record_ids: dict[str, str] = {}
         # Claim and presence check run as one step: containers are listed side by side.
         self._move_claim_lock = asyncio.Lock()
         # Folder ids already saved this sync: every file under a/b/c would save a, a/b and a/b/c again.
@@ -531,7 +532,20 @@ class AzureBlobConnector(BaseConnector):
         return FullSyncCoverage(complete=not self._sync_incomplete)
 
     async def _save(self, records: list[tuple[Record, list[Permission]]]) -> None:
-        await self.data_entities_processor.on_new_records(records)
+        new_or_changed, moves = [], []
+        for record, permissions in records:
+            moved_from = self._moved_record_ids.get(record.id)
+            if moved_from and moved_from != record.external_record_id:
+                moves.append((moved_from, record, permissions))
+            else:
+                new_or_changed.append((record, permissions))
+        # on_new_records finds no record at the new name, so it would leave the moved one in its
+        # old folder too. Moves go first so a new blob at a moved record's old name is not
+        # written onto that record.
+        if moves:
+            await self.data_entities_processor.on_records_moved(moves)
+        if new_or_changed:
+            await self.data_entities_processor.on_new_records(new_or_changed)
         # The processor gives a record the id it is stored under.
         self._written_ids.update(record.id for record, _ in records)
 
@@ -1140,7 +1154,7 @@ class AzureBlobConnector(BaseConnector):
             if complete and not keep_unlisted:
                 await remove_recorded_not_listed(
                     self.data_entities_processor, container_name, scope.list_prefixes, unlisted, set(),
-                    self._written_ids | self._moved_record_ids, self.logger,
+                    self._written_ids | self._moved_record_ids.keys(), self.logger,
                 )
             await clean_up_scope(
                 self.data_entities_processor, self.record_sync_point, self.connector_id, container_name, scope, self.logger
@@ -1635,7 +1649,7 @@ class AzureBlobConnector(BaseConnector):
                         if existing_record.id in self._moved_record_ids or await self._still_in_container(existing_record):
                             existing_record, taken_by = None, existing_record.external_record_id
                         else:
-                            self._moved_record_ids.add(existing_record.id)
+                            self._moved_record_ids[existing_record.id] = existing_record.external_record_id
                 if taken_by:
                     self.logger.info(f"New document: {normalized_name} is a copy of {taken_by}, not a move")
 

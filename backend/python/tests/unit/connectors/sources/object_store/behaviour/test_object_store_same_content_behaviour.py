@@ -91,10 +91,9 @@ class TestMove:
         assert path("a.txt") not in records
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("kind", ["s3", "minio", "gcs"])
     async def test_a_move_is_saved_as_a_move(self, connector, store, db) -> None:
-        """Saved as a new record at the new key, the stored content stays at the old path.
-        Azure Blob still saves a move as a new record."""
+        """Saved as a new record at the new key, the stored content stays at the old path and the
+        record stays in its old folder too."""
         store.put("a.txt", SAME)
         await connector.run_sync()
 
@@ -203,9 +202,9 @@ def _listing_without(source, hidden_from_prefix_listing: str) -> Callable[..., A
 
 
 class TestAMoveIsSavedInPlace:
-    """S3 and MinIO hand a move to ``on_records_moved``, which keeps the indexed content; a new record is indexed again."""
+    """S3, MinIO and Azure Blob hand a move to ``on_records_moved``, which keeps the indexed content and re-points the parent."""
 
-    @pytest.fixture(params=["s3", "minio"])
+    @pytest.fixture(params=["s3", "minio", "azure_blob"])
     def connector(self, request, store, db, checkpoints, config) -> BaseConnector:
         return make_connector(request.param, store, db, checkpoints, config)
 
