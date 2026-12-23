@@ -16246,7 +16246,6 @@ components:
         the text the model wrote between its steps.
       required:
         - redacted
-        - reason
       properties:
         redacted:
           type: boolean
@@ -16259,7 +16258,8 @@ components:
             `no_access`: the source is not the viewer's to read (shared chats and
             searches). `no_longer_accessible`: the viewer's own saved search holds
             a hit on a record they can no longer read. `access_check_unavailable`:
-            access could not be confirmed; try again.
+            access could not be confirmed; try again. Left out of a source stored
+            that way: a copied question's.
         name:
           type: string
           description: A neutral label (`Restricted source`).
