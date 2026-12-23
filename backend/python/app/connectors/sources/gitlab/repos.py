@@ -997,7 +997,7 @@ class ReposSync:
             tally.add(listing.blob_paths())
         why = tally.refusal(project_path, walk_ref)
         if why is not None:
-            self.logger.error("%s", why)
+            self.logger.warning("%s", why)
             await self._keep_stored_code(project_id, project_path)
             self.c.note_sync_problem(f"code of project {project_path}: {why}")
             return WalkOutcome.FAILED_NOTED
@@ -1798,7 +1798,7 @@ class ReposSync:
                         break
                     continue_paging, next_cursor = _should_continue_repo_tree_pagination(page_info)
                     if continue_paging and next_cursor == after_cursor:
-                        self.logger.error(
+                        self.logger.warning(
                             "Repository walk for project %s stalled: cursor %r did not advance; "
                             "stopping without advancing the checkpoint.",
                             project_id, next_cursor,
@@ -1855,7 +1855,7 @@ class ReposSync:
         # Checked before anything is removed: the unresolved-name pruning below removes records too.
         # A continued walk counted only this run's pages, so the tally cannot judge it (it continues only a walk with nothing stored).
         if all_ok and not resumed and walk_tally is not None and (why := walk_tally.refusal(project_path, walk_ref)) is not None:
-            self.logger.error("%s", why)
+            self.logger.warning("%s", why)
             await self._keep_stored_code(project_id, project_path)
             c.note_sync_problem(f"code of project {project_path}: {why}")
             return WalkOutcome.FAILED_NOTED

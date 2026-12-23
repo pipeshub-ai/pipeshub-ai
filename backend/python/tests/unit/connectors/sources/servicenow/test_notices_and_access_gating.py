@@ -37,6 +37,7 @@ from app.sources.external.servicenow.models import (
 )
 from app.sources.external.servicenow.servicenow import ServiceNowDataSource
 from app.utils.logger import log_record_fields
+from tests.support.log_capture import assert_not_logged, logged_line
 
 RUNNER_LOG = "test.servicenow.runner"
 
@@ -601,10 +602,11 @@ async def test_a_failed_group_page_is_one_failure_line_written_by_the_runner(ser
 
     # The connector writes no line of its own: the run's sync_run.end is the one failure line. A 503 is an outage,
     # so that line is a WARNING without a stack; nothing writes a second one.
-    assert not [r for r in caplog.records if r.exc_info and r.name != RUNNER_LOG]
-    end = [r for r in caplog.records if r.getMessage() == "sync_run.end"]
-    assert len(end) == 1 and log_record_fields(end[0])["error_type"] == "ServiceNowAPIError"
-    assert end[0].levelno == logging.WARNING and not end[0].exc_info
+    assert_not_logged(caplog.records, "Error during sync", "Sync stopped")
+    assert not [r for r in caplog.records if r.exc_info]
+    assert [r.getMessage() for r in caplog.records].count("sync_run.end") == 1
+    end = logged_line(caplog.records, logging.WARNING, "sync_run.end")
+    assert log_record_fields(end)["error_type"] == "ServiceNowAPIError"
 
 
 @pytest.mark.asyncio
@@ -619,9 +621,11 @@ async def test_a_rate_limit_stop_logs_no_traceback(servicenow_connector, caplog)
     with pytest.raises(ServiceNowRateLimited):
         await _sync_in_runner(sc, inst)
 
+    assert_not_logged(caplog.records, "Error during sync", "Sync stopped")
     assert not [r for r in caplog.records if r.exc_info]
-    end = [r for r in caplog.records if r.getMessage() == "sync_run.end"]
-    assert len(end) == 1 and log_record_fields(end[0])["error_class"] == "rate_limited"
+    assert [r.getMessage() for r in caplog.records].count("sync_run.end") == 1
+    end = logged_line(caplog.records, logging.WARNING, "sync_run.end")
+    assert log_record_fields(end)["error_class"] == "rate_limited"
 
 
 def test_transform_failure_does_not_log_body(servicenow_connector, caplog) -> None:

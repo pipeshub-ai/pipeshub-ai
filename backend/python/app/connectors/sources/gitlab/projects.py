@@ -186,7 +186,7 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
                 if not project and res.status_code == 404:
                     project = await c.removed_projects.moved_or_remove(pth)
                 if not project:
-                    self.logger.error("Repository not found or inaccessible: %s (%s)", pth, res.error)
+                    self.logger.warning("Repository not found or inaccessible: %s (%s)", pth, res.error)
                     if res.status_code in (403, 404):
                         unreadable.append(pth)
                     if res.status_code != 404:
@@ -202,7 +202,7 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
                     progress_label=f"list_group_projects({gp})",
                 )
                 if not gres.success:
-                    self.logger.error("Could not list projects for group %s: %s", gp, gres.error)
+                    self.logger.warning("Could not list projects for group %s: %s", gp, gres.error)
                     if gres.status_code in (403, 404):
                         unreadable.append(gp)
                     c.note_failed_read(f"projects of group {gp}", gres)

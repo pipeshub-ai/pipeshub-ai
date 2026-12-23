@@ -4203,7 +4203,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         try:
             users = await self.msgraph_client.get_all_users()
         except Exception as user_error:
-            self.logger.error(f"❌ Error syncing users: {user_error}")
+            self.logger.debug(f"❌ Error syncing users: {user_error}")
             await self.notify(
                 type=NotificationType.CONNECTOR_USER_SYNC_ERROR,
                 severity=NotificationSeverity.ERROR,

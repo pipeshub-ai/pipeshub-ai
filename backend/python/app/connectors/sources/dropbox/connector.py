@@ -1108,7 +1108,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             self.logger.info("Completed processing all user batches")
 
         except Exception as e:
-            self.logger.error(f"Error processing users in batches: {type(e).__name__}")
+            self.logger.debug(f"Error processing users in batches: {type(e).__name__}")
             raise
 
 

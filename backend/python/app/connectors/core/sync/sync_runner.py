@@ -465,6 +465,7 @@ async def _finalize(
     access_gate: DataSourceEntitiesProcessor | None = None,
     notice_connector: "BaseConnector | None" = None,
     superseded: bool = False,
+    streak: int | None = None,
 ) -> None:
     """Write IDLE, then release — in that order, in one detached task.
 
@@ -503,6 +504,8 @@ async def _finalize(
 
     ``superseded``: the run's heartbeat found the connector no longer its own (another run started, or another
     process marked it failed). As with a lost lease, its status is not written.
+
+    ``streak``: the failed-syncs count the run's end line was levelled by; None reads it here.
     """
     if access_gate is not None:
         try:
@@ -526,7 +529,8 @@ async def _finalize(
     if isinstance(action_items, list):
         ended[ConnectorStateKeys.ACTION_ITEMS] = action_items_json(action_items)
     # Read first: ownership is judged after this await, right before the write.
-    streak = await _failed_syncs_in_a_row(graph_provider, logger, connector_id, outcome)
+    if streak is None:
+        streak = await _failed_syncs_in_a_row(graph_provider, logger, connector_id, outcome)
     owns_status = not superseded and (lease is None or not lease.lost.is_set())
     if streak is not None:
         ended[ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW] = streak
@@ -1098,16 +1102,18 @@ def _is_incomplete(error: BaseException) -> bool:
 
 async def _incomplete_sync_level(
     graph_provider: IGraphDBProvider, logger: logging.Logger, connector_id: str, error: BaseException,
-) -> int | None:
+    outcome: SyncRunOutcome,
+) -> tuple[int | None, int | None]:
     """A sync that wrote what it could but skipped part of the source: WARNING, and ERROR from the
     ``MAIL_AFTER_FAILED_SYNCS``-th failed run in a row (when its owner is mailed too). None leaves the class's level: any
-    other failure, a class that is not an ERROR anyway, or one a connector stamped (SharePoint's ``internal`` stays ours)."""
+    other failure, a class that is not an ERROR anyway, or one a connector stamped (SharePoint's ``internal`` stays ours).
+    Returned with the count it was read from, for the finalizer to store: a run that cannot be counted stays an ERROR."""
     if not _is_incomplete(error) or error_class.is_stamped(error):
-        return None
+        return None, None
     if error_class.level_for(error_class.classify_error(error)) < logging.ERROR:
-        return None
-    streak = await _failed_syncs_in_a_row(graph_provider, logger, connector_id, SyncRunOutcome.FAILED)
-    return logging.ERROR if streak is None or streak >= MAIL_AFTER_FAILED_SYNCS else logging.WARNING
+        return None, None
+    streak = await _failed_syncs_in_a_row(graph_provider, logger, connector_id, outcome)
+    return logging.ERROR if streak is None or streak >= MAIL_AFTER_FAILED_SYNCS else logging.WARNING, streak
 
 
 async def _finish_then_finalize(
@@ -1416,9 +1422,10 @@ async def run_sync_task(
         )
         # The run's one failure line; the task manager then logs the same exception at DEBUG.
         cancelled_while_ending = False
+        streak: int | None = None
         if error is not None:
             try:
-                level = await _incomplete_sync_level(graph_provider, logger, connector_id, error)
+                level, streak = await _incomplete_sync_level(graph_provider, logger, connector_id, error, outcome)
             except asyncio.CancelledError:
                 # A cancel here must not skip the finalizer below (the coordinator's slot, the lease, the IDLE write):
                 # log at the class's own level and pass the cancel on once the cleanup has run.
@@ -1492,6 +1499,7 @@ async def run_sync_task(
                 # only its own mark, and the replacement or the scope keeper stamps.
                 stamp_scopes=not stopped,
                 superseded=superseded,
+                streak=streak,
             ),
             name=f"sync_cleanup_{connector_id}",
         )

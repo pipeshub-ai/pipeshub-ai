@@ -1591,7 +1591,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
         try:
             email_address = user_profile.get("emailAddress")
             if not email_address:
-                self.logger.error("Email address not found in Gmail profile")
+                self.logger.debug("Email address not found in Gmail profile")
                 raise ValueError("Email address not found in Gmail profile")
 
             user = AppUser(
@@ -1603,14 +1603,14 @@ class GoogleGmailIndividualConnector(BaseConnector):
             )
             await self.data_entities_processor.on_new_app_users([user])
         except Exception as e:
-            self.logger.error(f"❌ Error creating app user: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error creating app user: {e}", exc_info=True)
             raise
 
     async def _create_personal_record_group(self, user_email: str) -> None:
         """Create personal record groups (INBOX, SENT, OTHERS) for the user."""
         try:
             if not user_email:
-                self.logger.error("User email is required to create record groups")
+                self.logger.debug("User email is required to create record groups")
                 raise ValueError("User email is required to create record groups")
 
             self.logger.info(f"Creating record groups (INBOX, SENT, OTHERS) for user: {user_email}")
@@ -1662,7 +1662,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Error creating personal record groups: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error creating personal record groups: {e}", exc_info=True)
             raise
 
     async def _find_previous_message_in_thread(

@@ -1224,7 +1224,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                             self._prefix_problems.setdefault((bucket_name, prefix), ("access_denied", code))
                         else:
                             log_event(
-                                self.logger, "connector.bucket_list_failed", level=logging.ERROR,
+                                self.logger, "connector.bucket_list_failed", level=logging.WARNING,
                                 connector_id=self.connector_id, bucket=bucket_name, status=status, error_code=code,
                             )
                             self._prefix_problems.setdefault((bucket_name, prefix), ("not_listed", code))
@@ -1308,7 +1308,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                     has_more = objects_data.get("IsTruncated", False)
                     continuation_token = objects_data.get("NextContinuationToken")
                     if has_more and not continuation_token:
-                        self.logger.error(f"Listing of bucket {bucket_name} is truncated but has no continuation token")
+                        self.logger.warning(f"Listing of bucket {bucket_name} is truncated but has no continuation token")
                         # A failed listing like any other: it counts when the folders are sorted.
                         self._prefix_problems.setdefault((bucket_name, prefix), ("not_listed", "InvalidResponse"))
                         listing_failed = True

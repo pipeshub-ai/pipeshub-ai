@@ -226,6 +226,22 @@ class TestFailure:
         assert _one(records, "task.failed")[0].levelno == logging.DEBUG
         assert not [r for r in records if r.levelno >= logging.ERROR]
 
+    async def test_the_count_that_kept_the_line_a_warning_is_the_one_stored(self, records) -> None:
+        """A second read that failed left the count unmoved under a WARNING, so the connector never escalated."""
+        class DriveSyncIncomplete(RuntimeError):
+            pass
+
+        gp = _gp()
+        with (
+            patch.object(sync_runner, "_failed_syncs_in_a_row", AsyncMock(side_effect=[1, None])),
+            pytest.raises(DriveSyncIncomplete),
+        ):
+            await _run(_connector(AsyncMock(side_effect=DriveSyncIncomplete("2 folders unread"))), gp)
+
+        assert _one(records, "sync_run.end")[0].levelno == logging.WARNING
+        stored = [c.args[2] for c in gp.update_node.await_args_list if ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW in c.args[2]]
+        assert [w[ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW] for w in stored] == [1]
+
     async def test_a_cancel_while_the_end_line_reads_the_streak_still_releases_the_slot(self, records) -> None:
         class DriveSyncIncomplete(RuntimeError):
             pass

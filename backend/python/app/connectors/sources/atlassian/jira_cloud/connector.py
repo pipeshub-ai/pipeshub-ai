@@ -897,7 +897,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         why = await self._rejected_sign_in()
         if why is None:
             return
-        self.logger.error(
+        self.logger.debug(
             "Jira rejected the connector's credentials (HTTP 401) and they cannot be renewed (%s). The token was "
             "revoked, expired or is wrong, or its app was removed. The sync stops until the connector is reconnected.",
             why,

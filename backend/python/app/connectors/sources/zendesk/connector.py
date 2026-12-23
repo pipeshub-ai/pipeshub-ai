@@ -532,7 +532,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 email=user.get("email") or "an unknown account",
                 role=user.get("role") or "unknown",
             )
-            self.logger.error("Zendesk: %s", message)
+            self.logger.debug("Zendesk: %s", message)
             raise ZendeskNotAdminError(message)
 
     async def _run_sync(self) -> None:

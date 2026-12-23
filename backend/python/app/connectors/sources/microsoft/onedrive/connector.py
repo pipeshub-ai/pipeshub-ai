@@ -1787,7 +1787,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             self.logger.info("Completed processing all user batches")
 
         except Exception as e:
-            self.logger.error(f"❌ Error processing users in batches: {e}")
+            self.logger.debug(f"❌ Error processing users in batches: {e}")
             raise
 
     async def _keep_stored_drive(self, drive_id: str) -> None:
@@ -2100,7 +2100,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             self.logger.info(f"✅ Successfully synced {len(users)} users")
             return users
         except ODataError as e:
-            self.logger.error(f"❌ Error syncing OneDrive users: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error syncing OneDrive users: {e}", exc_info=True)
             error_code = (e.error.code or "") if e.error else ""
             if error_code == "Authorization_RequestDenied" or e.response_status_code == 403:
                 await self.notify(
@@ -2119,7 +2119,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 )
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error syncing OneDrive users: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error syncing OneDrive users: {e}", exc_info=True)
             raise
 
     async def _handle_reindex_event(self, record_id: str) -> None:

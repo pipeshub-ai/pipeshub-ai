@@ -30,6 +30,7 @@ from app.connectors.sources.notion.connector import NotionConnector
 from app.connectors.sources.notion_personal.common.apps import NotionPersonalApp
 from app.models.entities import RecordGroup, RecordGroupType
 from app.sources.client.notion.notion import notion_api_base_url
+from app.utils.api_call import ApiCallError
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 AUTHORIZE_URL = f"{notion_api_base_url()}/oauth/authorize"
@@ -193,8 +194,8 @@ class NotionPersonalConnector(NotionConnector):
 
             if not response or not response.success:
                 error_msg = response.error if response else "No response"
-                self.logger.error(f"❌ Failed to retrieve bot user: {error_msg}")
-                raise Exception(f"Notion API error while retrieving bot user: {error_msg}")
+                self.logger.debug(f"❌ Failed to retrieve bot user: {error_msg}")
+                raise ApiCallError(f"Notion API error while retrieving bot user: {error_msg}", getattr(response, "status_code", None))
 
             bot_user = response.data.json() if response.data else {}
             if bot_user.get("id"):
@@ -204,7 +205,7 @@ class NotionPersonalConnector(NotionConnector):
             workspace_id = bot_data.get("workspace_id")
 
             if not workspace_id:
-                self.logger.error("❌ Bot user has no workspace_id; cannot scope records")
+                self.logger.debug("❌ Bot user has no workspace_id; cannot scope records")
                 raise Exception("Notion bot user response missing workspace_id")
 
             self.workspace_id = workspace_id
@@ -218,7 +219,7 @@ class NotionPersonalConnector(NotionConnector):
             await self._apply_creator_workspace_permission()
 
         except Exception as e:
-            self.logger.error(f"❌ Workspace resolution failed: {e}", exc_info=True)
+            self.logger.debug(f"❌ Workspace resolution failed: {e}", exc_info=True)
             raise
 
     async def _apply_creator_workspace_permission(self) -> None:

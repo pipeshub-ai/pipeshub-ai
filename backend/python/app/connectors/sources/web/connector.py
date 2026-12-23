@@ -970,7 +970,7 @@ class WebConnector(BaseConnector):
             await self.data_entities_processor.on_new_record_groups([(record_group, [])])
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to create record group: {e}", exc_info=True)
+            self.logger.debug(f"❌ Failed to create record group: {e}", exc_info=True)
             raise
 
     async def reload_config(self) -> None:
@@ -989,10 +989,10 @@ class WebConnector(BaseConnector):
             new_start_path_prefix = config_values["start_path_prefix"]
 
             if self.url is not None and new_url.lower() != self.url.lower():
-                self.logger.error(f"❌ Cannot change URL from {self.url} to {new_url}. Please create a new connector for {new_url}")
+                self.logger.debug(f"❌ Cannot change URL from {self.url} to {new_url}. Please create a new connector for {new_url}")
                 raise ValueError("Cannot change URL for web connector.")
             if new_base_domain != self.base_domain:
-                self.logger.error(f"❌ Cannot change base domain from {self.base_domain} to {new_base_domain}. Please create a new connector for {new_base_domain}")
+                self.logger.debug(f"❌ Cannot change base domain from {self.base_domain} to {new_base_domain}. Please create a new connector for {new_base_domain}")
                 raise ValueError("Cannot change base domain for web connector.")
 
             if new_crawl_type != self.crawl_type:
@@ -1026,7 +1026,7 @@ class WebConnector(BaseConnector):
                 self.url_should_contain = new_url_should_contain
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to reload config: {e}", exc_info=True)
+            self.logger.debug(f"❌ Failed to reload config: {e}", exc_info=True)
             raise
 
     async def run_sync(self) -> None:  # type: ignore[override]
@@ -1624,7 +1624,7 @@ class WebConnector(BaseConnector):
         except BrowserUnavailableError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error in recursive crawl: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error in recursive crawl: {e}", exc_info=True)
             raise
 
     async def _consume(

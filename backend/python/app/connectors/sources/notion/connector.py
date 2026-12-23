@@ -153,6 +153,7 @@ from app.connectors.sources.notion.per_user import (
 from app.ee.permission_sync.notion_per_user import NotionPerUserPermissionsMixin, user_grant
 from app.sources.external.notion.notion import NotionDataSource
 from app.utils import error_class
+from app.utils.api_call import ApiCallError
 from app.utils.concurrency import gather_with_concurrency
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.encryption.encryption_service import SecretUnavailable
@@ -2801,7 +2802,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
             if not response or not response.success:
                 error_msg = response.error if response else "No response"
-                raise Exception(f"Notion API error while fetching users: {error_msg}")
+                raise ApiCallError(f"Notion API error while fetching users: {error_msg}", getattr(response, "status_code", None))
 
             response_data = response.data.json() if response.data else {}
             page = response_data if isinstance(response_data, dict) else {}
@@ -3060,7 +3061,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to add workspace permissions: {e}", exc_info=True)
+            self.logger.debug(f"❌ Failed to add workspace permissions: {e}", exc_info=True)
             raise
 
     async def _sync_objects_by_type(self, object_type: str) -> None:
@@ -3163,7 +3164,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     )
                     cursor = None
                     continue
-                raise Exception(f"Notion API error while searching {object_type}s: {error_msg}")
+                raise ApiCallError(f"Notion API error while searching {object_type}s: {error_msg}", getattr(response, "status_code", None))
 
             data = response.data.json() if response.data else {}
             if not isinstance(data, dict):
@@ -3773,12 +3774,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
             if not response.success:
                 error_msg = response.error if response else "No response"
-                self.logger.error(
-                    "attachments_traversal: retrieve_block_children failed block_id=%s error_msg=%r",
-                    block_id,
-                    error_msg,
+                # The status lets the page's one failure line class a refusal or an outage as a WARNING.
+                raise ApiCallError(
+                    f"Notion API error while fetching block children for {block_id}: {error_msg}",
+                    getattr(response, "status_code", None),
                 )
-                raise Exception(f"Notion API error while fetching block children for {block_id}: {error_msg}")
 
             data = response.data.json() if response.data else {}
 
@@ -5408,7 +5408,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to create workspace record group: {e}", exc_info=True)
+            self.logger.debug(f"❌ Failed to create workspace record group: {e}", exc_info=True)
             raise
 
     def _transform_to_app_user(self, user_data: Dict[str, Any]) -> Optional[AppUser]:

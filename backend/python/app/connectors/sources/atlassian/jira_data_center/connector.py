@@ -930,7 +930,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         except ConnectorInitError:
             raise
         except Exception as e:
-            self.logger.error("Failed to initialize Jira Data Center connector: %s", e, exc_info=True)
+            self.logger.debug("Failed to initialize Jira Data Center connector: %s", e, exc_info=True)
             raise ConnectorInitError(str(e)) from e
     # -------------------------------------------------------------------------
     # HTTP client & datasource (no OAuth refresh — credentials from connector config)
@@ -1129,7 +1129,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         if response.status != HttpStatusCode.UNAUTHORIZED.value:
             return response.status == HttpStatusCode.SUCCESS.value
         why = "its token or password is not renewed automatically"
-        self.logger.error(
+        self.logger.debug(
             "Jira rejected the connector's credentials (HTTP 401) and they cannot be renewed (%s). The token was "
             "revoked, expired or is wrong, or its app was removed. The sync stops until the connector is reconnected.",
             why,

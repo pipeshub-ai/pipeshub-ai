@@ -848,7 +848,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return users_to_sync
 
         except Exception as e:
-            self.logger.error(f"Error syncing users: {e}")
+            self.logger.debug(f"Error syncing users: {e}")
             raise
 
     async def _withdraw_disabled_app_users(self, listing: OutlookUserListing) -> bool:

@@ -682,7 +682,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             return record_groups
 
         except Exception as e:
-            self.logger.error(f"❌ Space sync failed: {e}", exc_info=True)
+            self.logger.debug(f"❌ Space sync failed: {e}", exc_info=True)
             raise
 
     async def _fetch_space_homepage_info(
@@ -1140,7 +1140,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
 
                                 except Exception as att_error:
                                     # Dropping it would save the page as if it had no such attachment.
-                                    self.logger.error(f"❌ Failed to process attachment: {att_error}")
+                                    self.logger.debug(f"❌ Failed to process attachment: {att_error}")
                                     self._sync_read_incomplete = True
                                     raise ChildrenUnreadable(
                                         f"an attachment of {content_type} {item_title} could not be processed"
@@ -1247,7 +1247,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             return listing_complete
 
         except Exception as e:
-            self.logger.error(f"❌ {content_type.capitalize()} sync failed: {e}", exc_info=True)
+            self.logger.debug(f"❌ {content_type.capitalize()} sync failed: {e}", exc_info=True)
             raise
 
     async def _sync_content_by_ids(self, space: RecordGroup, record_type: RecordType, ids: list[str]) -> bool:

@@ -1027,7 +1027,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
                 self.created_by,
             )
         except Exception as e:
-            self.logger.error(f"Error creating app users: {e}", exc_info=True)
+            self.logger.debug(f"Error creating app users: {e}", exc_info=True)
             raise
 
     async def _create_app_user(self) -> None:

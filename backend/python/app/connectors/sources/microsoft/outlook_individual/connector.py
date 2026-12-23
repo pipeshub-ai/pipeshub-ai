@@ -775,7 +775,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             return creator_app_user
 
         except Exception as e:
-            self.logger.error(f"Error setting up creator user: {e}")
+            self.logger.debug(f"Error setting up creator user: {e}")
             raise
 
     async def _process_user_emails(self, org_id: str, user: AppUser) -> str:
@@ -837,7 +837,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         except Exception as e:
             # A failure earlier in the run (another mailbox, a folder) still makes it incomplete.
             self._full_sync_incomplete = incomplete_before or self._full_sync_incomplete
-            self.logger.error(f"Error processing all folders for user {user.email}: {e}")
+            self.logger.debug(f"Error processing all folders for user {user.email}: {e}")
             raise
 
     async def _find_parent_by_conversation_index_from_db(
@@ -1206,7 +1206,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             return all_folders, top_level_folder_ids
 
         except Exception as e:
-            self.logger.error(f"Error getting folders for authenticated user: {e}")
+            self.logger.debug(f"Error getting folders for authenticated user: {e}")
             raise
 
     async def _readable_well_known_folders(self, root_error: object) -> list[MailFolder]:
@@ -1402,7 +1402,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
 
         except Exception as e:
             # Raise, not []: an empty folder list would read as an empty mailbox.
-            self.logger.error(f"Error syncing folders for user {user.email}: {e}")
+            self.logger.debug(f"Error syncing folders for user {user.email}: {e}")
             raise
 
     async def _process_single_folder_messages(
@@ -1480,7 +1480,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             return processed_count, mail_records
 
         except Exception as e:
-            self.logger.error(f"Error processing messages in folder '{folder_name}' for user {user.email}: {e}")
+            self.logger.warning(f"Error processing messages in folder '{folder_name}' for user {user.email}: {e}")
             raise
 
     async def _get_all_messages_delta_external(
@@ -1591,7 +1591,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
 
         except Exception as e:
             # Raise, not an empty result: the folder counts as failed and keeps its link.
-            self.logger.error(f"Error getting messages delta for folder {folder_id}: {e}", exc_info=True)
+            self.logger.debug(f"Error getting messages delta for folder {folder_id}: {e}", exc_info=True)
             raise
 
     async def _process_single_message(

@@ -3488,7 +3488,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             self.logger.info("Finished syncing %d Salesforce users (%d not linked)", total, len(inactive))
             return inactive
         except Exception as e:
-            self.logger.error(f"Error syncing users: {e}", exc_info=True)
+            self.logger.debug(f"Error syncing users: {e}", exc_info=True)
             raise
 
     def _deletions(self, api_version: str) -> SalesforceDeletions:
@@ -6135,7 +6135,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     self.logger.debug(f"Metadata changed for record: {record_update.record.record_name}")
                     await self.data_entities_processor.on_record_metadata_update(record_update.record)
         except Exception as e:
-            self.logger.error(f"Error handling record updates: {e}", exc_info=True)
+            self.logger.debug(f"Error handling record updates: {e}", exc_info=True)
             raise
 
     async def _sync_files(
@@ -6484,7 +6484,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"Failed to sync Salesforce files: {str(e)}", exc_info=True)
+            self.logger.debug(f"Failed to sync Salesforce files: {str(e)}", exc_info=True)
             raise
 
     def _product_record_group(self) -> RecordGroup:

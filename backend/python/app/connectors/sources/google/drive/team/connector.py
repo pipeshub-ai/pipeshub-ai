@@ -1016,7 +1016,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         listing = self._user_listing = SourceUserListing(includes_inactive=True)
         try:
             if not self.admin_data_source:
-                self.logger.error("Admin data source not initialized. Call init() first.")
+                self.logger.debug("Admin data source not initialized. Call init() first.")
                 raise ValueError("Admin data source not initialized")
 
             self.logger.info("Fetching all users from Google Workspace Admin API...")
@@ -1129,7 +1129,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     self.logger.info(f"Fetched {len(users_data)} users (total so far: {len(all_users)})")
 
                 except Exception as e:
-                    self.logger.error(f"Error fetching users page: {e}", exc_info=True)
+                    self.logger.debug(f"Error fetching users page: {e}", exc_info=True)
                     raise
 
             if ambiguous_end and listing_complete:
@@ -1183,7 +1183,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self.logger.info(f"✅ Successfully synced {len(all_users)} users")
 
         except Exception as e:
-            self.logger.error(f"❌ Error syncing users: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error syncing users: {e}", exc_info=True)
             raise
 
     async def _hold_back_on_cut_listing(self, listed: list[AppUser]) -> None:
@@ -2201,7 +2201,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         """
         try:
             if not self.drive_data_source:
-                self.logger.error("Drive data source not initialized. Call init() first.")
+                self.logger.debug("Drive data source not initialized. Call init() first.")
                 raise ValueError("Drive data source not initialized")
 
             # Step 1: Sync shared drives
@@ -2249,7 +2249,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             return all_drives
 
         except Exception as e:
-            self.logger.error(f"❌ Error syncing record groups: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error syncing record groups: {e}", exc_info=True)
             raise
 
     async def _remove_deleted_shared_drives(self, synced_drive_ids: list[str]) -> None:
@@ -5500,12 +5500,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 # etc.) must not be swallowed: the sync-point save below would then
                 # permanently skip this folder's descendants since incremental sync
                 # never replays them.
-                self.logger.error(
+                self.logger.warning(
                     f"Failed to list children of shared folder {folder_id}: {e}"
                 )
                 raise
             except Exception as e:
-                self.logger.error(
+                self.logger.warning(
                     f"Failed to list children of shared folder {folder_id}: {e}"
                 )
                 raise
@@ -6197,7 +6197,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self.logger.info("Completed processing all user batches")
 
         except Exception as e:
-            self.logger.error(f"❌ Error processing users in batches: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error processing users in batches: {e}", exc_info=True)
             raise
 
     async def test_connection_and_access(self) -> bool:

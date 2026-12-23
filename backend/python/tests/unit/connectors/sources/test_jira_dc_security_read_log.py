@@ -9,7 +9,9 @@ import httpx
 import pytest
 
 from app.ee.permission_sync import jira_data_center
-from tests.support.log_capture import logged_line
+from tests.support.log_capture import assert_text_free, logged_line
+
+SENTINEL = "Restricted-Level-Payroll-Only"
 
 
 @pytest.mark.asyncio
@@ -18,8 +20,8 @@ async def test_a_security_read_that_gives_up_is_one_warning_with_the_status(capl
     caplog.set_level(logging.DEBUG, logger=logger.name)
     request = httpx.Request("GET", "https://jira.example/rest/api/2/project/P/issuesecuritylevelscheme")
     gave_up = httpx.HTTPStatusError(
-        "HTTP 503 after 3 attempts", request=request,
-        response=httpx.Response(503, request=request, text="secret level names"),
+        f"HTTP 503 after 3 attempts - {SENTINEL}", request=request,
+        response=httpx.Response(503, request=request, text=SENTINEL),
     )
     me = SimpleNamespace(logger=logger, _get_fresh_datasource=AsyncMock())
 
@@ -30,5 +32,5 @@ async def test_a_security_read_that_gives_up_is_one_warning_with_the_status(capl
 
     assert (status, body) == (503, None)
     assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
-    line = logged_line(caplog.records, logging.WARNING, "the issue security scheme of P", "503")
-    assert "secret level names" not in line.getMessage()
+    logged_line(caplog.records, logging.WARNING, "the issue security scheme of P", "503")
+    assert_text_free(caplog.records, SENTINEL)

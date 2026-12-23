@@ -1478,12 +1478,12 @@ class GoogleDriveIndividualConnector(BaseConnector):
                     # etc.) must not be swallowed: the sync-point save below would then
                     # permanently skip this folder's descendants since incremental sync
                     # never replays them.
-                    self.logger.error(
+                    self.logger.warning(
                         f"Failed to list children of shared folder {folder['id']}: {e}"
                     )
                     raise
                 except Exception as e:
-                    self.logger.error(
+                    self.logger.warning(
                         f"Failed to list children of shared folder {folder['id']}: {e}"
                     )
                     raise
@@ -1979,7 +1979,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
             )
             await self.data_entities_processor.on_new_app_users([user])
         except Exception as e:
-            self.logger.error(f"❌ Error creating app user: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error creating app user: {e}", exc_info=True)
             raise
 
     def _in_other_member_drive(self, metadata: dict, current_drive_id: str) -> bool:

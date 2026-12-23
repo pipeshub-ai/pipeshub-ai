@@ -107,7 +107,7 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
             created_before=created_before,
         )
         if not issues_res.success:
-            self.logger.error("Error fetching issues for project %s: %s", project_id, issues_res.error)
+            self.logger.warning("Error fetching issues for project %s: %s", project_id, issues_res.error)
             if getattr(issues_res, "status_code", None) == 403:
                 # The project read succeeded this run and its issues are not turned off, so the account
                 # cannot read them: what was synced stays and the admin hears of it every run.

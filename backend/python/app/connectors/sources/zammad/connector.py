@@ -479,7 +479,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
             )
             return False
         if me.status_code == HttpStatusCode.UNAUTHORIZED.value:
-            self.logger.error(
+            self.logger.debug(
                 "Zammad rejected the access token (HTTP 401: %s). It was revoked, expired or is wrong, or API token "
                 "access is turned off. The sync stops until the token is replaced.", me.error or me.message,
             )

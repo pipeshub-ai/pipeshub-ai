@@ -1000,7 +1000,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         why = SITE_LISTING_REFUSALS.get(response.status) if response is not None and response.status in refused else None
         if why is None:
             return response
-        self.logger.error(
+        # The raised error is for the customer; Atlassian's own reason is only here.
+        self.logger.warning(
             f"Confluence refused the {listing} (HTTP {response.status}, {atlassian_error(response)}): "
             "the sync stops here and removes nothing it has not read"
         )
@@ -1498,7 +1499,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 )
 
         except Exception as e:
-            self.logger.error(f"❌ User sync failed: {e}", exc_info=True)
+            self.logger.debug(f"❌ User sync failed: {e}", exc_info=True)
             raise
 
     async def _include_jira_scope_setting(self, auth_config: dict[str, Any]) -> object:
@@ -1941,7 +1942,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             return record_groups
 
         except Exception as e:
-            self.logger.error(f"❌ Space sync failed: {e}", exc_info=True)
+            self.logger.debug(f"❌ Space sync failed: {e}", exc_info=True)
             raise
 
     async def _sync_folders(self, space_key: str) -> set[str]:
