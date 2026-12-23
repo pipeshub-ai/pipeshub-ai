@@ -2392,7 +2392,7 @@ class TestReindexAccessBeforeLock:
         assert exc_info.value.status_code == 403
         gp.get_document.assert_not_awaited()
 
-    async def test_failed_publish_reports_event_not_published(self) -> None:
+    async def test_a_failed_publish_is_a_503_and_leaves_the_file_unqueued(self) -> None:
         from app.connectors.api.router import reindex_single_record
 
         gp = AsyncMock()
@@ -2404,8 +2404,9 @@ class TestReindexAccessBeforeLock:
         kafka = AsyncMock()
         kafka.publish_event = AsyncMock(side_effect=RuntimeError("broker down"))
 
-        result = await reindex_single_record("rec-1", self._request(), gp, kafka)
-        assert result["eventPublished"] is False
+        with pytest.raises(HTTPException) as refused:
+            await reindex_single_record("rec-1", self._request(), gp, kafka)
+        assert refused.value.status_code == 503
         gp.compare_and_set_indexing_status.assert_not_awaited()
 
     async def test_successful_publish_reports_event_published(self) -> None:

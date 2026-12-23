@@ -4,6 +4,7 @@ from app.config.configuration_service import ConfigurationService
 from app.core.org_context import for_org, system
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 
@@ -54,7 +55,7 @@ class AllTeamMigrationService:
             raise
         except Exception as e:
             self.logger.debug(
-                f"Unable to read migration flag (assuming not done): {e}"
+                f"Unable to read migration flag (assuming not done): {error_text(e)}"
             )
             return False
 
@@ -72,10 +73,10 @@ class AllTeamMigrationService:
                     "teams_created": result.get("teams_created", 0),
                     "timestamp": get_epoch_timestamp_in_ms()
                 })
-            self.logger.info("✅ All team migration completion flag set successfully")
+            self.logger.info("All team migration completion flag set successfully")
         except Exception as e:
             self.logger.warning(
-                f"⚠️ Failed to set migration completion flag: {e}. "
+                f"Failed to set migration completion flag: {error_text(e)}. "
                 "Migration completed but may run again on next startup."
             )
 
@@ -91,7 +92,7 @@ class AllTeamMigrationService:
         """
         if await self._is_migration_already_done():
             self.logger.info(
-                "✅ All team migration already completed - skipping"
+                "All team migration already completed - skipping"
             )
             return {
                 "success": True,
@@ -111,7 +112,7 @@ class AllTeamMigrationService:
                 orgs = await self.graph_provider.get_all_orgs(active=True)
 
             if not orgs:
-                self.logger.info("✅ No organizations found - marking migration as complete")
+                self.logger.info("No organizations found - marking migration as complete")
                 result = {
                     "success": True,
                     "orgs_processed": 0,
@@ -120,7 +121,7 @@ class AllTeamMigrationService:
                 await self._mark_migration_done(result)
                 return result
 
-            self.logger.info(f"📋 Found {len(orgs)} organization(s) to process")
+            self.logger.info(f"Found {len(orgs)} organization(s) to process")
 
             orgs_processed = 0
             teams_created = 0
@@ -132,18 +133,18 @@ class AllTeamMigrationService:
                     continue
 
                 try:
-                    self.logger.info(f"🔄 Processing org {org_id}...")
+                    self.logger.info(f"Processing org {org_id}...")
                     
                     with for_org(org_id, job="all_team_migration"):
                         await self.graph_provider.ensure_all_team_with_users(org_id)
                     
                     orgs_processed += 1
                     teams_created += 1
-                    self.logger.info(f"✅ All team ensured for org {org_id}")
+                    self.logger.info(f"All team ensured for org {org_id}")
 
                 except Exception as e:
                     self.logger.error(
-                        f"❌ Error processing org {org_id}: {e}"
+                        f"Error processing org {org_id}: {error_text(e)}"
                     )
                     failed_orgs.append({
                         "org_id": org_id,
@@ -155,17 +156,17 @@ class AllTeamMigrationService:
             self.logger.info("All Team Migration Summary")
             self.logger.info("=" * 70)
             self.logger.info(f"Total organizations found: {len(orgs)}")
-            self.logger.info(f"✅ Organizations processed successfully: {orgs_processed}")
-            self.logger.info(f"✅ All teams ensured: {teams_created}")
+            self.logger.info(f"Organizations processed successfully: {orgs_processed}")
+            self.logger.info(f"All teams ensured: {teams_created}")
 
             if failed_orgs:
-                self.logger.warning(f"⚠️ Failed organizations: {len(failed_orgs)}")
+                self.logger.warning(f"Failed organizations: {len(failed_orgs)}")
                 for failed in failed_orgs[:10]:
                     self.logger.warning(
                         f"  - {failed['org_id']}: {failed['error']}"
                     )
             else:
-                self.logger.info("✅ No failures - all organizations processed successfully")
+                self.logger.info("No failures - all organizations processed successfully")
 
             self.logger.info("=" * 70)
 
@@ -179,7 +180,7 @@ class AllTeamMigrationService:
 
             if failed_orgs:
                 self.logger.warning(
-                    "⚠️ Not marking All team migration complete: %s org(s) failed; "
+                    "Not marking All team migration complete: %s org(s) failed; "
                     "will retry on next startup.",
                     len(failed_orgs),
                 )

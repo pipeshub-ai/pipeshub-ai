@@ -424,13 +424,7 @@ export default function SignUpPage() {
                   type="submit"
                   size="3"
                   disabled={loading || !isFormFilled}
-                  style={{
-                    width: '100%',
-                    backgroundColor: isFormFilled && !loading ? 'var(--accent-9)' : undefined,
-                    color: isFormFilled && !loading ? 'white' : undefined,
-                    fontWeight: 500,
-                    cursor: loading ? 'wait' : 'pointer',
-                  }}
+                  style={{ width: '100%', fontWeight: 500 }}
                 >
                   {loading ? <Spinner size="2" /> : t('auth.signUp.continueButton')}
                 </Button>
@@ -502,12 +496,7 @@ export default function SignUpPage() {
               type="button"
               size="2"
               disabled={loading}
-              style={{
-                backgroundColor: 'var(--accent-9)',
-                color: 'white',
-                cursor: loading ? 'wait' : 'pointer',
-                fontWeight: 500,
-              }}
+              style={{ fontWeight: 500 }}
               onClick={() => void handleConfirmSignUp()}
             >
               {loading ? <Spinner size="2" /> : t('auth.signUp.confirmDialog.signUpButton')}

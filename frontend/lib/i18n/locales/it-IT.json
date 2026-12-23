@@ -535,7 +535,11 @@
     "loadingList": "Caricamento notifiche…",
     "emptyBody": "Condivisioni, menzioni e modifiche alle tue chat compaiono qui.",
     "showMore": "Mostra altro",
-    "showLess": "Mostra meno"
+    "showLess": "Mostra meno",
+    "projectAdded": {
+      "title": "{{name}} ti ha aggiunto al progetto {{project}}",
+      "body": "Ora puoi aprire le sue chat e i suoi file."
+    }
   },
   "action": {
     "find": "Trova",
@@ -575,7 +579,7 @@
     "authors": "Autori",
     "authorYou": "{{name}} (tu)",
     "authorUnlisted": "Persona non presente in questo elenco",
-    "authorsMinChars": "Digita almeno 2 lettere per trovare persone.",
+    "authorsMinChars": "Digita almeno 3 lettere per trovare persone.",
     "authorsNone": "Nessun autore corrispondente. Digita più lettere del nome.",
     "authorsError": "Impossibile caricare le persone. Riprova.",
     "authorsLimit": "Puoi filtrare per al massimo {{max}} autori. Vengono usati solo i primi {{max}}.",
@@ -667,12 +671,15 @@
     "bulkDeleteConfirm_one": "Elimina {{count}} elemento",
     "bulkDeleteConfirm_other": "Elimina {{count}} elementi",
     "bulkDeleteConfirm_many": "Elimina {{count}} elementi",
-    "replaceFileSupports": "Supporta: solo {{fileType}}",
+    "replaceFileLimits": "Solo file .{{extension}}, fino a {{maxMb}} MB",
+    "currentFile": "File attuale",
+    "newFile": "Nuovo file",
     "folderDetails": "Dettagli cartella",
     "deleteAnswersNote": "Le risposte che lo hanno usato verranno rimosse. Puoi porre di nuovo quelle domande.",
     "deleteAnswersNoteBulk": "Le risposte che li hanno usati verranno rimosse. Puoi porre di nuovo quelle domande."
   },
   "table": {
+    "clearSelection": "Cancella selezione",
     "fileName": "Nome file",
     "resizeColumn": "Ridimensiona la colonna {{column}}",
     "name": "Nome",
@@ -761,7 +768,6 @@
     "language": "Lingua",
     "english": "Inglese",
     "german": "Tedesco",
-    "rotateLandscape": "Ruota il dispositivo per un'esperienza migliore",
     "errorOccurred": "Si è verificato un errore. Riprova.",
     "beta": {
       "label": "Beta",
@@ -810,7 +816,8 @@
     "discard": "Scarta",
     "showDetails": "Mostra dettagli",
     "clearAll": "Cancella tutto",
-    "discardChanges": "Scarta modifiche"
+    "discardChanges": "Scarta modifiche",
+    "loadFailed": "Impossibile caricare il contenuto"
   },
   "units": {
     "bytes": "Byte",
@@ -1080,7 +1087,8 @@
     "askAboutPaste": "Chiedi qualcosa sul contenuto incollato...",
     "hints": {
       "sources": "Digita @ per cercare in una raccolta o un'app",
-      "commands": "Digita / per vedere i comandi"
+      "commands": "Digita / per vedere i comandi",
+      "sourcesAndCommands": "Digita @ per cercare in una raccolta o un'app, o / per vedere i comandi"
     },
     "quick": "Rapida",
     "listening": "In ascolto...",
@@ -1128,7 +1136,8 @@
       "notConnected": "Non connesso",
       "connect": "Connetti",
       "actionConnected": "{{name}} è connesso",
-      "limitedToCount": "· {{count}} selezionati"
+      "limitedToCount": "· {{count}} selezionati",
+      "allTabsOff": "La ricerca interna e le azioni sono disattivate. Attivane una nel menu + per scegliere cosa usa questa chat."
     },
     "projectResources": {
       "noConnectors": "Nessun connettore abilitato per questo progetto.",
@@ -1250,6 +1259,7 @@
     "agentNameLoading": "Caricamento…",
     "sharedAgentChat": "Chat con agente condivisa",
     "sharedAgentChatNotice": "Le persone con cui condividi questa chat possono leggerla, ma non possono aprire l'agente a meno che tu non condivida anche l'agente con loro.",
+    "sharedChatNotice": "Le persone vedono una risposta solo se possono aprire tutte le fonti che ha utilizzato.",
     "moreAgents": "Altri agenti",
     "agentHeaderMenuAria": "Opzioni agente",
     "agentMenuNewChat": "Nuova chat",
@@ -1262,7 +1272,7 @@
     "deleteAgent": "Elimina agente",
     "deleteAgentConfirm": "Eliminare questo agente?",
     "deleteAgentDescription": "L'agente denominato",
-    "deleteAgentWarning": "verrà rimosso definitivamente da Pipeshub. Le chat che lo usano potrebbero non funzionare più come previsto.",
+    "deleteAgentWarning": "verrà rimosso definitivamente da PipesHub. Verranno eliminate anche tutte le chat con esso, comprese quelle di altre persone.",
     "failedToDeleteAgent": "Impossibile eliminare l'agente",
     "rename": "Rinomina",
     "archive": "Archivia",
@@ -1561,10 +1571,11 @@
       "deleteProject": "Elimina progetto",
       "shareProject": "Condividi progetto",
       "backToProjects": "Tutti i progetti",
+      "unavailable": "Questo progetto non è disponibile per te",
+      "unavailableBody": "Potrebbe essere stato eliminato oppure potresti non avere accesso.",
       "backToProject": "Torna al progetto",
       "newChatInProject": "Nuova chat",
       "recentChats": "Chat recenti",
-      "noChats": "Ancora nessuna chat in questo progetto",
       "startChatInProject": "Avvia una chat in questo progetto",
       "createDialog": {
         "title": "Nuovo progetto",
@@ -1591,6 +1602,7 @@
         "noDescription": "Nessuna descrizione",
         "filesTitle": "File",
         "filesSubtitle": "I file qui vengono cercati solo all'interno di questo progetto.",
+        "filesTeamEditorOnly": "Sei editor tramite un team, quindi puoi solo visualizzare i file. Per aggiungere o rimuovere file, chiedi al proprietario del progetto di aggiungerti direttamente come editor.",
         "uploadFiles": "Carica file",
         "uploading": "Caricamento…",
         "noFiles": "Ancora nessun file",
@@ -1753,7 +1765,8 @@
       "archiveSuccess": "Progetto archiviato",
       "archivedNoNewChats": "Questo progetto è archiviato, quindi non è possibile avviare nuove chat.",
       "archivedBanner": "Questo progetto è archiviato. Ripristinalo dall'archivio per avviare nuove chat.",
-      "archivedBannerMember": "Questo progetto è archiviato, quindi non è possibile avviare nuove chat. Chiedi al proprietario di ripristinarlo dall'archivio."
+      "archivedBannerMember": "Questo progetto è archiviato, quindi non è possibile avviare nuove chat. Chiedi al proprietario di ripristinarlo dall'archivio.",
+      "newOnlyYouChat": "Nuova chat visibile solo a te"
     },
     "scrollAttachmentsLeft": "Scorri gli allegati a sinistra",
     "scrollAttachmentsRight": "Scorri gli allegati a destra",
@@ -1795,6 +1808,7 @@
     },
     "voiceSttNotConfigured": "Configura un modello di riconoscimento vocale (STT) nelle impostazioni dei modelli AI per abilitare l'input vocale.",
     "voiceSttLoading": "Verifica delle funzionalità vocali…",
+    "voiceSttCheckFailed": "Al momento non è stato possibile verificare l'input vocale. Riprova tra poco.",
     "expandComposer": "Espandi l'editor",
     "stopGenerating": "Interrompi generazione",
     "backToChat": "Torna alla chat",
@@ -1875,7 +1889,9 @@
       "newHarnessAgentNeeds": "Questo agente richiede il nuovo harness degli agenti",
       "newHarnessNewChats": "Si applica alle nuove chat",
       "newHarnessPaused": "Le esecuzioni del nuovo harness degli agenti sono sospese per la tua organizzazione. Le chat usano la chat classica finché non riprendono.",
-      "newHarnessPausedHint": "Sospeso per ora: le chat usano la chat classica"
+      "newHarnessPausedHint": "Sospeso per ora: le chat usano la chat classica",
+      "actions": "Azioni",
+      "actionsTooltip": "Azioni: consenti all'agente di usare le app collegate e i server MCP"
     },
     "resizePanels": "Ridimensiona i pannelli di chat e anteprima",
     "sendMessage": "Invia messaggio",
@@ -2085,7 +2101,11 @@
       "noMatches": "Nessuna corrispondenza",
       "keysHint": "↑ ↓ per spostarti · Invio per scegliere · → per aprire una fonte · Esc per chiudere",
       "keysHintTick": "↑ ↓ per spostarti · Invio per scegliere · Alt+Invio per spuntare · → per aprire una fonte · Esc per chiudere",
-      "tooManySources": "Un messaggio può citare fino a {{max}} fonti. Rimuovine alcune e invia di nuovo."
+      "tooManySources": "Un messaggio può citare fino a {{max}} fonti. Rimuovine alcune e invia di nuovo.",
+      "projectFiles": "File del progetto",
+      "notInProject": "Non in questo progetto, quindi non inviato: {{names}}",
+      "projectSourcesFailed": "Non è stato possibile caricare alcune fonti del progetto.",
+      "someSourcesNotSearched": "Alcune fonti non sono state cercate. Apri una fonte per cercare al suo interno."
     },
     "answerFailedTitle": "Questa risposta non è riuscita",
     "answerFailedRetry": "Riprova",
@@ -2377,7 +2397,7 @@
       "setCount_one": "{{count}} impostato",
       "setCount_other": "{{count}} impostati",
       "setCount_many": "{{count}} impostati",
-      "peopleMinChars": "Digita almeno 2 lettere per trovare persone.",
+      "peopleMinChars": "Digita almeno 3 lettere per trovare persone.",
       "peopleNone": "Nessuna persona corrisponde. Scrivi più del nome.",
       "peopleTypeMore": "Nessuna persona corrisponde. Scrivi almeno 3 lettere per cercare una parte del nome.",
       "peopleError": "Impossibile caricare le persone.",
@@ -2434,7 +2454,8 @@
     "copyFailed": "Impossibile copiare. Seleziona il testo e copialo manualmente.",
     "sourceRemoved": {
       "notice": "Questa risposta è stata rimossa perché un file che utilizzava è stato eliminato."
-    }
+    },
+    "shareChat": "Condividi chat"
   },
   "workspaceMenu": {
     "appearance": "Aspetto",
@@ -2501,14 +2522,14 @@
         "reactivate": "Riattiva",
         "deactivateTitle": "Disattivare {{name}}?",
         "deactivateStopsWork": "Non potrà accedere e qualsiasi lavoro che un agente sta svolgendo per suo conto si interrompe subito.",
-        "deactivatePausesSchedules": "Le sue pianificazioni e i suoi trigger vengono messi in pausa.",
+        "deactivatePausesSchedules": "Le sue pianificazioni e i suoi trigger vengono messi in pausa e i suoi connettori personali vengono disattivati.",
         "deactivateRevokesTokens": "I suoi token di accesso vengono revocati. Le chat e i file vengono conservati.",
         "deactivateButton": "Disattiva",
         "deactivateSuccess": "Utente disattivato",
         "deactivateSuccessDescription": "{{name}} non può più accedere e il suo lavoro è stato interrotto",
         "deactivateError": "Impossibile disattivare l'utente",
         "reactivateTitle": "Riattivare {{name}}?",
-        "reactivateNothingRestarts": "Potrà accedere di nuovo. Nulla di ciò che è stato interrotto riparte: le sue pianificazioni restano in pausa finché non le riprende.",
+        "reactivateNothingRestarts": "Potrà accedere di nuovo. Nulla di ciò che è stato interrotto riparte: le sue pianificazioni restano in pausa e i suoi connettori personali disattivati finché non li riattiva.",
         "reactivateNewTokens": "Dovrà creare nuovi token di accesso.",
         "reactivateButton": "Riattiva",
         "reactivateSuccess": "Utente riattivato",
@@ -2549,13 +2570,12 @@
         "name": "Nome",
         "email": "Email",
         "role": "Ruolo",
-        "companyDesignation": "Qualifica aziendale",
         "groupsCount": "N. di gruppi di appartenenza",
-        "teamsCount": "N. di team di appartenenza",
         "status": "Stato",
         "lastActive": "Ultima attività",
         "dateJoined": "Data di iscrizione",
-        "invitedBy": "Invitato da"
+        "notFound": "Questa persona non è stata trovata",
+        "notFoundDescription": "Potrebbe essere stata rimossa. Cerca un'altra persona nell'elenco."
       },
       "roles": {
         "admin": "Amministratore",
@@ -2658,7 +2678,15 @@
         "cancelPartialError_many": "Impossibile annullare {{count}} inviti",
         "andMore_one": "e {{count}} altro",
         "andMore_other": "e altri {{count}}",
-        "andMore_many": "e altri {{count}}"
+        "andMore_many": "e altri {{count}}",
+        "removeConfirmTitle_one": "Rimuovere {{count}} utente?",
+        "removeConfirmTitle_many": "Rimuovere {{count}} utenti?",
+        "removeConfirmTitle_other": "Rimuovere {{count}} utenti?",
+        "removeConfirmErases": "Le chat private, i file caricati, le aree di lavoro, le sandbox di codice e gli accessi ai motori delle persone selezionate vengono cancellati. L'operazione non può essere annullata.",
+        "cancelConfirmTitle_one": "Annullare {{count}} invito?",
+        "cancelConfirmTitle_many": "Annullare {{count}} inviti?",
+        "cancelConfirmTitle_other": "Annullare {{count}} inviti?",
+        "cancelConfirmMessage": "Le persone selezionate non potranno più entrare con l'invito ricevuto."
       },
       "inviteDisabledSmtp": "SMTP non è configurato. Configura le impostazioni email prima di invitare utenti.",
       "bulkLabel": "Utenti"
@@ -3117,7 +3145,7 @@
         "revokeTypedConfirmBodyLine2": "Tutti i token di accesso e di aggiornamento emessi per questa applicazione verranno invalidati immediatamente. Gli utenti dovranno autorizzare di nuovo per ottenere nuovi token.",
         "suspendTypedConfirmTitle": "Sospendi applicazione",
         "suspendTypedConfirmBodyLine1": "Vuoi davvero sospendere {{name}}? Nuovi token e utilizzo potrebbero essere bloccati finché non riattivi l'applicazione.",
-        "suspendTypedConfirmBodyLine2": "I token esistenti potrebbero continuare a funzionare finché non scadono o vengono revocati.",
+        "suspendTypedConfirmBodyLine2": "I token esistenti smettono subito di funzionare. Dopo la riattivazione le persone dovranno accedere di nuovo.",
         "suspendTypedConfirmAction": "Sospendi applicazione",
         "suspendTypedConfirmSuspending": "Sospensione…",
         "suspendSuccessTitle": "Applicazione sospesa",
@@ -3395,7 +3423,7 @@
         "sectionTitle": "Assegnazione dei ruoli ai modelli",
         "sectionDescription": "Assegna modelli dedicati ad attività specifiche. Se non assegnato, viene usato il modello predefinito.",
         "onboardingTitle": "Come verranno usati i tuoi modelli?",
-        "onboardingTip": "Assegna un modello piccolo ed economico (es. gpt-5.6-luna, gemini-2.5-flash) alle attività di indicizzazione come riepilogo e classificazione. Riserva il modello più capace (es. gpt-5.6-terra claude-sonnet) a query e agenti, dove la qualità del ragionamento conta di più.",
+        "onboardingTip": "Assegna un modello piccolo ed economico (es. gpt-5.6-luna, gemini-2.5-flash) alle attività di indicizzazione come riepilogo e classificazione. Riserva il modello più capace (es. gpt-5.6-terra o claude-sonnet) a query e agenti, dove la qualità del ragionamento conta di più.",
         "queryRole": "Query e chat",
         "queryRoleSubtitle": "Ricerca, agenti e conversazioni",
         "queryRoleDescription": "Gestisce ricerca, risposte alle domande e risposte degli agenti AI. Usa qui il tuo modello più capace.",
@@ -4280,7 +4308,7 @@
         }
       },
       "appliesNote": "Le modifiche si applicano alle nuove richieste MCP entro pochi secondi.",
-      "loadError": "Impossibile caricare le impostazioni di accesso MCP. Ricarica la pagina per riprovare.",
+      "loadError": "Impossibile caricare le impostazioni di accesso MCP",
       "toasts": {
         "saveSuccess": "Impostazioni di accesso MCP salvate",
         "saveError": "Impossibile salvare le impostazioni di accesso MCP"
@@ -4341,13 +4369,10 @@
         "description": "La chat e l'agente globale rispondono in questa lingua. Gli agenti creati in Agent Builder mantengono le proprie istruzioni.",
         "default": "Come la domanda (predefinito)"
       },
-      "fileUploadLimitPlaceholder": "max. 1000",
+      "fileUploadLimitPlaceholder": "max. 1024",
       "callout": "Le modifiche si applicano immediatamente a tutti i caricamenti di file, inclusi Knowledge Hub e gli altri caricamenti controllati dal backend",
       "toasts": {
-        "saveSuccess": "Limite di caricamento file salvato",
-        "saveSuccessDescription": "Puoi modificare il limite in futuro",
-        "languageSaveSuccess": "Lingua delle risposte salvata",
-        "languageSaveSuccessDescription": "Le nuove risposte la useranno dal prossimo messaggio",
+        "saveSuccess": "Impostazioni di Labs salvate",
         "saveWarning": "Salvato, con un avviso",
         "saveError": "Impossibile aggiornare le impostazioni di Labs",
         "discardSuccess": "Modifiche scartate",
@@ -4355,8 +4380,9 @@
       },
       "errors": {
         "fileSizeRequired": "Inserisci un limite di dimensione dei file",
-        "fileSizeMax": "La dimensione del file non può superare 1000 MB",
-        "fileSizeMin": "Il limite di dimensione deve essere maggiore di 0"
+        "fileSizeMax": "La dimensione del file non può superare 1024 MB",
+        "fileSizeMin": "Il limite di dimensione deve essere maggiore di 0",
+        "fileSizeWhole": "Inserisci un numero intero di MB"
       },
       "discardDialog": {
         "title": "Scartare le modifiche?",
@@ -4409,7 +4435,9 @@
       "methodsSubtitle": "Attiva uno o più metodi di autenticazione. Gli utenti possono accedere con qualsiasi metodo attivo.",
       "policyHeading": "Criterio dei metodi di autenticazione",
       "policyDescription": "Più metodi possono essere attivi contemporaneamente. Gli utenti potranno scegliere qualsiasi metodo attivo al momento dell'accesso.",
-      "smtpWarning": "⚠ SMTP non è configurato. L'autenticazione con password monouso richiede SMTP. Configuralo in Area di lavoro → Posta.",
+      "smtpWarning": "⚠ L'e-mail non è configurata o è disattivata. L'autenticazione con password monouso ne ha bisogno. Configurala o attivala in Area di lavoro → Posta.",
+      "loadError": "Impossibile caricare le impostazioni di autenticazione. Riprova.",
+      "multiStepNotice": "Qui l'accesso richiede più di un passaggio. Questa pagina può modificare solo l'accesso in un passaggio, quindi la modifica è disattivata. Usa l'API per cambiare i passaggi.",
       "loadingConfig": "Caricamento configurazione…",
       "toasts": {
         "configureSuccess": "Autenticazione {{label}} configurata!",
@@ -4419,7 +4447,7 @@
         "saveError": "Impossibile salvare le impostazioni di autenticazione"
       },
       "disabledReasons": {
-        "requiresSmtp": "Richiede la configurazione SMTP. Configura prima SMTP nelle impostazioni Posta.",
+        "requiresSmtp": "Richiede l'e-mail. Configura o attiva prima l'e-mail nelle impostazioni Posta.",
         "notConfigured": "Configura questo metodo prima di attivarlo."
       },
       "badges": {
@@ -4589,13 +4617,13 @@
         "title": "Il connettore è attualmente attivo",
         "message": "{{name}} è attualmente attivo. Per {{action}}, verrà prima disattivato automaticamente. Vuoi procedere?",
         "messageNoName": "Questo connettore è attualmente attivo. Per {{action}}, verrà prima disattivato automaticamente. Vuoi procedere?",
+        "removeMessage": "{{name}} verrà disattivato ed eliminato con tutti i suoi record. L'operazione non può essere annullata.",
         "proceed": "Disattiva e procedi",
         "proceeding": "Disattivazione...",
         "cancel": "Annulla",
         "errorTitle": "Impossibile disattivare il connettore",
         "errorFallback": "Impossibile disattivare il connettore. Riprova.",
         "actions": {
-          "removeInstance": "rimuovere questa istanza del connettore",
           "saveConfig": "salvare le modifiche alla configurazione",
           "saveAuth": "salvare le nuove credenziali"
         }
@@ -4785,7 +4813,8 @@
             "succeeded": "Completata",
             "failed": "Non riuscita",
             "stopped": "Interrotta",
-            "skipped": "Saltata"
+            "skipped": "Saltata",
+            "partial": "Incompleta"
           },
           "stopReason": {
             "max_pages": "Raggiunto il limite massimo di pagine",
@@ -4854,6 +4883,8 @@
           "needsAuthTooltip": "La configurazione è salvata ma questa istanza deve ancora essere autenticata.",
           "ready": "Completa",
           "readyTooltip": "La configurazione è completa e autenticata. La sincronizzazione può essere eseguita quando è attiva.",
+          "notTried": "Salvata, non ancora usata",
+          "notTriedTooltip": "Le impostazioni sono salvate, ma nessuna sincronizzazione le ha ancora usate. Attiva la sincronizzazione per verificarle.",
           "desktopOffline": "Desktop offline",
           "desktopOfflineTooltip": "L'app desktop a cui appartiene questa cartella non è connessa. Aprila su quel computer per sincronizzare.",
           "actionNeeded": "Azione richiesta",
@@ -5266,7 +5297,7 @@
         "refresh": {
           "label": "Autorizzazioni",
           "succeeded": "Ultimo aggiornamento {{when}}.",
-          "failed": "L'ultimo aggiornamento delle autorizzazioni non è riuscito, quindi le modifiche recenti nell'origine potrebbero non essere ancora applicate. Scegli Sincronizza autorizzazioni ora per riprovare.",
+          "failed": "L'ultimo aggiornamento delle autorizzazioni non è riuscito, quindi le modifiche recenti nell'origine potrebbero non essere ancora applicate. Scegli “Sync now” per riprovare.",
           "never": "Le autorizzazioni non sono ancora state aggiornate. I contenuti di questo connettore restano nascosti finché non termina la prima sincronizzazione.",
           "running": "Aggiornamento delle autorizzazioni in corso.",
           "incomplete": "L'ultimo aggiornamento delle autorizzazioni non è stato completato."
@@ -5284,7 +5315,7 @@
           "label": "Richiede attenzione ({{count}})",
           "none": "Nulla richiede attenzione.",
           "warning": "{{items}} elementi in {{container}} sono nascosti. L'account di sincronizzazione non può leggere le autorizzazioni di questo contenitore.",
-          "fix": "Soluzione: concedi all'account di sincronizzazione {{permission}} in {{vendor}}, poi scegli Sincronizza autorizzazioni ora.",
+          "fix": "Soluzione: concedi all'account di sincronizzazione {{permission}} in {{vendor}}, poi scegli Sync now.",
           "showAll": "Mostra altri {{count}}",
           "warningNoContainer": "Alcuni elementi sono nascosti perché l'account di sincronizzazione non può leggerne le autorizzazioni.",
           "rebuild": "L'indice delle autorizzazioni di questo connettore deve essere ricostruito completamente. Fino ad allora la ricerca verifica ogni risultato, quindi nulla viene nascosto.",
@@ -5946,6 +5977,7 @@
         "createTitle": "Nuova skill",
         "reviewTitle": "Esamina e modifica candidata",
         "bodyHint": "Scrivi le istruzioni che l'agente seguirà quando usa questa skill. Usa titoli, elenchi e blocchi di codice markdown.",
+        "metadataHint": "Tutti i campi di questa scheda sono facoltativi.",
         "bodySourceMode": "Mostrato come sorgente markdown: questo testo ha una formattazione che l'editor avanzato cambierebbe (ad esempio una tabella, un'immagine, un elenco di attività o HTML). Viene salvato esattamente come scritto.",
         "uploading": "Caricamento {{percent}}%",
         "creating": "Creazione…",
@@ -6383,7 +6415,6 @@
       "passwordSecurity": {
         "title": "Password e sicurezza",
         "accountPassword": "Password dell'account",
-        "followEmailDescription": "Segui le istruzioni nell'email per completare l'impostazione della password",
         "changePassword": "Cambia password",
         "setPassword": "Imposta password",
         "setPasswordDescription": "Non hai ancora impostato una password. Ti invieremo via email un link per impostarne una, così potrai accedere anche con email e password, se la tua area di lavoro lo consente.",
@@ -6708,26 +6739,18 @@
         "connectors": "Connettori",
         "toolsets": "Azioni"
       },
-      "typeSelector": {
-        "connectorLabel": "Tipo di connettore",
-        "toolsetLabel": "Tipo di azione",
-        "loading": "Caricamento…"
-      },
       "scope": {
         "team": "Team",
         "personal": "Personale"
       },
       "loading": "Caricamento…",
       "search": {
-        "placeholder": "Cerca app…"
+        "placeholder": "Cerca app o servizi…"
       },
       "empty": {
-        "title": "Nessuna app OAuth per {{typeLabel}}",
-        "connectorDescription": "Aggiungi un'app OAuth per consentire ai connettori di questo tipo di autenticarsi con le tue credenziali.",
-        "connectorDescriptionPersonal": "Aggiungi un'app OAuth per consentire a questo tipo di connettore di autenticarsi per tuo conto.",
-        "toolsetDescription": "Aggiungi un'app OAuth per consentire alle azioni di questo tipo di autenticarsi con le tue credenziali.",
-        "noSearchResults": "Nessuna app OAuth corrisponde alla ricerca.",
-        "addButton": "Aggiungi app OAuth"
+        "title": "Ancora nessuna app OAuth",
+        "description": "Aggiungine una perché connettori e azioni accedano con le tue credenziali.",
+        "noSearchResults": "Nessuna app OAuth corrisponde alla ricerca."
       },
       "form": {
         "titleCreate": "Aggiungi app OAuth per {{typeName}}",
@@ -6756,8 +6779,8 @@
       "card": {
         "default": "Predefinita",
         "locked": "Bloccata",
-        "edit": "Modifica",
-        "delete": "Elimina"
+        "inheritedStatus": "Sola lettura",
+        "managedByParent": "Configurata dall'amministratore della piattaforma, l'unico che può modificarla."
       },
       "delete": {
         "title": "Eliminare \"{{name}}\"?",
@@ -6770,10 +6793,22 @@
         "successMessage": "App OAuth \"{{name}}\" eliminata."
       },
       "errors": {
+        "load": "Impossibile caricare le app OAuth.",
         "loadTypes": "Impossibile caricare i tipi di app OAuth disponibili.",
-        "loadConnectors": "Impossibile caricare le app OAuth dei connettori.",
-        "loadToolsets": "Impossibile caricare le app OAuth delle azioni.",
         "deleteGeneric": "Impossibile eliminare l'app OAuth."
+      },
+      "usedFor": "Usata per",
+      "kind": {
+        "connector": "Connettore",
+        "action": "Azione"
+      },
+      "appCount_one": "{{count}} app",
+      "appCount_many": "{{count}} app",
+      "appCount_other": "{{count}} app",
+      "picker": {
+        "description": "Scegli il servizio a cui accede quest'app.",
+        "search": "Cerca servizi…",
+        "none": "Nessun servizio corrisponde alla ricerca."
       }
     },
     "serviceAccounts": {
@@ -7080,7 +7115,7 @@
     "license": {
       "title": "Licenza",
       "subtitle": "Installa la chiave di licenza Business per questa installazione e vedi cosa copre.",
-      "loadFailed": "Impossibile caricare lo stato della licenza. Aggiorna la pagina per riprovare.",
+      "loadFailed": "Impossibile caricare lo stato della licenza.",
       "upgradeGrace": "Questa installazione copia gli accessi dalle sue origini, il che richiede una chiave di licenza. La sincronizzazione dei permessi resta attiva fino al {{date}}. Per mantenerla attiva, installa una chiave che includa la sincronizzazione dei permessi e sia ancora valida in quella data.",
       "permissionSyncOff": "La sincronizzazione dei permessi è disattivata. I connettori aziendali che copiano gli accessi dalla loro origine sono limitati alla persona che li ha creati. Non è stato eliminato nulla: installa una chiave che includa la sincronizzazione dei permessi e l'accesso di ogni connettore tornerà dopo che una sincronizzazione completa avrà letto tutta l'origine.",
       "statusTitle": "Stato",
@@ -7233,6 +7268,7 @@
     "resizePreview": "Ridimensiona pannello anteprima file",
     "viewCitations": "Visualizza citazioni",
     "preview": "Anteprima",
+    "tooLarge": "Questo file è troppo grande per l'anteprima. Scaricalo per aprirlo.",
     "fileDetails": "Dettagli file",
     "recordDetails": "Dettagli record",
     "openNamedInSource": "Apri {{name}} nell'origine"
@@ -7289,7 +7325,7 @@
     "remove": "Rimuovi",
     "palette": "Palette",
     "addToCanvas": "Aggiungi al canvas",
-    "paletteDragHint": "Trascina i blocchi sul canvas",
+    "paletteDragHint": "Trascina un blocco sul canvas, oppure passaci sopra e fai clic su +",
     "paletteTapHint": "Tocca + per aggiungere un blocco al canvas",
     "loadingAgent": "Caricamento agente…",
     "agentLoadFailedTitle": "Impossibile caricare questo agente",
@@ -7366,6 +7402,7 @@
     "dropOnlyOneToolGroup": "È consentito un solo gruppo di strumenti {{type}}. Rimuovi prima il nodo esistente.",
     "dropDuplicateConnector": "{{name}} è già stato aggiunto a questo agente",
     "dropDuplicateKB": "{{name}} è già stato aggiunto a questo agente",
+    "dropDuplicateModel": "{{name}} è già stato aggiunto a questo agente",
     "dropDuplicateSkill": "{{name}} è già stato aggiunto a questo agente",
     "coreNodeTitle": "Agente",
     "coreNodeBadge": "Core",
@@ -7414,7 +7451,7 @@
     "useAsDefault": "Usa come predefinito",
     "editSection": "Modifica sezione",
     "showAll": "Mostra tutto ({{count}} righe)",
-    "lineCount": "{{count}} righe",
+    "lineCount": "Righe: {{count}}",
     "instructionsLabel": "Istruzioni",
     "startingMessageLabel": "Messaggio iniziale",
     "defaultReasoningEffortLabel": "Livello di ragionamento predefinito",
@@ -7554,8 +7591,6 @@
     "toolsetStatusAuthenticated": "Autenticato e pronto all'uso",
     "toolsetStatusNeedsAuth": "Configurato — accedi per autenticarti",
     "toolsetStatusRegistry": "Voce di registro — non configurato per la tua area di lavoro",
-    "sidebarCollapseTools": "Comprimi strumenti",
-    "sidebarExpandTools": "Espandi strumenti",
     "configureShort": "Configura",
     "authenticateShort": "Autentica",
     "coreNodeTemplateDescription": "Coordina strumenti, conoscenza e modelli",
@@ -7904,7 +7939,8 @@
       "ticketDescription": "Descrizione"
     },
     "previewConversionFailed": "Conversione dell'anteprima non riuscita. Puoi comunque scaricare il file.",
-    "missingRecordId": "ID record mancante"
+    "missingRecordId": "ID record mancante",
+    "deleteFailed": "Impossibile eliminare questo record"
   },
   "oauthConsent": {
     "workspace": "Area di lavoro: {{name}}",
@@ -8083,6 +8119,9 @@
       "emailVerifiedDescription": "Il tuo indirizzo email è stato aggiornato. Accedi con la nuova email.",
       "emailVerifyFailedTitle": "Verifica dell'email non riuscita",
       "emailVerifyFailedDescription": "Il link potrebbe non essere valido o essere scaduto.",
+      "emailVerifyMissingToken": "Questo link è incompleto. Apri il link intero dall'email.",
+      "emailVerifyLinkExpired": "Questo link è già stato usato o è scaduto. Accedi e, se il tuo indirizzo email non è cambiato, richiedi di nuovo la modifica dal tuo profilo.",
+      "emailVerifyEmailInUse": "Un altro account usa già questo indirizzo email. Accedi con il tuo indirizzo attuale e scegline un altro.",
       "samlErrorTitle": "Errore durante l'accesso con SAML",
       "samlSignInFailedTitle": "Accesso non riuscito",
       "samlSignInFailedDescription": "Impossibile completare SAML SSO. Riprova.",
@@ -8096,7 +8135,9 @@
       "loadFailedDescription": "PipesHub non è riuscito a raggiungere il server per caricare le opzioni di accesso. Controlla la connessione o l'indirizzo del server e riprova.",
       "retry": "Riprova",
       "tabPassword": "Password",
-      "tabEmailOtp": "OTP via email"
+      "tabEmailOtp": "OTP via email",
+      "notCompletedTitle": "Accesso non completato",
+      "notCompletedDescription": "Questa pagina funziona solo durante l'accesso. Torna alla pagina di accesso e riprova."
     },
     "common": {
       "signIn": "Accedi",
@@ -8521,6 +8562,7 @@
       "uppercase": "La password deve contenere una lettera maiuscola.",
       "number": "La password deve contenere un numero.",
       "symbol": "La password deve contenere un simbolo.",
+      "tooLong": "La password è troppo lunga. Usa al massimo 72 caratteri. Lettere accentate, altri alfabeti ed emoji contano come più di uno.",
       "mismatch": "Le password non corrispondono."
     }
   },
@@ -8768,7 +8810,7 @@
       "emptyPrompt": "Cerca una funzione, un metodo o una classe qui sopra per vedere chi la chiama e cosa chiama.",
       "disclosure": "Mostra solo ciò a cui hai accesso.",
       "legendInferred": "Tratteggiato: collegamento dedotto",
-      "disabled": "Il grafo del codice non è attivo.",
+      "disabled": "Il grafo della conoscenza è disattivato. Un amministratore può attivarlo in Labs.",
       "search": {
         "repo": "Repository",
         "repoPlaceholder": "Scegli un repository",
@@ -9349,7 +9391,6 @@
         "noSyscallFilter": "I motori di programmazione vengono eseguiti su gVisor senza il suo filtro delle syscall — manca un livello di difesa.",
         "syscallFilterGuide": "come attivarlo"
       },
-      "orgDescription": "Il motore a cui le chat in modalità Agente affidano il lavoro su codice e file quando una persona non ne ha scelto uno.",
       "setup": {
         "title": "Configurazione del motore",
         "count": "{{ok}} di {{total}} pronti",
@@ -9504,6 +9545,7 @@
       "title": "Ricorda informazioni su di me",
       "description": "Attivo: gli agenti usano le tue memorie nelle tue chat e ne salvano di nuove. Disattivo: non fanno né l'una né l'altra cosa. Le memorie qui sotto restano finché non le elimini.",
       "unavailable": "Al momento non è possibile leggere la tua impostazione della memoria. Riprova tra poco.",
+      "unknownState": "Impossibile verificare ora",
       "failed": "La tua impostazione della memoria non è stata salvata. Riprova tra poco."
     },
     "filterLabel": "Mostra",
@@ -10034,6 +10076,7 @@
       "credentialMissingMcp": "{{item}} non è collegato al tuo account, quindi questa risposta non ha potuto usarlo. Collegalo in Server MCP, poi chiedi di nuovo.",
       "connectItem": "Collega {{item}}",
       "signinUnavailable": "Il tuo account Claude non può ancora essere usato su questo server, quindi questa attività è stata eseguita con l'account della tua organizzazione.",
+      "memoryUnavailable": "Non è stato possibile verificare la tua memoria all'inizio di questa risposta, quindi potrebbe non tenere conto di ciò che le hai detto in precedenza.",
       "resumed": "Questa attività è stata interrotta (un server si è riavviato) ed è ripresa da dove si era fermata.",
       "dryRun": "Era una prova: nulla in questa risposta è stato effettivamente modificato, inviato o eliminato.",
       "verified": "Verificata: questa risposta ha superato i controlli.",
@@ -10441,6 +10484,7 @@
         "reason": {
           "noEngine": "Richiede un motore di programmazione. Scegline prima uno.",
           "orgOff": "La tua organizzazione non ha attivato i motori di programmazione.",
+          "actionsOff": "Le azioni sono disattivate per la tua organizzazione.",
           "hasRepository": "Questa chat lavora già su {{repo}}. Avvia una nuova chat per un altro repository."
         }
       }
@@ -10947,7 +10991,7 @@
       "title": "Elimina organizzazione",
       "deleteLabel": "Elimina {{org}}",
       "deleteButton": "Elimina organizzazione…",
-      "descriptionNow": "Elimina {{org}} e i suoi dati per tutti, immediatamente. L'operazione non può essere annullata.",
+      "descriptionNow": "Interrompe immediatamente l'accesso di tutti a {{org}}. L'operazione non può essere annullata. I dati vengono cancellati più tardi, e solo se la cancellazione è attiva su questo server.",
       "deleteNow": "Tutti vengono disconnessi immediatamente e nessuno può annullare l'operazione."
     },
     "dialog": {
@@ -10959,7 +11003,7 @@
       "failed": "Impossibile eliminare l'organizzazione",
       "nameMismatch": "Il nome digitato non corrisponde. Non è stato eliminato nulla.",
       "typedMismatch": "Non corrisponde al nome dell'organizzazione",
-      "deletedNow": "Appena confermi, tutti vengono disconnessi e non possono accedere, te compreso, e {{org}} e i suoi dati vengono eliminati immediatamente. L'operazione non può essere annullata."
+      "deletedNow": "Appena confermi, tutti vengono disconnessi e non possono accedere, te compreso. L'operazione non può essere annullata. I dati salvati di {{org}} vengono cancellati più tardi: dopo un periodo di attesa (30 giorni per impostazione predefinita) e solo se la cancellazione è attiva su questo server."
     }
   },
   "agentTransfer": {
@@ -12398,7 +12442,8 @@
       "createCollectionFirst": "Crea prima una raccolta con +, poi caricaci i file.",
       "createSchedule": "Fai clic su Nuova pianificazione per crearne una.",
       "runSchedule": "Fai clic su Esegui ora per provare questa pianificazione.",
-      "createScheduleFirst": "Crea prima una pianificazione con Nuova pianificazione."
+      "createScheduleFirst": "Crea prima una pianificazione con Nuova pianificazione.",
+      "connectorPanel": "Compila quanto richiesto, poi premi questo pulsante per continuare."
     },
     "back": "Indietro",
     "goals": {
