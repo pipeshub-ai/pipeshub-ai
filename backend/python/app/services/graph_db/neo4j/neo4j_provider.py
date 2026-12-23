@@ -1269,6 +1269,35 @@ _KEYSET_PARTIAL_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str, tuple[s
     ("Record", ("connectorId", "parsingStatus", "orgId")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
     ("Record", ("connectorId", "extractionStatus", "orgId")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
 }
+# Reads of one repository (an organisation and a record group). Neo4j uses a composite index only for a statement that says something of each of its
+# properties, so such a read also asks that the last one is set. Every node of the label has it (its key; the status each record is written with), so
+# no row is lost. Without it the planner reads the organisation, or the whole label: 22 s for one repository among 2.8M code symbols.
+_REPOSITORY_RECORDS_INDEX = "record_org_group_indexing_status"
+_REPOSITORY_RECORDS_HINT = "USING INDEX SEEK node:Record(orgId, recordGroupId, indexingStatus)"
+_REPOSITORY_BLOCKS_INDEX = "block_org_group_id"
+_REPOSITORY_BLOCKS_HINT = "USING INDEX SEEK node:Block(orgId, recordGroupId, id)"
+
+
+def _repository_seek(label: str, fields: Collection[str]) -> tuple[str, str, str]:
+    """``(hint, condition, index)`` for a read of ``node`` that constrains ``fields``; three empty strings when it is not a read of one repository,
+    or already says something of the index's last property."""
+    if {"orgId", "recordGroupId"} <= set(fields):
+        if label == "Record" and "indexingStatus" not in fields:
+            return _REPOSITORY_RECORDS_HINT, "node.indexingStatus IS NOT NULL", _REPOSITORY_RECORDS_INDEX
+        if label == "Block" and "id" not in fields:
+            return _REPOSITORY_BLOCKS_HINT, "node.id IS NOT NULL", _REPOSITORY_BLOCKS_INDEX
+    return "", "", ""
+
+
+def repository_code_files_query(hint: str) -> str:
+    return f"""
+    MATCH (node:Record)
+    {hint}
+    WHERE node.orgId = $orgId AND node.recordGroupId = $recordGroupId AND node.indexingStatus IS NOT NULL AND node.recordType = $recordType
+    RETURN node.id AS id
+    """
+
+
 # SEEK, not a scan of the index: right after a bulk load the planner has no statistics and takes an ordered scan with a filter (1,400 hits for 100 rows).
 _WAITING_PAGE_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"
 
@@ -5392,6 +5421,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="find_uncalled_blocks")
             return [], None
 
+    async def get_code_file_ids(self, org_id: str, record_group_id: str) -> list[str]:
+        """See IGraphDBProvider.get_code_file_ids."""
+        rows = await self._execute_hinted(
+            repository_code_files_query(_REPOSITORY_RECORDS_HINT), repository_code_files_query(""),
+            {"orgId": org_id, "recordGroupId": record_group_id, "recordType": RecordTypes.CODE_FILE.value}, None,
+            index=_REPOSITORY_RECORDS_INDEX,
+        )
+        return [row["id"] for row in rows]
+
     async def get_file_paths_for_records(
         self,
         org_id: str,
@@ -5650,15 +5688,25 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         try:
             label = collection_to_label(collection)
             conditions, parameters = self._filter_conditions(filters, in_filters, var="node")
+            hint, tail_set, index = _repository_seek(label, [*(filters or ()), *(in_filters or ())])
+            if index:
+                conditions.append(tail_set)
             where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-            query = f"""
+
+            def statement(seek: str) -> str:
+                return f"""
             MATCH (node:{label})
+            {seek}
             {where_clause}
             RETURN count(node) AS count
             """
-            rows = await self.client.execute_query(
-                query, parameters=parameters, txn_id=transaction
-            )
+
+            if index:
+                rows = await self._execute_hinted(statement(hint), statement(""), parameters, transaction, index=index)
+            else:
+                rows = await self.client.execute_query(
+                    statement(""), parameters=parameters, txn_id=transaction
+                )
             return int(rows[0].get("count", 0)) if rows else 0
         except Exception:
             # Callers gate on the count (build_code_graph_edges only builds when
@@ -5716,14 +5764,24 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 )
             else:
                 return_expr = "node"
-            query = f"""
+            hint, tail_set, index = _repository_seek(label, [timestamp_field, *(filters or ())])
+            if index:
+                conditions.append(tail_set)
+
+            def statement(seek: str) -> str:
+                return f"""
             MATCH (node:{label})
+            {seek}
             WHERE {" AND ".join(conditions)}
             RETURN {return_expr}
             """
-            rows = await self.client.execute_query(
-                query, parameters=parameters, txn_id=transaction
-            )
+
+            if index:
+                rows = await self._execute_hinted(statement(hint), statement(""), parameters, transaction, index=index)
+            else:
+                rows = await self.client.execute_query(
+                    statement(""), parameters=parameters, txn_id=transaction
+                )
             if return_fields:
                 return [
                     {field: row.get(field) for field in return_fields}
