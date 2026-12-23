@@ -744,7 +744,6 @@ class AzureBlobConnector(BaseConnector):
             self.logger.info("Listing all containers...")
             containers_response = await self.data_source.list_containers()
             if not containers_response.success:
-                self.logger.error(f"Failed to list containers: {containers_response.error}")
                 if getattr(containers_response, "error_code", None) in _AUTH_ERROR_CODES:
                     await self._notify_error(
                         NotificationType.CONNECTOR_AUTH_ERROR, "Credentials rejected",

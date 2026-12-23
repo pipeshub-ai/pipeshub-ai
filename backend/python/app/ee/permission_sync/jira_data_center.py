@@ -1079,6 +1079,8 @@ class JiraDataCenterPermissionsMixin:
         try:
             response = await call_with_retry(op, logger=self.logger, label=label)
         except httpx.HTTPStatusError as e:
+            # Status only: the retry's give-up is DEBUG, and the body may quote the source's data.
+            self.logger.warning("Could not read %s: HTTP %s after retries", label, e.response.status_code)
             return e.response.status_code, None
         except httpx.HTTPError as e:
             self.logger.warning("Could not read %s: %s", label, e)

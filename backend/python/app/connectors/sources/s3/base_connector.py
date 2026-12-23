@@ -899,10 +899,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         response = await self._list_all_buckets()
         if not response.success:
             code = _response_code(response)
-            log_event(
-                self.logger, "connector.list_buckets_failed", level=logging.ERROR,
-                connector_id=self.connector_id, error_code=code, status=getattr(response, "status_code", None),
-            )
+            status = getattr(response, "status_code", None)
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,
                 title=self._notification_title("Failed to list buckets"),
@@ -913,7 +910,8 @@ class S3CompatibleBaseConnector(BaseConnector):
                 + (f" {self.list_grant_hint}" if code == _ACCESS_DENIED else ""),
                 severity=NotificationSeverity.ERROR,
             )
-            raise ConnectionError(f"Failed to list {self.connector_name} buckets ({code})")
+            # The run's sync_run.end logs this once, so the message carries what the dropped line had.
+            raise ConnectionError(f"Failed to list {self.connector_name} buckets ({code}" + (f", HTTP {status})" if status else ")"))
         return response.data["Buckets"]
 
     async def _unfiltered_bucket_names(self, listed: list[dict], sync_filters: FilterCollection) -> list[str]:
@@ -1683,8 +1681,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         """The creator, or a notification and the error: a run that ends normally would count as a full sync."""
         try:
             return await self._load_creator()
-        except Exception as e:
-            self.logger.error(f"Stopping {self.connector_name} sync: {e}")
+        except Exception:
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,
                 title=self._notification_title("Sync stopped"),

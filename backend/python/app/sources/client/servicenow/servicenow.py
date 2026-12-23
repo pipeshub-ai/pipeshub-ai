@@ -92,6 +92,9 @@ def rate_limit_reset_label(reset_at: float) -> str:
 class ServiceNowRateLimited(Exception):
     """ServiceNow asked for a longer wait than a sync should hold: a rate limit rule is spent until ``reset_at``."""
 
+    # Read by error_class: the run that stops on it is the source's limit (a WARNING), not a bug of ours.
+    log_error_class = "rate_limited"
+
     def __init__(self, reset_at: float, rule: str | None = None) -> None:
         self.reset_at = reset_at
         self.rule = rule

@@ -2773,222 +2773,216 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         3. Call retrieve_user only for a person listed without an email
         4. Transform and save to database
         """
-        try:
-            self.logger.info("🔄 Starting user synchronization...")
+        self.logger.info("🔄 Starting user synchronization...")
 
-            # "Guests are not included in the response" (developers.notion.com/reference/get-users), and Notion
-            # has no lookup by email: the listing proves the authenticator present but never absent.
-            listing = self._user_listing = SourceUserListing(includes_inactive=False)
+        # "Guests are not included in the response" (developers.notion.com/reference/get-users), and Notion
+        # has no lookup by email: the listing proves the authenticator present but never absent.
+        listing = self._user_listing = SourceUserListing(includes_inactive=False)
 
-            # Pagination variables
-            page_size = self._SYNC_PAGE_SIZE
-            cursor = None
-            total_synced = 0
-            total_skipped = 0
-            user_details_complete = True
-            all_pages_read = True
-            workspace_emails: List[str] = []
-            persons_seen = 0
-            persons_without_email = 0
-            members_without_email: list[str] = []
+        # Pagination variables
+        page_size = self._SYNC_PAGE_SIZE
+        cursor = None
+        total_synced = 0
+        total_skipped = 0
+        user_details_complete = True
+        all_pages_read = True
+        workspace_emails: List[str] = []
+        persons_seen = 0
+        persons_without_email = 0
+        members_without_email: list[str] = []
 
-            # Paginate through all users
-            while True:
-                datasource = await self._get_fresh_datasource()
-                response = await datasource.list_users(
-                    start_cursor=cursor,
-                    page_size=page_size
-                )
+        # Paginate through all users
+        while True:
+            datasource = await self._get_fresh_datasource()
+            response = await datasource.list_users(
+                start_cursor=cursor,
+                page_size=page_size
+            )
 
-                if not response or not response.success:
-                    error_msg = response.error if response else "No response"
-                    self.logger.error(f"❌ Failed to fetch users: {error_msg}")
-                    raise Exception(f"Notion API error while fetching users: {error_msg}")
+            if not response or not response.success:
+                error_msg = response.error if response else "No response"
+                raise Exception(f"Notion API error while fetching users: {error_msg}")
 
-                response_data = response.data.json() if response.data else {}
-                page = response_data if isinstance(response_data, dict) else {}
-                users_data = page.get("results")
-                has_more = page.get("has_more")
-                if not isinstance(users_data, list) or not isinstance(has_more, bool):
-                    # Not a page of users, or one that does not say whether more follow.
-                    self.logger.warning("Notion users page has no results list or no has_more")
-                    listing.cut("a user page had no results list or did not say whether more follow")
-                    user_details_complete = False
-                    all_pages_read = False
-                    if not isinstance(users_data, list):
-                        break
-                    has_more = False
-                next_cursor = page.get("next_cursor")
-                if next_cursor is not None and next_cursor == cursor:
-                    self.logger.warning(
-                        "Notion users pagination cursor did not advance "
-                        "(start_cursor=%s next_cursor=%s has_more=%r)",
-                        cursor,
-                        next_cursor,
-                        has_more,
-                    )
-                    user_details_complete = False
-                    all_pages_read = False
-                    listing.cut("the user cursor did not advance")
-
-                if not users_data:
-                    self.logger.info("No more users to process")
-                    if has_more:
-                        # An empty page that says more follows is a listing that stopped early.
-                        user_details_complete = False
-                        all_pages_read = False
-                        listing.cut("an empty user page said more follows")
-                    else:
-                        listing.finish()
+            response_data = response.data.json() if response.data else {}
+            page = response_data if isinstance(response_data, dict) else {}
+            users_data = page.get("results")
+            has_more = page.get("has_more")
+            if not isinstance(users_data, list) or not isinstance(has_more, bool):
+                # Not a page of users, or one that does not say whether more follow.
+                self.logger.warning("Notion users page has no results list or no has_more")
+                listing.cut("a user page had no results list or did not say whether more follow")
+                user_details_complete = False
+                all_pages_read = False
+                if not isinstance(users_data, list):
                     break
+                has_more = False
+            next_cursor = page.get("next_cursor")
+            if next_cursor is not None and next_cursor == cursor:
+                self.logger.warning(
+                    "Notion users pagination cursor did not advance "
+                    "(start_cursor=%s next_cursor=%s has_more=%r)",
+                    cursor,
+                    next_cursor,
+                    has_more,
+                )
+                user_details_complete = False
+                all_pages_read = False
+                listing.cut("the user cursor did not advance")
 
-                # First pass: Identify bot user and extract workspace info
-                # Also collect person user IDs
-                person_user_ids = []
-                bot_user = None
-
-                for user in users_data:
-                    user_type = user.get("type")
-
-                    if user_type == "person" and user.get("id"):
-                        person_user_ids.append(user.get("id"))
-                    elif user_type == "bot":
-                        if user.get("id"):
-                            self._bot_user_ids.add(user["id"])
-                        # Bot users contain workspace information
-                        bot_data = user.get("bot", {})
-                        workspace_id = bot_data.get("workspace_id")
-
-                        # If bot has workspace info, use it
-                        if workspace_id:
-                            bot_user = user
-                            self.logger.info(f"Found bot user with workspace: {user.get('id')}")
-                    else:
-                        self.logger.debug(
-                            f"Skipping user: {user.get('name', 'Unknown')} "
-                            f"(type: {user_type}, id: {user.get('id', 'N/A')})"
-                        )
-                        total_skipped += 1
-                        # A partial user object, or a person without an id, may be anyone.
-                        listing.row_failed(f"user {user.get('id')} of type {user_type} could not be read")
-
-                # Extract workspace info from bot user (only on first page if not already set)
-                if bot_user and not self.workspace_id:
-                    bot_data = bot_user.get("bot", {})
-                    workspace_id = bot_data.get("workspace_id")
-                    workspace_name = bot_data.get("workspace_name")
-
-                    if workspace_id:
-                        self.workspace_id = workspace_id
-                        self.workspace_name = workspace_name or self._DEFAULT_WORKSPACE_NAME
-
-                        self.logger.info(f"Extracted workspace info - ID: {self.workspace_id}, Name: {self.workspace_name}")
-
-                        await self._create_workspace_record_group()
-                    else:
-                        self.logger.warning("Bot user found but missing workspace_id")
-
-                if not person_user_ids:
-                    self.logger.debug("Notion users page has no person users; advancing cursor")
+            if not users_data:
+                self.logger.info("No more users to process")
+                if has_more:
+                    # An empty page that says more follows is a listing that stopped early.
+                    user_details_complete = False
+                    all_pages_read = False
+                    listing.cut("an empty user page said more follows")
                 else:
-                    # The listed user object carries the email already; only a person listed
-                    # without one is read again by id, rather than every member on every sync.
-                    details: dict[str, Any] = {
-                        user["id"]: user for user in users_data
-                        if user.get("type") == "person" and user.get("id")
-                    }
-                    to_retrieve = [
-                        user_id for user_id in person_user_ids
-                        if not _user_email(details.get(user_id))
-                    ]
-                    user_detail_responses = await gather_with_concurrency(
-                        _COMMENT_FETCH_CONCURRENCY,
-                        *[datasource.retrieve_user(user_id) for user_id in to_retrieve],
-                        return_exceptions=True,
+                    listing.finish()
+                break
+
+            # First pass: Identify bot user and extract workspace info
+            # Also collect person user IDs
+            person_user_ids = []
+            bot_user = None
+
+            for user in users_data:
+                user_type = user.get("type")
+
+                if user_type == "person" and user.get("id"):
+                    person_user_ids.append(user.get("id"))
+                elif user_type == "bot":
+                    if user.get("id"):
+                        self._bot_user_ids.add(user["id"])
+                    # Bot users contain workspace information
+                    bot_data = user.get("bot", {})
+                    workspace_id = bot_data.get("workspace_id")
+
+                    # If bot has workspace info, use it
+                    if workspace_id:
+                        bot_user = user
+                        self.logger.info(f"Found bot user with workspace: {user.get('id')}")
+                else:
+                    self.logger.debug(
+                        f"Skipping user: {user.get('name', 'Unknown')} "
+                        f"(type: {user_type}, id: {user.get('id', 'N/A')})"
                     )
-                    for user_id, result in zip(to_retrieve, user_detail_responses):
-                        if isinstance(result, Exception):
-                            self.logger.error(f"❌ Failed to process user {user_id}: {result}", exc_info=False)
-                        elif not result or not result.success:
-                            self.logger.warning(
-                                f"Failed to retrieve user details for {user_id}: "
-                                f"{result.error if result else 'No response'}"
-                            )
-                        else:
-                            details[user_id] = result.data.json() if result.data else {}
-                            continue
-                        details.pop(user_id, None)
-                        total_skipped += 1
-                        user_details_complete = False
-                        listing.row_failed(f"the details of user {user_id} could not be read")
+                    total_skipped += 1
+                    # A partial user object, or a person without an id, may be anyone.
+                    listing.row_failed(f"user {user.get('id')} of type {user_type} could not be read")
 
-                    app_users = []
-                    for user_id in person_user_ids:
-                        if user_id not in details:
-                            continue
-                        user_detail = details[user_id]
-                        persons_seen += 1
-                        # A hidden email is an unidentified row: that member may be the authenticator.
-                        listing.add_row(_user_email(user_detail) or None, user_id)
-                        if isinstance(user_detail, dict) and not _user_email(user_detail):
-                            # A hidden email is not an absence: this member may still be one, so
-                            # only their own access is left as it is.
-                            persons_without_email += 1
-                            members_without_email.append(user_id)
-                        app_user = self._transform_to_app_user(user_detail)
-                        if app_user:
-                            app_users.append(app_user)
-                        else:
-                            # _transform_to_app_user logs warnings for invalid data
-                            total_skipped += 1
+            # Extract workspace info from bot user (only on first page if not already set)
+            if bot_user and not self.workspace_id:
+                bot_data = bot_user.get("bot", {})
+                workspace_id = bot_data.get("workspace_id")
+                workspace_name = bot_data.get("workspace_name")
 
-                    # Save batch to database
-                    if app_users:
-                        await self.data_entities_processor.on_new_app_users(app_users)
-                        total_synced += len(app_users)
-                        workspace_emails.extend(
-                            app_user.email for app_user in app_users if app_user.email
+                if workspace_id:
+                    self.workspace_id = workspace_id
+                    self.workspace_name = workspace_name or self._DEFAULT_WORKSPACE_NAME
+
+                    self.logger.info(f"Extracted workspace info - ID: {self.workspace_id}, Name: {self.workspace_name}")
+
+                    await self._create_workspace_record_group()
+                else:
+                    self.logger.warning("Bot user found but missing workspace_id")
+
+            if not person_user_ids:
+                self.logger.debug("Notion users page has no person users; advancing cursor")
+            else:
+                # The listed user object carries the email already; only a person listed
+                # without one is read again by id, rather than every member on every sync.
+                details: dict[str, Any] = {
+                    user["id"]: user for user in users_data
+                    if user.get("type") == "person" and user.get("id")
+                }
+                to_retrieve = [
+                    user_id for user_id in person_user_ids
+                    if not _user_email(details.get(user_id))
+                ]
+                user_detail_responses = await gather_with_concurrency(
+                    _COMMENT_FETCH_CONCURRENCY,
+                    *[datasource.retrieve_user(user_id) for user_id in to_retrieve],
+                    return_exceptions=True,
+                )
+                for user_id, result in zip(to_retrieve, user_detail_responses):
+                    if isinstance(result, Exception):
+                        self.logger.error(f"❌ Failed to process user {user_id}: {result}", exc_info=False)
+                    elif not result or not result.success:
+                        self.logger.warning(
+                            f"Failed to retrieve user details for {user_id}: "
+                            f"{result.error if result else 'No response'}"
                         )
-                        self.logger.info(f"✅ Synced {len(app_users)} users in this batch")
-
-                if not has_more or not next_cursor:
-                    if has_more:
-                        user_details_complete = False
-                        all_pages_read = False
-                        listing.cut("a user page said more follows without a cursor")
                     else:
-                        listing.finish()
-                    break
-                if next_cursor == cursor:
-                    self.logger.warning("Notion users pagination stopping: next_cursor equals start_cursor (%s)", cursor)
+                        details[user_id] = result.data.json() if result.data else {}
+                        continue
+                    details.pop(user_id, None)
+                    total_skipped += 1
+                    user_details_complete = False
+                    listing.row_failed(f"the details of user {user_id} could not be read")
+
+                app_users = []
+                for user_id in person_user_ids:
+                    if user_id not in details:
+                        continue
+                    user_detail = details[user_id]
+                    persons_seen += 1
+                    # A hidden email is an unidentified row: that member may be the authenticator.
+                    listing.add_row(_user_email(user_detail) or None, user_id)
+                    if isinstance(user_detail, dict) and not _user_email(user_detail):
+                        # A hidden email is not an absence: this member may still be one, so
+                        # only their own access is left as it is.
+                        persons_without_email += 1
+                        members_without_email.append(user_id)
+                    app_user = self._transform_to_app_user(user_detail)
+                    if app_user:
+                        app_users.append(app_user)
+                    else:
+                        # _transform_to_app_user logs warnings for invalid data
+                        total_skipped += 1
+
+                # Save batch to database
+                if app_users:
+                    await self.data_entities_processor.on_new_app_users(app_users)
+                    total_synced += len(app_users)
+                    workspace_emails.extend(
+                        app_user.email for app_user in app_users if app_user.email
+                    )
+                    self.logger.info(f"✅ Synced {len(app_users)} users in this batch")
+
+            if not has_more or not next_cursor:
+                if has_more:
                     user_details_complete = False
                     all_pages_read = False
-                    listing.cut("the user cursor did not advance")
-                    break
-                cursor = next_cursor
+                    listing.cut("a user page said more follows without a cursor")
+                else:
+                    listing.finish()
+                break
+            if next_cursor == cursor:
+                self.logger.warning("Notion users pagination stopping: next_cursor equals start_cursor (%s)", cursor)
+                user_details_complete = False
+                all_pages_read = False
+                listing.cut("the user cursor did not advance")
+                break
+            cursor = next_cursor
 
-            if persons_seen and persons_without_email == persons_seen:
-                # Every member came back without an email: the integration lacks the "user
-                # information including email addresses" capability. Carrying on would grant
-                # nobody and, worse, remove everyone's access as "departed".
-                raise ConnectorInitError(
-                    "Notion returned no email address for any workspace member. Enable "
-                    "\"Read user information including email addresses\" on the integration, "
-                    "then sync again."
-                )
-            self._bot_ids_complete = all_pages_read
-            if self.workspace_id and workspace_emails:
-                await self._add_users_to_workspace_permissions(workspace_emails)
-            if user_details_complete:
-                await self._remove_departed_workspace_users(workspace_emails, members_without_email)
-            else:
-                self._sync_incomplete = True
+        if persons_seen and persons_without_email == persons_seen:
+            # Every member came back without an email: the integration lacks the "user
+            # information including email addresses" capability. Carrying on would grant
+            # nobody and, worse, remove everyone's access as "departed".
+            raise ConnectorInitError(
+                "Notion returned no email address for any workspace member. Enable "
+                "\"Read user information including email addresses\" on the integration, "
+                "then sync again."
+            )
+        self._bot_ids_complete = all_pages_read
+        if self.workspace_id and workspace_emails:
+            await self._add_users_to_workspace_permissions(workspace_emails)
+        if user_details_complete:
+            await self._remove_departed_workspace_users(workspace_emails, members_without_email)
+        else:
+            self._sync_incomplete = True
 
-            self.logger.info(f"✅ User sync complete. Synced: {total_synced}, Skipped: {total_skipped}")
-
-        except Exception as e:
-            self.logger.error(f"❌ User sync failed: {e}", exc_info=True)
-            raise
+        self.logger.info(f"✅ User sync complete. Synced: {total_synced}, Skipped: {total_skipped}")
 
     async def _remove_departed_workspace_users(
         self, keep_emails: list[str], keep_user_ids: list[str] | None = None
@@ -3084,231 +3078,225 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         Args:
             object_type: "page" or "data_source"
         """
-        try:
-            type_display = object_type.capitalize()
-            self.logger.info(f"🔄 Starting {type_display} synchronization...")
-            if object_type == "data_source":
-                self._fresh_data_sources = set()
-                self._walked_pages = set()
-                # Comments the last sync kept for streams that never came (a page indexed late or
-                # not at all): drop them, so the cache holds only this sync's pages.
-                self._sync_comments = {}
-                saved = await self.pages_sync_point.read_sync_point(self._touched_sync_point_key())
-                self._touched_data_sources.update((saved or {}).get("ids") or [])
-                self._persisted_touched = sorted(self._touched_data_sources)
+        type_display = object_type.capitalize()
+        self.logger.info(f"🔄 Starting {type_display} synchronization...")
+        if object_type == "data_source":
+            self._fresh_data_sources = set()
+            self._walked_pages = set()
+            # Comments the last sync kept for streams that never came (a page indexed late or
+            # not at all): drop them, so the cache holds only this sync's pages.
+            self._sync_comments = {}
+            saved = await self.pages_sync_point.read_sync_point(self._touched_sync_point_key())
+            self._touched_data_sources.update((saved or {}).get("ids") or [])
+            self._persisted_touched = sorted(self._touched_data_sources)
 
-            # Get sync point key for this object type. In per-user mode each user's walk keeps its
-            # own checkpoint: what one user's token returned says nothing about another's.
-            connection = active_connection()
-            sync_point_key = generate_record_sync_point_key(
-                RecordType.WEBPAGE.value, f"notion_{object_type}s",
-                f"user_{connection.user_id}" if connection else "global",
-            )
-            last_sync_data = await self.pages_sync_point.read_sync_point(sync_point_key)
-            last_sync_time = last_sync_data.get("last_sync_time") if last_sync_data else None
-            last_sync_ms = self._parse_iso_timestamp(last_sync_time) if last_sync_time else None
-            stop_before_ms = last_sync_ms - _WATERMARK_OVERLAP_MS if last_sync_ms is not None else None
+        # Get sync point key for this object type. In per-user mode each user's walk keeps its
+        # own checkpoint: what one user's token returned says nothing about another's.
+        connection = active_connection()
+        sync_point_key = generate_record_sync_point_key(
+            RecordType.WEBPAGE.value, f"notion_{object_type}s",
+            f"user_{connection.user_id}" if connection else "global",
+        )
+        last_sync_data = await self.pages_sync_point.read_sync_point(sync_point_key)
+        last_sync_time = last_sync_data.get("last_sync_time") if last_sync_data else None
+        last_sync_ms = self._parse_iso_timestamp(last_sync_time) if last_sync_time else None
+        stop_before_ms = last_sync_ms - _WATERMARK_OVERLAP_MS if last_sync_ms is not None else None
 
-            if last_sync_time:
-                # A walk from a checkpoint reads only recent edits: whatever it does not write may
-                # still exist, so a full sync that started from one must not unlink the rest.
-                self._sync_incomplete = True
-                self.logger.info(f"🔄 Incremental sync: Fetching {object_type}s edited after {last_sync_time}")
-            else:
-                self.logger.info(f"🆕 Full sync: Fetching all {object_type}s (first time)")
+        if last_sync_time:
+            # A walk from a checkpoint reads only recent edits: whatever it does not write may
+            # still exist, so a full sync that started from one must not unlink the rest.
+            self._sync_incomplete = True
+            self.logger.info(f"🔄 Incremental sync: Fetching {object_type}s edited after {last_sync_time}")
+        else:
+            self.logger.info(f"🆕 Full sync: Fetching all {object_type}s (first time)")
 
-            cursor = None
-            page_size = self._SYNC_PAGE_SIZE
-            total_synced = 0
-            total_files = 0
-            latest_edit_time = None
-            oldest_failed_time: str | None = None
-            walk_incomplete = False
-            should_stop = False
-            cursor_restarts = 0
-            # id -> last_edited_time of saved records, so a restarted search skips them but
-            # retries anything it skipped or failed to transform.
-            processed_edit_times: dict[str, str | None] = {}
+        cursor = None
+        page_size = self._SYNC_PAGE_SIZE
+        total_synced = 0
+        total_files = 0
+        latest_edit_time = None
+        oldest_failed_time: str | None = None
+        walk_incomplete = False
+        should_stop = False
+        cursor_restarts = 0
+        # id -> last_edited_time of saved records, so a restarted search skips them but
+        # retries anything it skipped or failed to transform.
+        processed_edit_times: dict[str, str | None] = {}
 
-            while True:
-                if should_stop:
-                    break
+        while True:
+            if should_stop:
+                break
 
-                datasource = await self._get_fresh_datasource()
+            datasource = await self._get_fresh_datasource()
 
-                # Build search request body with sorting by last_edited_time in descending order
-                request_body = {
-                    "filter": {"property": "object", "value": object_type},
-                    "sort": {"timestamp": "last_edited_time", "direction": "descending"},
-                    "page_size": page_size,
-                }
+            # Build search request body with sorting by last_edited_time in descending order
+            request_body = {
+                "filter": {"property": "object", "value": object_type},
+                "sort": {"timestamp": "last_edited_time", "direction": "descending"},
+                "page_size": page_size,
+            }
 
-                if cursor:
-                    request_body["start_cursor"] = cursor
+            if cursor:
+                request_body["start_cursor"] = cursor
 
-                # Search for objects by type with sorting
-                response = await datasource.search(request_body=request_body)
+            # Search for objects by type with sorting
+            response = await datasource.search(request_body=request_body)
 
-                if not response or not response.success:
-                    error_msg = response.error if response else 'No response'
-                    # Trashing an object mid-walk can invalidate the cursor; start over rather
-                    # than fail the whole sync.
-                    if (
-                        cursor
-                        and response
-                        and response.status_code == 400
-                        and "start_cursor provided is invalid" in (error_msg or "")
-                        and cursor_restarts < self._SEARCH_CURSOR_RESTART_LIMIT
-                    ):
-                        cursor_restarts += 1
-                        self.logger.warning(
-                            "Notion %s search cursor became invalid; restarting search (%d/%d): %s",
-                            object_type,
-                            cursor_restarts,
-                            self._SEARCH_CURSOR_RESTART_LIMIT,
-                            error_msg,
-                        )
-                        cursor = None
-                        continue
-                    self.logger.error(f"Failed to search {object_type}s: {error_msg}")
-                    raise Exception(f"Notion API error while searching {object_type}s: {error_msg}")
-
-                data = response.data.json() if response.data else {}
-                if not isinstance(data, dict):
-                    data = {}
-                objects = data.get("results", [])
-                has_more = data.get("has_more")
-                next_cursor = data.get("next_cursor")
-                if (data.get("request_status") or {}).get("type") == "incomplete":
-                    # Notion stopped answering this search before the end (a result cap).
+            if not response or not response.success:
+                error_msg = response.error if response else 'No response'
+                # Trashing an object mid-walk can invalidate the cursor; start over rather
+                # than fail the whole sync.
+                if (
+                    cursor
+                    and response
+                    and response.status_code == 400
+                    and "start_cursor provided is invalid" in (error_msg or "")
+                    and cursor_restarts < self._SEARCH_CURSOR_RESTART_LIMIT
+                ):
+                    cursor_restarts += 1
                     self.logger.warning(
-                        "Notion %s search reported an incomplete result: %s",
-                        object_type, data.get("request_status"),
-                    )
-                    walk_incomplete = True
-
-                if not objects:
-                    if has_more:
-                        self.logger.warning(
-                            "Notion %s search returned an empty page that still has more; holding "
-                            "the checkpoint", object_type,
-                        )
-                        walk_incomplete = True
-                    else:
-                        self.logger.info(f"No {object_type}s found after time {last_sync_time}")
-                    break
-
-                records_with_permissions: List[Tuple[Record, List[Permission]]] = []
-
-                for obj_data in objects:
-                    obj_id = obj_data.get("id")
-                    last_edited_time = obj_data.get("last_edited_time")
-
-                    if obj_id in processed_edit_times and processed_edit_times[obj_id] == last_edited_time:
-                        continue
-
-                    # Skip archived/trashed
-                    if obj_data.get("archived") or obj_data.get("in_trash"):
-                        self.logger.info(f"Skipping archived {object_type}: {obj_id}")
-                        continue
-
-                    # Delta sync check: stop at the first record older than the checkpoint minus
-                    # the overlap. Records are sorted newest first. Strictly older: Notion
-                    # truncates last_edited_time to the minute, so stopping on equality would drop
-                    # the rest of that minute for good.
-                    edited_ms = self._parse_iso_timestamp(last_edited_time) if last_edited_time else None
-                    if stop_before_ms is not None and edited_ms is not None and edited_ms < stop_before_ms:
-                        self.logger.info(
-                            f"Reached sync point threshold for {object_type}s. "
-                            f"Record {obj_id} has last_edited_time {last_edited_time}, before "
-                            f"sync point {last_sync_time} minus the overlap."
-                        )
-                        should_stop = True
-                        break
-
-                    records = await self._records_for_search_object(obj_data, object_type)
-                    if records is None:
-                        continue
-                    if not records:
-                        # Transform or attachments failed: hold the checkpoint at this page so the
-                        # next sync reads it again.
-                        if last_edited_time and (
-                            oldest_failed_time is None or last_edited_time < oldest_failed_time
-                        ):
-                            oldest_failed_time = last_edited_time
-                        continue
-
-                    records_with_permissions.extend(records)
-                    total_synced += 1
-                    total_files += len(records) - 1
-                    processed_edit_times[obj_id] = last_edited_time
-                    if last_edited_time and (
-                        not latest_edit_time or last_edited_time > latest_edit_time
-                    ):
-                        latest_edit_time = last_edited_time
-
-                # Save batch
-                if records_with_permissions:
-                    # Before the rows: a crash after them must still find their tables touched.
-                    await self._persist_touched_data_sources()
-                    await self._save_content_records(records_with_permissions)
-                    self.logger.info(f"Saved batch of {len(records_with_permissions)} {object_type}(s) and files")
-
-                # Pagination - only continue if we haven't hit the sync point threshold
-                if should_stop:
-                    break
-
-                if not has_more or not next_cursor:
-                    break
-                if next_cursor == cursor:
-                    self.logger.warning(
-                        "Notion %s search cursor did not advance (cursor=%s); holding the checkpoint",
+                        "Notion %s search cursor became invalid; restarting search (%d/%d): %s",
                         object_type,
-                        cursor,
+                        cursor_restarts,
+                        self._SEARCH_CURSOR_RESTART_LIMIT,
+                        error_msg,
+                    )
+                    cursor = None
+                    continue
+                raise Exception(f"Notion API error while searching {object_type}s: {error_msg}")
+
+            data = response.data.json() if response.data else {}
+            if not isinstance(data, dict):
+                data = {}
+            objects = data.get("results", [])
+            has_more = data.get("has_more")
+            next_cursor = data.get("next_cursor")
+            if (data.get("request_status") or {}).get("type") == "incomplete":
+                # Notion stopped answering this search before the end (a result cap).
+                self.logger.warning(
+                    "Notion %s search reported an incomplete result: %s",
+                    object_type, data.get("request_status"),
+                )
+                walk_incomplete = True
+
+            if not objects:
+                if has_more:
+                    self.logger.warning(
+                        "Notion %s search returned an empty page that still has more; holding "
+                        "the checkpoint", object_type,
                     )
                     walk_incomplete = True
+                else:
+                    self.logger.info(f"No {object_type}s found after time {last_sync_time}")
+                break
+
+            records_with_permissions: List[Tuple[Record, List[Permission]]] = []
+
+            for obj_data in objects:
+                obj_id = obj_data.get("id")
+                last_edited_time = obj_data.get("last_edited_time")
+
+                if obj_id in processed_edit_times and processed_edit_times[obj_id] == last_edited_time:
+                    continue
+
+                # Skip archived/trashed
+                if obj_data.get("archived") or obj_data.get("in_trash"):
+                    self.logger.info(f"Skipping archived {object_type}: {obj_id}")
+                    continue
+
+                # Delta sync check: stop at the first record older than the checkpoint minus
+                # the overlap. Records are sorted newest first. Strictly older: Notion
+                # truncates last_edited_time to the minute, so stopping on equality would drop
+                # the rest of that minute for good.
+                edited_ms = self._parse_iso_timestamp(last_edited_time) if last_edited_time else None
+                if stop_before_ms is not None and edited_ms is not None and edited_ms < stop_before_ms:
+                    self.logger.info(
+                        f"Reached sync point threshold for {object_type}s. "
+                        f"Record {obj_id} has last_edited_time {last_edited_time}, before "
+                        f"sync point {last_sync_time} minus the overlap."
+                    )
+                    should_stop = True
                     break
-                cursor = next_cursor
 
-            if walk_incomplete or oldest_failed_time:
-                self._sync_incomplete = True
+                records = await self._records_for_search_object(obj_data, object_type)
+                if records is None:
+                    continue
+                if not records:
+                    # Transform or attachments failed: hold the checkpoint at this page so the
+                    # next sync reads it again.
+                    if last_edited_time and (
+                        oldest_failed_time is None or last_edited_time < oldest_failed_time
+                    ):
+                        oldest_failed_time = last_edited_time
+                    continue
 
-            # Commit sync point only after a clean loop exit. Updating per-batch with the
-            # newest edit time while search is descending would skip unprocessed pages on a
-            # mid-run failure (e.g. 429). A walk that ended early commits nothing; a page that
-            # failed holds the checkpoint at its own edit time.
-            if walk_incomplete:
+                records_with_permissions.extend(records)
+                total_synced += 1
+                total_files += len(records) - 1
+                processed_edit_times[obj_id] = last_edited_time
+                if last_edited_time and (
+                    not latest_edit_time or last_edited_time > latest_edit_time
+                ):
+                    latest_edit_time = last_edited_time
+
+            # Save batch
+            if records_with_permissions:
+                # Before the rows: a crash after them must still find their tables touched.
+                await self._persist_touched_data_sources()
+                await self._save_content_records(records_with_permissions)
+                self.logger.info(f"Saved batch of {len(records_with_permissions)} {object_type}(s) and files")
+
+            # Pagination - only continue if we haven't hit the sync point threshold
+            if should_stop:
+                break
+
+            if not has_more or not next_cursor:
+                break
+            if next_cursor == cursor:
                 self.logger.warning(
-                    f"{type_display} walk did not reach its end; the checkpoint stays at {last_sync_time}"
+                    "Notion %s search cursor did not advance (cursor=%s); holding the checkpoint",
+                    object_type,
+                    cursor,
                 )
-            elif latest_edit_time or oldest_failed_time:
-                checkpoint = min(t for t in (latest_edit_time, oldest_failed_time) if t)
-                await self.pages_sync_point.update_sync_point(
-                    sync_point_key,
-                    {"last_sync_time": checkpoint}
-                )
-                self.logger.debug(
-                    f"Updated {object_type}s sync checkpoint to {checkpoint}"
-                )
-            elif not last_sync_time:
-                # First sync - initialize sync point even if no records found. Pages that exist
-                # but were not returned (shared later, without an edit) are picked up by the
-                # reconciliation pass, which ignores the watermark.
-                current_time = self._get_current_iso_time()
-                await self.pages_sync_point.update_sync_point(
-                    sync_point_key,
-                    {"last_sync_time": current_time}
-                )
-                self.logger.info(f"Initialized {object_type}s sync checkpoint to {current_time}")
+                walk_incomplete = True
+                break
+            cursor = next_cursor
 
-            self.logger.info(
-                f"✅ {type_display} sync complete. "
-                f"{type_display}s: {total_synced}, Files: {total_files}"
+        if walk_incomplete or oldest_failed_time:
+            self._sync_incomplete = True
+
+        # Commit sync point only after a clean loop exit. Updating per-batch with the
+        # newest edit time while search is descending would skip unprocessed pages on a
+        # mid-run failure (e.g. 429). A walk that ended early commits nothing; a page that
+        # failed holds the checkpoint at its own edit time.
+        if walk_incomplete:
+            self.logger.warning(
+                f"{type_display} walk did not reach its end; the checkpoint stays at {last_sync_time}"
             )
+        elif latest_edit_time or oldest_failed_time:
+            checkpoint = min(t for t in (latest_edit_time, oldest_failed_time) if t)
+            await self.pages_sync_point.update_sync_point(
+                sync_point_key,
+                {"last_sync_time": checkpoint}
+            )
+            self.logger.debug(
+                f"Updated {object_type}s sync checkpoint to {checkpoint}"
+            )
+        elif not last_sync_time:
+            # First sync - initialize sync point even if no records found. Pages that exist
+            # but were not returned (shared later, without an edit) are picked up by the
+            # reconciliation pass, which ignores the watermark.
+            current_time = self._get_current_iso_time()
+            await self.pages_sync_point.update_sync_point(
+                sync_point_key,
+                {"last_sync_time": current_time}
+            )
+            self.logger.info(f"Initialized {object_type}s sync checkpoint to {current_time}")
 
-        except Exception as e:
-            self.logger.error(f"❌ {type_display} sync failed: {e}", exc_info=True)
-            raise
+        self.logger.info(
+            f"✅ {type_display} sync complete. "
+            f"{type_display}s: {total_synced}, Files: {total_files}"
+        )
 
     async def _save_content_records(
         self, rows: list[tuple[Record, list[Permission]]],

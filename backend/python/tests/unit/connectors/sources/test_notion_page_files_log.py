@@ -8,6 +8,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.utils.logger import log_record_fields
+from tests.support.log_capture import logged_line
 from tests.unit.connectors.sources.test_notion_connector_sync_reconcile import (
     _connector_with,
     _page,
@@ -39,7 +40,7 @@ async def test_the_failed_read_is_logged_with_its_cause(caplog, cause: Exception
 
     assert await conn._records_for_search_object(_page("p1"), "page", recheck_comments=True) == []
 
-    lines = [r for r in caplog.records if r.getMessage() == "notion.page_files_failed"]
-    assert len(lines) == 1 and lines[0].levelno == level
-    assert log_record_fields(lines[0])["error_type"] == error_type
+    assert [r.getMessage() for r in caplog.records].count("notion.page_files_failed") == 1
+    line = logged_line(caplog.records, level, "notion.page_files_failed")
+    assert log_record_fields(line)["error_type"] == error_type
     assert "p1" in conn._failed_pages

@@ -283,7 +283,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
             gone: list[str] = []
             for full_name in repo_in:
                 if "/" not in full_name:
-                    self.logger.error("Skipping malformed repo filter value (expected owner/repo): %s", full_name)
+                    self.logger.warning("Skipping malformed repo filter value (expected owner/repo): %s", full_name)
                     continue
                 owner, name = full_name.split("/", 1)
                 res = await c.runtime.ds_call(c.data_source.get_repo, owner, name)
@@ -296,7 +296,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
                         )
                     else:
                         complete = False
-                        self.logger.error("Repository not found or inaccessible: %s (%s)", full_name, res.error)
+                        self.logger.warning("Repository not found or inaccessible: %s (%s)", full_name, res.error)
                     continue
                 by_id[int(res.data.id)] = res.data
             self._gone_by_name = gone  # reported by sync_all_repos, unless the reconciler hid them
@@ -306,14 +306,14 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
             else:
                 orgs, orgs_ok = await c.users._resolve_target_orgs()
             if not orgs_ok:
-                self.logger.error("GitHub org discovery failed; no repositories to sync this run.")
+                self.logger.warning("GitHub org discovery failed; no repositories to sync this run.")
                 return [], False
             for org in orgs:
                 res = await c.runtime.ds_call(c.data_source.list_org_repos, org)
                 if not res.success:
                     if res.status_code != HTTP_NOT_FOUND:
                         complete = False
-                    self.logger.error("Could not list repos for org %s: %s", org, res.error)
+                    self.logger.warning("Could not list repos for org %s: %s", org, res.error)
                     continue
                 for r in res.data or []:
                     by_id[int(r.id)] = r

@@ -42,8 +42,10 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.sources.client.notion.notion import NotionRESTClientViaOAuth
+from app.utils.logger import log_record_fields
 from app.utils.public_http import PublicFetchResponse
 from tests.support.data_store import runs_in_its_transaction
+from tests.support.log_capture import logged_line
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -6368,8 +6370,10 @@ class TestSyncObjectsByTypeExtended:
         conn.data_entities_processor.on_new_records.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_page_attachment_fetch_error_continues(self):
+    async def test_page_attachment_fetch_error_continues(self, caplog):
         conn = _make_connector_fullcov()
+        conn.logger = logging.getLogger("test.notion.page_attachments")
+        caplog.set_level(logging.DEBUG, logger=conn.logger.name)
         conn.indexing_filters = MagicMock()
         conn.indexing_filters.is_enabled = MagicMock(side_effect=lambda _k: _k != "files")
         conn.pages_sync_point = MagicMock()
@@ -6393,10 +6397,8 @@ class TestSyncObjectsByTypeExtended:
 
         await conn._sync_objects_by_type("page")
         # The sync goes on; the one line names the failure, an ERROR since nothing classes a bare RuntimeError as Notion's.
-        # log_failure writes through makeRecord, or through log() when the logger is a mock it cannot build a record with.
-        levels = [c.args[1] for c in conn.logger.makeRecord.call_args_list if c.args[4] == "notion.page_files_failed"]
-        levels += [c.args[0] for c in conn.logger.log.call_args_list if c.args[1:2] == ("notion.page_files_failed",)]
-        assert levels == [logging.ERROR]
+        assert [r.getMessage() for r in caplog.records].count("notion.page_files_failed") == 1
+        assert log_record_fields(logged_line(caplog.records, logging.ERROR, "notion.page_files_failed"))["page_id"] == "p1"
 
 
 class TestResolveUserAndPage:

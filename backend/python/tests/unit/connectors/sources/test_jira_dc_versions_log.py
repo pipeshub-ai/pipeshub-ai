@@ -10,6 +10,7 @@ import pytest
 
 from app.connectors.sources.atlassian.jira_data_center import connector as jira_dc
 from app.utils.logger import log_record_fields
+from tests.support.log_capture import logged_line
 
 
 @pytest.mark.asyncio
@@ -27,8 +28,7 @@ async def test_a_failed_versions_read_logs_the_status_and_detail_once(caplog) ->
     with patch.object(jira_dc, "call_with_retry", AsyncMock(side_effect=gave_up)):
         assert await jira_dc.JiraDataCenterConnector._read_project_versions(me, project) is None
 
-    lines = [r for r in caplog.records if r.getMessage() == "jira.project_versions_failed"]
-    assert len(lines) == 1 and lines[0].levelno == logging.WARNING
-    fields = log_record_fields(lines[0])
+    assert [r.getMessage() for r in caplog.records].count("jira.project_versions_failed") == 1
+    fields = log_record_fields(logged_line(caplog.records, logging.WARNING, "jira.project_versions_failed"))
     assert "HTTP 500" in fields["error_message"] and "version service" in fields["error_message"]
     assert fields["project"] == "P"

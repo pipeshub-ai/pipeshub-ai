@@ -122,25 +122,21 @@ class KafkaMessagingConsumer(IMessagingConsumer):
     # implementing abstract methods from IMessagingConsumer
     async def initialize(self) -> None:
         """Initialize the Kafka consumer"""
-        try:
-            if not self.kafka_config:
-                raise ValueError("Kafka configuration is not valid")
+        if not self.kafka_config:
+            raise ValueError("Kafka configuration is not valid")
 
-            # Convert KafkaConsumerConfig to dictionary format for aiokafka
-            kafka_dict = KafkaMessagingConsumer.kafka_config_to_dict(self.kafka_config)
-            topics = kafka_dict.pop('topics')
+        # Convert KafkaConsumerConfig to dictionary format for aiokafka
+        kafka_dict = KafkaMessagingConsumer.kafka_config_to_dict(self.kafka_config)
+        topics = kafka_dict.pop('topics')
 
-            # Initialize consumer with aiokafka
-            self.consumer = AIOKafkaConsumer(
-                *topics,
-                **kafka_dict
-            )
+        # Initialize consumer with aiokafka
+        self.consumer = AIOKafkaConsumer(
+            *topics,
+            **kafka_dict
+        )
 
-            await self.consumer.start() # type: ignore
-            self.logger.info("Successfully initialized aiokafka consumer")
-        except Exception as e:
-            self.logger.error(f"Failed to create consumer: {e}")
-            raise
+        await self.consumer.start() # type: ignore
+        self.logger.info("Successfully initialized aiokafka consumer")
 
     # implementing abstract methods from IMessagingConsumer
     async def cleanup(self) -> None:
@@ -158,20 +154,16 @@ class KafkaMessagingConsumer(IMessagingConsumer):
         message_handler: MessageHandler,
     ) -> None:
         """Start consuming messages with the provided handler"""
-        try:
-            self.running = True
-            self.message_handler = message_handler
+        self.running = True
+        self.message_handler = message_handler
 
-            # initialize consumer
-            if not self.consumer:
-                await self.initialize()
+        # initialize consumer
+        if not self.consumer:
+            await self.initialize()
 
-            # create a task for consuming messages
-            self.consume_task = spawn_detached(self.__consume_loop())
-            self.logger.info("Started Kafka consumer task")
-        except Exception as e:
-            self.logger.error(f"Failed to start Kafka consumer: {str(e)}")
-            raise
+        # create a task for consuming messages
+        self.consume_task = spawn_detached(self.__consume_loop())
+        self.logger.info("Started Kafka consumer task")
 
     # implementing abstract methods from IMessagingConsumer
     async def stop(self, message_handler: MessageHandler | None = None) -> None:

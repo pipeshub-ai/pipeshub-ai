@@ -18,6 +18,7 @@ from test_permissions import Instance, _connector, _people, _sync
 from app.connectors.core.base.connector.connector_service import (
     ConnectorInitError,
 )
+from app.connectors.core.sync.sync_runner import join_cleanup_tasks, run_sync_task
 from app.connectors.sources.servicenow.servicenow import connector as connector_module
 from app.connectors.sources.servicenow.servicenow.connector import ServiceNowConnector
 from app.connectors.sources.servicenow.servicenow.constants import ServiceNowDefaults
@@ -35,6 +36,21 @@ from app.sources.external.servicenow.models import (
     TableAPIResponse,
 )
 from app.sources.external.servicenow.servicenow import ServiceNowDataSource
+from app.utils.logger import log_record_fields
+
+RUNNER_LOG = "test.servicenow.runner"
+
+
+async def _sync_in_runner(sc, inst: Instance) -> None:
+    """One sync as the service runs it, so the runner's sync_run.end is part of what is logged."""
+    inst.fake.tables = inst.tables()
+    graph = AsyncMock()
+    graph.get_document = AsyncMock(return_value={"id": "c1", "status": "SYNCING"})
+    try:
+        await run_sync_task(sc, "c1", graph, logging.getLogger(RUNNER_LOG))
+    finally:
+        await join_cleanup_tasks()
+
 
 T0 = "2024-06-01 00:00:00"
 NAME = "IT Knowledge"
@@ -570,7 +586,7 @@ async def test_webhook_is_a_no_op_that_logs_nothing(servicenow_connector, caplog
 
 
 @pytest.mark.asyncio
-async def test_a_failed_group_page_logs_one_traceback(servicenow_connector, caplog) -> None:
+async def test_a_failed_group_page_is_one_failure_line_written_by_the_runner(servicenow_connector, caplog) -> None:
     sc = servicenow_connector
     inst = Instance()
     _people(inst)
@@ -581,9 +597,14 @@ async def test_a_failed_group_page_logs_one_traceback(servicenow_connector, capl
     caplog.set_level(logging.DEBUG)
 
     with pytest.raises(ServiceNowAPIError):
-        await _sync(sc, inst)
+        await _sync_in_runner(sc, inst)
 
-    assert len([r for r in caplog.records if r.exc_info]) == 1
+    # The connector writes no line of its own: the run's sync_run.end is the one failure line. A 503 is an outage,
+    # so that line is a WARNING without a stack; nothing writes a second one.
+    assert not [r for r in caplog.records if r.exc_info and r.name != RUNNER_LOG]
+    end = [r for r in caplog.records if r.getMessage() == "sync_run.end"]
+    assert len(end) == 1 and log_record_fields(end[0])["error_type"] == "ServiceNowAPIError"
+    assert end[0].levelno == logging.WARNING and not end[0].exc_info
 
 
 @pytest.mark.asyncio
@@ -596,10 +617,11 @@ async def test_a_rate_limit_stop_logs_no_traceback(servicenow_connector, caplog)
     caplog.set_level(logging.DEBUG)
 
     with pytest.raises(ServiceNowRateLimited):
-        await _sync(sc, inst)
+        await _sync_in_runner(sc, inst)
 
     assert not [r for r in caplog.records if r.exc_info]
-    assert any("Sync stopped" in r.getMessage() for r in caplog.records)
+    end = [r for r in caplog.records if r.getMessage() == "sync_run.end"]
+    assert len(end) == 1 and log_record_fields(end[0])["error_class"] == "rate_limited"
 
 
 def test_transform_failure_does_not_log_body(servicenow_connector, caplog) -> None:

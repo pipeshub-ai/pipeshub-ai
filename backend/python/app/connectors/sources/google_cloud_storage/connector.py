@@ -729,10 +729,6 @@ class GCSConnector(BaseConnector):
     async def _fail_listing_buckets(self, response: GCSResponse) -> None:
         """Tell the user the bucket list failed (code only) and fail the run; no record is touched."""
         code = _gcs_error_code(response)
-        log_event(
-            self.logger, "connector.list_buckets_failed", level=logging.ERROR,
-            connector_id=self.connector_id, error_code=code,
-        )
         self._sync_incomplete = True
         await self.notify(
             type=NotificationType.CONNECTOR_SYNC_ERROR,

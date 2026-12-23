@@ -154,20 +154,20 @@ class GitHubPersonalProjectsSync(ProjectsSync):
             complete = True
             for full_name in repo_in:
                 if "/" not in full_name:
-                    self.logger.error("Skipping malformed repo filter value (expected owner/repo): %s", full_name)
+                    self.logger.warning("Skipping malformed repo filter value (expected owner/repo): %s", full_name)
                     continue
                 owner, name = full_name.split("/", 1)
                 res = await c.runtime.ds_call(c.data_source.get_repo, owner, name)
                 if not res.success or not res.data:
                     complete = complete and res.status_code == 404
-                    self.logger.error("Repository not found or inaccessible: %s (%s)", full_name, res.error)
+                    self.logger.warning("Repository not found or inaccessible: %s (%s)", full_name, res.error)
                     continue
                 by_id[int(res.data.id)] = res.data
             return list(by_id.values()), complete
 
         res = await c.runtime.ds_call(c.data_source.list_user_repos, None, "all")
         if not res.success:
-            self.logger.error("list_user_repos failed: %s", res.error)
+            self.logger.warning("list_user_repos failed: %s", res.error)
             return [], False
         candidates = list(res.data or [])
         if repo_not_in:
