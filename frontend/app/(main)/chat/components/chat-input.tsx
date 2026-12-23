@@ -1016,15 +1016,18 @@ export function ChatInput({
     ? chipsInBox.filter((node) => projectMentionPlace(node.id, projectMentionScope, collectionMetaCache) === 'outside')
     : [];
   // With Internal search off nothing searches a source the question names or the chat has selected: the box says so,
-  // and turning it on stays the person's choice. An agent's or a project's own sources are not picks.
+  // and turning it on stays the person's choice. An agent's sources, and a project's own that nobody narrowed, are not picks.
   const internalSearchOff =
     settings.queryMode === 'agent' &&
     !isSearchMode &&
     !plusMenuCapabilities.internalSearch &&
     plusMenuCapabilities.agentHasInternalSearch !== false;
+  const sourcesPicked = isProjectChat
+    ? projectKnowledgeScope !== null && hasAnyFilter(projectKnowledgeScope)
+    : !isAgentChat && selectedKbCount > 0;
   const sourcesNotSearched =
     internalSearchOff &&
-    ((!isAgentChat && !isProjectChat && selectedKbCount > 0) || retainedMentions(message, mentions).length > 0);
+    (sourcesPicked || retainedMentions(message, mentions).length > 0);
   const agentResourcesCustomized =
     isAgentChat &&
     (agentKnowledgeScope !== null ||
