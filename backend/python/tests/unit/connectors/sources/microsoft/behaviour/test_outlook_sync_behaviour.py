@@ -53,6 +53,11 @@ from app.connectors.core.base.sync_point.sync_point import (
 )
 from app.connectors.core.base.token_service.startup_service import startup_service
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    unread_parts,
+)
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.connectors.sources.microsoft.common.outlook_constants import OutlookSyncConfig
 from app.connectors.sources.microsoft.common.outlook_folders import notify_sync_outcome
@@ -1314,8 +1319,10 @@ class TestFolderInventoryAndFullReads:
             return json_response(page([{**folder("a", "A"), "parentFolderId": INBOX}], next_link=f"{GRAPH}{children[5:]}?$skiptoken=2"))
 
         api.on("GET", children, child_pages)
+        bind_run_stats(SyncRunStats())
         await connector.run_sync()
 
+        assert unread_parts() == 2, "folder A, whose mail this test does not serve, and the short listing"
         assert "b1" in db.records
         assert db.deleted_record_groups == []
         assert connector.full_sync_coverage().complete is False

@@ -147,6 +147,13 @@ def unread_parts() -> int:
     return stats.parts_unread if stats is not None else 0
 
 
+def reset_unread_parts(count: int) -> None:
+    """Back to ``count``, read before an attempt that is given up and made again in full: its gaps are not the run's."""
+    stats = _run_stats.get()
+    if stats is not None:
+        stats.parts_unread = count
+
+
 def log_sync_finished(logger: logging.Logger, name: str, *, items_to_retry: int = 0) -> None:
     """A connector's last line of a run that reached its end: a success only when nothing was left out of it, otherwise how much was."""
     counts = [f"{what} {count}" for what, count in (("parts not read", unread_parts()), ("items to retry", items_to_retry)) if count]

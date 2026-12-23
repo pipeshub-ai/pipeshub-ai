@@ -906,6 +906,20 @@ class TestIncrementalSync:
         assert db.path_of("notes.txt") == "Docs/notes.txt"
         assert store.cursor() == str(server.latest_activity_id)
 
+    async def test_a_restored_folder_that_cannot_be_listed_leaves_each_run_partial_until_it_can(self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        docs = server.delete("Docs")
+        await sync(connector)
+        server.restore(docs)
+        server.outage("PROPFIND", lambda p: p.rstrip("/").endswith("/Docs/Reports"), lambda: httpx.Response(500))
+
+        for _ in range(8):
+            bind_run_stats(SyncRunStats())
+            if await sync(connector):
+                break
+        assert store.cursor() == str(server.latest_activity_id), "moved on after the last attempt"
+        assert unread_parts() >= 1, "a run that moved on is not a success"
+
     async def test_deleting_a_file_the_index_never_had_is_harmless(self, server, db, store) -> None:
         connector = await synced(server, db, store)
         server.add_file("tmp.txt", log=False)

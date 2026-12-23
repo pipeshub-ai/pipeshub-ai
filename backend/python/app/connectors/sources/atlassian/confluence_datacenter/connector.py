@@ -705,6 +705,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     )
                     # A run that linked nobody for a transient reason must not unlink everyone.
                     self._sync_read_incomplete = True
+                    note_unread_parts()
                     return
                 # /rest/api/user/list returns "Disabled users" too, and its Person entries carry no documented status
                 # (https://developer.atlassian.com/server/confluence/rest/v1110/api-group-user/). Data Center allows
@@ -725,6 +726,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     if can_use is None:
                         # Neither link a user it can't check nor drop one it can't prove lost "Can use".
                         self._sync_read_incomplete = True
+                        note_unread_parts()
                         return
             # Pagination variables
             batch_size = 200 if USE_DATA_CENTER_APIS else 100

@@ -3045,6 +3045,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             found_page = read_page(data, listed_item_id)
             if found_page is None:
                 self._note_problem(problem, unread=False)
+                note_unread_parts()
                 return None
             results = found_page.results
             for item in results:
@@ -3060,6 +3061,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             token = self._extract_cursor_from_next_link(next_url)
             if not results or not token or token in followed:
                 self._note_problem(problem, unread=False)
+                note_unread_parts()
                 return None
             followed.add(token)
 
@@ -3244,6 +3246,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         parents: dict[str, str] = {}
         existing = await self._list_space_content(space.external_group_id, record_type, parents)
         if existing is None:
+            note_unread_parts()
             return False
         try:
             stored = await self._stored_content(space.external_group_id, record_type)

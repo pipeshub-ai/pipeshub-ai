@@ -2887,7 +2887,9 @@ class TestCommentsReindexTheirPage:
         before = self._checked_at(checkpoints)
         search.comments = json_response({"message": "busy"}, status=503)
 
+        bind_run_stats(SyncRunStats())
         await connector._reindex_pages_with_changed_comments("ENG")
+        assert unread_parts() == 1, "the changes were not read, though a full sync may still unlink"
 
         assert self._checked_at(checkpoints) == before
         assert any("changed comments" in p for p in connector._sync_problems)

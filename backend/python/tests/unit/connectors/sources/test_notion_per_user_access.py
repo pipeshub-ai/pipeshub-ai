@@ -23,6 +23,12 @@ from app.connectors.core.base.user_access import (
     get_connection,
     list_connections,
 )
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    note_unread_parts,
+    unread_parts,
+)
 from app.connectors.sources.notion.connector import NotionConnector
 from app.connectors.sources.notion.per_user import (
     NotionAccessError,
@@ -329,10 +335,20 @@ class TestReconcile:
         page = _record("p1")
         connector = _reconcile_setup({"data_source": {}, "page": None}, [page], granted=[page],
                                      verdicts={"p1": ("gone", None)})
+        bind_run_stats(SyncRunStats())
         with acting_as(_connection()):
             assert await connector._reconcile_user_view(_connection(), SimpleNamespace(id="user-node")) is False
+        assert unread_parts() == 1
         connector.data_entities_processor.remove_user_grants.assert_not_awaited()
         connector._fetch_placeholder_object.assert_not_awaited()
+
+    async def test_one_page_that_failed_is_not_an_unread_view(self) -> None:
+        connector = _reconcile_setup({"data_source": {}, "page": {"p1": {"id": "p1"}}}, [], granted=[])
+        connector._records_for_search_object = AsyncMock(return_value=[])  # its attachments could not be read
+        bind_run_stats(SyncRunStats())
+        with acting_as(_connection()):
+            assert await connector._reconcile_user_view(_connection(), SimpleNamespace(id="user-node")) is False
+        assert unread_parts() == 0, "it is retried; the view itself was read"
 
     async def test_another_users_records_are_not_checked(self) -> None:
         mine, theirs = _record("p1"), _record("p2")
@@ -1060,8 +1076,18 @@ class TestUserPassRefresh:
         return connector
 
     async def test_an_expired_sign_in_is_refreshed_and_the_pass_runs_again(self) -> None:
-        connector = self._setup(True, [401, 200])
+        connector = self._setup(True, [200, 200])
+
+        async def refused_after_a_gap(*_: object) -> bool:
+            if connector._reconcile_user_view.await_count == 1:
+                note_unread_parts()
+                raise RuntimeError("Notion API error: HTTP 401: unauthorized")
+            return True
+
+        connector._reconcile_user_view = AsyncMock(side_effect=refused_after_a_gap)
+        bind_run_stats(SyncRunStats())
         assert await connector._run_user_pass(_connection(refresh_token="rt"), SimpleNamespace(id="n")) is True
+        assert unread_parts() == 0, "the first attempt's gaps are not the run's"
         connector._revoke_connection.assert_not_awaited()
         assert connector._sync_incomplete is False
 

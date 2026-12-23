@@ -46,7 +46,12 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider, TransactionStore
 from app.connectors.core.base.token_service.startup_service import startup_service
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
-from app.connectors.core.sync.run_context import log_sync_finished, note_unread_parts
+from app.connectors.core.sync.run_context import (
+    log_sync_finished,
+    note_unread_parts,
+    reset_unread_parts,
+    unread_parts,
+)
 from app.connectors.core.sync_routing import (
     carry_stored_version,
     save_synced_records,
@@ -755,12 +760,14 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         refreshes on a schedule: a 401 is the only signal that the access token expired.
         A failed sync is reported as a notification and re-raised.
         """
+        unread_before = unread_parts()
         try:
             await self._run_sync_once()
         except Exception as first:
             error = first
             if self._is_unauthorized(first) and await self._refresh_after_unauthorized():
                 self.logger.info("Notion: retrying the sync once with the refreshed access token")
+                reset_unread_parts(unread_before)
                 try:
                     await self._run_sync_once()
                     return
@@ -1088,6 +1095,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         for connection, user in connected:
             if connection.method == METHOD_CONNECTOR and not sign_in_verified:
                 complete = False
+                note_unread_parts()
             else:
                 complete = await self._run_user_pass(connection, user)
             if complete:
@@ -1104,8 +1112,6 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 # Its last complete view is too old to trust: no access until one completes.
                 self.logger.warning("Notion per-user sync: user %s has no recent complete listing", connection.user_id)
                 await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, user.id)
-            if not complete:
-                note_unread_parts()
             all_complete = all_complete and complete
         if all_complete:
             await self._delete_records_nobody_sees([user for _, user in connected])
@@ -1365,9 +1371,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         When Notion refuses the token, a sign-in is refreshed and the pass runs once more; a token
         that cannot be refreshed is revoked. A refresh that could not be tried leaves the pass
         incomplete, and the user keeps access until their listing goes stale."""
-        outer_incomplete = self._sync_incomplete
+        outer_incomplete, outer_unread = self._sync_incomplete, unread_parts()
         for attempt in (1, 2):
             self._sync_incomplete = outer_incomplete  # a refused first attempt says nothing about the second
+            reset_unread_parts(outer_unread)
             complete = await self._run_user_pass_once(connection, user)
             if complete is not None:
                 return complete
@@ -1376,6 +1383,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 # The connector's own token is the connector's to fix: never revoked here; access
                 # ends only once the last complete listing goes stale.
                 self._sync_incomplete = True
+                note_unread_parts()
                 return False
             if not refreshed:
                 reason = (
@@ -1418,6 +1426,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 else:
                     log_skipped_part(self.logger, e, "Notion per-user pass for user %s failed: %s", connection.user_id, e)
                     complete = False
+                    note_unread_parts()
             finally:
                 self._sync_incomplete = outer_incomplete or self._sync_incomplete or not complete
         return complete
@@ -1442,6 +1451,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             listed = await self._list_visible_objects(object_type)
             if listed is None:
                 complete = False
+                note_unread_parts()
                 continue
             live = {i: obj for i, obj in listed.items() if not (obj.get("archived") or obj.get("in_trash"))}
             stored = {

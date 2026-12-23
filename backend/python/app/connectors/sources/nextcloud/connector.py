@@ -2484,8 +2484,10 @@ class NextcloudConnector(BaseConnector):
         except FileNotFoundError:
             return None
         except NextcloudSyncError as e:
+            note_unread_parts()
             return f"its contents could not be listed: {e}"
         if unread:
+            note_unread_parts(len(unread))
             return f"folders inside it could not be read: {describe_failures(unread)}"
         below = self._sort_entries_by_hierarchy(entries[1:])
         path_to_external_id.update(await self._build_path_to_external_id_map(below))

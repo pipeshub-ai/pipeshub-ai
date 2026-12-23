@@ -84,6 +84,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import note_unread_parts
 from app.connectors.sources.microsoft.common.apps import OutlookIndividualApp
 from app.connectors.sources.microsoft.common.constants import (
     MicrosoftGraphScopes,
@@ -996,12 +997,14 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                         f"Could not look up the stored subfolders of '{parent_folder_name}' ({type(lookup_error).__name__})"
                     )
                     self._folder_listing_complete = False
+                    note_unread_parts()
                     return []
                 self._folders_maybe_present.update(c["externalGroupId"] for c in children if c.get("externalGroupId"))
                 self._hold_folders_maybe_present = True
             else:
                 # Its stored subfolders are missing from this listing: none is removed.
                 self._folder_listing_complete = False
+                note_unread_parts()
             return []
         if not complete:
             self.logger.warning(
@@ -1009,6 +1012,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 f"({parent_folder.child_folder_count}); no folder is removed this run"
             )
             self._folder_listing_complete = False
+            note_unread_parts()
 
         if not child_folders:
             return []

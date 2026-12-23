@@ -17,6 +17,7 @@ from app.connectors.core.registry.connector_builder import CommonFields
 from app.connectors.core.sync.run_context import (
     SyncRunStats,
     bind_run_stats,
+    note_unread_parts,
     unread_parts,
 )
 from app.connectors.sources.notion.connector import (
@@ -370,11 +371,19 @@ async def test_reindex_deletes_a_page_notion_no_longer_shows() -> None:
 @pytest.mark.asyncio
 async def test_401_on_oauth_refreshes_once_and_reruns() -> None:
     conn = _make_connector()
-    conn._run_sync_once = AsyncMock(side_effect=[RuntimeError("Notion API error: HTTP 401: unauthorized"), None])
+
+    async def refused_after_a_gap() -> None:
+        if conn._run_sync_once.await_count == 1:
+            note_unread_parts()
+            raise RuntimeError("Notion API error: HTTP 401: unauthorized")
+
+    bind_run_stats(SyncRunStats())
+    conn._run_sync_once = AsyncMock(side_effect=refused_after_a_gap)
     conn._refresh_after_unauthorized = AsyncMock(return_value=True)
     conn.notify = AsyncMock()
     await conn.run_sync()
     assert conn._run_sync_once.await_count == 2
+    assert unread_parts() == 0, "the second attempt read everything"
     conn.notify.assert_not_awaited()
 
 

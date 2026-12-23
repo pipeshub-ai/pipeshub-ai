@@ -511,8 +511,10 @@ class TestUsersAndGroups:
         atlassian_api.on("GET", ACTIVE_USERS, {"results": [user("ana", "ana@example.com")]})
         logs = record_logs(connector)
 
+        bind_run_stats(SyncRunStats())
         await connector._sync_users()
 
+        assert unread_parts() == 1
         assert db.app_users == []
         assert atlassian_api.calls("GET", ACTIVE_USERS) == [] and atlassian_api.calls("GET", f"{API}/user/list") == []
         assert any("version could not be read" in m for m in logged(logs, "warning"))
@@ -1112,6 +1114,13 @@ class TestFullSyncCoverage:
         bind_run_stats(SyncRunStats())
         await connector.run_sync()
         assert unread_parts() == 1 and "✅ Confluence sync finished in part: parts not read 1" in caplog.messages
+
+        search.add("page", 0, listing([content("p1")]))
+        connector._list_space_content = AsyncMock(return_value=None)
+        bind_run_stats(SyncRunStats())
+        await connector.run_sync()
+        assert unread_parts() == 2, "the full lists of the space's pages and blog posts"
+        del connector._list_space_content
 
         atlassian_api.on("GET", f"{API}/space", json_response({"message": "busy"}, status=503))
         bind_run_stats(SyncRunStats())

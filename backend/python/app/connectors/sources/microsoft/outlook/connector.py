@@ -98,6 +98,7 @@ from app.connectors.sources.microsoft.common.msgraph_client import (
     read_user_status,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import note_unread_parts
 from app.connectors.sources.microsoft.common.msgraph_client import list_deleted_users
 from app.connectors.sources.microsoft.common.outlook_constants import (
     MessagesDeltaResult,
@@ -2198,6 +2199,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 f"({parent_folder.child_folder_count}); no folder of this mailbox is removed this run"
             )
             self._folder_listing_complete = False
+            note_unread_parts()
 
         if not child_folders:
             return []

@@ -21,6 +21,7 @@ from app.connectors.core.base.sync_point.sync_point import (
 )
 from app.connectors.core.registry.filters import SyncFilterKey
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import note_unread_parts
 from app.connectors.sources.atlassian.core.confluence_access import (
     content_id,
     read_page,
@@ -261,6 +262,7 @@ class ConfluenceDataCenterRemovalMixin:
         existing = await self._list_space_content(space.short_name, record_type)
         if existing is None:
             self._sync_read_incomplete = True
+            note_unread_parts()
             return False
         stored: list[Record] | None = None
         if record_type == RecordType.CONFLUENCE_BLOGPOST and earlier is not None and earlier[0] == space_id:
