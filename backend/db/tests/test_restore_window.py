@@ -69,15 +69,19 @@ def test_open_and_export_refuse_when_the_backup_login_may_not_read_the_org(conns
         admin.execute("RESET ROLE")
 
     backup_body("SELECT false")
+    # a direct application session: PgBouncer would hide a terminated server connection behind a new one
+    app = psycopg.connect(host="127.0.0.1", port=org_db.cluster.port, user="pipeshub_node_login", dbname=org_db.name, autocommit=True)
     try:
         with pytest.raises(restore_window.Refused, match="backup login may not read"):
             restore_window.open_window(admin, migrate, backup, ORG_A, PASSWORD)
+        assert app.execute("SELECT 1").fetchone() == (1,)                            # the refusal threw no session off
         assert migrate.execute("SELECT count(*) FROM kernel.restore_window").fetchone()[0] == 0
         assert admin.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'pipeshub_node_login'").fetchone()[0] is True
         with pytest.raises(restore_window.Refused, match="backup login may not read"):
             restore_window.export_org(migrate, backup, ORG_B, tmp_path)
         assert not list(tmp_path.iterdir())
     finally:
+        app.close()
         backup_body("SELECT true")
 
 

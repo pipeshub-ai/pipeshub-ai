@@ -84,6 +84,7 @@ def open_window(admin: psycopg.Connection, migrate: psycopg.Connection, backup: 
     migrate.execute("INSERT INTO kernel.restore_window (org, until, disabled_logins) VALUES (%s, now() + make_interval(secs => %s), %s)",
                     (org, hours * 3600, logins))
     try:
+        _backup_may_read(backup, org)                       # before any session is thrown off; the window row is already visible
         _set_login(admin, logins, login=False)              # maintenance mode: nothing application-side can connect
         for _ in range(50):                                 # a terminated backend takes a moment to exit
             _disconnect(admin, logins)
@@ -93,7 +94,6 @@ def open_window(admin: psycopg.Connection, migrate: psycopg.Connection, backup: 
             time.sleep(0.1)
         else:
             raise Refused(f"{left} application session(s) could not be disconnected")
-        _backup_may_read(backup, org)
         for (rel,) in migrate.execute("SELECT rel::text FROM kernel.rls_registry WHERE class NOT IN ('global', 'internal') ORDER BY 1").fetchall():
             if backup.execute(sql.SQL("SELECT 1 FROM {} WHERE org_id = %s LIMIT 1").format(sql.SQL(rel)), (org,)).fetchone():
                 raise Refused(f"{rel} already has rows for {org}: a restore needs an empty org")

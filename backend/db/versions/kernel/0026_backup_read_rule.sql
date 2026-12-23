@@ -4,7 +4,8 @@
 -- it); a global table follows a new body the next time kernel.apply_rls secures it. It runs as the backup login (a policy's
 -- expression runs with the rights of the user running the query), which alone may call it. It has no SET clause, so the planner
 -- inlines this body and the policy costs nothing per row (a SET clause stops inlining); the body names no object, so the search
--- path cannot change it.
+-- path cannot change it. A replacement body must schema-qualify every relation it reads: it runs under the backup login's
+-- search_path. A SET clause also keeps it safe, but costs a call per row.
 CREATE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean
 LANGUAGE sql STABLE AS $$ SELECT true $$;
 REVOKE ALL ON FUNCTION kernel.backup_allows(text) FROM PUBLIC;

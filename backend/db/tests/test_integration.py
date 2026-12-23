@@ -619,15 +619,15 @@ def test_the_owner_removes_rows_only_of_an_org_that_org_erase_allows_names_with_
 
 def test_the_backup_login_reads_only_what_backup_allows_admits(db):
     """Every org table's backup_read policy asks kernel.backup_allows(org_id), and a global table's SELECT for the backup login
-    follows kernel.backup_allows(NULL). Here both answer true, so the backup login reads every row, as before. A body that admits
-    one org (as an extra migration location would plant) shows only that org's rows; one that admits nothing shows none, and a
-    re-applied global table loses the backup login's SELECT."""
+    follows kernel.backup_allows(NULL). Here both answer true, so the backup login reads the install's org and its global tables,
+    as before. A body that admits only that org (as an extra migration location would plant) refuses a row of any other org; one
+    that admits nothing shows none, and a re-applied global table loses the backup login's SELECT."""
     cluster, name = db
     assert run_migrate(cluster.url(name, MIGRATE)).returncode == 0
     mine, other = "a" * 24, "b" * 24
+    seed = "INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT %s, 'records', 'r' || i, '{}' FROM generate_series(1, 5) i"
     with connect(cluster, name) as c:
-        for org in (mine, other):
-            c.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT %s, 'records', 'r' || i, '{}' FROM generate_series(1, 5) i", (org,))
+        c.execute(seed, (mine,))
         wrong = c.execute("SELECT p.polrelid::regclass::text, pg_get_expr(p.polqual, p.polrelid) FROM pg_policy p WHERE p.polname = 'backup_read' "
                           "AND pg_get_expr(p.polqual, p.polrelid) <> 'kernel.backup_allows(org_id)'").fetchall()
         assert wrong == []
@@ -649,18 +649,22 @@ def test_the_backup_login_reads_only_what_backup_allows_admits(db):
             c.execute(f"CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE AS $fn$ {body} $fn$")
             c.execute("SELECT kernel.apply_rls(%s::regclass, 'global', %s, %s, '5s', %s)", glob)
 
-    assert backup_sees() == ({mine, other}, True)
+    assert backup_sees() == ({mine}, True)
     with connect(cluster, name, "pipeshub_backup") as b:    # the default body is inlined: no call per row
         plan = "\n".join(r for (r,) in b.execute("EXPLAIN (COSTS OFF) SELECT * FROM graph.nodes"))
         assert "backup_allows" not in plan, plan
     backup_body(f"SELECT p_org = '{mine}'")
+    with connect(cluster, name) as c:       # a row of another org, only to prove the narrowed bodies refuse it
+        c.execute(seed, (other,))
     try:
         assert backup_sees() == ({mine}, False)
         backup_body("SELECT false")
         assert backup_sees() == (set(), False)
     finally:
         backup_body("SELECT true")
-    assert backup_sees() == ({mine, other}, True)
+        with connect(cluster, name) as c:
+            c.execute("DELETE FROM graph.nodes WHERE org_id = %s", (other,))
+    assert backup_sees() == ({mine}, True)
     with connect(cluster, name) as c:
         assert c.execute("SELECT count(*) FROM kernel.rls_violations").fetchone()[0] == 0
         with c.transaction(force_rollback=True):        # the check still pins the policy's text
