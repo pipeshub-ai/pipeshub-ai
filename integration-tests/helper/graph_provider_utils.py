@@ -108,9 +108,9 @@ async def _record_counts(
 ) -> tuple[int, int]:
     """``(total, scoped)`` record counts.
 
-    Total counts every Record node; scoped counts only those with a live ``BELONGS_TO`` →
+    Total counts every live record; scoped counts only those with a live ``BELONGS_TO`` →
     RecordGroup edge. They diverge after a filter narrows: a full sync rewrites those edges
-    but never deletes nodes, so the total alone cannot show a scope change.
+    but may keep the records, so the total alone cannot show a scope change.
     """
     return (
         await graph_provider.count_records(connector_id),
@@ -164,7 +164,7 @@ async def wait_for_sync_completion(
         settle_interval: Seconds between settle polls (default 4)
 
     Returns:
-        Total record-node count once the graph has settled. Callers that need filter-aware
+        Total live-record count once the graph has settled. Callers that need filter-aware
         counts should read ``count_records(..., scoped=True)`` themselves.
 
     Raises:
