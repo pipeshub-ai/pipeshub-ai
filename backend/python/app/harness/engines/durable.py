@@ -49,8 +49,7 @@ from app.harness.assembly.loop import model_name
 from app.harness.assembly.model import admitted, helper_model_scope, metered
 from app.harness.assembly.teardown import close_environment
 from app.harness.assembly.tool_environment import build_tool_environment
-from app.harness.citations import EVENT as CITATIONS_EVENT
-from app.harness.citations import CitationJournal
+from app.harness.citations import CitationJournal, citations_event
 from app.harness.classification import (
     ModelGuard,
     classification_guarded,
@@ -914,7 +913,7 @@ class PipesHubEngineAssembler:
 
         def citations_for(invocation_id: str) -> NewEvent | None:
             delta = citations.delta(invocation_id)
-            return NewEvent(CITATIONS_EVENT, delta, critical=False) if delta is not None else None
+            return citations_event(delta, log=log) if delta is not None else None
 
         binding = attempt_binding(claim)
         cited = JournalCitationSink(env.context.tool_state, citations_for)

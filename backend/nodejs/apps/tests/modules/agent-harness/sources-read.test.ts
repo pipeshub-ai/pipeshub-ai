@@ -65,7 +65,7 @@ describe('sourcesRead: what a durable run read', () => {
           runId: 'r',
           data: { entries: labels.map((l, i) => ({ memoryId: `m${i}`, scope: 'user', kind: 'fact', label: l })), chars: 1, truncated: false },
         }) as Pick<JournalEvent, 'type' | 'runId' | 'data'>;
-      const found = (...labels: unknown[]) => recorded('r', { callId: 'c1', skillLabels: labels.map((l) => ({ memory: 'm', label: l })) });
+      const found = (...labels: unknown[]) => recorded('r', { callId: 'c1', skillLabels: labels.map((l, i) => ({ skill: `memory:m${i}`, label: l })) });
 
       for (const [how, told] of [['given', given], ['looked up', found]] as const) {
         it(`a memory it was ${how} counts with the records it was learned from`, () => {
