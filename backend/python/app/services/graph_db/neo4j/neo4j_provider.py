@@ -8301,6 +8301,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         raise_on_error: bool = False,
         org_id: str | None = None,
+        transaction: str | None = None,
     ) -> dict | None:
         """Get user by user ID; with ``org_id``, only a user of that organisation.
         Memoized for the current chat turn (see `app.utils.turn_memo`): a turn
@@ -8311,7 +8312,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         from app.utils.turn_memo import memo
 
         try:
-            user = await memo(
+            user = await self._get_user_by_user_id(user_id, org_id, transaction) if transaction else await memo(
                 ("user_by_user_id", user_id, org_id), lambda: self._get_user_by_user_id(user_id, org_id)
             )
         except Exception as e:
@@ -8321,7 +8322,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return None
         return copy.deepcopy(user)
 
-    async def _get_user_by_user_id(self, user_id: str, org_id: str | None = None) -> dict | None:
+    async def _get_user_by_user_id(
+        self, user_id: str, org_id: str | None = None, transaction: str | None = None
+    ) -> dict | None:
         scoped = org_id is not None
         org_filter = f"WHERE {cypher_user_in_org('u', '$org_id')}" if scoped else ""
         query = f"""
@@ -8333,6 +8336,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         results = await self.client.execute_query(
             query,
             parameters={"user_id": user_id, **({"org_id": org_id} if scoped else {})},
+            txn_id=transaction,
             plain=True,
         )
         if results:
@@ -8929,6 +8933,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         app_type: str | None = None,
         raise_on_error: bool = False,
         app_ids: list[str] | None = None,
+        transaction: str | None = None,
     ) -> list[dict]:
         """Get all apps for an organization"""
         try:
@@ -8951,6 +8956,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             results = await self.client.execute_query(
                 query,
                 parameters={"org_id": org_id, "app_type": app_type, "app_ids": app_ids},
+                txn_id=transaction,
                 plain=True,
             )
 

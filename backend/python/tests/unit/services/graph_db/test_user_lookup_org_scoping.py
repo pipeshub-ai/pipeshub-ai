@@ -418,6 +418,7 @@ class TestHandlersAndStoresPassTheOrg:
         )
 
         store = object.__new__(GraphTransactionStore)
+        store.txn = "txn-1"
         store.graph_provider = MagicMock(get_user_by_user_id=AsyncMock(return_value=None))
         await store.get_user_by_user_id(USER_ID, org_id=ORG_B)
         assert store.graph_provider.get_user_by_user_id.await_args.kwargs["org_id"] == ORG_B
@@ -456,7 +457,9 @@ class _UsersByOrg:
     def doc(self, org: str) -> dict:
         return {"_key": f"key-{org}", "userId": USER_ID, "orgId": org, "email": f"{org}@test.com"}
 
-    async def __call__(self, user_id: str = "", *, raise_on_error: bool = False, org_id: str | None = None) -> dict | None:
+    async def __call__(
+        self, user_id: str = "", *, raise_on_error: bool = False, org_id: str | None = None, transaction: str | None = None
+    ) -> dict | None:
         self.asked.append(org_id)
         if user_id != USER_ID:
             return None

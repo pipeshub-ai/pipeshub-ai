@@ -827,7 +827,7 @@ class GraphTransactionStore(TransactionStore):
         self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None
     ) -> Optional[User]:
         scope = {} if org_id is None else {"org_id": org_id}
-        return await self.graph_provider.get_user_by_user_id(user_id, raise_on_error=raise_on_error, **scope)
+        return await self.graph_provider.get_user_by_user_id(user_id, raise_on_error=raise_on_error, transaction=self.txn, **scope)
 
     async def delete_record_by_key(self, key: str) -> None:
         self._memo_forget_record(key)
@@ -1397,7 +1397,7 @@ class GraphTransactionStore(TransactionStore):
         return await self.graph_provider.get_record_by_weburl(weburl, org_id, transaction=self.txn)
 
     async def get_org_apps(self, org_id: str) -> list[dict]:
-        return await self.graph_provider.get_org_apps(org_id, active_only=False)
+        return await self.graph_provider.get_org_apps(org_id, active_only=False, transaction=self.txn)
 
     async def get_records_by_weburls(self, weburls: list[str], org_id: str) -> list[dict]:
         return await self.graph_provider.get_records_by_weburls(weburls, org_id, transaction=self.txn)

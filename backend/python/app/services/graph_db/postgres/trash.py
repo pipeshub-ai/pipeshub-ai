@@ -265,7 +265,7 @@ class TrashMixin(PgBase):
             ORDER BY c.ts, c.id""", org, org_id, max_attempts, after_ts, after_key, deleted_before, limit, APP_STATUS_DELETING,
                                 transaction=transaction)
         listed = [r for r in rows if not r["skip"] and not r["held"]]
-        refs = await deleted_record_taxonomy_refs(self, [_doc(r["rec"]) for r in listed], self.logger)
+        refs = await deleted_record_taxonomy_refs(self, [_doc(r["rec"]) for r in listed], self.logger, transaction=transaction)
         records = [await self._trash_purge_row(_doc(r["rec"]), _doc(r["typ"]) if r["typ"] else None, refs.get(_doc(r["rec"])["id"])) for r in listed]
         last = _doc(rows[-1]["rec"]) if len(rows) >= limit else None
         held = [_doc(r["rec"])["id"] for r in rows if r["held"] and not r["skip"]]
@@ -306,7 +306,7 @@ class TrashMixin(PgBase):
             return {"purged": [], "kept": []}
         keys = _uniq(record_ids)
         org = current_org_id()
-        refs = await record_taxonomy_refs(self, keys, self.logger)
+        refs = await record_taxonomy_refs(self, keys, self.logger, transaction=transaction)
 
         async def go(tx: Tx) -> list[dict]:
             await tx.fetch("""/* pipeshub:graph.purge_trashed_records_lock */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[])
