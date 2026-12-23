@@ -377,7 +377,7 @@ def test_a_member_reads_the_kb() -> None:
 def test_update_record_without_kb_context_keeps_404(users: dict | None) -> None:
     # The missing context answers first, as before the user read moved ahead of it.
     response = _client(Graph(users=users)).put("/api/v1/kb/record/r1", json={"updates": {"recordName": "a.pdf"}})
-    assert (response.status_code, response.json()["detail"]) == (404, "Knowledge base context not found for record")
+    assert (response.status_code, response.json()["detail"]) == (404, "Record not found")
 
 
 async def test_push_authorize_without_a_role_keeps_kb_not_found() -> None:

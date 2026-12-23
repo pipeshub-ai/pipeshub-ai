@@ -8,6 +8,7 @@ import { useOnboardingStore } from '../store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { toast } from '@/lib/store/toast-store';
 import type { OnboardingStepId } from '../types';
+import { FormFieldsSkeleton } from '@/app/components/data-display/page-skeletons';
 import {
   StorageConfigFields,
   formFromSaved,
@@ -24,10 +25,13 @@ const ONBOARDING_PROVIDERS = ['local', 's3'] as const;
 
 interface StepStorageProps {
   onSuccess: (nextStep: OnboardingStepId | null) => void;
+  /** Shown in the setup side panel: no wizard heading. */
+  inSettings?: boolean;
 }
 
 export function StepStorage({
   onSuccess,
+  inSettings = false,
 }: StepStorageProps) {
   const { t } = useTranslation();
   const { storage, setStorage, markStepCompleted, unmarkStepCompleted, submitting, setSubmitting, setSubmitStatus } =
@@ -53,7 +57,7 @@ export function StepStorage({
     getStorageConfig()
       .then((config) => {
         setSaved(config);
-        if (config) setForm(formFromSaved(config));
+        if (config && !config.confirmPending) setForm(formFromSaved(config));
       })
       .catch(() => { /* use defaults */ })
       .finally(() => setLoadingConfig(false));
@@ -120,13 +124,10 @@ export function StepStorage({
           borderRadius: 'var(--radius-3)',
           padding: '24px',
           width: 'min(576px, 100%)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
           minHeight: '200px',
         }}
       >
-        <Spinner size="3" />
+        <FormFieldsSkeleton fields={3} />
       </Box>
     );
   }
@@ -144,35 +145,38 @@ export function StepStorage({
         overflow: 'hidden',
       }}
     >
-      {/* Fixed Sub-header */}
-      <Box
-        style={{
-          flexShrink: 0,
-          padding: '12px 16px 12px',
-          borderBottom: '1px solid var(--gray-4)',
-        }}
-      >
-        <Text
-          as="div"
-          size="1"
-          style={{ color: 'var(--gray-11)', marginBottom: '4px', letterSpacing: '0.02em' }}
+      {/* Fixed Sub-header: the wizard's, not the settings page's */}
+      {!inSettings && (
+        <Box
+          style={{
+            flexShrink: 0,
+            padding: '12px 16px 12px',
+            borderBottom: '1px solid var(--gray-4)',
+          }}
         >
-          {t('onboarding.systemConfig')}
-        </Text>
-        <Text
-          as="div"
-          size="4"
-          weight="bold"
-          style={{ color: 'var(--gray-12)' }}
-        >
-          {t('onboarding.stepHeading', { name: t('onboarding.stepStorage.stepName') })}
-        </Text>
-      </Box>
+          <Text
+            as="div"
+            size="1"
+            style={{ color: 'var(--gray-11)', marginBottom: '4px', letterSpacing: '0.02em' }}
+          >
+            {t('onboarding.systemConfig')}
+          </Text>
+          <Text
+            as="div"
+            size="4"
+            weight="bold"
+            style={{ color: 'var(--gray-12)' }}
+          >
+            {t('onboarding.stepHeading', { name: t('onboarding.stepStorage.stepName') })}
+          </Text>
+        </Box>
+      )}
 
       {/* Scrollable fields */}
       <Box style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '24px' }}>
         <Flex direction="column" gap="6">
-        <InfoBanner message={t('onboarding.stepStorage.infoBanner')} />
+        {/* The wizard's banner says storage can be skipped; here it cannot. */}
+        {!inSettings && <InfoBanner message={t('onboarding.stepStorage.infoBanner')} />}
 
         {reloadFailed && (
           <Text size="2" role="alert" style={{ color: 'var(--red-11)' }}>
@@ -202,14 +206,8 @@ export function StepStorage({
         <Button
           onClick={handleSubmit}
           disabled={submitting || !isFormValid}
-          style={{
-            width: '100%',
-            backgroundColor: submitting || !isFormValid ? 'var(--gray-4)' : 'var(--accent-9)',
-            color: submitting || !isFormValid ? 'var(--gray-11)' : 'white',
-            cursor: submitting || !isFormValid ? 'not-allowed' : 'pointer',
-            height: '40px',
-            opacity: 1,
-          }}
+          size="3"
+          style={{ width: '100%' }}
         >
           {submitting ? (
             <Flex align="center" gap="2">

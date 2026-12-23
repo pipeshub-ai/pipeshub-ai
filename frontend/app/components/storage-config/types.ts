@@ -31,6 +31,8 @@ export interface StorageConfigResponse {
   s3Region?: string;
   s3BucketName?: string;
   useIamRole?: boolean;
+  /** Nobody has chosen the storage yet: `storageType` is only the boot default. */
+  confirmPending?: boolean;
   accountName?: string;
   accountKey?: string;
   azureBlobConnectionString?: string;
@@ -60,4 +62,6 @@ export interface SavedStorage {
   hasAccountKey: boolean;
   /** Saved as an Azure connection string, which this form cannot edit: it asks for the account fields instead. */
   usesAzureConnectionString: boolean;
+  /** Nobody has chosen the storage yet: the stored `local` is the boot default, not a choice. */
+  confirmPending?: boolean;
 }

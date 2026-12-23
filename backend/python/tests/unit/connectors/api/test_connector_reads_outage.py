@@ -17,7 +17,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import (
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from app.config.redaction import REDACTED_PLACEHOLDER
 from app.connectors.api import connector_resolvers
 from app.connectors.api import router as routes
@@ -54,6 +57,10 @@ INSTANCE = {"_key": CID, "id": CID, "type": "GOOGLE_DRIVE", "scope": "team", "cr
 LEGACY = {k: v for k, v in INSTANCE.items() if k != "orgId"}
 NOTION = {"_key": CID, "id": CID, "type": ua.NOTION_CONNECTOR_TYPE, "scope": "team", "orgId": "o1", "name": "N"}
 EMPTY_FORM = {"auth": {}, "sync": {}, "filters": {}}
+
+
+# A settings store that cannot be reached is a 503 that says so (and Retry-After), not a generic database message.
+CONFIG_STORE_DOWN = ConfigStoreUnavailable("", read=True).detail
 
 
 class FakeGraph:
@@ -106,7 +113,9 @@ async def _outcome(awaitable: Any) -> tuple[int, Any, dict]:  # noqa: ANN401
 
 def _assert_503(got: tuple[int, Any, dict]) -> None:
     status, detail, headers = got
-    assert (status, detail, headers.get("Retry-After")) == (503, DATABASE_UNREACHABLE, "5"), f"answered {status} {detail!r}"
+    # The graph store's outage, or the settings store's, each named as itself.
+    assert status == 503 and detail in (DATABASE_UNREACHABLE, CONFIG_STORE_DOWN), f"answered {status} {detail!r}"
+    assert headers.get("Retry-After") == "5"
 
 
 @pytest.fixture
@@ -427,7 +436,7 @@ WRONG_PASSWORD = ConnectionCheckResult(success=False, message="password authenti
 
 @pytest.fixture
 async def pg_config(config: ConfigurationService) -> ConfigurationService:
-    await config.set_config(CONFIG_PATH, PG_SAVED)
+    assert await config.update_config(CONFIG_PATH, lambda _current: PG_SAVED)
     return config
 
 

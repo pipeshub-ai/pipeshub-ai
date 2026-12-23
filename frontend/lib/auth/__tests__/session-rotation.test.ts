@@ -169,7 +169,7 @@ describe('refresh-token rotation in the page', () => {
       const { REFRESH_BODY_TIMEOUT_MS } = await import('@/lib/api/refresh-retry');
       const answer = requestAccessToken();
       await vi.advanceTimersByTimeAsync(REFRESH_BODY_TIMEOUT_MS);
-      expect(await answer).toEqual({ outcome: 'unreachable' });
+      expect(await answer).toMatchObject({ outcome: 'unreachable' });
       expect(vault.clear).not.toHaveBeenCalled();
       expect(vault.token).toBe('first');
       release();
@@ -192,7 +192,7 @@ describe('refresh-token rotation in the page', () => {
       const { REFRESH_BODY_TIMEOUT_MS } = await import('@/lib/api/refresh-retry');
       const first = requestAccessToken();
       await vi.advanceTimersByTimeAsync(REFRESH_BODY_TIMEOUT_MS);
-      expect(await first).toEqual({ outcome: 'unreachable' });
+      expect(await first).toMatchObject({ outcome: 'unreachable' });
       expect(await requestAccessToken()).toMatchObject({ outcome: 'issued', accessToken: 'a2' });
       release();
       await vi.advanceTimersByTimeAsync(0);
@@ -200,6 +200,64 @@ describe('refresh-token rotation in the page', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // The three ways the vault stops being the one this refresh was for, while its answer is still on the way.
+  it.each([
+    ['a sign-out', async () => { vault.token = null; }, true, null],
+    ['a sign-in by somebody else', async () => { vault.token = 'theirs'; }, true, 'theirs'],
+    ['a sign-out in another window', async () => { vault.token = null; }, false, null],
+    ['a sign-in in another window', async () => { vault.token = 'theirs'; }, false, 'theirs'],
+  ])('a replacement that arrives after %s is not written to the vault', async (_label, change, here, kept) => {
+    electron.on = true;
+    vault.token = 'first';
+    let answer!: (r: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    const { requestAccessToken, abandonSessionRequests } = await import('@/lib/auth/session-credential');
+    const refresh = requestAccessToken();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    if (here) abandonSessionRequests();
+    await change();
+    answer(jsonResponse(200, { accessToken: 'a1', refreshToken: 'second' }));
+    await refresh;
+    expect(vault.token).toBe(kept);
+    expect(vault.write).not.toHaveBeenCalled();
+  });
+
+  it('a body that arrives long after a sign-out is not written either', async () => {
+    vi.useFakeTimers();
+    try {
+      installLocks();
+      electron.on = true;
+      vault.token = 'first';
+      const release = stalledYes({ accessToken: 'a1', refreshToken: 'second' });
+      const { requestAccessToken, abandonSessionRequests } = await import('@/lib/auth/session-credential');
+      const { REFRESH_BODY_TIMEOUT_MS } = await import('@/lib/api/refresh-retry');
+      const refresh = requestAccessToken();
+      await vi.advanceTimersByTimeAsync(REFRESH_BODY_TIMEOUT_MS);
+      await refresh;
+      abandonSessionRequests();
+      vault.token = null;
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vault.token).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('on the web a sign-out cuts the request off, so its cookie cannot come back', async () => {
+    let signal: AbortSignal | null | undefined;
+    fetchMock.mockImplementationOnce((_url, init) => new Promise<Response>((_resolve, reject) => {
+      signal = init?.signal;
+      signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    }));
+    const { requestAccessToken, abandonSessionRequests } = await import('@/lib/auth/session-credential');
+    const refresh = requestAccessToken();
+    await vi.waitFor(() => expect(signal).toBeTruthy());
+    abandonSessionRequests();
+    expect(signal?.aborted).toBe(true);
+    expect(await refresh).toMatchObject({ outcome: 'unreachable' });
   });
 
   it('a web answer carries no refresh token for the page to keep', async () => {

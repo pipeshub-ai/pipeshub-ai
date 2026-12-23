@@ -7,7 +7,7 @@
  */
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { EncryptionService } from '../../../src/libs/encryptor/encryptor';
+import { configCipher } from '../../../src/libs/secrets/configCipher';
 import * as cmConfig from '../../../src/modules/configuration_manager/config/config';
 import { StoredAiModePolicy } from '../../../src/modules/agent-harness/adapters/configuration/platform-pin-sources';
 import { singleStoreOrgSettings } from '../../../src/modules/agent-harness/adapters/configuration/single-store-org-settings';
@@ -131,12 +131,17 @@ describe('AI mode in the pin and the live layer', () => {
   describe('StoredAiModePolicy: the AI models document as stored', () => {
     beforeEach(() => {
       sinon.stub(cmConfig, 'loadConfigurationManagerConfig').returns({ algorithm: 'aes-256-gcm', secretKey: 'a'.repeat(64) } as never);
-      sinon.stub(EncryptionService, 'getInstance').returns({ decrypt: (value: string) => value } as never);
     });
     afterEach(() => sinon.restore());
 
+    // Stored as the settings page writes it: encrypted. Plain JSON under this key reads as unreadable, never as settings.
     const source = (stored: unknown, floor: 'cpu' | null = null) =>
-      new StoredAiModePolicy(singleStoreOrgSettings({ get: async () => (stored === null ? null : JSON.stringify(stored)) } as never), () => floor);
+      new StoredAiModePolicy(
+        singleStoreOrgSettings({
+          get: async () => (stored === null ? null : configCipher().encrypt(JSON.stringify(stored))),
+        } as never),
+        () => floor,
+      );
 
     it('reads the stored mode, the floor, or nothing', async () => {
       expect(await source({ llm: [], aiMode: { mode: 'cpu' } }).read(ORG)).to.deep.equal(LOCAL);

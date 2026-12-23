@@ -43,6 +43,7 @@ export async function getStorageConfig(): Promise<SavedStorage | null> {
       hasSecret(legacy.s3SecretAccessKey ?? legacy.secretAccessKey),
     hasAccountKey: hasSecret(legacy.accountKey),
     usesAzureConnectionString: legacy.azureBlobConnectionString === CONFIG_SECRET_PLACEHOLDER,
+    confirmPending: legacy.confirmPending === true,
   };
 }
 

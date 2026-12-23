@@ -32,7 +32,7 @@ export function Line({
   );
 }
 
-function Status({ label, children }: { label?: string; children: React.ReactNode }) {
+export function Status({ label, children }: { label?: string; children: React.ReactNode }) {
   return (
     <Box role="status" aria-busy="true" aria-label={label} style={{ position: 'relative' }}>
       <SrLabel label={label} />
@@ -395,7 +395,7 @@ export function FormRow({
   );
 }
 
-const Switch = ({ delay = 0 }: { delay?: number }) => (
+export const SwitchBar = ({ delay = 0 }: { delay?: number }) => (
   <Flex justify="end" style={{ width: '100%' }}>
     <ShimmerBar width={28} height={16} radius="999px" delay={delay} />
   </Flex>
@@ -425,9 +425,9 @@ export function GeneralSkeleton({ label }: { label?: string }) {
           ))}
         </FormSection>
         <FormSection titleW={190}>
-          <FormRow nameW="30%" descW="56%" descLines={2} control={<Switch />} />
-          <FormRow nameW="26%" descW="48%" descLines={2} control={<Switch delay={60} />} index={1} />
-          <FormRow nameW="28%" descW="40%" control={<Switch delay={120} />} index={2} />
+          <FormRow nameW="30%" descW="56%" descLines={2} control={<SwitchBar />} />
+          <FormRow nameW="26%" descW="48%" descLines={2} control={<SwitchBar delay={60} />} index={1} />
+          <FormRow nameW="28%" descW="40%" control={<SwitchBar delay={120} />} index={2} />
         </FormSection>
       </SettingsPageContainer>
     </Status>
@@ -485,7 +485,7 @@ export function LabsSkeleton({ label }: { label?: string }) {
               nameW={['26%', '22%', '18%', '20%', '30%', '16%', '18%', '24%'][i]}
               descW={['58%', '70%', '62%', '50%', '78%', '66%', '60%', '72%'][i]}
               descLines={[2, 1, 2, 1, 1, 1, 1, 1][i]}
-              control={<Switch delay={i * 60} />}
+              control={<SwitchBar delay={i * 60} />}
             />
           ))}
           <ShimmerBar width="100%" height={66} radius="var(--radius-1)" delay={500} />
@@ -519,8 +519,8 @@ export function McpAccessSkeleton({ label }: { label?: string }) {
           </Box>
         </FormSection>
         <FormSection header={false}>
-          <FormRow nameW="22%" descW="58%" descLines={2} control={<Switch />} />
-          <FormRow nameW="18%" descW="62%" control={<Switch delay={60} />} index={1} />
+          <FormRow nameW="22%" descW="58%" descLines={2} control={<SwitchBar />} />
+          <FormRow nameW="18%" descW="62%" control={<SwitchBar delay={60} />} index={1} />
         </FormSection>
         <Box style={{ marginTop: -4 }}>
           <Line w={200} lh={24} />

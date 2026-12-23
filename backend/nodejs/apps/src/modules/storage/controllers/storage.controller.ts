@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createIfAbsent } from '../../../libs/secrets/migrationFlag';
 import { isActiveContentType } from '../../../libs/utils/untrusted-content.utils';
 import { Mutex } from 'async-mutex';
 import { inject, injectable } from 'inversify';
@@ -30,7 +31,6 @@ import {
 import { Logger } from '../../../libs/services/logger.service';
 import { isClientSafeError } from '../../../libs/errors/reader-friendly';
 import { releaseOnClientClose } from '../../../libs/utils/release-on-close';
-import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 import { ConfigurationManagerServiceCommand } from '../../../libs/commands/configuration_manager/cm.service.command';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { StorageServiceAdapter } from '../adapter/base-storage.adapter';
@@ -67,6 +67,7 @@ import {
   extractUserId,
   requireId,
   isHexId,
+  downloadBaseName,
   getBaseUrl,
   getDocumentInfo,
   getFullDocumentPath,
@@ -75,6 +76,7 @@ import {
   hasExtension,
   isValidStorageVendor,
   normalizeExtension,
+  savedStorageType,
   serveFileFromLocalStorage,
   storageUnavailable,
   writeToStorage,
@@ -367,11 +369,12 @@ export class StorageController {
     defaultValue: string,
   ) {
     const value = await keyValueStoreService.get<string>(key);
-    if (!value) {
-      await keyValueStoreService.set(key, defaultValue);
+    if (value) return value;
+    // Created only if nobody stored a value since the read; otherwise the stored one is the answer.
+    if (await createIfAbsent(keyValueStoreService, key, defaultValue)) {
       return defaultValue;
     }
-    return value;
+    return (await keyValueStoreService.get<string>(key)) ?? defaultValue;
   }
 
   async watchStorageType(keyValueStoreService: KeyValueStoreService) {
@@ -438,10 +441,7 @@ export class StorageController {
   protected async readConfiguredStorageType(
     _req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
   ): Promise<string | undefined> {
-    const storageConfig =
-      (await this.keyValueStoreService.get<string>(storageEtcdPaths)) || '{}';
-    const { storageType } = parseKvObject(storageConfig);
-    return storageType ?? undefined;
+    return savedStorageType(this.keyValueStoreService);
   }
 
   /** A missing or empty saved type is local, as in StorageService.initialize. */
@@ -2927,13 +2927,27 @@ export class StorageController {
 
       // A stored document may lack an extension, whatever the schema type says.
       const stored: { extension?: string } = document;
+      // A named request is always an attachment: a name with nothing usable left falls back to the document's.
+      const fileName =
+        typeof req.query.fileName === 'string'
+          ? (downloadBaseName(req.query.fileName, stored.extension) ??
+            document.documentName)
+          : undefined;
+      if (
+        fileName !== undefined &&
+        document.storageVendor !== StorageVendor.Local
+      ) {
+        // A named link goes to a browser: a missing object is our 404, not the bucket's error page.
+        await this.assertObjectPresent(adapter, document);
+      }
       const signedUrlResult = await adapter.getSignedUrl(
         document,
         resolvedVersion,
         // An active type (HTML, SVG) through a signed URL is a download, never a page (SEC-FS-04).
-        isActiveContentType(getMimeType(stored.extension ?? ''))
-          ? document.documentName
-          : undefined,
+        fileName ??
+          (isActiveContentType(getMimeType(stored.extension ?? ''))
+            ? document.documentName
+            : undefined),
         Math.min(
           expirationTimeInSeconds ? Number(expirationTimeInSeconds) : 3600,
           MAX_SIGNED_URL_TTL_SECONDS,
@@ -2945,18 +2959,39 @@ export class StorageController {
         const ifMatch =
           typeof req.query.ifMatch === 'string' ? req.query.ifMatch : undefined;
         const range = req.headers.range;
+        const ifRange = req.headers['if-range'];
         serveFileFromLocalStorage(
           document,
           res,
           resolvedVersion,
           ifMatch,
           typeof range === 'string' ? range : undefined,
+          typeof ifRange === 'string' ? ifRange : undefined,
+          fileName,
         );
       } else {
         res.status(200).json({ signedUrl: signedUrlResult.data });
       }
     } catch (error) {
       next(error);
+    }
+  }
+
+  private async assertObjectPresent(
+    adapter: StorageServiceAdapter,
+    document: Document,
+  ): Promise<void> {
+    let present: boolean;
+    try {
+      present = await adapter.objectExists(document);
+    } catch (error) {
+      throw storageUnavailable(
+        'Could not check that the file is in storage; try the download again',
+        error,
+      );
+    }
+    if (!present) {
+      throw new NotFoundError('The file is no longer in storage');
     }
   }
 

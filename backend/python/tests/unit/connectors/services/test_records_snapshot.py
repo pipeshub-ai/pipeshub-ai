@@ -26,6 +26,7 @@ class FakeGraph:
         self.reads: list[tuple] = []
         self.contexts: list[tuple] = []
         self.failing: set[str] = set()
+        self.entities_asked: list[bool] = []
         # app id -> fields of its document beyond id and type; an app not listed is active with no sync yet
         self.app_docs: dict[str, dict] = {}
 
@@ -52,8 +53,9 @@ class FakeGraph:
         ]
         return [app for app in apps if app["isActive"] or not active_only]
 
-    async def get_connector_stats(self, org_id: str, connector_id: str) -> dict:
+    async def get_connector_stats(self, org_id: str, connector_id: str, *, include_entities: bool = True) -> dict:
         self._seen("stats", org_id, connector_id)
+        self.entities_asked.append(include_entities)
         if connector_id in self.failing:
             return {"success": False, "message": "no", "data": None}
         counts = self.orgs[org_id][connector_id][1]
@@ -116,6 +118,15 @@ async def test_announces_every_connector_of_the_org_by_type_and_status_and_count
         ("DRIVE", "COMPLETED"): 1, ("SLACK", "FAILED"): 2, ("SLACK", "COMPLETED"): 3,
     }
     assert "off" not in [read[2] for read in graph.reads if read[0] == "stats"]
+
+
+@pytest.mark.asyncio
+async def test_the_count_does_not_ask_for_the_entities_state_it_never_announces() -> None:
+    graph = FakeGraph({"o1": {"a1": ("DRIVE", {"COMPLETED": 5}), "a2": ("KB", {"QUEUED": 1})}})
+    with event_calls(EVENT):
+        await _snapshot(graph).tick()
+
+    assert graph.entities_asked == [False, False]
 
 
 @pytest.mark.asyncio

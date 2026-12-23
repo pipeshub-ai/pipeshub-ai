@@ -20,6 +20,7 @@ const { useAuthStore } = await import('@/lib/store/auth-store');
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
 const { CONFIG_SECRET_PLACEHOLDER } = await import('@/lib/constants/config-secret-placeholder');
 const { StepStorage } = await import('../step-storage');
+const { useOnboardingStore } = await import('../../store');
 
 const URL = '/api/v1/configurationManager/storageConfig';
 const WITH_PAIR = {
@@ -82,5 +83,19 @@ describe('storage step: after a save', () => {
     await waitFor(() =>
       expect((screen.getByRole('button', { name: i18n.t('onboarding.save') }) as HTMLButtonElement).disabled).toBe(true),
     );
+  });
+});
+
+describe('storage step: storage nobody has chosen yet', () => {
+  it('keeps the provider picked in the wizard over the boot default', async () => {
+    useOnboardingStore.getState().setStorage({ providerType: 's3' });
+    fakeApi({ [`GET ${URL}`]: { status: 200, data: { storageType: 'local', confirmPending: true } } });
+    render(
+      <Theme>
+        <StepStorage onSuccess={vi.fn()} />
+      </Theme>,
+    );
+
+    expect(await screen.findByText(i18n.t('onboarding.stepStorage.bucketLabel'))).toBeTruthy();
   });
 });

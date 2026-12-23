@@ -128,3 +128,45 @@ describe('@ in the composer', () => {
     expect(screen.queryByRole('button', { name: 'Remove Q3 Report' })).toBeNull();
   });
 });
+
+describe('@ in a project chat', () => {
+  function ProjectComposer() {
+    const [value, setValue] = useState('');
+    const [mentions, setMentions] = useState<MentionNode[]>([]);
+    return (
+      <Theme>
+        <MentionComposerField
+          value={value}
+          mentions={mentions}
+          onChange={setValue}
+          onMentionsChange={setMentions}
+          mentionsOff={false}
+          context={{ surface: 'chat', onlyUnder: [{ id: 'proj-src', name: 'Project space', nodeType: 'app', connector: 'KB' }], projectFiles: 'proj-files' }}
+          aria-label="composer"
+        />
+      </Theme>
+    );
+  }
+
+  it("hands the project's sources to the menu: a bare @ lists them and the project files, never the whole hub", async () => {
+    api.listCollectionsForChat.mockResolvedValue({
+      knowledgeBases: [{ id: 'hub-only', name: 'Hub only', nodeType: 'app', hasChildren: true, origin: 'CONNECTOR', connector: 'Slack' }],
+      nextCursor: null,
+    });
+    api.getNodeChildren.mockImplementation((_type: string, id: string, params: { include?: string }) =>
+      Promise.resolve(
+        params?.include === 'breadcrumbs'
+          ? { items: [], pagination: { nextCursor: null }, breadcrumbs: [{ id, name: 'Project space', nodeType: 'app' }] }
+          : { items: id === 'proj-files' ? [{ id: 'brief', name: 'brief.pdf', nodeType: 'record', hasChildren: false }] : [], pagination: { nextCursor: null } }
+      )
+    );
+    render(<ProjectComposer />);
+    type(screen.getByLabelText('composer') as HTMLTextAreaElement, '@');
+    await screen.findByText('brief.pdf', undefined, WAIT);
+    await screen.findByText('Project space', undefined, WAIT);
+    expect(api.getNodeChildren).toHaveBeenCalledWith('app', 'proj-src', expect.objectContaining({ include: 'breadcrumbs' }));
+    expect(screen.queryByText('Hub only')).toBeNull();
+    expect(screen.queryByText('Browse all sources')).toBeNull();
+    expect(api.listCollectionsForChat).not.toHaveBeenCalled();
+  });
+});
