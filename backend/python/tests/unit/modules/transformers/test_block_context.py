@@ -368,3 +368,65 @@ async def test_twin_copies_of_a_structured_file_embed_the_same_text(kind: str) -
     assert first == alone
     words = {w.casefold() for w in re.findall(r"\w+", secret)}
     assert not words & {w.casefold() for text in first for w in re.findall(r"\w+", text)}, first
+
+
+@pytest.mark.asyncio
+async def test_the_pdf_reader_levels_its_headings_when_it_builds_blocks() -> None:
+    """Through ``create_blocks`` itself, not only the helper: a larger heading sits above a smaller one."""
+    from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
+        LayoutRegion,
+        LayoutRegionType,
+        ParsedPageData,
+        PDFPlumberOpenCVProcessor,
+    )
+
+    def text(y: int, value: str, size: float) -> LayoutRegion:
+        return LayoutRegion(type=LayoutRegionType.TEXT, bbox=(0, y, 300, y + 20), text=value, font_size=size)
+
+    regions = [text(0, "1 Dosing", 18.0), text(40, "1.2 Key parameters", 14.0),
+               *(text(80 + 30 * i, f"Body line {i} of the dosing section.", 10.0) for i in range(5))]
+    page = ParsedPageData(page_number=1, width=612.0, height=792.0, regions=regions)
+    container = await PDFPlumberOpenCVProcessor(logger=MagicMock(), config=MagicMock()).create_blocks([page])
+    levels = {b.data: b.heading_level for b in container.blocks if b.sub_type == BlockSubType.HEADING}
+    assert levels == {"1 Dosing": 1, "1.2 Key parameters": 2}
+
+
+def test_a_document_title_stays_above_its_sections() -> None:
+    """A Docling title is level 0: the first section header must not pop it off the path."""
+    blocks = [Block(index=0, type=BlockType.TEXT, format=DataFormat.TXT, data="Study report SAL-157", heading_level=0),
+              Block(index=1, type=BlockType.TEXT, format=DataFormat.TXT, data="Dosing", heading_level=1),
+              Block(index=2, type=BlockType.TEXT, format=DataFormat.TXT, data="Washout: 16 weeks.")]
+    assert block_contexts(None, blocks, [])[0][2] == "Study report SAL-157 > Dosing"
+
+
+def test_the_level_on_the_block_wins_over_a_heading_mark() -> None:
+    blocks = [_md(0, "# Chapter 1"), Block(index=1, type=BlockType.TEXT, format=DataFormat.MARKDOWN, data="# Key parameters",
+                                           heading_level=2), _md(2, "Washout: 16 weeks.")]
+    assert block_contexts(None, blocks, [])[0][2] == "Chapter 1 > Key parameters"
+
+
+@pytest.mark.parametrize("source", ["sheet group", "table data"])
+def test_a_row_finds_its_sheet_from_either_source(source: str) -> None:
+    sheet = BlockGroup(index=0, name="Spares", type=GroupType.SHEET)
+    data = {"column_headers": ["Part", "Bin"]} | ({"sheet_name": "Spares"} if source == "table data" else {})
+    table = BlockGroup(index=1, type=GroupType.TABLE, parent_index=0 if source == "sheet group" else None, data=data)
+    row = Block(index=0, type=BlockType.TABLE_ROW, parent_index=1, data={"row_natural_language_text": "Part: Axle, Bin: C-2"})
+    groups = [sheet, table] if source == "sheet group" else [table]
+    assert block_contexts(None, [row], groups)[0][0] == "Spares"
+
+
+@pytest.mark.asyncio
+async def test_a_code_snippet_in_a_shared_document_is_not_headed_by_the_record() -> None:
+    """A snippet with no named group above it was led by the record's name and path, in its stored text."""
+    secret = "Confidential reorg plan Lisbon"
+
+    def record(name: str) -> MagicMock:
+        snippet = Block(index=0, type=BlockType.TEXT, sub_type=BlockSubType.CODE, format=DataFormat.CODE,
+                        data="def washout_weeks():\n    return 16\n")
+        return MagicMock(id="rec", record_name=name, external_record_id=f"/{name}", md5_hash="5d41402a",
+                         semantic_metadata=None, block_containers=BlocksContainer(blocks=[snippet], block_groups=[]))
+
+    first, alone = await _embedded_texts(record(f"{secret}.md")), await _embedded_texts(record("zz weekly notes.md"))
+    assert first == alone
+    words = {w.casefold() for w in re.findall(r"\w+", secret)}
+    assert not words & {w.casefold() for text in first for w in re.findall(r"\w+", text)}, first

@@ -4930,9 +4930,10 @@ class VectorStore(Transformer):
                     code_text = [b for b in text_blocks if _is_code_text(b)]
                     # A partial update passes only the changed groups; the heading may come from one left out.
                     all_groups = getattr(getattr(record, "block_containers", None), "block_groups", None)
+                    # The fallback heading names the record only when no copy can share these points.
                     headings = code_text_headings(
                         code_text, all_groups if isinstance(all_groups, list) else block_groups,
-                        _record_context_line(record),
+                        _record_context_line(record) if _own_record_name(record) is not None else "",
                     ) if code_text else {}
                     packed: Counter = Counter()
                     with stage("chunk", detail=f"{len(text_blocks)} text blocks"):
