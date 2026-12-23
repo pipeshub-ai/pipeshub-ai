@@ -392,7 +392,7 @@ consumer's or the boot job's OrgContext. So every line of a run, the connector's
 | Event | Level | Fields |
 | --- | --- | --- |
 | `sync_run.start` | INFO | `sync_type` (`full`, `incremental`) |
-| `sync_run.end` | INFO; WARNING for `partial` or a lost lease; a failure at its class's level | `sync_type`, `duration_ms`, `outcome`, `reason`, `full_sync_cut_short=true` when the next sync runs in full, the run's counts and `backoff_wait_ms` (below); on failure the `log_failure` fields |
+| `sync_run.end` | INFO; WARNING for `partial`, for `parts_failed` or a lost lease; a failure at its class's level, except an incomplete sync (below) | `sync_type`, `duration_ms`, `outcome`, `reason`, `full_sync_cut_short=true` when the next sync runs in full, the run's counts and `backoff_wait_ms` (below); on failure the `log_failure` fields |
 | `sync_run.refused` | INFO | `reason` (the admission) |
 | `sync_run.superseded` | WARNING | `outcome=failure`: the run's heartbeat found the connector no longer its own (another run started, or another process marked this one failed after it showed no progress for the stale window). The run stops and writes no status |
 | `sync_run.start_failed` | the failure's level | the `log_failure` fields |
@@ -407,6 +407,14 @@ A run that went on past parts of the source it could not read fails with the cla
 when the call site passes it, and is `unavailable` when the call site says the source's answer failed or came back cut),
 or `internal` once a part failed in our own code or was given a reason with neither. Only
 `internal` is an ERROR. SharePoint's `SyncHealth` does this.
+The line for one skipped part (a folder, a user, an item) is written with `log_skipped_part` (`log_skipped_failure` for an event line): a WARNING, or an ERROR with
+its stack when the cause is a bug in our own code. The run's `sync_run.end` counts them in `parts_failed`, and is a WARNING
+when there are any, so a connector that skips the same part on every run shows it there.
+A connector's own "incomplete" error (a type whose name contains `Incomplete`, such as `IncompleteSyncError`), when it
+did not stamp a class and its class would otherwise be an ERROR, is a WARNING until the third failed run in a row
+(`MAIL_AFTER_FAILED_SYNCS`, when the owner is mailed), then an ERROR. If the count cannot be read, it is an ERROR. One
+whose class is already below ERROR (an unstamped timeout, say) keeps that level however many runs fail. `task.failed`
+for the same exception is DEBUG at either level.
 
 Counts on `sync_run.end`, each left out when 0. Unlike `agent_turn.end`, which prints its zero counts, a sync line stays
 short: a count that is absent is 0.
@@ -565,7 +573,7 @@ or the one minted for an envelope without one), binds its org and notes `record_
 
 | Event | Level | Fields |
 | --- | --- | --- |
-| `index.end` | see below | `outcome` (`success`, `skipped`, `failure`), `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `attempt`, `tier`, `duration_ms`, `record_id`, `event_type`; timings `wait_slot_ms`, `held_ms`, `pre_parse_ms`, `parse_wait_ms`, `parse_ms`, `post_parse_ms`, `stages` (busy time per step, largest first, steps under 50 ms left out), `slow_steps`, graph totals (when the record made a graph call) `graph_calls`, `graph_ms`, `graph_server_ms`, `graph_pool_ms`, `graph_loop_late_ms`, `graph_client_ms`, `record_reads` (milliseconds to 0.01; `GRAPH_CALL_METRICS=off` omits them); what was learned on the way: `extension`, `mime_type` (as the file-type registry knows them, else `unknown`: never the text of a name or a MIME parameter), `size_bytes`, `blocks`, `chunks`, `failed_batches`, `page` (an OCR page), `block_group` (the block group a failure was in), `duplicate_of` (the shared virtual record id; absent while the twin is still being indexed), `timeout_s`, `phase` (`enrichment`, `after_indexing_complete`), `code` (a hand-back's type), `late_seconds` (Redis: the message's age when it ran past the envelope's signature age because it had only waited in the stream, see `docs/org-context.md`), `pool` (the slot a parse-slot wait ran out on), and for a stage job `stage`, `job`, `stage_outcome` (`completed`, `retry`, `paused`, `failed`), `stage_attempt` and, for a superseded run, `owner_attempt` (the attempt that owns the state now), and for a state a newer release owns, `foreign_status` (the status it wrote); for an exception, the `log_failure` fields and `cause_type` |
+| `index.end` | see below | `outcome` (`success`, `skipped`, `failure`), `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `attempt`, `tier`, `duration_ms`, `record_id`, `event_type`; timings `wait_slot_ms`, `held_ms`, `pre_parse_ms`, `parse_wait_ms`, `parse_ms`, `post_parse_ms`, `stages` (busy time per step, largest first, steps under 50 ms left out), `slow_steps`, graph totals (when the record made a graph call) `graph_calls`, `graph_ms`, `graph_server_ms`, `graph_pool_ms`, `graph_loop_late_ms`, `graph_client_ms`, `record_reads` (milliseconds to 0.01; `GRAPH_CALL_METRICS=off` omits them); what was learned on the way: `extension`, `mime_type` (as the file-type registry knows them, else `unknown`: never the text of a name or a MIME parameter), `size_bytes`, `blocks`, `chunks`, `failed_batches`, `page` (an OCR page), `block_group` (the block group a failure was in), `duplicate_of` (the shared virtual record id; absent while the twin is still being indexed), `timeout_s`, `phase` (`enrichment`, `after_indexing_complete`), `code` (a hand-back's type), `late_seconds` (the message's age when it ran past the envelope's signature age: it had only waited in the broker, was opened in time before, or shadow mode let it run, see `docs/org-context.md`), `pool` (the slot a parse-slot wait ran out on), and for a stage job `stage`, `job`, `stage_outcome` (`completed`, `retry`, `paused`, `failed`), `stage_attempt` and, for a superseded run, `owner_attempt` (the attempt that owns the state now), and for a state a newer release owns, `foreign_status` (the status it wrote); for an exception, the `log_failure` fields and `cause_type` |
 
 Levels and outcome:
 - `ack`: `success`, or `skipped` when the handler noted a skip (`reason`: `duplicate`, `already_indexed`, `replayed` (an exact
@@ -661,6 +669,7 @@ Other lines on the path, each once:
 | `index.task_failed` | per class | a processing task ended with an exception nobody handled; DEBUG for one already written (by `index.end`, `index.requeue_failed` or `index.commit_failed`) |
 | `stage.abandon_failed` | WARNING | a dead-lettered stage job could not be marked FAILED (no text when it quotes content) |
 | `stage.follow_up_failed` | WARNING | a failed stage's follow-up hook (releasing queued copies) could not run |
+| `stage.force_answer_failed` | WARNING | a forced stage run ended, but the note that its request is answered could not be written: another copy of its job may run the stage again |
 | `stage.run_failed` | WARNING | a stage failed after another worker took its job over (`reason=superseded`): the failure's only trace |
 
 On Redis and Kafka, deliveries that end before the timeline opens write no `index.end`: an unparseable message (a WARNING, the
@@ -1587,7 +1596,12 @@ carry it.
   check's `capability` and `passed`; a passed check is DEBUG, and a failed one WARNING (the admin's settings) with `status` and
   `code` when the failure has them (the vendor's for an S3 call, the HTTP status for the signed GET), never its text. A save
   the check refuses is answered 400 by `createStorageConfig` itself, its message quoting the vendor for the admin's dialog,
-  so it has no `http.request.error` line; the access line is `bad_request`.
+  so it has no `http.request.error` line; the access line is `bad_request`. When the save kept a stored key pair, the
+  message names the failed capabilities only, never the vendor's text.
+- The Azure Blob settings check (`checkAzureBlobAccess`, run when an admin saves Azure Blob settings) writes one WARNING
+  `Azure Blob Storage settings check failed` with `outcome` (`refused` or `unavailable`) and the vendor's `status` and
+  `code`, never its text. `createStorageConfig` answers the save itself, 400 for `refused` and 503 for `unavailable`, with a
+  fixed message, so the WARNING is the failure's one line; the access line is `bad_request` or `unavailable`.
 - A document whose blob moved but whose record did not is ERROR (`moveTree: blob relocated but the record update failed`): it
   needs a human. Ids go in fields (`document_id`, `connector_id`), never in the message.
 - `POST /internal/move-tree` onto its own path (body strings arrive trimmed, so a path ending in a space can equal its

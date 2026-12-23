@@ -27,6 +27,7 @@ from app.config.constants.arangodb import (
     FILE_MIME_TYPES,
     AppGroups,
     Connectors,
+    DeleteSource,
     ExtensionTypes,
     MimeTypes,
     OriginTypes,
@@ -129,8 +130,10 @@ from app.models.entities import (
 )
 from app.models.permission import Permission
 from app.modules.parsers.image_parser.image_parser import ImageParser
+from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.utils.api_call import make_api_call
+from app.utils.error_class import log_skipped_part
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
 from app.utils.streaming import create_stream_record_response
@@ -161,6 +164,8 @@ class RecordUpdate:
     new_permissions: Optional[List[Permission]] = None
     external_record_id: Optional[str] = None
     html_bytes: Optional[bytes] = None
+    # The stored page is one a person deleted: no write brings it back, so it isn't a page saved.
+    stays_in_trash: bool = False
 
 @dataclass
 class CrawlFetchResult:
@@ -783,13 +788,13 @@ class WebConnector(BaseConnector):
 
             # No saved config at all is a connector nobody has given a URL yet.
             if config is not None and not isinstance(config, dict):
-                self.logger.error("❌ WebPage config not found")
+                self.logger.debug("❌ WebPage config not found")
                 raise ValueError("Web connector configuration not found")
 
             sync_config = (config or {}).get("sync") or {}
             url = sync_config.get("url")
             if not url:
-                self.logger.error("❌ WebPage url not found")
+                self.logger.debug("❌ WebPage url not found")
                 raise ConnectorInitError(
                     "This web connector has no URL configured. Add a Start URL in its settings, then turn it on."
                 )
@@ -884,7 +889,7 @@ class WebConnector(BaseConnector):
                 "run_limits": run_limits(sync_config, os.environ),
             }
         except Exception as e:
-            self.logger.error(f"❌ Failed to fetch and parse config: {e}")
+            self.logger.debug(f"❌ Failed to fetch and parse config: {e}")
             raise
 
     async def test_connection_and_access(self) -> bool:  # type: ignore[override]
@@ -970,7 +975,7 @@ class WebConnector(BaseConnector):
             await self.data_entities_processor.on_new_record_groups([(record_group, [])])
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to create record group: {e}", exc_info=True)
+            self.logger.debug(f"❌ Failed to create record group: {e}", exc_info=True)
             raise
 
     async def reload_config(self) -> None:
@@ -989,10 +994,10 @@ class WebConnector(BaseConnector):
             new_start_path_prefix = config_values["start_path_prefix"]
 
             if self.url is not None and new_url.lower() != self.url.lower():
-                self.logger.error(f"❌ Cannot change URL from {self.url} to {new_url}. Please create a new connector for {new_url}")
+                self.logger.debug(f"❌ Cannot change URL from {self.url} to {new_url}. Please create a new connector for {new_url}")
                 raise ValueError("Cannot change URL for web connector.")
             if new_base_domain != self.base_domain:
-                self.logger.error(f"❌ Cannot change base domain from {self.base_domain} to {new_base_domain}. Please create a new connector for {new_base_domain}")
+                self.logger.debug(f"❌ Cannot change base domain from {self.base_domain} to {new_base_domain}. Please create a new connector for {new_base_domain}")
                 raise ValueError("Cannot change base domain for web connector.")
 
             if new_crawl_type != self.crawl_type:
@@ -1026,7 +1031,7 @@ class WebConnector(BaseConnector):
                 self.url_should_contain = new_url_should_contain
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to reload config: {e}", exc_info=True)
+            self.logger.debug(f"❌ Failed to reload config: {e}", exc_info=True)
             raise
 
     async def run_sync(self) -> None:  # type: ignore[override]
@@ -1208,9 +1213,8 @@ class WebConnector(BaseConnector):
                 message=message + self._budget_summary(budget_stop) + self._identity_hint() + self._robots_summary(),
             )
 
-        except BrowserUnavailableError as e:
+        except BrowserUnavailableError:
             # Raised before process_retry_urls, so no page is recorded as unreachable for a fault of ours.
-            self.logger.error("❌ Web sync stopped, headless browser unavailable: %s", e)
             await self._save_unfinished_run(sync_point_key, sync_point, report, RunOutcome.FAILED, "browser_unavailable")
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,
@@ -1229,7 +1233,6 @@ class WebConnector(BaseConnector):
             )
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error during web sync: {e}", exc_info=True)
             await self._save_unfinished_run(sync_point_key, sync_point, report, RunOutcome.FAILED, type(e).__name__)
             raise
         finally:
@@ -1422,18 +1425,18 @@ class WebConnector(BaseConnector):
                     record_update.is_new and record_update.record is not None and record_update.new_permissions is not None
                 ):
                     # A new page Max Pages has no room for is not written at all, not even its permissions.
-                    if self._admit_new_record(record_update.record):
+                    if not record_update.stays_in_trash and self._admit_new_record(record_update.record):
                         pair: Tuple[Record, List[Permission]] = (record_update.record, record_update.new_permissions)
                         await self._write_new_records([pair])
                         self.processed_urls += 1
                 elif self.full_sync and record_update.record is not None:
                     await self.data_entities_processor.on_updated_record_permissions(record_update.record, record_update.new_permissions)
-                    self.processed_urls += 1
+                    self.processed_urls += not record_update.stays_in_trash
 
         except BrowserUnavailableError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error crawling single page {url}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error crawling single page {url}: {e}")
 
 
     async def _create_ancestor_placeholder_records(self, start_url: str) -> None:
@@ -1537,15 +1540,13 @@ class WebConnector(BaseConnector):
 
         except ValueError as e:
             # Raised by urlparse/urlunparse when start_url is structurally invalid
-            self.logger.error(
-                f"❌ Invalid URL while building ancestor placeholders for {start_url}: {e}",
-                exc_info=True,
+            log_skipped_part(
+                self.logger, e, f"❌ Invalid URL while building ancestor placeholders for {start_url}: {e}",
             )
         except Exception as e:
             # Covers data-store transaction failures and Kafka messaging errors
-            self.logger.error(
-                f"❌ Persistence error while upserting ancestor placeholder records for {start_url}: {e}",
-                exc_info=True,
+            log_skipped_part(
+                self.logger, e, f"❌ Persistence error while upserting ancestor placeholder records for {start_url}: {e}",
             )
 
     async def _crawl_recursive(self, start_url: str, depth: int) -> None:
@@ -1626,7 +1627,7 @@ class WebConnector(BaseConnector):
         except BrowserUnavailableError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error in recursive crawl: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error in recursive crawl: {e}", exc_info=True)
             raise
 
     async def _consume(
@@ -1655,8 +1656,10 @@ class WebConnector(BaseConnector):
 
         if record_update.is_updated:
             await self._handle_record_updates(record_update)
-            self.processed_urls += 1
+            self.processed_urls += not record_update.stays_in_trash
         elif record_update.is_new and record_update.record is not None and record_update.new_permissions is not None:
+            if record_update.stays_in_trash:
+                return False
             if not self._admit_new_record(record_update.record):
                 # Kept by the fetching side before the store filled up: it no longer uses up the crawl.
                 self._kept_urls.discard(self._normalize_url(crawl_result.fetch_response.final_url or crawl_result.url))
@@ -1665,7 +1668,7 @@ class WebConnector(BaseConnector):
             return True
         elif self.full_sync and record_update.record is not None:
             await self.data_entities_processor.on_updated_record_permissions(record_update.record, record_update.new_permissions)
-            self.processed_urls += 1
+            self.processed_urls += not record_update.stays_in_trash
         return False
 
     async def _write_new_records(self, batch: list[tuple[Record, list[Permission]]]) -> None:
@@ -2082,8 +2085,9 @@ class WebConnector(BaseConnector):
             return False
         stored = await self._stored_record(url)
         # A folder placeholder is rewritten every sync, so its time says nothing about the page.
+        # A page the connector put in the trash comes back only when it is fetched and written.
         if (
-            stored is None or stored.is_internal or stored.indexing_status == ProgressStatus.FAILED.value
+            stored is None or stored.is_internal or self._in_connector_trash(stored) or stored.indexing_status == ProgressStatus.FAILED.value
             or (stored.updated_at or 0) < lastmod
         ):
             return False
@@ -2677,14 +2681,15 @@ class WebConnector(BaseConnector):
 
         Not for a page whose links the crawl still needs, since a 304 carries no body to read them from.
         Not on a full sync either: a page the site answers 304 for is not written, and the sync then
-        unlinks it, and the pages under it, when it ends.
+        unlinks it, and the pages under it, when it ends. Nor for a page the connector put in the
+        trash, which comes back only when it is written.
         """
         if self.full_sync or (links_needed and not self._is_document_url(url)):
             return None
         record = await self.data_entities_processor.get_record_by_external_id(
             connector_id=self.connector_id, external_record_id=self._ensure_trailing_slash(url)
         )
-        if record is None or not record.storage_document_id:
+        if record is None or not record.storage_document_id or self._in_connector_trash(record):
             return None
         etag, last_modified = await self._stored_validators(record)
         headers = {}
@@ -2693,6 +2698,12 @@ class WebConnector(BaseConnector):
         if last_modified:
             headers["If-Modified-Since"] = last_modified
         return headers or None
+
+    @staticmethod
+    def _in_connector_trash(record: Record | None) -> bool:
+        """Whether a stored page is in the trash because the connector put it there (a filter left it out,
+        or the site dropped it): writing it as new restores it. One a person deleted stays there."""
+        return record is not None and not is_live_record(record) and record.delete_source == DeleteSource.CONNECTOR
 
     async def _stored_validators(self, record: Record) -> tuple[str | None, str | None]:
         """The ETag and Last-Modified stored for ``record``.
@@ -3196,8 +3207,14 @@ class WebConnector(BaseConnector):
                     connector_id=self.connector_id, external_record_id=legacy_external_id
                 )
                 legacy_lookup = existing_record is not None
+            # Only the write of a new page restores one from the trash and has it indexed, however little
+            # it changed meanwhile.
+            restoring = self._in_connector_trash(existing_record)
+            if restoring and legacy_lookup:
+                # A record is brought back under the id it is stored under; the next sync moves it to the current form.
+                external_id = existing_record.external_record_id
             # A folder placeholder that turns out to be a page is a new page, so it counts toward Max Pages.
-            write_as_new = legacy_lookup or bool(existing_record and existing_record.is_internal)
+            write_as_new = legacy_lookup or restoring or bool(existing_record and existing_record.is_internal)
 
             record_id = existing_record.id if existing_record else str(uuid.uuid4())
             stored_etag, stored_last_modified = (
@@ -3237,7 +3254,7 @@ class WebConnector(BaseConnector):
                     if cleaned_html:
                         processed_content_bytes = cleaned_html.encode("utf-8")
                 except Exception as e:
-                    self.logger.warning(f"⚠️ Failed to process HTML for {url}: {e}")
+                    log_skipped_part(self.logger, e, f"⚠️ Failed to process HTML for {url}: {e}")
 
             # Ensure title is never empty (schema requirement)
             if not title or not title.strip():
@@ -3312,7 +3329,7 @@ class WebConnector(BaseConnector):
                 version=(
                     0
                     if not existing_record
-                    else (existing_record.version or 0) + (1 if is_updated else 0)
+                    else (existing_record.version or 0) + (1 if is_updated or (restoring and content_changed) else 0)
                 ),
                 origin=OriginTypes.CONNECTOR,
                 connector_name=self.connector_name,
@@ -3347,7 +3364,10 @@ class WebConnector(BaseConnector):
             ):
                 metadata_changed = is_updated = True
 
-            if existing_record and not content_changed:
+            if restoring:
+                # Any grant stored before the page left is replaced by what this crawl gives it.
+                file_record.rewrite_permissions = True
+            elif existing_record and not content_changed:
                 file_record.parsing_status = existing_record.parsing_status
                 file_record.indexing_status = existing_record.indexing_status
                 file_record.extraction_status = existing_record.extraction_status
@@ -3364,6 +3384,7 @@ class WebConnector(BaseConnector):
                 permissions_changed=False,
                 new_permissions=permissions,
                 html_bytes=html_bytes,
+                stays_in_trash=existing_record is not None and not is_live_record(existing_record) and not restoring,
             )
 
             return record_update
@@ -3374,7 +3395,7 @@ class WebConnector(BaseConnector):
             self.logger.warning(f"⚠️ Timeout fetching {url}")
             return None
         except Exception as e:
-            self.logger.error(f"❌ Error fetching {url}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error fetching {url}: {e}")
             return None
 
     async def _handle_record_updates(self, record_update: RecordUpdate) -> None:
@@ -3753,8 +3774,8 @@ class WebConnector(BaseConnector):
             await self.data_entities_processor.on_records_attached_to_parent(folder.id, [c.id for c in children])
             self._relink_pending.discard(removed_external_id)
         except Exception as e:
-            self.logger.error(
-                "Removed %s, but the %d page(s) under it could not be linked to a folder in its place; "
+            log_skipped_part(
+                self.logger, e, "Removed %s, but the %d page(s) under it could not be linked to a folder in its place; "
                 "the next sync tries again: %s",
                 removed_external_id, len(children), e,
             )
@@ -4217,9 +4238,8 @@ class WebConnector(BaseConnector):
             self._ancestors_done.update(done)
 
         except Exception as e:
-            self.logger.error(
-                f"❌ Error ensuring parent records exist for {parent_url}: {e}",
-                exc_info=True,
+            log_skipped_part(
+                self.logger, e, f"❌ Error ensuring parent records exist for {parent_url}: {e}",
             )
 
 
@@ -4249,8 +4269,8 @@ class WebConnector(BaseConnector):
                 await self.data_entities_processor.on_records_attached_to_parent(parent.id, children)
         except Exception as e:
             # Only a full sync links them here, so the pending mark is what gets it done later.
-            self.logger.error(
-                "Could not link the pages under %s to it again; the next sync tries again: %s",
+            log_skipped_part(
+                self.logger, e, "Could not link the pages under %s to it again; the next sync tries again: %s",
                 parent.external_record_id, e,
             )
             self._relink_pending.add(parent.external_record_id)
@@ -4907,7 +4927,7 @@ class WebConnector(BaseConnector):
 
 
         except Exception as e:
-            self.logger.error(f"⚠️ Failed to parse/clean HTML: {e}")
+            self.logger.debug(f"⚠️ Failed to parse/clean HTML: {e}")
             raise
 
     # ==================== Storage Helpers ====================
@@ -4967,7 +4987,7 @@ class WebConnector(BaseConnector):
         """PUT raw bytes to a storage-service redirect Location (presigned URL)."""
         location = resp.headers.get("Location") or resp.headers.get("location")
         if not location:
-            self.logger.error("Storage direct-upload redirect missing Location header")
+            self.logger.warning("Storage direct-upload redirect missing Location header")
             return None
         try:
             data = await resp.json()
@@ -4985,7 +5005,7 @@ class WebConnector(BaseConnector):
         ) as put_resp:
             if put_resp.status < 200 or put_resp.status >= 300:
                 error = await put_resp.text()
-                self.logger.error(
+                self.logger.warning(
                     "Failed to upload to storage (status %d): %s",
                     put_resp.status, error,
                 )
@@ -5046,13 +5066,13 @@ class WebConnector(BaseConnector):
                             resp.headers, data
                         )
                     error = await resp.text()
-                    self.logger.error(
+                    self.logger.warning(
                         "Failed to upload to storage (status %d): %s",
                         resp.status, error,
                     )
                     return None
         except Exception as e:
-            self.logger.error("Error uploading new doc to storage: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error uploading new doc to storage: %s", e)
             return None
 
     async def _update_storage_buffer(
@@ -5089,13 +5109,13 @@ class WebConnector(BaseConnector):
                         return True
                     else:
                         error = await resp.text()
-                        self.logger.error(
+                        self.logger.warning(
                             "Failed to update buffer for storage doc %s (status %d): %s",
                             storage_document_id, resp.status, error,
                         )
                         return False
         except Exception as e:
-            self.logger.error("Error updating storage buffer: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error updating storage buffer: %s", e)
             return False
 
     async def _store_crawled_content(

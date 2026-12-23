@@ -939,6 +939,8 @@ type SearchParent = { id: string; nodeType: string };
 /** A next page still to load, under one root, or everywhere when there is no parent. */
 interface SearchPage {
   parent?: SearchParent;
+  /** The names of the apps and collections themselves, not what is in them. */
+  roots?: boolean;
   cursor: string;
 }
 
@@ -984,15 +986,22 @@ function useKnowledgeSearch(query: string, scope: KnowledgeSearchScope) {
   const controllerRef = useRef<AbortController | null>(null);
 
   const fetchPages = useCallback(
-    async (pages: Array<{ parent?: SearchParent; cursor?: string }>, signal: AbortSignal) => {
-      const results = await inBatches(pages, ({ parent, cursor }) =>
-        KnowledgeHubApi.searchNodes({ q: query, parent, origins, limit: SEARCH_PAGE_SIZE, cursor, signal, ...(viewer ? { viewer } : {}) }).then(
-          (page) => ({ parent, items: page.items, cursor: page.pagination?.nextCursor ?? null })
-        )
+    async (pages: Array<Partial<SearchPage>>, signal: AbortSignal) => {
+      const results = await inBatches(pages, ({ parent, roots, cursor }) =>
+        KnowledgeHubApi.searchNodes({
+          q: query,
+          parent,
+          origins,
+          limit: SEARCH_PAGE_SIZE,
+          cursor,
+          signal,
+          ...(roots ? { flattened: false, nodeTypes: 'app' } : {}),
+          ...(viewer ? { viewer } : {}),
+        }).then((page) => ({ parent, roots, items: page.items, cursor: page.pagination?.nextCursor ?? null }))
       );
       return {
         items: results.reduce<KnowledgeHubNode[]>((all, page) => mergeUnique(all, page.items), []),
-        more: results.flatMap(({ parent, cursor }) => (cursor ? [{ parent, cursor }] : [])),
+        more: results.flatMap(({ parent, roots, cursor }) => (cursor ? [{ parent, roots, cursor }] : [])),
       };
     },
     [query, origins, viewer]
@@ -1012,9 +1021,11 @@ function useKnowledgeSearch(query: string, scope: KnowledgeSearchScope) {
     const controller = new AbortController();
     controllerRef.current = controller;
     setState({ ...IDLE_SEARCH, status: 'loading' });
-    const firstPages: Array<{ parent?: SearchParent }> =
+    // Searching everywhere never returns an app or a collection itself, and the picker lists only the pages it has
+    // loaded, so their names are asked for too, first.
+    const firstPages: Array<Partial<SearchPage>> =
       rootsKey === null
-        ? [{}]
+        ? [{ roots: true }, {}]
         : rootsKey.split(',').map((entry) => {
             const at = entry.indexOf(':');
             return { parent: { nodeType: entry.slice(0, at), id: entry.slice(at + 1) } };
@@ -1049,7 +1060,8 @@ function useKnowledgeSearch(query: string, scope: KnowledgeSearchScope) {
 
 /**
  * Folders, record groups and records whose name contains `query`, at any
- * depth, each with where it sits and the same checkbox as in the tree.
+ * depth, and (searching everywhere) the apps and collections of that name,
+ * each with where it sits and the same checkbox as in the tree.
  * `excludeIds` are rows the picker already lists (matching roots).
  */
 export function KnowledgeSearchResults({
