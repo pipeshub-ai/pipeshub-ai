@@ -4878,11 +4878,19 @@ export class PgConversationRepository
   async listOwnedForHandover(
     orgId: string,
     userId: string,
+    tx?: Tx,
   ): Promise<Array<{ sessionId: string; shared: boolean }>> {
     const user = oidOf(userId);
     if (!oidOf(orgId) || !user) return [];
-    return inUnit(undefined, { write: false }, async (k) => {
+    return inUnit(tx, { write: tx !== undefined }, async (k) => {
       assertOrg(k, orgId);
+      // Held in a statement of its own: a share being written is waited for, and the read below then sees its rows.
+      if (tx !== undefined)
+        await k.query(
+          `/* pipeshub:conversation.lock_owned */ SELECT 1 FROM conversation.chat_sessions s
+            WHERE s.org_id = $1 AND s.user_id = $2::text AND NOT s.is_deleted ORDER BY s.id FOR UPDATE`,
+          [k.orgId, user],
+        );
       const { rows } = await k.query<{ id: string; shared: boolean }>(
         `/* pipeshub:conversation.owned_for_handover */ SELECT s.id, s.is_shared AND EXISTS (
              SELECT 1 FROM conversation.chat_session_members m WHERE m.org_id = s.org_id AND m.session_id = s.id) AS shared

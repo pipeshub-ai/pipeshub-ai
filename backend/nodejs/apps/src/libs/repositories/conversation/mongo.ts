@@ -4227,11 +4227,13 @@ export class MongoConversationRepository implements ConversationRepository {
   async listOwnedForHandover(
     orgId: string,
     userId: string,
+    tx?: Tx,
   ): Promise<Array<{ sessionId: string; shared: boolean }>> {
     if (!validIds(orgId, userId)) return [];
     const owned = await ChatSession.find(
       { orgId: oid(orgId), userId: oid(userId), isDeleted: { $ne: true } },
       { _id: 1, isShared: 1, sharedWith: 1 },
+      opts(tx),
     )
       .sort({ _id: 1 })
       .read('primary')

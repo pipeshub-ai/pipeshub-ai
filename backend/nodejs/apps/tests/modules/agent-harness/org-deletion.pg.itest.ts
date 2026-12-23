@@ -14,7 +14,7 @@ import { setNotificationRepository } from '../../../src/libs/repositories/notifi
 import { PgNotificationRepository } from '../../../src/libs/repositories/notification/pg';
 import { setOutboxRepository } from '../../../src/libs/repositories/outbox';
 import { PgOutboxRepository } from '../../../src/libs/repositories/outbox/pg';
-import { newObjectId } from '../../../src/libs/repositories/pg-util';
+import { newObjectId, outsideUnit } from '../../../src/libs/repositories/pg-util';
 import { inPgDurableTransaction } from '../../../src/libs/repositories/agent-harness/durable-transaction/pg';
 import { orgDeletionData } from '../../../src/libs/repositories/agent-harness/org-deletion';
 import { PgGroupMembership } from '../../../src/libs/repositories/agent-harness/group-membership/pg';
@@ -100,6 +100,12 @@ for (const bin of pgBins()) {
             if (opts.deleted === true) await repo.softDelete(session._id, { orgId, userId: ownerId });
             return session._id;
           }),
+        share: (orgId, id, userId) =>
+          outsideUnit(() =>
+            inOrg(orgId, () =>
+              getConversationRepository().setSharing({ kind: 'chat' }, id, { isShared: true, sharedWith: [{ userId, accessLevel: 'read' }] }),
+            ),
+          ),
         conversationState: async (orgId, id) => {
           const [row] = await sql<{ user_id: string; initiator: string; is_deleted: boolean; erasure_requested_at: string | null }>(
             `SELECT user_id, initiator, is_deleted, erasure_requested_at FROM conversation.chat_sessions WHERE org_id = $1 AND id = $2`,

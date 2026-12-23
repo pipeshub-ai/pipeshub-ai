@@ -1913,10 +1913,11 @@ export interface ConversationRepository {
   ): Promise<Map<string, string>>;
 
   // ---- an org's or a person's deletion (ORGDEL, CLEANUP-G1, G2)
-  /** The person's own sessions that are not deleted, by id; `shared` when someone else holds a share of it. */
+  /** The person's own sessions that are not deleted, by id; `shared` when someone else holds a share of it. In `tx`, they are held until it ends. */
   listOwnedForHandover(
     orgId: string,
     userId: string,
+    tx?: Tx,
   ): Promise<Array<{ sessionId: string; shared: boolean }>>;
   /** The sessions `fromUserId` owns among `ids` become `toUserId`'s (owner and initiator) and `toUserId` no longer holds a share of them; how many moved. */
   transferOwners(

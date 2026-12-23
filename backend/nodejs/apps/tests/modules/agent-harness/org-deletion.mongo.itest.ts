@@ -78,6 +78,11 @@ describe('org and person deletion data on a MongoDB replica set', function () {
         });
         return String(session._id);
       },
+      share: (orgId, id, userId) =>
+        ChatSession.updateOne(
+          { _id: new Types.ObjectId(id), orgId: new Types.ObjectId(orgId), isDeleted: false },
+          { $set: { isShared: true, sharedWith: [{ userId: new Types.ObjectId(userId), accessLevel: 'read' }] } },
+        ).exec(),
       conversationState: async (orgId, id) => {
         const row = await ChatSession.findOne({ _id: new Types.ObjectId(id), orgId: new Types.ObjectId(orgId) })
           .select('+erasureRequestedAt')

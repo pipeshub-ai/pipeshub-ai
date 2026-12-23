@@ -78,22 +78,8 @@ export class PrincipalDeletionService {
     byUserId: string,
     removal: Parameters<UserRepository['markDeleted']>[2],
   ): Promise<UserDto | null> {
-    const owned = await ownedConversations(orgId, userId);
-    const shared = owned.filter((session) => session.shared);
-    const admin =
-      shared.length > 0 ? await earliestActiveAdmin(orgId, userId) : null;
-    if (shared.length > 0 && admin === null)
-      throw new NoAdminForHandoverError();
     const now = await this.jobs.now();
     const by = principalRefFor(byUserId);
-    const moved = shared.map((session) => session.sessionId);
-    const erased = owned
-      .filter((session) => !session.shared)
-      .map((session) => session.sessionId);
-    const transfers: OwnerTransfer[] =
-      admin === null
-        ? []
-        : moved.map((sessionId) => ({ sessionId, to: admin }));
     // One write per kind, not per conversation: a person may own thousands, all in this one transaction.
     return this.transaction(async (tx) => {
       const removed = await getUserRepository().markDeleted(
@@ -103,6 +89,21 @@ export class PrincipalDeletionService {
         tx,
       );
       if (removed === null) return null;
+      // Who is in each chat is read here: one shared a moment ago is handed over, not erased.
+      const owned = await ownedConversations(orgId, userId, tx);
+      const shared = owned.filter((session) => session.shared);
+      const admin =
+        shared.length > 0 ? await earliestActiveAdmin(orgId, userId, tx) : null;
+      if (shared.length > 0 && admin === null)
+        throw new NoAdminForHandoverError();
+      const moved = shared.map((session) => session.sessionId);
+      const erased = owned
+        .filter((session) => !session.shared)
+        .map((session) => session.sessionId);
+      const transfers: OwnerTransfer[] =
+        admin === null
+          ? []
+          : moved.map((sessionId) => ({ sessionId, to: admin }));
       if (admin !== null && transfers.length > 0) {
         await transferConversations(orgId, userId, moved, admin, tx);
       }

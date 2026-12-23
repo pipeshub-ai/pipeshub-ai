@@ -81,7 +81,7 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       const mine = owned(false);
       const sharedOne = owned(true);
       const sharedFlagOnly = { _id: new Types.ObjectId(), isShared: true, sharedWith: [] };
-      sinon.stub(ChatSession, 'find').returns(query([mine, sharedOne, sharedFlagOnly]));
+      const find = sinon.stub(ChatSession, 'find').returns(query([mine, sharedOne, sharedFlagOnly]));
       const findAdmin = sinon.stub(Users, 'findOne').returns(query({ _id: new Types.ObjectId(ADMIN) }));
       const updates = sinon.stub(ChatSession, 'updateMany').resolves({} as never);
       const jobs = jobsStub();
@@ -89,6 +89,9 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
 
       expect(await svc.handOverUser(ORG, USER, BY, REMOVAL)).to.equal(GONE);
       expect(remove.firstCall.args).to.deep.equal([ORG, USER, REMOVAL, TX]);
+      expect(remove.calledBefore(find), 'who is in the chats is read in the transaction').to.equal(true);
+      expect(find.firstCall.args[2]).to.deep.equal({ session: TX });
+      expect(findAdmin.firstCall.args[2]).to.deep.equal({ session: TX });
       expect(remove.calledBefore(updates), 'the account first').to.equal(true);
 
       const [adminFilter] = findAdmin.firstCall.args as unknown as [Record<string, unknown>];
@@ -141,18 +144,16 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       expect(updates.called || sessions.enqueueMany.called || jobs.requestUser.called).to.equal(false);
     });
 
-    it('shared conversations and no other active admin: refused with its reason code, nothing written', async () => {
+    it('shared conversations and no other active admin: refused with its reason code in the transaction, no chat written', async () => {
       sinon.stub(ChatSession, 'find').returns(query([owned(true)]));
       sinon.stub(Users, 'findOne').returns(query(null));
       const updates = sinon.stub(ChatSession, 'updateMany');
       const jobs = jobsStub();
-      const { svc, transaction } = service(jobs);
+      const { svc } = service(jobs);
       const refused = await svc.handOverUser(ORG, USER, BY, REMOVAL).catch((error: unknown) => error);
       expect(refused).to.be.instanceOf(NoAdminForHandoverError);
       expect((refused as NoAdminForHandoverError).statusCode).to.equal(400);
       expect(JSON.stringify(refused)).to.include(NO_ADMIN_FOR_HANDOVER);
-      expect(transaction.called).to.equal(false);
-      expect(remove.called).to.equal(false);
       expect(updates.called).to.equal(false);
       expect(jobs.requestUser.called).to.equal(false);
     });

@@ -6,17 +6,25 @@ import type { Tx } from '../../uow';
  */
 export interface OrgDeletionData {
   /** The org's earliest active admin other than `except`, by account age then id; null when there is none. */
-  earliestActiveAdmin(orgId: string, except: string): Promise<string | null>;
+  earliestActiveAdmin(
+    orgId: string,
+    except: string,
+    tx?: Tx,
+  ): Promise<string | null>;
   /** A member's account turned off (deactivation) or back on. */
   setAccountDisabled(
     orgId: string,
     userId: string,
     disabled: boolean,
   ): Promise<void>;
-  /** A user's own live conversations; `shared` when someone else holds a share of it. */
+  /**
+   * A user's own live conversations; `shared` when someone else holds a share of it. In `tx`, no share of one of them
+   * commits between this read and the transaction's writes to it.
+   */
   ownedConversations(
     orgId: string,
     userId: string,
+    tx?: Tx,
   ): Promise<Array<{ sessionId: string; shared: boolean }>>;
   /** The user's conversations among `sessionIds` become `to`'s (owner and initiator), and `to` no longer holds a share of them, in `tx`. */
   transferConversations(

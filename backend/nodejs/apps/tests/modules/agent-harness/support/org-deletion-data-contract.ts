@@ -28,6 +28,8 @@ export interface OrgDeletionWorld {
   /** Users are created one after another: a later one is younger. */
   user(orgId: string, opts?: SeedUser): Promise<string>;
   conversation(orgId: string, ownerId: string, opts?: { sharedWith?: string[]; deleted?: boolean }): Promise<string>;
+  /** Shares a chat with one person, outside any transaction open here. */
+  share(orgId: string, id: string, userId: string): Promise<unknown>;
   conversationState(
     orgId: string,
     id: string,
@@ -121,7 +123,9 @@ export function describeOrgDeletionDataContract(name: string, create: () => Prom
           expect(await w.conversationState(org, own)).to.deep.include({ owner: leaving, isDeleted: true });
           expect(await w.conversationState(org, shared)).to.deep.include({ owner: admin, sharedWith: [reader], isDeleted: false });
         };
-        return { org, admin, leaving, handOver, untouched, handedOver };
+        /** The person shares the private chat by name, as a request of its own does. */
+        const share = () => w.share(org, own, reader);
+        return { org, admin, leaving, reader, own, share, handOver, untouched, handedOver };
       };
 
       /** The service with a queue of chats to erase that is down: the last write but one of a hand-over fails. */
@@ -159,6 +163,40 @@ export function describeOrgDeletionDataContract(name: string, create: () => Prom
         await w.as(a.org, () => getUserRepository().promoteToAdmin(a.org, [a.leaving]));
         expect(await a.handOver()).to.equal(null);
         await a.untouched();
+      });
+
+      it('OD-11: a private chat shared after the delete was asked for and before its transaction is handed over, not erased', async () => {
+        const a = await seed();
+        const jobs = createPrincipalErasureJobs();
+        const service = new PrincipalDeletionService(
+          Object.assign(Object.create(jobs) as typeof jobs, {
+            now: async () => {
+              await a.share();
+              return jobs.now();
+            },
+          }),
+        );
+        expect((await a.handOver(service))?._id).to.equal(a.leaving);
+        expect(await w.conversationState(a.org, a.own)).to.deep.include({ owner: a.admin, sharedWith: [a.reader], isDeleted: false });
+      });
+
+      it('OD-12: a private chat shared between the read in the transaction and its erasure is not erased with somebody in it', async () => {
+        const a = await seed();
+        let share: Promise<unknown> | undefined;
+        await w.transact(a.org, async (tx) => {
+          const owned = await w.data.ownedConversations(a.org, a.leaving, tx);
+          if (share === undefined) {
+            // On a connection of its own: it waits for this transaction, or makes it run again.
+            share = a.share().catch(() => null);
+            await Promise.race([share, new Promise((resolve) => setTimeout(resolve, 300))]);
+          }
+          const alone = owned.filter((chat) => !chat.shared).map((chat) => chat.sessionId);
+          await w.data.markConversationsErased(a.org, alone, 1_234, tx);
+        });
+        await share;
+        const chat = await w.conversationState(a.org, a.own);
+        expect(chat.isDeleted && chat.sharedWith.length > 0).to.equal(false);
+        expect(chat.isDeleted || chat.sharedWith.length > 0, 'one of the two took effect').to.equal(true);
       });
 
       it("OD-10: another org's delete of the same id removes nobody and moves nothing, there or here", async () => {
