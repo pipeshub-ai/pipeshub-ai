@@ -6923,10 +6923,22 @@ export async function readerView<M extends object>(
     });
     for (const [id, verdict] of beforeJoin) verdicts.set(id, verdict);
     // A reply to a row that is not this reader's at all quotes nothing, as under the label rule.
-    const replies = await replyVerdicts(viewer, session, asRows, verdicts, {
-      ...opts,
-      known,
-    });
+    const replies = await replyVerdicts(
+      viewer,
+      session,
+      asRows,
+      verdicts,
+      { ...opts, known },
+      (targets) =>
+        quotedByRecord(viewer, session, targets, {
+          deps,
+          known,
+          ownerId,
+          timeoutMs: opts.timeoutMs,
+          now,
+          view: (list) => perRecord(list, known, appConfig, chat),
+        }),
+    );
     return {
       rows: viewedRows.map((view, i) => {
         const row = asRows[i] ?? {};
@@ -6952,7 +6964,7 @@ export async function readerView<M extends object>(
             ? rowAuthorOf(row, turnOwnerOf(row, ownerId)) !== viewer.userId &&
               answersACard(row)
             : verdicts.get(id)?.cardWithheld === true;
-        return withoutAbsentReply(
+        return withoutHiddenReply(
           withoutSourcesRead(
             othersWithoutRunIds(
               withheld
@@ -7013,7 +7025,15 @@ export async function readerView<M extends object>(
       viewed[i] = out[n];
     });
   }
-  const replies = await replyVerdicts(viewer, session, asRows, verdicts, {
+  // A reply quotes nothing of an answer the per-record view hides: the answer itself says so in its row.
+  const quotable = new Map(verdicts);
+  through.forEach(({ m, i }) => {
+    const id = idOf((m as unknown as ReaderRow)._id);
+    const hidden = (viewed[i] as Plain | undefined)?.answerHidden;
+    if (id !== undefined && isPlain(hidden))
+      quotable.set(id, perRecordVerdict(hidden));
+  });
+  const replies = await replyVerdicts(viewer, session, asRows, quotable, {
     ...opts,
     known,
   });
@@ -7424,6 +7444,98 @@ function withoutLabels<M extends object>(
 }
 
 /**
+ * With no label rule, how the per-record view of their own chat has answers that are quoted on a page without being on
+ * it, by id. Each chat they sit in, nearly always the one read, is read once, up to the last of them; one that can't be
+ * read, or is not among its rows, is unchecked, so its quote is withheld.
+ */
+async function quotedByRecord(
+  viewer: Reader,
+  session: ReaderSession | undefined,
+  targets: readonly ReaderRow[],
+  ctx: {
+    deps: VisibilityDeps;
+    known: Readable;
+    ownerId: string | undefined;
+    timeoutMs: number | undefined;
+    now: number;
+    /** The per-record view of the chat read. */
+    view: (rows: ReaderRow[]) => Promise<ReaderRow[]>;
+  },
+): Promise<ReadonlyMap<string, RowVerdict>> {
+  const out = new Map<string, RowVerdict>();
+  const timeoutMs = ctx.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
+  const deadline = ctx.known.deadline ?? Date.now() + timeoutMs;
+  const chats = new Map<string, Map<string, number>>();
+  for (const { _id, sessionId, seq } of targets) {
+    const id = idOf(_id) ?? '';
+    out.set(id, perRecordVerdict(ANSWER_UNCONFIRMED));
+    const chat = idOf(sessionId);
+    if (chat === undefined || typeof seq !== 'number') continue;
+    chats.set(
+      chat,
+      (chats.get(chat) ?? new Map<string, number>()).set(id, seq),
+    );
+  }
+  const viewChat = async (
+    chat: string,
+    wanted: ReadonlyMap<string, number>,
+  ): Promise<void> => {
+    const isRead = chat === idOf(session?._id);
+    const ownerId = isRead ? ctx.ownerId : undefined;
+    const read = await beforeDeadline(
+      deadline,
+      ctx.deps.rowsUpTo(
+        viewer.orgId,
+        chat,
+        Math.max(...wanted.values()),
+        EARLIER_ROWS_MAX + 1,
+      ),
+    );
+    const cut = read.length > EARLIER_ROWS_MAX;
+    const rows = [...read]
+      .sort((a, b) => Number(a.seq) - Number(b.seq))
+      .slice(-EARLIER_ROWS_MAX) as Array<ReaderRow & Plain>;
+    const viewed = isRead
+      ? await ctx.view(rows)
+      : await ctx.deps.perRecordView(viewer, rows, ownerId, {
+          known: ctx.known,
+          timeoutMs,
+          leadUnknown: cut,
+        });
+    const verdicts = new Map<string, RowVerdict>();
+    withoutLabels(viewer, rows, viewed, verdicts, {
+      ownerId,
+      before: cut ? 'unchecked' : undefined,
+      agentThread: isRead && session?.agentRoomId != null,
+      now: ctx.now,
+      checkFailed: checkFailedIn(ctx.known),
+    });
+    rows.forEach((row, i) => {
+      const id = idOf(row._id) ?? '';
+      if (!wanted.has(id)) return;
+      const hidden = (viewed[i] as Plain | undefined)?.answerHidden;
+      out.set(
+        id,
+        verdicts.get(id) ??
+          (isPlain(hidden)
+            ? perRecordVerdict(hidden)
+            : {
+                verdict: 'visible',
+                basis: 'before_labels',
+                validUntil: ctx.now + UNCHECKED_TTL_MS,
+              }),
+      );
+    });
+  };
+  await Promise.all(
+    [...chats].map(([chat, wanted]) =>
+      viewChat(chat, wanted).catch(() => undefined),
+    ),
+  );
+  return out;
+}
+
+/**
  * Whether a row with no stored label was shown to the reader before labels: to its asker, and to someone who could
  * already read the chat when it was written.
  */
@@ -7521,6 +7633,10 @@ async function replyVerdicts(
   rows: ReadonlyArray<ReaderRow & Plain>,
   page: ReadonlyMap<string, RowVerdict>,
   opts: VisibleRowsOptions,
+  /** With no label rule: how the per-record view has the answers quoted from off the page (`quotedByRecord`). */
+  byRecord?: (
+    targets: readonly ReaderRow[],
+  ) => Promise<ReadonlyMap<string, RowVerdict>>,
 ): Promise<ReadonlyMap<string, QuotedAnswer>> {
   const out = new Map<string, QuotedAnswer>();
   const ids = [
@@ -7627,9 +7743,16 @@ async function replyVerdicts(
           ...opts,
           labelsLoaded: true,
         });
+  const shown = missing.filter(
+    (row) => judged.get(idOf(row._id) ?? '')?.verdict === 'visible',
+  );
+  const viewed =
+    byRecord === undefined || shown.length === 0
+      ? undefined
+      : await byRecord(shown);
   for (const id of judging) {
     const target = targets.get(id);
-    const verdict = page.get(id) ?? judged.get(id);
+    const verdict = page.get(id) ?? viewed?.get(id) ?? judged.get(id);
     out.set(id, {
       verdict,
       ver: target === undefined ? undefined : versionOf(target),
@@ -7658,6 +7781,22 @@ const withoutAbsentReply = <M>(
     return row;
   const { replyTo: _reply, ...unquoted } = r;
   return unquoted as unknown as M;
+};
+
+/** With no label rule: a reply quotes nothing of an answer that is hidden from the reader, or not theirs at all. */
+const withoutHiddenReply = <M>(
+  row: M,
+  replies: ReadonlyMap<string, QuotedAnswer>,
+): M => {
+  const unquoted = withoutAbsentReply(row, replies);
+  if (unquoted !== row) return unquoted;
+  const r = row as unknown as Plain;
+  const verdict = replies.get(replyTargetOf(r) ?? '')?.verdict?.verdict;
+  if (verdict !== 'hidden' && verdict !== 'unchecked') return row;
+  return {
+    ...r,
+    replyTo: { ...(r.replyTo as Plain), excerpt: '', withheld: true },
+  } as unknown as M;
 };
 
 /**

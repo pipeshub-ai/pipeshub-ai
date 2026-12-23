@@ -4,9 +4,12 @@ import sinon from 'sinon'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { labelContentHash } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
+import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import {
   configureVisibility,
+  readerView,
   resetVisibility,
+  unlabelledAnswers,
   visibleRows,
   visibleToEach,
   type ReaderRow,
@@ -22,7 +25,7 @@ import { asRequestUser } from '../../../helpers/request-org-context'
 
 /**
  * An answer that rests on what a service agent read as itself shows only while that agent can open it, wherever the
- * answer is judged: a copy of the chat, a notice, a share, a search.
+ * answer is judged: a copy of the chat, a reply that quotes it, a notice, a share, a search.
  */
 
 const SVC = 'svc-agent'
@@ -36,6 +39,8 @@ describe('an answer that rests on what a service agent read, wherever it is judg
   /** What the agent opens now; `down`: the check can't be made. */
   let agent: 'opens' | 'lost' | 'down'
   let asked: Array<{ agentKey?: string; ids: string[] }>
+  /** What the reader opens by their own access. */
+  let mine: string[]
   let store: InMemoryChatStore
   let orgId: string, dana: string, carol: string, left: string, stranger: string, otherOrg: string
 
@@ -43,6 +48,7 @@ describe('an answer that rests on what a service agent read, wherever it is judg
     rule = true
     agent = 'opens'
     asked = []
+    mine = []
     accessCheckBreakers.reset()
     registerAppUpstreams(appConfig)
     store = new InMemoryChatStore()
@@ -61,7 +67,7 @@ describe('an answer that rests on what a service agent read, wherever it is judg
         status: 200,
         body: {
           ...(agentKey !== undefined && { agentKey }),
-          accessible: ids.filter((id) => agentKey === SVC && id === D && agent === 'opens'),
+          accessible: ids.filter((id) => (agentKey === undefined ? mine.includes(id) : agentKey === SVC && id === D && agent === 'opens')),
           deleted: [], published: [], publishedUnread: [], accessibleUrls: [], unmatchedUrls: [], names: {},
         },
       }
@@ -106,7 +112,7 @@ describe('an answer that rests on what a service agent read, wherever it is judg
     // As the store hands them out: plain rows, their ids as text.
     const plain = { ...(chat as unknown as { toObject(): object }).toObject(), _id: String(chat._id) }
     const [, row] = await inOrg(() => getMessages(String(chat._id), { orgId }))
-    return { chat: plain as never as ReaderSession & { _id: unknown }, answer: row as ReaderRow & { _id: unknown } }
+    return { chat: plain as never as ReaderSession & { _id: unknown }, answer: row as ReaderRow & { _id: unknown }, ver }
   }
 
   /** The rows of a chat as its page gives them to `userId`. */
@@ -258,6 +264,46 @@ describe('an answer that rests on what a service agent read, wherever it is judg
         expect(await found(w, carol, false)).to.equal('visible')
         expect(writes.callCount, 'the kept verdict was used each time').to.equal(1)
       })
+
+      /** Dana's reply that quotes the answer, on a page that holds the answer or was cut before it. */
+      const quoted = async (w: Awaited<ReturnType<typeof world>>, userId: string, page: 'whole' | 'cut', read: 'fetched' | 'at the end of a run' = 'fetched') => {
+        const reply = {
+          _id: String(oid()), sessionId: String(w.chat._id), orgId, seq: 9, messageType: 'user_query', authorUserId: dana, content: 'and next year?',
+          createdAt: new Date(), replyTo: { messageId: String(w.answer._id), kind: 'answer', ver: w.ver, excerpt: FACT },
+        }
+        const rows = await inOrg(() => getMessages(String(w.chat._id), { orgId, populateCitations: true }))
+        const view = await inOrg(() =>
+          readerView({ userId, orgId }, w.chat, (page === 'whole' ? [...rows, reply] : [reply]) as object[], { member: true, appConfig, ...(read === 'fetched' && { perRecordFor: unlabelledAnswers }) }),
+        )
+        return (view.rows.at(-1) as unknown as { content: string; replyTo?: { excerpt?: string; withheld?: boolean } })
+      }
+
+      for (const on of [true, false])
+        it(`a reply quotes it, on its page or past it, only while the agent opens the record (label rule ${on ? 'on' : 'off'})`, async () => {
+          rule = on
+          const w = await world(how)
+          for (const page of ['whole', 'cut'] as const) {
+            agent = 'opens'
+            expect((await quoted(w, dana, page)).replyTo?.excerpt, page).to.equal(FACT)
+            for (const now of ['lost', 'down'] as const) {
+              agent = now
+              for (const userId of [dana, carol, left]) {
+                for (const read of ['fetched', 'at the end of a run'] as const) {
+                  accessCheckBreakers.reset()
+                  const { content, replyTo } = await quoted(w, userId, page, read)
+                  expect(content).to.equal('and next year?')
+                  expect(replyTo, `${page} ${now} ${read}`).to.include({ excerpt: '', withheld: true })
+                }
+              }
+            }
+          }
+          agent = 'opens'
+          rule = true
+          for (const page of ['whole', 'cut'] as const) {
+            expect((await quoted(w, carol, page)).replyTo?.excerpt).to.equal(FACT)
+            expect((await quoted(w, left, page)).replyTo?.excerpt).to.equal('')
+          }
+        })
     })
   }
 
@@ -321,6 +367,41 @@ describe('an answer that rests on what a service agent read, wherever it is judg
     // Trying again would change nothing: the copy is made without it.
     expect((await fork(w, carol)).stored).to.equal(undefined)
     expect((await fork(w, dana)).stored?.content).to.equal(FACT)
+  })
+
+  it("with the label rule off, a reply quotes an answer from off its page only while its reader opens what it cites, read once for all of them", async () => {
+    rule = false
+    const closed = 'rec-closed'
+    const chat = store.addSession({ orgId, userId: dana, initiator: dana, title: 'Budget', sessionType: 'chat', isShared: true, sharedWith: [{ userId: carol, accessLevel: 'write' }] } as never)
+    const answers = [FACT, 'It grew by 3%'].map((content) => {
+      store.addMessage(chat, { messageType: 'user_query', content: 'budget?', authorUserId: dana } as never)
+      return store.addMessage(chat, {
+        messageType: 'bot_response', requestedBy: dana, content, parts: [{ type: 'text', content }],
+        citations: [{ citationId: store.addCitation({ content, chunkIndex: 0, citationType: 'vectordb|document', metadata: { recordId: closed, orgId } } as never)._id }],
+        sourcesRead: { recordIds: [closed], complete: true }, sourcesGiven: { recordIds: [], complete: true },
+      } as never)
+    })
+    const plain = { ...(chat as unknown as { toObject(): object }).toObject(), _id: String(chat._id) } as never as ReaderSession
+    const reads = sinon.spy(getConversationRepository(), 'listMessages')
+    const excerptsFor = async (userId: string) => {
+      const page = answers.map((a, i) => ({
+        _id: String(oid()), sessionId: String(chat._id), orgId, seq: 20 + i, messageType: 'user_query', authorUserId: userId, content: 'and next year?',
+        createdAt: new Date(), replyTo: { messageId: String(a._id), kind: 'answer', excerpt: String(a.content) },
+      }))
+      reads.resetHistory()
+      const view = await inOrg(() => readerView({ userId, orgId }, plain, page as object[], { member: true, appConfig }))
+      expect(reads.callCount, 'the chat is read once for the page').to.equal(1)
+      return (view.rows as Array<{ content?: string; replyTo?: { excerpt?: string; withheld?: boolean } }>).map((m) => {
+        expect(m.content).to.equal('and next year?')
+        return m.replyTo
+      })
+    }
+    for (const userId of [dana, carol]) {
+      mine = [closed]
+      expect((await excerptsFor(userId)).map((r) => r?.excerpt)).to.deep.equal([FACT, 'It grew by 3%'])
+      mine = []
+      for (const reply of await excerptsFor(userId)) expect(reply).to.include({ excerpt: '', withheld: true })
+    }
   })
 
   it('asks the access service about the agent once for one check, whatever else that check asks', async () => {
