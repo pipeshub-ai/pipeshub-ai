@@ -6,6 +6,7 @@ the same world: the real registry, gallery, sharing, copier, viewer access and r
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -716,6 +717,48 @@ async def test_an_edited_image_was_made_from_what_the_first_one_was_made_from(wo
     # The answer that made it says what it took in.
     read = sources_read_of_state(state)
     assert read is not None and read["recordIds"] == ["src"]
+
+
+async def test_an_image_edited_twice_at_once_has_the_sources_both_times(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second edit is stored while the first still waits to learn what the picture was made from."""
+    from app.agents.actions.image_generator import image_generator as images
+    from app.services.artifact_registry.lineage import LineageTracker
+
+    picture = await world.make(["src"], name="chart.png")
+    await world.give(picture)
+    state = {
+        "org_id": ORG, "user_id": "maker", "conversation_id": "conv-2", "all_tool_results": [],
+        "graph_provider": world.graph, "blob_store": world.blob, "config_service": MagicMock(),
+    }
+    asked, answer = asyncio.Event(), asyncio.Event()
+    look = LineageTracker.opened_sources
+
+    async def first_is_slow(self: LineageTracker, *args: Any) -> Any:  # noqa: ANN401
+        if not asked.is_set():
+            asked.set()
+            await answer.wait()
+        return await look(self, *args)
+
+    monkeypatch.setattr(LineageTracker, "opened_sources", first_is_slow)
+    model = SimpleNamespace(provider="p", model="m", edit=AsyncMock(side_effect=[[b"second edit"], [b"first edit"]]))
+    uploads: list[Awaitable[Any]] = []
+    with (
+        patch.object(images, "get_image_generation_config", AsyncMock(return_value={"provider": "p"})),
+        patch("app.utils.llm.build_image_generation_model", AsyncMock(return_value=model)),
+        patch.object(images, "register_task", lambda _chat, task: uploads.append(task)),
+    ):
+        first = asyncio.create_task(images.ImageGenerator(state).generate_image("in blue", file_name="chart", record_id=picture))
+        await asked.wait()
+        ok, _ = await images.ImageGenerator(state).generate_image("in red", file_name="chart", record_id=picture)
+        assert ok
+        await uploads[0]
+        assert await world.content(picture, READER, 2) == b"second edit"
+        world.lose(user_id="reader")
+        assert not await world.opens(picture, READER, 2)
+        answer.set()
+        assert (await first)[0]
+        await uploads[1]
+    assert not await world.opens(picture, READER, 3)
 
 
 async def test_a_check_that_cannot_be_made_says_to_try_again_and_names_nothing(world: World) -> None:

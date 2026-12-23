@@ -285,7 +285,25 @@ async def resolve_attachments(
                 running_total += result.size_bytes
 
     bundle.total_bytes = running_total
+    await _note_files_named(state, artifact_registry, artifact_actor, bundle.resolved)
     return bundle
+
+
+async def _note_files_named(
+    state: Any, registry: Any, actor: Actor, resolved: list[ResolvedRecordContent],  # noqa: ANN401
+) -> None:
+    """A toolset that sends a file of the chat answers with its name, so what the file was made from counts as read."""
+    files = [item.record_id for item in resolved if item.is_artifact]
+    if not files:
+        return
+    from app.agents.agent_loop.artifact_provenance import note_listed_files
+    from app.modules.agents.privacy.ledger import note_unnamed
+
+    try:
+        note_listed_files(state, await asyncio.gather(*(registry.resolve(actor=actor, ref=ref) for ref in files)))
+    except Exception:
+        logger.warning("attachments.file_sources_unreadable count=%d", len(files), exc_info=True)
+        note_unnamed(state)
 
 
 def emit_attachment_audit(

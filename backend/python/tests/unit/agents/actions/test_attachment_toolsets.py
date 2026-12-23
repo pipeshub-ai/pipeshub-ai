@@ -67,6 +67,62 @@ def _make_state(**kwargs):
 
 
 # ---------------------------------------------------------------------------
+# The sources of the chat's files a toolset names
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sources", "read"),
+    [
+        (["rec-A"], {"recordIds": ["rec-A"], "complete": True}),
+        ([], None),
+        (None, {"recordIds": [], "complete": False}),
+    ],
+    ids=["made-from-a-record", "made-from-none", "not-known"],
+)
+async def test_an_uploaded_chat_file_counts_as_read_by_what_it_was_made_from(monkeypatch, sources, read):
+    """The answer of the tool names the file, whichever way it was asked for."""
+    from app.agents.actions.salesforce.salesforce import Salesforce
+    from app.agents.actions.util.attachment_upload import AttachmentUploadResult
+    from app.config.constants.arangodb import CollectionNames
+    from app.models.entities import ArtifactType
+    from app.modules.agents.privacy.sources_read import sources_read_of_state
+    from app.services.artifact_registry.models import Actor, ArtifactProvenance
+    from app.services.artifact_registry.registry import ArtifactRegistryService
+    from app.services.record_content.strategies import BlobBackedContentStrategy
+    from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
+
+    graph, blob = FakeGraphProvider(), FakeBlobStore()
+    graph.add_user("user1")
+    graph.add_record("rec-A", org_id="org1", readers=("user1",))
+    registry = ArtifactRegistryService(graph, blob)
+    made = await registry.register(
+        actor=Actor(org_id="org1", user_id="user1"), name="merger with Acme.md", artifact_type=ArtifactType.DOCUMENT,
+        mime_type="text/markdown", content=b"# x", conversation_id="conv1",
+    )
+    await registry.record_derivation(
+        output_artifact_id=made.artifact_id, output_version=1,
+        provenance=ArtifactProvenance(version=0, run_id="r", task_id="t", source_record_ids=sources),
+    )
+    graph.access.grant(made.artifact_id, user="user1")
+    record = {**graph.nodes[CollectionNames.RECORDS.value][made.artifact_id], "_key": made.artifact_id}
+    graph.get_record_by_id = AsyncMock(side_effect=lambda ref, **_: record if ref == made.artifact_id else None)
+    monkeypatch.setattr(BlobBackedContentStrategy, "fetch", AsyncMock(return_value=b"# x"))
+
+    async def uploaded(_self, _target, resolved):
+        return [AttachmentUploadResult(record_id=r.record_id, filename=r.filename, success=True, platform_id="069") for r in resolved]
+
+    monkeypatch.setattr("app.agents.actions.salesforce.attachments.SalesforceAttachmentUploader.upload", uploaded)
+    for ref in (made.artifact_id, "merger with Acme.md"):
+        toolset = Salesforce.__new__(Salesforce)
+        toolset.client, toolset.api_version = MagicMock(), "v1"
+        toolset.chat_state = _make_state(graph_provider=graph, blob_store=blob)
+        _, body = await toolset.upload_file_to_salesforce([ref])
+        assert "merger with Acme.md" in body
+        assert sources_read_of_state(toolset.chat_state) == read
+
+
+# ---------------------------------------------------------------------------
 # Outlook tests
 # ---------------------------------------------------------------------------
 

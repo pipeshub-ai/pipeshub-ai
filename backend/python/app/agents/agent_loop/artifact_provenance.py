@@ -116,6 +116,8 @@ _NO_NEW_CONTENT = frozenset(
 )
 _READ_ARTIFACT = frozenset(f"artifacts{sep}get_artifact_content" for sep in ("__", "_"))
 _PINS_KEY = "artifact_provenance_staged_inputs"
+# Those of them whose sources were looked up, whatever the look-up said.
+_LOOKED_KEY = "artifact_provenance_looked_up"
 # The recorded sources of each artifact this request took in, one entry per read; `None`: unknown.
 _READS_KEY = "artifact_provenance_reads"
 # How many calls of `get_artifact_content` were noted: `_READS_KEY` holds other tools' notes too.
@@ -161,12 +163,18 @@ def note_staged_inputs(holder: AgentContext | Mapping[str, Any], resolved: Itera
 
     Version 0 is an in-memory ref: this request's own tool result, accounted for by the tool list, or
     one the store read back from the registry and noted itself (`RegistryBackedStore.get`)."""
-    pins: set[tuple[str, int]] = cast("dict[str, Any]", _state_of(holder)).setdefault(_PINS_KEY, set())
+    cast("dict[str, Any]", _state_of(holder)).setdefault(_PINS_KEY, set()).update(_pinned(resolved))
+
+
+def _pinned(resolved: Iterable[dict[str, Any]]) -> set[tuple[str, int]]:
+    """The artifact versions `resolved` names."""
+    pins: set[tuple[str, int]] = set()
     for entry in resolved:
         version = entry.get("version")
         artifact_id = entry.get("artifact_id")
         if isinstance(version, int) and version > 0 and isinstance(artifact_id, str) and artifact_id:
             pins.add((artifact_id, version))
+    return pins
 
 
 async def note_artifact_inputs(
@@ -176,19 +184,21 @@ async def note_artifact_inputs(
     """`note_staged_inputs`, with what those versions were made from, so that it counts for whatever the model makes or
     says next. The records of it `actor` can open join those the request's tools surfaced: the answer names them, and a
     run that goes on in another process, or a later one of the chat, still knows them. So do the uploads among
-    `resolved` (`record_id`). `read_back`: a call of `get_artifact_content` gave them (`_READ_ARTIFACT`)."""
+    `resolved` (`record_id`). `read_back`: a call of `get_artifact_content` gave them (`_READ_ARTIFACT`).
+
+    Only what was looked up to the end counts as looked up: a call that is cut off, or still waits for the answer, says
+    nothing for the next one, which looks itself."""
     resolved = list(resolved)
-    before = set(cast("dict[str, Any]", _state_of(holder)).get(_PINS_KEY) or ())
     note_staged_inputs(holder, resolved)
     state = cast("dict[str, Any]", _state_of(holder))
     named = {str(entry["record_id"]) for entry in resolved if entry.get("record_id")}
-    if read_back and all((entry.get("artifact_id"), entry.get("version")) in state[_PINS_KEY] for entry in resolved):
-        state[_READ_BACK_KEY] = state.get(_READ_BACK_KEY, 0) + 1
     # At use: a worker that waits for a run doesn't load the skills stack.
     from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
 
     labels = state.get(SKILL_LABELS_STATE)
-    pins = sorted(state[_PINS_KEY] - before)
+    asked = _pinned(resolved)
+    looked: set[tuple[str, int]] = state.setdefault(_LOOKED_KEY, set())
+    pins = sorted(asked - looked)
     if pins:
         ids = list(dict.fromkeys(aid for aid, _ in pins))
         found: Mapping[str, frozenset[str] | None] = {}
@@ -199,12 +209,15 @@ async def note_artifact_inputs(
             logger.warning("artifacts.provenance_inputs_unreadable count=%d", len(ids), exc_info=True)
         reads = [found.get(aid) for aid in ids]
         state.setdefault(_READS_KEY, []).extend(reads)
+        looked.update(pins)
         unknown = any(read is None or not read <= named for read in reads)
         if unknown and isinstance(labels, list) and _UNKNOWN_ARTIFACT not in labels:
             # Where a run journals the labels of earlier-written content: what this process knows and the journal does
             # not name (nobody knows it, or its reader can't open it) is not known to the session's later runs.
             labels.append(_UNKNOWN_ARTIFACT)
             state[_MARKED_KEY] = True
+    if read_back and len(asked) == len(resolved):
+        state[_READ_BACK_KEY] = state.get(_READ_BACK_KEY, 0) + 1
     if read_back and isinstance(labels, list):
         # Each such call says that it looked: its sources are among the known records, or the mark above was left.
         labels.append({"skill": FILE_READ_BACK, "label": {"complete": True, "sources": [], UNNAMED_READS_KEY: False}})
