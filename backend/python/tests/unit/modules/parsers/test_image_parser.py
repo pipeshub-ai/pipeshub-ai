@@ -398,6 +398,13 @@ class TestSvgBase64ToPngBase64:
         expected = base64.b64encode(b"fake-png").decode()
         assert result == expected
 
+    def test_a_see_through_svg_gets_a_white_background(self, parser):
+        """Black text on nothing became a black square for the model."""
+        svg_b64 = base64.b64encode(b'<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><text>a</text></svg>').decode()
+        with patch("app.modules.parsers.image_parser.image_parser.svg2png", return_value=b"p") as render:
+            ImageParser._svg_to_png_in_process(svg_b64)
+        assert render.call_args.kwargs["background_color"] == "white"
+
     def test_svg_with_data_uri_prefix(self, parser):
         """SVG with data:image/svg+xml;base64, prefix works."""
         svg_content = '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
