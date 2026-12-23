@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, ValidationError
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -403,10 +404,10 @@ class ClickHouseClient(IClient):
             return cls(client=client, http_client=http_client)
 
         except ValidationError as e:
-            logger.error(f"Invalid ClickHouse connector configuration: {e}")
+            logger.error(f"Invalid ClickHouse connector configuration: {error_text(e)}")
             raise ValueError("Invalid ClickHouse connector configuration") from e
         except Exception as e:
-            logger.error(f"Failed to build ClickHouse client from services: {str(e)}")
+            logger.error(f"Failed to build ClickHouse client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -444,7 +445,7 @@ class ClickHouseClient(IClient):
                 )
             return config
         except Exception as e:
-            logger.error(f"Failed to get ClickHouse connector config: {e}")
+            logger.error(f"Failed to get ClickHouse connector config: {error_text(e)}")
             instance_msg = f" for instance {connector_instance_id}" if connector_instance_id else ""
             raise ValueError(
                 f"Failed to get ClickHouse connector configuration{instance_msg}"

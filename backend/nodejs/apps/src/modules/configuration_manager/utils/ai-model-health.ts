@@ -16,6 +16,29 @@ export interface HealthCheckFlags {
   becomesActive?: boolean;
   /** The admin's mark that the model runs on this network: a Private AI mode refuses a model checked without it. */
   locality?: 'local';
+  /** The caller saves the endpoint the check answers with (see `correctedEndpoint`). */
+  correctEndpoint?: boolean;
+}
+
+/**
+ * The endpoint the AI service found working in place of the one `configuration` sent: an
+ * OpenAI-compatible base URL missing /v1, which it answers with only when asked (`correctEndpoint`).
+ * Only the sent endpoint with /v1 added is taken, so a check can never move a model to another host.
+ */
+export function correctedEndpoint(
+  data: unknown,
+  configuration: unknown,
+): string | undefined {
+  const endpoint = (data as { endpoint?: unknown } | null | undefined)
+    ?.endpoint;
+  const sent = (configuration as { endpoint?: unknown } | null | undefined)
+    ?.endpoint;
+  if (typeof endpoint !== 'string' || typeof sent !== 'string') {
+    return undefined;
+  }
+  return endpoint === `${sent.trim().replace(/\/+$/, '')}/v1`
+    ? endpoint
+    : undefined;
 }
 
 /**
@@ -31,7 +54,12 @@ export async function healthCheckModel(
   configuration: Record<string, unknown>,
   flags: HealthCheckFlags,
   timeoutMs?: number,
-): Promise<{ ok: boolean; message: string; unavailable?: Error }> {
+): Promise<{
+  ok: boolean;
+  message: string;
+  unavailable?: Error;
+  endpoint?: string;
+}> {
   const options: AICommandOptions = {
     uri: `${appConfig.aiBackend}/api/v1/health-check/${encodeURIComponent(modelType)}`,
     method: HttpMethod.POST,
@@ -47,7 +75,10 @@ export async function healthCheckModel(
   const response = (await new AIServiceCommand(options).execute()) as
     AIServiceResponse | undefined;
   if (response?.statusCode === 200) {
-    return { ok: true, message: 'healthy' };
+    const endpoint = flags.correctEndpoint
+      ? correctedEndpoint(response.data, configuration)
+      : undefined;
+    return { ok: true, message: 'healthy', ...(endpoint ? { endpoint } : {}) };
   }
   const unavailable = unavailableBeforeCheck(response, 'check the AI model');
   if (unavailable) {

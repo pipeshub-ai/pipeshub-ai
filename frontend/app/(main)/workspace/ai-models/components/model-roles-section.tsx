@@ -6,6 +6,7 @@ import { Badge, Box, Flex, Select, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
+import { ShimmerBar } from '@/app/components/data-display/page-skeletons';
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -188,7 +189,9 @@ export function ModelRolesSection({
         {indexingCandidates.length > 0 && <Select.Separator />}
         {indexingCandidates.map((model) => (
           <Select.Item key={model.modelKey} value={model.modelKey}>
-            {modelLabel(model)}
+            <Text as="span" truncate title={modelLabel(model)} style={{ display: 'block', maxWidth: 'min(60vw, 360px)' }}>
+              {modelLabel(model)}
+            </Text>
           </Select.Item>
         ))}
       </Select.Content>
@@ -326,8 +329,8 @@ export function ModelRolesSection({
             </Flex>
 
             <Flex align="center" gap="2">
-              {(loading || saving) && <Spinner size={13} />}
-              {!loading && indexingSelect}
+              {saving && <Spinner size={13} />}
+              {loading ? <ShimmerBar width={isMobile ? '100%' : 190} height={32} radius="var(--radius-2)" /> : indexingSelect}
             </Flex>
 
             {highlighted && !acknowledged && (
@@ -446,8 +449,8 @@ export function ModelRolesSection({
           </Flex>
 
           <Flex align="center" gap="2" style={{ flexShrink: 0, minWidth: 0 }}>
-            {(loading || saving) && <Spinner size={14} />}
-            {!loading && indexingSelect}
+            {saving && <Spinner size={14} />}
+            {loading ? <ShimmerBar width={isMobile ? '100%' : 190} height={32} radius="var(--radius-2)" /> : indexingSelect}
           </Flex>
         </Flex>
         {imageNotice && <Box style={{ paddingBottom: 14 }}>{imageNotice}</Box>}

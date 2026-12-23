@@ -5,9 +5,11 @@
  *
  * The AI backend sends it with the answer of a turn on today's loop (`sourcesRead` in `complete`); a durable run's is
  * read here from its journal, the records each tool call added to the citation state (`x.pipeshub.citations.recorded`).
- * Public web results name no record and are left out. An item that names no record, a list past `MAX_SOURCES_READ`, or
- * a child run too deep to read leaves it incomplete: another person's answer is then unconfirmed for them.
+ * Public web results name no record and are left out. A chat message, an item that names no record, a list past
+ * `MAX_SOURCES_READ`, or a child run too deep to read leaves it incomplete: another person's answer is then unconfirmed
+ * for them.
  */
+import { isChatCitation } from '../../../libs/repositories/conversation/citation-fields';
 import type { JournalEvent } from './journal';
 
 export interface SourcesRead {
@@ -15,6 +17,20 @@ export interface SourcesRead {
   recordIds: string[];
   /** False when the run read something these ids do not name. */
   complete: boolean;
+  /**
+   * The run read all of them as a service agent's own identity, not as the asker: the agent's users read what it
+   * found, so the asker's own answer is judged without them (`readAsAgent`). Another person's is judged by them all.
+   */
+  asAgent?: boolean;
+  /** The knowledge limit of the token that asked: the run could reach nothing outside it (`madeWithin`). */
+  within?: KnowledgeScope;
+}
+
+/** What a token limited to some sources may reach. */
+export interface KnowledgeScope {
+  apps: string[];
+  recordGroups: string[];
+  records: string[];
 }
 
 /** Ids kept at most; past it the list is incomplete. */
@@ -39,6 +55,19 @@ const firstText = (item: Json, keys: readonly string[]): string | undefined => {
 class Collector {
   private readonly ids = new Set<string>();
   private complete = true;
+  /** Whether every id so far was read as the agent, and whether the next ones are. */
+  private asAgent = true;
+  private agentReads = false;
+
+  /** Whether what follows was read as a service agent. */
+  readBy(agent: boolean): void {
+    this.agentReads = agent;
+  }
+
+  private add(id: string): void {
+    this.ids.add(id);
+    if (!this.agentReads) this.asAgent = false;
+  }
 
   /** A record, a block or a tool record, as the citation state holds it (snake or camel case, or under `metadata`). */
   item(value: unknown): void {
@@ -51,13 +80,19 @@ class Collector {
     const meta = isObject(value.metadata) ? value.metadata : value;
     // A public web result names no record anyone could lose.
     if (meta.sourceKind === 'web' || meta.origin === 'WEB_SEARCH') return;
+    // A chat message is private to its conversation, which no record check decides: listed, the deletion sweep would
+    // read its id as a deleted record; left out silently, a reader who may not open that chat would pass the check.
+    if (isChatCitation(meta)) {
+      this.complete = false;
+      return;
+    }
     const id = firstText(meta, ['recordId', 'record_id', 'id', '_key']);
     if (id === undefined) this.complete = false;
-    else this.ids.add(id);
+    else this.add(id);
   }
 
   id(value: unknown): void {
-    if (typeof value === 'string' && value !== '') this.ids.add(value);
+    if (typeof value === 'string' && value !== '') this.add(value);
     else this.complete = false;
   }
 
@@ -67,16 +102,20 @@ class Collector {
 
   merge(other: SourcesRead | undefined): void {
     if (other === undefined) return;
-    for (const id of other.recordIds) this.ids.add(id);
+    this.readBy(other.asAgent === true);
+    for (const id of other.recordIds) this.add(id);
     if (!other.complete) this.complete = false;
   }
 
   result(): SourcesRead | undefined {
     if (this.ids.size === 0 && this.complete) return undefined;
     const sorted = [...this.ids].sort();
-    return sorted.length > MAX_SOURCES_READ
-      ? { recordIds: sorted.slice(0, MAX_SOURCES_READ), complete: false }
-      : { recordIds: sorted, complete: this.complete };
+    const asAgent = this.asAgent && sorted.length > 0;
+    return {
+      recordIds: sorted.slice(0, MAX_SOURCES_READ),
+      complete: this.complete && sorted.length <= MAX_SOURCES_READ,
+      ...(asAgent && { asAgent }),
+    };
   }
 }
 
@@ -96,6 +135,7 @@ export function sourcesReadOfRun(
     if (event.type !== CITATIONS_EVENT || event.runId !== runId) continue;
     const data = event.data;
     if (!isObject(data)) continue;
+    out.readBy(data.asAgent === true);
     if (isObject(data.records)) {
       for (const record of Object.values(data.records)) out.item(record);
     }
@@ -114,6 +154,22 @@ export function sourcesReadOfRun(
   return out.result();
 }
 
+const sameIds = (a: unknown, b: readonly string[]): boolean =>
+  Array.isArray(a) &&
+  JSON.stringify([...(a as unknown[])].sort()) ===
+    JSON.stringify([...b].sort());
+
+/** Whether the answer that stores `sourcesRead` was asked for with a token limited to exactly `limit`. */
+export function madeWithin(value: unknown, limit: KnowledgeScope): boolean {
+  if (!isObject(value) || !isObject(value.within)) return false;
+  const { apps, recordGroups, records } = value.within;
+  return (
+    sameIds(apps, limit.apps) &&
+    sameIds(recordGroups, limit.recordGroups) &&
+    sameIds(records, limit.records)
+  );
+}
+
 /** A stored or sent `sourcesRead`, checked; undefined when absent or malformed (the caller decides what that means). */
 export function parseSourcesRead(value: unknown): SourcesRead | undefined {
   if (!isObject(value) || !Array.isArray(value.recordIds)) return undefined;
@@ -127,5 +183,19 @@ export function parseSourcesRead(value: unknown): SourcesRead | undefined {
   return {
     recordIds: recordIds.slice(0, MAX_SOURCES_READ),
     complete,
+    ...(value.asAgent === true && { asAgent: true }),
   };
+}
+
+/** What a stored `sourcesRead` says its run read as a service agent (`SourcesRead.asAgent`); undefined when none. */
+export function readAsAgent(value: unknown): ReadonlySet<string> | undefined {
+  const read = parseSourcesRead(value);
+  return read?.asAgent === true ? new Set(read.recordIds) : undefined;
+}
+
+/** `value` as another person's copy keeps it: their run read as the agent for them, not for the copy's owner. */
+export function withoutReadAsAgent(value: unknown): unknown {
+  if (!isObject(value) || !('asAgent' in value)) return value;
+  const { asAgent: _asAgent, ...rest } = value;
+  return rest;
 }

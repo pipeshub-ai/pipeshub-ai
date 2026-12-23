@@ -104,6 +104,7 @@ from app.modules.parsers.plain_table_layout import (
     row_cap_note,
     table_row_cap,
 )
+from app.modules.parsers.pptx.pptx_parser import mark_slides
 from app.modules.parsers.push_origin import (
     assert_images_inline,
     content_is_push_origin,
@@ -155,7 +156,7 @@ from app.services.resource_governor.kinds import ParseKind
 from app.utils.aimodels import INDEXING_SDK_RETRIES, is_multimodal_llm
 from app.utils.concurrency import MAX_CONCURRENT_PAGE_BUILDS
 from app.utils.cpu_offload import offload_if_large
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.image_utils import fit_inline_images, get_extension_from_mimetype
 from app.utils.indexing_timing import note
 from app.utils.libreoffice_convert import (
@@ -501,6 +502,7 @@ class Processor:
             if not parser:
                 raise Exception(f"Unsupported extension: {extension}")
 
+            # Decoding a picture or drawing an SVG is CPU work: off the event loop.
             block_containers = await asyncio.to_thread(parser.parse_image, content, extension)
             record = self._convert_record(record)
             record.block_containers = block_containers
@@ -787,7 +789,7 @@ class Processor:
                             self.logger.debug(f"Found multimodal LLM: {llm_config.get('provider')}")
                             break
                 except Exception as e:
-                    self.logger.warning(f"Error checking for multimodal LLM: {str(e)}")
+                    self.logger.warning(f"Error checking for multimodal LLM: {error_text(e)}")
 
                 if has_multimodal_llm:
                     self.logger.debug("Setting up VLM OCR handler (multimodal LLM detected)")
@@ -933,7 +935,7 @@ class Processor:
                                 try:
                                     bounding_boxes = [Point(x=p["x"], y=p["y"]) for p in paragraph["bounding_box"]]
                                 except (TypeError, KeyError) as e:
-                                    self.logger.warning(f"Failed to process bounding boxes: {e}")
+                                    self.logger.warning(f"Failed to process bounding boxes: {error_text(e)}")
                                     bounding_boxes = None
 
                             blocks.append(
@@ -1758,7 +1760,6 @@ class Processor:
             if llm is None:
                 blocks_containers = await document_parser.create_blocks_plain(private=private)
             else:
-                # Only a Private mode asks for the row cap's note: the cloud call stays as it was.
                 blocks_containers = await document_parser.create_blocks(llm, **({"private_mode": True} if private else {}))
             document_parser = None
 
@@ -1842,8 +1843,7 @@ class Processor:
             else:
                 parser = cast(CSVParser, self.parsers[extension])
 
-            # A Private AI mode reads a long table only up to the row cap, and reads a comma file written with
-            # another separator; the cloud reads it as before.
+            # A Private AI mode reads a long table only up to the row cap; the cloud reads all of it.
             private = (await indexing_mode()).private
             # A workbook or PDF named .csv decodes to no rows and would read as an empty file: refused here.
             text = delimited_text(file_binary, extension or ExtensionTypes.CSV.value, private=private)
@@ -1860,16 +1860,16 @@ class Processor:
             # process: both steps hold the GIL, so a thread would not free the loop.
             in_worker = parse_pool.should_offload(len(file_binary))
             if in_worker:
-                tables = await parser.read_tables_in_worker(text, recordName, **({"sniff": True} if private else {}))
+                tables = await parser.read_tables_in_worker(text, recordName)
                 has_rows = tables is not None
             else:
                 try:
                     all_rows = await offload_if_large(
-                        parser.read_raw_rows, io.StringIO(text), *((True,) if private else ()), sized_arg=file_binary
+                        parser.read_raw_rows, io.StringIO(text), sized_arg=file_binary
                     )
                     self.logger.debug(f"Successfully parsed delimited file. Rows: {len(all_rows)}")
                 except Exception as e:
-                    self.logger.warning(f"Failed to read rows from delimited file {recordId}: {str(e)}")
+                    self.logger.warning(f"Failed to read rows from delimited file {recordId}: {error_text(e)}")
                     all_rows = None
                 has_rows = bool(all_rows)
 
@@ -2407,7 +2407,7 @@ class Processor:
             )
             return (doc or {}).get("filePath")
         except Exception as e:
-            self.logger.warning(f"Could not read filePath for {record_id}: {e}")
+            self.logger.warning(f"Could not read filePath for {record_id}: {error_text(e)}")
             return None
 
     async def _skip_code_file(
@@ -2533,7 +2533,7 @@ class Processor:
             )
         except Exception as projection_error:
             self.logger.error(
-                f"Failed to project code blocks to graph for {record_id}: {projection_error}"
+                f"Failed to project code blocks to graph for {record_id}: {error_text(projection_error)}"
             )
             if propagate_failure:
                 raise
@@ -2788,7 +2788,7 @@ class Processor:
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
             # Phase 2: Create blocks (involves LLM calls for tables)
-            block_containers = await processor.create_blocks(conv_res)
+            block_containers = mark_slides(await processor.create_blocks(conv_res))
             conv_res = None
 
             record = await self.graph_provider.get_document(

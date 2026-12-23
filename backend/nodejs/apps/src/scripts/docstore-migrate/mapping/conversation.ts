@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { cleanStoredCitation } from '../../../libs/repositories/conversation/citation-fields';
 import type {
   ChildMap,
   CollectionMapping,
@@ -88,6 +89,7 @@ export const MESSAGE_HARNESS_FIELDS = [
   'runOutcome',
   'notFound',
   'limits',
+  'sourceRemoved',
   'command',
   'earlierResults',
   'sourcesRead',
@@ -398,6 +400,17 @@ export const citations: CollectionMapping = {
   ],
   // org_id, record_id and record_name are copies of metadata.orgId, .recordId and .recordName (checked by the invariants below)
   derived: ['org_id', 'record_id', 'record_name'],
+  transforms: [
+    {
+      // The rules every citation write keeps (citation-fields.ts): a row a raw MongoDB write left unclean is not copied so.
+      name: 'citation fields cleaned',
+      apply(doc: Doc): boolean {
+        const r = cleanStoredCitation(doc);
+        if (r.changed) Object.assign(doc, r.doc);
+        return r.changed;
+      },
+    },
+  ],
 };
 
 export const redactedRecords: CollectionMapping = {
@@ -412,6 +425,11 @@ export const redactedRecords: CollectionMapping = {
     { col: 'org_id', path: 'orgId', type: 'oid' },
     { col: 'record_id', path: 'recordId', type: 'text' },
     { col: 'at', path: 'at', type: 'date' },
+    // The redaction version it finished at, and when; absent while unfinished (conversation_0018).
+    { col: 'version', path: 'version', type: 'int' },
+    { col: 'done_at', path: 'doneAt', type: 'date' },
+    // The request that reached it last, which only its caller finishes.
+    { col: 'request', path: 'request', type: 'text' },
   ],
   derived: [],
 };

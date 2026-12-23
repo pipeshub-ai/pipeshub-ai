@@ -50,6 +50,7 @@ from app.core.org_context import org_of
 from app.services.featureflag.platform_settings import is_mcp_enabled
 from app.utils.concurrency import gather_with_concurrency
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 from app.utils.log_redaction import redact_values
 from harness_core.refusals import HarnessRefusal
 
@@ -165,7 +166,7 @@ async def _load_instance_key(
     except Exception as e:
         if strict:
             raise
-        logger.warning(f"Failed to load MCP instance at {key}: {e}")
+        logger.warning(f"Failed to load MCP instance at {key}: {error_text(e)}")
         if failures is not None:
             failures.append(e)
         return None
@@ -188,7 +189,7 @@ async def _load_prefix(
             raise
         # An outage is never "no instances". Callers that must carry on regardless (background cleanup) catch this
         # themselves; see app/agents/mcp/lifecycle.py and the Kafka/agent-delete handlers that log it.
-        logger.error(f"Failed to list MCP instance keys under {prefix}: {e}", exc_info=True)
+        logger.error(f"Failed to list MCP instance keys under {prefix}: {error_text(e)}", exc_info=True)
         raise MCPInstancesUnavailable(f"MCP instances could not be listed: {type(e).__name__}") from e
     failures: list[Exception] = []
     records = await gather_with_concurrency(
@@ -255,7 +256,7 @@ async def count_signed_in_people(config_service: ConfigurationService) -> dict[s
     try:
         keys = await config_service.list_keys_in_directory(marker)
     except Exception as e:
-        logger.warning(f"Failed to list MCP credential keys: {e}")
+        logger.warning(f"Failed to list MCP credential keys: {error_text(e)}")
         return {}
     owners: dict[str, set[str]] = {}
     for key in keys:
@@ -325,7 +326,7 @@ async def find_personal_instance_for_admin(
     try:
         keys = await config_service.list_keys_in_directory(prefix)
     except Exception as e:
-        logger.error(f"Failed to list MCP instance keys under {prefix}: {e}", exc_info=True)
+        logger.error(f"Failed to list MCP instance keys under {prefix}: {error_text(e)}", exc_info=True)
         if raise_on_error:
             raise
         return None
@@ -702,7 +703,7 @@ async def get_authenticated_mcp_servers(
         except (SecretUnavailable, ConfigStoreUnavailable, MCPInstancesUnavailable):
             raise
         except Exception as e:
-            logger.error(f"Failed to load MCP instances: {e}", exc_info=True)
+            logger.error(f"Failed to load MCP instances: {error_text(e)}", exc_info=True)
             return []
     if not instances:
         return []
@@ -713,7 +714,7 @@ async def get_authenticated_mcp_servers(
         except (SecretUnavailable, ConfigStoreUnavailable):
             raise  # an unreadable or unreachable store is not "not authenticated"
         except Exception as e:
-            logger.warning(f"Failed to resolve MCP auth for instance {instance.get('_id')}: {e}")
+            logger.warning(f"Failed to resolve MCP auth for instance {instance.get('_id')}: {error_text(e)}")
             return None
 
     auths = await asyncio.gather(*[_auth_for(instance) for instance in instances])

@@ -24,6 +24,11 @@ Cost is the reason this is careful rather than exhaustive:
   image bytes are unchanged, which is the common case on connector re-syncs.
 * A per-record ceiling bounds the worst case, and one failed description never
   fails the record.
+
+The exception is a provider that cannot serve right now: its circuit is open,
+the call was not let out, or it asked for a longer wait. Then the record is
+handed back to wait for it, as a scanned PDF's OCR is. Indexing it without the
+words in its images would mark it Completed while those words cannot be found.
 """
 
 from __future__ import annotations
@@ -37,6 +42,7 @@ from app.exceptions.indexing_exceptions import AISettingsUnavailableError
 from app.models.blocks import BlockType, ImageMetadata
 from app.utils.env_utils import env_int
 from app.utils.image_utils import is_decorative_image, read_image_dimensions
+from app.utils.llm import LLMUnavailableError
 
 if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
@@ -102,6 +108,16 @@ def harvest_descriptions(record: dict[str, Any] | None) -> dict[str, str]:
     return harvested
 
 
+def _provider_cannot_serve_now(exc: BaseException) -> bool:
+    """An outage or a throttle, not this image's fault: nothing was sent, or the provider named a wait.
+
+    A call that went out and failed (a timeout, a 5xx) may be about the image, so it is skipped as before.
+    """
+    return isinstance(exc, LLMUnavailableError) and (
+        exc.sent is False or getattr(exc, "rate_limited", False) is True
+    )
+
+
 class ImageDescriber:
     """Annotates a record's image blocks with `image_metadata.description`."""
 
@@ -125,20 +141,21 @@ class ImageDescriber:
         """Describe the image blocks that need it. Returns how many were written.
 
         A record that cannot be described is still a record worth indexing, and
-        the query side degrades to whatever text it does have. An ``AISettingsUnavailableError``
-        (the AI settings could not be read) or an ``LLMUnavailableError`` met while resolving the model that reads
-        images is raised: the record is retried, never
-        stored as complete without its image text. A model a placement rule refuses reads no images; the record is
-        indexed without their descriptions, as before.
+        the query side degrades to whatever text it does have. Two outages are raised so the
+        record waits instead of being stored as complete without its image text: an
+        ``AISettingsUnavailableError`` (the AI settings could not be read), and an
+        ``LLMUnavailableError`` met while resolving the model that reads images or when the
+        provider cannot serve now (see ``_provider_cannot_serve_now``). A model a placement
+        rule refuses reads no images; the record is indexed without their descriptions.
         With *budget_s*, descriptions not finished that many seconds after the
         first vision call starts are skipped.
         """
         from app.utils.error_class import log_failure
-        from app.utils.llm import LLMUnavailableError
 
         try:
             return await self._annotate(block_containers, inherited or {}, budget_s)
         except (AISettingsUnavailableError, LLMUnavailableError):
+            # A sent call that failed is skipped per image inside ``_annotate``; what reaches here is an outage.
             raise
         except Exception as exc:
             log_failure(self.logger, "image_describer.record_failed", exc, level=logging.WARNING, include_error_text=False)
@@ -224,13 +241,25 @@ class ImageDescriber:
         loop = asyncio.get_running_loop()
         deadline = None if budget_s is None else loop.time() + budget_s
 
+        waits: list[LLMUnavailableError] = []
+
         async def describe(block: "Block", uri: str) -> bool:
             async with semaphore:
+                if waits:
+                    return False
                 try:
                     # The model client's own timeout is 6 minutes with retries;
                     # one stalled call must not hold a caller that has a deadline.
                     async with asyncio.timeout_at(deadline):
                         description = await self._describe_one(uri, vlm)
+                except LLMUnavailableError as exc:
+                    if _provider_cannot_serve_now(exc):
+                        waits.append(exc)
+                    else:
+                        self.logger.debug(
+                            "Could not describe image block %s", block.index, extra={"error_type": type(exc).__name__},
+                        )
+                    return False
                 except Exception as exc:
                     # One unreadable image must not cost the record its other
                     # descriptions, so this is logged and skipped, not raised.
@@ -246,6 +275,13 @@ class ImageDescriber:
         results = await asyncio.gather(
             *(describe(block, uri) for block, uri in pending), return_exceptions=False,
         )
+        if waits:
+            # The images not described yet would come back without their words, so the whole record waits.
+            self.logger.info(
+                "Model provider cannot describe images now; the record waits for it (%d of %d images undescribed)",
+                len(pending) - sum(1 for ok in results if ok), len(pending),
+            )
+            raise waits[0]
         written = sum(1 for ok in results if ok)
         if deadline is not None and loop.time() >= deadline:
             self.logger.info(
@@ -310,7 +346,7 @@ class ImageDescriber:
         """
         from app.utils.aimodels import INDEXING_SDK_RETRIES
         from app.utils.error_class import log_failure
-        from app.utils.llm import LLMUnavailableError, get_vision_llm
+        from app.utils.llm import get_vision_llm
 
         try:
             found = await get_vision_llm(

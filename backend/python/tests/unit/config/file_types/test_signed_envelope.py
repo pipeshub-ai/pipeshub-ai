@@ -84,6 +84,7 @@ def test_a_repository_file_is_judged_by_its_own_extension() -> None:
 def test_the_requeue_takes_back_the_envelopes_the_first_gate_refused() -> None:
     scope = file_types.requeue_scope_since(5)
     assert scope.covers("p7m", None) and not scope.covers("docm", "docm")
+    assert scope.extensions == {"p7m"} | file_types.requeue_scope_since(6).extensions
     assert file_types.EXTENSION_ADDED_IN["p7m"] == 6
     assert gate_v1.supported(extension="p7m", mime=_P7M, record_name="contract.pdf.p7m", is_code_file=False) is False
     assert _gate("p7m", "contract.pdf.p7m").supported

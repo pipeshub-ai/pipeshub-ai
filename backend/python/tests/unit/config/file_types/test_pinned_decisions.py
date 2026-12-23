@@ -111,18 +111,16 @@ def test_the_changed_lists_change_only_by_the_new_types() -> None:
     pinned, now = _PINNED["globals"], ALLOWED_GLOBAL_DELTAS
     new = ["msg", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm"]
     raster = ("gif", "bmp", "tiff", "tif")  # the image route's (reason raster-images), listed after svg
-
-    def grown(x: str) -> tuple[str, ...]:
-        return (x, "markdown") if x == "md" else (x, *raster) if x == "svg" else (x,)
-
-    assert now["ExtensionTypes"] == [*(e for x in pinned["ExtensionTypes"] for e in grown(x)), *new]
+    gained = {"md": ("md", "markdown"), "pyi": ("pyi", "pyx", "pxd"), "svg": ("svg", *raster)}
+    grown = [e for x in pinned["ExtensionTypes"] for e in gained.get(x, (x,))]
+    assert now["ExtensionTypes"] == [*grown, *new]
     assert {k: v for k, v in now["MimeTypes"].items() if k not in pinned["MimeTypes"]}.keys() == {
         "MSG", "ODT", "RTF", "XLSM", "DOCM", "DOTX", "POTX", "LOG", "CFG", "PPTM", "BMP", "TIFF",
     }
     assert {k: now["MimeTypes"][k] for k in pinned["MimeTypes"]} == pinned["MimeTypes"]
     assert now["EXCLUDABLE_FILE_EXTENSIONS"] == [e for e in pinned["EXCLUDABLE_FILE_EXTENSIONS"] if e != "log"]
     offered = [e for x in pinned["file_extension_filter"] if x not in pinned["EXCLUDABLE_FILE_EXTENSIONS"]
-               for e in grown(x)]
+               for e in gained.get(x, (x,))]
     assert now["file_extension_filter"] == [*offered, *new, *now["EXCLUDABLE_FILE_EXTENSIONS"]]
     assert now["libreoffice_probe_inputs"] == sorted([*pinned["libreoffice_probe_inputs"], "odt", "rtf"])
     # A crawl stores every image the image route reads, so its file-type filter offers them.

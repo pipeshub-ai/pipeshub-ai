@@ -10,6 +10,8 @@ import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 
 const NO_SPEECH = { tts: null, stt: null };
 const WITH_TTS = { tts: { provider: 'openAI', model: 'tts-1' }, stt: null };
+const WITH_STT = { tts: null, stt: { provider: 'openAI', model: 'whisper-1' } };
+const failure = (statusCode: number) => Object.assign(new Error('capabilities failed'), { statusCode });
 
 async function settle(ms = 20) {
   await act(async () => {
@@ -32,6 +34,7 @@ describe('useChatSpeechConfig cache', () => {
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -56,5 +59,49 @@ describe('useChatSpeechConfig cache', () => {
 
     expect(get).toHaveBeenCalledTimes(2);
     expect(view.result.current).toBe(true);
+  });
+
+  it('a failed check is unknown, not "no model", and is asked again by itself', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.5); // SWR's backoff jitter, pinned
+    get.mockRejectedValueOnce(failure(503));
+    get.mockResolvedValue({ data: WITH_STT });
+    const view = renderHook(() => useChatSpeechConfig());
+    await settle();
+
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(view.result.current.checkFailed).toBe(true);
+    expect(view.result.current.hasStt).toBe(false);
+
+    await settle(60_000);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(view.result.current.checkFailed).toBe(false);
+    expect(view.result.current.hasStt).toBe(true);
+  });
+
+  it('gives up after a few tries while the server keeps failing', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    get.mockRejectedValue(failure(503));
+    const view = renderHook(() => useChatSpeechConfig());
+    await settle(3_600_000);
+
+    expect(get).toHaveBeenCalledTimes(5); // the first, then errorRetryCount
+    expect(view.result.current.checkFailed).toBe(true);
+  });
+
+  it('does not ask again after a 401: apiClient owns sign-out', async () => {
+    get.mockRejectedValue(failure(401));
+    const view = renderHook(() => useChatSpeechConfig());
+    await settle(3_600_000);
+
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(view.result.current.checkFailed).toBe(true);
+  });
+
+  it('a server that answers "no model" is not a failed check', async () => {
+    get.mockResolvedValue({ data: NO_SPEECH });
+    const view = renderHook(() => useChatSpeechConfig());
+    await settle();
+
+    expect(view.result.current.checkFailed).toBe(false);
   });
 });
