@@ -15103,6 +15103,18 @@
      "eraseUser": "function",
      "sweep": "function"
     },
+    "erasedRunText": {
+     "class": "Object",
+     "erasures": {
+      "class": "MongoErasureJobStore",
+      "time": "Object"
+     },
+     "stores": {
+      "class": "MongoSessionStoreEraser",
+      "cipher": "EnvelopeCipher",
+      "runKeys": "HmacRunKeyDigest"
+     }
+    },
     "erasures": {
      "class": "MongoErasureJobStore",
      "time": {
@@ -15158,6 +15170,8 @@
    },
    "logger": "fake:logger",
    "requeueAfter": "null",
+   "runTextAfter": "null",
+   "runTextDueAt": "number",
    "running": "boolean",
    "timer": "null",
    "unsentAttachmentsDueAt": "number"

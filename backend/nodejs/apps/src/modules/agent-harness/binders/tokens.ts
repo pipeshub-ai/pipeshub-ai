@@ -208,3 +208,6 @@ export const AGENT_HARNESS_SENDER_HISTORY_CHECK =
 export const AGENT_HARNESS_OWN_ANSWER_CHECK = 'AgentHarnessOwnAnswerCheck';
 /** The conversation module's check of which records count as open to a person now for their own answer (`OwnSourceCheck`). */
 export const AGENT_HARNESS_OWN_SOURCE_CHECK = 'AgentHarnessOwnSourceCheck';
+
+/** The parts layer's change consumer and reconciler (MEM-V2 V1.1). */
+export const AGENT_HARNESS_MEMORY_PARTS = 'AgentHarnessMemoryParts';

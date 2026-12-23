@@ -13,7 +13,7 @@ import type { AIModelProvider } from '@/app/(main)/workspace/ai-models/types';
 import type { ModelConfigSaveResult } from '@/app/(main)/workspace/ai-models/components/model-config-dialog';
 import { useUsersStore } from '@/app/(main)/workspace/users/store';
 import { useOnboardingStore } from '@/app/(main)/onboarding/store';
-import type { StorageProviderType } from '@/app/(main)/onboarding/types';
+import type { StorageProviderType } from '@/app/components/storage-config/types';
 import type { SetupStepId } from '@/app/(main)/components/setup-list/setup-status';
 import { SKIPPABLE_STEPS } from './transcript';
 

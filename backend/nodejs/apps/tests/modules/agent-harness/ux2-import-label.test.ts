@@ -7,7 +7,7 @@
  */
 import { expect } from 'chai';
 import { admittedJournalAppend } from '../../../src/modules/agent-harness/domain/execution';
-import { validateJournalAppend } from '../../../src/modules/agent-harness/domain/journal';
+import { type JournalAppend, validateJournalAppend } from '../../../src/modules/agent-harness/domain/journal';
 import { inlineContentRef } from '../../../src/modules/agent-harness/domain/run-content';
 import {
   HistoryMessage,
@@ -75,7 +75,7 @@ describe('the label of imported history (UX2 VC-5)', () => {
         'session',
         [historyLabelledEvent(ref, label)],
       );
-      expect(() => validateJournalAppend(append)).to.not.throw();
+      expect(() => validateJournalAppend(append as JournalAppend)).to.not.throw();
     }
   });
 
@@ -102,7 +102,7 @@ describe('the label of imported history (UX2 VC-5)', () => {
       'session',
       historyEvents(dana),
     );
-    expect(() => validateJournalAppend(append)).to.not.throw();
+    expect(() => validateJournalAppend(append as JournalAppend)).to.not.throw();
   });
 
   it('the plan carries it, and the admission journals it beside its import, as Node', () => {
