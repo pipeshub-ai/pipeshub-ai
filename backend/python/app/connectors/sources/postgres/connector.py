@@ -127,6 +127,7 @@ from app.sources.external.postgres.postgres_ import (
     looks_personal,
 )
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_fetcher import HostCheckError
@@ -653,7 +654,7 @@ class PostgreSQLConnector(BaseConnector):
                         "Personal PostgreSQL connector has no created_by; skipping user-app edges."
                     )
         except Exception as e:
-            self.logger.error(f"Error creating app users: {e}", exc_info=True)
+            self.logger.debug(f"Error creating app users: {e}", exc_info=True)
             raise
 
     async def init(self) -> bool:
@@ -721,48 +722,43 @@ class PostgreSQLConnector(BaseConnector):
             return False
 
     async def run_sync(self) -> None:
+        self.logger.info("📦 [Sync] Starting PostgreSQL sync...")
+        # Before anything that can raise: a failed sync must not report the
+        # previous one's tables again.
+        self.sync_stats = SyncStats()
+        self.sync_outcome = SyncOutcome()
+        self._structure_changed = set()
+        self._names_changed = set()
+        self._checkpoint = None
+        self._skipped_part = False
+
+        if not self.data_source:
+            raise ConnectionError("PostgreSQL connector not initialized")
+
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, "postgresql", self.connector_id, self.logger
+        )
+
+        stored_state = await self.tables_sync_point.read_sync_point(SYNC_STATE_KEY)
+        await self._load_database_oid()
+
         try:
-            self.logger.info("📦 [Sync] Starting PostgreSQL sync...")
-            # Before anything that can raise: a failed sync must not report the
-            # previous one's tables again.
-            self.sync_stats = SyncStats()
-            self.sync_outcome = SyncOutcome()
-            self._structure_changed = set()
-            self._names_changed = set()
-            self._checkpoint = None
-            self._skipped_part = False
+            if self._has_usable_state(stored_state):
+                self.logger.info("📦 [Sync] Found existing sync state, running incremental sync...")
+                await self.run_incremental_sync()
+            else:
+                self.logger.info("📦 [Sync] No usable sync state, running full sync...")
+                await self._run_full_sync_internal()
+        finally:
+            # Also after a failure: the tables saved before it still changed.
+            await self._resolve_restructured()
+            await self._announce_renames()
 
-            if not self.data_source:
-                raise ConnectionError("PostgreSQL connector not initialized")
-
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "postgresql", self.connector_id, self.logger
-            )
-
-            stored_state = await self.tables_sync_point.read_sync_point(SYNC_STATE_KEY)
-            await self._load_database_oid()
-
-            try:
-                if self._has_usable_state(stored_state):
-                    self.logger.info("📦 [Sync] Found existing sync state, running incremental sync...")
-                    await self.run_incremental_sync()
-                else:
-                    self.logger.info("📦 [Sync] No usable sync state, running full sync...")
-                    await self._run_full_sync_internal()
-            finally:
-                # Also after a failure: the tables saved before it still changed.
-                await self._resolve_restructured()
-                await self._announce_renames()
-
-            self.sync_stats.log_summary(self.logger)
-            self.logger.info(
-                f"📦 [Sync] {len(self.sync_outcome.restructured)} table(s) new or restructured, "
-                f"{len(self.sync_outcome.removed)} record(s) removed"
-            )
-
-        except Exception as e:
-            self.logger.error(f"❌ [Sync] Error: {e}", exc_info=True)
-            raise
+        self.sync_stats.log_summary(self.logger)
+        self.logger.info(
+            f"📦 [Sync] {len(self.sync_outcome.restructured)} table(s) new or restructured, "
+            f"{len(self.sync_outcome.removed)} record(s) removed"
+        )
 
     full_sync_deletes_unseen = True
 
@@ -790,8 +786,8 @@ class PostgreSQLConnector(BaseConnector):
                 except Exception as e:
                     if attempt == SYNC_STATE_SAVE_ATTEMPTS:
                         self.sync_stats.errors += 1
-                        self.logger.error(
-                            f"Could not look up the record of restructured table {fqn}; "
+                        log_skipped_part(
+                            self.logger, e, f"Could not look up the record of restructured table {fqn}; "
                             f"it is not reported as restructured until it changes: {e}"
                         )
                         record = None
@@ -933,9 +929,8 @@ class PostgreSQLConnector(BaseConnector):
             )
 
             self.logger.info("✅ [Full Sync] PostgreSQL full sync completed")
-        except Exception as e:
+        except Exception:
             self.sync_stats.errors += 1
-            self.logger.error(f"❌ [Full Sync] Error: {e}", exc_info=True)
             raise
         finally:
             self._keep_legacy_revisions = False
@@ -1054,7 +1049,7 @@ class PostgreSQLConnector(BaseConnector):
                 )
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Skipping table {schema_name}.{name}: {e}")
+                log_skipped_part(self.logger, e, f"Skipping table {schema_name}.{name}: {e}")
         return tables
 
     async def _profile_table(self, table: PostgresTable) -> None:
@@ -1371,7 +1366,7 @@ class PostgreSQLConnector(BaseConnector):
             except Exception as e:
                 self.sync_stats.errors += 1
                 unmoved.add(new_fqn)
-                self.logger.error(f"Error renaming table {old_fqn} to {new_fqn}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error renaming table {old_fqn} to {new_fqn}: {e}")
 
         hold_renames(renamed, moves, unmoved, blocked)
         for old_fqn in sorted(moves):
@@ -1384,7 +1379,7 @@ class PostgreSQLConnector(BaseConnector):
                 self.sync_stats.errors += 1
                 unmoved.add(new_fqn)
                 moves.pop(old_fqn)
-                self.logger.error(f"Error freeing {new_fqn} for table {old_fqn}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error freeing {new_fqn} for table {old_fqn}: {e}")
         hold_renames(renamed, moves, unmoved, blocked)
 
         updates = rename_updates(moves, renamed, self._column_fqn)
@@ -1395,7 +1390,7 @@ class PostgreSQLConnector(BaseConnector):
                 )
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Error renaming {len(moves)} table(s): {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error renaming {len(moves)} table(s): {e}")
                 return unmoved | {renamed[old_fqn] for old_fqn in moves}
         for old_fqn in sorted(moves):
             self.logger.debug(f"Table {old_fqn} is now {renamed[old_fqn]}; kept its record")
@@ -1535,7 +1530,7 @@ class PostgreSQLConnector(BaseConnector):
                 await asyncio.sleep(0)
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Error processing table {table.name}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error processing table {table.name}: {e}")
                 continue
 
     async def _sync_schemas(self, schemas: list[PostgresSchema]) -> None:
@@ -1617,7 +1612,7 @@ class PostgreSQLConnector(BaseConnector):
                 self.logger.debug(f"Published content update for table: {fqn}")
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Error syncing updated table {fqn}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error syncing updated table {fqn}: {e}")
 
         self.logger.info(f"Completed syncing {len(synced)} of {len(tables)} updated tables in {schema_name}")
         return synced
@@ -1958,112 +1953,107 @@ class PostgreSQLConnector(BaseConnector):
             self.config_service, "postgresql", self.connector_id, self.logger
         )
 
-        try:
-            stored_state = await self.tables_sync_point.read_sync_point(SYNC_STATE_KEY)
-            await self._load_database_oid()
+        stored_state = await self.tables_sync_point.read_sync_point(SYNC_STATE_KEY)
+        await self._load_database_oid()
 
-            if not self._has_usable_state(stored_state):
-                self.logger.info("No usable sync state, running full sync")
-                await self._run_full_sync_internal()
-                return
+        if not self._has_usable_state(stored_state):
+            self.logger.info("No usable sync state, running full sync")
+            await self._run_full_sync_internal()
+            return
 
-            stored: dict[str, PostgresTableState] = {
-                fqn: PostgresTableState.model_validate(state)
-                for fqn, state in json.loads(stored_state["table_states"]).items()
-            }
+        stored: dict[str, PostgresTableState] = {
+            fqn: PostgresTableState.model_validate(state)
+            for fqn, state in json.loads(stored_state["table_states"]).items()
+        }
 
-            filters = self._get_filter_values()
-            current, unreadable = await self._get_current_table_states(*filters)
+        filters = self._get_filter_values()
+        current, unreadable = await self._get_current_table_states(*filters)
 
-            diff = diff_catalog(stored, current, unreadable)
-            deleted_tables = await self._confirm_dropped(diff.missing, stored, filters)
+        diff = diff_catalog(stored, current, unreadable)
+        deleted_tables = await self._confirm_dropped(diff.missing, stored, filters)
 
-            self.logger.info(
-                f"📊 Change detection: new={len(diff.added)}, "
-                f"changed={len(diff.changed)}, renamed={len(diff.renamed)}, "
-                f"reanalyzed={len(diff.reanalyzed)}, "
-                f"deleted={len(deleted_tables)}, replaced={len(diff.replaced)}, "
-                f"unreadable={len(unreadable)}"
-            )
+        self.logger.info(
+            f"📊 Change detection: new={len(diff.added)}, "
+            f"changed={len(diff.changed)}, renamed={len(diff.renamed)}, "
+            f"reanalyzed={len(diff.reanalyzed)}, "
+            f"deleted={len(deleted_tables)}, replaced={len(diff.replaced)}, "
+            f"unreadable={len(unreadable)}"
+        )
 
-            # Unreadable, or missing from the stats but still listed: keep what
-            # was known and look again next run. Every other table's state is
-            # the one just read once it is synced, and the stored one until then,
-            # so the next run finds what this one could not finish.
-            next_state: dict[str, PostgresTableState] = {
-                fqn: stored[fqn]
-                for fqn in (unreadable & stored.keys()) | (set(diff.missing) - set(deleted_tables))
-            }
-            for fqn in diff.unchanged:
+        # Unreadable, or missing from the stats but still listed: keep what
+        # was known and look again next run. Every other table's state is
+        # the one just read once it is synced, and the stored one until then,
+        # so the next run finds what this one could not finish.
+        next_state: dict[str, PostgresTableState] = {
+            fqn: stored[fqn]
+            for fqn in (unreadable & stored.keys()) | (set(diff.missing) - set(deleted_tables))
+        }
+        for fqn in diff.unchanged:
+            next_state[fqn] = current[fqn]
+
+        # Saved as records move, so a run cut off after a move starts the
+        # next one from where the records are: moved again, swapped tables
+        # would trade their records back.
+        self._checkpoint = dict(stored)
+
+        # A dropped table whose name a renamed one took goes first, so the
+        # name is free when that table moves into it.
+        replaced = await self._handle_deleted_tables(diff.replaced)
+        for fqn in diff.replaced:
+            if fqn not in replaced:
+                next_state[fqn] = stored[fqn]
+
+        # Before anything else is synced: a table that references a renamed
+        # one would otherwise create a stand-in under the new name.
+        unmoved = await self._rename_tables(diff.renamed, blocked=set(diff.replaced) - replaced)
+        # Still held by a table that could not move out of it.
+        held = {old for old, new in diff.renamed.items() if new in unmoved}
+        moved = {old: new for old, new in diff.renamed.items() if new not in unmoved}
+        if replaced or moved:
+            await self._checkpoint_moves(replaced, moved, current)
+
+        added = await self._sync_new_tables([fqn for fqn in diff.added if fqn not in held], current)
+        for fqn in added:
+            next_state[fqn] = current[fqn]
+
+        to_sync = {fqn: change for fqn, change in diff.changed.items() if fqn not in unmoved}
+        self._structure_changed = {
+            fqn for fqn, change in to_sync.items() if change.structure and not change.names_only
+        }
+        self._names_changed = {fqn for fqn, change in to_sync.items() if change.names_only}
+        synced_changed = await self._sync_changed_tables(to_sync, current)
+        for fqn, change in diff.changed.items():
+            previous = change.previous_fqn or fqn
+            if fqn in synced_changed:
                 next_state[fqn] = current[fqn]
+            elif previous != fqn and fqn not in unmoved:
+                # Its record moved, so the next run finds it under the new
+                # name and finishes the rename. Under the old name, a table
+                # created there since would be taken for it.
+                next_state[fqn] = self._checkpoint[fqn]
+            else:
+                # As before this run, so the next one sees the same change;
+                # with its columns' new names once their records moved.
+                next_state[previous] = self._checkpoint.get(previous, stored[previous])
 
-            # Saved as records move, so a run cut off after a move starts the
-            # next one from where the records are: moved again, swapped tables
-            # would trade their records back.
-            self._checkpoint = dict(stored)
+        synced_reanalyzed = await self._sync_reanalyzed_tables(diff.reanalyzed, current)
+        for fqn in diff.reanalyzed:
+            next_state[fqn] = current[fqn] if fqn in synced_reanalyzed else stored[fqn]
 
-            # A dropped table whose name a renamed one took goes first, so the
-            # name is free when that table moves into it.
-            replaced = await self._handle_deleted_tables(diff.replaced)
-            for fqn in diff.replaced:
-                if fqn not in replaced:
-                    next_state[fqn] = stored[fqn]
+        await self._relink_referencing_tables(
+            added, current, skip=added | synced_changed | synced_reanalyzed,
+        )
 
-            # Before anything else is synced: a table that references a renamed
-            # one would otherwise create a stand-in under the new name.
-            unmoved = await self._rename_tables(diff.renamed, blocked=set(diff.replaced) - replaced)
-            # Still held by a table that could not move out of it.
-            held = {old for old, new in diff.renamed.items() if new in unmoved}
-            moved = {old: new for old, new in diff.renamed.items() if new not in unmoved}
-            if replaced or moved:
-                await self._checkpoint_moves(replaced, moved, current)
+        removed = await self._handle_deleted_tables(deleted_tables)
+        for fqn in deleted_tables:
+            if fqn not in removed:
+                next_state[fqn] = stored[fqn]
+        if removed or replaced or diff.renamed:
+            await self._remove_stale_schema_groups(filters=filters)
 
-            added = await self._sync_new_tables([fqn for fqn in diff.added if fqn not in held], current)
-            for fqn in added:
-                next_state[fqn] = current[fqn]
+        await self._save_tables_sync_state(next_state)
 
-            to_sync = {fqn: change for fqn, change in diff.changed.items() if fqn not in unmoved}
-            self._structure_changed = {
-                fqn for fqn, change in to_sync.items() if change.structure and not change.names_only
-            }
-            self._names_changed = {fqn for fqn, change in to_sync.items() if change.names_only}
-            synced_changed = await self._sync_changed_tables(to_sync, current)
-            for fqn, change in diff.changed.items():
-                previous = change.previous_fqn or fqn
-                if fqn in synced_changed:
-                    next_state[fqn] = current[fqn]
-                elif previous != fqn and fqn not in unmoved:
-                    # Its record moved, so the next run finds it under the new
-                    # name and finishes the rename. Under the old name, a table
-                    # created there since would be taken for it.
-                    next_state[fqn] = self._checkpoint[fqn]
-                else:
-                    # As before this run, so the next one sees the same change;
-                    # with its columns' new names once their records moved.
-                    next_state[previous] = self._checkpoint.get(previous, stored[previous])
-
-            synced_reanalyzed = await self._sync_reanalyzed_tables(diff.reanalyzed, current)
-            for fqn in diff.reanalyzed:
-                next_state[fqn] = current[fqn] if fqn in synced_reanalyzed else stored[fqn]
-
-            await self._relink_referencing_tables(
-                added, current, skip=added | synced_changed | synced_reanalyzed,
-            )
-
-            removed = await self._handle_deleted_tables(deleted_tables)
-            for fqn in deleted_tables:
-                if fqn not in removed:
-                    next_state[fqn] = stored[fqn]
-            if removed or replaced or diff.renamed:
-                await self._remove_stale_schema_groups(filters=filters)
-
-            await self._save_tables_sync_state(next_state)
-
-            self.logger.info("✅ [Incremental Sync] PostgreSQL incremental sync completed")
-
-        except Exception as e:
-            self.logger.error(f"❌ [Incremental Sync] Error: {e}", exc_info=True)
-            raise
+        self.logger.info("✅ [Incremental Sync] PostgreSQL incremental sync completed")
 
     async def _confirm_dropped(
         self,
@@ -2276,7 +2266,7 @@ class PostgreSQLConnector(BaseConnector):
                 synced |= await self._sync_tables(state.schema_name, [table])
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Error syncing new table {fqn}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error syncing new table {fqn}: {e}")
 
         self.sync_stats.tables_new += len(synced)
         return synced
@@ -2304,7 +2294,7 @@ class PostgreSQLConnector(BaseConnector):
                 table = await self._load_table(state.schema_name, state.table_name, state)
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Error reading changed table {fqn}: {e}")
+                log_skipped_part(self.logger, e, f"Error reading changed table {fqn}: {e}")
                 continue
             synced |= await self._sync_updated_tables(state.schema_name, [table], changes)
 
@@ -2333,7 +2323,7 @@ class PostgreSQLConnector(BaseConnector):
                     synced |= await self._sync_updated_tables(state.schema_name, [table])
             except Exception as e:
                 self.sync_stats.errors += 1
-                self.logger.error(f"Error re-profiling table {fqn}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error re-profiling table {fqn}: {e}")
         return synced
 
     async def _handle_deleted_tables(self, table_fqns: list[str]) -> set[str]:

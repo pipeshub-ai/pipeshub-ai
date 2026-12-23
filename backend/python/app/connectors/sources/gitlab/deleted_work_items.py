@@ -42,6 +42,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
 from app.models.entities import RecordType
+from app.utils.error_class import log_skipped_part
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 from .common.utils import parse_item_id_from_url
@@ -1173,7 +1174,6 @@ class DeletionChecks:
 
                 if isinstance(e, ReconnectRequiredError):
                     raise
-                logging.getLogger(__name__).error(
-                    "Deletion check of %ss of project %s failed: %s", checker.kind.label, project_id, type(e).__name__,
-                    exc_info=True)
+                log_skipped_part(
+                    logging.getLogger(__name__), e, "Deletion check of %ss of project %s failed: %s", checker.kind.label, project_id, type(e).__name__)
                 self.c.note_sync_problem(f"{checker.kind.label}s of project {project_id}: the deletion check failed")

@@ -106,6 +106,7 @@ from app.sources.client.bookstack.bookstack import (
 from app.sources.external.bookstack.bookstack import BookStackDataSource
 from app.utils.api_call import ApiCallError
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.log_redaction import redact_error_for_log
 from app.utils.streaming import create_stream_record_response
 
@@ -552,7 +553,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             response = await list_method(count=self.batch_size, offset=offset)
             body = response.data if response.success else None
             if not _is_listing(body):
-                self.logger.error(
+                self.logger.warning(
                     f"Failed to list {what} at offset {offset}: {response.error or str(body)[:300]}"
                 )
                 return rows, read_failure(response)
@@ -581,7 +582,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
                 self.logger.debug(f"User ID {user_id} is no longer in BookStack")
             else:
                 outcome = _combined(outcome, read_failure(response))
-                self.logger.error(f"Failed to get details for user ID {user_id}: {getattr(response, 'error', response)}")
+                self.logger.warning(f"Failed to get details for user ID {user_id}: {getattr(response, 'error', response)}")
         return details, outcome
 
     def _parse_id_and_name_from_event(self, event: Dict) -> Tuple[Optional[int], Optional[str]]:
@@ -606,7 +607,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
 
         except (ValueError, IndexError):
             # Not the detail itself: it is "(id) Name", a person's name for a user event.
-            self.logger.error(f"Could not parse ID and name from the detail of audit event {event.get('id')}")
+            self.logger.warning(f"Could not parse ID and name from the detail of audit event {event.get('id')}")
             return None, None
 
     def _get_iso_time(self) -> str:
@@ -674,8 +675,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
                     "dependentGroups": sorted(self._dependent_groups),
                 })
             self.logger.info("BookStack sync finished%s.", "" if self._health.ok else " with problems")
-        except Exception as ex:
-            self.logger.error(f"Error in BookStack connector run: {ex}", exc_info=True)
+        except Exception:
             self._health.fail("the run stopped on an error")
             raise
         finally:
@@ -847,7 +847,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
         try:
             stored = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
         except Exception as e:
-            self.logger.error(f"Could not list the stored BookStack users: {e}")
+            log_skipped_part(self.logger, e, f"Could not list the stored BookStack users: {e}")
             self._health.fail("the stored users")
             return
         gone = [u for u in stored if u.source_user_id and u.source_user_id not in listed]
@@ -864,7 +864,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
         try:
             stored = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
         except Exception as e:
-            self.logger.error(f"Could not list the stored BookStack users: {e}")
+            log_skipped_part(self.logger, e, f"Could not list the stored BookStack users: {e}")
             self._health.fail("the stored users")
             return
         gone = [u for u in stored if u.source_user_id in deleted]
@@ -1004,7 +1004,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
                 return_fields=["externalGroupId", "parentExternalGroupId"], raise_on_error=True,
             )
         except Exception as e:
-            self.logger.error(f"Could not list the stored BookStack groups, so none are removed: {e}")
+            log_skipped_part(self.logger, e, f"Could not list the stored BookStack groups, so none are removed: {e}")
             return False
         done = True
         # Each group's stored parent: a group kept this run keeps every group above it.
@@ -1064,7 +1064,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
         try:
             records = await self._stored_page_records(lambda r: r.external_record_group_id in groups)
         except Exception as e:
-            self.logger.error(f"Could not read the synced page records, so no book or chapter is removed: {e}")
+            log_skipped_part(self.logger, e, f"Could not read the synced page records, so no book or chapter is removed: {e}")
             return None
         book_ids, book_ids_operator = self._get_book_id_filter()
         date_filters = self._get_date_filters()
@@ -1337,7 +1337,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
         try:
             stale = await self._stored_page_records(lambda r: r.external_record_id not in listed)
         except Exception as e:
-            self.logger.error(f"Could not read the synced page records, so none are removed: {e}")
+            log_skipped_part(self.logger, e, f"Could not read the synced page records, so none are removed: {e}")
             return False
 
         if stale:
@@ -1673,21 +1673,16 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
         Runs an incremental sync based on last sync timestamp.
         BookStack doesn't have a native incremental sync API, so we check for updates.
         """
-        try:
-            self.logger.info("Starting BookStack incremental sync.")
+        self.logger.info("Starting BookStack incremental sync.")
 
-            # BookStack doesn't have a cursor-based API like Dropbox,
-            # so we would need to implement timestamp-based checking
-            # or use the audit log API to detect changes
+        # BookStack doesn't have a cursor-based API like Dropbox,
+        # so we would need to implement timestamp-based checking
+        # or use the audit log API to detect changes
 
-            # For now, run a full sync
-            await self.run_sync()
+        # For now, run a full sync
+        await self.run_sync()
 
-            self.logger.info("BookStack incremental sync completed.")
-
-        except Exception as ex:
-            self.logger.error(f"Error in BookStack incremental sync: {ex}", exc_info=True)
-            raise
+        self.logger.info("BookStack incremental sync completed.")
 
     def handle_webhook_notification(self, notification: Dict) -> None:
         """

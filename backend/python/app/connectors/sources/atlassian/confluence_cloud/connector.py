@@ -204,6 +204,7 @@ from app.sources.external.common.atlassian import AtlassianMultiSiteError
 from app.sources.external.confluence.confluence import ConfluenceDataSource
 from app.utils.api_call import ApiCallError
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.url_redaction import redact_urls_in_text
 
@@ -1137,7 +1138,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         why = SITE_LISTING_REFUSALS.get(response.status) if response is not None and response.status in refused else None
         if why is None:
             return response
-        self.logger.error(
+        # The raised error is for the customer; Atlassian's own reason is only here.
+        self.logger.warning(
             f"Confluence refused the {listing} (HTTP {response.status}, {atlassian_error(response)}): "
             "the sync stops here and removes nothing it has not read"
         )
@@ -1238,7 +1240,6 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             self._sync_read_incomplete = True
             self._quota_hit_in_run = True
         except Exception as e:
-            self.logger.error(f"❌ Error during Confluence sync: {e}", exc_info=True)
             if isinstance(e, ReconnectRequiredError):
                 # One notice: the reconnect one replaces the list of steps it stopped.
                 self._sync_problems = []
@@ -1589,7 +1590,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.error(f"❌ Failed to fetch users: {response.status if response else 'No response'}")
+                    self.logger.warning(f"❌ Failed to fetch users: {response.status if response else 'No response'}")
                     self._note_problem("Couldn't read the Confluence user list (HTTP %s)" % (response.status if response else "no response"))
                     user_list_complete = False
                     listing.cut("a user page could not be read")
@@ -1675,16 +1676,15 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     # A Jira account can only be trusted as a Confluence user when Confluence's list confirms it.
                     self.logger.warning("Not matching users who hide their email through Jira: Confluence's user list is incomplete")
             except Exception as link_err:
-                self.logger.error(
-                    f"Jira user linking fallback failed (user sync still complete): {link_err}",
-                    exc_info=True,
+                log_skipped_part(
+                    self.logger, link_err, f"Jira user linking fallback failed (user sync still complete): {link_err}",
                 )
                 self._note_problem(
                     f"Couldn't match users who hide their email through Jira: {str(link_err)[:200]}", unread=False
                 )
 
         except Exception as e:
-            self.logger.error(f"❌ User sync failed: {e}", exc_info=True)
+            self.logger.debug(f"❌ User sync failed: {e}", exc_info=True)
             raise
 
     async def _include_jira_scope_setting(self, auth_config: dict[str, Any]) -> object:
@@ -1858,7 +1858,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             try:
                 results = await asyncio.gather(*tasks, return_exceptions=True)
             except Exception as batch_err:
-                self.logger.error(f"Batch processing failed: {batch_err}")
+                log_skipped_part(self.logger, batch_err, f"Batch processing failed: {batch_err}")
                 break
             
             # Collect successful results and check for rate limit
@@ -1929,7 +1929,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                         self.logger.debug(f"Linked platform user {email} via Jira (accountId={account_id})")
                 
                 except Exception as save_err:
-                    self.logger.error(f"Failed to save batch of linked users: {save_err}")
+                    log_skipped_part(self.logger, save_err, f"Failed to save batch of linked users: {save_err}")
                     failed_count += len(batch_app_users)
 
         self.logger.info(
@@ -2079,7 +2079,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.error(f"❌ Failed to fetch spaces: {response.status if response else 'No response'}")
+                    self.logger.warning(f"❌ Failed to fetch spaces: {response.status if response else 'No response'}")
                     self._note_problem(
                         "Couldn't read the Confluence space list (HTTP %s); no space was removed" % (response.status if response else "no response")
                     )
@@ -2089,7 +2089,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 response_data = response.json()
                 space_page = read_page(response_data, listed_item_id)
                 if space_page is None:
-                    self.logger.error("A page of the space listing was not read in full")
+                    self.logger.warning("A page of the space listing was not read in full")
                     self._note_problem("A page of the Confluence space list was not read in full; no space was removed")
                     listing_complete = False
                     break
@@ -2158,7 +2158,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     except AtlassianQuotaExhausted:
                         raise
                     except Exception as space_error:
-                        self.logger.error(f"❌ Failed to process space {space_data.get('name')}: {space_error}")
+                        log_skipped_part(self.logger, space_error, f"❌ Failed to process space {space_data.get('name')}: {space_error}")
                         self._note_problem(f"Couldn't sync space {space_data.get('name')}: {str(space_error)[:200]}")
                         listing_complete = False
                         continue
@@ -2190,7 +2190,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             return record_groups
 
         except Exception as e:
-            self.logger.error(f"❌ Space sync failed: {e}", exc_info=True)
+            self.logger.debug(f"❌ Space sync failed: {e}", exc_info=True)
             raise
 
     async def _sync_folders(self, space_key: str) -> set[str]:
@@ -2277,7 +2277,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.error(f"❌ Failed to fetch folders: {response.status if response else 'No response'}")
+                    self.logger.warning(f"❌ Failed to fetch folders: {response.status if response else 'No response'}")
                     self._note_problem(f"Space {space_key}: couldn't read the folder list (HTTP %s)" % (response.status if response else "no response"))
                     listing_complete = False
                     break
@@ -2347,7 +2347,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     except AtlassianQuotaExhausted:
                         raise
                     except Exception as item_error:
-                        self.logger.error(f"❌ Failed to process folder {item_data.get('title')}: {item_error}")
+                        log_skipped_part(self.logger, item_error, f"❌ Failed to process folder {item_data.get('title')}: {item_error}")
                         self._note_skipped(space_key, "folders that failed to sync")
                         listing_complete = False
                         continue
@@ -2394,7 +2394,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             return saved
 
         except Exception as e:
-            self.logger.error(f"❌ Folder sync failed: {e}", exc_info=True)
+            self.logger.debug(f"❌ Folder sync failed: {e}", exc_info=True)
             raise
 
     async def _sync_content(
@@ -2559,7 +2559,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.error(f"❌ Failed to fetch {content_type}s: {response.status if response else 'No response'}")
+                    self.logger.warning(f"❌ Failed to fetch {content_type}s: {response.status if response else 'No response'}")
                     self._note_problem(f"Space {space_key}: couldn't read the {content_type} list (HTTP %s)" % (response.status if response else "no response"))
                     listing_complete = False
                     break
@@ -2569,7 +2569,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 listing_base_url = ((response_data.get("_links") or {}).get("base") if isinstance(response_data, dict) else None) or None
                 content_page = read_page(response_data, listed_item_id)
                 if content_page is None:
-                    self.logger.error(f"A page of the {content_type} listing of space {space_key} was not read in full")
+                    self.logger.warning(f"A page of the {content_type} listing of space {space_key} was not read in full")
                     self._note_problem(f"Space {space_key}: a page of the {content_type} list was not read in full")
                     listing_complete = False
                     break
@@ -2885,7 +2885,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                                 except AtlassianQuotaExhausted:
                                     raise
                                 except Exception as att_error:
-                                    self.logger.error(f"Failed to process attachment: {att_error}")
+                                    log_skipped_part(self.logger, att_error, f"Failed to process attachment: {att_error}")
                                     self._note_skipped(space_key, "attachments that failed to sync")
                                     listing_complete = False
                                     continue
@@ -2900,7 +2900,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     except AtlassianQuotaExhausted:
                         raise
                     except Exception as item_error:
-                        self.logger.error(f"Failed to process {content_type} {item_data.get('title')}: {item_error}")
+                        log_skipped_part(self.logger, item_error, f"Failed to process {content_type} {item_data.get('title')}: {item_error}")
                         self._note_skipped(space_key, f"{content_type}s that failed to sync")
                         listing_complete = False
                         continue
@@ -2959,7 +2959,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             raise
         except Exception as e:
             await page_writes.settle(e)
-            self.logger.error(f"❌ {content_type.capitalize()} sync failed: {e}", exc_info=True)
+            self.logger.debug(f"❌ {content_type.capitalize()} sync failed: {e}", exc_info=True)
             raise
 
     # A comment changed this long before the last checkpoint is still looked at: the checkpoint
@@ -3170,7 +3170,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             except AtlassianQuotaExhausted:
                 raise
             except Exception as e:
-                self.logger.error(f"Could not sync space {space.short_name}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Could not sync space {space.short_name}: {e}")
                 self._note_problem(f"Space {space.short_name}: sync failed ({str(e)[:200]}); the next sync tries again")
 
     async def _sync_space_content(self, space: RecordGroup) -> None:
@@ -4073,7 +4073,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             return None
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to extract cursor from URL '{next_url}': {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to extract cursor from URL '{next_url}': {e}")
             return None
 
     def _transform_to_space_record_group(
@@ -4136,7 +4136,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform space: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform space: {e}")
             return None
 
     @staticmethod
@@ -4354,7 +4354,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform {content_type}: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform {content_type}: {e}")
             return None
 
 
@@ -4513,7 +4513,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             return folder_record
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform folder: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform folder: {e}")
             return None
 
     def _transform_to_attachment_file_record(
@@ -4672,7 +4672,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform attachment: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform attachment: {e}")
             return None
 
     def _content_reader(self) -> ContentMetadata:
@@ -4846,7 +4846,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to transform user: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to transform user: {e}")
             return None
 
     def _parse_confluence_datetime(self, datetime_str: str) -> int | None:
@@ -5740,7 +5740,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                             limit=batch_size
                         )
                 else:
-                    self.logger.error(f"Unsupported record type for comments: {record_type}")
+                    self.logger.warning(f"Unsupported record type for comments: {record_type}")
                     break
 
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
@@ -6506,7 +6506,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     gone += 1
                     continue
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
             if gone:
                 self.logger.info(
@@ -6580,7 +6580,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         except GoneAtSource:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_page(
@@ -6648,7 +6648,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         except GoneAtSource:
             raise
         except Exception as e:
-            self.logger.error(f"Error fetching page {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching page {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_blogpost(
@@ -6715,7 +6715,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         except GoneAtSource:
             raise
         except Exception as e:
-            self.logger.error(f"Error fetching blogpost {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching blogpost {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_attachment(
@@ -6797,7 +6797,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         except GoneAtSource:
             raise
         except Exception as e:
-            self.logger.error(f"Error fetching attachment {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching attachment {record.external_record_id}: {e}")
             return None
 
     async def cleanup(self) -> None:
@@ -7187,7 +7187,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     body_format="storage"
                 )
             else:
-                self.logger.error(f"Unsupported comment type: {comment_type}")
+                self.logger.warning(f"Unsupported comment type: {comment_type}")
                 return None
             
             if not response:
@@ -7211,7 +7211,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             # Not a failure: the quota resets, and every record of the connector waits for it.
             raise self._quota_http_error(e) from e
         except Exception as e:
-            self.logger.error(f"Failed to fetch comment {record.external_record_id}: {e}")
+            self.logger.debug(f"Failed to fetch comment {record.external_record_id}: {e}")
             raise to_stream_error(e, connector=self.display_name) from e
 
     async def _batch_fetch_user_display_names(
@@ -7334,7 +7334,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             return (comment_record, [])
             
         except Exception as e:
-            self.logger.error(f"Error fetching comment {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching comment {record.external_record_id}: {e}")
             return None
     
     async def _fix_legacy_mime_types(self, records: list[Record]) -> tuple[list[Record], list[Record]]:
@@ -7493,7 +7493,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"Failed to transform comment: {e}")
+            log_skipped_part(self.logger, e, f"Failed to transform comment: {e}")
             return None
 
     async def handle_webhook_notification(self, notification: dict) -> None:

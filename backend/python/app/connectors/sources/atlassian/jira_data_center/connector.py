@@ -4,6 +4,7 @@
 import asyncio
 import base64
 import json
+import logging
 import re
 from collections import ChainMap, Counter, defaultdict
 from collections.abc import AsyncGenerator
@@ -174,7 +175,9 @@ from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.http.http_retry import call_with_retry
 from app.sources.client.jira.jira import JiraClient
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils import error_class
 from app.utils.api_call import ApiCallError
+from app.utils.error_class import log_skipped_part
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import datetime_to_epoch_ms
@@ -940,7 +943,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         except ConnectorInitError:
             raise
         except Exception as e:
-            self.logger.error("Failed to initialize Jira Data Center connector: %s", e, exc_info=True)
+            self.logger.debug("Failed to initialize Jira Data Center connector: %s", e, exc_info=True)
             raise ConnectorInitError(str(e)) from e
     # -------------------------------------------------------------------------
     # HTTP client & datasource (no OAuth refresh — credentials from connector config)
@@ -1139,7 +1142,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         if response.status != HttpStatusCode.UNAUTHORIZED.value:
             return response.status == HttpStatusCode.SUCCESS.value
         why = "its token or password is not renewed automatically"
-        self.logger.error(
+        self.logger.debug(
             "Jira rejected the connector's credentials (HTTP 401) and they cannot be renewed (%s). The token was "
             "revoked, expired or is wrong, or its app was removed. The sync stops until the connector is reconnected.",
             why,
@@ -1351,7 +1354,6 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Error during Jira sync: {e}", exc_info=True)
             if not await self._notify_if_signed_out(e):
                 await self.notify(
                     type=NotificationType.CONNECTOR_SYNC_ERROR,
@@ -1513,10 +1515,9 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         try:
             deleted_count = await self._detect_and_handle_deletions(deletion_check_time)
         except Exception as e:
-            self.logger.error(
-                "❌ Audit deletion pass failed (window from %s): %s",
+            log_skipped_part(
+                self.logger, e, "❌ Audit deletion pass failed (window from %s): %s",
                 deletion_check_time, e,
-                exc_info=True,
             )
             return
 
@@ -1577,7 +1578,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 deleted_count += 1
             except Exception as e:
                 failed_keys.append(issue_key)
-                self.logger.error("❌ Error handling deleted issue %s: %s", issue_key, e)
+                log_skipped_part(self.logger, e, "❌ Error handling deleted issue %s: %s", issue_key, e)
 
         if failed_keys:
             # Kept checkpoint: the next sync retries them, and a delete that already
@@ -1679,8 +1680,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     offset += len(entities)
 
             except Exception as e:
-                self.logger.error(
-                    "❌ Error fetching DC auditing events at offset %s: %s",
+                log_skipped_part(
+                    self.logger, e, "❌ Error fetching DC auditing events at offset %s: %s",
                     offset, e,
                 )
                 return None
@@ -1741,7 +1742,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(
+            self.logger.debug(
                 "❌ Error handling deleted issue %s: %s", issue_key, e, exc_info=True,
             )
             raise
@@ -2016,13 +2017,13 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
             payload = self._safe_json_parse(response, "users list")
             if payload is None:
-                self.logger.error("Failed to parse /user/list response, stopping list fetch")
+                self.logger.warning("Failed to parse /user/list response, stopping list fetch")
                 self._user_read_unfinished = True
                 break
 
             page = _parse_jira_dc_user_list_page(payload)
             if page is None:
-                self.logger.error("/user/list response is not a page of users, stopping list fetch")
+                self.logger.warning("/user/list response is not a page of users, stopping list fetch")
                 self._user_read_unfinished = True
                 break
             batch_users, next_cursor = page
@@ -2032,7 +2033,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             if not next_cursor:
                 is_last = payload.get("isLast") if isinstance(payload, dict) else None
                 if is_last is False:
-                    self.logger.error("/user/list says more users follow but gave no cursor")
+                    self.logger.warning("/user/list says more users follow but gave no cursor")
                     self._user_read_unfinished = True
                 elif is_last is not True:
                     self._user_list_end_unsaid = True
@@ -2095,7 +2096,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
             users_batch = self._safe_json_parse(response, "users fetch")
             if users_batch is None:
-                self.logger.error("Failed to parse users response, stopping user fetch")
+                self.logger.warning("Failed to parse users response, stopping user fetch")
                 self._user_read_unfinished = True
                 break
 
@@ -2105,7 +2106,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 batch_users = users_batch["values"]
             else:
                 # Not a page of users: it says nothing about whether more follow.
-                self.logger.error("/user/search response is not a page of users, stopping user fetch")
+                self.logger.warning("/user/search response is not a page of users, stopping user fetch")
                 self._user_read_unfinished = True
                 break
 
@@ -2389,7 +2390,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             self.logger.info(f"🔐 Fetched {len(mapping)} application roles with group mappings")
 
         except Exception as e:
-            self.logger.error(f"❌ Error fetching application roles: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error fetching application roles: {e}")
             # A network error or an unparseable body: the mapping is unknown, not empty.
             self._app_roles_unread = True
             return {}
@@ -2655,7 +2656,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 start_at += len(batch_members)
 
             except Exception as e:
-                self.logger.error("❌ Error fetching members for group %s: %s", group_name, e)
+                log_skipped_part(self.logger, e, "❌ Error fetching members for group %s: %s", group_name, e)
                 self._note_unread(None)
                 return None
 
@@ -2826,7 +2827,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             except Exception as e:
                 failed_project_keys.append(project.short_name)
                 failed_project_statuses[project.short_name] = getattr(e, "status", None)
-                self.logger.error(f"❌ Error processing issues for project {project.short_name}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error processing issues for project {project.short_name}: {e}")
                 continue
             finally:
                 self._retry_given_up = False
@@ -2860,7 +2861,10 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 _read, logger=self.logger, label=f"versions of {project.short_name}", max_attempts=3,
             )
         except Exception as e:
-            self.logger.warning("Could not read the versions of project %s (%s)", project.short_name, type(e).__name__)
+            # The retry's give-up is only DEBUG: this is the one line, with the source's (redacted) answer.
+            error_class.log_failure(
+                self.logger, "jira.project_versions_failed", e, level=logging.WARNING, project=project.short_name,
+            )
             return None
         if response.status != HttpStatusCode.OK.value:
             self.logger.warning(
@@ -3511,7 +3515,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     raise Exception(f"Failed to parse issues response for project {project_key}")
 
             except Exception as e:
-                self.logger.error(f"❌ Failed to fetch issues for project {project_key}: {e}")
+                self.logger.debug(f"❌ Failed to fetch issues for project {project_key}: {e}")
                 raise
 
             batch_issues = issues_batch_response.get("issues") if isinstance(issues_batch_response, dict) else None
@@ -4433,10 +4437,9 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         except Exception:
             updated = None
         self._held_issues[issue_id] = (attempts, updated)
-        self.logger.error(
-            f"❌ Failed to process issue {issue_key}; it is read again next sync "
+        error_class.log_skipped_part(
+            self.logger, error, f"❌ Failed to process issue {issue_key}; it is read again next sync "
             f"(attempt {attempts} of {MAX_FAILED_ISSUE_ATTEMPTS}): {error}",
-            exc_info=True,
         )
         return False
 
@@ -5072,7 +5075,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     if attachment_records:
                         all_records.extend(attachment_records)
                 except Exception as e:
-                    self.logger.error(f"❌ Failed to fetch attachments for issue {issue_key}: {e}")
+                    log_skipped_part(self.logger, e, f"❌ Failed to fetch attachments for issue {issue_key}: {e}")
             except ReconnectRequiredError:
                 raise  # a dead sign-in stops the run: nothing written, nothing given up on
             except Exception as e:
@@ -5182,9 +5185,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
                     attachment_records.append((attachment_record, attachment_permissions))
                 except Exception as e:
-                    self.logger.error(
-                        f"Skipping attachment {attachment_id} on issue {issue_key}: failed to build its record: {e}",
-                        exc_info=True,
+                    log_skipped_part(
+                        self.logger, e, f"Skipping attachment {attachment_id} on issue {issue_key}: failed to build its record: {e}",
                     )
                     self._issues_not_written.add(str(issue_id))
 
@@ -5192,7 +5194,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             return attachment_records
 
         except Exception as e:
-            self.logger.error(f"Failed to fetch attachments for issue {issue_key}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Failed to fetch attachments for issue {issue_key}: {e}")
             self._issues_not_written.add(str(issue_id))
             return []
 
@@ -5606,7 +5608,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
             except Exception as e:
                 attachment_id = attachment.get("id", "unknown")
-                self.logger.error(f"❌ Error processing issue attachment {attachment_id} for children_records: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error processing issue attachment {attachment_id} for children_records: {e}")
                 continue
 
         # Save any new FileRecords
@@ -6198,7 +6200,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         try:
             return response.json()
         except Exception as e:
-            self.logger.error(f"❌ Failed to parse JSON from {context}: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to parse JSON from {context}: {e}")
             return None
 
     async def _fetch_all_issue_comments(
@@ -6497,7 +6499,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             # Update DB only for records that changed at source
@@ -6564,7 +6566,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 return None
 
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_issue(
@@ -6781,7 +6783,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             return (issue_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error fetching issue {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching issue {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_attachment(
@@ -6898,7 +6900,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             return (attachment_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error fetching attachment {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching attachment {record.external_record_id}: {e}")
             return None
 
     @classmethod
