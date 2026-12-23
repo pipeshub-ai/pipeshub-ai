@@ -6,25 +6,14 @@ record alone, and on every collection it merges, so a field the source removed s
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import json
 
-from app.config.constants.arangodb import CollectionNames
-from app.core.org_context import current_org_id
+from app.core.org_context import current_org_id, org_of
 from app.schema.node_validator import SchemaValidationError
 from app.services.graph_db.interface.graph_import import ImportRefusal
-from app.services.graph_db.postgres.base import (
-    _VALIDATOR,
-    CODE_FILE,
-    SCOPE_FIELDS,
-    _j,
-    _node,
-    _sync_code_file_scope,
-)
+from app.services.graph_db.postgres.base import _VALIDATOR, _j, _node
 
-if TYPE_CHECKING:
-    from app.core.db import Tx
-
-_NO_ID = "the document has no string id"
+_NOT_JSONB = "a value PostgreSQL cannot store (NaN, Infinity or U+0000)"
 
 # A re-copy of an unchanged document updates no row: a resumed or repeated copy adds no dead row versions.
 _IMPORT_NODES = """/* pipeshub:graph.import_nodes */ INSERT INTO graph.nodes (org_id, coll, id, doc)
@@ -32,35 +21,55 @@ _IMPORT_NODES = """/* pipeshub:graph.import_nodes */ INSERT INTO graph.nodes (or
     ON CONFLICT (org_id, coll, id) DO UPDATE SET doc = EXCLUDED.doc WHERE graph.nodes.doc IS DISTINCT FROM EXCLUDED.doc"""
 
 
+def _has_nul(v: object) -> bool:
+    """Whether a string anywhere in ``v``, a key included, holds U+0000, which jsonb cannot store."""
+    if isinstance(v, str):
+        return "\x00" in v
+    if isinstance(v, dict):
+        return any(_has_nul(k) or _has_nul(x) for k, x in v.items())
+    return isinstance(v, (list, tuple)) and any(_has_nul(x) for x in v)
+
+
 class GraphImportMixin:
     async def import_nodes(self, nodes: list[dict], collection: str, transaction: str | None = None) -> list[ImportRefusal]:
         """See ``GraphImportTarget.import_nodes``. Each document is checked on its own: a refused one is returned and the rest are written in
-        one statement. A key given twice raises, as a copy reads each key once."""
+        one statement. A key given twice raises, as a copy reads each key once. Nothing is derived: a field another collection keeps in step
+        with this one is copied with that collection's documents."""
         org = current_org_id()      # first: no org bound raises, whatever the nodes
         refused: list[ImportRefusal] = []
-        docs: dict[str, dict] = {}
+        docs: dict[str, str] = {}
         seen: set[str] = set()
         for n in nodes:
+            if not isinstance(n, dict):
+                refused.append(ImportRefusal(collection, None, f"the element is not a document ({type(n).__name__})"))
+                continue
             key = n.get("_key", n.get("id"))
             if not isinstance(key, str) or not key:      # _node would mint a random id: a new row on every copy
-                refused.append(ImportRefusal(collection, None, _NO_ID))
+                refused.append(ImportRefusal(collection, None, f"the document has no string id: {key!r}"))
                 continue
             if key in seen:
                 raise ValueError(f"{collection}: key {key!r} is given twice in one import")
             seen.add(key)
-            doc = {k: v for k, v in _node(n, collection).items() if v is not None}      # a top-level null is an absent field, as every writer stores it
+            if (named := org_of(n)) is not None and named != org:      # row security pins the row's org; readers also match the document's
+                refused.append(ImportRefusal(collection, key, "the document names another org"))
+                continue
+            # a top-level null is an absent field, as every writer stores it; the revision is the source store's, never the copy's
+            doc = {k: v for k, v in _node(n, collection).items() if v is not None and k != "_rev"}
             try:
                 _VALIDATOR.validate_node(collection, doc)
             except SchemaValidationError as e:      # its message names the field and the rule, never the value
                 refused.append(ImportRefusal(collection, key, str(e)))
                 continue
-            docs[key] = doc
+            try:
+                encoded = json.dumps(doc, allow_nan=False, default=str)      # one bad value must not fail the statement for the rest
+            except ValueError:
+                encoded = None
+            if encoded is None or _has_nul(doc):
+                refused.append(ImportRefusal(collection, key, _NOT_JSONB))
+                continue
+            docs[key] = encoded
         if docs:
-            payload = _j([{"id": k, "doc": d} for k, d in docs.items()])
-
-            async def go(tx: Tx) -> None:
-                await tx.execute(_IMPORT_NODES, org, collection, payload)
-                if collection == CollectionNames.RECORDS.value:      # the code files' scope is derived from their code record, as the application's record write keeps it
-                    await _sync_code_file_scope(tx, org, [k for k, d in docs.items() if d.get("recordType", CODE_FILE) == CODE_FILE and any(f in d for f in SCOPE_FIELDS)])
-            await self._q(go, transaction, write=True)
+            # by id, as the record writer locks: two writes of overlapping keys cannot wait on each other
+            payload = "[" + ",".join(f'{{"id": {_j(k)}, "doc": {docs[k]}}}' for k in sorted(docs)) + "]"
+            await self._q(lambda tx: tx.execute(_IMPORT_NODES, org, collection, payload), transaction, write=True)
         return refused
