@@ -380,9 +380,9 @@ class TestARecordNamedExactlyAsTheQuery:
     """The lookup reads the names of indexed records too: one that is the query itself is what the person asked for."""
 
     @staticmethod
-    async def _exact(query: str, **names: str) -> tuple[str, ...]:
+    async def _exact(query: str, mime: str | None = "text/plain", **names: str) -> tuple[str, ...]:
         rows = {
-            key: _row(key, recordName=name, virtualRecordId=f"v-{key}", indexingStatus=COMPLETED, hasIndexedCopy=True)
+            key: _row(key, recordName=name, virtualRecordId=f"v-{key}", mimeType=mime, indexingStatus=COMPLETED, hasIndexedCopy=True)
             for key, name in names.items()
         }
         store = _store(*((key, 0.9 - i / 10) for i, key in enumerate(rows)))
@@ -403,9 +403,23 @@ class TestARecordNamedExactlyAsTheQuery:
     @pytest.mark.parametrize(("query", "stored"), [
         ("ferry", "Ferry timetable"), ("Ferry timetable for May", "Ferry timetable"),
         ("report.pdf", "report.docx"), ("release 1.2", "release 1"), ("", ""),
+        ("report v1.2b", "report v1"), ("report v1", "report v1.2b"), ("node", "node.js"),
+        (".pdf", ""), ("", ".pdf"), (".pdf", ".docx"),
     ])
     async def test_a_name_that_only_resembles_the_query_is_left_to_the_ranking(self, query: str, stored: str) -> None:
         assert await self._exact(query, r1=stored) == ()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("query", "stored", "mime", "same"), [
+        ("node.js", "node", "text/plain", False), ("node.js", "node", "application/javascript", True),
+        ("budget.xlsx", "budget", "application/pdf", False), ("budget.xlsx", "budget", None, False),
+        ("budget.PDF", "budget", "application/pdf; charset=binary", True), ("plan.jpg", "plan", "image/jpeg", True),
+        ("node.js", "node.js", "application/pdf", True),
+    ])
+    async def test_a_typed_extension_is_the_records_own_type(
+        self, query: str, stored: str, mime: str | None, same: bool,
+    ) -> None:
+        assert await self._exact(query, mime, r1=stored) == (("v-r1",) if same else ())
 
     @pytest.mark.asyncio
     async def test_the_list_is_bounded_and_in_a_fixed_order(self) -> None:

@@ -22,12 +22,14 @@ from app.modules.retrieval.title_hits import NameMatches, UnindexedMatch
 
 ROUTE = "app.api.routes.search"
 NAME = "Harbour ferry timetable 2027.txt"
+STORED = {"recordName": "Harbour ferry timetable 2027", "mimeType": "text/plain"}  # an upload loses its extension
 
 
 def _answer(*records: str, score: float = 0.5, **extra: Any) -> dict[str, Any]:  # noqa: ANN401
     return {
         "searchResults": [
-            {"content": f"text of {r}", "score": score - i / 100, "metadata": {"recordId": r, "virtualRecordId": f"v-{r}"}}
+            {"content": f"text of {r}", "score": score - i / 100,
+             "metadata": {"recordId": r, "virtualRecordId": f"v-{r}", **STORED}}
             for i, r in enumerate(records)
         ],
         "records": [{"_key": r} for r in records],
@@ -50,7 +52,7 @@ async def _search(
         if isinstance(named, BaseException):
             raise named
         if callable(named):
-            return await named()
+            return await named(**kwargs)
         return json.loads(json.dumps(named))
 
     retrieval = MagicMock()
@@ -143,14 +145,15 @@ async def test_found_by_name_only_is_an_answer() -> None:
 @pytest.mark.parametrize("named", [_answer("ferry"), EMPTY])
 @pytest.mark.parametrize("partial", ["content", "named"])
 async def test_a_partial_search_of_either_kind_is_said_once(named: dict, partial: str) -> None:
-    said = {"searchIncomplete": "One source could not be searched.", "accessNotices": [{"connectorId": "wiki"}]}
+    said = {"searchIncomplete": "One source could not be searched.", "narrowingIncomplete": True, "accessNotices": [{"connectorId": "wiki"}]}
     content = _answer("r0", **(said if partial == "content" else {"accessNotices": said["accessNotices"]}))
     _, body, _ = await _search(content, {**named, **said} if partial == "named" else named)
     assert body["searchIncomplete"] == said["searchIncomplete"]
+    assert body["narrowingIncomplete"] is True
     assert body["accessNotices"] == said["accessNotices"]
 
 
-async def _hang() -> dict[str, Any]:
+async def _hang(**_kwargs: object) -> dict[str, Any]:
     await asyncio.sleep(60)
     return EMPTY
 
@@ -182,3 +185,118 @@ async def test_records_not_indexed_yet_are_still_listed_beside_it() -> None:
     _, body, _ = await _search(_answer("r0"), _answer("ferry"), unindexed=[waiting])
     assert _ids(body) == ["ferry", "r0"]
     assert [m["recordId"] for m in body["unindexedMatches"]] == ["r9"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [DOWN, RuntimeError("store"), _hang])
+@pytest.mark.parametrize("nothing", [EMPTY, {**EMPTY, "status": "empty_response", "status_code": 200}])
+async def test_records_not_indexed_yet_are_listed_when_the_named_one_cannot_be_read(
+    failure: Any, nothing: dict, monkeypatch: pytest.MonkeyPatch,  # noqa: ANN401
+) -> None:
+    monkeypatch.setattr(search_route, "NAMED_SEARCH_TIMEOUT_SECONDS", 0.05)
+    waiting = UnindexedMatch(record_id="r9", name=NAME, score=0.9, indexing_status="QUEUED")
+    status, body, _ = await _search(nothing, failure, unindexed=[waiting])
+    assert status == 200 and body["status"] == "success"
+    assert [m["recordId"] for m in body["unindexedMatches"]] == ["r9"]
+    assert body["searchDegraded"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cited", [
+    {"recordName": "copy", "mimeType": "text/plain"}, {**STORED, "mimeType": "application/pdf"},
+])
+async def test_only_a_cited_record_of_that_name_leads(cited: dict[str, str]) -> None:
+    """Files of one content share their passages, and the search cites one of the records: it may have another name."""
+    named = _answer("ferry")
+    named["searchResults"][0]["metadata"].update(cited)
+    _, plain, _ = await _search(_answer("r0", "ferry"), None, exact=())
+    _, body, _ = await _search(_answer("r0", "ferry"), named)
+    assert body == plain
+    _, plain, _ = await _search(_answer("r0"), None, exact=())
+    _, body, _ = await _search(_answer("r0"), named)
+    assert body == plain
+
+
+def _long_file_first(readable: list[str]) -> Any:  # noqa: ANN401
+    """A search whose first readable record fills the whole page with its passages."""
+    async def named(**kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
+        left = [r for r in readable if f"v-{r}" in kwargs["virtual_record_ids_from_tool"]]
+        if not left:
+            return dict(EMPTY)
+        answer = _answer(left[0])
+        answer["searchResults"] = [
+            {**answer["searchResults"][0], "content": f"passage {n} of {left[0]}"} for n in range(kwargs["limit"])
+        ]
+        return answer
+
+    return named
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [2, 10])
+async def test_a_long_file_leaves_a_place_for_each_file_of_the_name(limit: int) -> None:
+    exact = tuple(f"v-{r}" for r in "abcde")
+    _, body, calls = await _search(_answer(*(f"r{n}" for n in range(12))), _long_file_first(["b", "a", "d"]), exact=exact, limit=limit)
+    assert _ids(body) == ["a", "b", "d", *(f"r{n}" for n in range(7))][:limit]
+    assert [r["_key"] for r in body["records"]] == _ids(body)
+    # One search a record found, and one that finds no more; the two nobody may read cost no search of their own.
+    assert calls.await_count == 1 + 4
+
+
+@pytest.mark.asyncio
+async def test_files_found_together_take_one_search() -> None:
+    _, _, calls = await _search(_answer("r0"), _answer("a", "b"), exact=("v-a", "v-b"))
+    assert calls.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_what_was_found_before_a_failure_still_leads() -> None:
+    first = _long_file_first(["a", "b"])
+
+    async def named(**kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
+        return await first(**kwargs) if "v-a" in kwargs["virtual_record_ids_from_tool"] else dict(DOWN)
+
+    status, body, _ = await _search(_answer("r0"), named, exact=("v-a", "v-b"))
+    assert status == 200 and _ids(body) == ["a", "r0"]
+    assert body["searchDegraded"] is True
+
+
+class TestTheRequestsDeadline:
+    """What the content search found goes out, whatever the lookup by name still waits for."""
+
+    @pytest.fixture(autouse=True)
+    def _short(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("SEARCH_DEADLINE_SECONDS", "0.6")
+        monkeypatch.setattr(search_route, "BY_NAME_MARGIN_SECONDS", 0.2)
+
+    @pytest.mark.asyncio
+    async def test_a_slow_search_of_the_named_records_ends_before_it(self) -> None:
+        status, body, _ = await _search(_answer("r0"), _hang)
+        assert status == 200 and _ids(body) == ["r0"] and body["searchDegraded"] is True
+
+    @pytest.mark.asyncio
+    async def test_records_not_indexed_yet_are_not_lost_with_it(self) -> None:
+        waiting = UnindexedMatch(record_id="r9", name=NAME, score=0.9, indexing_status="QUEUED")
+        _, body, _ = await _search(_answer("r0"), _hang, unindexed=[waiting])
+        assert [m["recordId"] for m in body["unindexedMatches"]] == ["r9"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("content", "code"), [(_answer("r0"), 200), (EMPTY, 503)])
+    async def test_so_does_a_slow_lookup_even_one_slow_to_stop(self, content: dict, code: int) -> None:
+        async def lookup(*_args: object) -> NameMatches:
+            try:
+                await asyncio.sleep(60)
+            finally:
+                await asyncio.sleep(1)
+            return NameMatches()
+
+        retrieval, request = MagicMock(), MagicMock()
+        retrieval.search_with_filters = AsyncMock(return_value=content)
+        request.state.user = {"userId": "u1", "orgId": "org1"}
+        with patch(f"{ROUTE}._unindexed_matches", lookup):
+            response = await search(
+                request=request, body=SearchQuery(query=NAME, rewriteQuery=False),
+                retrieval_service=retrieval, graph_provider=MagicMock(),
+            )
+        assert response.status_code == code
+        assert _ids(json.loads(response.body)) == [h["metadata"]["recordId"] for h in content["searchResults"]]

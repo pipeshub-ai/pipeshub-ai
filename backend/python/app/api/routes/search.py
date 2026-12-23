@@ -76,6 +76,7 @@ from app.modules.retrieval.title_hits import (
     NameMatches,
     UnindexedMatch,
     find_unindexed_matches,
+    is_named,
 )
 from app.services.graph_db.common.utils import api_records
 from app.services.graph_db.interface.graph_db_provider import (
@@ -91,7 +92,11 @@ from app.utils.error_class import classify_error, error_text, log_failure
 from app.utils.opik import get_llm_invoke_config
 from app.utils.query_transform import setup_query_transformation
 from app.utils.request_context import current_request_id
-from app.utils.request_deadline import deadline_after, search_deadline_seconds
+from app.utils.request_deadline import (
+    deadline_after,
+    search_deadline_seconds,
+    seconds_left,
+)
 from app.utils.stage_timer import StageTimer, collect_spans, format_spans
 from app.utils.user_errors import provider_error_code
 from app.utils.user_messages import action_failed
@@ -114,8 +119,14 @@ QUERY_TRANSFORM_TIMEOUT_SECONDS = 20.0
 # other records in another order. Its versions of a query are kept, and reused, for a while.
 _model_queries: QueryEmbeddingCache[str] = QueryEmbeddingCache()
 
+# A longer query is a pasted text: nobody types it again, and keeping it would leave the memory unbounded.
+_MAX_KEPT_QUERY_CHARS = 1000
+_MAX_KEPT_VERSIONS_CHARS = 4000
+
 # Reading the passages of the records a search found by name adds to the answer; past this it goes out without them.
 NAMED_SEARCH_TIMEOUT_SECONDS = 5.0
+# What the lookup by name leaves of the request's deadline, so results already found still go out.
+BY_NAME_MARGIN_SECONDS = 2.0
 
 
 # Pydantic models
@@ -409,7 +420,10 @@ async def _rewritten_queries(
         "Query transformed: rewritten_len=%d queries=%d",
         len(rewritten_query or ""), len(queries),
     )
-    if org_id and rewritten_query is not None and expanded_queries is not None:
+    if (
+        org_id and rewritten_query is not None and expanded_queries is not None
+        and len(query) <= _MAX_KEPT_QUERY_CHARS and sum(map(len, queries)) <= _MAX_KEPT_VERSIONS_CHARS
+    ):
         # A search that started beside this one may have kept its versions first: both then use those.
         if kept := _model_queries.get(org_id, model, query):
             return kept
@@ -640,51 +654,100 @@ def _with_unindexed_matches(results: dict[str, Any], matches: list[UnindexedMatc
     return payload
 
 
+def _record_id(hit: dict[str, Any]) -> object:
+    return (hit.get("metadata") or {}).get("recordId")
+
+
+def _virtual_id(hit: dict[str, Any]) -> object:
+    return (hit.get("metadata") or {}).get("virtualRecordId")
+
+
+def _answered(results: dict[str, Any]) -> bool:
+    """Whether the search ran: a 404 is one that found nothing."""
+    return results.get("status_code") in (200, 404)
+
+
 async def _named_passages(
-    run_named: "Callable[[], Awaitable[dict[str, Any]]]", logger: "Logger",
+    run_named: "Callable[[list[str]], Awaitable[dict[str, Any]]]", virtual_ids: tuple[str, ...], logger: "Logger",
 ) -> dict[str, Any]:
-    """The answer of ``run_named``, the content search held to the records named as the query. A failure is an
-    answer with its status: the records exist, so it must not read as nothing found."""
-    try:
-        return await asyncio.wait_for(run_named(), timeout=NAMED_SEARCH_TIMEOUT_SECONDS)
-    except TimeoutError:
-        logger.warning("Search of the records found by name stopped after %gs", NAMED_SEARCH_TIMEOUT_SECONDS)
-        return _timed_out_response(NAMED_SEARCH_TIMEOUT_SECONDS)
-    except Exception as exc:
-        log_failure(logger, "named_search.failed", exc, include_error_text=False)
-        return {
-            "searchResults": [], "records": [], "status": Status.ERROR.value, "status_code": 500,
-            "message": action_failed("run this search"),
-        }
+    """The answers of ``run_named``, the content search held to the records it is given, as one.
+
+    One long file can take every passage of a search, so the records that got none are searched again without the
+    ones that did, until none is left or none is found. A failure is an answer with its status: the records exist,
+    so it must not read as nothing found. What was found before it is kept, and marked as partial."""
+    left = seconds_left()
+    budget = NAMED_SEARCH_TIMEOUT_SECONDS
+    if left is not None:
+        # Ends before the route stops waiting for it, which would lose what it found.
+        budget = max(0.0, min(budget, left - 1.5 * BY_NAME_MARGIN_SECONDS))
+    until = time.monotonic() + budget
+    found: dict[str, Any] | None = None
+    missing = list(virtual_ids)
+    while missing:
+        try:
+            answer = await asyncio.wait_for(run_named(missing), timeout=max(0.0, until - time.monotonic()))
+        except TimeoutError:
+            logger.warning("Search of the records found by name stopped after %gs", budget)
+            answer = _timed_out_response(budget)
+        except Exception as exc:
+            log_failure(logger, "named_search.failed", exc, include_error_text=False)
+            answer = {
+                "searchResults": [], "records": [], "status": Status.ERROR.value, "status_code": 500,
+                "message": action_failed("run this search"),
+            }
+        if found is None:
+            found = answer
+        elif not _answered(answer):
+            return {**found, "searchDegraded": True}
+        else:
+            found = {
+                **found, **_partial_flags(found, answer),
+                "searchResults": [*found["searchResults"], *(answer.get("searchResults") or [])],
+                "records": [*(found.get("records") or []), *(answer.get("records") or [])],
+                "virtual_to_record_map": {
+                    **(found.get("virtual_to_record_map") or {}), **(answer.get("virtual_to_record_map") or {}),
+                },
+            }
+        got = {_virtual_id(hit) for hit in answer.get("searchResults") or []}
+        still = [vid for vid in missing if vid not in got]
+        if not _answered(answer) or len(still) == len(missing):
+            break
+        missing = still
+    return found or {}
 
 
-def _with_named_records(results: dict[str, Any], named: dict[str, Any], limit: int, typed: str) -> dict[str, Any]:
-    """``results`` cut to ``limit``, led by the best passage of each record of ``named``.
+def _partial_flags(*answers: dict[str, Any]) -> dict[str, Any]:
+    """What any of ``answers`` says about having read only part of the index."""
+    return {
+        flag: value for flag in ("searchIncomplete", "searchDegraded", "narrowingIncomplete")
+        if (value := next((a[flag] for a in answers if a.get(flag)), None))
+    }
+
+
+def _with_named_records(
+    results: dict[str, Any], named: dict[str, Any], virtual_ids: tuple[str, ...], limit: int, typed: str,
+) -> dict[str, Any]:
+    """``results`` cut to ``limit``, led by the best passage of each record of ``named``, in the order of ``virtual_ids``.
 
     The content search ranks text, and a file's text seldom repeats its name. ``named`` is an answer of the same
-    search, so its records passed the same access check, filters and limits."""
-    def record_id(hit: dict[str, Any]) -> object:
-        return (hit.get("metadata") or {}).get("recordId")
-
-    if named.get("status_code") not in (200, 404):
-        if not results.get("searchResults"):
-            return named
+    search, so its records passed the same access check, filters and limits. One text can belong to several records,
+    and the search cites one of them: only a record that has the typed name itself leads."""
+    if not _answered(named):
         return {**_apply_result_limit(results, limit, typed), "searchDegraded": True}
     best: dict[object, dict[str, Any]] = {}
     for hit in sorted(
         named.get("searchResults") or [], key=lambda h: (-(h.get("score") or 0), h.get("distanceFromMatch") or 0),
     ):
-        best.setdefault(record_id(hit), hit)
-    leading = list(best.values())[:limit]
-    # Either search may have read only part of the index; the answer then says so.
-    partial = {
-        flag: value for flag in ("searchIncomplete", "searchDegraded") if (value := results.get(flag) or named.get(flag))
-    }
+        metadata = hit.get("metadata") or {}
+        if is_named(metadata.get("recordName"), metadata.get("mimeType"), typed):
+            best.setdefault(_virtual_id(hit), hit)
+    leading = [best[vid] for vid in virtual_ids if vid in best][:limit]
+    partial = _partial_flags(results, named)
     if not leading:
         return {**_apply_result_limit(results, limit, typed), **partial}
-    leading_ids = {record_id(hit) for hit in leading}
-    shown = {(record_id(hit), hit.get("content")) for hit in leading}
-    rest = [hit for hit in results.get("searchResults") or [] if (record_id(hit), hit.get("content")) not in shown]
+    leading_ids = {_record_id(hit) for hit in leading}
+    shown = {(_record_id(hit), hit.get("content")) for hit in leading}
+    rest = [hit for hit in results.get("searchResults") or [] if (_record_id(hit), hit.get("content")) not in shown]
     # Callers sort by score, so each leading passage scores just above everything after it.
     top = max((hit.get("score") or 0.0 for hit in rest), default=0.0)
     for hit in reversed(leading):
@@ -692,12 +755,13 @@ def _with_named_records(results: dict[str, Any], named: dict[str, Any], limit: i
         hit["score"] = top
     # Nothing matched by content: the answer is the search that did match.
     cut = _apply_result_limit({**results, "searchResults": rest}, limit - len(leading), typed) if rest else {}
-    records = {r["_key"]: r for r in named.get("records") or [] if r.get("_key") in leading_ids}
+    named_records = {r.get("_key"): r for r in named.get("records") or []}
+    records = {key: named_records[key] for hit in leading if (key := _record_id(hit)) in named_records}
     by_virtual_id = {
         vid: r for vid, r in (named.get("virtual_to_record_map") or {}).items() if (r or {}).get("_key") in leading_ids
     }
     return {
-        **(cut or named),
+        **(cut or {k: v for k, v in named.items() if k != "omittedPassages"}),
         **partial,
         "searchResults": [*leading, *(cut.get("searchResults") or [])],
         "records": [*records.values(), *(r for r in cut.get("records") or [] if r.get("_key") not in records)],
@@ -801,17 +865,18 @@ async def search(
                     matches = await _unindexed_matches(request, graph_provider, filter_groups, body.query, logger)
                     if not isinstance(matches, NameMatches) or not matches.exact:
                         return matches, None
-                    return matches, await _named_passages(lambda: retrieval_service.search_with_filters(
+                    return matches, await _named_passages(lambda virtual_ids: retrieval_service.search_with_filters(
                         queries=_queries_for_search(body.query, None, None),
                         org_id=request.state.user.get("orgId"),
                         user_id=request.state.user.get("userId"),
-                        limit=limit,
+                        # Room for a passage of each record, however few the caller asked for.
+                        limit=max(limit, DEFAULT_SEARCH_RESULT_LIMIT),
                         filter_groups=filter_groups,
                         knowledge_search=True,
                         time_range=None,
-                        virtual_record_ids_from_tool=list(matches.exact),
+                        virtual_record_ids_from_tool=virtual_ids,
                         **_code_scope_kwargs(body),
-                    ), logger)
+                    ), matches.exact, logger)
 
                 # Names are not matched by date, entity, people or type filters, so a search
                 # with any of them would list records outside it. Runs beside the content search.
@@ -835,9 +900,18 @@ async def search(
                     # An error (a filter too broad, an outage) lists no titles: the lookup stops here.
                     by_name_task.cancel()
                 elif by_name_task is not None:
-                    matches, named = await by_name_task
-                if named is not None:
-                    results = _with_named_records(results, named, limit, body.query)
+                    left = seconds_left()
+                    # Not wait_for: it waits for a cancelled task to end, and the deadline would pass meanwhile.
+                    done, _ = await asyncio.wait(
+                        {by_name_task}, timeout=None if left is None else max(0.0, left - BY_NAME_MARGIN_SECONDS),
+                    )
+                    matches, named = by_name_task.result() if done else (None, _timed_out_response(deadline or 0.0))
+                if named is not None and not _answered(named) and not results.get("searchResults") and not matches:
+                    # Records of this name may exist and could not be read: not the same as nothing found.
+                    results = named
+                elif named is not None:
+                    exact = matches.exact if isinstance(matches, NameMatches) else ()
+                    results = _with_named_records(results, named, exact, limit, body.query)
                 elif span is None:
                     # A timeline's ``limit`` is per period, so only a ranked search is cut.
                     results = _apply_result_limit(results, limit, body.query)

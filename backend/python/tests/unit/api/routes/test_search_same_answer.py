@@ -122,3 +122,22 @@ async def test_searches_that_start_together_agree() -> None:
         ))
     assert next(wording) == 4
     assert first == second
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("length", "calls"), [(1000, 2), (1001, 4)])
+async def test_the_wording_of_a_long_query_is_not_kept(length: int, calls: int) -> None:
+    """The memory holds a bounded number of entries, so each of them is bounded too."""
+    model = _Model()
+    for _ in range(2):
+        await _ask(model, query="q" * length)
+    assert model.calls == calls
+
+
+@pytest.mark.asyncio
+async def test_a_wordy_answer_of_the_model_is_not_kept() -> None:
+    model = _Model()
+    model.runnable = RunnableLambda(lambda prompt: model._answer(prompt) + "x" * 5000)
+    for _ in range(2):
+        await _ask(model)
+    assert model.calls == 4

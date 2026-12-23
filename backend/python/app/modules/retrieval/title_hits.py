@@ -12,11 +12,11 @@ for a caller that puts their passages first.
 """
 from __future__ import annotations
 
-import re
 import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
+from app.config import file_types
 from app.config.constants.arangodb import FOLDER_MIME_TYPES
 from app.modules.retrieval.entity_permissions import (
     RECORD_ENTITY_TYPE,
@@ -45,8 +45,7 @@ MAX_EXACT_NAMES = 5
 # 0.25, unrelated text up to 0.17. Other models spread differently; re-measure.
 MIN_TITLE_COSINE = 0.45
 _MAX_NAME_CHARS = 200
-# A file extension holds a letter, so "release 1.2" is not "release 1" with one.
-_EXTENSION = re.compile(r"\.(?=[0-9]*[a-z])[a-z0-9]{1,5}$")
+_UPLOAD_MIMES = file_types.node_upload_table()
 
 TITLE_BLOCK_HEADER = (
     "Records whose names match, but whose content is not indexed yet "
@@ -99,21 +98,42 @@ def _plain_name(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
 
 
-def _is_named(name: str, query: str) -> bool:
-    """Whether ``query`` is ``name``. An upload is stored without its extension and a synced file with it, so one
-    side may lack the extension; two different ones are two files."""
-    return bool(query) and (name == query or _EXTENSION.sub("", name) == query or name == _EXTENSION.sub("", query))
+def _without_extension(name: str) -> tuple[str, file_types.FileType | None, str]:
+    """``name`` cut before its extension, the file type and the extension; type None when it ends in no known one."""
+    stem, _, extension = name.rpartition(".")
+    kind = file_types.by_extension(extension) if stem.strip() else None
+    return (stem, kind, extension) if kind is not None else (name, None, "")
+
+
+def is_named(name: object, mime_type: object, query: str) -> bool:
+    """Whether ``query`` is the name of a record called ``name`` of type ``mime_type``.
+
+    An upload is stored without its extension and a synced file with it. A typed extension the record's name lacks
+    must be the record's own type: "budget.xlsx" is not the "budget" that is a PDF. A stored one may be left out by the
+    person, except in a source file, where it is part of the name ("node.js" is not "node")."""
+    stored, typed = _plain_name(str(name or "")), _plain_name(query.strip().strip("\"“”"))
+    if not stored or not typed:
+        return False
+    if stored == typed:
+        return True
+    stem, kind, extension = _without_extension(typed)
+    if kind is not None and stem == stored:
+        mimes = {*kind.mimes, kind.alias_mime, _UPLOAD_MIMES.get(extension)} - {None}
+        return isinstance(mime_type, str) and file_types.normalize_mime(mime_type) in {
+            file_types.normalize_mime(mime) for mime in mimes
+        }
+    stem, kind, _ = _without_extension(stored)
+    return kind is not None and not (kind.grammar or kind.code_language) and stem == typed
 
 
 def exact_names(hits: Iterable[EntityHit], query: str) -> tuple[str, ...]:
     """The virtual record ids of the indexed record hits named exactly as ``query``, best first."""
-    typed = _plain_name(query.strip().strip("\"“”"))
     ranked = sorted(hits, key=lambda h: (-h.score, h.entity_id))
     rows = [h.records[0] for h in ranked if h.entity_type == RECORD_ENTITY_TYPE and h.indexed and h.records]
     vids = [
         row["virtualRecordId"] for row in rows
         if row.get("virtualRecordId") and row.get("mimeType") not in FOLDER_MIME_TYPES
-        and _is_named(_plain_name(str(row.get("recordName") or "")), typed)
+        and is_named(row.get("recordName"), row.get("mimeType"), query)
     ]
     return tuple(dict.fromkeys(vids))[:MAX_EXACT_NAMES]
 
