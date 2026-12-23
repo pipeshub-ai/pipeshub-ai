@@ -306,7 +306,8 @@ jobs:
 
       # Read at run time, so a new SDK release is tested from the next run with no file to update.
       # The only previous-run step with a token: the released SDKs and their tests never get one.
-      # A failure leaves no release list, the previous run then writes no results, and that is a FLAG.
+      # A language it cannot find is left out of the list and reported as not prepared; with none
+      # found there is no list, the previous run then writes no results, and that is a FLAG.
       - name: Find the last released SDKs
         id: releases
         continue-on-error: true

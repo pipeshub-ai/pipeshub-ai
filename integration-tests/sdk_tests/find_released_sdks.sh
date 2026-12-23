@@ -10,7 +10,9 @@
 #   <language>-tests: <sha>    the last commit on pipeshub-ai main when that release was
 #                              published; its hand-written tests are the ones the release
 #                              was tested with, so they expect what its users rely on
-# The previous run follows each release without a file to update.
+# The previous run follows each release without a file to update. A language whose lookup
+# fails is left out of the list, so checkout_released_sdks.sh reports it alone and the others
+# still run; the exit code is then non-zero. With no language found, no list is written.
 # Needs gh, logged in or with GH_TOKEN set. This is the only step of the previous run that
 # calls the GitHub API, so the token never reaches the released SDKs or their tests.
 set -euo pipefail
@@ -36,37 +38,56 @@ gh_api() {
   return 1
 }
 
-lines=()
-for lang in "${LANGS[@]}"; do
-  repo="pipeshub-ai/pipeshub-sdk-$lang"
-  # errexit does not reach inside a command substitution, so each lookup checks its own status.
+# Prints "<tag> <commit>" for one language. errexit does not reach inside a command
+# substitution, so each lookup checks its own status.
+lookup() {
+  local repo="pipeshub-ai/pipeshub-sdk-$1" release tag published commit
   release=$(gh_api "repos/$repo/releases/latest" --jq '.tag_name + " " + .published_at') || {
     echo "could not read the latest release of $repo" >&2
-    exit 1
+    return 1
   }
   read -r tag published <<< "$release"
   # The tag becomes a git clone --branch argument and a report label.
   if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "the latest release of $repo has the tag '$tag', which is not vMAJOR.MINOR.PATCH" >&2
-    exit 1
+    return 1
   fi
   # GitHub ignores an empty or unreadable until= and answers the newest commit, which would
   # put today's tests in place of the release's.
   if [[ ! "$published" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
     echo "the $tag release of $repo has the publication time '$published', which is not a UTC timestamp" >&2
-    exit 1
+    return 1
   fi
   commit=$(gh_api "repos/pipeshub-ai/pipeshub-ai/commits?sha=main&until=$published&per_page=1" --jq '.[0].sha') || {
     echo "could not read the pipeshub-ai main history before $published" >&2
-    exit 1
+    return 1
   }
   if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
     echo "no commit on pipeshub-ai main before the $tag release of $repo ($published)" >&2
-    exit 1
+    return 1
   fi
-  lines+=("$lang: $tag" "$lang-tests: $commit")
+  echo "$tag $commit"
+}
+
+lines=()
+failed=()
+for lang in "${LANGS[@]}"; do
+  if found=$(lookup "$lang"); then
+    read -r tag commit <<< "$found"
+    lines+=("$lang: $tag" "$lang-tests: $commit")
+  else
+    failed+=("$lang")
+  fi
 done
 
+if [ ${#lines[@]} -eq 0 ]; then
+  echo "no released SDK found for: ${failed[*]}" >&2
+  exit 1
+fi
 mkdir -p "$(dirname "$OUT")"
 printf '%s\n' "${lines[@]}" > "$OUT"
 cat "$OUT"
+if [ ${#failed[@]} -gt 0 ]; then
+  echo "no released SDK found for: ${failed[*]}; the previous run reports them as not prepared" >&2
+  exit 1
+fi
