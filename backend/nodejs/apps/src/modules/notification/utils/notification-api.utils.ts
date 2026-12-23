@@ -1,6 +1,9 @@
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { isValidId } from '../../../libs/repositories/ids';
-import type { NotificationScope } from '../../../libs/repositories/notification/types';
+import type {
+  NotificationRow,
+  NotificationScope,
+} from '../../../libs/repositories/notification/types';
 
 export const NOTIFICATION_RETENTION_DAYS = 30;
 export const DEFAULT_PAGE_SIZE = 20;
@@ -49,8 +52,9 @@ export function resolveNotificationAuthContext(
 }
 
 /**
- * Chat notices quote chat titles and messages, so a token without `conversation:read` never sees
- * or changes one. Browser sessions carry no scopes and see every notice.
+ * `chat.*` notices quote chat titles and messages, so a token without `conversation:read` never sees
+ * or changes one; other notices about a chat it sees through `rowForToken`. Browser sessions carry no
+ * scopes and see every notice.
  */
 export function buildTokenScopeFilter(
   user: Record<string, unknown> | undefined,
@@ -62,6 +66,55 @@ export function buildTokenScopeFilter(
   return scopes.includes(OAuthScopeNames.CONVERSATION_READ)
     ? {}
     : { hideChatNotices: true };
+}
+
+/** Kinds about a chat that keep its id only in their words and `dedupeKey`. */
+const ABOUT_A_CHAT = /^sharedChat\./;
+/** Kinds about a chat whose title is fixed words, not the chat's own title. */
+const FIXED_TITLE = /^(sharedChat\.|chatShared$|AGENT_SCHEDULE_)/;
+/** The payload fields that name neither the chat nor anything said in it. */
+const NOT_THE_CHAT = new Set([
+  'agentKey',
+  'cutShort',
+  'deadlineAt',
+  'finished',
+  'runner',
+  'scheduleId',
+  'scheduleName',
+  'sharedBy',
+  'sharerName',
+  'status',
+]);
+
+/**
+ * The row as a token without `conversation:read` may see it: a notice that leads to a chat keeps what happened and when,
+ * without the chat's title, id, link or text. Every other row, and every row for any other caller, is returned as stored.
+ */
+export function rowForToken(
+  user: Record<string, unknown> | undefined,
+  row: NotificationRow,
+): NotificationRow {
+  if (buildTokenScopeFilter(user).hideChatNotices !== true) return row;
+  const fields = Object.keys(row.payload ?? {});
+  const aboutAChat =
+    ABOUT_A_CHAT.test(row.type) ||
+    fields.includes('conversationId') ||
+    fields.includes('chatTitle') ||
+    row.redirectLink?.includes('conversationId=') === true;
+  if (!aboutAChat) return row;
+  const shown = { ...row };
+  if (!FIXED_TITLE.test(row.type)) delete shown.title;
+  // it quotes the chat's title or its answer
+  delete shown.message;
+  delete shown.redirectLink;
+  // it holds the chat's id
+  delete shown.dedupeKey;
+  if (row.payload) {
+    shown.payload = Object.fromEntries(
+      Object.entries(row.payload).filter(([key]) => NOT_THE_CHAT.has(key)),
+    );
+  }
+  return shown;
 }
 
 export function clampPageSize(raw: unknown): number {
