@@ -126,6 +126,7 @@ describe('Toolset, MCP server and API toolset settings saved by the connector se
         expect(h.backend.callsTo(s.method, s.path)).to.have.length(1)
         const [line, ...more] = auditLines(lines)
         expect(more, 'one audit line').to.have.length(0)
+        if (!line) throw new Error('no audit line')
         expect(line).to.include({
           message: s.event,
           level: 'info',

@@ -208,6 +208,33 @@ chatSessionSchema.index({
   lastActivityAt: -1,
   _id: -1,
 });
+// One person's chats in one project, newest first: the "Your chats" section of a project's list reads its page and
+// its count here, so both read only the caller's chats in that project, however large the project.
+chatSessionSchema.index({
+  userId: 1,
+  projectId: 1,
+  orgId: 1,
+  isDeleted: 1,
+  lastActivityAt: -1,
+  _id: -1,
+});
+// A project's chats that someone other than their creator may read (shared, readable by the project, or with share
+// rows), newest first: the shared section of a project's list reads its page and its count here, so neither reads
+// the caller's private chats however many and however new they are. The section's filter states one of these three
+// conditions in each branch, as MongoDB uses a partial index only for a query that states its filter.
+chatSessionSchema.index(
+  { orgId: 1, projectId: 1, isDeleted: 1, lastActivityAt: -1, _id: -1 },
+  {
+    name: 'project_shared_chats',
+    partialFilterExpression: {
+      $or: [
+        { isShared: true },
+        { projectVisibility: 'project' },
+        { 'sharedWith.0': { $type: 'object' } },
+      ],
+    },
+  },
+);
 chatSessionSchema.index({ lastActivityAt: -1 });
 // Only sessions whose erasure is still under way carry the marker (erasure
 // deletes the document), so the sweeper's lost-enqueue pass reads a small index.
@@ -221,6 +248,19 @@ chatSessionSchema.index(
 chatSessionSchema.index(
   { expiresAt: 1 },
   { partialFilterExpression: { isTemporary: true } },
+);
+// Only live agent chats still in a project, which none should be: the start-up move-out pages them by id on every
+// start (`listAgentSessionsInProjects`), and once they are all out the index is empty and a page reads nothing.
+chatSessionSchema.index(
+  { sessionType: 1, _id: 1 },
+  {
+    name: 'agent_chats_in_projects',
+    partialFilterExpression: {
+      sessionType: 'agent',
+      projectId: { $type: 'objectId' },
+      isDeleted: false,
+    },
+  },
 );
 
 schemaExtensions.chatSession(chatSessionSchema);

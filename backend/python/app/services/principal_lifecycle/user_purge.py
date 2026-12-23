@@ -143,12 +143,14 @@ async def purge_user(
     dry_run: bool,
     connector_deletes: list[str] | None = None,
     delete_data: bool = False,
+    requested_at: int | None = None,
 ) -> dict[str, Any]:
     """Purges one deleted user and stores the answer: done, busy (connector deletes still running), refused (the
     user is active again), failed (with the step) or dryRun (counts only). ``connector_deletes`` are the connectors an
     earlier answer listed as deleting (``deleting``), which Node hands back. With ``delete_data`` (the admin's choice at
-    the delete) only what someone else reaches passes to the heir; the rest is deleted. Raises only when the answer
-    cannot be stored."""
+    the delete) only what someone else reaches passes to the heir; the rest is deleted. ``requested_at`` names the
+    request; the answer carries it back, since every request of the user is answered at the same key. Raises only
+    when the answer cannot be stored."""
     counts: dict[str, int] = {}
     step = ["resolve"]
     try:
@@ -159,7 +161,11 @@ async def purge_user(
     except Exception:
         deps.logger.error("user purge failed at step %s", step[0], exc_info=True)
         result = _answer("failed", counts, error=step[0])
-    await write_user(deps.config_service, org_id, user_id, result)
+    if requested_at is not None:
+        result = {**result, "requestedAt": requested_at}
+    if not await write_user(deps.config_service, org_id, user_id, result):
+        deps.logger.info("user purge answer superseded by a later request; not stored")
+        return result
     deps.logger.info("user purge answered %s with %s", result["state"], counts)
     return result
 

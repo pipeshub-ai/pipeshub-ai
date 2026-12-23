@@ -2,6 +2,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from app.sources.client.posthog.posthog import PostHogClient, PostHogResponse
+from app.utils.error_class import error_text
 
 
 class PostHogDataSource:
@@ -75,7 +76,7 @@ class PostHogDataSource:
                     message=response.message
                 )
         except Exception as e:
-            logging.error(f"Query execution failed: {str(e)}", exc_info=True)
+            logging.error(f"Query execution failed: {error_text(e)}", exc_info=True)
             return PostHogResponse(
                 success=False,
                 error=str(e),

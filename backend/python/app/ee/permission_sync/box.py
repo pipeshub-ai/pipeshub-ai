@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from app.models.entities import AppUserGroup
 from app.sources.client.box.box import BoxResponse
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.models.permission import Permission
@@ -147,7 +148,7 @@ class BoxPermissionsMixin:
             self.logger.info("Box groups sync completed")
 
         except Exception as e:
-            self.logger.error(f"Error syncing Box groups: {e}", exc_info=True)
+            self.logger.error(f"Error syncing Box groups: {error_text(e)}", exc_info=True)
             self._mark_read_incomplete(e)
 
     async def _get_group_memberships(self, group_id: str) -> list[dict] | None:
@@ -207,7 +208,7 @@ class BoxPermissionsMixin:
                 except Exception as e:
                     # The other stale groups are still deleted; this one is found
                     # stale again on the next sync.
-                    self.logger.error(f"Failed to delete stale group {group.name} ({external_id}): {e}", exc_info=True)
+                    self.logger.error(f"Failed to delete stale group {group.name} ({external_id}): {error_text(e)}", exc_info=True)
 
         except Exception as e:
-            self.logger.error(f"Error during group reconciliation: {e}", exc_info=True)
+            self.logger.error(f"Error during group reconciliation: {error_text(e)}", exc_info=True)

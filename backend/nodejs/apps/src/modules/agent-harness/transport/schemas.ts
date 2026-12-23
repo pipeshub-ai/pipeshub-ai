@@ -1015,6 +1015,7 @@ const sandboxCommandBody = z
         internalSearch: z.boolean(),
         webSearch: z.boolean(),
         deepSearch: z.boolean().optional(),
+        actions: z.boolean().optional(),
       })
       .strict()
       .optional(),
@@ -1175,6 +1176,7 @@ export const runInputSchema = z
         internalSearch: z.boolean(),
         webSearch: z.boolean(),
         deepSearch: z.boolean().optional(),
+        actions: z.boolean().optional(),
       })
       .strict()
       .optional(),

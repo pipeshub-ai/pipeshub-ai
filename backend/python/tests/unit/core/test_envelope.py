@@ -389,10 +389,29 @@ def _late_count(event_type: str = "newRecord") -> float:
     return envelope_metrics.LATE_ACCEPTED._metric.labels(TOPIC, event_type)._value.get()
 
 
-def test_only_the_index_this_record_event_may_run_late() -> None:
+def test_only_the_events_that_index_a_record_may_run_late() -> None:
     from app.config.constants.arangodb import EventTypes
 
-    assert envelope.WAIT_TOLERANT_EVENT_TYPES == {EventTypes.NEW_RECORD.value}
+    assert envelope.WAIT_TOLERANT_EVENT_TYPES == {
+        EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value,
+    }
+
+
+@pytest.mark.parametrize("event_type", ["updateRecord", "reindexRecord"])
+async def test_an_update_or_reindex_event_that_waited_in_the_broker_is_processed_and_a_copy_added_later_is_not(
+    monkeypatch, event_type: str,
+) -> None:
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+    stale = envelope_metrics.STALE_BY_TYPE._metric.labels(TOPIC, event_type)
+    before = (_late_count(event_type), stale._value.get())
+    opened = await _open_at(_waited(event_type), accepted_at=NOW - WAITED + 2)
+    assert opened.late_seconds == WAITED and opened.message["eventType"] == event_type
+    assert (_late_count(event_type), stale._value.get()) == (before[0] + 1, before[1])
+    for accepted_at in (NOW, NOW - WAITED + 901, None):  # a replay now, one second past the age at entry, no broker time
+        with pytest.raises(EnvelopeRejected, match="stale") as dropped:
+            await _open_at(_waited(event_type), accepted_at=accepted_at)
+        assert dropped.value.event_type == event_type
+    assert (_late_count(event_type), stale._value.get()) == (before[0] + 1, before[1] + 3)
 
 
 async def test_a_new_record_event_that_waited_in_the_broker_is_processed_and_counted_as_late(monkeypatch, caplog) -> None:
@@ -465,7 +484,7 @@ async def test_a_wait_in_the_broker_is_bounded_by_the_admission_cap(monkeypatch)
 
 
 @pytest.mark.parametrize(
-    "event_type", ["deleteRecord", "updateRecord", "reindexRecord", "purgePaidResults", "syncVectorMembership", "bulkDeleteRecords", ""],
+    "event_type", ["deleteRecord", "deindexRecord", "purgePaidResults", "syncVectorMembership", "bulkDeleteRecords", ""],
 )
 async def test_every_other_event_type_keeps_the_age_check(monkeypatch, event_type: str) -> None:
     monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")

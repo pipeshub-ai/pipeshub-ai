@@ -1252,9 +1252,10 @@ class TestTheCreatorGitLabInjects:
 REGISTER = "register_authenticated_source_user"
 REMOVE = "drop_authenticator_link_if_listed"
 CONNECTOR_SOURCES = Path(__file__).resolve().parents[4] / "app" / "connectors" / "sources"
-# A personal connector's account is its user's own: there is no listing to prove anything with.
+# A personal connector's account is its user's own: there is no listing to prove anything with. Dropbox Personal and
+# Box Personal register no source account at all: one under another user's address would give that user the account.
 PERSONAL = frozenset({
-    "DropboxIndividualConnector", "GoogleDriveIndividualConnector", "GoogleGmailIndividualConnector",
+    "GoogleDriveIndividualConnector", "GoogleGmailIndividualConnector",
 })
 # Connector class -> the test file that covers it, from tests/unit/connectors. Both go in the docstring too.
 NOT_COVERED: dict[str, str] = {}

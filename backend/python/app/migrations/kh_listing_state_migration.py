@@ -7,6 +7,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     IGraphDBProvider,
 )
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 
@@ -33,7 +34,7 @@ class KhListingStateMigrationService:
         except SecretUnavailable:
             raise
         except Exception as e:
-            self.logger.debug(f"Unable to read migration flag (assuming not done): {e}")
+            self.logger.debug(f"Unable to read migration flag (assuming not done): {error_text(e)}")
             return False
 
     async def _stamp(self) -> dict:
@@ -47,7 +48,7 @@ class KhListingStateMigrationService:
         except NotImplementedError:
             return {"success": True, "stamped": 0, "skipped": True, "unsupported": True}
         except Exception as e:
-            self.logger.error(f"❌ {self.NAME} migration failed: {e}", exc_info=True)
+            self.logger.error(f"{self.NAME} migration failed: {error_text(e)}", exc_info=True)
             return {"success": False, "stamped": 0, "error": str(e)}
 
         stamped = (result or {}).get("stamped", 0)
@@ -60,7 +61,7 @@ class KhListingStateMigrationService:
         except Exception as e:
             # The flag is what the reads wait for: a step whose flag is unwritten has not finished, so the caller retries it (the stamp
             # writes the same values again).
-            self.logger.warning(f"⚠️ Failed to set the {self.NAME} flag: {e}; the step will be retried")
+            self.logger.warning(f"Failed to set the {self.NAME} flag: {error_text(e)}; the step will be retried")
             return {"success": False, "stamped": stamped, "error": str(e)}
         return {"success": True, "stamped": stamped}
 
