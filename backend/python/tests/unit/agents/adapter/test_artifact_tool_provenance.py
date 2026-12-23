@@ -142,7 +142,11 @@ READ_BACK = {"tool_name": "artifacts__get_artifact_content", "status": "success"
 
 
 async def _read_back(state: dict[str, Any], artifact: str) -> None:
-    ok, body = await ArtifactManager(state).get_artifact_content(artifact_id=artifact)  # type: ignore[arg-type]
+    async def fetch(*, storage_document_id: str, **_: Any) -> bytes:  # noqa: ANN401
+        return state["blob_store"].documents[storage_document_id]["content"]
+
+    with patch("app.agents.actions.util.blob_staging.fetch_blob_bytes", new=fetch):
+        ok, body = await ArtifactManager(state).get_artifact_content(artifact_id=artifact)  # type: ignore[arg-type]
     assert ok, body
 
 

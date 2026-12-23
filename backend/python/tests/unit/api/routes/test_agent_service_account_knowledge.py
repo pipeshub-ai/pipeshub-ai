@@ -244,7 +244,7 @@ class TestUpdate:
     def test_a_bound_agent_may_not_be_given_another_organizations_collection(self, client, graph) -> None:
         response = client.put("/api/v1/agent/sa-bound", headers=as_user("alice"), json={"knowledge": _knowledge("kb-org2")})
         assert response.status_code == 400
-        assert "not found in your organization" in response.json()["detail"]
+        assert "Knowledge source(s) not found: kb-org2." in response.json()["detail"]
         assert not graph.calls_to("update_agent")
 
     def test_turning_an_agent_with_personal_sources_into_a_service_agent_is_refused(self, client, graph) -> None:
