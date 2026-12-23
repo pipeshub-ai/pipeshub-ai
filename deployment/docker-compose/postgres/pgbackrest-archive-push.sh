@@ -32,8 +32,8 @@ out="$(pgbackrest ${stderr:+"$stderr"} archive-push "$1" 2>&1)"; rc=$?
 case "$out" in
   *"dropped WAL file"*)
     gaps="${PG_WAL_GAP_DIR:-/var/run/postgresql/pgbackrest-wal-gap.d}"
-    seg="$(printf '%s\n' "$out" | sed -n "s/.*dropped WAL file '\([0-9A-F]\{24\}\)'.*/\1/p" | head -1)"
-    first="$(timeout 10 pg_waldump --rmgr=Transaction "$1" "$1" 2>/dev/null | sed -n 's/.*desc: COMMIT \([0-9-]* [0-9:.]* [A-Za-z0-9+-]*\).*/\1/p' | head -1)"
+    seg="$(printf '%s\n' "$out" | sed -n "s/.*dropped WAL file '\([0-9A-F]\{24\}\)'.*/\1/p" | sed -n 1p)"
+    first="$(timeout 10 pg_waldump --rmgr=Transaction "$1" "$1" 2>/dev/null | sed -n 's/.*desc: COMMIT \([0-9-]* [0-9:.]* [A-Za-z0-9+-]*\).*/\1/p' | sed -n 1p)"
     # as a time pg-restore.sh takes: pgBackRest cannot select a backup by "... UTC" (error 029), it can by "...+00"
     [ -n "$first" ] && first="$(date -u -d "$first" '+%Y-%m-%d %H:%M:%S.%6N+00' 2>/dev/null || echo "$first")"
     { mkdir -p "$gaps" && printf '%s\n' "$first" > "$gaps/${seg:-unknown-$(date -u +%s%N)-$$}"; } ||
