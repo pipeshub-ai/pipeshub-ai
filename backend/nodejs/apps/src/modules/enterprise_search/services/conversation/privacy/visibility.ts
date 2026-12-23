@@ -6756,6 +6756,7 @@ export async function readerView<M extends object>(
       before,
       agentThread: session?.agentRoomId != null,
       now,
+      checkFailed: checkFailedIn(known),
     });
     for (const [id, verdict] of beforeJoin) verdicts.set(id, verdict);
     // A reply to a row that is not this reader's at all quotes nothing, as under the label rule.
@@ -7017,6 +7018,10 @@ const hiddenByView = (
   return marker.reason === ANSWER_UNCONFIRMED.reason ? 'unchecked' : 'hidden';
 };
 
+/** Whether something this read asked the access service got no answer, so what it left unknown may be known later. */
+const checkFailedIn = (known: Readable): boolean =>
+  (known.unsettled?.size ?? 0) > 0 || (known.publishedUnread?.size ?? 0) > 0;
+
 /**
  * Whether a stored answer's run was given what earlier turns' tools returned (`earlierResults`, written when a turn is
  * given them): nothing names the records those came from, so only its asker may read it. A row written before the mark
@@ -7114,6 +7119,7 @@ async function hiddenBefore(
   } catch {
     return 'unchecked';
   }
+  const failed = checkFailedIn(ctx.known);
   let out: Extract<Verdict, 'hidden' | 'unchecked'> | undefined = cut
     ? 'unchecked'
     : undefined;
@@ -7121,10 +7127,13 @@ async function hiddenBefore(
     const row = judged[i];
     if (!row || !isLabelledType(row)) return;
     // Another person's answer given what earlier turns' tools returned is hidden from the reader as `withoutLabels` hides it.
+    const seen = hiddenByView(view as Plain);
     const hidden =
-      givenEarlierResults(row) && answerOfAnother(row, viewer, ctx.ownerId)
+      givenEarlierResults(row) &&
+      answerOfAnother(row, viewer, ctx.ownerId) &&
+      !(seen === 'unchecked' && failed)
         ? 'hidden'
-        : hiddenByView(view as Plain);
+        : seen;
     if (hidden === 'hidden' || (hidden === 'unchecked' && out === undefined))
       out = hidden;
   });
@@ -7152,6 +7161,8 @@ function withoutLabels<M extends object>(
     /** The chat read is an agent's thread, where another person's failed run hides as any answer does. */
     agentThread: boolean;
     now: number;
+    /** The access check gave no answer in this read: what it left unknown says to try again. */
+    checkFailed: boolean;
   },
 ): M[] {
   let before = ctx.before;
@@ -7168,8 +7179,12 @@ function withoutLabels<M extends object>(
     const viewed = hiddenByView(view as unknown as Plain);
     let hidden = viewed;
     let reason: 'sources' | 'parent' = 'sources';
-    // What is known without the access check comes before a check that could not be made: trying again changes neither.
-    if (another && viewed !== 'hidden') {
+    // Unknown although the check answered: what the answer was given is not all named, and trying again changes nothing.
+    if (
+      another &&
+      viewed !== 'hidden' &&
+      !(viewed === 'unchecked' && ctx.checkFailed)
+    ) {
       if (givenEarlierResults(row)) {
         hidden = 'hidden';
       } else if (before === 'hidden' || viewed === undefined) {

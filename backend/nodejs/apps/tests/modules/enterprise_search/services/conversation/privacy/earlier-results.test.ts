@@ -2,7 +2,7 @@ import { expect } from 'chai'
 import { Types } from 'mongoose'
 import { includableRows, readerView, resetVisibility } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { answersOnlyTurns, givesEarlierResults } from '../../../../../../src/modules/enterprise_search/utils/earlier-turns'
-import { ANSWER_UNCONFIRMED } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { ANSWER_UNCONFIRMED, type Readable } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { stampTurnRow } from '../../../../../../src/modules/enterprise_search/services/conversation/turn/turn-run'
 import type { IMessage } from '../../../../../../src/modules/enterprise_search/types/conversation.interfaces'
 import { CAROL, DANA, ORG, ROOM, T1, answer, nextId, room, world, type Row } from './share-world'
@@ -113,36 +113,33 @@ describe("someone else's later run, in a build whose answers carry no label", ()
   })
 })
 
-describe('while the access check cannot be made, in a build whose answers carry no label', () => {
+describe('an answer whose sources are not all known, in a build whose answers carry no label', () => {
   beforeEach(() => resetVisibility())
   afterEach(() => resetVisibility())
 
-  /** Carol's view of `rows`, the check of every answer in `unchecked` failing. */
-  const reasons = async (rows: Row[], unchecked: Row[]): Promise<unknown[]> => {
+  /** What Carol is told of each answer; the view leaves every one unknown, after a check that answered or one that `failed`. */
+  const reasons = async (rows: Row[], failed: boolean): Promise<unknown[]> => {
     const w = world(rows)
-    const perRecordView = async <M extends object>(asked: M[]): Promise<M[]> =>
-      asked.map((row) =>
-        unchecked.some((u) => u._id === (row as Row)._id)
-          ? { ...row, content: '', answerHidden: { ...ANSWER_UNCONFIRMED } }
-          : row,
-      )
     const { rows: shown } = await readerView({ userId: CAROL, orgId: ORG, member: true }, room, rows, {
       deps: { ...w.deps, labelRule: async () => false },
       member: true,
-      perRecordView,
+      perRecordView: async <M extends object>(asked: M[], known: Readable): Promise<M[]> => {
+        if (failed) known.unsettled = new Set(['i:rec-1'])
+        return asked.map((row) => ({ ...row, content: '', answerHidden: { ...ANSWER_UNCONFIRMED } }))
+      },
     })
     return shown.map((row) => ((row as Row).answerHidden as { reason?: string } | undefined)?.reason)
   }
   const danas = (content: string, more: Record<string, unknown> = {}): Row => answer(content, DANA, { provenance: undefined, ...more })
+  const chat = (): Row[] => [danas('Themes.'), danas('4.2M.', { earlierResults: true }), danas('Nothing else.')]
 
-  it('an answer given earlier tool results is hidden for good, as is what follows it: trying again changes neither', async () => {
-    const rows = [danas('Themes.'), danas('4.2M.', { earlierResults: true }), danas('Nothing else.')]
-    expect(await reasons(rows, rows)).to.deep.equal([ANSWER_UNCONFIRMED.reason, 'no_access', 'no_access'])
+  it('says there is no access once it was given earlier tool results, as does what follows it: trying again changes neither', async () => {
+    expect(await reasons(chat(), false)).to.deep.equal([ANSWER_UNCONFIRMED.reason, 'no_access', 'no_access'])
   })
 
-  it('any other answer, and what follows it, says to try again', async () => {
-    const rows = [danas('Themes.'), danas('Nothing else.')]
-    expect(await reasons(rows, [rows[0] as Row])).to.deep.equal([ANSWER_UNCONFIRMED.reason, ANSWER_UNCONFIRMED.reason])
+  it('says to try again while the check gives no answer, whatever it was given', async () => {
+    const again = ANSWER_UNCONFIRMED.reason
+    expect(await reasons(chat(), true)).to.deep.equal([again, again, again])
   })
 })
 
