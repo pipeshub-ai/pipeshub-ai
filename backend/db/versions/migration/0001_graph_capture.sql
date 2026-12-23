@@ -11,10 +11,16 @@ CREATE SCHEMA IF NOT EXISTS migration;
 CREATE SEQUENCE migration.capture_seq AS bigint CACHE 1;
 
 -- A writer never chooses a row's position, transaction or time: this stamps all three on insert, whatever the statement said.
+-- The restore role is the one exception for the position: it may only insert (catalog check 28), so it holds no privilege on the
+-- sequence, and a load keeps the exported positions; the sequence is owned by graph_capture.seq so the restore's `sequences` step
+-- moves it past them before any writer runs again. Its transaction and time are still stamped: a restored row then sorts after
+-- every cursor, and the copy reads it as a new intent (re-reading a key is idempotent).
 CREATE FUNCTION migration.capture_stamp() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, migration, pg_temp AS $fn$
 BEGIN
-  NEW.seq := nextval('migration.capture_seq');
+  IF current_user <> 'pipeshub_restore' OR NEW.seq IS NULL THEN
+    NEW.seq := nextval('migration.capture_seq');
+  END IF;
   NEW.txid := pg_current_xact_id()::text::bigint;
   NEW.at := clock_timestamp();
   RETURN NEW;
@@ -24,7 +30,7 @@ REVOKE ALL ON FUNCTION migration.capture_stamp() FROM PUBLIC;
 -- One switch for the install, written only by the migrate role (the orchestrator). epoch 0 means no move was ever planned.
 CREATE TABLE migration.capture_control (
   only_row   boolean PRIMARY KEY DEFAULT true CHECK (only_row),
-  epoch      int NOT NULL DEFAULT 0 CHECK (epoch >= 0),
+  epoch      bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
   state      text NOT NULL DEFAULT 'off' CHECK (state IN ('off', 'planned', 'armed', 'retired')),
   changed_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
@@ -40,8 +46,8 @@ CREATE TABLE migration.capture_heartbeat (
   service    text NOT NULL,
   build      text NOT NULL,
   host       text NOT NULL,
-  pid        int NOT NULL,
-  epoch      int NOT NULL,
+  pid        bigint NOT NULL,
+  epoch      bigint NOT NULL,
   armed_at   timestamptz,
   floor_seq  bigint NOT NULL CHECK (floor_seq >= 0),
   started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -58,7 +64,7 @@ CREATE TABLE migration.graph_capture (
   org_id    text NOT NULL,
   seq       bigint NOT NULL,
   txid      bigint NOT NULL,
-  epoch     int NOT NULL,
+  epoch     bigint NOT NULL,
   pod       text NOT NULL,
   op        "char" NOT NULL CHECK (op IN ('N', 'D', 'E', 'P', 'F', 'C')),
   coll      text NOT NULL CHECK (coll <> ''),
@@ -76,6 +82,7 @@ CREATE TABLE migration.graph_capture (
      AND (op = 'F') = (field <> ''))
 );
 CREATE INDEX graph_capture_by_txid ON migration.graph_capture (txid, seq);
+ALTER SEQUENCE migration.capture_seq OWNED BY migration.graph_capture.seq;
 CREATE TRIGGER capture_stamp BEFORE INSERT ON migration.graph_capture FOR EACH ROW EXECUTE FUNCTION migration.capture_stamp();
 SELECT kernel.apply_rls('migration.graph_capture', 'org');
 SELECT kernel.grant_import_access('migration.graph_capture');
@@ -85,7 +92,7 @@ SELECT kernel.grant_import_access('migration.graph_capture');
 CREATE TABLE migration.capture_marker (
   seq    bigint PRIMARY KEY,
   txid   bigint NOT NULL,
-  epoch  int NOT NULL,
+  epoch  bigint NOT NULL,
   pod    text NOT NULL,
   coll   text NOT NULL CHECK (coll <> ''),
   reason text NOT NULL CHECK (reason IN ('org_unresolved', 'bypass', 'ddl')),

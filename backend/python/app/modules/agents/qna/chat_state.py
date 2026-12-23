@@ -120,6 +120,7 @@ class ChatState(TypedDict):
     project_tools_selected: bool  # A project chat whose tools are the ones enabled on the project
     timezone: str | None  # User's timezone (e.g., "America/New_York")
     current_time: str | None  # Current time in user's timezone (ISO 8601)
+    admitted_on: str | None  # The UTC day a durable run was admitted; None outside one
     locale: str | None  # G-52: the person's locale (BCP 47), which sets the answer's language
     apps: list[str] | None  # List of app IDs to search in (extracted from knowledge array)
     kb: list[str] | None  # List of KB app IDs to search in (extracted from knowledge array)
@@ -709,6 +710,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "project_tools_selected": project_tools_selected,
         "timezone": timezone,
         "current_time": current_time,
+        "admitted_on": chat_query.get("admittedOn"),
         "locale": locale,
         "apps": apps,  # Extracted from knowledge connector IDs
         "kb": kb,

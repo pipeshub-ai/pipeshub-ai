@@ -383,6 +383,13 @@ def violations(conn: psycopg.Connection, extra: Iterable[str] = ()) -> list[tupl
     if _managed(conn):
         expected = {x for x in expected if not x.startswith("lofunctions ")}
     live = set(live_lines(conn))
+    if bootstrap_admin_oid(conn) is not None:
+        # Where only the platform's administrator may create extensions (Cloud SQL, AlloyDB) it installs the ones the migrations would
+        # create too, and the migrations' IF NOT EXISTS leaves its own in place: its line stands for the migrations' owner's.
+        for line in [x for x in expected if x.startswith("extension ") and x.endswith(" owner=pipeshub_owner")]:
+            theirs = line.removesuffix("pipeshub_owner") + BOOTSTRAP_SUPERUSER
+            if theirs in live:
+                expected = (expected - {line}) | {theirs}
     for role in _window_roles(conn) | _migration_roles(conn):
         # quoted as the role query renders it, so "role <name> login=" names exactly this role (a longer name differs at its first
         # character after the identifier)

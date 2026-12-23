@@ -3078,6 +3078,9 @@
         "deleteTypedConfirmBodyLine1": "Are you sure you want to delete {{name}}? This action cannot be undone.",
         "deleteTypedConfirmBodyLine2": "All data associated with this application will be permanently removed.",
         "deleteTypedConfirmBodyLine3": "This includes client credentials, tokens, and any authorization records.",
+        "regenerateTypedConfirmBodyLine1": "Are you sure you want to generate a new client secret for {{name}}? This action cannot be undone.",
+        "regenerateTypedConfirmBodyLine2": "The current secret and all access and refresh tokens issued for this application stop working immediately. Update your application with the new secret. Users may need to authorize it again.",
+        "regenerateConfirmAction": "Generate new secret",
         "revokeTypedConfirmTitle": "Revoke all tokens",
         "revokeTypedConfirmBodyLine1": "Are you sure you want to revoke all tokens for {{name}}? This action cannot be undone.",
         "revokeTypedConfirmBodyLine2": "All access and refresh tokens issued for this application will be invalidated immediately. Users will need to re-authorize to obtain new tokens.",
@@ -9435,6 +9438,7 @@
       "title": "Remember things about me",
       "description": "On: agents use your memories in your chats and keep new ones. Off: they do neither. The memories below stay until you delete them.",
       "unavailable": "Your memory setting can't be read right now. Try again in a moment.",
+      "unknownState": "Can't check right now",
       "failed": "Your memory setting wasn't saved. Try again in a moment."
     },
     "filterLabel": "Show",
@@ -9955,6 +9959,7 @@
       "credentialMissingMcp": "{{item}} isn't connected for your account, so this answer couldn't use it. Connect it under MCP servers, then ask again.",
       "connectItem": "Connect {{item}}",
       "signinUnavailable": "Your Claude account can't be used on this server yet, so this task ran on your organization's account.",
+      "memoryUnavailable": "Your memory couldn't be checked when this answer started, so it may have missed things you told it before.",
       "resumed": "This task was interrupted (a server restarted) and carried on from where it stopped.",
       "dryRun": "This was a dry run: nothing in this answer was actually changed, sent or deleted.",
       "verified": "Checked: this answer passed its checks.",
@@ -12226,7 +12231,8 @@
       "createCollectionFirst": "Make a collection with + first, then upload files into it.",
       "createSchedule": "Click New schedule to set one up.",
       "runSchedule": "Click Run now to try this schedule.",
-      "createScheduleFirst": "Create a schedule first, with New schedule."
+      "createScheduleFirst": "Create a schedule first, with New schedule.",
+      "connectorPanel": "Fill in what it asks for, then press this to go on."
     },
     "back": "Back",
     "goals": {
