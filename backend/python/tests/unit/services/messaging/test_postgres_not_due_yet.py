@@ -12,9 +12,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.core import envelope
+from app.core.db.errors import ConnectionLost
 from app.core.envelope import derive_key, max_age_seconds, sign
 from app.core.org_context import OrgContext
 from app.services.messaging.config import RedisStreamsConfig
+from app.services.messaging.postgres import consumer as consumer_module
 from app.services.messaging.postgres.consumer import PgMessagingConsumer
 from app.services.messaging.postgres.queue import Delivery
 
@@ -150,6 +152,27 @@ async def test_a_wait_longer_than_the_envelope_and_the_attempt_limit_is_still_de
 
     assert handled == ["waits"] and queue.dead_ids == []
     assert len(queue.nacks) > 3 and all(refund and delay <= lifetime * 2 / 3 for _, delay, refund in queue.nacks)
+
+
+async def test_a_wait_gives_its_attempt_back_though_the_database_is_away_for_a_moment(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(consumer_module, "_NACK_RETRY_S", (0.0, 0.0))
+    queue = _Queue(clock, {"connectorId": "waits", "_retry_not_before": clock.now + 120})
+    consumer, handled = _consumer(queue)
+    consumer.running = True
+    nack, failures = queue.nack, [ConnectionLost("closed", retry_safe=True)] * 2
+
+    async def away(*args: Any, **kwargs: Any) -> bool:
+        if failures:
+            raise failures.pop()
+        return await nack(*args, **kwargs)
+
+    queue.nack = away  # type: ignore[method-assign]
+    await _round(consumer, queue)
+
+    assert handled == [] and queue.rows[1]["attempts"] == 0
+    assert queue.nacks == [(1, pytest.approx(120), True)]
 
 
 @pytest.mark.parametrize("value", [1.0, 0, None, "", "soon", [], {}, "nan", "inf", 10**400])

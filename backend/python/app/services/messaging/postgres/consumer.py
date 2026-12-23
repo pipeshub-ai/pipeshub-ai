@@ -682,7 +682,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                     timing.note(disposition="retry", reason="claim_lost")
                 return "failed"
             with _queue_write("nack_failed"):
-                if isinstance(e, DatabaseUnavailable):
+                if isinstance(e, DatabaseUnavailable | NotDueYet):
                     nacked = await self._nack_through_outage(d, delay, str(e))
                 else:
                     nacked = await self._nack(d, delay, str(e), refund=True, reissue=True)
@@ -792,7 +792,7 @@ class PgMessagingConsumer(IMessagingConsumer):
         return True
 
     async def _nack_through_outage(self, d: Delivery, delay: float, error: str) -> bool:
-        """The refunding nack of an outage hand-back, tried again while the outage also fails it. Left to expire instead, the claim
+        """The refunding nack of an outage hand-back or a message not due yet, tried again while an outage fails it. Left to expire instead, the claim
         would hand the row out again with the attempt it counted still spent, and repeated outages would dead-letter good work long
         before the hand-back backstop. The nack is conditional on this claim, as always: False (another consumer took the row once
         its claim lapsed) ends the tries."""
