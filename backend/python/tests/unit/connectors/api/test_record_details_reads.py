@@ -32,7 +32,9 @@ def _access() -> InMemoryRecordAccess:
 def _graph(access: InMemoryRecordAccess) -> MagicMock:
     graph = MagicMock()
     access.serve(graph)
-    graph.get_document = AsyncMock(return_value={"_key": "r1", "orgId": "o1", "connectorId": "c1"})
+    # The record, and its app (a Drive app): the link rule reads the record's app from the store.
+    graph.get_document = AsyncMock(side_effect=lambda key, coll, *a, **k: {"_key": "c1", "type": "Drive"}
+                                   if coll == "apps" else {"_key": "r1", "orgId": "o1", "connectorId": "c1"})
     return graph
 
 

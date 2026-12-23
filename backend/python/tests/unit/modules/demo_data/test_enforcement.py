@@ -247,7 +247,11 @@ async def test_the_record_page_hides_a_switched_off_demo_record(excluded, expect
             # Shown, with the stage track the record page reads (empty: no revision yet).
             assert result == {
                 **details,
-                "record": {**dict.fromkeys(connector_router.RECORD_FIELDS_ANSWERED_AS_NULL), **details["record"]},
+                # The parent fields are always answered (null: this fake graph reads no trail), and a record that names
+                # no source keeps no source link.
+                "record": {**dict.fromkeys(connector_router.RECORD_FIELDS_ANSWERED_AS_NULL), **details["record"],
+                           **dict.fromkeys(("parentNodeId", "externalParentId", "recordGroupId", "externalGroupId",
+                                            "rootRecordGroupId")), "hideWeburl": True},
                 "stageStates": [],
             }
 
