@@ -278,7 +278,6 @@ async def test_refused_graph_sdk_write_builders(guard) -> None:
     )
     from msgraph.generated.models.drive_item import DriveItem
     from msgraph.generated.models.permission import Permission
-    from msgraph.generated.models.subscription import Subscription
     net = _Net()
     c = _graph(guard, net)
     item = c.drives.by_drive_id("d").items.by_drive_item_id("i")
@@ -292,7 +291,7 @@ async def test_refused_graph_sdk_write_builders(guard) -> None:
         lambda: item.checkin.post(MagicMock()),
         lambda: item.checkout.post(),
         lambda: item.restore.post(MagicMock()),
-        lambda: c.subscriptions.post(Subscription()),
+        lambda: c.subscriptions.post(MagicMock()),
         lambda: c.sites.by_site_id("s").permissions.post(Permission()),
         lambda: c.sites.by_site_id("s").lists.by_list_id("l").items.by_list_item_id("1").delete(),
     ]
