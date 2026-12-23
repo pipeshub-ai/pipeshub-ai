@@ -208,7 +208,7 @@ NOT_READ = {
 
 # The function the policies on platform.kv_entries judge a key with. A build whose migrations add their own policies names its
 # function, and the entries for the keys its own code reaches, in a kv_access.json beside them ("READS", "NOT_READ": an entry
-# replaces the same key's entry in the other map).
+# replaces the same key's entry in the other map; "QUERY_WRITES" adds the keys query may write there).
 MATRIX = "platform.kv_may"
 for _path in (Path(location) / "kv_access.json" for location in extra_locations()):
     if not _path.is_file():
@@ -221,6 +221,7 @@ for _path in (Path(location) / "kv_access.json" for location in extra_locations(
             (READS if _mine == "READS" else NOT_READ)[_role].update(
                 {k: tuple(v) if isinstance(v, list) else v for k, v in _entries.items()})
     MATRIX = _overlay.get("MATRIX", MATRIX)
+    QUERY_WRITES = (*QUERY_WRITES, *_overlay.get("QUERY_WRITES", ()))
 
 
 def _scope(node: ast.AST) -> Iterator[tuple[str, ast.AST]]:
@@ -513,7 +514,10 @@ def test_the_symbol_unit_kind_backfill_can_read_and_write_its_marker_and_positio
 
 def _named_keys(source: str) -> set[str]:
     """A key for every key, prefix and pattern the matrix's SQL names, for any role."""
-    return {k.removeprefix("^").replace("[^/]+", "x") for k in re.findall(r"'([^']+)'", source) if not k.startswith("pipeshub_")}
+    named = {k.removeprefix("^").replace("[^/]+", "x") for k in re.findall(r"'([^']+)'", source) if not k.startswith("pipeshub_")}
+    # A pattern left in a name is no key, so its grant would go unchecked: teach this function the pattern.
+    assert [k for k in named if re.search(r"[\\\[\]()+?$|^]", k)] == []
+    return named
 
 
 @pytest.mark.postgres
