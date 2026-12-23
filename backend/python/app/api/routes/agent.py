@@ -1694,6 +1694,15 @@ def _write_hooks(
     async def closed_sources(source_ids: list[str]) -> list[str]:
         return (await not_open({cid: {} for cid in source_ids}, []))[0]
 
+    async def check_version_sources(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        # Only the sources: a folder or record the version was limited to may have gone for ordinary reasons.
+        on_agent = {str(k.get("connectorId") or "").strip() for k in stored_knowledge if isinstance(k, dict)}
+        if await closed_sources([cid for cid in incoming if cid not in on_agent]):
+            raise AgentError(
+                "This version searches a source that is gone or that you can't open, so it can't be brought back.",
+                status_code=400,
+            )
+
     async def keep_titles(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
         # The nodes in the trash came to the editor left out (hide_gone_nodes): put them back. A rollback writes a stored
         # version, which no editor filtered: it stands as it is.
@@ -1707,10 +1716,8 @@ def _write_hooks(
 
     return AgentWriteHooks(
         check_mcp_tools=check_mcp_tools, document_fields=document_fields, keep_hidden_titles=keep_titles,
-        # A rollback writes a stored version, and a node it was limited to may since be gone.
-        check_sources=check_sources if keep_gone else None,
+        check_sources=check_sources if keep_gone else check_version_sources,
         closed_sources=closed_sources,
-        keep_missing_sources=not keep_gone,
     )
 
 

@@ -109,9 +109,6 @@ class AgentWriteHooks:
     check_sources: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
     # `closed_sources(source_ids)`: those the caller cannot open or that do not exist, never told apart.
     closed_sources: Callable[[list[str]], Awaitable[list[str]]] | None = None
-    # A save that writes a stored version back: each of its sources counts as one already on the agent, so it is kept
-    # whether it is closed to the caller or has gone since.
-    keep_missing_sources: bool = False
 
 
 class AgentService:
@@ -762,8 +759,6 @@ class AgentService:
                 k for k in agent.get("knowledge") or [] if isinstance(k, dict)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
             ]
             on_agent = {str(k.get("connectorId") or "").strip() for k in stored_knowledge}
-            if self._hooks.keep_missing_sources:
-                on_agent.update(_parse_knowledge_sources(body.get("knowledge", [])))
             await _assert_knowledge_sources_exist(
                 [cid for cid in _parse_knowledge_sources(body.get("knowledge", [])) if cid not in on_agent],
                 graph_provider, org_key,
