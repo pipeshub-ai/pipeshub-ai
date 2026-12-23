@@ -433,9 +433,26 @@ def end_record(
 
 def _announce_end(timeline: RecordTimeline, settled: tuple[str, object, object]) -> None:
     """The record's stages as ``indexing.stage.completed`` events and, for a timeline opened with its broker, the
-    delivery as ``message.consumed``. Nothing is built when nobody listens."""
+    delivery as ``message.consumed``. The stages come first: a listener closes the delivery on ``message.consumed``,
+    with the stages it heard of before it. Nothing is built when nobody listens."""
     outcome, disposition, record_id = settled
     now = time.perf_counter()
+    if platform_events.has_listeners(STAGE_COMPLETED):
+        org = org_context.peek()
+        org_id = org.org_id if org is not None else None
+        connector = connector_type(timeline.connector)
+        record_id = str(record_id) if record_id else None
+        for name, seconds, steps, ok in timeline.stage_facts(now):
+            platform_events.emit(
+                "indexing.stage.completed",
+                stage=name,
+                connector=connector,
+                org_id=org_id,
+                record_id=record_id,
+                duration_seconds=seconds,
+                count=steps,
+                outcome="success" if ok else "failure",
+            )
     if timeline.broker is not None:
         broker_events.consumed(
             timeline.broker,
@@ -444,23 +461,6 @@ def _announce_end(timeline: RecordTimeline, settled: tuple[str, object, object])
             outcome=outcome if disposition == "ack" else str(disposition),
             duration_seconds=now - timeline.started,
             lag=timeline.lag_ms,
-        )
-    if not platform_events.has_listeners(STAGE_COMPLETED):
-        return
-    org = org_context.peek()
-    org_id = org.org_id if org is not None else None
-    connector = connector_type(timeline.connector)
-    record_id = str(record_id) if record_id else None
-    for name, seconds, steps, ok in timeline.stage_facts(now):
-        platform_events.emit(
-            "indexing.stage.completed",
-            stage=name,
-            connector=connector,
-            org_id=org_id,
-            record_id=record_id,
-            duration_seconds=seconds,
-            count=steps,
-            outcome="success" if ok else "failure",
         )
 
 

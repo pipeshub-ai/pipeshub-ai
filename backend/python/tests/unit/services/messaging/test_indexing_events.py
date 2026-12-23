@@ -146,6 +146,16 @@ class TestIndexingConsumers:
 
         assert [c["outcome"] for c in facts(events, "message.consumed")] == ["retry"]
 
+    @BROKERS
+    @pytest.mark.parametrize("error", [None, ConnectionError("down")], ids=["indexed", "retried"])
+    async def test_the_stages_are_announced_before_the_delivery_they_belong_to(self, broker: str, error: Exception | None) -> None:
+        with captured_events("indexing.stage.completed", "message.consumed") as events:
+            await _run(broker, _handler(error), retry_manager=_Tracker() if error else None)
+
+        *stages, last = [name for name, _payload in events]
+        assert last == "message.consumed"
+        assert stages and set(stages) == {"indexing.stage.completed"}
+
     async def test_redis_lag_is_the_age_of_the_stream_entry(self) -> None:
         from tests.unit.services.messaging.test_indexing_message_binding import _redis
 
