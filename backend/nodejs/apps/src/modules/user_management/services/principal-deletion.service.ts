@@ -7,10 +7,13 @@ import {
   earliestActiveAdmin,
   markConversationsErased,
   ownedConversations,
+  setRemovedState,
   transferConversations,
 } from '../../../libs/repositories/agent-harness/org-deletion';
 import { createPrincipalErasureJobs } from '../../../libs/repositories/agent-harness/principal-erasure';
 import { createErasureJobStore } from '../../../libs/repositories/agent-harness/session-erasure';
+import type { UserDto, UserPurgeState } from '../../../libs/repositories/user';
+import { Logger } from '../../../libs/services/logger.service';
 import { OwnerTransfer } from '../../agent-harness/domain/principal-erasure';
 import { principalRefFor } from '../../agent-harness/domain/run-spec';
 import { PrincipalErasureJobStore } from '../../agent-harness/ports/principal-erasure';
@@ -21,6 +24,10 @@ export const PRINCIPAL_DELETION = 'PrincipalDeletionService';
 
 /** What a client reads to explain the refusal in its own words. */
 export const NO_ADMIN_FOR_HANDOVER = 'owner_handover_no_admin';
+
+/** Whether the removal the account's `purge` belongs to still has its chats to hand over. */
+export const owesChatHandOver = (purge: UserPurgeState | undefined): boolean =>
+  purge?.handOverBy !== undefined && purge.restoredAt === undefined;
 
 /** A deleted user's shared conversations have no admin to move to: nothing is deleted. */
 export class NoAdminForHandoverError extends BadRequestError {
@@ -46,15 +53,8 @@ export class PrincipalDeletionService {
     ) => Promise<T> = inDurableTransaction,
   ) {}
 
-  /**
-   * A user's own conversations when the user is deleted (CLEANUP-G2): the
-   * private ones are marked deleted and their erasure enqueued; the ones
-   * shared with others move to the org's earliest active admin, so nobody
-   * they were shared with loses them. The job journals each move and erases
-   * the uploads the user never sent.
-   */
-  /** Throws as ``handOverUser`` would for want of an admin, writing nothing: a delete checks this before the steps that can
-   * hang, and hands over only after them, so a hung step leaves the person's conversations as they were. */
+  /** Throws as ``handOverUser`` would for want of an admin, writing nothing: a delete checks this first, and hands over only
+   * once the account is removed, so a delete that stops on the way leaves the person's conversations as they were. */
   async assertHandOverPossible(orgId: string, userId: string): Promise<void> {
     const owned = await ownedConversations(orgId, userId);
     if (
@@ -64,11 +64,63 @@ export class PrincipalDeletionService {
       throw new NoAdminForHandoverError();
   }
 
+  /**
+   * The conversations of an account a delete has just removed with `handOverBy`. A failure is logged and not thrown, as
+   * the removal stands: the account keeps its `handOverBy`, which the `chatHandOver` janitor task takes up.
+   * True once they are handed over.
+   */
+  async handOverAfterRemoval(removed: UserDto): Promise<boolean> {
+    try {
+      return await this.handOverRemoved(removed);
+    } catch (error) {
+      Logger.getInstance().error(
+        'The chats of a removed account are not handed over yet: the chatHandOver task tries again',
+        {
+          orgId: removed.orgId,
+          userId: removed._id,
+          errorType: error instanceof Error ? error.name : typeof error,
+        },
+      );
+      return false;
+    }
+  }
+
+  /** Hands over what a removed account still owes (`purge.handOverBy`); false when it owes nothing or is no longer removed. */
+  async handOverRemoved(removed: UserDto): Promise<boolean> {
+    const { handOverBy, ...purge } = removed.purge ?? {};
+    if (
+      handOverBy === undefined ||
+      !owesChatHandOver(removed.purge) ||
+      removed.deletedAt === undefined
+    )
+      return false;
+    const done = await this.handOverUser(
+      removed.orgId,
+      removed._id,
+      handOverBy,
+      {
+        deletedAt: new Date(removed.deletedAt),
+        purge: Object.keys(purge).length > 0 ? purge : null,
+      },
+    );
+    return done !== null;
+  }
+
+  /**
+   * A user's own conversations when the user is deleted (CLEANUP-G2): the
+   * private ones are marked deleted and their erasure enqueued; the ones
+   * shared with others move to the org's earliest active admin, so nobody
+   * they were shared with loses them. The job journals each move and erases
+   * the uploads the user never sent. With `removed`, only while the account
+   * is still removed at that time, whose state it replaces in the same
+   * transaction; null, writing nothing, when it is not.
+   */
   async handOverUser(
     orgId: string,
     userId: string,
     byUserId: string,
-  ): Promise<{ erased: number; transferred: number }> {
+    removed?: { deletedAt: Date; purge: UserPurgeState | null },
+  ): Promise<{ erased: number; transferred: number } | null> {
     const owned = await ownedConversations(orgId, userId);
     const shared = owned.filter((session) => session.shared);
     const admin =
@@ -86,7 +138,18 @@ export class PrincipalDeletionService {
         ? []
         : moved.map((sessionId) => ({ sessionId, to: admin }));
     // One write per kind, not per conversation: a person may own thousands, all in this one transaction.
-    await this.transaction(async (tx) => {
+    const written = await this.transaction(async (tx) => {
+      if (
+        removed &&
+        !(await setRemovedState(
+          orgId,
+          userId,
+          removed.deletedAt,
+          removed.purge,
+          tx,
+        ))
+      )
+        return false;
       if (admin !== null && transfers.length > 0) {
         await transferConversations(orgId, userId, moved, admin, tx);
       }
@@ -106,7 +169,9 @@ export class PrincipalDeletionService {
         { orgId, userId, by, requestedAt: now, transfers },
         tx,
       );
+      return true;
     });
+    if (!written) return null;
     return {
       erased: owned.length - transfers.length,
       transferred: transfers.length,

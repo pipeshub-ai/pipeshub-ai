@@ -37,6 +37,11 @@ export interface UserPurgeState {
   /** The admin chose to delete what only the person reached: the purge deletes it instead of handing it over. */
   deleteData?: boolean;
   /**
+   * Their chats are still to be erased or handed over, as asked by this person; gone once that is done (`chatHandOver`).
+   * Beside `restoredAt` it is of an earlier removal and means nothing: the chats stayed theirs.
+   */
+  handOverBy?: string;
+  /**
    * On a restored, live account only: when it was restored (epoch ms), while what the heir took over is still being
    * given back. The whole state goes once that is done.
    */
@@ -354,6 +359,8 @@ export interface UserRepository {
       heirProjectRoles?: HeirProjectRole[];
       /** Stored as `purge.deleteData`, with or without an heir. */
       deleteData?: boolean;
+      /** Stored as `purge.handOverBy`, with or without an heir. */
+      handOverBy?: string;
     },
   ): Promise<UserDto | null>;
   /**
@@ -393,6 +400,15 @@ export interface UserRepository {
     cutoff: Date,
     limit: number,
     after?: { deletedAt: Date; id: string },
+  ): Promise<UserDto[]>;
+  /**
+   * Removed accounts whose chats are still to be handed over (`purge.handOverBy`, not of a removal since undone), removed
+   * at or before `cutoff`, oldest first.
+   */
+  listChatHandOversDue(
+    orgId: string,
+    cutoff: Date,
+    limit: number,
   ): Promise<UserDto[]>;
   /**
    * Writes `purge` (null clears it) while the account is still removed at `deletedAt`; false when it is not. With

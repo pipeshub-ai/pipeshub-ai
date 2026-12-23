@@ -2072,21 +2072,6 @@ export class UserController {
     }
   }
 
-  private async handOverConversations(
-    orgId: string,
-    userId: string,
-    actor: AuthenticatedUserRequest['user'],
-  ): Promise<void> {
-    // Where a delete erases for the org (ADR-OPS-08): otherwise the user's conversations stay as a release without
-    // CLEANUP-G2 kept them.
-    if (!(await erasureOnDelete(orgId))) return;
-    await this.principalDeletion?.handOverUser(
-      orgId,
-      userId,
-      String(actor?.userId ?? actor?._id),
-    );
-  }
-
   async deleteUser(
     req: AuthenticatedUserRequest,
     res: Response,
@@ -2152,9 +2137,11 @@ export class UserController {
       const deleteData = req.query.deleteData === 'true';
 
       // CLEANUP-G2: with no admin to take their shared conversations nothing is deleted; checked first, writing nothing.
-      if (await erasureOnDelete(orgId)) {
-        await this.principalDeletion?.assertHandOverPossible(orgId, userId);
-      }
+      // Only where a delete erases for the org (ADR-OPS-08): otherwise the conversations stay.
+      const chatHandOver = (await erasureOnDelete(orgId))
+        ? this.principalDeletion
+        : null;
+      await chatHandOver?.assertHandOverPossible(orgId, userId);
 
       // Runs before the user is marked deleted so a failure leaves the delete
       // retryable; the cleanup is idempotent.
@@ -2170,10 +2157,6 @@ export class UserController {
       await this.revokeDeletedUserProjectAccess(req, orgId, userId);
       // Their own toolset and MCP instances (main #4324) with the sign-ins and rules stored for them.
       await this.personalInstances?.eraseUser(orgId, userId);
-
-      // CLEANUP-G2: their private conversations go, the shared ones move to an admin; before the user is
-      // marked deleted, so a retry finds what is left.
-      await this.handOverConversations(orgId, userId, req.user);
 
       await getGroupRepository().removeFromAll(orgId, userId);
 
@@ -2224,6 +2207,7 @@ export class UserController {
         handedOverProjects,
         heirProjectRoles,
         deleteData,
+        ...(chatHandOver ? { handOverBy: idOf(actorIdRaw) } : {}),
       });
       if (!removed) {
         if ((await getUserRepository().getAny(orgId, userId))?.isDeleted) {
@@ -2234,6 +2218,9 @@ export class UserController {
           'not_member',
         );
       }
+      // CLEANUP-G2: their private conversations go, the shared ones move to an admin. Only now: a delete that stops
+      // earlier, or finds them made an admin meanwhile, leaves them their account and their conversations.
+      await chatHandOver?.handOverAfterRemoval(removed);
       auditUserChange('user.delete', userId);
       emitPlatformEvent('user.removed', { orgId, userId });
       void notify(USER_REMOVED, {

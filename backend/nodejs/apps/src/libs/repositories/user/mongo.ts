@@ -965,6 +965,7 @@ export class MongoUserRepository implements UserRepository {
       handedOverProjects?: string[];
       heirProjectRoles?: HeirProjectRole[];
       deleteData?: boolean;
+      handOverBy?: string;
     },
   ): Promise<UserDto | null> {
     const $set: Partial<User> = { isDeleted: true };
@@ -990,6 +991,8 @@ export class MongoUserRepository implements UserRepository {
           }
         : {};
     if (extra?.deleteData && stamp.purge) stamp.purge.deleteData = true;
+    if (extra?.handOverBy)
+      stamp.purge = { ...stamp.purge, handOverBy: extra.handOverBy };
     // One conditional write: the role is judged by the store at the moment it removes the account.
     // `$ne` rather than 'member': a row from before the role backfill has no role and reads as a member.
     const filter = {
@@ -1101,6 +1104,24 @@ export class MongoUserRepository implements UserRepository {
             ],
           }
         : {}),
+    })
+      .sort({ deletedAt: 1, _id: 1 })
+      .limit(limit)
+      .lean();
+    return rows.map(dto);
+  }
+
+  async listChatHandOversDue(
+    orgId: string,
+    cutoff: Date,
+    limit: number,
+  ): Promise<UserDto[]> {
+    const rows = await Users.find({
+      orgId,
+      isDeleted: true,
+      deletedAt: { $lte: cutoff },
+      'purge.handOverBy': { $exists: true },
+      'purge.restoredAt': { $exists: false },
     })
       .sort({ deletedAt: 1, _id: 1 })
       .limit(limit)

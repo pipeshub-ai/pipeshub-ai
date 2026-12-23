@@ -1050,6 +1050,38 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
   });
 });
 
+describe('userPurge: a person whose chats are still to be handed over', () => {
+  for (const [name, purge, runs, waits] of [
+    ['waits for chatHandOver', { handOverBy: HEIR }, true, true],
+    ['goes on where that task does not run', { handOverBy: HEIR }, false, false],
+    ['goes on when the mark is of a removal since undone', { handOverBy: HEIR, restoredAt: 1 }, true, false],
+  ] as Array<[string, UserPurgeState, boolean, boolean]>) {
+    it(name, async () => {
+      const events: Event[] = [];
+      const user = { _id: U1, orgId: ORG, email: 'u1@test.local', isDeleted: true, deletedAt: DELETED, purge } as UserDto;
+      const task = createUserPurgeTask(
+        { get: async () => null, delete: async () => undefined },
+        {
+          orgs: async () => [ORG],
+          heirOf: async () => HEIR,
+          unitOfWork: () => ({ run: <T>(work: (tx: Tx) => Promise<T>) => work(TX) }) as never,
+          appendEvent: async (event) => void events.push(event),
+          users: () => ({
+            stampDeletedAt: async () => 0,
+            listPurgeDue: async () => [user],
+            setPurgeState: async () => true,
+            hardDeleteIfStillDeleted: async () => true,
+          }),
+          chatHandOverRuns: () => runs,
+        },
+      );
+      const result = await task.runBatch(ctx());
+      expect(result.failed).to.equal(0);
+      expect(events).to.have.length(waits ? 0 : 1);
+    });
+  }
+});
+
 describe("userPurge: the person's own documents", () => {
   afterEach(() => {
     setConversationRepository();

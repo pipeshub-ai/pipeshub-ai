@@ -9,6 +9,7 @@ import { createChatJanitorTasks } from '../../../modules/enterprise_search/lifec
 import { mailLogTask } from './mail-log.task';
 import { oauthAppsTask } from './oauth-apps.task';
 import { createUserActivitiesTask } from './user-activities.task';
+import { createChatHandOverTask } from '../../../modules/user_management/janitor/chat-hand-over.task';
 import { createUserPurgeTask } from '../../../modules/user_management/janitor/user-purge.task';
 import { createGroupPurgeTask } from '../../../modules/user_management/janitor/group-purge.task';
 import { createOrgPurgeTask } from '../../../modules/user_management/janitor/org-purge.task';
@@ -28,6 +29,7 @@ export function ossJanitorTasks(deps: JanitorDeps): JanitorTask[] {
     createUserActivitiesTask(),
     mailLogTask,
     oauthAppsTask,
+    createChatHandOverTask(),
     createUserPurgeTask(deps.kv),
     createGroupPurgeTask(),
     createOrgPurgeTask(),

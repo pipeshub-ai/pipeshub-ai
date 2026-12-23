@@ -597,22 +597,56 @@ describe('ServiceAccountsService', () => {
       expect(events.publishEvent.called).to.equal(false);
     });
 
-    it('CLEANUP-G2: removing a service account hands its conversations over, as the remover, before it is marked deleted', async () => {
+    it('CLEANUP-G2: removing a service account hands its conversations over, as the remover, once it is removed and before the event', async () => {
       const account: any = { _id: id, orgId, email: `svc-y-${orgId}@service.pipeshub.internal`, isDeleted: false, save: sinon.stub().resolvesThis() };
-      const handOverUser = sinon.stub().callsFake(async () => {
-        expect(account.isDeleted).to.equal(false);
-        return { erased: 0, transferred: 0 };
-      });
       const events = { start: sinon.stub().resolves(), stop: sinon.stub().resolves(), publishEvent: sinon.stub().resolves() };
-      const service = new ServiceAccountsService(events as any, null, null, { handOverUser } as any);
+      const assertHandOverPossible = sinon.stub().callsFake(async () => {
+        expect(account.isDeleted).to.equal(false);
+      });
+      const handOverAfterRemoval = sinon.stub().callsFake(async () => {
+        expect(account.isDeleted).to.equal(true);
+        expect(events.publishEvent.called).to.equal(false);
+        return true;
+      });
+      const service = new ServiceAccountsService(events as any, null, null, { assertHandOverPossible, handOverAfterRemoval } as any);
       storesHold(account);
       setProjectRepository({ transferOwner: async () => [] } as never);
 
       await service.remove(orgId, id, 'admin-1');
 
-      expect(handOverUser.calledOnceWith(orgId, id, 'admin-1')).to.be.true;
-      expect(account.isDeleted).to.equal(true);
+      expect(assertHandOverPossible.calledOnceWith(orgId, id)).to.be.true;
+      expect(handOverAfterRemoval.calledOnce).to.be.true;
+      expect(events.publishEvent.calledOnce).to.equal(true);
     });
+
+    for (const stops of ['no admin', 'memories', 'removal', 'already removed']) {
+      it(`CLEANUP-G2: a removal that stops leaves the account's conversations as they were (${stops})`, async () => {
+        const account = { _id: id, orgId, email: `svc-y-${orgId}@service.pipeshub.internal`, isDeleted: false };
+        const markDeleted = sinon.stub().callsFake(async () => {
+          if (stops === 'removal') throw new Error('store down');
+          return stops === 'already removed' ? null : { ...account, isDeleted: true };
+        });
+        setUserRepository({ getServiceAccount: async () => account, markDeleted } as never);
+        setGroupRepository({ removeFromAll: async () => undefined } as never);
+        const events = { start: sinon.stub().resolves(), stop: sinon.stub().resolves(), publishEvent: sinon.stub().resolves() };
+        const memories = { eraseUser: sinon.stub().callsFake(async () => {
+          if (stops === 'memories') throw new Error('store down');
+          return 0;
+        }) };
+        const deletion = {
+          assertHandOverPossible: stops === 'no admin' ? sinon.stub().rejects(new Error('no admin')) : sinon.stub().resolves(),
+          handOverAfterRemoval: sinon.stub().resolves(true),
+        };
+        const service = new ServiceAccountsService(events as any, null, memories as any, deletion as any);
+
+        const failed = await service.remove(orgId, id).then(() => null, (error: unknown) => error);
+
+        expect(failed).to.be.instanceOf(Error);
+        expect(deletion.handOverAfterRemoval.called).to.equal(false);
+        expect(events.publishEvent.called).to.equal(false);
+        if (stops === 'no admin') expect(memories.eraseUser.called, 'nothing erased').to.equal(false);
+      });
+    }
 
     it('hands what the account made to the admin who removes it, as for a removed person', async () => {
       const { service, events } = makeService();

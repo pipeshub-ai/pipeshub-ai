@@ -1,6 +1,10 @@
 import { getConversationRepository } from '../../conversation';
 import type { Tx } from '../../uow';
-import { getUserRepository, type UserDto } from '../../user';
+import {
+  getUserRepository,
+  type UserDto,
+  type UserPurgeState,
+} from '../../user';
 import { inBoundOrgUnit } from '../durable-transaction/bound-org';
 import { orgUnit } from '../pg-documents/pg';
 import type { OrgDeletionData } from './types';
@@ -83,6 +87,18 @@ export class PgOrgDeletionData implements OrgDeletionData {
         now,
         tx,
       ),
+    );
+  }
+
+  setRemovedState(
+    orgId: string,
+    userId: string,
+    deletedAt: Date,
+    purge: UserPurgeState | null,
+    tx: Tx,
+  ): Promise<boolean> {
+    return orgUnit(tx, orgId, { write: true }, () =>
+      getUserRepository().setPurgeState(orgId, userId, deletedAt, purge, tx),
     );
   }
 }

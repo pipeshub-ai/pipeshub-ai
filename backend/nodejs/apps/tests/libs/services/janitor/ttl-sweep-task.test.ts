@@ -142,7 +142,7 @@ describe('janitor registry', () => {
     process.env.DOC_STORE = 'postgres';
     buildJanitorTasks({ ...deps, logger }, { janitorTasks: () => [extra('offTask', false)] });
     expect(warned).to.have.length(1);
-    expect((warned[0]![1] as { tasks: string[] }).tasks).to.include.members(['userPurge', 'offTask']);
+    expect((warned[0]![1] as { tasks: string[] }).tasks).to.include.members(['chatHandOver', 'userPurge', 'offTask']);
     delete process.env.DOC_STORE;
     buildJanitorTasks({ ...deps, logger }, { janitorTasks: () => [extra('offTask', false)] });
     expect(warned).to.have.length(1);

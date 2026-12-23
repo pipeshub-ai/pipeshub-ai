@@ -81,6 +81,7 @@ for (const bin of pgBins()) {
       await resetHarnessPg(stack);
       return {
         data: boundStore(orgDeletionData()),
+        as: (orgId, work) => inOrg(orgId, work),
         transact: (orgId, work) => transactAs(work, orgId),
         org: seedOrg,
         user: seedUser,

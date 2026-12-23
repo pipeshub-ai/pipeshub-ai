@@ -532,15 +532,13 @@ export class ServiceAccountsService {
   async remove(orgId: string, id: string, by?: string): Promise<void> {
     const account = await this.findOrThrow(orgId, id);
 
-    // CLEANUP-G2: what the account started goes; what it shares with people moves to an admin. Only where a delete
-    // erases for the org (ADR-OPS-08); otherwise its conversations stay as a release without CLEANUP-G2 kept them.
-    if (await erasureOnDelete(orgId)) {
-      await this.principalDeletion?.handOverUser(
-        orgId,
-        idOf(account),
-        by ?? idOf(account),
-      );
-    }
+    // CLEANUP-G2: what the account started goes; what it shares with people moves to an admin, once the account is
+    // removed; with no admin to take it nothing is deleted. Only where a delete erases for the org (ADR-OPS-08);
+    // otherwise its conversations stay as a release without CLEANUP-G2 kept them.
+    const chatHandOver = (await erasureOnDelete(orgId))
+      ? this.principalDeletion
+      : null;
+    await chatHandOver?.assertHandOverPossible(orgId, idOf(account));
 
     await this.modelAccounts?.eraseUser(orgId, idOf(account));
     await this.memories?.eraseUser(orgId, idOf(account));
@@ -554,16 +552,17 @@ export class ServiceAccountsService {
     if (by !== undefined) await transferProjects(orgId, idOf(account), by);
 
     // Of two deletes at once, one removes and announces the account; the other answers as for a removed one.
-    if (
-      !(await getUserRepository().markDeleted(orgId, account._id, {
-        onlyLive: true,
-      }))
-    ) {
+    const removed = await getUserRepository().markDeleted(orgId, account._id, {
+      onlyLive: true,
+      ...(chatHandOver ? { handOverBy: by ?? idOf(account) } : {}),
+    });
+    if (!removed) {
       throw userRefusal(
         new NotFoundError('Service account not found'),
         'not_found',
       );
     }
+    await chatHandOver?.handOverAfterRemoval(removed);
     auditUserChange('service_account.delete', idOf(account));
 
     await this.tokenRevoker?.revokeAllForServiceAccount(orgId, idOf(account));

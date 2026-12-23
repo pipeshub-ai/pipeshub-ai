@@ -6,6 +6,13 @@
 import { expect } from 'chai';
 import type { OrgDeletionData } from '../../../../src/libs/repositories/agent-harness/org-deletion';
 import type { Tx } from '../../../../src/libs/repositories/uow';
+import { getUserRepository, type UserDto } from '../../../../src/libs/repositories/user';
+import { resolveDataRetention } from '../../../../src/libs/janitor/data-retention';
+import { AttemptLedger } from '../../../../src/libs/services/janitor';
+import { createPrincipalErasureJobs } from '../../../../src/libs/repositories/agent-harness/principal-erasure';
+import { createErasureJobStore } from '../../../../src/libs/repositories/agent-harness/session-erasure';
+import { createChatHandOverTask } from '../../../../src/modules/user_management/janitor/chat-hand-over.task';
+import { PrincipalDeletionService } from '../../../../src/modules/user_management/services/principal-deletion.service';
 
 export interface SeedUser {
   role?: 'admin' | 'member';
@@ -17,6 +24,8 @@ export interface SeedUser {
 
 export interface OrgDeletionWorld {
   data: OrgDeletionData;
+  /** Runs `work` as a request of the org does. */
+  as: <T>(orgId: string, work: () => Promise<T>) => Promise<T>;
   transact: <T>(orgId: string, work: (tx: Tx) => Promise<T>) => Promise<T>;
   org(name?: { registeredName?: string; shortName?: string }): Promise<string>;
   /** Users are created one after another: a later one is younger. */
@@ -93,5 +102,111 @@ export function describeOrgDeletionDataContract(name: string, create: () => Prom
       expect(await w.isDisabled(org, member)).to.equal(false);
     });
 
+    describe("a removed account's chats", () => {
+      const later = () => new Date(Date.now() + 60_000);
+
+      /** An org with an admin, a person and a reader; the person has a private chat and one shared by name. */
+      const seed = async () => {
+        const org = await w.org();
+        const admin = await w.user(org, { role: 'admin' });
+        const leaving = await w.user(org);
+        const reader = await w.user(org);
+        const own = await w.conversation(org, leaving);
+        const shared = await w.conversation(org, leaving, { sharedWith: [reader] });
+        const remove = (extra = {}): Promise<UserDto | null> =>
+          w.as(org, () =>
+            getUserRepository().markDeleted(org, leaving, { onlyMember: true, onlyLive: true, heirUserId: admin, handOverBy: admin, ...extra }),
+          );
+        const owed = () => w.as(org, async () => (await getUserRepository().listChatHandOversDue(org, later(), 10)).map((u) => u._id));
+        const untouched = async () => {
+          expect(await w.conversationState(org, own)).to.deep.equal({ owner: leaving, initiator: leaving, sharedWith: [], isDeleted: false });
+          expect(await w.conversationState(org, shared)).to.deep.equal({ owner: leaving, initiator: leaving, sharedWith: [reader], isDeleted: false });
+        };
+        const handedOver = async () => {
+          expect(await w.conversationState(org, own)).to.deep.include({ owner: leaving, isDeleted: true });
+          expect(await w.conversationState(org, shared)).to.deep.include({ owner: admin, sharedWith: [reader], isDeleted: false });
+        };
+        return { org, admin, leaving, reader, remove, owed, untouched, handedOver };
+      };
+
+      /** The service with a queue of chats to erase that is down: the last write but one of a hand-over fails. */
+      const failing = () => {
+        const queue = createErasureJobStore();
+        return new PrincipalDeletionService(
+          createPrincipalErasureJobs(),
+          new Proxy(queue, {
+            get: (target, prop) => {
+              if (prop === 'enqueueMany') return () => Promise.reject(new Error('store down'));
+              const value = Reflect.get(target, prop) as unknown;
+              return typeof value === 'function' ? (value.bind(target) as unknown) : value;
+            },
+          }),
+        );
+      };
+
+      it('OD-7: the removal itself moves nothing; the hand-over moves all of it and takes its mark away, the heir stays', async () => {
+        const a = await seed();
+        const removed = (await a.remove())!;
+        await a.untouched();
+        expect(await a.owed()).to.deep.equal([a.leaving]);
+        expect(await w.as(a.org, () => new PrincipalDeletionService().handOverAfterRemoval(removed))).to.equal(true);
+        await a.handedOver();
+        expect(await a.owed()).to.deep.equal([]);
+        expect((await w.as(a.org, () => getUserRepository().getAny(a.org, a.leaving)))?.purge).to.deep.equal({ heirUserId: a.admin });
+      });
+
+      it('OD-8: a hand-over that fails moves nothing and keeps its mark; the task finishes it, also where the purge is a dry run', async () => {
+        const a = await seed();
+        const removed = (await a.remove())!;
+        expect(await w.as(a.org, () => failing().handOverAfterRemoval(removed))).to.equal(false);
+        await a.untouched();
+        expect(await a.owed()).to.deep.equal([a.leaving]);
+        const run = (now: Date) =>
+          createChatHandOverTask({ orgs: async () => [a.org] }).runBatch({
+            settings: resolveDataRetention({}, {}),
+            task: { enabled: true, dryRun: false },
+            cursor: {},
+            attempts: new AttemptLedger({}, now.getTime()),
+            now,
+            logger: { info() {}, warn() {}, error() {}, debug() {} } as never,
+          });
+        expect((await run(new Date())).processed, 'the delete itself may still be at it').to.equal(0);
+        await a.untouched();
+        expect(await run(new Date(Date.now() + 6 * 60_000))).to.deep.include({ processed: 1, deleted: 1, failed: 0 });
+        await a.handedOver();
+        expect(await a.owed()).to.deep.equal([]);
+      });
+
+      it('OD-9: a person made an admin during the delete keeps the account and every chat, with nothing left to do', async () => {
+        const a = await seed();
+        await w.as(a.org, () => getUserRepository().promoteToAdmin(a.org, [a.leaving]));
+        expect(await a.remove()).to.equal(null);
+        await a.untouched();
+        expect(await a.owed()).to.deep.equal([]);
+      });
+
+      it('OD-10: a person restored before the hand-over keeps the chats, also when removed again by a path that hands none over', async () => {
+        const a = await seed();
+        const removed = (await a.remove())!;
+        await w.as(a.org, () => getUserRepository().restoreByEmails(a.org, [removed.email]));
+        expect(await w.as(a.org, () => new PrincipalDeletionService().handOverRemoved(removed))).to.equal(false);
+        await a.untouched();
+        const again = (await w.as(a.org, () => getUserRepository().markDeleted(a.org, a.leaving)))!;
+        expect(await a.owed()).to.deep.equal([]);
+        expect(await w.as(a.org, () => new PrincipalDeletionService().handOverRemoved(again))).to.equal(false);
+        await a.untouched();
+      });
+
+      it('OD-11: another org neither lists nor hands over the account, and its own chats stay', async () => {
+        const [a, b] = [await seed(), await seed()];
+        const removed = (await a.remove())!;
+        expect(await b.owed()).to.deep.equal([]);
+        expect(await w.as(b.org, () => new PrincipalDeletionService().handOverRemoved({ ...removed, orgId: b.org }))).to.equal(false);
+        await a.untouched();
+        expect(await w.as(a.org, () => new PrincipalDeletionService().handOverRemoved(removed))).to.equal(true);
+        await a.handedOver();
+        await b.untouched();
+      });
+    });
   });
 }

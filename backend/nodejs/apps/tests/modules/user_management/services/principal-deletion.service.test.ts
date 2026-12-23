@@ -15,6 +15,8 @@ import {
 } from '../../../../src/modules/user_management/services/principal-deletion.service';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
+import { Logger } from '../../../../src/libs/services/logger.service';
+import type { UserDto, UserPurgeState } from '../../../../src/libs/repositories/user';
 import type { PrincipalErasureJob } from '../../../../src/modules/agent-harness/domain/principal-erasure';
 
 const ORG = new Types.ObjectId().toHexString();
@@ -130,6 +132,51 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       expect(transaction.called).to.equal(false);
       expect(updates.called).to.equal(false);
       expect(jobs.requestUser.called).to.equal(false);
+    });
+  });
+
+  describe('a removed account', () => {
+    const removed = (purge: UserPurgeState | undefined): UserDto =>
+      ({ _id: USER, orgId: ORG, email: 'gone@example.com', isDeleted: true, deletedAt: new Date(NOW), purge }) as UserDto;
+
+    it('its mark goes first, in the same transaction; the rest of its state stays', async () => {
+      sinon.stub(ChatSession, 'find').returns(query([{ _id: new Types.ObjectId(), isShared: false }]));
+      const chats = sinon.stub(ChatSession, 'updateMany').resolves({} as never);
+      const state = sinon.stub(Users, 'updateOne').resolves({ matchedCount: 1 } as never);
+      const jobs = jobsStub();
+      expect(await service(jobs).svc.handOverRemoved(removed({ heirUserId: ADMIN, handOverBy: BY }))).to.equal(true);
+      const [filter, change, options] = state.firstCall.args as unknown as [Record<string, unknown>, unknown, unknown];
+      expect(filter).to.deep.include({ _id: USER, orgId: ORG, isDeleted: true, deletedAt: new Date(NOW) });
+      expect(change).to.deep.equal({ $set: { purge: { heirUserId: ADMIN } } });
+      expect(options).to.deep.equal({ session: TX });
+      expect(state.calledBefore(chats)).to.equal(true);
+      expect(jobs.requestUser.firstCall.args[0]).to.include({ orgId: ORG, userId: USER, by: `p_${BY}` });
+    });
+
+    it('no longer removed at that time: nothing is written', async () => {
+      sinon.stub(ChatSession, 'find').returns(query([{ _id: new Types.ObjectId(), isShared: false }]));
+      const chats = sinon.stub(ChatSession, 'updateMany');
+      sinon.stub(Users, 'updateOne').resolves({ matchedCount: 0 } as never);
+      const jobs = jobsStub();
+      const { svc, sessions } = service(jobs);
+      expect(await svc.handOverRemoved(removed({ handOverBy: BY }))).to.equal(false);
+      expect(chats.called || sessions.enqueueMany.called || jobs.requestUser.called).to.equal(false);
+    });
+
+    it('nothing to hand over, or a mark of a removal since undone: no read and no write', async () => {
+      const find = sinon.stub(ChatSession, 'find');
+      const { svc, transaction } = service(jobsStub());
+      for (const purge of [undefined, { heirUserId: ADMIN }, { handOverBy: BY, restoredAt: 1 }])
+        expect(await svc.handOverRemoved(removed(purge))).to.equal(false);
+      expect(find.called || transaction.called).to.equal(false);
+    });
+
+    it('right after the removal a failure is logged with ids and does not throw', async () => {
+      sinon.stub(ChatSession, 'find').returns(query([{ _id: new Types.ObjectId(), isShared: true, sharedWith: [{ userId: new Types.ObjectId() }] }]));
+      sinon.stub(Users, 'findOne').returns(query(null));
+      const error = sinon.stub(Logger.getInstance(), 'error');
+      expect(await service(jobsStub()).svc.handOverAfterRemoval(removed({ handOverBy: BY }))).to.equal(false);
+      expect(error.firstCall.args[1]).to.deep.include({ orgId: ORG, userId: USER });
     });
   });
 

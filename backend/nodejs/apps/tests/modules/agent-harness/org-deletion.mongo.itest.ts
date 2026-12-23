@@ -9,6 +9,8 @@ import { orgDeletionData } from '../../../src/libs/repositories/agent-harness/or
 import { inMongoDurableTransaction } from '../../../src/libs/repositories/agent-harness/durable-transaction/mongo';
 import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { Users } from '../../../src/modules/user_management/schema/users.schema';
+import { AgentPrincipalErasureModel } from '../../../src/libs/repositories/agent-harness/principal-erasure/schema/principal-erasure.schema';
+import { AgentSessionErasureModel } from '../../../src/libs/repositories/agent-harness/session-erasure/schema/session-erasure.schema';
 import { describeOrgDeletionDataContract, SeedUser } from './support/org-deletion-data-contract';
 import {
   connectHarnessMongo,
@@ -17,7 +19,7 @@ import {
   resetHarnessMongo,
 } from './support/harness-mongo';
 
-registerHarnessModels([Users, ChatSession] as unknown as Array<Model<never>>);
+registerHarnessModels([Users, ChatSession, AgentPrincipalErasureModel, AgentSessionErasureModel] as unknown as Array<Model<never>>);
 
 describe('org and person deletion data on a MongoDB replica set', function () {
   this.timeout(60_000);
@@ -59,6 +61,7 @@ describe('org and person deletion data on a MongoDB replica set', function () {
     await resetHarnessMongo();
     return {
       data: orgDeletionData(),
+      as: (_orgId, work) => work(),
       transact: (_orgId, work) => inMongoDurableTransaction(work),
       org: async () => String(new Types.ObjectId()),
       user: seedUser,

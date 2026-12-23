@@ -3,6 +3,7 @@ import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.s
 import { Users } from '../../../../modules/user_management/schema/users.schema';
 import { asMongoTx, type StoreSession } from '../durable-transaction/mongo';
 import { getConversationRepository } from '../../conversation';
+import { getUserRepository, type UserPurgeState } from '../../user';
 
 /**
  * The reads and writes a person's deletion (CLEANUP-G2) and deactivation make on the platform's own user and
@@ -113,4 +114,21 @@ export async function markConversationsErased(
       tx,
     );
   }
+}
+
+/** The removed account's `purge`, in `tx`, while it is still removed at `deletedAt`; false when it is not. */
+export function setRemovedState(
+  orgId: string,
+  userId: string,
+  deletedAt: Date,
+  purge: UserPurgeState | null,
+  txHandle: StoreSession,
+): Promise<boolean> {
+  return getUserRepository().setPurgeState(
+    orgId,
+    userId,
+    deletedAt,
+    purge,
+    asMongoTx(txHandle),
+  );
 }

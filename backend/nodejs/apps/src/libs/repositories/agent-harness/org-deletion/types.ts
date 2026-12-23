@@ -1,4 +1,5 @@
 import type { Tx } from '../../uow';
+import type { UserPurgeState } from '../../user';
 
 /**
  * The reads and writes a person's deletion (CLEANUP-G2) and deactivation make on the platform's own user and
@@ -33,4 +34,15 @@ export interface OrgDeletionData {
     now: number,
     tx: Tx,
   ): Promise<void>;
+  /**
+   * Writes the removed account's `purge` in `tx`, while it is still removed at `deletedAt`; false, writing nothing, when
+   * it is not (restored, or removed again).
+   */
+  setRemovedState(
+    orgId: string,
+    userId: string,
+    deletedAt: Date,
+    purge: UserPurgeState | null,
+    tx: Tx,
+  ): Promise<boolean>;
 }

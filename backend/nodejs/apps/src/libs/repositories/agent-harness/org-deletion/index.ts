@@ -3,6 +3,7 @@ import { pickHarnessStore } from '../stores';
 import * as mongo from './mongo';
 import { PgOrgDeletionData } from './pg';
 import type { OrgDeletionData } from './types';
+import type { UserPurgeState } from '../../user';
 
 export type { OrgDeletionData };
 
@@ -12,6 +13,7 @@ const MONGO: OrgDeletionData = {
   ownedConversations: mongo.ownedConversations,
   transferConversations: mongo.transferConversations,
   markConversationsErased: mongo.markConversationsErased,
+  setRemovedState: mongo.setRemovedState,
 };
 
 let pg: PgOrgDeletionData | undefined;
@@ -60,3 +62,11 @@ export const markConversationsErased = (
   tx: StoreSession,
 ): Promise<void> =>
   orgDeletionData().markConversationsErased(orgId, sessionIds, now, tx);
+export const setRemovedState = (
+  orgId: string,
+  userId: string,
+  deletedAt: Date,
+  purge: UserPurgeState | null,
+  tx: StoreSession,
+): Promise<boolean> =>
+  orgDeletionData().setRemovedState(orgId, userId, deletedAt, purge, tx);
