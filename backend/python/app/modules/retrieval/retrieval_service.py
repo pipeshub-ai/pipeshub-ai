@@ -126,7 +126,7 @@ from app.modules.retrieval.source_diversity import (
     active_source_diversity,
     record_source,
 )
-from app.modules.transformers.blob_storage import BlobStorage
+from app.modules.transformers.blob_storage import BlobStorage, StorageDocumentNotFoundError
 from app.services.graph_db.common.record_filter_spec import PeopleSpec
 from app.services.graph_db.interface.graph_db_provider import (
     ALLOWED_FILTER_KEYS,
@@ -2344,8 +2344,13 @@ class RetrievalService:
                                 # a later hit left raw was neither expanded nor known
                                 # as a match, and could repeat a passage already shown.
                                 if virtual_id not in virtual_record_id_to_record:
-                                    with span("content"):
-                                        await get_record(virtual_id, virtual_record_id_to_record, self.blob_store, org_id, virtual_to_record_map)
+                                    try:
+                                        with span("content"):
+                                            await get_record(virtual_id, virtual_record_id_to_record, self.blob_store, org_id, virtual_to_record_map)
+                                    except StorageDocumentNotFoundError:
+                                        # Its stored text is gone (a restored database, a lost file): the other hits still answer.
+                                        self.logger.warning("Search left out record %s: its stored content is missing", record_id)
+                                        virtual_record_id_to_record[virtual_id] = None
                                 if virtual_record_id_to_record[virtual_id] is None:
                                     continue
                                 new_type_results.append(result)
