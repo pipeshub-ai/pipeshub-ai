@@ -5,11 +5,20 @@ lock is refused even when it names the right row, and a leader whose session end
 import asyncio
 import json
 import os
+from collections.abc import AsyncIterator, Callable
 
 import asyncpg
 import pytest
 
-from app.migrations.store_migrate.run import KIND, JobsRunStore, LeadershipLost, NoRun, RunMismatch, RunRunning, asyncpg_url
+from app.migrations.store_migrate.run import (
+    KIND,
+    JobsRunStore,
+    LeadershipLost,
+    NoRun,
+    RunMismatch,
+    RunRunning,
+    asyncpg_url,
+)
 from tests.support.require_service import missing
 
 START = {"mode": "online", "state": "planned"}
@@ -31,7 +40,7 @@ async def _end_runs(url: str) -> None:
 
 
 @pytest.fixture
-async def stores(url):
+async def stores(url: str) -> AsyncIterator[Callable[[], JobsRunStore]]:
     await _end_runs(url)
     made: list[JobsRunStore] = []
 
@@ -53,7 +62,7 @@ async def _progress(url: str, job: int) -> dict:
         await con.close()
 
 
-async def test_one_leader_per_install_and_one_running_run(stores, url):
+async def test_one_leader_per_install_and_one_running_run(stores, url) -> None:
     a = stores()
     run = await a.attach("install", start=START)
     assert run.progress["gen"] == 1
@@ -68,7 +77,7 @@ async def test_one_leader_per_install_and_one_running_run(stores, url):
         await con.close()
 
 
-async def test_attaching_again_bumps_the_generation_and_keeps_the_state(stores, url):
+async def test_attaching_again_bumps_the_generation_and_keeps_the_state(stores, url) -> None:
     a = stores()
     run = await a.attach("install", start=START)
     run.progress["state"] = "following"
@@ -79,12 +88,12 @@ async def test_attaching_again_bumps_the_generation_and_keeps_the_state(stores, 
     assert (await _progress(url, run.job))["gen"] == 2
 
 
-async def test_without_a_running_run_attach_needs_a_plan(stores):
+async def test_without_a_running_run_attach_needs_a_plan(stores) -> None:
     with pytest.raises(NoRun):
         await stores().attach("install")
 
 
-async def test_a_run_of_another_scope_is_not_attached(stores):
+async def test_a_run_of_another_scope_is_not_attached(stores) -> None:
     a = stores()
     await a.attach("install", start=START)
     await a.close()
@@ -92,7 +101,7 @@ async def test_a_run_of_another_scope_is_not_attached(stores):
         await stores().attach("other", start=START)
 
 
-async def test_a_save_from_a_session_without_the_lock_is_refused(stores, url):
+async def test_a_save_from_a_session_without_the_lock_is_refused(stores, url) -> None:
     a = stores()
     run = await a.attach("install", start=START)
     before = await _progress(url, run.job)
@@ -108,7 +117,7 @@ async def test_a_save_from_a_session_without_the_lock_is_refused(stores, url):
     assert (await _progress(url, run.job))["state"] == "bulk"
 
 
-async def test_a_leader_whose_session_ended_saves_nothing_and_its_watchdog_fires(stores, url):
+async def test_a_leader_whose_session_ended_saves_nothing_and_its_watchdog_fires(stores, url) -> None:
     a = stores()
     run = await a.attach("install", start=START)
     lost = asyncio.Event()
@@ -128,7 +137,7 @@ async def test_a_leader_whose_session_ended_saves_nothing_and_its_watchdog_fires
     assert (taken.job, taken.progress["gen"], taken.progress["state"]) == (run.job, 2, "planned")
 
 
-async def test_the_migrate_login_sees_its_lock_and_may_lock_the_run_row(stores, url):
+async def test_the_migrate_login_sees_its_lock_and_may_lock_the_run_row(stores, url) -> None:
     """Inputs to the document store's hold: it checks the run's generation with the row locked, in the flip's own transaction."""
     run = await stores().attach("install", start=START)
     con = await asyncpg.connect(asyncpg_url(url))
@@ -141,7 +150,7 @@ async def test_the_migrate_login_sees_its_lock_and_may_lock_the_run_row(stores, 
         await con.close()
 
 
-async def test_finish_ends_the_run(stores, url):
+async def test_finish_ends_the_run(stores, url) -> None:
     a = stores()
     run = await a.attach("install", start=START)
     await a.finish(run, "done")

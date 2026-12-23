@@ -85,7 +85,7 @@ class Run:
     def gen(self) -> int:
         return int(self.progress["gen"])
 
-    def note(self, kind: str, **fields: Any) -> None:  # noqa: ANN401
+    def note(self, kind: str, **fields: Any) -> None:
         """Keep the last transitions and failures in the row, capped, so it stays a few KiB however long the run goes on."""
         key, cap = ("failures", FAILURES) if kind == "failure" else ("history", HISTORY)
         self.progress[key] = [*self.progress.get(key, []), fields][-cap:]
