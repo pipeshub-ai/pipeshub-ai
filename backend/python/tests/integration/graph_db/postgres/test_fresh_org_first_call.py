@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from tests.integration.graph_db.fresh_org_support import (
+    a_collection_given_back_leaves_the_heir_what_they_had,
     a_failed_default_write_is_made_by_the_redelivery,
     a_first_request_after_add_and_delete_writes_nothing,
     a_new_account_takes_nothing_of_a_removed_one,
@@ -67,3 +68,9 @@ async def test_a_new_account_takes_nothing_of_a_removed_one_with_its_address(pg_
 async def test_a_removed_owners_team_gets_the_heir_until_a_restore(pg_provider, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
     await a_removed_owners_team_gets_the_heir_until_a_restore(pg_provider, new_org())
+
+
+@pytest.mark.parametrize("role_before", [None, "READER", "WRITER"])
+async def test_a_collection_given_back_leaves_the_heir_what_they_had(pg_provider, monkeypatch: pytest.MonkeyPatch, role_before: str | None) -> None:
+    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
+    await a_collection_given_back_leaves_the_heir_what_they_had(pg_provider, new_org(), role_before)
