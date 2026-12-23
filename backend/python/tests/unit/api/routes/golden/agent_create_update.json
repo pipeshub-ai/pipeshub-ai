@@ -2119,11 +2119,22 @@
     {}
    ],
    [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "check_access",
     [
      "k-alice",
      "org-1",
      [
+      "c1",
+      "c2",
       "g1"
      ]
     ],
@@ -3085,6 +3096,26 @@
     "get_org_apps",
     [
      "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-bob",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-bob",
+     "org-1",
+     [
+      "c1"
+     ]
     ],
     {}
    ],
@@ -4465,6 +4496,26 @@
     {}
    ],
    [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1"
+     ]
+    ],
+    {}
+   ],
+   [
     "get_org_apps",
     [
      "org-1"
@@ -4869,6 +4920,26 @@
     {}
    ],
    [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1"
+     ]
+    ],
+    {}
+   ],
+   [
     "get_org_apps",
     [
      "org-1"
@@ -5132,6 +5203,26 @@
     "get_org_apps",
     [
      "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1"
+     ]
     ],
     {}
    ],
@@ -8089,6 +8180,26 @@
     {}
    ],
    [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c9"
+     ]
+    ],
+    {}
+   ],
+   [
     "get_org_apps",
     [
      "org-1"
@@ -9510,6 +9621,26 @@
     {}
    ],
    [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1"
+     ]
+    ],
+    {}
+   ],
+   [
     "get_org_apps",
     [
      "org-1"
@@ -9821,6 +9952,26 @@
     "get_org_apps",
     [
      "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1"
+     ]
     ],
     {}
    ],
@@ -10170,6 +10321,27 @@
     "get_org_apps",
     [
      "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_user_connector_instances",
+    [
+     "apps",
+     "u-alice",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "check_access",
+    [
+     "k-alice",
+     "org-1",
+     [
+      "c1",
+      "c2"
+     ]
     ],
     {}
    ],

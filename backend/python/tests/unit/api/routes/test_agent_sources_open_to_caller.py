@@ -167,6 +167,15 @@ def test_a_save_that_adds_nothing_reads_nothing_to_check_it(client, graph) -> No
 CLOSED = ["gone", "kb-bob", "drive-bob", "drive-limited"]
 
 
+def test_every_source_the_caller_cannot_open_is_looked_up_the_same_way(client, graph) -> None:
+    lookups = set()
+    for source in CLOSED:
+        before = len(graph.calls)
+        assert _update(client, "private", [{"connectorId": source}])[0] == 400
+        lookups.add(repr([(method, args) for method, args, _ in graph.calls[before:]]).replace(source, "<id>"))
+    assert len(lookups) == 1
+
+
 @pytest.mark.parametrize("agent", ["private", "sa", "sa-bound"])
 def test_a_save_answers_the_same_for_every_source_on_the_agent_the_caller_cannot_open(client, graph, agent) -> None:
     """Gone, a closed collection, a closed personal connector or a closed limited one: kept, as on any other agent."""
@@ -231,22 +240,69 @@ def test_changing_the_binding_answers_the_same_for_every_source_the_caller_canno
     assert not graph.calls_to("update_agent")
 
 
-def test_a_rollback_keeps_every_source_of_the_version_the_caller_cannot_open(client, graph) -> None:
-    """Gone or closed, whatever kind it is: the answer is the same, and the version comes back whole."""
-    answers = set()
-    for source in CLOSED:
-        key = f"private-{source}"
-        graph.add_agent(key, "alice")
-        _attach(graph, key, source)
-        for body in ({"instructions": "with the source"}, {"knowledge": []}):
-            assert client.put(f"/api/v1/agent/{key}", headers=as_user("alice"), json=body).status_code == 200
-        assert not graph.edges_from("agentHasKnowledge", f"{AGENTS}/{key}")
-        with patch("app.api.routes.agent._enrich_agent_models", new_callable=AsyncMock):
-            response = client.post(f"/api/v1/agent/{key}/versions/1/rollback", headers=as_user("alice"), json={})
-        answers.add((response.status_code, str(response.json().get("detail"))))
-        attached = [
-            graph.nodes["agentKnowledge"][e["_to"].split("/", 1)[1]]["connectorId"]
-            for e in graph.edges_from("agentHasKnowledge", f"{AGENTS}/{key}")
-        ]
-        assert attached == [source]
-    assert answers == {(201, "None")}
+def _agent_with(graph: InMemoryGraph, agent: str, source: str) -> str:
+    key = f"{agent}-{source}"
+    graph.add_agent(key, "alice", **{
+        k: v for k, v in graph.nodes[AGENTS][agent].items() if k in ("isServiceAccount", "serviceAccountUserId")
+    })
+    _attach(graph, key, source)
+    return key
+
+
+def _save_then_roll_back(client: TestClient, agent: str, *saves: dict[str, Any]) -> tuple[int, str]:
+    """Saves ``saves`` over the agent, then brings its first version back."""
+    for body in saves:
+        assert client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json=body).status_code == 200
+    with patch("app.api.routes.agent._enrich_agent_models", new_callable=AsyncMock):
+        response = client.post(f"/api/v1/agent/{agent}/versions/1/rollback", headers=as_user("alice"), json={})
+    return response.status_code, str(response.json().get("detail"))
+
+
+def _sources(graph: InMemoryGraph, agent: str) -> list[str]:
+    return [
+        graph.nodes["agentKnowledge"][e["_to"].split("/", 1)[1]]["connectorId"]
+        for e in graph.edges_from("agentHasKnowledge", f"{AGENTS}/{agent}")
+    ]
+
+
+@pytest.mark.parametrize("agent", ["private", "sa", "sa-bound"])
+@pytest.mark.parametrize("source", CLOSED)
+def test_a_rollback_that_adds_a_source_the_caller_cannot_open_is_refused(client, graph, agent, source) -> None:
+    """Gone or closed, whatever kind it is: one answer, and the draft stays as it was."""
+    key = _agent_with(graph, agent, source)
+
+    answer = _save_then_roll_back(client, key, {"instructions": "with the source"}, {"knowledge": []})
+
+    assert answer == (400, "This version searches a source that is gone or that you can't open, so it can't be brought back.")
+    assert _sources(graph, key) == []
+
+
+@pytest.mark.parametrize("agent", ["private", "sa", "sa-bound"])
+@pytest.mark.parametrize("source", CLOSED)
+def test_a_rollback_keeps_a_source_still_on_the_agent(client, graph, agent, source) -> None:
+    key = _agent_with(graph, agent, source)
+
+    assert _save_then_roll_back(client, key, {"instructions": "one"}, {"instructions": "two"}) == (201, "None")
+    assert _sources(graph, key) == [source]
+
+
+def test_a_rollback_brings_back_a_source_the_caller_can_open(client, graph) -> None:
+    """Also when a record it was limited to has gone."""
+    _share_with_alice(graph, "kb-bob")
+    _attach(graph, "private", "kb-bob")
+    _attach(graph, "private", "drive-team", '{"records": ["made-up"]}')
+
+    assert _save_then_roll_back(client, "private", {"instructions": "with the sources"}, {"knowledge": []}) == (201, "None")
+    assert sorted(_sources(graph, "private")) == ["drive-team", "kb-bob"]
+
+
+def test_a_rollback_whose_sources_cannot_be_checked_is_an_outage(client, graph) -> None:
+    _attach(graph, "private", "drive-team")
+    graph.fail("get_org_apps")
+
+    # Neither save adds a source, so only the rollback reads them, before it writes anything.
+    status, detail = _save_then_roll_back(client, "private", {"instructions": "with the source"}, {"knowledge": []})
+
+    assert status == 503
+    assert "couldn't be checked" in detail
+    assert _sources(graph, "private") == []

@@ -550,13 +550,15 @@ async def sources_not_open_to(
         cid for cid, a in apps.items()
         if (_is_collection(a) or a.get("scope") == ConnectorScope.PERSONAL.value) and a.get("createdBy") not in (user_id, user_key)
     ]
-    limited = {
+    # Every added id gets the same two lookups, whether it exists or not.
+    not_listed = {
         str(k["connectorId"]) for k in await _refused_sources(
-            graph_provider, [[{"connectorId": cid, "accessLimit": a.get("accessLimit")} for cid, a in apps.items()]],
+            graph_provider, [[{"connectorId": cid, "accessLimit": "asked"} for cid in added]],
             user_id, org_id, is_admin=is_admin, strict=True,
         )
     }
-    asked = [*private, *nodes]
+    limited = {cid for cid in not_listed if apps.get(cid, {}).get("accessLimit") is not None}
+    asked = [*added, *nodes]
     opens = (await graph_provider.check_access(user_key, org_id, node_ids=asked)).node_ids if asked else frozenset()
     closed = limited | {cid for cid in private if cid not in opens}
     return [cid for cid in added if cid not in apps or cid in closed], [i for i in nodes if i not in opens]
@@ -584,14 +586,13 @@ async def limits_widened_unseen(
     org_id: str,
     *,
     is_admin: bool,
-    added_too: bool,
 ) -> list[str]:
     """The sources of a service agent that a save would let it search beyond their stored limit, and that the caller cannot
     open or that are gone; the two are never told apart. Such an agent searches with an access that is not the caller's.
     A new limit is inside the stored one only when it lists some of the same ids, in the same list: another id is
     outside even if it lies under a stored folder, no limit is the widest, and a filter this version does not know must not
     change. Under a source stored without a limit, a new limit must name nodes of that source that the caller can open.
-    With ``added_too`` a source the agent does not have now counts as well; else ``sources_not_open_to`` answers for those.
+    A source the agent does not have now is not counted; ``sources_not_open_to`` answers for those.
     A failed read raises."""
     stored = [k for k in stored_knowledge or [] if isinstance(k, dict) and k.get("connectorId")]
     before, after = source_reach(stored), source_reach(incoming.values())
@@ -600,8 +601,6 @@ async def limits_widened_unseen(
     first_limit: dict[str, tuple[tuple[str, ...], ...]] = {}
     for cid, limit in after.items():
         if cid not in before:
-            if added_too:
-                wider.add(cid)
             continue
         had = before[cid]
         if _other_filter_keys(incoming[cid]) != others[cid]:

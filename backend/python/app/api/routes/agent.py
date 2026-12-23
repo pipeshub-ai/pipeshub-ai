@@ -1670,12 +1670,12 @@ def _write_hooks(
     async def document_fields(org_key: str, agent_key: str, stored: dict[str, Any] | None) -> dict[str, Any]:
         return await _agent_document_fields(request, services, org_key, agent_key, body, stored, user_key)
 
-    async def checked(check: Callable[..., Awaitable[Any]], *args: object, **options: bool) -> Any:  # noqa: ANN401 - what `check` answers
+    async def checked(check: Callable[..., Awaitable[Any]], *args: object) -> Any:  # noqa: ANN401 - what `check` answers
         # Outside the try: trying again does not help a request with no organization or person.
         user_id, org_id = _get_user_context(request)["userId"], current_org_id()
         try:
             return await check(
-                services["graph_provider"], *args, user_id, user_key, org_id, is_admin=is_request_admin(request), **options,
+                services["graph_provider"], *args, user_id, user_key, org_id, is_admin=is_request_admin(request),
             )
         except Exception as e:
             error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
@@ -1694,17 +1694,23 @@ def _write_hooks(
     async def closed_sources(source_ids: list[str]) -> list[str]:
         return (await checked(sources_not_open_to, {cid: {} for cid in source_ids}, []))[0]
 
+    not_brought_back = "This version searches a source that is gone or that you can't open, so it can't be brought back."
+
     async def check_limits(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
-        # A rollback has no check of the sources it adds, so they are weighed here: else removing a source and rolling
-        # back would lift its limit.
-        if await checked(limits_widened_unseen, incoming, stored_knowledge, added_too=not keep_gone):
+        # The sources a save adds are not weighed here: check_sources or check_version_sources answers for them.
+        if await checked(limits_widened_unseen, incoming, stored_knowledge):
             raise AgentError(
                 "You can keep, reduce or remove what this agent searches in a source you can't open, not extend it. "
                 "Load the agent again if it has changed."
-                if keep_gone else
-                "This version searches a source that is gone or that you can't open, so it can't be brought back.",
+                if keep_gone else not_brought_back,
                 status_code=400,
             )
+
+    async def check_version_sources(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        # Only the sources: a folder or record the version was limited to may have gone for ordinary reasons.
+        on_agent = {str(k.get("connectorId") or "").strip() for k in stored_knowledge if isinstance(k, dict)}
+        if await closed_sources([cid for cid in incoming if cid not in on_agent]):
+            raise AgentError(not_brought_back, status_code=400)
 
     async def keep_titles(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
         # The nodes in the trash came to the editor left out (hide_gone_nodes): put them back. A rollback writes a stored
@@ -1719,11 +1725,9 @@ def _write_hooks(
 
     return AgentWriteHooks(
         check_mcp_tools=check_mcp_tools, document_fields=document_fields, keep_hidden_titles=keep_titles,
-        # A rollback writes a stored version, and a node it was limited to may since be gone.
-        check_sources=check_sources if keep_gone else None,
+        check_sources=check_sources if keep_gone else check_version_sources,
         closed_sources=closed_sources,
         check_limits=check_limits,
-        keep_missing_sources=not keep_gone,
     )
 
 

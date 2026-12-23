@@ -66040,7 +66040,9 @@ paths:
         the next version (OWD-14). History only grows, and a run that
         recorded a later version still names what it ran. Chats run it at once. The draft is
         written before anything is published: a failure part-way leaves the live version as it
-        was, and trying again finishes the rollback. Only the agent's editors.
+        was, and trying again finishes the rollback. A version that searches a source that is
+        gone or that the caller cannot open, and that is not on the agent now, is refused with
+        400. Only the agent's editors.
       operationId: rollbackAgentVersion
       security:
         - bearerAuth: []
@@ -66070,9 +66072,9 @@ paths:
               schema: { $ref: '#/components/schemas/AgentVersionPublished' }
         '400':
           description: |
-            The version can't be saved as the agent is now. On a service-account agent this includes a version
-            that would add a source the caller can't open, or lets the agent search more of one, answered in the
-            same words for a source that no longer exists. Nothing was changed.
+            The version can't be saved as the agent is now: it searches a source that is gone or that the caller
+            can't open and that is not on the agent now, or it lets a service-account agent search more of such a
+            source. Nothing was changed.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }

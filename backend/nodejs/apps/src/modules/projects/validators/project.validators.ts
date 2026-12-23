@@ -102,9 +102,7 @@ const TOO_MANY_SOURCES = {
 };
 const knowledgeScopeSchema = knowledgeScopeLists
   .refine(
-    (scope) =>
-      Object.values(scope).flatMap((ids) => ids ?? []).length <=
-      PROJECT_SCOPE_MAX_IDS,
+    (scope) => Object.values(scope).flat().length <= PROJECT_SCOPE_MAX_IDS,
     TOO_MANY_SOURCES,
   )
   .optional();
@@ -117,7 +115,7 @@ const updatedKnowledgeScopeSchema = knowledgeScopeLists
   .refine(
     (scope) =>
       Object.values(scope)
-        .flatMap((ids) => ids ?? [])
+        .flat()
         .filter((id) => !isSourceHandle(id)).length <= PROJECT_SCOPE_MAX_IDS,
     TOO_MANY_SOURCES,
   )

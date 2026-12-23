@@ -200,6 +200,25 @@ def test_a_rollback_does_not_widen_the_limit_or_bring_the_source_back(
     assert _knowledge(graph, agent) == {}
 
 
+@pytest.mark.parametrize("kind", SERVICE_AGENTS)
+@pytest.mark.parametrize("source", CLOSED)
+@pytest.mark.parametrize(("version", "now"), [
+    (STORED, {"recordGroups": ["g1"]}),
+    (STORED, {"records": ["f1", "f2"]}),
+    ({}, {"records": ["f1"]}),
+    ({}, {"recordGroups": ["g1"]}),
+], ids=["more records", "more groups", "no limit, now records", "no limit, now groups"])
+def test_a_rollback_does_not_lift_a_limit_set_since(
+    client: TestClient, graph: InMemoryGraph, kind: str, source: str, version: dict[str, Any], now: dict[str, Any],
+) -> None:
+    agent = _agent(graph, kind, source, version)
+    assert client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json={"instructions": "one"}).status_code == 200
+    _store_limit(graph, agent, source, now)
+
+    assert _roll_back(client, agent, source, 1) == NOT_BACK
+    assert _knowledge(graph, agent) == {source: now}
+
+
 @pytest.mark.parametrize("source", ["kb-bob", "drive-team"])
 def test_a_source_the_caller_can_open_takes_any_limit(client: TestClient, graph: InMemoryGraph, source: str) -> None:
     graph.add_edge(PERMISSION, {"_from": f"{USERS_COLL}/{user_key('alice')}", "_to": f"apps/{source}", "type": "USER", "role": "READER"})
