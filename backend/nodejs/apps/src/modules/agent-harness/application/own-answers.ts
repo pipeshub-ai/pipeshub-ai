@@ -1,6 +1,10 @@
 import type { JournalEvent } from '../domain/journal';
 import { ANSWER_FINALIZED } from '../domain/journal-record-redaction';
-import { HarnessRun, TERMINAL_RUN_STATUSES } from '../domain/execution';
+import {
+  childOf,
+  HarnessRun,
+  TERMINAL_RUN_STATUSES,
+} from '../domain/execution';
 import { RunReader } from './harness-authority';
 
 /** The answers of a person's own finished runs, by the root run that wrote each. */
@@ -158,13 +162,16 @@ export class OwnRunViews {
   /** The run a chat shows the answer of; null when a parent is gone. */
   private async rootOf(run: RunRef): Promise<RunRef | null> {
     let current = run;
-    for (let up = 0; current.parent !== undefined; up += 1) {
-      const parent =
-        up < MAX_PARENTS
-          ? await this.runs.get(run.orgId, current.parent.runId)
-          : null;
-      if (parent === null) return null;
-      current = parent;
+    // A store may hold `parent: null` on a root run (`childOf`).
+    for (
+      let parent = childOf(current), up = 0;
+      parent !== null;
+      parent = childOf(current), up += 1
+    ) {
+      const above: RunRef | null =
+        up < MAX_PARENTS ? await this.runs.get(run.orgId, parent.runId) : null;
+      if (above === null) return null;
+      current = above;
     }
     return current;
   }
