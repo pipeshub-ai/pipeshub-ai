@@ -374,8 +374,8 @@ CONNECTOR_SHARDS = {
     "connectors-2": (
         "jira", "azure_files", "smb", "outlook", "gmail_workspace", "gmail_individual", "zammad_sim",
     ),
-    "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres", "salesforce"),
-    "connectors-4": ("azure_blob", "rss", "github_teams", "linear", "servicenow_sim", "gitlab_sim"),
+    "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres"),
+    "connectors-4": ("azure_blob", "rss", "github_teams", "linear", "servicenow_sim", "gitlab_sim", "salesforce"),
     "connectors-5": ("google_drive_workspace", "s3", "github_teams_sim"),
     "connectors-6": ("linear_sim", "drupal_wiki_sim", "zoom_sim", "zendesk_sim"),
 }
@@ -583,7 +583,7 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
 CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
     "github_teams": ("connectors-1",),
     "gitlab": ("core",),
-    "gmail": ("connectors-3",),
+    "gmail": ("connectors-4",),
     "google_drive_workspace": ("connectors-2", "core"),
     "jira": ("connectors-1", "connectors-4", "core"),
     "minio": ("core",),
