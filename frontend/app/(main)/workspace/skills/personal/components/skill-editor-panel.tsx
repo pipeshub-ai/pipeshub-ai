@@ -430,7 +430,6 @@ export function SkillEditorPanel() {
       primaryLoading={saving}
       onPrimaryClick={handleSave}
       onSecondaryClick={requestClose}
-      trapFocus
     >
       {/* Said by a screen reader every tenth of the way, not on each progress event. */}
       <VisuallyHidden>
