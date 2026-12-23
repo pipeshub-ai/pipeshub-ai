@@ -81,17 +81,20 @@ groups:
             transactions.
       - alert: PgBouncerServerPoolSaturated
         # 90 % of the [users] pools in postgres/pgbouncer.ini together (68). max_db_connections (72) is above that sum, as
-        # headroom for a login without its own pool, so a share of it could never be reached. A test pins the threshold to the ini.
+        # headroom for a login without its own pool, so a share of it could never be reached. An alias with its own, smaller
+        # max_db_connections (pipeshub_signin) never reaches 62, so it fires at 90 % of its own cap. A test pins both to the ini.
         expr: >-
           pgbouncer_databases_current_connections{database!="pgbouncer"} >= 62
+          or (pgbouncer_databases_current_connections{database!="pgbouncer"}
+          and pgbouncer_databases_current_connections / (pgbouncer_databases_max_connections > 0) >= 0.9)
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: PgBouncer has nearly all the server connections its pools allow to a database
           description: >-
-            {{ $value }} server connections to {{ $labels.database }} are open, at least 90 % of what the logins'
-            pools in pgbouncer.ini allow together. Further clients wait for one to be released.
+            {{ $value }} server connections to {{ $labels.database }} are open, at least 90 % of what PgBouncer
+            opens for it. Further clients wait for one to be released.
       - alert: PgBouncerClientConnectionsNearMax
         expr: >-
           pgbouncer_used_clients / on (instance, job) pgbouncer_config_max_client_connections > 0.8

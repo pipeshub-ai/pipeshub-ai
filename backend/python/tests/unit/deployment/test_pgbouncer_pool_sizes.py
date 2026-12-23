@@ -63,12 +63,18 @@ def test_max_db_connections_leaves_postgresql_room_for_direct_connections() -> N
 
 def test_the_server_pool_saturation_alert_can_fire() -> None:
     # The listed pools are all the server connections PgBouncer opens for the services; an alert set above their sum never fires.
-    rule = re.search(r"alert: PgBouncerServerPoolSaturated\n.*?expr: >-\n\s*(.+?)\n", RULES.read_text(), re.S)
+    rule = re.search(r"alert: PgBouncerServerPoolSaturated\n.*?expr: >-\n(.+?)\n\s*for:", RULES.read_text(), re.S)
     assert rule, "PgBouncerServerPoolSaturated not found"
-    cap = int(_ini()["pgbouncer"]["max_db_connections"])
-    count = re.fullmatch(r'pgbouncer_databases_current_connections\{database!="pgbouncer"\} >= (\d+)', rule.group(1))
-    share = re.search(r"pgbouncer_databases_max_connections > 0\) >= ([\d.]+)", rule.group(1))
-    assert count or share, f"unrecognised expression: {rule.group(1)}"
+    expr = " ".join(rule.group(1).split())
+    ini = _ini()
+    cap = int(ini["pgbouncer"]["max_db_connections"])
+    count = re.match(r'pgbouncer_databases_current_connections\{database!="pgbouncer"\} >= (\d+)', expr)
+    share = re.search(r"pgbouncer_databases_max_connections > 0\) >= ([\d.]+)", expr)
+    assert count or share, f"unrecognised expression: {expr}"
     threshold = int(count.group(1)) if count else float(share.group(1)) * cap
     total = sum(_pools().values())
     assert 0.8 * total <= threshold <= min(total, cap)
+    # An alias with its own smaller cap never reaches the count, so the alert must also fire on its share of that cap.
+    own_caps = [int(m.group(1)) for conn in ini["databases"].values() if (m := re.search(r"\bmax_db_connections=(\d+)", conn))]
+    if any(c < threshold for c in own_caps):
+        assert share and float(share.group(1)) <= 0.9, f"an alias capped below {threshold} can never fire: {expr}"

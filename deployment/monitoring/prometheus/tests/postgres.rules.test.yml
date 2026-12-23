@@ -90,6 +90,13 @@ tests:
         values: '61x5 62x9'
       - series: 'pgbouncer_databases_current_connections{instance="b", job="pgbouncer-exporter", database="pgbouncer"}'
         values: '90x14'
+      - series: 'pgbouncer_databases_max_connections{instance="b", job="pgbouncer-exporter", database="pipeshub"}'
+        values: '72x14'
+      # The sign-in alias has its own cap of 12: quiet at 10, firing at 11 (90 %).
+      - series: 'pgbouncer_databases_current_connections{instance="b", job="pgbouncer-exporter", database="pipeshub_signin"}'
+        values: '10x5 11x9'
+      - series: 'pgbouncer_databases_max_connections{instance="b", job="pgbouncer-exporter", database="pipeshub_signin"}'
+        values: '12x14'
     alert_rule_test:
       - eval_time: 5m
         alertname: PgBouncerServerPoolSaturated
@@ -100,7 +107,11 @@ tests:
           - exp_labels: {severity: warning, instance: b, job: pgbouncer-exporter, database: pipeshub}
             exp_annotations:
               summary: "PgBouncer has nearly all the server connections its pools allow to a database"
-              description: "62 server connections to pipeshub are open, at least 90 % of what the logins' pools in pgbouncer.ini allow together. Further clients wait for one to be released."
+              description: "62 server connections to pipeshub are open, at least 90 % of what PgBouncer opens for it. Further clients wait for one to be released."
+          - exp_labels: {severity: warning, instance: b, job: pgbouncer-exporter, database: pipeshub_signin}
+            exp_annotations:
+              summary: "PgBouncer has nearly all the server connections its pools allow to a database"
+              description: "11 server connections to pipeshub_signin are open, at least 90 % of what PgBouncer opens for it. Further clients wait for one to be released."
 
   - name: wal archiving fails
     interval: 1m
