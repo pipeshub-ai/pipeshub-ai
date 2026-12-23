@@ -543,7 +543,17 @@ class AzureBlobConnector(BaseConnector):
         # old folder too. Moves go first so a new blob at a moved record's old name is not
         # written onto that record.
         if moves:
+            wanted = {record.id: record.indexing_status for _, record, _ in moves}
             await self.data_entities_processor.on_records_moved(moves)
+            for _, record, permissions in moves:
+                # This batch is saved again when the write below fails. The move is done, and its
+                # old name can belong to a new folder by then, which a second move would take.
+                self._moved_record_ids[record.id] = record.external_record_id
+                # A move keeps the stored status: a blob that left the Archive tier can be read now.
+                off = ProgressStatus.AUTO_INDEX_OFF.value
+                if record.indexing_status == off and wanted[record.id] != off:
+                    record.indexing_status = wanted[record.id]
+                    new_or_changed.append((record, permissions))
         if new_or_changed:
             await self.data_entities_processor.on_new_records(new_or_changed)
         # The processor gives a record the id it is stored under.
