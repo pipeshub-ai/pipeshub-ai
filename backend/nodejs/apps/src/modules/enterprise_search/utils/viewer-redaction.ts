@@ -1,8 +1,7 @@
 /**
  * A chat answer is shown only while its reader can still read every record it
- * used (citations, attachments, reference data, applied filters), except that its
- * asker keeps one whose only missing records were deleted. If any other is out of
- * reach, the WHOLE answer (text, reasoning, citations, follow-up
+ * used (citations, attachments, reference data, applied filters). If any one is
+ * out of reach, the WHOLE answer (text, reasoning, citations, follow-up
  * suggestions, tool steps and results) is replaced by a marker, for the owner
  * and for shared viewers alike: a blended answer cannot be cut sentence by
  * sentence. The user's own question stays. If the access check cannot answer,
@@ -50,10 +49,6 @@ import {
 } from '../../../libs/context/request-context';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
-import {
-  partsWithoutToolResults,
-  redactedCitationMetadata,
-} from '../../../libs/repositories/conversation/record-redaction';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
   cardStubsOf,
@@ -730,6 +725,7 @@ const askReadable = async (
 /** What a check reads of a cited document's metadata. */
 interface CitedMeta {
   recordId?: string;
+  recordDeleted?: boolean;
   webUrl?: string;
   origin?: string;
   sourceKind?: string;
@@ -922,12 +918,6 @@ export interface RedactOptions<M> {
    * nothing they can't open now. What the answer names itself, a source named with @, and a file still count.
    */
   agentChat?: boolean;
-  /**
-   * The asker keeps their own answer when the only sources it lost were deleted, as the label check rules
-   * (`withSourceStates` then labels which): what they were shown stays readable. Only for a chat being displayed. Never for
-   * the history sent to the model or for a file the answer made, where a deleted source counts as lost.
-   */
-  askerKeepsDeleted?: boolean;
 }
 
 /**
@@ -1218,6 +1208,36 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     };
   };
 
+  // A deleted record whose redaction finished everywhere removed the answer that used it (`sourceRemoved`): that is
+  // no access loss, so the answer is judged on its other sources. The row (a deleted citation, or a removed source it
+  // read) and the store must both say so; a redaction still pending, or not yet finished, still hides the answer.
+  // Each row qualifies only its own ids, and only with proof in the text it returns: another row, or this row as read
+  // before a pass rewrote it, still holds the record and is judged as before.
+  const removedFrom = (m: M): boolean =>
+    (m as { sourceRemoved?: unknown }).sourceRemoved === true;
+  const clearedWhole = (m: M): boolean =>
+    removedFrom(m) && (m.content ?? '') === '';
+  const goneAsked = new Set<string>();
+  for (const m of checked) {
+    for (const c of m.citations ?? [])
+      if (metaOf(c)?.recordDeleted === true) {
+        const id = recordIdOf(c);
+        if (id !== undefined) goneAsked.add(id);
+      }
+    if (removedFrom(m)) for (const id of readOf(m).ids) goneAsked.add(id);
+  }
+  const gone = new Set(
+    goneAsked.size === 0
+      ? []
+      : await getConversationRepository().listRedactedRecordIds(
+          viewer.orgId,
+          [...goneAsked],
+          {
+            finished: true,
+          },
+        ),
+  );
+
   // One batched check for every record the viewer is shown a reference to. It never asks for provenance: the
   // verdicts take the time they take without it, and `withShownProvenance` adds it after them.
   const readable = await readableRecordIds(
@@ -1291,8 +1311,11 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       const id = recordIdOf(c);
       const url = webUrlOf(c);
       if (id !== undefined && agentRead?.has(id) === true) continue;
-      if (id !== undefined) ids.push(id);
-      else if (url !== undefined) {
+      if (id !== undefined) {
+        const removed =
+          metaOf(c)?.recordDeleted === true && gone.has(id) && clearedWhole(m);
+        if (!removed) ids.push(id);
+      } else if (url !== undefined) {
         if (!readable.unmatched.has(url)) urls.push(url);
       } else if (metaOf(c) === undefined) unknown = true;
     }
@@ -1312,7 +1335,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     for (const [, l] of filterLists(m.appliedFilters))
       ids.push(...l.flatMap(refIds));
     const read = readOf(m);
-    ids.push(...read.ids);
+    // A record only read is proved gone by the answer cleared whole.
+    ids.push(...read.ids.filter((id) => !(clearedWhole(m) && gone.has(id))));
     if (read.unknown) unknown = true;
     return { ids, urls, unknown, denied };
   };
@@ -1354,10 +1378,6 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     }
     turnOf.push(turn);
   }
-  // Answers their asker keeps only because what they lost was deleted, after every other check, and their turns
-  // (`askerKeepsDeleted`).
-  const keptDeleted = new Set<M>();
-  const keptDeletedTurns = new Set<number>();
   const verdictOf = (m: M, t: number): HiddenMarker | null => {
     // A service agent's run searches as the agent, and its users read what it found: the viewer's own answer of one is
     // judged without what its label says the run read as the agent. In an agent's chat (`agentChat`), or on a service
@@ -1373,24 +1393,14 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const deps = (named ? namedDeps : turnDeps)[t];
     const ids = [...own.ids, ...(deps?.ids ?? [])];
     const urls = [...own.urls, ...(deps?.urls ?? [])];
-    const keepsDeleted = opts.askerKeepsDeleted === true && !isOthers(m);
-    const unreadable = (id: string): boolean =>
-      readable.asked.has(`i:${id}`) && !ok(id);
-    const deleted = (id: string): boolean => readable.deleted?.has(id) === true;
-    const lost = (id: string): boolean =>
-      unreadable(id) && !(keepsDeleted && deleted(id));
     // A settled denial hides the answer whatever else could not be checked.
     if (
       own.denied ||
       deps?.denied === true ||
-      ids.some(lost) ||
+      ids.some((id) => readable.asked.has(`i:${id}`) && !ok(id)) ||
       urls.some((u) => readable.asked.has(`u:${u}`) && !okUrl(u))
     )
       return ANSWER_LOST;
-    if (keepsDeleted && ids.some((id) => unreadable(id) && deleted(id))) {
-      keptDeleted.add(m);
-      keptDeletedTurns.add(t);
-    }
     const unverified =
       own.unknown ||
       ids.some((id) => !readable.asked.has(`i:${id}`)) ||
@@ -1423,46 +1433,6 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     turnVerdict.set(0, ANSWER_UNCONFIRMED);
   if (opts.trailUnknown === true && !turnVerdict.has(turn))
     turnVerdict.set(turn, ANSWER_UNCONFIRMED);
-  /**
-   * A kept answer as the deleted records' cleanup leaves it (`redactRecordText`), before that cleanup has run or while
-   * it waits to retry: their citations keep their place but no passage or name, and the turn's tool results go, as a
-   * preview cannot be split by record. A reference to one, which that cleanup does not reach, is dropped, as an
-   * attachment another reader cannot open is: a marker in its place would read as a denial. So is one with no record
-   * key, judged by its address only, which could be a deleted record's. The answer's own text stays.
-   */
-  const withoutDeletedText = (m: M): M => {
-    const view: Record<string, unknown> = { ...(m as object) };
-    if (m.citations)
-      view.citations = m.citations.map((c) => {
-        const id = recordIdOf(c);
-        const doc = citedDocOrData(c) as
-          (Record<string, unknown> & { metadata?: unknown }) | undefined;
-        if (
-          c === null ||
-          id === undefined ||
-          readable.deleted?.has(id) !== true ||
-          doc === undefined
-        )
-          return c;
-        const blank = {
-          ...doc,
-          content: '',
-          metadata: redactedCitationMetadata(doc.metadata),
-        };
-        return typeof c.citationData === 'object' && c.citationData !== null
-          ? { ...c, citationData: blank }
-          : { ...c, citationId: blank };
-      });
-    if (m.referenceData)
-      view.referenceData = m.referenceData.filter((e) => {
-        if (e === null) return true;
-        const id = e.recordId ?? refMeta(e) ?? '';
-        return id !== '' && readable.deleted?.has(id) !== true;
-      });
-    const parts = partsWithoutToolResults(m.parts);
-    if (parts !== null) view.parts = parts;
-    return view as M;
-  };
   // Another person's row, hidden or shown, names none of their runs.
   const hiddenFor = (m: M, v: HiddenMarker): M =>
     (isOthers(m) ? withoutRunIds(hiddenAnswer(m, v)) : hiddenAnswer(m, v)) as M;
@@ -1475,15 +1445,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       if (v !== undefined) return hiddenFor(m, v);
     }
     if (!isOthers(m)) {
-      // Only an answer kept that way and its turn's tool steps: a readable answer beside one still hidden keeps its own.
-      const kept = isAnswer(m)
-        ? keptDeleted.has(m)
-        : m.messageType === 'tool_call' && keptDeletedTurns.has(turnOf[i] ?? 0);
-      const own = kept ? withoutDeletedText(m) : m;
-      if (!own.citations) return own;
-      return Object.assign({}, own, {
-        citations: addProvenance(own.citations),
-      });
+      if (!m.citations) return m;
+      return Object.assign({}, m, { citations: addProvenance(m.citations) });
     }
     const view: Record<string, unknown> = { ...(m as object) };
     if (m.citations)
@@ -1624,8 +1587,6 @@ export interface TurnViewOptions {
   provenance?: boolean;
   /** The rows are an agent's chat (`RedactOptions.agentChat`). */
   agentChat?: boolean;
-  /** The rows are being displayed (`RedactOptions.askerKeepsDeleted`). */
-  askerKeepsDeleted?: boolean;
 }
 
 const turnReadDeadline = (opts: TurnViewOptions): number =>
@@ -1751,7 +1712,6 @@ export const redactWithTurns = async <M extends object>(
       ...(leadUnknown && { leadUnknown }),
       ...(opts.provenance === true && { provenance: true }),
       ...(opts.agentChat === true && { agentChat: true }),
-      ...(opts.askerKeepsDeleted === true && { askerKeepsDeleted: true }),
     });
   const placed = msgs.every(
     (m) => seqOf(m) !== undefined && sessionOf(m) !== undefined,
@@ -2170,7 +2130,6 @@ export const redactConversationFor = async <C extends { messages?: unknown }>(
               fresh.has((m._id as { toString(): string }).toString()),
             provenance: true,
             ...view,
-            askerKeepsDeleted: true,
           },
         ),
     },

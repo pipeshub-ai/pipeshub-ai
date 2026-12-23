@@ -15998,6 +15998,14 @@ components:
           enum: [Capability Card]
           description: |
             Present only on an answer produced by an extension instead of the model. It is not a search answer, so clients should not show confidence or sources for it.
+        sourceRemoved:
+          type: boolean
+          enum: [true]
+          description: |
+            Present only on a `bot_response` that used a record since deleted (it cited or read it): the answer
+            was removed whole. Its `content`, text parts, reasoning, follow-up questions and references are
+            empty, and any citation left names only the deleted record. The question it answered is unchanged;
+            ask it again to answer from the sources there are now.
         followUpQuestions:
           type: array
           items:
@@ -22037,6 +22045,14 @@ components:
             and only when the model emitted a trailing confidence block.
 
             This field is now optional and nullable; it was previously always present and non-nullable. Treat a missing or `null` value as "no confidence reported" and guard before using it. Change effective in SDK v1.3.0 (v1.2.0 and earlier always populated it).
+        sourceRemoved:
+          type: boolean
+          enum: [true]
+          description: |
+            Present only on a `bot_response` that used a record since deleted (it cited or read it): the answer
+            was removed whole. Its `content`, text parts, reasoning, follow-up questions and references are
+            empty, and any citation left names only the deleted record. The question it answered is unchanged;
+            ask it again to answer from the sources there are now.
         followUpQuestions:
           type: array
           items:
@@ -63878,7 +63894,8 @@ paths:
             and was stopped ("This search took too long, so it was stopped and
             no results are shown. ..."): try again, or narrow it with filters.
             Also returned when the embedding model's provider is limiting
-            requests: try again later.
+            requests: try again later. Also returned when that provider refused
+            the request: the message says what to check.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
@@ -64089,6 +64106,7 @@ paths:
             also carries `accessNotices` with the code `check_unavailable`, and no results are shown.
 
             Also returned when the embedding model's provider is limiting requests: try again later.
+            Also returned when that provider refused the request: the message says what to check.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
@@ -66442,15 +66460,19 @@ paths:
     post:
       tags:
         - Internal Conversations
-      summary: Remove deleted records' text from stored conversations and the agent journal (service-to-service)
+      summary: Remove deleted records' text from conversations, the agent journal, run histories, memories and artifacts (service-to-service)
       description: |
         For each record id, in the org named by the scoped token: every citation of the record keeps its id,
         `chunkIndex`, `recordId` and position and loses its text (`content` empty, `metadata.recordDeleted`
-        true), and the answers that cite or read the record lose the results of their tool calls. An answer's
-        own text is not changed. Idempotent. The indexing and connectors services call it after a record
-        delete. Saved searches that list the record lose its entry in `records`. The agent journal's events
-        that hold the record's text are rewritten without it, and the tool results of the runs that read it
-        are replaced by a placeholder that says the result is no longer available.
+        true). An answer that cites or read the record is removed whole: its text (sub-agents' included),
+        reasoning, follow-up questions, references and sources go, its steps lose their arguments and
+        results, and it is marked `sourceRemoved: true`. The question it answered stays, and a later turn's
+        history gives the model the answer as removed (`status: source_removed`), never its text.
+        Idempotent. The indexing and connectors services call it after a record delete. Saved searches that
+        list the record lose its entry in `records`. The agent journal's events that hold the record's text
+        are rewritten without it, and the tool results of the runs that read it are replaced by a placeholder
+        that says the result is no longer available. The same text leaves run histories, memories and
+        artifacts made from it; pending approval cards whose calls used it expire (see `approvals`).
         Not callable with a user's bearer token.
       operationId: internalRedactConversationRecords
       security:
@@ -66475,7 +66497,7 @@ paths:
                     maxLength: 128
       responses:
         '200':
-          description: How many citations, messages, saved searches and journal events this call changed (saved searches are cleaned before and after the citations, and both counted).
+          description: How many citations, messages, saved searches and journal events this call changed (saved searches are cleaned before and after the citations, and both counted), and the approvals it expired.
           content:
             application/json:
               schema:
@@ -66498,6 +66520,21 @@ paths:
                   journalEvents:
                     type: integer
                     minimum: 0
+                  approvals:
+                    type: array
+                    description: The approval cards whose pending calls this redaction expired; `approvalId` names a saved call the caller settles.
+                    items:
+                      type: object
+                      properties:
+                        approvalId:
+                          type: string
+                        interactionId:
+                          type: string
+                        runId:
+                          type: string
+                  finish:
+                    type: string
+                    description: Present when `approvals` names saved calls. The records stay unfinished until the caller settles those calls and calls `/conversations/internal/records/finish` with this request.
         '400':
           description: The body is not a list of 1 to 200 record ids.
         '401':
@@ -66614,6 +66651,113 @@ paths:
                       type: string
         '400':
           description: The body is not a list of 1 to 200 record ids.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/unfinished:
+    post:
+      tags:
+        - Internal Conversations
+      summary: A page of the records whose redaction is unfinished (service-to-service)
+      description: |
+        The record ids a redaction (`/conversations/internal/records/redact`) of the org named by the scoped token was
+        requested for and has not finished at this release's version: a run that failed part way, or one an older
+        release ran before a later step existed. At most `limit` records in id order after the record `after`; `next`
+        is the record the following page starts after, null at the end. The connectors service's deleted-record sweep
+        runs them again. Not callable with a user's bearer token.
+      operationId: internalUnfinishedConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                after:
+                  type: string
+                  nullable: true
+                  minLength: 1
+                  maxLength: 128
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 1000
+      responses:
+        '200':
+          description: A page of the records whose redaction is unfinished.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - recordIds
+                  - next
+                properties:
+                  recordIds:
+                    type: array
+                    items:
+                      type: string
+                  next:
+                    type: string
+                    nullable: true
+        '400':
+          description: The body is not a cursor and a limit of 1 to 1000.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/finish:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Finish a redaction whose expired approvals were settled (service-to-service)
+      description: |
+        A redaction (`/conversations/internal/records/redact`) that expired approval cards answers `finish`, its
+        request, and leaves the records unfinished: the caller keeps those cards' saved calls and settles them, then
+        calls this route with the same records and request, in the org named by the scoped token. The records are
+        marked finished only while no later request replaced that one. Not callable with a user's bearer token.
+      operationId: internalFinishConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - recordIds
+                - request
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                request:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+      responses:
+        '200':
+          description: The records were marked finished for that request (or a later request keeps them unfinished).
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - finished
+                properties:
+                  finished:
+                    type: integer
+        '400':
+          description: The body is not 1 to 200 record ids and a request.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
 
@@ -72155,6 +72299,116 @@ paths:
             its documented values or range.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /connectors/record/{recordId}/blocks/{blockIndex}:
+    get:
+      tags:
+        - Connector
+      summary: Get where a block of a record is in its file
+      description: |
+        Where one block of a record sits in the record's file, so a citation
+        link can open the preview at it. A citation link,
+        `{frontend}/record/{recordId}/preview#blockIndex={blockIndex}`,
+        carries only the block's index; the record page asks this endpoint
+        for the block's page (or slide), box, sheet and row.
+
+        The caller must be able to open the record. A record they cannot
+        open, one that does not exist and one in demo data they have switched
+        off all get the same `404`, so the route never reveals whether a
+        record exists. A block index the record does not hold is also `404`.
+      operationId: getRecordBlockPosition
+      security:
+        - bearerAuth: []
+        - oauth2: [connector:read]
+      parameters:
+        - name: recordId
+          in: path
+          required: true
+          description: Record ID, as in a citation link or a search hit.
+          schema:
+            type: string
+        - name: blockIndex
+          in: path
+          required: true
+          description: The block's index, as in a citation link's `#blockIndex=`.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2147483647
+      responses:
+        '200':
+          description: The block's position. A field is absent when the record's file type has no such position.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recordId, blockIndex]
+                properties:
+                  recordId:
+                    type: string
+                  blockIndex:
+                    type: integer
+                  pageNum:
+                    type: array
+                    items:
+                      type: integer
+                    description: 1-based page. For a presentation, the slide (its preview is the deck as a PDF, one page per slide).
+                  slideNumber:
+                    type: integer
+                    description: 1-based slide of a presentation.
+                  blockNum:
+                    type: array
+                    items:
+                      type: integer
+                    description: For a spreadsheet, the row number; otherwise the block's 1-based position.
+                  sheetName:
+                    type: string
+                    description: Spreadsheet sheet the row is on.
+                  sheetNum:
+                    type: integer
+                    description: 1-based position of that sheet in the workbook.
+                  boundingBox:
+                    type: array
+                    description: Corners of the block on its page, in 0-1 page coordinates.
+                    items:
+                      type: object
+                      properties:
+                        x:
+                          type: number
+                        y:
+                          type: number
+                  text:
+                    type: string
+                    description: The block's text, to highlight it where the preview has no page.
+        '400':
+          description: '`blockIndex` is not an integer in range, or `recordId` is not a safe path segment.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: No such record for this caller, or no such block in it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error while reading the block.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: The access check could not be made, or the query service is unavailable.
           content:
             application/json:
               schema:

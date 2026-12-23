@@ -166,6 +166,16 @@ def worker_config_service(base: object) -> object:
     return base
 
 
+def container_utils() -> object:
+    """The ``ContainerUtils`` the agent-harness worker opens its stores with: the class the service containers in
+    ``app.edition_containers`` build with. The worker imports none of those containers (each pulls in its whole
+    service), so it asks here. Typed ``object`` so this module stays import-free."""
+    # Lazy: the module imports every parser and the indexing pipeline, which a worker pays for on its first run.
+    from app.containers.utils.utils import ContainerUtils
+
+    return ContainerUtils()
+
+
 def extra_reason_writers() -> tuple[tuple[str, str, str, int], ...]:
     """Writers of a record's ``reason`` that this build has besides the shared ones listed in
     ``tests/unit/test_wait_reason_writers.py``: (file under ``app/``, form, value written, how many). None here."""

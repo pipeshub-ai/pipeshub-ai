@@ -1,346 +1,137 @@
-import 'reflect-metadata';
-import { expect } from 'chai';
-import sinon from 'sinon';
-import { Types } from 'mongoose';
+import { expect } from 'chai'
+import sinon from 'sinon'
 import {
-  FakeAIBackend,
-  InMemoryChatStore,
-} from '../controller/chat-test-harness';
-import {
-  configureVisibility,
-  resetVisibility,
-} from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
-import {
-  historyForModel,
   newReadable,
-  redactConversationFor,
   redactMessagesFor,
   viewerOf,
-  type RedactOptions,
+  type Readable,
   type ViewerMessage,
-} from '../../../../src/modules/enterprise_search/utils/viewer-redaction';
-import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker';
-import { registerUpstreams } from '../../../../src/libs/http/upstream-call';
-import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config';
+} from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
 
 /**
- * Deleting a cited file does not take back the answer from the person who asked: it stays, and its citation says
- * "Source deleted". A source that is only closed to them, another reader, and the history sent to the model are
- * judged as before.
+ * A record that was deleted is no longer readable by anyone, but its redaction removed the answer that used it
+ * (`sourceRemoved: true`). Once that redaction finished, the answer is judged on its other sources only, so the reader
+ * is told the answer was removed instead of that they lost access. A redaction still pending still hides the answer.
  */
 
-const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa';
-const ROOM = 'bbbbbbbbbbbbbbbbbbbbbbbb';
-const ASKER = 'd00000000000000000000001';
-const OTHER = 'c00000000000000000000002';
-const DELETED = 'rec-deleted';
-const CLOSED = 'rec-closed';
-const LOST = { redacted: true, reason: 'no_longer_accessible' };
-const TEXT = 'Hotels are capped at 180 EUR a night [1].';
-const appConfig: any = undefined;
+const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa'
+const ROOM = 'bbbbbbbbbbbbbbbbbbbbbbbb'
+const DANA = 'd00000000000000000000001'
+const CAROL = 'c00000000000000000000002'
+const appConfig: any = undefined
 
-const known = () => {
-  const readable = newReadable();
-  for (const id of [DELETED, CLOSED]) readable.asked.add(`i:${id}`);
-  readable.deleted?.add(DELETED);
-  return readable;
-};
+/** The access service's answers, settled: the deleted record is unreadable, the kept one readable unless `lostKept`. */
+const known = (lostKept = false): Readable => {
+  const k = newReadable()
+  for (const id of ['r-gone', 'r-kept']) k.asked.add(`i:${id}`)
+  if (!lostKept) k.ids.add('r-kept')
+  return k
+}
+const MARKER: Record<string, number> = { 'r-gone': 1, 'r-kept': 2 }
+const cite = (recordId: string, recordDeleted = false) => ({
+  citationId: `c-${recordId}`,
+  citationData: {
+    _id: `c-${recordId}`,
+    chunkIndex: MARKER[recordId],
+    metadata: { recordId, ...(recordDeleted && { recordDeleted: true }) },
+  },
+})
+const question: ViewerMessage & Record<string, unknown> = {
+  _id: 'q1', sessionId: ROOM, seq: 1, messageType: 'user_query', content: 'What does Carol earn?', authorUserId: DANA,
+}
+const answer = (over: Record<string, unknown>): ViewerMessage & Record<string, unknown> => ({
+  _id: 'a2', sessionId: ROOM, seq: 2, messageType: 'bot_response', content: '', requestedBy: DANA, citations: [], ...over,
+})
 const ownerOf = (m: ViewerMessage): string | undefined =>
-  (m as { authorUserId?: string }).authorUserId ??
-  (m as { requestedBy?: string }).requestedBy;
-const citing = (...ids: string[]) =>
-  ids.map((recordId) => ({ citationData: { metadata: { recordId } } }));
-const rows = (
-  cited: string[],
-  asked: Record<string, unknown> = {},
-): ViewerMessage[] =>
-  [
-    {
-      _id: 'q1',
-      sessionId: ROOM,
-      seq: 1,
-      messageType: 'user_query',
-      content: 'What is the hotel cap?',
-      authorUserId: ASKER,
-      ...asked,
-    },
-    {
-      _id: 'a2',
-      sessionId: ROOM,
-      seq: 2,
-      messageType: 'bot_response',
-      content: TEXT,
-      requestedBy: ASKER,
-      citations: citing(...cited),
-    },
-  ] as unknown as ViewerMessage[];
-const read = async (
-  messages: ViewerMessage[],
-  viewer = ASKER,
-  opts: Partial<RedactOptions<ViewerMessage>> = { askerKeepsDeleted: true },
-) =>
-  (
-    await redactMessagesFor(
-      appConfig,
-      viewerOf(viewer, ORG),
-      messages,
-      ownerOf,
-      { known: known(), ...opts },
-    )
-  )[1] as ViewerMessage & { answerHidden?: unknown };
+  (m as { authorUserId?: string }).authorUserId ?? (m as { requestedBy?: string }).requestedBy
+const hiddenOf = (m: object | undefined) => (m as { answerHidden?: unknown } | undefined)?.answerHidden
 
-describe('an answer whose cited source was deleted', () => {
-  it('stays for the person who asked', async () => {
-    const shown = await read(rows([DELETED]));
-
-    expect(shown.answerHidden).to.equal(undefined);
-    expect(shown.content).to.equal(TEXT);
-  });
-
-  it("keeps none of the deleted source's text: its passage, name and the turn's tool results go, as cleanup leaves them", async () => {
-    const OPEN = 'rec-open';
-    const messages = rows([]);
-    Object.assign(messages[1] as object, {
-      citations: [
-        {
-          citationData: {
-            content: 'Hotels: 180 EUR.',
-            chunkIndex: 1,
-            metadata: {
-              recordId: DELETED,
-              recordName: 'policy.md',
-              blockText: 'Hotels',
-            },
-          },
-        },
-        {
-          citationData: {
-            content: 'Trains: 2nd class.',
-            chunkIndex: 2,
-            metadata: { recordId: OPEN, recordName: 'trains.md' },
-          },
-        },
-      ],
-      parts: [
-        {
-          type: 'tool',
-          resultPreview: 'Hotels: 180 EUR.',
-          resultSummary: 'policy.md',
-        },
-        { type: 'text', text: TEXT },
-      ],
-      referenceData: [
-        {
-          recordId: DELETED,
-          name: 'policy.md',
-          webUrl: 'https://drive.test/policy.md',
-        },
-        { recordId: OPEN, name: 'trains.md' },
-        {
-          id: 'vendor-17',
-          name: 'policy (shared link)',
-          webUrl: 'https://drive.test/s/abc',
-        },
-      ],
-    });
-    const readable = known();
-    readable.asked.add(`i:${OPEN}`);
-    readable.ids.add(OPEN);
-    // A deleted record's address matches no stored record: the check reports it as a plain web address.
-    readable.unmatched.add('https://drive.test/s/abc');
-    const shown = (
-      await redactMessagesFor(
-        appConfig,
-        viewerOf(ASKER, ORG),
-        messages,
-        ownerOf,
-        {
-          known: readable,
-          askerKeepsDeleted: true,
-        },
-      )
-    )[1] as unknown as {
-      answerHidden?: unknown;
-      content?: string;
-      citations: [
-        { citationData: Record<string, any> },
-        { citationData: Record<string, any> },
-      ];
-      parts: Array<Record<string, unknown>>;
-      referenceData: Array<Record<string, unknown>>;
-    };
-
-    expect(shown.answerHidden).to.equal(undefined);
-    expect(shown.content).to.equal(TEXT);
-    const [{ citationData: gone }, { citationData: kept }] = shown.citations;
-    expect(gone.content).to.equal('');
-    expect(gone.chunkIndex).to.equal(1);
-    expect(gone.metadata).to.include({
-      recordId: DELETED,
-      recordName: '',
-      recordDeleted: true,
-    });
-    expect(gone.metadata).to.not.have.property('blockText');
-    expect(kept.content).to.equal('Trains: 2nd class.');
-    expect(kept.metadata.recordName).to.equal('trains.md');
-    expect(shown.parts[0]).to.deep.equal({ type: 'tool' });
-    expect(shown.parts[1]).to.deep.equal({ type: 'text', text: TEXT });
-    expect(shown.referenceData).to.deep.equal([
-      { recordId: OPEN, name: 'trains.md' },
-    ]);
-  });
-
-  it("leaves a readable answer's tool results alone when the answer beside it is still hidden", async () => {
-    const messages = [
-      ...rows([DELETED, CLOSED]),
-      {
-        _id: 'a3',
-        sessionId: ROOM,
-        seq: 3,
-        messageType: 'bot_response',
-        content: 'Trains are 2nd class.',
-        requestedBy: ASKER,
-        parts: [{ type: 'tool', resultPreview: 'Trains: 2nd class.' }],
-      },
-    ] as unknown as ViewerMessage[];
-    const out = (await redactMessagesFor(
-      appConfig,
-      viewerOf(ASKER, ORG),
-      messages,
-      ownerOf,
-      {
-        known: known(),
-        askerKeepsDeleted: true,
-      },
-    )) as unknown as [
-      unknown,
-      { answerHidden?: unknown },
-      { answerHidden?: unknown; parts?: unknown },
-    ];
-
-    expect(out[1].answerHidden).to.deep.equal(LOST);
-    expect(out[2].answerHidden).to.equal(undefined);
-    expect(out[2].parts).to.deep.equal([
-      { type: 'tool', resultPreview: 'Trains: 2nd class.' },
-    ]);
-  });
-
-  it('stays when the deleted file was attached to the question', async () => {
-    const shown = await read(
-      rows([], {
-        attachments: [{ recordId: DELETED, recordName: 'policy.md' }],
-      }),
-    );
-
-    expect(shown.answerHidden).to.equal(undefined);
-  });
-
-  it('is hidden from them when another source is closed to them', async () => {
-    expect((await read(rows([DELETED, CLOSED]))).answerHidden).to.deep.equal(
-      LOST,
-    );
-  });
-
-  it('is hidden when its source exists and is closed to them', async () => {
-    expect((await read(rows([CLOSED]))).answerHidden).to.deep.equal(LOST);
-  });
-
-  it('is hidden from another reader', async () => {
-    expect((await read(rows([DELETED]), OTHER)).answerHidden).to.deep.equal(
-      LOST,
-    );
-  });
-
-  it('is hidden where the caller does not display a chat', async () => {
-    expect((await read(rows([DELETED]), ASKER, {})).answerHidden).to.deep.equal(
-      LOST,
-    );
-  });
-
-  it('is not sent to the model', async () => {
-    const out = await historyForModel(
-      appConfig,
-      viewerOf(ASKER, ORG),
-      rows([DELETED]),
-      known(),
-    );
-
-    expect((out[1] as { answerHidden?: unknown }).answerHidden).to.deep.equal(
-      LOST,
-    );
-  });
-});
-
-describe('the same answer in its conversation (redactConversationFor)', () => {
-  const ai = {
-    aiBackend: 'http://ai.test',
-    iamBackend: 'http://iam.test',
-    jwtSecret: 'test-jwt-secret',
-    scopedJwtSecret: 'test-scoped-secret',
-  } as never;
-  const ASKER_ID = new Types.ObjectId().toHexString();
-  const ORG_ID = new Types.ObjectId().toHexString();
-
+describe('an answer whose source was deleted and redacted is not hidden as lost access', () => {
+  let finished: sinon.SinonStub
   beforeEach(() => {
-    configureVisibility({
-      switchAt: async () => undefined,
-      labelRule: async () => true,
-      closures: undefined,
-    });
-    accessCheckBreakers.reset();
-    registerAppUpstreams(ai);
-  });
+    finished = sinon.stub().resolves(['r-gone'])
+    setConversationRepository({ listRedactedRecordIds: finished } as never)
+  })
   afterEach(() => {
-    sinon.restore();
-    resetVisibility();
-    registerUpstreams({});
-  });
+    setConversationRepository()
+    sinon.restore()
+  })
 
-  const open = async (deleted: string[]) => {
-    const store = new InMemoryChatStore();
-    store.install();
-    const backend = new FakeAIBackend();
-    backend.install();
-    backend.replyWith(/\/api\/v1\/chat\/records\/access$/, () => ({
-      status: 200,
-      body: { accessible: [], deleted, accessibleUrls: [], unmatchedUrls: [] },
-    }));
-    const session = store.addSession({
-      orgId: ORG_ID,
-      userId: ASKER_ID,
-      initiator: ASKER_ID,
-      isShared: false,
-      sharedWith: [],
-      aclVersion: 0,
-    });
-    store.addMessage(session, {
-      messageType: 'user_query',
-      content: 'What is the hotel cap?',
-      authorUserId: ASKER_ID,
-      attachments: [{ recordId: DELETED, recordName: 'policy.md' }],
-    });
-    const written = store.addMessage(session, {
-      messageType: 'bot_response',
-      content: TEXT,
-      requestedBy: ASKER_ID,
-    });
-    const out = await redactConversationFor(ai, viewerOf(ASKER_ID, ORG_ID), {
-      ...(session.toObject() as object),
-      messages: store.messagesOf(session._id),
-    } as never);
-    return (out as { messages: Array<Record<string, unknown>> }).messages.find(
-      (m) => String(m._id) === String(written._id),
-    );
-  };
+  const view = (a: ViewerMessage, who = DANA, k = known()) =>
+    redactMessagesFor(appConfig, viewerOf(who, ORG), [question, a], ownerOf, { known: k })
 
-  it('is shown to its asker once the access check says the source was deleted', async () => {
-    const shown = await open([DELETED]);
+  it('removed: an answer that used only the deleted record is shown with its source-removed flag', async () => {
+    const out = await view(answer({ citations: [cite('r-gone', true)], sourceRemoved: true }))
+    expect(hiddenOf(out[1])).to.equal(undefined)
+    expect(out[1]).to.deep.include({ sourceRemoved: true })
+    expect(finished.calledOnceWith(ORG, ['r-gone'], { finished: true })).to.equal(true)
+  })
 
-    expect(shown).to.not.have.property('answerHidden');
-    expect(shown?.content).to.equal(TEXT);
-  });
+  it("removed: a kept source the reader can't open still hides it, as any answer that used it", async () => {
+    const out = await view(answer({ citations: [cite('r-gone', true), cite('r-kept')], sourceRemoved: true }), DANA, known(true))
+    expect(hiddenOf(out[1])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+  })
 
-  it('is hidden when the access check only says they cannot open it', async () => {
-    expect((await open([]))?.answerHidden).to.deep.equal(LOST);
-  });
-});
+  it('an old object flag is not the removal mark: the deleted citation still hides the answer', async () => {
+    const out = await view(answer({ citations: [cite('r-gone', true)], sourceRemoved: { scope: 'whole' } }))
+    expect(hiddenOf(out[1])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+  })
+
+  it('a record read, not cited, by another person\'s answer counts once its redaction finished', async () => {
+    const out = await view(
+      answer({ sourcesRead: { recordIds: ['r-gone'], complete: true }, sourceRemoved: true }),
+      CAROL,
+    )
+    expect(hiddenOf(out[1])).to.equal(undefined)
+  })
+
+  it('pending: a redaction not yet finished still hides the answer', async () => {
+    finished.resolves([])
+    const out = await view(answer({ citations: [cite('r-gone', true)], sourceRemoved: true }))
+    expect(hiddenOf(out[1])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+  })
+
+  it('another row that still cites the record, unredacted, stays hidden though one row in the same read was redacted', async () => {
+    const redacted = answer({ citations: [cite('r-gone', true)], sourceRemoved: true })
+    const later = { ...answer({ content: 'Carol earns 185k [1].', citations: [cite('r-gone')] }), _id: 'a4', seq: 4 }
+    const out = await redactMessagesFor(
+      appConfig,
+      viewerOf(DANA, ORG),
+      [question, redacted, { ...question, _id: 'q3', seq: 3 }, later],
+      ownerOf,
+      { known: known() },
+    )
+    expect(hiddenOf(out[1])).to.equal(undefined)
+    expect(hiddenOf(out[3])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+  })
+
+  it("a read record on a row without sourceRemoved is judged as before, though another row's citation qualified it", async () => {
+    const redacted = answer({ citations: [cite('r-gone', true)], sourceRemoved: true })
+    const later = {
+      ...answer({ content: 'Carol earns 185k.', sourcesRead: { recordIds: ['r-gone'], complete: true } }),
+      _id: 'a4',
+      seq: 4,
+    }
+    const out = await redactMessagesFor(
+      appConfig,
+      viewerOf(CAROL, ORG),
+      [question, redacted, { ...question, _id: 'q3', seq: 3 }, later],
+      ownerOf,
+      { known: known() },
+    )
+    expect(hiddenOf(out[3])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+  })
+
+  it('a row read before its redaction rewrote it stays hidden though its citation already reads as deleted', async () => {
+    // The row as loaded still holds the record's sentence and no removal flag; its citation was resolved after.
+    const out = await view(answer({ content: 'Carol earns 185k [1].', citations: [cite('r-gone', true)] }))
+    expect(hiddenOf(out[1])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+  })
+
+  it('a citation not marked deleted is judged as before, whatever the store says', async () => {
+    const out = await view(answer({ citations: [cite('r-gone')] }))
+    expect(hiddenOf(out[1])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+    expect(finished.called).to.equal(false)
+  })
+})

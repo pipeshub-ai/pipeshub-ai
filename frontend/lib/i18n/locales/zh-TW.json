@@ -486,7 +486,11 @@
     "clearFilters": "清除篩選",
     "gridView": "格狀檢視",
     "listView": "清單檢視",
-    "closeSearch": "關閉搜尋"
+    "closeSearch": "關閉搜尋",
+    "sourceRemoved": {
+      "label": "來源已刪除",
+      "hint": "由於其來源已被刪除，內容已移除。重新執行聊天即可重新產生。"
+    }
   },
   "notifications": {
     "title": "通知",
@@ -641,6 +645,8 @@
     "deleteCollectionBody": "'{{name}}' 及其中的所有內容將被永久刪除。它也會從所有使用它的代理中移除。此操作無法復原。",
     "deleteFolderBody": "'{{name}}' 及其中的所有內容將從此集合中刪除。",
     "deleteFileBody": "'{{name}}' 將從此集合中刪除。",
+    "deleteAnswersNote": "使用了它的回答將被移除。您可以重新提出這些問題。",
+    "deleteAnswersNoteBulk": "使用了這些項目的回答將被移除。您可以重新提出這些問題。",
     "typedConfirmMismatch": "不相符。請依顯示的內容準確輸入。",
     "deleteCollectionTitle": "刪除集合？",
     "deleteFolderTitle": "刪除資料夾？",
@@ -1763,6 +1769,7 @@
     },
     "voiceSttNotConfigured": "請在「AI 模型」設定中設定語音轉文字（STT）模型，以啟用語音輸入。",
     "voiceSttLoading": "正在檢查語音功能…",
+    "voiceSttCheckFailed": "目前無法檢查語音輸入。請稍後再試。",
     "expandComposer": "展開輸入框",
     "stopGenerating": "停止產生",
     "backToChat": "返回對話",
@@ -2148,6 +2155,7 @@
     },
     "citationPopover": {
       "page": "第 {{page}} 頁",
+      "slide": "投影片 {{page}}",
       "paragraph": "第 {{paragraph}} 段"
     },
     "searchDegraded": "結果可能不完整。",
@@ -2265,6 +2273,9 @@
       "retry": "重試"
     },
     "responseTabs": "回答檢視",
+    "sourceRemoved": {
+      "notice": "此回答已被移除，因為它使用的檔案已被刪除。"
+    },
     "notFound": {
       "title": "在您的知識庫中找不到關於「{{subject}}」的任何內容。",
       "nothing": "此回答並非根據您關於該主題的任何文件。",
@@ -7069,6 +7080,7 @@
     "fileInformation": "檔案資訊",
     "citationLabel": "引用 {{index}}",
     "page": "第 {{number}} 頁",
+    "slide": "投影片 {{number}}",
     "paragraph": "第 {{number}} 段",
     "showMore": "顯示更多",
     "showLess": "顯示較少",
