@@ -524,7 +524,11 @@
     "loadingList": "正在載入通知…",
     "emptyBody": "你的聊天的分享、提及和變更會顯示在這裡。",
     "showMore": "顯示更多",
-    "showLess": "收起"
+    "showLess": "收起",
+    "projectAdded": {
+      "title": "{{name}} 已將你加入專案 {{project}}",
+      "body": "你現在可以開啟其中的聊天和檔案。"
+    }
   },
   "action": {
     "find": "尋找",
@@ -1503,10 +1507,11 @@
       "deleteProject": "刪除專案",
       "shareProject": "分享專案",
       "backToProjects": "所有專案",
+      "unavailable": "你無法存取此專案",
+      "unavailableBody": "它可能已被刪除，或你沒有存取權限。",
       "backToProject": "返回專案",
       "newChatInProject": "新對話",
       "recentChats": "最近對話",
-      "noChats": "此專案中尚無對話",
       "startChatInProject": "在此專案中開始對話",
       "createDialog": {
         "title": "新建專案",
@@ -1689,7 +1694,8 @@
       "archiveSuccess": "專案已封存",
       "archivedNoNewChats": "此專案已封存，無法在其中開始新對話。",
       "archivedBanner": "此專案已封存。取消封存後即可開始新對話。",
-      "archivedBannerMember": "此專案已封存，無法開始新對話。請擁有者取消封存。"
+      "archivedBannerMember": "此專案已封存，無法開始新對話。請擁有者取消封存。",
+      "newOnlyYouChat": "僅您自己可見的新對話"
     },
     "demoHide": "隱藏示範資料",
     "scrollAttachmentsLeft": "向左捲動附件",
@@ -2051,7 +2057,11 @@
       "noMatches": "無相符項目",
       "keysHint": "↑ ↓ 移動 · Enter 選取 · → 開啟來源 · Esc 關閉",
       "keysHintTick": "↑ ↓ 移動 · Enter 選取 · Alt+Enter 勾選 · → 開啟來源 · Esc 關閉",
-      "tooManySources": "一則訊息最多可指定 {{max}} 個來源。請移除一些後再傳送。"
+      "tooManySources": "一則訊息最多可指定 {{max}} 個來源。請移除一些後再傳送。",
+      "projectFiles": "專案檔案",
+      "notInProject": "不在此專案中，因此不會傳送：{{names}}",
+      "projectSourcesFailed": "部分專案來源無法載入。",
+      "someSourcesNotSearched": "部分來源未被搜尋。開啟某個來源即可在其中搜尋。"
     },
     "answerFailedTitle": "此回答失敗",
     "answerFailedRetry": "重試",

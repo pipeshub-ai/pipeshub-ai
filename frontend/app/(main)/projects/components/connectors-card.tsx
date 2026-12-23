@@ -52,6 +52,23 @@ export function connectorRowDisplay(item: Pick<KnowledgeBaseForChat, 'name' | 'c
 
 const BELOW_APPS = { recordGroups: 'recordGroup', records: 'folder' } as const;
 
+/**
+ * The name a saved source shows here. The server sends a name only for a source the person can open; one it says
+ * they can't open is listed (so an editor can still remove it) under the shared label, and one it could not check
+ * shows as loading, as in the composer: never an id or a blank.
+ */
+function useShownName(): (saved: AppliedFilterNode | undefined) => string {
+  const { t } = useTranslation();
+  return useCallback(
+    (saved) =>
+      saved?.name ||
+      (saved?.unavailable
+        ? t('chat.sourceUnavailable', { defaultValue: "A source you can't open" })
+        : t('chat.sourceLoading', { defaultValue: 'Loading…' })),
+    [t],
+  );
+}
+
 interface ConnectorsCardProps {
   knowledgeScope: ProjectKnowledgeScope | undefined;
   appliedFilters: AppliedFilters | undefined;
@@ -118,6 +135,7 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
   }, []);
 
   const metaCache = useChatStore((s) => s.collectionMetaCache);
+  const shownName = useShownName();
   const catalogById = useMemo(() => new Map(connectors.map((c) => [c.id, c])), [connectors]);
 
   // Collections are not picked here; the project's own are kept as they are.
@@ -157,12 +175,23 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
           .filter(({ saved }) => saved?.connector !== 'KB')
           .map(({ id, saved }) => ({
             id,
-            name: saved?.name ?? id,
+            name: saved?.name ?? '',
+            label: shownName(saved),
             nodeType: saved?.nodeType || BELOW_APPS[key],
             connector: saved?.connector ?? '',
           })),
       ),
-    [knowledgeScope, appliedFilters, metaCache],
+    [knowledgeScope, appliedFilters, metaCache, shownName],
+  );
+
+  /** The project's own connectors the person can't open: not in their list, so listed here to be seen and removed. */
+  const closedRoots = useMemo(
+    () =>
+      (knowledgeScope?.apps ?? [])
+        .map((id) => appliedFilters?.apps?.find((node) => node.id === id))
+        .filter((node): node is AppliedFilterNode => Boolean(node?.unavailable) && !catalogById.has(node!.id))
+        .map((node) => ({ id: node.id, name: node.name, label: shownName(node), nodeType: node.nodeType || 'app', connector: node.connector || '' })),
+    [knowledgeScope, appliedFilters, catalogById, shownName],
   );
 
   const persist = useCallback(
@@ -241,7 +270,7 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
       </Text>
     );
   }
-  if (connectors.length === 0 && savedNodes.length === 0) {
+  if (connectors.length === 0 && savedNodes.length === 0 && closedRoots.length === 0) {
     return (
       <Text size="2" style={{ color: 'var(--slate-11)' }}>
         {t('chat.projects.workspace.noConnectorsAvailable', {
@@ -270,6 +299,15 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
           paddingBottom: 'var(--space-1)',
         }}
       >
+        {closedRoots.map((node) => (
+          <KnowledgeTreeRoot
+            key={node.id}
+            node={{ ...node, hasChildren: false, ancestorIds: [] }}
+            filters={selection}
+            onSelectionChange={persist}
+            readOnly={!canEdit}
+          />
+        ))}
         {savedNodes.map((node) => (
           <KnowledgeTreeRoot
             key={node.id}
