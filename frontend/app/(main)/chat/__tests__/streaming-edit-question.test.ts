@@ -953,7 +953,8 @@ describe("regenerating in a plain chat whose source the person can't open any mo
     });
     fetchMock.mockResolvedValueOnce(sseResponse([frame('RUN_FINISHED', { result: {} })]));
     await streamRegenerateForSlot(newSlot(), 'a1', MODEL, { apps: ['lost'], kb: [] });
-    expect(sentBody()).toMatchObject({ filters: { apps: [], kb: [] }, agentCapabilities: { internalSearch: false } });
+    expect(sentBody()).toMatchObject({ agentCapabilities: { internalSearch: false } });
+    expect(sentBody()).not.toHaveProperty('filters');
   });
 
   it.each([
@@ -976,7 +977,8 @@ describe("regenerating in a plain chat whose source the person can't open any mo
 
     expect(models).toHaveBeenCalled();
     // No source is left, so with internal search on it would look in everything.
-    expect(sentBody()).toMatchObject({ filters: { apps: [], kb: [] }, agentCapabilities: { internalSearch: false } });
+    expect(sentBody()).toMatchObject({ agentCapabilities: { internalSearch: false } });
+    expect(sentBody()).not.toHaveProperty('filters');
   });
 
   it('sends nothing when no other is left, and gives an edit back to the box', async () => {
