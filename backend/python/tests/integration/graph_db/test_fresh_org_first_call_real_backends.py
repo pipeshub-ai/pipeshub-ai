@@ -20,6 +20,7 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from tests.integration.graph_db.fresh_org_support import (
+    GIVEN_BACK,
     a_collection_given_back_leaves_the_heir_what_they_had,
     a_failed_default_write_is_made_by_the_redelivery,
     a_first_request_after_add_and_delete_writes_nothing,
@@ -109,5 +110,6 @@ async def test_a_removed_owners_team_gets_the_heir_until_a_restore(graph: tuple[
 
 
 @pytest.mark.parametrize("role_before", [None, "READER", "WRITER"])
-async def test_a_collection_given_back_leaves_the_heir_what_they_had(graph: tuple[Any, str], role_before: str | None) -> None:
-    await a_collection_given_back_leaves_the_heir_what_they_had(*graph, role_before)
+@pytest.mark.parametrize("kind", GIVEN_BACK)
+async def test_a_collection_given_back_leaves_the_heir_what_they_had(graph: tuple[Any, str], kind: str, role_before: str | None) -> None:
+    await a_collection_given_back_leaves_the_heir_what_they_had(*graph, kind, role_before)

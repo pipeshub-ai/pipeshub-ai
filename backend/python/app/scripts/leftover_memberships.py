@@ -1,19 +1,22 @@
-"""Operator command: find, and with ``--apply`` remove, collection memberships that no access of the person explains.
+"""Operator command: find, and with ``--apply`` remove, collection memberships that are not the person's own.
 
-    python -m app.scripts.leftover_memberships --org ORG [--apply] [--limit N] [--after COLLECTION]
+    python -m app.scripts.leftover_memberships --org ORG [--projects FILE] [--apply] [--limit N] [--after COLLECTION]
 
-A membership (``userAppRelation``) of a collection is given to its owner only: sharing writes a permission instead. A
-collection that was passed to another person and later given back can still carry that person's membership. This lists
-the memberships of one organization's collections whose holder has nothing else there, and removes them only with
-``--apply``; each is checked again inside the transaction that removes it.
+A membership (``userAppRelation``) opens a whole collection, and only its owner is given one: sharing writes a
+permission, which opens it by itself. A collection that was passed to another person can still carry a membership of
+someone who no longer owns it. This removes those of one organization, also beside a permission; it never touches the
+permission. A membership stays when its holder created the collection (one of a project: and still has a permission on
+it) or when it is an outside collaborator's or came from a source system. Where that cannot be told, it stays and is
+listed under ``unclear``: no creator, or one who is not found; a holder who is not found; a holder without a role whom
+something else, such as a group's or the organization's permission, or a grant on a file, still lets in.
 
-A membership is kept when its holder created the collection, has a permission on it (their own, or of a team, group,
-role or the organization), belongs to a team that is a member, or holds a grant on something in it; when the collection
-has an access limit or no known creator; when the membership is an outside collaborator's or came from a source system;
-and when the holder is not a known user of the organization.
+``--projects`` takes the file that ``node dist/scripts/project-collections.js ORG FILE`` writes, and first gives each
+project's collection to the project's owner (write the file just before; what changed since is only listed): a person who only created it, or holds it as owner, keeps the role the
+project gives them as a member, or none. Without it the collections of projects keep their creator.
 
-Nothing starts this command by itself. A run stops after ``--limit`` memberships; go on with the printed ``after``.
-Output is one JSON object with ids and counts. Exit code 2 when it failed.
+Each change is checked again inside the transaction that writes it, so a run can be repeated. Nothing starts this
+command by itself. A run stops after ``--limit`` changes; go on with the printed ``after``. Output is one JSON object
+with ids and counts. Exit code 2 when it failed.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import asyncio
 import json
 import sys
 from collections import Counter
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, Connectors
@@ -32,7 +36,8 @@ from app.services.cache.invalidation_hooks import (
     notify_principals_changed,
 )
 from app.services.graph_db.conditions import EdgeSpec
-from app.services.principal_lifecycle.user_handover import has_permission_beside
+from app.services.principal_lifecycle.user_handover import give_back_item
+from app.services.principal_lifecycle.user_transfer import from_elsewhere
 
 if TYPE_CHECKING:
     import logging
@@ -44,6 +49,9 @@ EXIT_FAILED = 2
 PAGE_SIZE = 200
 _APPS = CollectionNames.APPS.value
 _USERS = CollectionNames.USERS.value
+_TEAMS = CollectionNames.TEAMS.value
+_ORGS = CollectionNames.ORGS.value
+_PERMISSION = CollectionNames.PERMISSION.value
 _KB = Connectors.KNOWLEDGE_BASE.value
 _MEMBERSHIP = CollectionNames.USER_APP_RELATION.value
 
@@ -52,47 +60,137 @@ def _key(doc: dict[str, Any]) -> str:
     return str(doc.get("id") or doc.get("_key") or "")
 
 
+class ProjectsFileError(ValueError):
+    """The file of ``--projects`` is not what the other command writes for this organization."""
+
+
+async def _user_of(graph: IGraphDBProvider, org_id: str, user_id: str | None) -> dict[str, Any] | None:
+    # Asked for by organization: a user of another one is not found.
+    return await graph.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id) if user_id else None
+
+
+async def _user_at(graph: IGraphDBProvider, org_id: str, user_key: str) -> dict[str, Any] | None:
+    user_id = (await graph.get_document(user_key, _USERS, raise_on_error=True) or {}).get("userId")
+    user = await _user_of(graph, org_id, user_id)
+    return user if user and _key(user) == user_key else None
+
+
+async def _something_else_lets_in(graph: IGraphDBProvider, user_key: str, kb_id: str, transaction: str | None) -> bool:
+    """Whether a permission or membership of a team, group, role or the organization, or a grant on something in the
+    collection, stands beside the person's membership."""
+    for edges in (_PERMISSION, _MEMBERSHIP):
+        for edge in await graph.get_edges_to_node(f"{_APPS}/{kb_id}", edges, transaction, raise_on_error=True):
+            holder = edge.get("_from") or f"{edge.get('from_collection')}/{edge.get('from_id')}"
+            collection, _, key = holder.partition("/")
+            if collection == _USERS:
+                if edges == _PERMISSION and key == user_key:
+                    return True
+            elif collection == _ORGS or await graph.get_edge(
+                user_key, _USERS, key, collection, _PERMISSION, transaction, raise_on_error=True,
+            ):
+                return True
+    return bool(await graph.external_memberships_kept([(_USERS, user_key, kb_id)], transaction))
+
+
+# Kept, and named in the output for a person to look at.
+UNCLEAR = frozenset({"no_creator", "creator_not_found", "holder_not_found", "something_else_lets_in"})
+
+
 async def kept_because(
     graph: IGraphDBProvider, org_id: str, kb: dict[str, Any], user_key: str, transaction: str | None = None,
 ) -> str | None:
-    """Why the person's membership of the organization's collection stays; None: nothing explains it."""
-    kb_id = _key(kb)
-    if not kb.get("createdBy"):
-        return "no_known_creator"
-    if kb.get("accessLimit") is not None:
-        return "access_limit"
-    user_id = (await graph.get_document(user_key, _USERS, transaction, raise_on_error=True) or {}).get("userId")
-    # Asked for by organization: a user of another one is not found.
-    user = await graph.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id) if user_id else None
-    if not user or _key(user) != user_key:
-        return "not_a_known_user_of_the_organization"
-    if kb["createdBy"] in (user_key, user_id):
-        return "creator"
+    """Why the person's membership of the organization's collection stays; None: it goes."""
+    kb_id, creator = _key(kb), kb.get("createdBy")
     edge = await graph.get_edge(user_key, _USERS, kb_id, _APPS, _MEMBERSHIP, transaction, raise_on_error=True)
     if not edge:
         return "already_gone"
-    if edge.get("isExternalUser") is True:
-        return "outside_collaborator"
-    if edge.get("sourceUserId"):
-        return "from_a_source_system"
-    if await has_permission_beside(graph, user_key, kb_id, transaction):
-        return "permission"
-    if await graph.external_memberships_kept([(_USERS, user_key, kb_id)], transaction):
-        return "grant_inside"
+    if from_elsewhere(edge):
+        return "from_elsewhere"
+    if not creator:
+        return "no_creator"
+    user = await _user_at(graph, org_id, user_key)
+    if not user:
+        return "holder_not_found"
+    role = await graph.get_user_kb_permission(kb_id, user_key, transaction, org_id=org_id)
+    if creator in (user_key, user.get("userId")):
+        if role or not kb.get("isHidden"):
+            return "creator"
+    elif not await _user_of(graph, org_id, creator) and not await _user_at(graph, org_id, creator):
+        return "creator_not_found"
+    if not role and await _something_else_lets_in(graph, user_key, kb_id, transaction):
+        return "something_else_lets_in"
     return None
+
+
+def read_projects(org_id: str, raw: str) -> dict[str, dict[str, Any]]:
+    """The projects of the file by the id of their collection, each with the time the file was written ("at")."""
+    try:
+        data = json.loads(raw)
+        at = int(data["at"])
+        projects = {
+            str(p["collection"]): {"owner": str(p["owner"]), "members": list(p["members"]), "at": at} for p in data["projects"]
+        }
+        if data["org"] == org_id:
+            return projects
+    except (ValueError, KeyError, TypeError) as e:
+        raise ProjectsFileError("not a file of project-collections") from e
+    raise ProjectsFileError("the file is of another organization")
+
+
+async def _owners_beside(
+    graph: IGraphDBProvider, org_id: str, kb: dict[str, Any], owner_key: str,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Who holds the project's collection as its creator or an owner and is not the project's owner; and why that is
+    unclear, if it is."""
+    holders: dict[str, dict[str, Any]] = {}
+    creator = kb.get("createdBy")
+    if creator:
+        found = await _user_of(graph, org_id, creator) or await _user_at(graph, org_id, creator)
+        if not found:
+            return [], "creator_not_found"
+        holders[_key(found)] = found
+    for edge in await graph.get_edges_to_node(f"{_APPS}/{_key(kb)}", _PERMISSION, raise_on_error=True):
+        holder = edge.get("_from") or f"{edge.get('from_collection')}/{edge.get('from_id')}"
+        collection, _, key = holder.partition("/")
+        if collection == _USERS and edge.get("role") == "OWNER" and key not in holders:
+            user = await _user_at(graph, org_id, key)
+            if not user:
+                return [], "holder_not_found"
+            holders[key] = user
+    holders.pop(owner_key, None)
+    return list(holders.values()), None
+
+
+async def _member_role(graph: IGraphDBProvider, members: list[dict[str, Any]], user: dict[str, Any]) -> tuple[str | None, bool]:
+    """The role the project gives the person themselves; and whether they may edit through a team, which the collection
+    cannot tell from an ownership left over."""
+    for m in members:
+        if m.get("type") == "user" and m.get("id") == user.get("userId"):
+            return ("WRITER" if m.get("role") == "editor" else "READER"), False
+    for m in members:
+        if m.get("type") == "team" and m.get("role") == "editor" and await graph.get_edge(
+            _key(user), _USERS, str(m.get("id")), _TEAMS, _PERMISSION, raise_on_error=True,
+        ):
+            return None, True
+    return None, False
 
 
 async def remove_leftover_memberships(
     graph: IGraphDBProvider, org_id: str, *, apply: bool = False, limit: int = 100, after: str | None = None,
+    projects: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """The organization's unexplained memberships, removed when ``apply``; stops once it found ``limit``."""
+    """The organization's memberships that are not the holder's own, removed when ``apply``; stops once it found
+    ``limit``. With ``projects`` (:func:`read_projects`) each project's collection first goes to the project's owner."""
     found: list[dict[str, str]] = []
+    unclear: list[dict[str, str]] = []
+    handed: list[dict[str, str]] = []
     kept: Counter[str] = Counter()
     removed = 0
 
     def report(*, finished: bool) -> dict[str, Any]:
         return {
-            "org": org_id, "applied": apply, "found": found, "removed": removed, "kept": dict(kept), "after": after,
+            "org": org_id, "applied": apply, "found": found, "removed": removed, "kept": dict(kept), "unclear": unclear,
+            "projects_checked": projects is not None, "given_to_project_owner": handed, "after": after,
             "finished": finished,
         }
 
@@ -101,7 +199,7 @@ async def remove_leftover_memberships(
 
         async def write(tx_store: Any) -> str | None:  # noqa: ANN401
             # Locks the organization's collection as it was listed, so its creator cannot change before this commits.
-            listed = {"orgId": org_id, "type": _KB, "createdBy": kb.get("createdBy"), "accessLimit": kb.get("accessLimit")}
+            listed = {"orgId": org_id, "type": _KB, "createdBy": kb.get("createdBy"), "isHidden": kb.get("isHidden")}
             if not await tx_store.lock_app_if_unchanged(kb_id, listed):
                 return "changed_meanwhile"
             reason = await kept_because(graph, org_id, kb, user_key, tx_store.txn)
@@ -118,12 +216,48 @@ async def remove_leftover_memberships(
             await notify_principals_changed(org_id, user_ids=[u for u in [user.get("userId")] if u])
         return reason
 
+    async def give_to_project_owner(kb: dict[str, Any], project: dict[str, Any]) -> dict[str, Any]:
+        """The collection as it is afterwards."""
+        kb_id = _key(kb)
+        owner = await _user_of(graph, org_id, project["owner"])
+        if not owner or owner.get("isActive") is False:
+            unclear.append({"collection": kb_id, "user": project["owner"], "why": "project_owner_not_found"})
+            return kb
+        others, why = await _owners_beside(graph, org_id, kb, _key(owner))
+        if why:
+            unclear.append({"collection": kb_id, "user": str(kb.get("createdBy")), "why": why})
+        elif others and int(kb.get("updatedAtTimestamp") or 0) >= project["at"]:
+            # It may have gone to another person since, and its project with it: ask again with a new file.
+            unclear.append({"collection": kb_id, "user": str(kb.get("createdBy")), "why": "changed_since_the_file"})
+            return kb
+        for other in others:
+            role, by_team = await _member_role(graph, project["members"], other)
+            if by_team:
+                unclear.append({"collection": kb_id, "user": _key(other), "why": "may_edit_through_a_team"})
+                continue
+            created = kb.get("createdBy") in (_key(other), other.get("userId"))
+            if apply:
+                try:
+                    kb = {**kb, **await give_back_item(
+                        graph, _key(owner), _key(other), kb,
+                        {"c": _APPS, "id": kb_id, "heirRole": role, "set": {"createdBy": project["owner"]} if created else {}},
+                    )}
+                finally:
+                    await notify_kb_records_changed(kb_id, org_id)
+                    await notify_principals_changed(org_id, user_ids=[u for u in (project["owner"], other.get("userId")) if u])
+            handed.append({"collection": kb_id, "from": _key(other), "to": _key(owner)})
+        return kb
+
     kbs = {_key(kb): kb for kb in await graph.get_nodes_by_filters(_APPS, {"orgId": org_id, "type": _KB}, raise_on_error=True)}
     keys = sorted(k for k in kbs if k and (after is None or k > after))
     for start in range(0, len(keys), PAGE_SIZE):
         page = keys[start:start + PAGE_SIZE]
         members = await graph.edge_neighbors(_APPS, page, match=EdgeSpec(_MEMBERSHIP, "in", _USERS))
         for kb_id in page:
+            if len(found) + len(handed) >= limit:
+                return report(finished=False)
+            if projects and kb_id in projects and kbs[kb_id].get("isHidden") is True:
+                kbs[kb_id] = await give_to_project_owner(kbs[kb_id], projects[kb_id])
             for holder in sorted(set(members.get(kb_id, []))):
                 user_key = holder.partition("/")[2]
                 reason = await kept_because(graph, org_id, kbs[kb_id], user_key)
@@ -136,6 +270,8 @@ async def remove_leftover_memberships(
                     found.append({"collection": kb_id, "user": user_key})
                 else:
                     kept[reason] += 1
+                    if reason in UNCLEAR:
+                        unclear.append({"collection": kb_id, "user": user_key, "why": reason})
             after = kb_id
     return report(finished=True)
 
@@ -150,9 +286,10 @@ def _positive(raw: str) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.scripts.leftover_memberships",
-        description="Find collection memberships that no access of the person explains; dry run unless --apply.",
+        description="Find collection memberships that are not the person's own; dry run unless --apply.",
     )
     parser.add_argument("--org", required=True, help="the one organization to check")
+    parser.add_argument("--projects", type=Path, default=None, help="the file project-collections.js wrote for this organization")
     parser.add_argument("--apply", action="store_true", help="remove them (default: dry run)")
     parser.add_argument("--limit", type=_positive, default=100, help="stop after this many memberships")
     parser.add_argument("--after", default=None, help="go on after this collection, the 'after' of an earlier run")
@@ -179,6 +316,11 @@ async def _clear_caches_of_other_services(
 
 async def _main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
+    try:
+        projects = read_projects(args.org, args.projects.read_text(encoding="utf-8")) if args.projects else None
+    except (OSError, ProjectsFileError) as exc:
+        sys.stderr.write(json.dumps({"error": str(exc)}) + "\n")
+        return EXIT_FAILED
     from app.containers.indexing import IndexingAppContainer
     from app.core.org_context import for_org
 
@@ -189,7 +331,9 @@ async def _main(argv: list[str]) -> int:
         with for_org(args.org, job="leftover_memberships"):
             if args.apply:
                 await _clear_caches_of_other_services(graph, container.config_service(), logger)
-            result = await remove_leftover_memberships(graph, args.org, apply=args.apply, limit=args.limit, after=args.after)
+            result = await remove_leftover_memberships(
+                graph, args.org, apply=args.apply, limit=args.limit, after=args.after, projects=projects,
+            )
         sys.stdout.write(json.dumps(result) + "\n")
         return 0
     except Exception as exc:

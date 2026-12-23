@@ -1,15 +1,20 @@
-"""The operator command that removes collection memberships nothing explains: every normal access keeps its membership,
-it changes nothing without ``--apply``, stays inside its organization and limit, and nothing starts it by itself."""
+"""The operator command that removes collection memberships that are not the holder's own: no normal access is lost, it changes nothing without ``--apply``, stays inside its organization and limit, and nothing starts it by itself."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
 from app.scripts import leftover_memberships
-from app.scripts.leftover_memberships import build_parser, remove_leftover_memberships
+from app.scripts.leftover_memberships import (
+    ProjectsFileError,
+    build_parser,
+    read_projects,
+    remove_leftover_memberships,
+)
 from tests.unit.services.principal_lifecycle.support import FakeGraph
 
 if TYPE_CHECKING:
@@ -50,39 +55,178 @@ def _record_grant(g: FakeGraph) -> None:
     g.link("permission", "users", "hk", "records", "r1", type="USER", role="READER")
 
 
-NORMAL: dict[str, tuple[str, Callable[[FakeGraph], object]]] = {
-    "created it": ("creator", lambda g: g.docs["apps"]["kb-1"].update(createdBy="admin1")),
-    "created it, stored by graph key": ("creator", lambda g: g.docs["apps"]["kb-1"].update(createdBy="hk")),
-    **{f"own {role}": ("permission", lambda g, role=role: g.link("permission", "users", "hk", "apps", "kb-1", role=role))
-       for role in ("OWNER", "ORGANIZER", "WRITER", "COMMENTER", "READER")},
-    "team": ("permission", lambda g: _in_group(g, "teams", ("apps", "kb-1"))),
-    "group": ("permission", lambda g: _in_group(g, "groups", ("apps", "kb-1"))),
-    "role": ("permission", lambda g: _in_group(g, "roles", ("apps", "kb-1"))),
-    "organization": ("permission", lambda g: g.link("permission", "organizations", ORG, "apps", "kb-1", role="READER")),
-    "team with a membership": ("permission", _team_member),
-    "access limit": ("access_limit", lambda g: g.docs["apps"]["kb-1"].update(accessLimit="team")),
-    "outside collaborator": ("outside_collaborator", lambda g: g.link("userAppRelation", "users", "hk", "apps", "kb-1", isExternalUser=True)),
-    "source system": ("from_a_source_system", lambda g: g.link("userAppRelation", "users", "hk", "apps", "kb-1", sourceUserId="s1")),
-    "grant on a file": ("grant_inside", _record_grant),
-    "no known creator": ("no_known_creator", lambda g: g.docs["apps"]["kb-1"].pop("createdBy")),
-    "user of another organization": ("not_a_known_user_of_the_organization", lambda g: g.docs["users"]["hk"].update(orgId="org-2")),
-    "unknown user": ("not_a_known_user_of_the_organization", lambda g: g.docs["users"].pop("hk")),
+def _created_by(g: FakeGraph, creator: str, **fields: object) -> None:
+    g.docs["apps"]["kb-1"].update(createdBy=creator, **fields)
+    del g.edges[("userAppRelation", "users", "uk", "apps", "kb-1")]
+
+
+def _hidden(g: FakeGraph) -> None:
+    """A project's collection its creator still has a role on."""
+    _created_by(g, "admin1", isHidden=True)
+    g.link("permission", "users", "hk", "apps", "kb-1", role="WRITER")
+
+
+STAYS: dict[str, tuple[str, Callable[[FakeGraph], object]]] = {
+    "created it": ("creator", lambda g: _created_by(g, "admin1")),
+    "created it, stored by graph key": ("creator", lambda g: _created_by(g, "hk")),
+    "created a project's, with a role": ("creator", _hidden),
+    "outside collaborator": ("from_elsewhere", lambda g: g.link("userAppRelation", "users", "hk", "apps", "kb-1", isExternalUser=True)),
+    "source system": ("from_elsewhere", lambda g: g.link("userAppRelation", "users", "hk", "apps", "kb-1", sourceUserId="s1")),
+}
+UNCLEAR: dict[str, tuple[str, Callable[[FakeGraph], object]]] = {
+    "group": ("something_else_lets_in", lambda g: _in_group(g, "groups", ("apps", "kb-1"))),
+    "role": ("something_else_lets_in", lambda g: _in_group(g, "roles", ("apps", "kb-1"))),
+    "organization": ("something_else_lets_in", lambda g: g.link("permission", "organizations", ORG, "apps", "kb-1", role="READER")),
+    "team with a membership": ("something_else_lets_in", _team_member),
+    "grant on a file": ("something_else_lets_in", _record_grant),
+    "no creator": ("no_creator", lambda g: g.docs["apps"]["kb-1"].pop("createdBy")),
+    # An old collection whose owner has a new account id, and no OWNER permission: the membership is all they have.
+    "creator not found": ("creator_not_found", lambda g: (
+        g.docs["apps"]["kb-1"].update(createdBy="gone"), g.edges.pop(("permission", "users", "uk", "apps", "kb-1")),
+    )),
+    "creator of another organization": ("creator_not_found", lambda g: g.docs["users"]["uk"].update(orgId="org-2")),
+    "user of another organization": ("holder_not_found", lambda g: g.docs["users"]["hk"].update(orgId="org-2")),
+    "unknown user": ("holder_not_found", lambda g: g.docs["users"].pop("hk")),
 }
 
 
-@pytest.mark.parametrize("kind", NORMAL)
-async def test_a_membership_with_normal_access_beside_it_is_never_removed(kind: str) -> None:
+@pytest.mark.parametrize("kind", [*STAYS, *UNCLEAR])
+async def test_a_membership_that_is_the_holders_own_or_unclear_is_never_removed(kind: str) -> None:
     g = _world()
-    reason, give = NORMAL[kind]
+    reason, give = {**STAYS, **UNCLEAR}[kind]
     give(g)
     before = dict(g.edges)
     result = await remove_leftover_memberships(g, ORG, apply=True)  # type: ignore[arg-type]
     assert (result["found"], result["removed"]) == ([], 0)
     assert result["kept"][reason] >= 1
+    assert ({"collection": "kb-1", "user": "hk", "why": reason} in result["unclear"]) is (kind in UNCLEAR)
     assert g.edges == before
 
 
-async def test_only_apply_removes_and_only_the_unexplained_membership() -> None:
+@pytest.mark.parametrize("beside", ["OWNER", "WRITER", "COMMENTER", "READER", "team"])
+async def test_a_membership_beside_a_permission_goes_and_the_permission_stays(beside: str) -> None:
+    g = _world()
+    if beside == "team":
+        _in_group(g, "teams", ("apps", "kb-1"))
+    else:
+        g.link("permission", "users", "hk", "apps", "kb-1", role=beside)
+    before = set(g.edges)
+    result = await remove_leftover_memberships(g, ORG, apply=True)  # type: ignore[arg-type]
+    assert result["removed"] == 1
+    assert before - set(g.edges) == {("userAppRelation", "users", "hk", "apps", "kb-1")}
+
+
+async def test_a_restored_person_is_no_member_of_what_the_heir_kept() -> None:
+    """The heir had renamed the collection, so it stayed theirs when the person came back."""
+    g = _world()
+    g.docs["apps"]["kb-1"].update(createdBy="admin1", name="Mine now")
+    del g.edges[("permission", "users", "uk", "apps", "kb-1")]
+    g.link("permission", "users", "hk", "apps", "kb-1", role="OWNER")
+    result = await remove_leftover_memberships(g, ORG, apply=True)  # type: ignore[arg-type]
+    assert result["found"] == [{"collection": "kb-1", "user": "uk"}]
+    assert not _is_member(g, "uk") and _is_member(g, "hk")
+
+
+async def test_the_creator_of_a_projects_collection_without_a_role_is_no_member() -> None:
+    g = _world()
+    g.docs["apps"]["kb-1"].update(isHidden=True, createdBy="admin1")
+    await remove_leftover_memberships(g, ORG, apply=True)  # type: ignore[arg-type]
+    assert not _is_member(g)
+
+
+def _project_world(creator: str = "admin1") -> FakeGraph:
+    """``kb-1`` holds the files of a project ``u1`` owns again; ``hk`` got it as the project's owner in between."""
+    g = _world()
+    g.put("users", "ek", userId="editor", orgId=ORG)
+    g.docs["apps"]["kb-1"].update(isHidden=True, createdBy=creator, updatedAtTimestamp=5)
+    for key in [("permission", "users", "uk", "apps", "kb-1"), ("userAppRelation", "users", "uk", "apps", "kb-1")]:
+        del g.edges[key]
+    g.link("permission", "users", "hk", "apps", "kb-1", role="OWNER")
+    return g
+
+
+def _projects(*members: dict, owner: str = "u1", at: int = 10, org: str = ORG) -> dict:
+    return read_projects(org, json.dumps({"org": org, "at": at, "projects": [{"collection": "kb-1", "owner": owner, "members": list(members)}]}))
+
+
+def _role(g: FakeGraph, user: str) -> str | None:
+    return (g.edge("permission", "users", user, "apps", "kb-1") or {}).get("role")
+
+
+@pytest.mark.parametrize("creator", ["admin1", "editor"])
+@pytest.mark.parametrize(("member", "role"), [(None, None), ("editor", "WRITER"), ("viewer", "READER")])
+async def test_a_projects_collection_goes_to_the_projects_owner(creator: str, member: str | None, role: str | None) -> None:
+    g = _project_world(creator)
+    if creator == "editor":
+        g.link("permission", "users", "ek", "apps", "kb-1", role="OWNER")
+        g.link("userAppRelation", "users", "ek", "apps", "kb-1", isExternalUser=False)
+    projects = _projects({"type": "user", "id": "editor", "role": "editor"}, *([{"type": "user", "id": "admin1", "role": member}] if member else []))
+    before = dict(g.edges)
+    dry = await remove_leftover_memberships(g, ORG, projects=projects)  # type: ignore[arg-type]
+    assert g.edges == before and g.docs["apps"]["kb-1"]["createdBy"] == creator
+    assert {"collection": "kb-1", "from": "hk", "to": "uk"} in dry["given_to_project_owner"]
+
+    await remove_leftover_memberships(g, ORG, apply=True, projects=projects)  # type: ignore[arg-type]
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "u1"
+    assert (_role(g, "uk"), _is_member(g, "uk")) == ("OWNER", True)
+    assert (_role(g, "hk"), _is_member(g)) == (role, False)
+    if creator == "editor":
+        assert (_role(g, "ek"), _is_member(g, "ek")) == ("WRITER", False)
+    after = dict(g.edges)
+    again = await remove_leftover_memberships(g, ORG, apply=True, projects=projects)  # type: ignore[arg-type]
+    assert (again["given_to_project_owner"], again["found"], again["unclear"]) == ([], [], []) and g.edges == after
+
+
+@pytest.mark.parametrize(("why", "projects", "change"), [
+    ("project_owner_not_found", _projects(owner="nobody"), None),
+    ("project_owner_not_found", _projects(), lambda g: g.docs["users"]["uk"].update(isActive=False)),
+    ("project_owner_not_found", _projects(), lambda g: g.docs["users"]["uk"].update(orgId="org-2")),
+    ("changed_since_the_file", _projects(at=5), None),
+    ("creator_not_found", _projects(), lambda g: g.docs["apps"]["kb-1"].update(createdBy="gone")),
+    ("may_edit_through_a_team", _projects({"type": "team", "id": "t", "role": "editor"}), lambda g: g.link("permission", "users", "hk", "teams", "t")),
+])
+async def test_a_projects_collection_whose_owner_is_unclear_is_only_listed(why: str, projects: dict, change: Callable[[FakeGraph], object] | None) -> None:
+    g = _project_world()
+    if change:
+        change(g)
+    before, creator = dict(g.edges), g.docs["apps"]["kb-1"]["createdBy"]
+    result = await remove_leftover_memberships(g, ORG, apply=True, projects=projects)  # type: ignore[arg-type]
+    assert why in {u["why"] for u in result["unclear"]}
+    assert result["given_to_project_owner"] == [] and g.edges == before and g.docs["apps"]["kb-1"]["createdBy"] == creator
+
+
+async def test_a_projects_file_reaches_no_visible_collection_and_no_other_organization() -> None:
+    for change in ({"isHidden": False}, {"orgId": "org-2"}):
+        g = _project_world()
+        g.docs["apps"]["kb-1"].update(change)
+        before = dict(g.edges)
+        result = await remove_leftover_memberships(g, ORG, apply=True, projects=_projects())  # type: ignore[arg-type]
+        assert result["given_to_project_owner"] == [] and g.edges == before
+    for raw in ("", "[]", "{}", json.dumps({"org": "org-2", "at": 1, "projects": []}), json.dumps({"org": ORG, "projects": []})):
+        with pytest.raises(ProjectsFileError):
+            read_projects(ORG, raw)
+
+
+@pytest.mark.parametrize("project", [True, False])
+async def test_a_removal_clears_the_caches_of_that_person_and_collection(monkeypatch: pytest.MonkeyPatch, project: bool) -> None:
+    cleared: list[object] = []
+
+    async def kb_changed(kb_id: str, org_id: str) -> None:
+        cleared.append((org_id, kb_id))
+
+    async def people_changed(org_id: str, *, user_ids: list[str]) -> None:
+        cleared.extend((org_id, u) for u in user_ids)
+
+    monkeypatch.setattr(leftover_memberships, "notify_kb_records_changed", kb_changed)
+    monkeypatch.setattr(leftover_memberships, "notify_principals_changed", people_changed)
+    g, projects = (_project_world(), _projects()) if project else (_world(), None)
+    await remove_leftover_memberships(g, ORG, projects=projects)  # type: ignore[arg-type]
+    assert cleared == []
+    await remove_leftover_memberships(g, ORG, apply=True, projects=projects)  # type: ignore[arg-type]
+    assert {(ORG, "kb-1"), (ORG, "admin1")} <= set(cleared)
+
+
+async def test_only_apply_removes_and_only_the_membership_left_over() -> None:
     g = _world()
     before = dict(g.edges)
     found = [{"collection": "kb-1", "user": "hk"}]
@@ -96,11 +240,11 @@ async def test_only_apply_removes_and_only_the_unexplained_membership() -> None:
     assert (await remove_leftover_memberships(g, ORG, apply=True))["found"] == []  # type: ignore[arg-type]
 
 
-async def test_a_permission_given_just_before_the_removal_keeps_it() -> None:
+async def test_a_collection_that_became_theirs_just_before_the_removal_is_left_alone() -> None:
     g = _world()
-    g.in_transaction = lambda: g.link("permission", "users", "hk", "apps", "kb-1", role="READER")
+    g.in_transaction = lambda: g.docs["apps"]["kb-1"].update(createdBy="admin1")
     result = await remove_leftover_memberships(g, ORG, apply=True)  # type: ignore[arg-type]
-    assert (result["removed"], result["found"], result["kept"]["permission"]) == (0, [], 1) and _is_member(g)
+    assert (result["removed"], result["found"], result["kept"]["changed_meanwhile"]) == (0, [], 1) and _is_member(g)
 
 
 async def test_other_organizations_and_other_connectors_are_left_alone() -> None:
@@ -126,7 +270,7 @@ async def test_a_run_stops_at_its_limit_and_goes_on_after_the_printed_collection
 
 def test_it_names_one_organization_and_is_a_dry_run_unless_told() -> None:
     args = build_parser().parse_args(["--org", ORG])
-    assert args.apply is False and args.limit == 100
+    assert args.apply is False and args.limit == 100 and args.projects is None
     for argv in ([], ["--org", ORG, "--limit", "0"]):
         with pytest.raises(SystemExit):
             build_parser().parse_args(argv)
