@@ -168,6 +168,9 @@ class AnswerFinalizer:
         parts = filter_reasoning_parts(collector.parts)
         if (sign_in := sign_in_part(self._context)) is not None:
             parts = [*parts, sign_in]
+        # A turn stopped before it showed anything stays empty: the chat drops that row.
+        if parts:
+            parts = [*parts, *self._context.mcp_unused_notices]
         completion_data["parts"] = parts
 
     async def run(

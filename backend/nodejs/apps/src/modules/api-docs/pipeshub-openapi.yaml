@@ -15731,9 +15731,25 @@ components:
       properties:
         type:
           type: string
-          enum: [text, reasoning, tool_call, sub_agent]
+          enum: [text, reasoning, tool_call, sub_agent, notice]
         content:
           type: string
+        code:
+          type: string
+          description: |
+            On a `notice` part: what the run tells the person beside its steps. `mcp_unavailable`
+            says that the answer was written without the MCP server named in `item`.
+        item:
+          type: string
+          description: "On a `notice` part: the name of what the notice is about"
+        reason:
+          type: string
+          description: |
+            On an `mcp_unavailable` notice: `sign_in` (the server refused the person's sign-in),
+            `unreachable`, `not_approved`, `no_tools` or `flagged`.
+        instance:
+          type: string
+          description: "On an `mcp_unavailable` notice: the MCP server instance to sign in to, or to approve"
         toolCallId:
           type: string
         toolName:
