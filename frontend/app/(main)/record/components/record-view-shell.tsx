@@ -44,6 +44,8 @@ import { ZoomActionBar } from './zoom-action-bar';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { canGoBackInApp } from '@/lib/electron';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { usePollWhile } from '@/lib/hooks/use-poll-while';
+import { hasIndexingInFlight } from '@/app/(main)/knowledge-base/hooks/use-preparing-retry';
 import { touchTarget } from '@/app/components/ui/responsive';
 
 const ZOOM_MIN = 0.25;
@@ -430,6 +432,19 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
     }
   };
 
+  const watchIndexing = usePollWhile(
+    hasIndexingInFlight([
+      { indexingStatus: recordDetails?.record?.indexingStatus },
+      { indexingStatus: recordDetails?.record?.extractionStatus },
+      ...(recordDetails?.stageStates ?? []).map((stage) => ({ indexingStatus: stage.status })),
+    ]),
+    async () => {
+      const updated = await KnowledgeBaseApi.getRecordDetails(recordId, { suppressErrorToast: true });
+      // The page may have moved to another record while this was read.
+      setRecordDetails((shown) => (shown?.record.id === updated.record.id ? updated : shown));
+    },
+  );
+
   // ``force`` is what the dialog displayed when it opened (a Force reindex of an indexed file): the status is not read
   // again here, so a reload while the dialog is open cannot turn a confirmed Force reindex into a plain one.
   const handleForceReindex = async (force: boolean) => {
@@ -442,6 +457,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
         success: t('recordView.reindexSuccess'),
         error: (err) => refusalMessage(err) ?? t('recordView.reindexError'),
       });
+      watchIndexing();
       const updated = await KnowledgeBaseApi.getRecordDetails(recordId);
       setRecordDetails(updated);
     } catch {
