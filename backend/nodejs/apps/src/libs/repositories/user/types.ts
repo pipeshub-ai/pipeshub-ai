@@ -89,11 +89,13 @@ export interface DirectoryQuery {
   hasLoggedIn?: boolean;
   /** `true`: only blocked people (or, with `hasLoggedIn`, either); `false`: only the unblocked. */
   blocked?: boolean;
+  /** `true`: only deactivated people (or, with the filters above, either); `false`: only the others. */
+  disabled?: boolean;
   groupIds?: string[];
   /** Joined in `[from, to)`; either bound may be left out. */
   createdAt?: TimeRange;
-  /** Last updated (shown as last active) in `[from, to)`. */
-  updatedAt?: TimeRange;
+  /** Last signed in or used their sign-in in `[from, to)`; a person who never did matches no range. */
+  lastActive?: TimeRange;
 }
 
 export interface TimeRange {

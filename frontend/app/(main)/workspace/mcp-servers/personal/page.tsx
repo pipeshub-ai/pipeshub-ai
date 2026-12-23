@@ -53,6 +53,7 @@ function PersonalMcpServersPageContent() {
   // As on the team page: a list that cannot be read or reached is one note, not a toast over "no servers".
   const [storedSettingsError, setStoredSettingsError] = useState<StoredSettingsErrorKind | null>(null);
   const [storeUnavailable, setStoreUnavailable] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const loadData = useCallback(async () => {
     const requestId = ++loadRequestIdRef.current;
     const s = useMcpPersonalStore.getState();
@@ -66,12 +67,14 @@ function PersonalMcpServersPageContent() {
       s.setTemplates(catalogRes.templates);
       setStoredSettingsError(null);
       setStoreUnavailable(false);
+      setLoadFailed(false);
     } catch (error: unknown) {
       if (requestId !== loadRequestIdRef.current) return;
       const kind = claimStoredSettingsError(error);
       setStoredSettingsError(kind);
       const outage = !kind && isStoreUnavailableError(error);
       setStoreUnavailable(outage);
+      setLoadFailed(!kind && !outage);
       if (!kind && !outage) toastApiFailure(error, t('workspace.mcpServers.toasts.loadError'));
     } finally {
       if (requestId === loadRequestIdRef.current) s.setLoading(false);
@@ -211,6 +214,7 @@ function PersonalMcpServersPageContent() {
           emptyTitle={t('workspace.mcpServers.personal.emptyTitle')}
           emptyDescription={t('workspace.mcpServers.personal.emptyDescription')}
           listUnavailable={storedSettingsError === 'unreadable' || storeUnavailable}
+          onRetry={loadFailed ? refresh : undefined}
           notice={
             storedSettingsError || storeUnavailable ? (
               <>

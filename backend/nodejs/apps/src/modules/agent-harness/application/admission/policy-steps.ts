@@ -366,6 +366,9 @@ export class AgentAuthorizer implements PolicyStep {
           ? { agentVersion: request.agentVersion }
           : {}),
         ...(mcpFirstUse ? { mcpFirstUse } : {}),
+        ...(request.input.agentCapabilities?.actions === false
+          ? { actionsOff: true }
+          : {}),
       });
     } catch {
       throw new HarnessUnavailableError('Agent access could not be verified');

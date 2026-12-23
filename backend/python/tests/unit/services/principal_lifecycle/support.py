@@ -52,6 +52,9 @@ class FakeGraph:
     async def lock_external_app_memberships(self, grants: list, transaction: str | None = None, *, lock: bool = True) -> list:
         return []
 
+    async def get_all_orgs(self, **_: Any) -> list[dict]:  # noqa: ANN401
+        return [dict(d) for d in self.docs.get("organizations", {}).values()]
+
     async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False, **_: Any) -> dict | None:  # noqa: ANN401
         return next((dict(d) for d in self.docs.get("users", {}).values() if d.get("userId") == user_id), None)
 
@@ -120,8 +123,9 @@ class FakeGraph:
             gone += self.edges.pop((collection, e["from_collection"], e["from_id"], e["to_collection"], e["to_id"]), None) is not None
         return gone
 
-    async def ensure_app_membership(self, principal_id: str, principal_collection: str, connector_id: str, **_: Any) -> None:  # noqa: ANN401
-        self.link("userAppRelation", principal_collection, principal_id, "apps", connector_id)
+    async def ensure_app_membership(self, principal_id: str, principal_collection: str, connector_id: str, *, is_external: bool = False, **_: Any) -> None:  # noqa: ANN401
+        if self.edge("userAppRelation", principal_collection, principal_id, "apps", connector_id) is None:
+            self.link("userAppRelation", principal_collection, principal_id, "apps", connector_id, isExternalUser=is_external)
 
     async def get_edges_from_node(self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
         fc, _, fk = node_id.partition("/")

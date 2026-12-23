@@ -7,6 +7,7 @@ dict because it is stored on every block and used to address them.
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import re
 from typing import TYPE_CHECKING, Any
@@ -176,9 +177,11 @@ def parse_code_to_blocks(
     record_name: str,
     file_path: str | None = None,
     language: str | None = None,
+    *,
+    cython_source: bool = False,
 ) -> BlocksContainer | None:
     """``CodeFileParser.parse_to_blocks`` as a function a parse worker can be sent."""
-    return CodeFileParser().parse_to_blocks(content, record_name, file_path, language)
+    return CodeFileParser().parse_to_blocks(content, record_name, file_path, language, cython_source=cython_source)
 
 
 class CodeFileParser:
@@ -204,7 +207,9 @@ class CodeFileParser:
                 extension_config.name if extension_config
                 else file_types.CODE_LANGUAGE_BY_EXTENSION.get((cfg.get("extension") or "").lower().lstrip("."))
             )
-        container = await self.parse_to_blocks_off_loop(content, record_name, file_path, language)
+        # An explicit .pyx/.pxd extension marks Cython even when the name carries none.
+        cython_source = (cfg.get("extension") or "").lower().lstrip(".") in ("pyx", "pxd")
+        container = await self.parse_to_blocks_off_loop(content, record_name, file_path, language, cython_source=cython_source)
         return ParseResult(
             block_container=container or BlocksContainer(),
             provider_used=ParserProvider.DEFAULT,
@@ -217,6 +222,8 @@ class CodeFileParser:
         record_name: str,
         file_path: str | None = None,
         language: str | None = None,
+        *,
+        cython_source: bool = False,
     ) -> BlocksContainer | None:
         """``parse_to_blocks`` without holding the event loop.
 
@@ -225,11 +232,11 @@ class CodeFileParser:
         """
         if parse_pool.should_offload(len(content)):
             return await parse_pool.submit(
-                parse_code_to_blocks, content, record_name, file_path, language,
+                functools.partial(parse_code_to_blocks, cython_source=cython_source), content, record_name, file_path, language,
                 label=file_path or record_name, size=len(content), kind=ParseKind.CODE,
             )
         return await asyncio.to_thread(
-            self.parse_to_blocks, content, record_name, file_path, language
+            self.parse_to_blocks, content, record_name, file_path, language, cython_source=cython_source
         )
 
     def parse_to_blocks(
@@ -238,6 +245,8 @@ class CodeFileParser:
         record_name: str,
         file_path: str | None = None,
         language: str | None = None,
+        *,
+        cython_source: bool = False,
     ) -> BlocksContainer | None:
         """Return blocks, or ``None`` when the file was skipped (oversized, or
         more than ``MAX_BLOCKS_PER_FILE`` definitions).
@@ -250,7 +259,7 @@ class CodeFileParser:
         if not lang:
             return BlocksContainer()
 
-        parsed = parse_code(content, lang)
+        parsed = parse_code(content, lang, cython_source=cython_source or path.lower().endswith((".pyx", ".pxd")))
         if parsed.skipped_reason:
             return None
         if not parsed.symbols:

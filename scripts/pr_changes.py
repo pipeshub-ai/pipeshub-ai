@@ -258,6 +258,8 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/services/cache/test_accessible_records_cache.py",
     f"{PYTHON}/tests/cleanup_contract/**",
     f"{PYTHON}/tests/permissions/scenarios/**",
+    # The synthetic world generator (tests/integration/graph_db/postgres/test_worldgen_pg.py).
+    f"{PYTHON}/tests/worldgen/**",
     # The harness lanes the integration suites drive (the durable stack, the tool matrix, the egress stack).
     f"{PYTHON}/tests/harness_replay/search.py",
     f"{PYTHON}/tests/harness_replay/world.py",

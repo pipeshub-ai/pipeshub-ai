@@ -62,6 +62,12 @@ const BUILT_IN_SOURCES: CspSources = {
   ],
 };
 
+// The script of the sandboxed HTML/DOCX preview frame (BRIDGE_SCRIPT in the frontend's sandboxed-html.ts), which jumps
+// to a citation. A srcdoc frame also inherits the page's policy, so the page has to allow it. The frontend's
+// sandboxed-preview.test.tsx fails when the two differ and prints the hash to put here.
+const PREVIEW_BRIDGE_SCRIPT_HASH =
+  "'sha256-cggw9/xuZr9iZrB15yDwOcGO9fhpE3oSgHeQUQ4kOxU='";
+
 const HOST_SOURCE =
   /^(?:https?|wss?):\/\/(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::\d{1,5})?(?:\/[^\s;,'"]*)?$/i;
 
@@ -188,7 +194,13 @@ export function documentCsp(
     // 'wasm-unsafe-eval' compiles WebAssembly (the Lottie player) and allows no JavaScript eval.
     [
       'script-src',
-      ["'self'", "'wasm-unsafe-eval'", ...scriptHashes, ...sources.scriptSrc],
+      [
+        "'self'",
+        "'wasm-unsafe-eval'",
+        PREVIEW_BRIDGE_SCRIPT_HASH,
+        ...scriptHashes,
+        ...sources.scriptSrc,
+      ],
     ],
     // React and Radix set style attributes, and the static export carries <style> blocks.
     ['style-src', ["'self'", "'unsafe-inline'", 'https://accounts.google.com']],
@@ -197,7 +209,7 @@ export function documentCsp(
     ['font-src', ["'self'", 'data:']],
     // File previews read the downloaded file back through fetch() on a blob: URL the page created itself.
     ['connect-src', ["'self'", 'blob:', ...sources.connectSrc]],
-    // Previews: PDF.js in blob: frames; untrusted HTML runs in a sandboxed srcdoc frame with its own policy.
+    // Previews: PDF.js in blob: frames; untrusted HTML runs in a sandboxed srcdoc frame, under this policy and its own.
     ['frame-src', ["'self'", 'blob:', ...sources.frameSrc]],
     ['worker-src', ["'self'", 'blob:']],
     ['media-src', ["'self'", 'blob:', 'data:']],

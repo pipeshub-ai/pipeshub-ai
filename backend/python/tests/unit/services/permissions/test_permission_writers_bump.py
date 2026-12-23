@@ -188,6 +188,10 @@ NO_BUMP = {
         "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
     ),
     "services/principal_lifecycle/user_handover.py::write": "the write of `_give_back_team`, which bumps after the commit",
+    "services/principal_lifecycle/user_handover.py::drop_membership": (
+        "a former owner's edge to a collection: the restore's process_event bumps after it; in the one-off startup repair a "
+        "cached scope expires with its entry TTL"
+    ),
     # The harness's versioned agents (update_agent writes through the draft).
     "harness/knowledge/directory.py::_erase": (
         "publication edges of a container being deleted or an org being erased; no viewer scope reads publications "

@@ -869,6 +869,7 @@ class TestUserDeleted:
         down = RuntimeError("skill file storage unreachable")
         with (
             patch("app.services.messaging.kafka.handlers.entity.erase_skill_author", AsyncMock(side_effect=down)),
+            patch("app.services.messaging.kafka.handlers.entity.stop_user_runs", AsyncMock()),
             pytest.raises(RuntimeError, match="unreachable"),
         ):
             await svc.process_event("userDeleted", {"orgId": "org-1", "userId": "u-1", "email": "a@b.com"})
