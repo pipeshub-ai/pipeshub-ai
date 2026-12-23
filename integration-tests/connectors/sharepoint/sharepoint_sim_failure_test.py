@@ -17,8 +17,9 @@ audit's fixes.
   TC-SPSIM-FAIL-004  SharePoint REST throttling is retried and costs nobody access [F-SPREST-NO-RETRY]
   TC-SPSIM-FAIL-005  An app that cannot read sites fails the connection test, so the connector is not
                      enabled to report empty syncs as successes [F-CONNECTION-TEST]
-  TC-SPSIM-FAIL-006  An app without Graph Sites.FullControl.All fails the connection test: without it delta
-                     never reports user grants changed on items with their own permissions
+  TC-SPSIM-FAIL-006  An app without Graph Sites.FullControl.All passes the connection test and enables: without
+                     it delta never reports user grants changed on items with their own permissions, so every
+                     item's permissions are read again on an interval instead
 """
 
 import logging
