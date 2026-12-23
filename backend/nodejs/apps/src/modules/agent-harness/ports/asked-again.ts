@@ -6,7 +6,7 @@ export interface AskedAgain {
   questionId: string;
   /** Its words, as the page shows them to whoever asks again. */
   query: string;
-  /** Its sources, as the page shows them: a closed one without its name and id. */
+  /** The sources it was asked with that are open to whoever asks again. */
   appliedFilters?: Record<string, unknown>;
   attachments: Array<Record<string, unknown>>;
   /** What the run searches: never wider than the question was asked. */

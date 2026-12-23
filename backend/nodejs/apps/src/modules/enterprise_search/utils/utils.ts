@@ -69,6 +69,7 @@ import {
   type NewMessage,
   type NewSessionError,
   type QuestionFiles,
+  type QuestionWriter,
   type SessionActor,
   type SessionScope,
   type RunStateChange,
@@ -541,7 +542,8 @@ export const updateMessageById = async (
  * Rewrite a stored `user_query` row, used when the user edits the last question and regenerates its answer. Only
  * `content` changes, and the files when the edit replaced them (omitted keeps the stored ones); mentions and seq
  * stay as they were. Scoped to the conversation, so an id from anywhere else matches nothing. The row gets a fresh
- * change stamp, so a reader that already holds it learns of the edit.
+ * change stamp, so a reader that already holds it learns of the edit. `writer`: whose words these are, in a chat that
+ * was handed over.
  */
 export const updateUserQueryContent = (
   messageId: { toString(): string } | string,
@@ -550,6 +552,7 @@ export const updateUserQueryContent = (
   orgId: { toString(): string } | string,
   tx?: Tx | null,
   files?: QuestionFiles,
+  writer?: QuestionWriter,
 ): Promise<MessageDto | null> =>
   getConversationRepository().updateUserQueryContent(
     String(messageId),
@@ -558,6 +561,7 @@ export const updateUserQueryContent = (
     content,
     files,
     tx ?? undefined,
+    writer,
   );
 
 export const hasAskUserQuestionTool = (msg: IMessage | undefined): boolean =>
@@ -862,6 +866,27 @@ export const ownerIdOf = (session: unknown): string | undefined => {
  * `viewerId` is who the response goes to: each message passes through the message view extension for that viewer,
  * and the conversation through the conversation view unless `asStored` (a detail or list that shapes it itself).
  */
+/** The author the memory parts registry keeps for a copied turn is the registry's alone: never in a response. */
+const withoutPartAuthor = (
+  message: Record<string, unknown>,
+): Record<string, unknown> => {
+  const metadata = message.metadata;
+  if (
+    typeof metadata !== 'object' ||
+    metadata === null ||
+    !(PART_AUTHOR_FIELD in metadata)
+  )
+    return message;
+  const { [PART_AUTHOR_FIELD]: _author, ...kept } = metadata as Record<
+    string,
+    unknown
+  >;
+  const { metadata: _metadata, ...without } = message;
+  return Object.keys(kept).length > 0
+    ? { ...without, metadata: kept }
+    : without;
+};
+
 export const attachMessages = (
   session: any,
   messages: any[],
@@ -885,8 +910,9 @@ export const attachMessages = (
         orgId,
         seq,
         changeRev: _changeRev,
-        ...rest
+        ...stored
       } = message as Record<string, unknown>;
+      const rest = withoutPartAuthor(stored);
       const shaped =
         rest.parts === undefined
           ? rest
@@ -3057,6 +3083,7 @@ export const addErrorToConversation = (
 export const RUN_HEARTBEAT_MS = 60 * 1000;
 
 import type { RunReservation } from '../../../libs/repositories/conversation';
+import { PART_AUTHOR_FIELD } from '../../agent-harness/domain/memory-parts';
 
 export type { RunReservation };
 

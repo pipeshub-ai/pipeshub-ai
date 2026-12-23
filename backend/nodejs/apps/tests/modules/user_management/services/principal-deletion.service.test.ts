@@ -15,6 +15,7 @@ import {
 } from '../../../../src/modules/user_management/services/principal-deletion.service';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
+import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import type { PrincipalErasureJob } from '../../../../src/modules/agent-harness/domain/principal-erasure';
 
 const ORG = new Types.ObjectId().toHexString();
@@ -75,23 +76,39 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       sinon.stub(ChatSession, 'find').returns(query([mine, sharedOne, sharedFlagOnly]));
       const findAdmin = sinon.stub(Users, 'findOne').returns(query({ _id: new Types.ObjectId(ADMIN) }));
       const updates = sinon.stub(ChatSession, 'updateMany').resolves({} as never);
+      const stamped = sinon.stub(ChatSessionMessage.collection, 'updateMany').resolves({} as never);
       const jobs = jobsStub();
       const { svc, sessions } = service(jobs);
 
       expect(await svc.handOverUser(ORG, USER, BY)).to.deep.equal({ erased: 2, transferred: 1 });
+      // The moved conversation's turns that name no author keep the user as their author, for the memory parts registry.
+      expect(stamped.callCount).to.equal(1);
+      const [which, stamp, stampOptions] = stamped.firstCall.args as unknown as [Record<string, unknown>, unknown, unknown];
+      // (the stubbed `find` answers every query with all three, so the moved one is among them)
+      expect((which['sessionId'] as { $in: unknown[] }).$in.map(String)).to.include(String(sharedOne._id));
+      expect(JSON.stringify(stamp)).to.contain(`"partAuthorId":"${USER}"`);
+      expect(stampOptions).to.deep.equal({ session: TX });
 
       const [adminFilter] = findAdmin.firstCall.args as unknown as [Record<string, unknown>];
       expect(adminFilter).to.deep.include({ role: 'admin', isDeleted: false, isDisabled: { $ne: true }, kind: { $ne: 'service' } });
       expect(String((adminFilter['_id'] as { $ne: unknown }).$ne)).to.equal(USER);
-      expect(updates.callCount, 'one write moves the shared ones and one marks the private ones').to.equal(2);
+      // Three writes: the leaver's archive of a moved chat becomes the next owner's, the shared ones move, the private ones
+      // are marked. All in the one transaction, so none stands without the others.
+      expect(updates.callCount).to.equal(3);
+      for (const call of updates.getCalls()) expect(call.args[2]).to.deep.include({ session: TX });
       const idsOf = (call: sinon.SinonSpyCall) => (call.args[0] as unknown as { _id: { $in: unknown[] } })._id.$in.map(String);
-      const moved = updates.getCalls().find((call) => idsOf(call).includes(String(sharedOne._id)))!;
-      expect(idsOf(moved)).to.deep.equal([String(sharedOne._id)]);
-      const [, change, options] = moved.args as unknown as [unknown, { $set: Record<string, unknown>; $pull: unknown }, unknown];
-      expect(String(change.$set['userId'])).to.equal(ADMIN);
-      expect(String(change.$set['initiator'])).to.equal(ADMIN);
-      expect(change.$pull).to.have.property('sharedWith');
-      expect(options).to.deep.equal({ session: TX });
+      const [archive, moved] = updates.getCalls().filter((call) => idsOf(call).includes(String(sharedOne._id)));
+      expect(idsOf(archive!)).to.deep.equal([String(sharedOne._id)]);
+      expect(String((archive!.args[0] as unknown as Record<string, unknown>)['archivedBy']), 'only what the leaver archived').to.equal(USER);
+      expect(String((archive!.args[1] as { $set: Record<string, unknown> }).$set['archivedBy'])).to.equal(ADMIN);
+      expect(idsOf(moved!)).to.deep.equal([String(sharedOne._id)]);
+      const [{ $set: change }] = moved!.args[1] as unknown as [{ $set: Record<string, unknown> }];
+      expect(String(change['userId'])).to.equal(ADMIN);
+      expect(String(change['initiator'])).to.equal(ADMIN);
+      expect(change).to.have.property('sharedWith');
+      // The same write notes whose the chat was, so it can't move without that.
+      const note = (change['metadata'] as { $mergeObjects: [string, { handedOver: { $concatArrays: [unknown, unknown] } }] }).$mergeObjects[1];
+      expect(note.handedOver.$concatArrays[1]).to.deep.equal([{ from: USER, seq: { $ifNull: ['$nextSeq', 0] } }]);
       const marked = updates.getCalls().find((call) => !idsOf(call).includes(String(sharedOne._id)))!;
       expect(idsOf(marked)).to.deep.equal([String(mine._id), String(sharedFlagOnly._id)]);
       // An erasure already asked for keeps its time, as on PostgreSQL (`markDeletedForErasure`).

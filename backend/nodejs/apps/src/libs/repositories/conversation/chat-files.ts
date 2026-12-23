@@ -1,5 +1,5 @@
 import type { FilePutBy } from '../../../modules/enterprise_search/types/conversation.interfaces';
-import type { ChatFileRef, ChatHoldingFiles } from './types';
+import type { ChatFileRef, ChatHoldingFiles, QuestionFiles } from './types';
 
 export type { QuestionFiles } from './types';
 
@@ -18,6 +18,8 @@ export interface FileRow {
   recordId: string;
   seq: number;
   author?: string | null;
+  /** An answer there cites it; set, the row attaches nothing. */
+  cited?: true;
 }
 
 export interface FileChat {
@@ -206,7 +208,7 @@ const recordIdsOf = (attachments: unknown): string[] =>
     ? (attachments as Array<{ recordId: string }>).map((a) => a.recordId)
     : [];
 
-/** Who put each file on a question there: as noted when it was put, else the question's writer. */
+/** Who put each file on a question there: as noted when it was put, else the question's writer, marked `assumed`. */
 export function whoPutFiles(
   question: RowAuthorship & {
     seq: number;
@@ -216,13 +218,13 @@ export function whoPutFiles(
   chat: HandedChat,
 ): FilePutBy[] {
   const noted = new Map(
-    putByOf(question.filesPutBy).map((f) => [f.recordId, f.userId]),
+    putByOf(question.filesPutBy).map((f) => [f.recordId, f]),
   );
   const writer = writerOf(question) ?? ownerAt(chat, question.seq);
-  return [...new Set(recordIdsOf(question.attachments))].map((recordId) => ({
-    recordId,
-    userId: noted.get(recordId) ?? writer,
-  }));
+  return [...new Set(recordIdsOf(question.attachments))].map(
+    (recordId) =>
+      noted.get(recordId) ?? { recordId, userId: writer, assumed: true },
+  );
 }
 
 /**
@@ -235,19 +237,59 @@ export function filesPutByAfterEdit(
   editorId: string,
 ): FilePutBy[] {
   const had = new Set(recordIdsOf(before.attachments));
-  const noted = new Map(
-    putByOf(before.filesPutBy).map((f) => [f.recordId, f.userId]),
-  );
+  const noted = new Map(putByOf(before.filesPutBy).map((f) => [f.recordId, f]));
   return [...new Set(recordIdsOf(next))].flatMap((recordId) => {
-    const userId = had.has(recordId) ? noted.get(recordId) : editorId;
-    return userId === undefined ? [] : [{ recordId, userId }];
+    const entry = had.has(recordId)
+      ? noted.get(recordId)
+      : { recordId, userId: editorId };
+    return entry === undefined ? [] : [entry];
   });
+}
+
+/** A stored question as an edit of it finds it. */
+export type EditedQuestion = RowAuthorship & {
+  seq: number;
+  attachments?: unknown;
+  filesPutBy?: unknown;
+};
+
+/**
+ * What an edit changes beside a question's text. `becomes`: `writerId` wrote the new words, so somebody else's question
+ * in a chat that was handed over is theirs from now on; what it already had keeps who put it there. `filesPutBy`:
+ * undefined when the edit leaves it as it is stored.
+ */
+export function questionAfterEdit(
+  before: EditedQuestion,
+  chat: HandedChat | undefined,
+  files: QuestionFiles | undefined,
+  writerId: string | undefined,
+): { becomes: boolean; filesPutBy?: readonly FilePutBy[] } {
+  const becomes =
+    chat !== undefined &&
+    writerId !== undefined &&
+    handOversOf(chat.handedOver).length > 0 &&
+    (writerOf(before) ?? ownerAt(chat, before.seq)) !== writerId;
+  const putBefore = becomes ? whoPutFiles(before, chat) : undefined;
+  if (files === undefined)
+    return { becomes, ...(putBefore && { filesPutBy: putBefore }) };
+  return {
+    becomes,
+    filesPutBy:
+      typeof files.putBy === 'string'
+        ? filesPutByAfterEdit(
+            { ...before, ...(putBefore && { filesPutBy: putBefore }) },
+            files.attachments,
+            files.putBy,
+          )
+        : files.putBy,
+  };
 }
 
 /**
  * Which of `files` each of `chats` holds for the file's own owner. A file on a row counts for whoever put it there: the
  * person the row names, else the one whose chat it was when the row was written. So a chat handed over keeps the files
- * its earlier owner put in it, and an id someone else names, the new owner included, counts for nothing. The chat a file was made in
+ * its earlier owner put in it, and an id someone else names, the new owner included, counts for nothing. A citation
+ * counts only in a chat where no message attaches the file: a copy may keep just the citation. The chat a file was made in
  * counts while it is, or was, the file owner's.
  */
 export function chatsHolding(
@@ -267,12 +309,17 @@ export function chatsHolding(
       ownerId,
       ...handOversOf(handedOver).map((h) => h.from),
     ]);
+    const rowsHere = rowsOf.get(sessionId) ?? [];
+    const attached = new Set(
+      rowsHere.filter((r) => !r.cited).map((r) => r.recordId),
+    );
     const recordIds = new Set([
-      ...(rowsOf.get(sessionId) ?? [])
+      ...rowsHere
         .filter(
           (r) =>
+            !(r.cited && attached.has(r.recordId)) &&
             ownerOfFile.get(r.recordId) ===
-            (r.author ?? ownerAt({ ownerId, handedOver }, r.seq)),
+              (r.author ?? ownerAt({ ownerId, handedOver }, r.seq)),
         )
         .map((r) => r.recordId),
       ...files

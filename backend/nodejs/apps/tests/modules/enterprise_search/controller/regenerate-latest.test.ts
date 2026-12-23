@@ -2,6 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import * as controller from '../../../../src/modules/enterprise_search/controller/es_controller'
+import * as handOvers from '../../../../src/libs/repositories/conversation/hand-overs/mongo'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, settle } from './chat-test-harness'
 import { AGENT_KEY, ORG, OWNER, appConfig, finalAnswer, seedConversation } from './streaming-flows'
 import { turnDeps } from '../helpers/turn-deps'
@@ -167,6 +168,8 @@ describe('regenerate the latest answer', () => {
             const command = { name: 'recap', version: '1', contentDigest: 'c', args: { about: 'TYPED-9' }, typed: '/recap TYPED-9', owner: 'org' }
             lastTurn(w, { content: `${QUOTED}What was first?`, appliedFilters, command }, EARLIER)
             const answerId = lastTurn(w, { content: `${QUOTED}And for contractors?`, appliedFilters, command }, EARLIER)
+            const handedOver = [{ from: EARLIER, seq: w.store.messagesOf(w.session._id).length }]
+            sinon.stub(handOvers, 'handedOverChats').resolves(new Map([[String(w.session._id), { ownerId: String(OWNER), handedOver }]]))
             const run = regenerate(w, agent, answerId, { filters: { apps: [], kb: ['kb-other'] }, ...(edit !== undefined && { query: edit }) })
             await settle()
             expect(w.ai.streamCalls).to.have.length(1)
@@ -194,18 +197,28 @@ describe('regenerate the latest answer', () => {
             expect(answer?.content).to.equal(`On ${sent.query}`)
             expect(JSON.stringify(answer?.parts)).to.contain('kb-open')
             for (const held of [JSON.stringify(answer), run.res.body]) expect(held).to.not.contain('HERON-7').and.not.contain('kb-closed')
+            // What the chat judges the new answer by: who asked, which question, and the picks an edit stores.
+            const question = w.store.messagesOf(w.session._id).filter((m) => m.messageType === 'user_query').at(-1)
+            expect([String(answer?.requestedBy), String(answer?.inReplyTo)]).to.deep.equal([String(OWNER), String(question?._id)])
+            const stored = edit === undefined ? ['kb-closed', 'kb-open'] : ['kb-open']
+            expect((question?.appliedFilters as { kb: Array<{ id?: string }> }).kb.map((pick) => pick.id)).to.deep.equal(stored)
           })
         }
 
-        for (const [when, open] of [['none of its sources is open', []], ['access could not be checked', null]] as const) {
+        for (const [when, open, edit] of [
+          ['none of its sources is open', [], undefined],
+          ['none of its sources is open and its words are edited', [], 'And for interns?'],
+          ['access could not be checked', null, undefined],
+        ] as const) {
           it(`is refused when ${when}, and the answer stays`, async () => {
             opens(open as string[] | null)
             const w = world(agent)
             const answerId = lastTurn(w, asked, EARLIER)
-            const run = regenerate(w, agent, answerId, { filters: { apps: [], kb: [] } })
+            const run = regenerate(w, agent, answerId, { filters: { apps: [], kb: [] }, ...(edit !== undefined && { query: edit }) })
             await run.done
             await settle()
             expect(run.res.eventsOf('RUN_ERROR')[0]?.data.message).to.equal(NOTHING_OPEN)
+            expect(w.store.messagesOf(w.session._id).filter((m) => m.messageType === 'user_query').at(-1)?.content).to.equal(asked.content)
             expect(w.ai.streamCalls).to.deep.equal([])
             expect(w.store.messagesOf(w.session._id).find((m) => String(m._id) === answerId)?.content).to.equal('Their answer.')
           })
