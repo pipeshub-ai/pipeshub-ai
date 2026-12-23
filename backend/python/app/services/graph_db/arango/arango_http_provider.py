@@ -12312,8 +12312,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return_expr = "doc"
 
             newline = "\n                "
+            # The code symbols of one repository: their index ends with the key, so a page is a range of it. Other collections choose for themselves.
+            hint = await self._repository_hint(collection, filters or (), bind_vars) if collection == CollectionNames.BLOCKS.value else ""
             query = f"""
-            FOR doc IN @@collection
+            FOR doc IN @@collection {hint}
                 {filter_aql}
                 {newline.join(condition_lines)}
                 {sort_aql}
