@@ -14679,7 +14679,9 @@
    "id": "SSN",
    "name": "Shared sessions",
    "status": "built (collaborator turns off by default)",
-   "unmatchedTestGlobs": [],
+   "unmatchedTestGlobs": [
+    "backend/nodejs/apps/tests/modules/agent-harness/support/conversation-shares.ts"
+   ],
    "unmatchedSourceGlobs": [],
    "testFiles": [
     {

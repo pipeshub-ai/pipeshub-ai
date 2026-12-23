@@ -3244,6 +3244,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/shared-*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/session-run-service.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/collaborator-*.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/conversation-shares.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/session-fork-contract.ts",
         "backend/python/tests/unit/harness_core/kernel/test_fold_participants.py",
         "backend/python/tests/unit/harness_core/durable/test_history_audience.py",

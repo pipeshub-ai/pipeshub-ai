@@ -87,6 +87,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - **SCH**: tests ['backend/nodejs/apps/tests/modules/agent-harness/fixtures/sch03-call-tool-approval.json']; source []
 - **ERA**: tests ['backend/nodejs/apps/tests/modules/agent-harness/support/erasure-census.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/named-run.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/folder-sandbox-broker.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/conversation-seeds.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/erasure-census-rig.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/chat-attachments.ts']; source []
 - **OPC**: tests []; source ['docs/agent-harness-v2/adr/ADR-OPS-01-operator-controls.md', 'backend/python/app/harness/sandbox/egress_stops.py']
+- **SSN**: tests ['backend/nodejs/apps/tests/modules/agent-harness/support/conversation-shares.ts']; source []
 - **LEG**: tests []; source ['integration-tests/perf/legacy_assembly_bench.py']
 - **OBS**: tests ['backend/nodejs/apps/tests/modules/agent-harness/c411-worker-settings.test.ts']; source []
 - **FEA**: tests []; source ['frontend/app/(main)/agents/agent-builder/agent-dry-run.ts', 'frontend/app/(main)/agents/agent-builder/components/agent-dry-run.tsx']
