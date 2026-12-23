@@ -8,6 +8,7 @@ crashed consumer, concurrent claimers, and the indexing consumer's event stream.
 import asyncio
 import json
 import os
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from logging import getLogger
@@ -917,21 +918,25 @@ async def test_pg_a_forged_row_is_not_admitted(pg, monkeypatch) -> None:
         envelope.configure(None)
 
 
-async def test_pg_a_claim_says_when_the_queue_took_the_message_not_when_it_was_claimed(pg) -> None:
+async def test_pg_a_claim_says_when_the_row_was_inserted_not_when_its_transaction_began_or_when_it_was_claimed(pg) -> None:
     db = await pg.runtime.db()
 
-    async def database_now() -> float:
-        async with db.runtime_uow() as tx:
-            return await tx.fetchval("SELECT extract(epoch FROM clock_timestamp())::double precision")
+    async def past(tx, moment: float) -> float:
+        """The database's clock once it is a tenth of a second past ``moment``."""
+        await tx.execute("SELECT pg_sleep(greatest(0, $1::double precision + 0.1 - extract(epoch FROM clock_timestamp())))", moment)
+        return await tx.fetchval("SELECT extract(epoch FROM clock_timestamp())::double precision")
 
     await pg.queue.ensure_group(pg.topic, "g", from_start=True)
-    before = await database_now()
-    await _publish_raw(pg, "{}")
-    after = await database_now()
-    await asyncio.sleep(0.5)
+    async with db.runtime_uow(write=True) as tx:
+        began = await tx.fetchval("SELECT extract(epoch FROM now())::double precision")
+        before = await past(tx, began)
+        await PgQueue.publish_in(tx, pg.topic, [(None, "{}")])
+        after = await tx.fetchval("SELECT extract(epoch FROM clock_timestamp())::double precision")
+    async with db.runtime_uow() as tx:
+        claimed_from = await past(tx, after)
     (plain,) = await pg.queue.claim("g", [pg.topic], "c", 1, 0.0)
     (ordered,) = await pg.queue.claim("g", [pg.topic], "c", 1, 30.0, ordered=True)
-    assert before - 0.01 <= plain.accepted_at <= after + 0.01
+    assert began < before <= plain.accepted_at <= after < claimed_from
     assert ordered.accepted_at == plain.accepted_at
 
 
@@ -968,7 +973,8 @@ async def test_pg_a_message_that_only_waited_runs_and_a_copy_written_later_or_a_
         waited, copied, deleted = signed("waited"), signed("copied"), signed("deleted", "deleteRecord")
         await _publish_raw(pg, waited)
         await _publish_raw(pg, deleted)
-        await asyncio.sleep(4)
+        signed_at = max(json.loads(m)["ctx"]["issuedAt"] for m in (waited, copied, deleted))
+        await until(lambda: time.time() - signed_at > envelope.max_age_seconds() + 1)  # issuedAt is in whole seconds
         await _publish_raw(pg, copied)
         consumer = PgMessagingConsumer(LOG, pg.config("idx"), indexing=True, disposition_sink=Sink())
         consumer.queue = pg.queue

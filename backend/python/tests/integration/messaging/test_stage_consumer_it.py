@@ -21,7 +21,7 @@ from typing import Any, ClassVar
 import pytest
 
 from app.config.constants.arangodb import ProgressStatus
-from app.core.envelope import sign_message
+from app.core.envelope import max_age_seconds, sign_message
 from app.core.org_context import for_org
 from app.modules.pipeline import worker as pipeline_worker
 from app.modules.pipeline.coordinator import STAGE_JOB_EVENT, Coordinator
@@ -341,8 +341,9 @@ async def test_a_job_that_waited_past_the_signature_age_runs_and_a_copy_written_
         await runtime.coordinator.on_external_done("embed", _view("vr-waited"), priority=Priority.BULK, trigger="it")
         copied = sign_message(rig.topic, {"eventType": STAGE_JOB_EVENT, "payload": job.model_dump(mode="json", by_alias=True)})
     assert "ctx" in copied, "the producers sign"
-    await asyncio.sleep(4)
-    # An envelope that is already signed goes out as it is: signed 4 s before the broker takes it.
+    # Until both envelopes are past the age (issuedAt is in whole seconds), not a moment longer.
+    await asyncio.sleep(copied["ctx"]["issuedAt"] + max_age_seconds() + 1 - time.time())
+    # An envelope that is already signed goes out as it is: signed longer than the age before the broker takes it.
     assert await rig.producer.send_message(rig.topic, copied, key="conn-1")
     with for_org("org-1", job="it"):
         await runtime.coordinator.on_external_done("embed", _view("vr-fresh"), priority=Priority.BULK, trigger="it")

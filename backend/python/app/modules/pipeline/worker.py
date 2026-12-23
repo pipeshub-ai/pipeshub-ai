@@ -252,7 +252,7 @@ class StageJobHandler:
                 expected=state.status,
                 new=ProgressStatus.FAILED,
                 patch=StageStatePatch(
-                    reason=why, finished_at_ms=self._clock_ms(), worker_id=None, force=False, **self._terminal_marks(job.stage)
+                    reason=why, finished_at_ms=self._clock_ms(), worker_id=None, **self._terminal_marks(job.stage)
                 ),
                 # A newer run claimed since is not this message's to fail.
                 expected_attempt=state.attempt,
@@ -332,11 +332,13 @@ class StageJobHandler:
             note(foreign_status=state.status.value)
             return
         status = state.status
-        if job.force and not state.force and status in _TERMINAL:
-            # A forced claim asks for one run. Every copy of its job says ``force``: the sweep publishes a job that waits
-            # again, and a broker may deliver one twice. Once a run of that claim has ended (``_settle`` clears the state's
-            # ``force``) the copies left are ordinary deliveries, or each of them would call the model again.
-            job = job.model_copy(update={"force": False})
+        # A forced claim asks for one fresh run, whichever copy of the job brings it: the sweep publishes a job that waits
+        # again, a broker may deliver one twice, and an ordinary copy from before the claim may come first. Until the state
+        # ends, a copy runs as the claim on it asks. The run that ends it clears the state's ``force`` (``_settle``), and
+        # the forced copies left are then ordinary deliveries, or each of them would call the model again.
+        forced = (job.force and state.force) if status in _TERMINAL else (job.force or state.force)
+        if forced is not job.force:
+            job = job.model_copy(update={"force": forced})
         fingerprint = (await stage.fingerprint(job, io)).digest()
 
         # A fingerprint is stored only by a run that completed, and cleared when a run
@@ -833,8 +835,10 @@ class StageJobHandler:
 
         If the sweeper reclaimed it meanwhile (it took this worker for dead) and nobody claimed it
         since, settle from wherever it is unless that is terminal. Once another run has claimed it,
-        the state is that run's: this one writes nothing. A terminal outcome ends what a forced claim
-        asked for, so it clears ``force`` (``_handle_job`` reads it).
+        the state is that run's: this one writes nothing.
+
+        The end of a forced run answers the forced claim, so it clears ``force`` (``_handle_job`` reads it), but only
+        while the state is still this run's: one the sweeper reclaimed may have been claimed by a new request since.
 
         ``paused`` is what a PAUSED outcome writes to ``paused_output`` and its fingerprint. COMPLETED and SKIPPED drop
         them; QUEUED and FAILED leave them, as the budget does, for a later run with the same fingerprint."""
@@ -842,14 +846,15 @@ class StageJobHandler:
         patch = (
             StageStatePatch(
                 fingerprint=fingerprint, output=output, reason=reason, finished_at_ms=self._clock_ms(), worker_id=None,
-                superseded=superseded, force=False, **self._terminal_marks(job.stage),
+                superseded=superseded, **self._terminal_marks(job.stage),
                 **({} if status is ProgressStatus.FAILED else _NOTHING_PAUSED),
             )
             if terminal
             else StageStatePatch(reason=reason, worker_id=None, **(paused or {}))
         )
+        answered = patch.model_copy(update={"force": False}) if terminal and job.force else patch
         if await self._states.cas(
-            job.state_key, expected=ProgressStatus.IN_PROGRESS, new=status, patch=patch, expected_attempt=attempt
+            job.state_key, expected=ProgressStatus.IN_PROGRESS, new=status, patch=answered, expected_attempt=attempt
         ):
             if terminal:
                 await self._publish_followers(job, attempt)

@@ -26,7 +26,9 @@ from app.services.messaging.config import (
 from app.services.messaging.postgres.consumer import PgMessagingConsumer
 from app.services.messaging.postgres.queue import Delivery
 from app.utils import logging_fields
+from app.utils.logger import log_record_fields
 from app.utils.structured_logging import DefaultLoggingProvider
+from tests.support.log_capture import assert_not_logged, logged_line
 from tests.unit.services.messaging.test_indexing_message_binding import (
     LOGGER,
     _kafka,
@@ -148,15 +150,14 @@ async def test_a_kafka_timestamp_the_producer_set_proves_nothing_and_the_topic_i
     for _ in range(3):
         assert await _read("kafka", value, taken_ago=WAITED - 1, timestamp_type=CREATE_TIME) is None
 
-    [hint] = [r for r in caplog.records if "message.timestamp.type=LogAppendTime" in r.getMessage()]
-    assert hint.levelno == logging.WARNING and TOPIC in hint.getMessage()
+    logged_line(caplog.records, logging.WARNING, "message.timestamp.type=LogAppendTime", TOPIC)
 
 
 async def test_a_truly_stale_kafka_message_does_not_blame_the_topic(key: bytes, caplog: pytest.LogCaptureFixture) -> None:
     assert await _read("kafka", _signed(key, "newRecord", WAITED), taken_ago=2) is None
     assert await _read("kafka", _signed(key, "deleteRecord", WAITED), taken_ago=2, timestamp_type=CREATE_TIME) is None
 
-    assert not [r for r in caplog.records if "LogAppendTime" in r.getMessage()]
+    assert_not_logged(caplog.records, "LogAppendTime")
 
 
 async def test_postgres_a_late_message_looked_at_twice_loses_its_url_both_times(key: bytes) -> None:
@@ -197,7 +198,7 @@ async def test_the_end_line_says_how_late_the_message_was(
         consumer = _postgres()
         await consumer._settle(_delivery(value, signed_ago - 1))
 
-    [end] = [r for r in caplog.records if r.name == LOGGER and r.getMessage() == "index.end"]
-    assert hasattr(end, "late_seconds") is late
+    end = log_record_fields(logged_line(caplog.records, logging.INFO, "index.end"))
+    assert ("late_seconds" in end) is late
     if late:
-        assert WAITED <= end.late_seconds < WAITED + 60
+        assert WAITED <= end["late_seconds"] < WAITED + 60

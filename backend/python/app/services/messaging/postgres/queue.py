@@ -30,9 +30,9 @@ if TYPE_CHECKING:
 _GROUPS = """/* pipeshub:queue.groups */
 SELECT group_id FROM platform.queue_groups WHERE topic = $1 FOR SHARE"""
 _INSERT = """/* pipeshub:queue.publish */
-WITH m AS (
-  INSERT INTO platform.queue_messages (topic, msg_key, value)
-  SELECT $1, u.k, u.v FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS u(k, v, ord) ORDER BY u.ord
+WITH m AS (  -- clock_timestamp(), not the column's now(): a publish that joins a longer transaction is as old as its row, not as the transaction
+  INSERT INTO platform.queue_messages (topic, msg_key, value, created_at)
+  SELECT $1, u.k, u.v, clock_timestamp() FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS u(k, v, ord) ORDER BY u.ord
   RETURNING id, msg_key),
 l AS (  -- ids are assigned in ord order, so the n-th id is the n-th message
   SELECT m.id, m.msg_key, ($5::text[])[row_number() OVER (ORDER BY m.id)] AS lane_key FROM m)

@@ -105,25 +105,48 @@ async def test_a_forced_job_sent_again_while_it_waited_runs_once(ends: StageOutc
     assert h.stage.runs == 2, "a new request runs again"
 
 
+@pytest.mark.parametrize("order", [(False, True), (True, False)], ids=["ordinary copy first", "forced copy first"])
 @pytest.mark.asyncio
-async def test_a_forced_job_that_was_given_up_on_is_not_run_by_its_other_copies() -> None:
-    h, job = _Harness(), _job(force=True)
-    h.seed(job)
-    message = StreamMessage(eventType="stageJob", payload=job.model_dump(mode="json", by_alias=True))
-    await h.handler.on_message_abandoned(message, reason="max delivery attempts reached", attempts=3)
-    await h.deliver(job)
-    assert h.stage.runs == 0 and h.state(job).status is ProgressStatus.FAILED
-
-
-@pytest.mark.asyncio
-async def test_an_ordinary_copy_does_not_answer_a_forced_claim() -> None:
+async def test_a_forced_request_is_one_fresh_run_whichever_copy_comes_first(order: tuple[bool, bool]) -> None:
+    """A copy sent before the request may be delivered after it: it does what the state asks for now, and does it once."""
     h, job = _Harness(), _job()
     h.seed(job, ProgressStatus.COMPLETED, fingerprint=h.expected_fingerprint(job))
     assert await h.coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True) is not None
-    await h.deliver(job)  # sent before the claim, delivered after it: its output is current, so it completes without a run
-    assert h.stage.runs == 0 and h.state(job).status is ProgressStatus.COMPLETED
+    for force in order:
+        await h.deliver(job.model_copy(update={"force": force}))
+        assert h.stage.runs == 1 and h.state(job).status is ProgressStatus.COMPLETED
+
+
+def _message(job: StageJob) -> StreamMessage:
+    return StreamMessage(eventType="stageJob", payload=job.model_dump(mode="json", by_alias=True))
+
+
+@pytest.mark.asyncio
+async def test_an_older_copy_given_up_on_does_not_take_a_forced_request_with_it() -> None:
+    h, job = _Harness(), _job()
+    h.seed(job, ProgressStatus.COMPLETED, fingerprint=h.expected_fingerprint(job))
+    assert await h.coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True) is not None
+    await h.handler.on_message_abandoned(_message(job), reason="envelope rejected: stale", attempts=1)
+    assert h.state(job).status is ProgressStatus.FAILED
     await h.deliver(job.model_copy(update={"force": True}))
-    assert h.stage.runs == 1
+    assert h.stage.runs == 1 and h.state(job).status is ProgressStatus.COMPLETED
+
+
+@pytest.mark.parametrize("first_forced", [False, True])
+@pytest.mark.asyncio
+async def test_a_run_taken_for_dead_does_not_answer_a_forced_request_made_since(first_forced: bool) -> None:
+    """The sweep reclaimed the state and the job was given up on, so a new request could claim it before the run ended."""
+    h, job = _Harness(), _job(force=first_forced)
+    h.seed(job)
+    h.stage.delay = 0.05
+    run = asyncio.create_task(h.deliver(job))
+    await _reclaimed_and_taken_by(h, job, other=None)
+    await h.handler.on_message_abandoned(_message(job), reason="max delivery attempts reached", attempts=3)
+    assert await h.coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True) is not None
+    await run
+    assert h.stage.runs == 1 and h.state(job).status is ProgressStatus.COMPLETED  # it records its result over the claim, as ever
+    await h.deliver(job.model_copy(update={"force": True}))
+    assert h.stage.runs == 2
 
 
 @pytest.mark.parametrize("status", [ProgressStatus.FAILED, ProgressStatus.SKIPPED])
@@ -2316,6 +2339,18 @@ async def test_a_forced_run_drops_the_output_kept_on_the_state(fleet: FleetRedis
     h.clock.advance(3_600_000)
     await h.deliver(job)
     assert h.stage.runs == 3 and resume.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_forced_request_is_not_answered_from_the_output_a_pause_kept(fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The paused job's own message is older than the request and may be delivered first: resuming would hand back what was asked to be redone."""
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    assert await h.coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True) is not None
+    await h.deliver(job)
+    assert h.stage.runs == 2 and resume.await_count == 0
+    await h.deliver(job.model_copy(update={"force": True}))
+    assert h.stage.runs == 2 and h.state(job).status is ProgressStatus.COMPLETED
 
 
 @pytest.mark.asyncio

@@ -13,6 +13,7 @@ import pytest
 from aiokafka.errors import KafkaConnectionError
 
 from app.services.messaging.kafka.admin import KafkaAdmin
+from tests.support.log_capture import logged_line
 
 if TYPE_CHECKING:
     from app.services.messaging.kafka.config.kafka_config import KafkaProducerConfig
@@ -83,7 +84,7 @@ async def test_a_broker_that_refuses_the_setting_still_gets_its_topic(code: int,
 
     again = client.create_topics.await_args_list[1].args[0]
     assert [(t.name, t.topic_configs) for t in again] == [("pipeline.classify", {})]
-    assert "LogAppendTime" in caplog.text and "pipeline.classify" in caplog.text
+    logged_line(caplog.records, logging.WARNING, "LogAppendTime", "pipeline.classify")
 
 
 @pytest.mark.asyncio
