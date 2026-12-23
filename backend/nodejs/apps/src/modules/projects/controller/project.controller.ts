@@ -345,7 +345,7 @@ export const updateProject =
               projectId,
             );
           } catch (restoreError) {
-            // Closed to the org until its sharing is saved again.
+            // Closed to the org until its sharing is saved again, unless taking the grant back failed too.
             logger.error('Could not give the org its project files back', {
               projectId,
               error:

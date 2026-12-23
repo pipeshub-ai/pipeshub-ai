@@ -366,13 +366,17 @@ export class ProjectKnowledgeBaseService {
     const stored = await getProjectRepository().getLive(projectId);
     const kbId = stored?.linkedKnowledgeBaseId;
     if (!stored || !kbId || stored.visibility !== 'org') return;
-    await this.grantTeams(appConfig, headers, kbId, [
-      allOrgTeamId(stored.orgId),
-    ]);
-    // Another save may have made it private while the grant was on its way.
-    const after = await getProjectRepository().getLive(projectId);
-    if (after?.visibility !== 'org') {
-      await this.revokeOrgVisibility(appConfig, headers, stored);
+    let stillOrg = false;
+    try {
+      await this.grantTeams(appConfig, headers, kbId, [
+        allOrgTeamId(stored.orgId),
+      ]);
+      // Another save may have made it private while the grant was on its way.
+      const after = await getProjectRepository().getLive(projectId);
+      stillOrg = after?.visibility === 'org';
+    } finally {
+      // Also when the grant or the read failed: only a confirmed org project keeps it.
+      if (!stillOrg) await this.revokeOrgVisibility(appConfig, headers, stored);
     }
   }
 
