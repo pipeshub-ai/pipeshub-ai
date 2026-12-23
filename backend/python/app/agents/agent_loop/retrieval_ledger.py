@@ -170,7 +170,9 @@ class RetrievalContextLedger:
             virtual_record_id=virtual_record_id,
             record_id=_str_or_none(record.get("id") or meta.get("recordId")),
             record_name=_str_or_none(record.get("record_name") or meta.get("recordName")),
-            web_url=_str_or_none(record.get("weburl") or meta.get("webUrl")),
+            # A record that hides its source link shows none here either.
+            web_url=None if bool(record.get("hide_weburl") or meta.get("hideWeburl"))
+            else _str_or_none(record.get("weburl") or meta.get("webUrl")),
         )
         deltas[virtual_record_id] = delta
         self._seen_records.add(virtual_record_id)

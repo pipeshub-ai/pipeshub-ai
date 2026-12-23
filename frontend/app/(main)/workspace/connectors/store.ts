@@ -62,7 +62,6 @@ interface ConnectorsState {
   searchQuery: string;
   teamFilterTab: TeamFilterTab;
   personalFilterTab: PersonalFilterTab;
-  isLoading: boolean;
   error: string | null;
 
   // ── Panel state ───────────────────────────────────────────────
@@ -129,8 +128,6 @@ interface ConnectorsState {
   isInstancePanelOpen: boolean;
   /** Active tab in management panel */
   instancePanelTab: InstancePanelTab;
-  /** Loading state for instances list */
-  isLoadingInstances: boolean;
   /** The connector type info for the type page header */
   connectorTypeInfo: Connector | null;
   /** Show configuration success dialog */
@@ -170,7 +167,6 @@ interface ConnectorsState {
   setSearchQuery: (query: string) => void;
   setTeamFilterTab: (tab: TeamFilterTab) => void;
   setPersonalFilterTab: (tab: PersonalFilterTab) => void;
-  setIsLoading: (loading: boolean) => void;
   setError: (error: string | null) => void;
 
   // Panel actions
@@ -252,7 +248,6 @@ interface ConnectorsState {
   openInstancePanel: (instance: ConnectorInstance) => void;
   closeInstancePanel: () => void;
   setInstancePanelTab: (tab: InstancePanelTab) => void;
-  setIsLoadingInstances: (loading: boolean) => void;
   setConnectorTypeInfo: (connector: Connector | null) => void;
   setShowConfigSuccessDialog: (show: boolean) => void;
   setNewlyConfiguredConnectorId: (id: string | null) => void;
@@ -292,7 +287,6 @@ const initialState = {
   searchQuery: '',
   teamFilterTab: 'all' as TeamFilterTab,
   personalFilterTab: 'all' as PersonalFilterTab,
-  isLoading: false,
   error: null as string | null,
 
   // Panel
@@ -346,7 +340,6 @@ const initialState = {
   selectedInstance: null as ConnectorInstance | null,
   isInstancePanelOpen: false,
   instancePanelTab: 'overview' as InstancePanelTab,
-  isLoadingInstances: false,
   connectorTypeInfo: null as Connector | null,
   showConfigSuccessDialog: false,
   newlyConfiguredConnectorId: null as string | null,
@@ -456,11 +449,6 @@ export const useConnectorsStore = create<ConnectorsState>()(
       setPersonalFilterTab: (tab) =>
         set((s) => {
           s.personalFilterTab = tab;
-        }),
-
-      setIsLoading: (loading) =>
-        set((s) => {
-          s.isLoading = loading;
         }),
 
       setError: (error) =>
@@ -616,6 +604,16 @@ export const useConnectorsStore = create<ConnectorsState>()(
 
           s.selectedAuthType = authType;
           const formData = initializeFormData(merged, authType);
+          // The schedule offered at first setup is not for a connector that already syncs without a saved strategy:
+          // it runs by hand, as its Settings say, and saving another change must not start a schedule.
+          if (
+            config &&
+            !config.config?.sync?.selectedStrategy &&
+            s.panelConnector?.lastSyncFinishedAtTimestamp &&
+            schema.sync?.supportedStrategies?.includes('MANUAL')
+          ) {
+            formData.sync.selectedStrategy = 'MANUAL';
+          }
           s.formData = formData;
           // Which fields this instance shows and requires depends on what it has saved; decided
           // once here, so the form's rendering and validation read a plain schema.
@@ -996,11 +994,6 @@ export const useConnectorsStore = create<ConnectorsState>()(
       setInstancePanelTab: (tab) =>
         set((s) => {
           s.instancePanelTab = tab;
-        }),
-
-      setIsLoadingInstances: (loading) =>
-        set((s) => {
-          s.isLoadingInstances = loading;
         }),
 
       setConnectorTypeInfo: (connector) =>

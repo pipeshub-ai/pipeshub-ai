@@ -26,7 +26,8 @@ from app.agents.actions.knowledge_graph.ops.fetch import (
 )
 from app.agents.actions.knowledge_graph.ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
-    OUTSIDE_FILTERS_MESSAGE,
+    OUTSIDE_DATE_FILTER_MESSAGE,
+    OUTSIDE_PEOPLE_FILTER_MESSAGE,
     ids_by_turn_dates,
     ids_by_turn_filters,
     ids_within_scope,
@@ -221,7 +222,7 @@ class TestFetchUnderDates:
         assert output.success
         assert read.await_args.kwargs["record_ids"] == [IN]
         assert f"content of {IN}" in output.data and f"content of {OUT}" not in output.data
-        assert OUT in output.data and "outside the filters" in output.data
+        assert OUT in output.data and "outside the date filter" in output.data
 
     async def test_only_records_outside_the_dates_is_a_normal_answer_not_a_failure(self) -> None:
         output, read = await _fetch(_state(dates=TURN), [OUT])
@@ -233,7 +234,7 @@ class TestFetchUnderDates:
     async def test_a_record_the_user_cannot_read_still_reads_as_not_found(self) -> None:
         output, _ = await _fetch(_state(dates=TURN), [HIDDEN])
         assert not output.success and output.error_code == "not_found"
-        assert "outside the filters" not in output.error
+        assert "outside the date filter" not in output.error
 
     async def test_an_attachment_outside_the_dates_is_read(self) -> None:
         output, read = await _fetch(_state(dates=TURN, attached=[ATTACHED]), [ATTACHED])
@@ -286,17 +287,17 @@ class TestNavigateUnderFilters:
             return await KnowledgeGraph(state=state).navigate(node_id=record_id)
 
     async def test_opening_a_record_outside_the_dates_says_so_and_is_not_a_failure(self) -> None:
-        assert await self._open(_state(dates=TURN), OUT) == (True, OUTSIDE_FILTERS_MESSAGE)
+        assert await self._open(_state(dates=TURN), OUT) == (True, OUTSIDE_DATE_FILTER_MESSAGE)
 
     async def test_opening_a_record_outside_the_people_says_so_and_is_not_a_failure(self) -> None:
-        assert await self._open(_state(person="u-dom"), OUT) == (True, OUTSIDE_FILTERS_MESSAGE)
+        assert await self._open(_state(person="u-dom"), OUT) == (True, OUTSIDE_PEOPLE_FILTER_MESSAGE)
 
     async def test_a_record_the_user_cannot_read_still_reads_as_not_found(self) -> None:
         assert await self._open(_state(person="u-dom"), HIDDEN) == (False, NODE_NOT_FOUND_MESSAGE)
 
     async def test_a_record_inside_the_dates_opens(self) -> None:
         ok, text = await self._open(_state(dates=TURN), IN)
-        assert ok and text != OUTSIDE_FILTERS_MESSAGE
+        assert ok and text != OUTSIDE_DATE_FILTER_MESSAGE
 
 
 # ---------------------------------------------------------------------------
@@ -384,7 +385,7 @@ class TestWhoIsTold:
     async def test_a_record_the_caller_can_open_is_still_said_to_be_outside(self) -> None:
         state = _on_behalf(_state(dates=TURN))
         state["user_info"] = {"callerUserId": "someone-else"}
-        assert await _open(state, OUT) == (True, OUTSIDE_FILTERS_MESSAGE)
+        assert await _open(state, OUT) == (True, OUTSIDE_DATE_FILTER_MESSAGE)
 
     async def test_the_people_lookup_admits_nothing_the_caller_cannot_open(self) -> None:
         state = _on_behalf(_state(person="u-dom"))
@@ -419,7 +420,7 @@ class TestSelectedRecordUnderFilters:
         ):
             assert await selection_browse_refusal(
                 state, state["graph_provider"], "ukey", "org-1", OUT,
-            ) == OUTSIDE_FILTERS_MESSAGE
+            ) == OUTSIDE_DATE_FILTER_MESSAGE
             assert await selection_browse_refusal(state, state["graph_provider"], "ukey", "org-1", IN) is None
 
 
@@ -429,7 +430,7 @@ class TestNavigateByLink:
         resolver.resolve_many = AsyncMock(return_value=SimpleNamespace(matches=[SimpleNamespace(id=OUT)]))
         with patch("app.agents.actions.knowledge_graph.knowledge_graph.RecordResolver", return_value=resolver):
             assert await KnowledgeGraph(state=_state(dates=TURN)).navigate(node_id="ABC-12") == (
-                True, OUTSIDE_FILTERS_MESSAGE,
+                True, OUTSIDE_DATE_FILTER_MESSAGE,
             )
 
     async def test_a_link_to_a_record_the_user_cannot_open_finds_nothing(self) -> None:
@@ -437,7 +438,7 @@ class TestNavigateByLink:
         resolver.resolve_many = AsyncMock(return_value=SimpleNamespace(matches=[SimpleNamespace(id=HIDDEN)]))
         with patch("app.agents.actions.knowledge_graph.knowledge_graph.RecordResolver", return_value=resolver):
             ok, text = await KnowledgeGraph(state=_state(dates=TURN)).navigate(node_id="ABC-12")
-        assert not ok and text != OUTSIDE_FILTERS_MESSAGE
+        assert not ok and text != OUTSIDE_DATE_FILTER_MESSAGE
 
 
 class TestWholeReadOfAnAnswerThatReadNothing:
@@ -530,15 +531,15 @@ async def _lookup(state: dict[str, Any], left_out: dict[str, list[str]]) -> tupl
 class TestLookupUnderFilters:
     async def test_a_readable_match_outside_the_dates_is_said_to_be_outside_the_filters(self) -> None:
         ok, text = await _lookup(_state(dates=TURN), {"ABC-12": [OUT]})
-        assert ok and OUTSIDE_FILTERS_MESSAGE in text and "Not found" not in text
+        assert ok and OUTSIDE_DATE_FILTER_MESSAGE in text and "Not found" not in text
 
     async def test_a_match_the_user_cannot_open_still_reads_as_not_found(self) -> None:
         ok, text = await _lookup(_state(dates=TURN), {"ABC-12": [HIDDEN]})
-        assert ok and OUTSIDE_FILTERS_MESSAGE not in text and "Not found" in text
+        assert ok and OUTSIDE_DATE_FILTER_MESSAGE not in text and "Not found" in text
 
     async def test_a_match_the_caller_cannot_open_still_reads_as_not_found(self) -> None:
         ok, text = await _lookup(_on_behalf(_state(dates=TURN)), {"ABC-12": [OUT]})
-        assert ok and OUTSIDE_FILTERS_MESSAGE not in text
+        assert ok and OUTSIDE_DATE_FILTER_MESSAGE not in text
 
 
 class TestOneUncheckableExplanation:
@@ -549,4 +550,4 @@ class TestOneUncheckableExplanation:
         ):
             output, read = await _fetch(_state(dates=TURN), [IN, OUT])
         assert output.success and read.await_args.kwargs["record_ids"] == [IN]
-        assert f"content of {IN}" in output.data and "outside the filters" not in output.data
+        assert f"content of {IN}" in output.data and "outside the date filter" not in output.data
