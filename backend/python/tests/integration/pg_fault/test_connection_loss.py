@@ -46,11 +46,14 @@ async def _select(db: KernelDB, sql: str = "SELECT 1") -> object:
 async def _fails(work: object) -> tuple[BaseException, float]:
     """The error ``work`` raised and how long it took; a hang past HUNG_S fails the test with the time it waited."""
     t0 = time.monotonic()
+    cap = asyncio.timeout(HUNG_S)
     try:
-        async with asyncio.timeout(HUNG_S):
+        async with cap:
             await work
     except TimeoutError:
-        pytest.fail(f"still waiting after {HUNG_S:.0f} s: the unit hangs on the lost connection")
+        if not cap.expired():       # a TimeoutError of the unit's own, not this cap
+            raise
+        pytest.fail(f"still waiting after {time.monotonic() - t0:.1f} s: the unit hangs on the lost connection")
     except (ConnectionLost, PoolTimeout) as e:
         return e, time.monotonic() - t0
     pytest.fail("the unit succeeded through a broken path: the fault was not injected")
@@ -89,16 +92,29 @@ async def test_a_path_that_goes_silent_mid_unit_fails_the_unit_within_the_reply_
                 await tx.fetchval("SELECT 2")
     e, took = await _fails(unit())
     print(f"silent mid-unit: {type(e).__name__} after {took:.1f}s (bound {REPLY_S:.0f}s)")
-    assert isinstance(e, ConnectionLost) and took <= REPLY_S + 2
+    assert isinstance(e, ConnectionLost) and REPLY_S - 1 <= took <= REPLY_S + 2
     await _recovers(db, toxiproxy)
 
 
-async def test_a_unit_started_on_a_silent_path_fails_within_the_reply_bound(db: KernelDB, toxiproxy: Toxiproxy) -> None:
+async def test_a_unit_started_on_a_silent_path_fails_once_within_the_reply_bound(db: KernelDB, toxiproxy: Toxiproxy) -> None:
+    """Through ``run``, which re-runs a safe connection loss: no reply before the first statement is not re-run (the wait may be
+    the pooler's queue), so the caller waits one bound, not one per attempt."""
     for stream in ("upstream", "downstream"):
         toxiproxy.toxic("pg", "timeout", stream, timeout=0)
-    e, took = await _fails(_select(db))
+    ran = 0
+
+    async def fn(tx: object) -> object:
+        nonlocal ran
+        ran += 1
+        return await tx.fetchval("SELECT 1")  # type: ignore[attr-defined]
+
+    async def unit() -> object:
+        with _org():
+            return await db.run(fn)
+    e, took = await _fails(unit())
     print(f"silent at start: {type(e).__name__} after {took:.1f}s (bound {REPLY_S:.0f}s)")
-    assert took <= REPLY_S + 2
+    assert isinstance(e, ConnectionLost) and not e.retry_safe and ran == 0
+    assert REPLY_S - 1 <= took <= REPLY_S + 2, "the unit was run again"
     await _recovers(db, toxiproxy)
 
 

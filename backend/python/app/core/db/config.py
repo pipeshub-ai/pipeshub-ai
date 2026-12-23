@@ -51,7 +51,8 @@ def warn_if_plaintext_remote(var: str, url: str) -> None:
 
 # How much longer than the class's statement budget the client waits for any reply. The server ends a statement at its
 # statement_timeout and answers; no reply by then plus this means the server or the path to it is gone (a connection that
-# went silent). Above the in-unit raises of statement_timeout (kg samples raise query units to 10 s).
+# went silent). Above the in-unit raises of statement_timeout: kg samples raise query units to 10 s (kg/net.py compare,
+# kg/hierarchy.py SAMPLE_WALK); a raise past the class budget plus this would be cut as a lost connection.
 REPLY_SLACK_MS = 10_000
 
 

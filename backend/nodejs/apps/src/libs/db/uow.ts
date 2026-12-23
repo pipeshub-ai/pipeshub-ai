@@ -175,8 +175,15 @@ const lower = (base: number, ...want: Array<number | undefined>): number =>
  * connection is destroyed) instead of holding the unit forever on a connection that went silent.
  */
 function withReplyBound(c: PgClient, ms: number): PgClient {
+  // node-pg starts query_timeout when query() is called, so a statement queued behind another of the unit (Promise.all) would be
+  // timed from the queue: send them one after another, in call order as node-pg's own queue does, each timed from when it goes out
+  let last: Promise<unknown> = Promise.resolve();
   return {
-    query: (q) => c.query({ ...q, query_timeout: ms }),
+    query: (q) => {
+      const run = last.then(() => c.query({ ...q, query_timeout: ms }));
+      last = run.catch(() => undefined);
+      return run;
+    },
     release: (d) => c.release(d),
     getTransactionStatus: c.getTransactionStatus?.bind(c),
     on: c.on?.bind(c),
@@ -438,9 +445,11 @@ export class PgRuntime {
         });
         return out;
       } catch (e) {
+        // no reply before the first statement is not retried: the wait may be the pooler's queue, which a retry only lengthens
         const lostEarly =
           (e instanceof ConnectionLost &&
             !e.commitSent &&
+            !(e.noReply && run.statements === 0) &&
             (run.statements === 0 || opts.idempotent === true)) ||
           (e instanceof PoolTimeout && (!write || opts.idempotent === true));
         if (isRetryable(e) && retries < MAX_RETRIES) {

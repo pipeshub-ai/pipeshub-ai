@@ -263,7 +263,39 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             proxy.stop()
           }
         })
+
+        it(`before the first statement (${via}): ConnectionLost after one reply bound, never retried (the wait may be the pooler's queue)`, async () => {
+          const proxy = new Proxy(via === 'server' ? cluster.port : reset.port, (chunk) => (chunk.includes('BEGIN') ? 'silence' : 'forward'))
+          await proxy.start()
+          try {
+            const { rt } = rtOn(proxy.port, {}, 2)
+            let runs = 0
+            const t0 = Date.now()
+            const e: any = await inOrg('aaaaaaaaaaaaaaaaaaaaaaaa', () => rt.withUow({ timeoutMs: 2_000 }, async (tx) => {
+              runs++
+              await tx.query(Q('t.ok', 'SELECT 1'))
+            })).catch((x) => x)
+            const took = Date.now() - t0
+            expect(e).to.be.instanceOf(ConnectionLost)
+            expect(runs).to.equal(0)
+            expect(proxy.conns).to.equal(1) // a retry would open a second connection
+            expect(took).to.be.within(2_000 + REPLY_SLACK_MS, 2_000 + REPLY_SLACK_MS + 2_000)
+          } finally {
+            proxy.stop()
+          }
+        })
       }
+
+      it('two statements of one unit in flight together, each inside its budget: both answer (each is timed from when it is sent)', async function () {
+        this.timeout(60_000)
+        const { rt } = rtOn(cluster.port, {}, 2)
+        // with the real slack the budget must exceed it, so that the second statement's wait in the queue alone passes the bound
+        const rows = await inOrg('aaaaaaaaaaaaaaaaaaaaaaaa', () => rt.withUow({ timeoutMs: 12_000 }, (tx) => Promise.all([
+          tx.query<{ v: number }>(Q('t.par', 'SELECT 1 AS v FROM pg_sleep(11.5)')),
+          tx.query<{ v: number }>(Q('t.par', 'SELECT 2 AS v FROM pg_sleep(11.5)')),
+        ])))
+        expect(rows.map((r) => r.rows[0]!.v)).to.deep.equal([1, 2])
+      })
     })
 
     describe('killed connections do not crash the process', () => {

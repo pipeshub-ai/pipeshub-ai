@@ -181,31 +181,35 @@ def test_unclassified_errors_pass_through() -> None:
 def test_no_reply_within_the_reply_bound_is_a_lost_connection() -> None:
     """asyncpg raises TimeoutError only when the pool's reply bound passed: the connection is dropped, and a COMMIT with no reply
     has an unknown outcome (``isinstance(mapped, ConnectionLost)`` turns it into CommitOutcomeUnknown)."""
-    lost = _db().map_error(TimeoutError(), _tx())
-    assert isinstance(lost, ConnectionLost) and lost.retry_safe
-    assert not _db().map_error(TimeoutError(), _tx(completed=2)).retry_safe
+    assert isinstance(_db().map_error(TimeoutError(), _tx()), ConnectionLost)
 
 
-@pytest.mark.parametrize(("service", "jobs", "klass"), [("query", False, "query"), ("indexing", False, "indexing"), ("node", False, "api"),
-                                                        ("query", True, "jobs")])
-def test_every_pool_bounds_a_reply_by_its_class_statement_budget_and_slack(monkeypatch: pytest.MonkeyPatch, service: str, jobs: bool,
-                                                                           klass: str) -> None:
-    from app.core.db import config as db_config
-    got: list[float] = []
+@pytest.mark.parametrize(
+    ("tx_kw", "safe"),
+    [({}, False), ({"idempotent": True}, False), ({"completed": 2}, False), ({"completed": 2, "idempotent": True}, True),
+     ({"completed": 2, "idempotent": True, "commit_sent": True}, False)],
+)
+def test_no_reply_before_the_first_statement_is_never_retried(tx_kw: dict, safe: bool) -> None:
+    """The wait may be the pooler's queue for a server connection, which a re-run only lengthens; after a statement answered, the
+    path itself went silent, and an idempotent unit may run again as for any lost connection."""
+    assert _db().map_error(TimeoutError(), _tx(**tx_kw)).retry_safe is safe
 
-    async def fake_create_pool(*_a: object, reply_s: float, **_k: object) -> _FakePool:
-        got.append(reply_s)
-        return _FakePool()
 
-    monkeypatch.setattr("app.core.db.uow.create_pool", fake_create_pool)
-    db = KernelDB(DbConfig(service=service, dsn="postgresql://x@h/db", jobs_dsn="postgresql://j@h/db"))
-    db._pool = db._jobs_pool = _FakePool()  # type: ignore[assignment]
+async def test_a_unit_whose_first_reply_never_comes_is_run_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db"))
+    opened = 0
 
-    async def side() -> object:
-        return await db._pool_here(jobs=jobs)
-    asyncio.run(side())        # not the home loop: a pool of its own
-    want = db_config.TIMEOUT_CLASSES[klass]
-    assert got == [(want.statement_ms + db_config.REPLY_SLACK_MS) / 1000] and want.reply_ms > want.statement_ms
+    @asynccontextmanager
+    async def silent(*_a: object, **_k: object):  # noqa: ANN202
+        nonlocal opened
+        opened += 1
+        raise db.map_error(TimeoutError(), _tx())
+        yield
+
+    monkeypatch.setattr(db, "_open_org", silent)
+    with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")), pytest.raises(ConnectionLost):
+        await db.run(lambda tx: tx.fetchval("SELECT 1"))
+    assert opened == 1
 
 
 @pytest.mark.parametrize(
@@ -771,6 +775,47 @@ def _side_db(monkeypatch: pytest.MonkeyPatch) -> tuple[KernelDB, list[_FakePool]
     db = KernelDB(DbConfig(service="indexing", dsn="postgresql://x@h/db"))
     db._pool = _FakePool()  # type: ignore[assignment]
     return db, made
+
+
+class _StopAtFirstUnit(_FakePool):
+    async def acquire(self, **_k: object) -> object:
+        raise _Stop
+
+
+class _Stop(Exception):
+    pass
+
+
+@pytest.mark.parametrize(("service", "klass"), [("query", "query"), ("indexing", "indexing"), ("node", "api")])
+def test_every_pool_bounds_a_reply_by_its_class_statement_budget_and_slack(monkeypatch: pytest.MonkeyPatch, service: str, klass: str) -> None:
+    """Every pool: the home, reserved and jobs pools ``start`` opens, and the ones another event loop gets."""
+    from app.core.db import config as db_config
+    got: list[tuple[str, float]] = []
+
+    async def fake_create_pool(*_a: object, application_name: str, reply_s: float, **_k: object) -> _FakePool:
+        got.append((application_name, reply_s))
+        return _StopAtFirstUnit()
+
+    monkeypatch.setattr("app.core.db.uow.create_pool", fake_create_pool)
+    db = KernelDB(DbConfig(service=service, dsn="postgresql://x@h/db", jobs_dsn="postgresql://j@h/db"))
+
+    async def start() -> None:
+        with pytest.raises(_Stop):          # the pools are made; the capability probe is not this test's
+            await db.start()
+        db._pool = db._jobs_pool = _FakePool()  # type: ignore[assignment]
+    asyncio.run(start())
+
+    async def side() -> None:               # not the home loop: pools of its own
+        await db._pool_here(jobs=False)
+        await db._pool_here(jobs=True)
+    asyncio.run(side())
+
+    def bound(k: str) -> float:
+        return (db_config.TIMEOUT_CLASSES[k].statement_ms + db_config.REPLY_SLACK_MS) / 1000
+    name = f"pipeshub-{service}/{db.cfg.app_version}"
+    assert got == [(name, bound(klass)), (f"{name}/reserved", bound(klass)), (f"{name}/jobs", bound("jobs")),
+                   (name, bound(klass)), (f"{name}/jobs", bound("jobs"))]
+    assert all(c.reply_ms > c.statement_ms for c in db_config.TIMEOUT_CLASSES.values())
 
 
 def test_a_unit_started_on_another_loop_gets_a_pool_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:

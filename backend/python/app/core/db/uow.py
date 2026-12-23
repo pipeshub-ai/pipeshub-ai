@@ -326,6 +326,7 @@ class Tx:
         return await self._run("execute", sql, *args)
 
     async def executemany(self, sql: str, args: Sequence[Sequence[Any]]) -> None:
+        # one reply bound (the pool's command_timeout) covers the whole batch, while the server times each row: the batch must fit in it
         await self._run("executemany", sql, args)
 
     async def copy_into_temp(self, table: str, columns: Mapping[str, str], records: Sequence[Sequence[Any]]) -> None:
@@ -1006,7 +1007,10 @@ class KernelDB:
         # more, so the connection is dropped, and a COMMIT that got none has an unknown outcome.
         lost = isinstance(e, (asyncpg.InterfaceError, OSError, asyncio.IncompleteReadError)) or _broken_protocol(e, tx._con) or lost_state(state)
         if lost:
-            safe = not tx.commit_sent and (tx.idempotent or tx.completed == 0)
+            if isinstance(e, TimeoutError):  # no reply before the first statement is not re-run: the wait may be the pooler's queue
+                safe = not tx.commit_sent and tx.idempotent and tx.completed > 0
+            else:
+                safe = not tx.commit_sent and (tx.idempotent or tx.completed == 0)
             return ConnectionLost(str(e) or type(e).__name__, retry_safe=safe)
         if prologue:
             return PrologueFailed(f"{type(e).__name__}: {e}")
