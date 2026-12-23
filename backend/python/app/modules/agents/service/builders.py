@@ -1633,23 +1633,34 @@ def _assert_no_personal_toolsets(
 
 
 async def _assert_knowledge_sources_exist(
-    connector_ids: Iterable[str], graph_provider: IGraphDBProvider, org_id: str,
+    connector_ids: Iterable[str], graph_provider: IGraphDBProvider, org_id: str, *, user_id: str, user_key: str,
 ) -> None:
     """Every knowledge source attached to an agent must exist and be visible in the caller's
     organisation. A connectorId that resolves to nothing would be stored and then resolve to an
-    unknown source on every turn, so it is refused here, as a missing action or MCP server is."""
+    unknown source on every turn, so it is refused here, as a missing action or MCP server is.
+    A collection or a personal connector the caller cannot open is refused in the same words: the
+    agent would show them its name. Give only the sources a save adds, so that an editor can still
+    save an agent somebody else gave such a source."""
     ids = list(dict.fromkeys(connector_ids))
     if not ids:
         return
     try:
         apps = await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=ids)
+        found = {str(a.get("_key") or a.get("id")) for a in apps}
+        private = {
+            str(a.get("_key") or a.get("id")) for a in apps
+            if (a.get("type") == Connectors.KNOWLEDGE_BASE.value or a.get("scope") == ConnectorScope.PERSONAL.value)
+            and a.get("createdBy") not in (user_id, user_key)
+        }
+        if private:
+            opens = await graph_provider.get_user_apps(user_key)
+            found -= private - {str(a.get("_key") or a.get("id")) for a in opens}
     except Exception as e:
         error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
         raise AgentError(
             "This agent's knowledge couldn't be checked, so it can't be saved right now. Please try again in a moment.",
             status_code=503,
         ) from e
-    found = {str(a.get("_key") or a.get("id")) for a in apps}
     missing = [cid for cid in ids if cid not in found]
     if missing:
         raise InvalidRequestError(f"Knowledge source(s) not found: {', '.join(missing)}.")
