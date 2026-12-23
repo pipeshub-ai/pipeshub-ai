@@ -155,8 +155,8 @@ class RowsGraph:
         document the oracle admits and the rows leave out: of an app that opens everything (APP_LEVEL, or a Collection, read here
         as a real install's collection edges give it), its records; of any other gated app, the records an inheritance walk up to
         ``MAX_HOPS`` reaches from the app and the user's grants in it, and the members of the groups under a declaration the user
-        is granted or reaches from the app (the declared arm). Plus an upload in no app the oracle admits (``listing_gap``'s second
-        case, which the stores leave out and these tests do not)."""
+        is granted or reaches from the app (the declared arm). Plus an upload in no app the oracle admits, which the stores leave
+        out and the rows drop on their own (an unscoped request reads every app of the org)."""
         s, v = self.store, self._viewer(user_id, org_id)
         out: set[str] = set()
         for app in v.apps:
