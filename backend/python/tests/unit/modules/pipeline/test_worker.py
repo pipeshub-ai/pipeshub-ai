@@ -12,6 +12,7 @@ import pytest
 from app.config.constants.arangodb import ProgressStatus
 from app.exceptions.indexing_exceptions import DocumentProcessingError, ProcessingError
 from app.modules.pipeline.connector_gate import ConnectorBeingDeleted
+from app.modules.pipeline.coordinator import REPUBLISH_BACKSTOP_MS
 from app.modules.pipeline.models import (
     Priority,
     StageFingerprint,
@@ -78,6 +79,50 @@ async def test_force_runs_even_when_current() -> None:
     h, job = _Harness(), _job(force=True)
     h.seed(job, fingerprint=h.expected_fingerprint(job))
     await h.deliver(job)
+    assert h.stage.runs == 1
+
+
+@pytest.mark.parametrize("ends", [StageOutcome.COMPLETED, StageOutcome.SKIPPED, StageOutcome.FAILED])
+@pytest.mark.asyncio
+async def test_a_forced_job_sent_again_while_it_waited_runs_once(ends: StageOutcome) -> None:
+    """Behind a long backlog the sweep sends a waiting job again every few hours, still forced, and every copy is delivered."""
+    h, view = _Harness(), _job().view
+    assert await h.coordinator.redrive(view, "classify", priority=Priority.BULK, force=True) is not None
+    for _ in range(2):
+        h.clock.advance(REPUBLISH_BACKSTOP_MS + 1)
+        assert (await h.coordinator.sweep(queued_older_than_ms=60_000, limit=10)).republished == 1
+    copies = [StageJob.model_validate(payload) for payload in h.producer.jobs("pipeline.classify")]
+    assert [copy.force for copy in copies] == [True, True, True]
+    h.stage.result = StageResult(outcome=ends, reason="how it ended", record_view=view)
+    for copy in copies:
+        with contextlib.suppress(StageFailed):
+            await h.deliver(copy)
+    assert h.stage.runs == 1
+
+    assert await h.coordinator.redrive(view, "classify", priority=Priority.BULK, force=True) is not None
+    with contextlib.suppress(StageFailed):
+        await h.deliver(copies[0])
+    assert h.stage.runs == 2, "a new request runs again"
+
+
+@pytest.mark.asyncio
+async def test_a_forced_job_that_was_given_up_on_is_not_run_by_its_other_copies() -> None:
+    h, job = _Harness(), _job(force=True)
+    h.seed(job)
+    message = StreamMessage(eventType="stageJob", payload=job.model_dump(mode="json", by_alias=True))
+    await h.handler.on_message_abandoned(message, reason="max delivery attempts reached", attempts=3)
+    await h.deliver(job)
+    assert h.stage.runs == 0 and h.state(job).status is ProgressStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_an_ordinary_copy_does_not_answer_a_forced_claim() -> None:
+    h, job = _Harness(), _job()
+    h.seed(job, ProgressStatus.COMPLETED, fingerprint=h.expected_fingerprint(job))
+    assert await h.coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True) is not None
+    await h.deliver(job)  # sent before the claim, delivered after it: its output is current, so it completes without a run
+    assert h.stage.runs == 0 and h.state(job).status is ProgressStatus.COMPLETED
+    await h.deliver(job.model_copy(update={"force": True}))
     assert h.stage.runs == 1
 
 
@@ -909,6 +954,7 @@ async def test_a_paused_job_warns_once_per_episode_not_on_every_wake() -> None:
     h.stage.result = StageResult(outcome=StageOutcome.COMPLETED)
     await h.deliver(job.model_copy(update={"force": True}))
     h.stage.result = StageResult(outcome=StageOutcome.PAUSED, reason="Model provider unavailable: down")
+    assert await h.coordinator.redrive(job.view, "classify", priority=Priority.BULK, force=True) is not None
     with pytest.raises(StagePaused) as paused:
         await h.deliver(job.model_copy(update={"force": True}))
     assert paused.value.log_level == logging.WARNING

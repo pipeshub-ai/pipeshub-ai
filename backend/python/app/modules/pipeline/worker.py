@@ -252,7 +252,7 @@ class StageJobHandler:
                 expected=state.status,
                 new=ProgressStatus.FAILED,
                 patch=StageStatePatch(
-                    reason=why, finished_at_ms=self._clock_ms(), worker_id=None, **self._terminal_marks(job.stage)
+                    reason=why, finished_at_ms=self._clock_ms(), worker_id=None, force=False, **self._terminal_marks(job.stage)
                 ),
                 # A newer run claimed since is not this message's to fail.
                 expected_attempt=state.attempt,
@@ -332,6 +332,11 @@ class StageJobHandler:
             note(foreign_status=state.status.value)
             return
         status = state.status
+        if job.force and not state.force and status in _TERMINAL:
+            # A forced claim asks for one run. Every copy of its job says ``force``: the sweep publishes a job that waits
+            # again, and a broker may deliver one twice. Once a run of that claim has ended (``_settle`` clears the state's
+            # ``force``) the copies left are ordinary deliveries, or each of them would call the model again.
+            job = job.model_copy(update={"force": False})
         fingerprint = (await stage.fingerprint(job, io)).digest()
 
         # A fingerprint is stored only by a run that completed, and cleared when a run
@@ -828,7 +833,8 @@ class StageJobHandler:
 
         If the sweeper reclaimed it meanwhile (it took this worker for dead) and nobody claimed it
         since, settle from wherever it is unless that is terminal. Once another run has claimed it,
-        the state is that run's: this one writes nothing.
+        the state is that run's: this one writes nothing. A terminal outcome ends what a forced claim
+        asked for, so it clears ``force`` (``_handle_job`` reads it).
 
         ``paused`` is what a PAUSED outcome writes to ``paused_output`` and its fingerprint. COMPLETED and SKIPPED drop
         them; QUEUED and FAILED leave them, as the budget does, for a later run with the same fingerprint."""
@@ -836,7 +842,7 @@ class StageJobHandler:
         patch = (
             StageStatePatch(
                 fingerprint=fingerprint, output=output, reason=reason, finished_at_ms=self._clock_ms(), worker_id=None,
-                superseded=superseded, **self._terminal_marks(job.stage),
+                superseded=superseded, force=False, **self._terminal_marks(job.stage),
                 **({} if status is ProgressStatus.FAILED else _NOTHING_PAUSED),
             )
             if terminal
