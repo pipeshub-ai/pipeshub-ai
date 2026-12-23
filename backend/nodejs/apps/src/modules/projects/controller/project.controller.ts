@@ -838,6 +838,8 @@ export const removeProjectMember =
       };
       const effectivePrincipalType = principalType ?? 'user';
       const callerTeamIds = await resolveCallerTeamIds(req, appConfig);
+      const headers = req.headers as Record<string, string>;
+      let closed: ProjectDto | undefined;
       const { project, removed } = await ProjectService.removeMember(
         orgId,
         userId,
@@ -845,20 +847,34 @@ export const removeProjectMember =
         memberUserId,
         effectivePrincipalType,
         callerTeamIds,
-        (matched) =>
-          ProjectKnowledgeBaseService.revokePrincipalPermission(
+        async (matched) => {
+          await ProjectKnowledgeBaseService.revokePrincipalPermission(
             appConfig,
-            req.headers as Record<string, string>,
+            headers,
             matched,
             memberUserId,
             effectivePrincipalType,
-          ),
-      );
+          );
+          closed = matched;
+        },
+      ).catch(async (error: unknown) => {
+        // Still a member, so they get their access back; a failure is logged there. Only the owner can give it.
+        if (closed?.userId === userId) {
+          await ProjectKnowledgeBaseService.syncMemberPermissions(
+            appConfig,
+            headers,
+            closed,
+          ).catch(() => undefined);
+        }
+        throw error;
+      });
+      const isLeaving =
+        effectivePrincipalType === 'user' && memberUserId === userId;
       // Also when nothing matched: a repeat finishes what an earlier removal left.
-      if (removed || project.userId === userId) {
+      if (removed || project.userId === userId || isLeaving) {
         await ProjectKnowledgeBaseService.closeToRemovedMember(
           appConfig,
-          req.headers as Record<string, string>,
+          headers,
           project,
           userId,
           memberUserId,

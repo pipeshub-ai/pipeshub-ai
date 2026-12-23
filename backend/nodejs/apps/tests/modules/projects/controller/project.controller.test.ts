@@ -1400,12 +1400,72 @@ describe('project.controller', () => {
       const closeStub = sinon.stub(ProjectKnowledgeBaseService, 'closeToRemovedMember').resolves()
 
       await removeProjectMember(createMockAppConfig())(
-        createMockRequest({ params: { projectId: PROJECT_ID, memberUserId: VALID_OID } }),
+        createMockRequest({ params: { projectId: PROJECT_ID, memberUserId: VALID_OID }, query: { principalType: 'team' } }),
         createMockResponse(),
         createMockNext(),
       )
 
       expect(closeStub.called).to.be.false
+    })
+
+    it('closes the files again for somebody who left and repeats it, though they are no member any more', async () => {
+      stubNoTeamMemberships()
+      stubRemoveMember(makeProjectDoc({ userId: VALID_OID2, visibility: 'org', linkedKnowledgeBaseId: 'kb-1' }), false)
+      const closeStub = sinon.stub(ProjectKnowledgeBaseService, 'closeToRemovedMember')
+      const error = new Error('KB service unavailable')
+      closeStub.onFirstCall().rejects(error)
+      closeStub.resolves()
+      const leave = async () => {
+        const [res, next] = [createMockResponse(), createMockNext()]
+        await removeProjectMember(createMockAppConfig())(
+          createMockRequest({ params: { projectId: PROJECT_ID, memberUserId: VALID_OID } }), res, next,
+        )
+        return { res, next }
+      }
+
+      expect((await leave()).next.calledOnceWith(error)).to.be.true
+      expect((await leave()).res.status.calledWith(200)).to.be.true
+      expect(closeStub.calledTwice).to.be.true
+      expect(closeStub.lastCall.args.slice(3)).to.deep.equal([VALID_OID, VALID_OID, 'user'])
+    })
+
+    describe('when the removal is refused after the files were closed', () => {
+      const refused = new Error('changed meanwhile')
+      const remove = async (ownerId: string, memberUserId: string, revoke: () => Promise<void>) => {
+        stubNoTeamMemberships()
+        const matched = makeProjectDoc({ userId: ownerId, linkedKnowledgeBaseId: 'kb-1' })
+        sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').callsFake(revoke)
+        sinon.stub(ProjectService, 'removeMember').callsFake((async (...args: any[]) => {
+          await args[6](matched)
+          throw refused
+        }) as any)
+        // A failure here must not hide the refusal.
+        const syncStub = sinon.stub(ProjectKnowledgeBaseService, 'syncMemberPermissions').rejects(new Error('down'))
+        const next = createMockNext()
+        await removeProjectMember(createMockAppConfig())(
+          createMockRequest({ params: { projectId: PROJECT_ID, memberUserId } }), createMockResponse(), next,
+        )
+        return { matched, next, syncStub }
+      }
+
+      it('gives the person, who is still a member, the access back', async () => {
+        const { matched, next, syncStub } = await remove(VALID_OID, VALID_OID2, async () => {})
+        expect(next.calledOnceWith(refused)).to.be.true
+        expect(syncStub.calledOnceWith(sinon.match.any, sinon.match.any, matched)).to.be.true
+      })
+
+      it('leaves it to the owner when somebody was leaving', async () => {
+        const { next, syncStub } = await remove(VALID_OID2, VALID_OID, async () => {})
+        expect(next.calledOnceWith(refused)).to.be.true
+        expect(syncStub.called).to.be.false
+      })
+
+      it('changes nothing when the files were not closed', async () => {
+        const down = new Error('down')
+        const { next, syncStub } = await remove(VALID_OID, VALID_OID2, () => Promise.reject(down))
+        expect(next.calledOnceWith(down)).to.be.true
+        expect(syncStub.called).to.be.false
+      })
     })
 
     it('answers 200 without a KB call when the project has no linked KB', async () => {
