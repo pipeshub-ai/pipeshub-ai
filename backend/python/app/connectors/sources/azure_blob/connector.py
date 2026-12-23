@@ -772,7 +772,7 @@ class AzureBlobConnector(BaseConnector):
             containers_to_sync, containers_list_payload
         )
         if gone:
-            self.logger.info(f"Containers deleted in Azure: {sorted(gone)}")
+            self.logger.debug(f"Containers deleted in Azure: {sorted(gone)}")
             for name in sorted(gone):
                 await remove_container(
                     self.data_entities_processor, self.connector_id, name,

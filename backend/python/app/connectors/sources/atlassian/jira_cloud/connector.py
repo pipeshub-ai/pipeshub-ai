@@ -1978,7 +1978,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         preview = ", ".join(removed[:10])
         if len(removed) > 10:
             preview = f"{preview}, and {len(removed) - 10} more"
-        self.logger.info("🧹 Removed %d project(s) this sync no longer covers: %s", len(removed), preview)
+        self.logger.debug("🧹 Removed %d project(s) this sync no longer covers: %s", len(removed), preview)
         await self.notify(
             type=NotificationType.CONNECTOR_WARNING,
             severity=NotificationSeverity.INFO,
@@ -2087,7 +2087,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             for external_role_id in stale:
                 await self.data_entities_processor.on_app_role_deleted(external_role_id, self.connector_id)
             if stale:
-                self.logger.info("🧹 Removed %d project role(s) of projects this sync does not cover", len(stale))
+                self.logger.debug("🧹 Removed %d project role(s) of projects this sync does not cover", len(stale))
         except Exception as e:
             self.logger.warning("Could not remove roles of projects that left the sync: %s", e)
 
@@ -2120,7 +2120,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 return checkpoint_ms, False
 
             if not deleted_issue_keys:
-                self.logger.info("ℹ️ No deleted issues found in audit log")
+                self.logger.debug("ℹ️ No deleted issues found in audit log")
                 return checkpoint_ms, True
 
             all_handled = True

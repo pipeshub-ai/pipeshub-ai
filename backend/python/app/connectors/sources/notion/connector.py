@@ -1502,7 +1502,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 if r.id and r.id not in held and not r.is_placeholder
             ]
             if doomed:
-                self.logger.info("Notion per-user sync: deleting %d %s record(s) no connected user can open",
+                self.logger.debug("Notion per-user sync: deleting %d %s record(s) no connected user can open",
                                  len(doomed), record_type.value)
                 if not await self._delete_records(doomed):
                     self._sync_incomplete = True
@@ -1586,7 +1586,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
             missing = [obj for obj_id, obj in live.items() if obj_id not in stored_ids]
             if missing:
-                self.logger.info(
+                self.logger.debug(
                     "Syncing %d Notion %s(s) the integration sees but PipesHub does not hold",
                     len(missing), object_type,
                 )
@@ -1625,7 +1625,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     self.data_entities_processor.note_kept_records(self.connector_id, [record.id])
                     await self._note_stored_files_kept(record.external_record_id)
             if doomed:
-                self.logger.info(
+                self.logger.debug(
                     "Removing %d Notion %s record(s) the integration can no longer read",
                     len(doomed), object_type,
                 )

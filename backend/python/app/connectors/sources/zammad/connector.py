@@ -2813,7 +2813,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
             else:
                 self._incomplete.append(f"the removal of knowledge base answer {answer_id}")
         if removed:
-            self.logger.info(f"🗑️ Removed {removed} KB answer(s) no longer in Zammad")
+            self.logger.debug(f"🗑️ Removed {removed} KB answer(s) no longer in Zammad")
 
     async def _note_kb_answer_kept(self, answer_id: str, noted_categories: set[str]) -> None:
         """Note a held answer, its attachments and its category kept for a full sync in progress.

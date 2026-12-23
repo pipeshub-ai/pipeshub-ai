@@ -1341,7 +1341,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             return False
 
         if stale:
-            self.logger.info(f"Checking {len(stale)} page records the listing no longer returned")
+            self.logger.debug(f"Checking {len(stale)} page records the listing no longer returned")
         all_done = True
         for record in stale:
             try:

@@ -2339,7 +2339,7 @@ class PostgreSQLConnector(BaseConnector):
         if not table_fqns:
             return handled
 
-        self.logger.info(f"Handling {len(table_fqns)} deleted tables")
+        self.logger.debug(f"Handling {len(table_fqns)} deleted tables")
 
         record_ids: dict[str, str] = {}
         for fqn in table_fqns:
@@ -2430,7 +2430,7 @@ class PostgreSQLConnector(BaseConnector):
         if not stale:
             return undeleted
 
-        self.logger.info(f"Removing {len(stale)} tables that are no longer synced")
+        self.logger.debug(f"Removing {len(stale)} tables that are no longer synced")
         for chunk in self._removal_batches(stale):
             try:
                 await self._remove_records([record.id for record in chunk])
@@ -2500,7 +2500,7 @@ class PostgreSQLConnector(BaseConnector):
                 if deleted:
                     await self.data_entities_processor.on_sql_record_groups_deleted(deleted, self.connector_id)
             if stale:
-                self.logger.info(f"Removed {len(stale)} schema groups that are no longer synced")
+                self.logger.debug(f"Removed {len(stale)} schema groups that are no longer synced")
         except Exception as e:
             self.sync_stats.errors += 1
             self.logger.warning(f"Failed to remove stale schema groups: {e}")

@@ -4419,7 +4419,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if total_deleted > 0:
                 self.logger.info(f"✅ Marked {total_deleted} issues as deleted")
             else:
-                self.logger.info("ℹ️ No deleted issues found")
+                self.logger.debug("ℹ️ No deleted issues found")
 
         except Exception as e:
             if self._stops_the_sync(e):
@@ -4452,7 +4452,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         try:
             removed, listed, stored = await self._reconciler.run_projects(team_ids)
             if removed:
-                self.logger.info(f"✅ Removed {removed} projects that are gone from Linear")
+                self.logger.debug(f"✅ Removed {removed} projects that are gone from Linear")
             changed = []
             for project_id, record in stored.items():
                 project = listed.get(project_id) or {}

@@ -204,7 +204,7 @@ class SqlSyncLifecycleMixin:
         ]
         if not stale:
             return set()
-        self.logger.info(f"Removing {len(stale)} {record_type.value} record(s) nothing lists any more")
+        self.logger.debug(f"Removing {len(stale)} {record_type.value} record(s) nothing lists any more")
         return {external_id for external_id, _ in stale} - await self._remove_in_batches(sorted(stale))
 
     # --- renames ------------------------------------------------------------

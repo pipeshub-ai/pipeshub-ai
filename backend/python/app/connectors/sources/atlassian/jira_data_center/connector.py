@@ -1567,7 +1567,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         if deleted_issue_keys is None:
             return None
         if not deleted_issue_keys:
-            self.logger.info("ℹ️ No deleted issues found in DC audit log")
+            self.logger.debug("ℹ️ No deleted issues found in DC audit log")
             return 0
 
         deleted_count = 0

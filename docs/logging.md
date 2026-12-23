@@ -1808,10 +1808,11 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   with counts where there is one, otherwise its start line. Everything else about a container is DEBUG: an item inside it (a
   record, file, message, folder, attachment), its start line when it has a finish line, a line for one type or one batch of it,
   its filters, sync mode, checkpoint or query, what the run removed from it or read again, a container with nothing to do, a
-  container that was removed, and one handled change event. Two kinds of line about a container stay INFO because they are
-  rare and explain a run that does more or less than usual: why this run reads the container in full (its branch, path or
-  filter changed, a one-time migration), and that part of it was held back (a listing that did not cover everything, a share of
-  the run that is spent).
+  container that was removed, and one handled change event. A run step that looks for what is gone keeps its start and finish
+  lines; a second count of the same removals, and a line saying nothing was removed, are DEBUG (`sync_run.end` carries
+  `records_deleted`). Two kinds of line about a container stay INFO because they are rare and explain a run that does more
+  or less than usual: why this run reads the container in full (its branch, path or filter changed, a one-time migration),
+  and that part of it was held back (a listing that did not cover everything, a share of the run that is spent).
 - **Never log** secrets, tokens, request or response bodies, prompts, document content, emails or names. Log ids, sizes, counts and
   enums. Org and user ids are opaque ids and may be logged; the provider can hash or hide them. Emails and names: see "Personal
   data", which CI checks.

@@ -300,11 +300,11 @@ class ConfluenceDataCenterRemovalMixin:
             and self._listed_item_filtered_out(r.external_record_id, existing[r.external_record_id], record_type)
         ]
         if gone:
-            self.logger.info(
+            self.logger.debug(
                 f"Removing {len(gone)} {record_type.value} records the account can no longer find in space {space.short_name}"
             )
         if left_out:
-            self.logger.info(
+            self.logger.debug(
                 f"Removing {len(left_out)} {record_type.value} records the sync filters now leave out in space {space.short_name}"
             )
         if listing.full:
@@ -665,7 +665,7 @@ class ConfluenceDataCenterRemovalMixin:
 
     async def _remove_space(self, space_id: str, records: list[Record]) -> bool:
         """Delete one space's records, clear its checkpoints, then drop the space; True if all of it worked."""
-        self.logger.info(f"Removing space {space_id} and its {len(records)} records: this sync no longer lists it")
+        self.logger.debug(f"Removing space {space_id} and its {len(records)} records: this sync no longer lists it")
         try:
             group = await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, space_id)
         except Exception as e:

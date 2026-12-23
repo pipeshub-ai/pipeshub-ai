@@ -189,7 +189,7 @@ class BoxPermissionsMixin:
             ]
 
             if not stale_groups:
-                self.logger.info("No stale groups found.")
+                self.logger.debug("No stale groups found.")
                 return
 
             self.logger.info(f"Found {len(stale_groups)} stale groups to delete.")

@@ -4003,7 +4003,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             return
 
         if removed:
-            self.logger.info(f"Removed {removed} records the sync filters now leave out")
+            self.logger.debug(f"Removed {removed} records the sync filters now leave out")
         if failed:
             self.logger.warning(
                 f"{failed} records outside the sync filters could not be removed; retrying next run"
