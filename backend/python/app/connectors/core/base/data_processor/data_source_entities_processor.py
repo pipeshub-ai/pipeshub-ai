@@ -1036,7 +1036,7 @@ class DataSourceEntitiesProcessor:
         await accounts.ensure_loaded([email])
         if accounts.admits(email, source_id):
             return True
-        self.logger.info(
+        self.logger.debug(
             "Skipped a grant on connector %s to user %s: its address belonged to another account (re-used, or a "
             "deleted account still listed with it), and the grant does not name the account that holds it now",
             connector_id, user_id,
@@ -8999,9 +8999,8 @@ class DataSourceEntitiesProcessor:
                     raise RuntimeError(f"record delete failed: {(result or {}).get('reason')}")
 
             if soft_delete and record_ids:
-                self.logger.info(
-                    f"Keeping record group '{record_group.name}' (external_id: {external_group_id}): "
-                    "records in the trash still belong to it"
+                self.logger.debug(
+                    f"Keeping record group (external_id: {external_group_id}): records in the trash still belong to it"
                 )
                 # The mark tells the purge these groups are gone at the source, so each
                 # goes once its last record does. The next upsert clears it.

@@ -1824,7 +1824,7 @@ class EventService:
                     if not stamp.tripped:
                         batch_error = error
             if stamp.tripped:
-                self.logger.info(f"A sync of {connector_id} ran during this reindex batch; its newer writes stand over the batch's")
+                self.logger.debug(f"A sync of {connector_id} ran during this reindex batch; its newer writes stand over the batch's")
                 # A refused write can stop the connector before it publishes the rest of the batch: what is still
                 # NOT_STARTED is reindexed as stored, which is the sync's newer state.
                 with priority_reindex() if small_selection else contextlib.nullcontext():
