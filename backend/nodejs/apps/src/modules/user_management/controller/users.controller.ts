@@ -472,23 +472,27 @@ export class UserController {
     // Date filters narrow the query itself, so the total and the pages agree.
     const createdAt = timeRange(joinedFrom, joinedTo);
     if (createdAt) query.createdAt = createdAt;
-    const updatedAt = timeRange(lastActiveFrom, lastActiveTo);
-    if (updatedAt) query.updatedAt = updatedAt;
+    const lastActive = timeRange(lastActiveFrom, lastActiveTo);
+    if (lastActive) query.lastActive = lastActive;
 
     const { rows: mongoUsers, total: totalCount } =
       await getUserRepository().listDirectory(orgId, query);
 
     const userIds = mongoUsers.map((u) => u._id);
 
-    // Enrich with profile pictures, groups, and blocked status
-    const [dpDocs, groupDocs, blockedIds] =
+    // Enrich with profile pictures, groups, blocked status and last activity
+    const [dpDocs, groupDocs, blockedIds, activeTimes] =
       userIds.length > 0
         ? await Promise.all([
             getPictureRepository().listSet(orgId, userIds),
             getGroupRepository().summariesForUsers(orgId, userIds),
             getCredentialRepository().blockedUserIds(orgId, userIds),
+            getActivityRepository().lastActive(orgId, userIds),
           ])
-        : [[], [], []];
+        : [[], [], [], []];
+    const lastActiveAt = new Map(
+      activeTimes.map((a) => [a.userId, a.at.getTime()]),
+    );
 
     const dpMap = new Map<string, string>();
     for (const dp of dpDocs) {
@@ -542,6 +546,7 @@ export class UserController {
         updatedAtTimestamp: timestamps.updatedAt
           ? new Date(timestamps.updatedAt).getTime()
           : undefined,
+        lastActiveTimestamp: lastActiveAt.get(uid),
         profilePicture: dpMap.get(uid),
         role: toDisplayUserRole(u.role),
         groupCount: groups.filter((g) => g.type !== 'everyone').length,

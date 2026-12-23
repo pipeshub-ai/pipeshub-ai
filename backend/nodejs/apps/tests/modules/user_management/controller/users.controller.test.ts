@@ -264,8 +264,8 @@ describe('UserController', () => {
   }
 
   /**
-   * The three lookups the handler runs once it has users: pictures, groups and
-   * credentials. Stubbed together so a case that returns a document does not
+   * The lookups the handler runs once it has users: pictures, groups, credentials
+   * and last activity. Stubbed together so a case that returns a document does not
    * then wait on a database.
    */
   function stubUserEnrichment(): void {
@@ -283,6 +283,7 @@ describe('UserController', () => {
         lean: sinon.stub().returns({ exec: sinon.stub().resolves([]) }),
       }),
     } as unknown as ReturnType<typeof UserCredentials.find>);
+    sinon.stub(Users, 'aggregate').resolves([] as never);
   }
 
   function stubUsersCount(total: number): sinon.SinonStub {
@@ -340,6 +341,8 @@ describe('UserController', () => {
       };
       const find = stubUsersFind([]);
       const count = stubUsersCount(0);
+      const active = new mongoose.Types.ObjectId();
+      const activity = sinon.stub(Users, 'aggregate').resolves([{ _id: active, at: new Date() }] as any);
 
       await controller.getAllUsers(req, res);
 
@@ -348,7 +351,10 @@ describe('UserController', () => {
         $gte: new Date(1759622400000),
         $lt: new Date(1759708800000),
       });
-      expect(filter.updatedAt).to.deep.equal({ $lt: new Date(1760000000000) });
+      expect(activity.firstCall.args[0]!.at(-1)).to.deep.equal({
+        $match: { at: { $ne: null, $lt: new Date(1760000000000) } },
+      });
+      expect(filter.$and).to.deep.equal([{ _id: { $in: [active] } }]);
       expect(count.firstCall.args[0]).to.deep.equal(filter);
     });
 
@@ -845,6 +851,7 @@ describe('UserController', () => {
           }),
         }),
       } as any);
+      sinon.stub(Users, 'aggregate').resolves([{ _id: userId, at: new Date('2025-03-04T05:06:07.000Z') }] as any);
 
       await controller.getAllUsers(req, res);
 
@@ -860,6 +867,7 @@ describe('UserController', () => {
       expect(payload.users[0].userGroups).to.have.length(2);
       expect(payload.users[0].createdAtTimestamp).to.be.a('number');
       expect(payload.users[0].updatedAtTimestamp).to.be.a('number');
+      expect(payload.users[0].lastActiveTimestamp).to.equal(Date.parse('2025-03-04T05:06:07.000Z'));
     });
 
     it('should skip enrichment queries when no users are returned', async () => {

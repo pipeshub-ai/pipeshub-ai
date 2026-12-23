@@ -94,8 +94,8 @@ export interface DirectoryQuery {
   groupIds?: string[];
   /** Joined in `[from, to)`; either bound may be left out. */
   createdAt?: TimeRange;
-  /** Last updated (shown as last active) in `[from, to)`. */
-  updatedAt?: TimeRange;
+  /** Last signed in or used their sign-in in `[from, to)`; a person who never did matches no range. */
+  lastActive?: TimeRange;
 }
 
 export interface TimeRange {

@@ -140,6 +140,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'getProgress',
   'pageOlderThan',
   'newestLiveIds',
+  'lastActive',
   'pageForRetention',
   'listUndatedDeleted',
   'listArchivedAgentGroups',

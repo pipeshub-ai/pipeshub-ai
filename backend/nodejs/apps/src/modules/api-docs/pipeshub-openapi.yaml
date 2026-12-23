@@ -40658,14 +40658,14 @@ paths:
         - name: lastActiveFrom
           in: query
           required: false
-          description: Only users last active (last updated) at or after this time, in epoch milliseconds (inclusive).
+          description: Only users whose newest sign-in or session renewal is at or after this time, in epoch milliseconds (inclusive).
           schema:
             type: string
             pattern: '^-?\d{1,15}$'
         - name: lastActiveTo
           in: query
           required: false
-          description: Only users last active (last updated) before this time, in epoch milliseconds (exclusive).
+          description: Only users whose newest sign-in or session renewal is before this time, in epoch milliseconds (exclusive). Users who never signed in are not included.
           schema:
             type: string
             pattern: '^-?\d{1,15}$'
@@ -40757,6 +40757,9 @@ paths:
                         updatedAtTimestamp:
                           type: integer
                           description: "Epoch milliseconds of `updatedAt` (absent if field is null)"
+                        lastActiveTimestamp:
+                          type: integer
+                          description: "Epoch milliseconds of the newest sign-in or session renewal (absent for a user who never signed in)"
                         profilePicture:
                           type: string
                           description: "Base64 data URI (`data:image/jpeg;base64,...`). Absent when no picture uploaded."

@@ -747,7 +747,7 @@ function UsersPageContent() {
         render: (user) => (
           <Text size="2" style={{ color: 'var(--slate-11)' }}>
             {/* An invitation nobody accepted has no activity or join date yet. */}
-            {user.hasLoggedIn && user.updatedAtTimestamp ? formatDate(user.updatedAtTimestamp) : '—'}
+            {user.lastActiveTimestamp ? formatDate(user.lastActiveTimestamp) : '—'}
           </Text>
         ),
       },
