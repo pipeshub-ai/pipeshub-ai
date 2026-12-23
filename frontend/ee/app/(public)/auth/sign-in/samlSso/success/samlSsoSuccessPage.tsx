@@ -13,6 +13,7 @@ import { SAML_WEB_VERIFIER_KEY } from '../../../../../../lib/auth/saml-web-signi
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { buildDesktopDeepLink, isDesktopOAuthState } from '@/lib/auth/desktop-oauth';
 import DesktopHandoffNotice from '@/app/(public)/auth/desktop-handoff-notice';
+import { peekReturnTo } from '@/lib/auth/post-sign-in-return';
 import { getSafeReturnTo } from '@/lib/utils/safe-return-to';
 import { AuthApi } from '@/app/(public)/api';
 
@@ -72,7 +73,7 @@ export default function SamlSsoSuccessPage() {
       }
 
       const returnTo = getSafeReturnTo(params.get('returnTo'));
-      router.replace(returnTo ?? '/');
+      router.replace(returnTo ?? peekReturnTo() ?? '/');
     };
 
     void run().catch(() => {

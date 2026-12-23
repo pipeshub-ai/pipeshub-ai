@@ -7,6 +7,7 @@ import {
   MemoryFilter,
   MemoryStore,
   PendingRun,
+  PendingRunsOptions,
 } from '../../../../modules/agent-harness/ports/memory-store';
 import { AgentMemoryModel, MemoryDocument } from './schema/memory.schema';
 import { AgentMemoryTombstoneModel } from './schema/memory-tombstone.schema';
@@ -169,7 +170,20 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     return this.eraseWithHistory(orgId, { orgId, sessionId });
   }
 
-  async pendingRuns(before: number, limit: number): Promise<PendingRun[]> {
+  async pendingRuns(
+    before: number,
+    limit: number,
+    options: PendingRunsOptions = {},
+  ): Promise<PendingRun[]> {
+    const skipOrgs = [...(options.skipOrgs ?? [])].map(String);
+    const skipOwners = (options.skipOwners ?? []).map((who) => ({
+      orgId: who.orgId,
+      ownerId: who.ownerId,
+    }));
+    const skipRuns = (options.skipRuns ?? []).map((run) => ({
+      orgId: run.orgId,
+      runId: run.runId,
+    }));
     const runs = await AgentMemoryModel.aggregate<{
       _id: PendingRun;
     }>([
@@ -178,6 +192,12 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
           status: 'pending',
           createdAt: { $lt: before },
           runId: idOperator({ $ne: null }),
+          ...(skipOrgs.length > 0
+            ? { orgId: idOperator({ $nin: skipOrgs }) }
+            : {}),
+          ...(skipRuns.length + skipOwners.length > 0
+            ? { $nor: [...skipRuns, ...skipOwners] }
+            : {}),
         },
       },
       {
@@ -186,6 +206,25 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
           first: { $min: '$createdAt' },
         },
       },
+      ...(options.perOrg !== undefined
+        ? [
+            // Each org's oldest `perOrg` runs, bounded as they are grouped (never the org's whole backlog).
+            {
+              $group: {
+                _id: '$_id.orgId',
+                runs: {
+                  $topN: {
+                    n: Math.max(options.perOrg, 1),
+                    sortBy: { first: 1 as const, '_id.runId': 1 as const },
+                    output: { _id: '$_id', first: '$first' },
+                  },
+                },
+              },
+            },
+            { $unwind: '$runs' },
+            { $replaceRoot: { newRoot: '$runs' } },
+          ]
+        : []),
       { $sort: { first: 1, '_id.orgId': 1, '_id.runId': 1 } },
       { $limit: Math.max(limit, 1) },
     ]);

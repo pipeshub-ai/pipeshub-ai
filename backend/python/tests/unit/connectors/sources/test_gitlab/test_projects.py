@@ -27,7 +27,9 @@ from app.models.entities import AppUserGroup
 from tests.unit.connectors.core.test_has_stored_permissions import processor_over
 from tests.unit.connectors.core.test_note_kept_user_group import CopiesStore
 
-from .conftest import make_mock_connector, paged_res, failed_res
+from app.connectors.sources.gitlab_personal.connector import GitLabPersonalProjectsSync
+
+from .conftest import failed_res, make_mock_connector, paged_res
 
 GROUPS = CollectionNames.GROUPS.value
 
@@ -160,6 +162,25 @@ class TestResolveProjectsWithFilters:
 
         result = await projects_sync._resolve_projects_with_filters()
         assert len(result) == 1
+
+    @pytest.mark.parametrize("sync_class", [ProjectsSync, GitLabPersonalProjectsSync])
+    async def test_a_project_or_group_gitlab_will_not_list_is_a_warning(self, sync_class) -> None:
+        """The run ends incomplete and that line decides when it alerts: the listing failure itself is a WARNING."""
+        from app.connectors.core.registry.filters import SyncFilterKey
+
+        for key, value in ((SyncFilterKey.PROJECT_IDS, "eng/gone"), (SyncFilterKey.GROUP_IDS, "eng")):
+            c = make_mock_connector()
+            c.sync_filters = {key: _make_sync_filter("in", [value])}
+            c.data_source = MagicMock()
+            c.runtime.ds_call = AsyncMock(return_value=MagicMock(success=False, data=None, error="403 Forbidden", status_code=403))
+            c.runtime.paged_list = AsyncMock(return_value=MagicMock(success=False, data=None, error="503", status_code=503))
+            c.removed_projects.moved_or_remove = AsyncMock(return_value=None)
+            projects_sync = sync_class(c)
+            projects_sync._build_included_group_hierarchy = AsyncMock(return_value=[])
+
+            assert await projects_sync._resolve_projects_with_filters() == []
+            projects_sync.logger.error.assert_not_called()
+            projects_sync.logger.warning.assert_called()
 
     async def test_group_ids_in_expands_to_projects(self) -> None:
         c = make_mock_connector()

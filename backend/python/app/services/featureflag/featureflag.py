@@ -29,6 +29,7 @@ from typing import Optional
 from app.services.featureflag.interfaces.config import IConfigProvider
 from app.services.featureflag.provider.env import EnvFileProvider
 from app.services.featureflag.provider.etcd import EtcdProvider
+from app.utils.error_class import error_text
 
 DEFAULT_ENV_PATH = '../../../.env'
 
@@ -106,7 +107,7 @@ class FeatureFlagService:
             try:
                 await provider.refresh()
             except Exception as e:
-                logger.debug(f"Feature flag provider refresh failed: {e}")
+                logger.debug(f"Feature flag provider refresh failed: {error_text(e)}")
                 pass
             cls._instance = cls(provider)
             return cls._instance
@@ -135,6 +136,10 @@ class FeatureFlagService:
             return platform_flag_default(flag_name)
         except KeyError:
             return False
+
+    def flags_known(self) -> bool:
+        """Whether the provider has read the flags from their source at least once."""
+        return self._provider.flags_known()
 
     async def refresh(self) -> None:
         """Refresh feature flags from the provider"""

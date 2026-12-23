@@ -63,6 +63,8 @@ export interface ArtifactListItem {
   updatedAt?: number | null;
   /** The viewer's permission: OWNER for their own artifacts, READER for ones shared with them. */
   role?: ArtifactRole | null;
+  /** Made from a record since deleted: its content is gone, only the entry stays. */
+  sourceRemoved?: boolean;
 }
 
 export interface ArtifactDetail extends ArtifactListItem {

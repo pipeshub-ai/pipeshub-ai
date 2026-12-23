@@ -4,6 +4,7 @@ import {
   HarnessMemoryRefusedError,
   HarnessNotFoundError,
   HarnessUnavailableError,
+  MemoryCheckUnavailableError,
 } from '../domain/errors';
 import { CHILD_MAX_DEPTH } from '../domain/child-runs';
 import { childOf, HarnessRun } from '../domain/execution';
@@ -17,7 +18,6 @@ import {
   MAX_RECALLED_MEMORIES,
   MAX_SEARCH_CANDIDATES,
   MAX_SEARCHED_MEMORIES,
-  MEMORY_OFF,
   MemoryAdmission,
   MemoryEntry,
   MemoryKind,
@@ -50,6 +50,7 @@ import { ExecutionStore } from '../ports/execution-store';
 import {
   MemorySettings,
   MemoryStore,
+  PendingRun,
   PersonalMemoryChoice,
 } from '../ports/memory-store';
 import {
@@ -120,6 +121,44 @@ export type ReviewDecision = 'accepted' | 'rejected';
  * only pending proposals move).
  */
 export const SETTLE_GRACE_MS = 60_000;
+/** At most this many queries a sweep tick makes to fill its batch, after leaving out what it had to defer. */
+const SETTLE_PASSES = 4;
+/**
+ * How long the sweep leaves an org whose policy, or a person whose switch, could not be read: above the sweep's own
+ * period, doubling once, plus up to a fifth more at random so many orgs that failed together do not return together.
+ * Short enough that a recovered org settles within minutes.
+ */
+const SETTLE_BACKOFF_MS = 2 * 60_000;
+const SETTLE_BACKOFF_MAX_MS = 4 * 60_000;
+const SETTLE_BACKOFF_JITTER = 0.2;
+
+/** The back-off key of a person whose switch could not be read: theirs alone, never their whole org's. */
+const personKey = (orgId: string, userId: string): string =>
+  `${orgId}\u0000${userId}`;
+
+/** `runs` taken in turn by org (each org's first, then each org's second, ...), each org's own order kept. */
+/** The org and person of a person's back-off key. */
+const ownerOf = (key: string): { orgId: string; ownerId: string } => {
+  const [orgId = '', ownerId = ''] = key.split('\u0000');
+  return { orgId, ownerId };
+};
+
+const inTurnByOrg = (runs: readonly PendingRun[]): PendingRun[] => {
+  const byOrg = new Map<string, PendingRun[]>();
+  for (const run of runs) {
+    const queue = byOrg.get(run.orgId);
+    if (queue === undefined) byOrg.set(run.orgId, [run]);
+    else queue.push(run);
+  }
+  const turns: PendingRun[] = [];
+  for (let i = 0; turns.length < runs.length; i += 1) {
+    for (const queue of byOrg.values()) {
+      const run = queue[i];
+      if (run !== undefined) turns.push(run);
+    }
+  }
+  return turns;
+};
 const OWN_SCOPES: readonly MemoryScope[] = ['user', 'session'];
 const AGENT_SCOPES: readonly MemoryScope[] = ['agent'];
 
@@ -195,6 +234,8 @@ export interface MemoryServiceOptions {
   };
   logger?: HarnessLogger;
   now?: () => number;
+  /** The sweep's back-off jitter, in [0, 1). */
+  random?: () => number;
 }
 
 /** Makes the memory service the harness binds; an edition binds its own at `AGENT_HARNESS_MEMORY_SERVICE_FACTORY`. */
@@ -224,7 +265,16 @@ export class MemoryService {
   private readonly actors: Pick<ActorAuthority, 'authorize'> | undefined;
   private readonly journal: MemoryServiceOptions['journal'];
   private readonly logger: HarnessLogger;
+  /**
+   * What the sweep leaves until `until`: an org whose memory policy, or a person (`<org>\u0000<person>`) whose switch,
+   * could not be read, `misses` ticks in a row.
+   */
+  private readonly settleBackoff = new Map<
+    string,
+    { until: number; misses: number }
+  >();
   protected readonly now: () => number;
+  private readonly random: () => number;
 
   constructor(options: MemoryServiceOptions) {
     this.store = options.store;
@@ -236,6 +286,7 @@ export class MemoryService {
     this.journal = options.journal;
     this.logger = options.logger ?? silentHarnessLogger;
     this.now = options.now ?? Date.now;
+    this.random = options.random ?? Math.random;
   }
 
   /** Whether a run may search memory at all: the deployment can act as a run's person (ADR-MEM-03 D3). */
@@ -271,39 +322,25 @@ export class MemoryService {
     return [...own, ...agent];
   }
 
-  /** The org's policy; an unreadable one is off (fail closed). */
+  /**
+   * The org's policy. One that cannot be read throws `MemoryCheckUnavailableError` (the read's error as its cause),
+   * which the caller logs where it handles it: an outage is not "off".
+   */
   async policy(orgId: string): Promise<MemoryPolicy> {
     try {
       return await this.settings.read(orgId);
     } catch (error) {
-      this.logger.warn(
-        'memory.policy_unreadable',
-        harnessLogMeta('memory.policy_unreadable', {
-          orgId,
-          errorType: error instanceof Error ? error.name : typeof error,
-          choice: 'off',
-        }),
-      );
-      return MEMORY_OFF;
+      throw new MemoryCheckUnavailableError(error);
     }
   }
 
-  /** Whether the person turned their own memory off; one that cannot be read is off, so nothing is kept unasked. */
+  /** Whether the person turned their own memory off. One that cannot be read throws `MemoryCheckUnavailableError`. */
   private async personOff(orgId: string, userId: string): Promise<boolean> {
     if (this.choices === undefined) return false;
     try {
       return await this.choices.memoryOff(orgId, userId);
     } catch (error) {
-      this.logger.warn(
-        'memory.choice_unreadable',
-        harnessLogMeta('memory.choice_unreadable', {
-          orgId,
-          actorId: userId,
-          errorType: error instanceof Error ? error.name : typeof error,
-          choice: 'off',
-        }),
-      );
-      return true;
+      throw new MemoryCheckUnavailableError(error, userId);
     }
   }
 
@@ -438,7 +475,11 @@ export class MemoryService {
     const started = performance.now();
     const subject = await this.runs.readClaimSubject(orgId, runId);
     if (subject === null) throw new HarnessNotFoundError();
-    if (pinnedMemory(subject.pinned) === null) return [];
+    const pin = pinnedMemory(subject.pinned);
+    if (pin === null) return [];
+    // Admitted while memory could not be checked: unavailable for the whole run, whatever the policy reads now.
+    if (pin.unavailable === true)
+      throw new MemoryCheckUnavailableError('admission');
     const policy = await this.policy(orgId);
     if (policy.mode === 'off') return [];
     const run = subject.run;
@@ -507,6 +548,8 @@ export class MemoryService {
     const subject = await this.runs.readClaimSubject(orgId, runId);
     if (subject === null) throw new HarnessNotFoundError();
     const pin = pinnedMemory(subject.pinned);
+    if (pin?.unavailable === true)
+      throw new MemoryCheckUnavailableError('admission');
     if (pin === null || pin.recalled.length === 0) return [];
     const policy = await this.policy(orgId);
     if (policy.mode === 'off') return [];
@@ -587,7 +630,11 @@ export class MemoryService {
     const scope = proposal.scope;
     if (
       !pin?.writeScopes.includes(scope) ||
-      (await this.personOff(orgId, run.actorId))
+      // A switch that cannot be read keeps the proposal pending: settlement decides once it can be read.
+      (await this.personOff(orgId, run.actorId).catch((error: unknown) => {
+        if (error instanceof MemoryCheckUnavailableError) return false;
+        throw error;
+      }))
     ) {
       throw this.refused(
         run,
@@ -809,7 +856,7 @@ export class MemoryService {
 
   /**
    * The run ended with its turn label (decision 2): its pending memories
-   * settle by the policy. A policy that cannot be read sends them to review.
+   * settle by the policy. A policy or switch that cannot be read leaves them pending.
    * Settling twice changes nothing (only pending ones move). `null`: the run
    * ended with no label (H2), which decision 3 treats as incomplete. A
    * person who turned their memory off while the run went on keeps none.
@@ -823,12 +870,8 @@ export class MemoryService {
       limit: MAX_PROPOSALS_PER_RUN,
     });
     if (pending.length === 0) return;
-    let policy: MemoryPolicy;
-    try {
-      policy = await this.settings.read(run.orgId);
-    } catch {
-      policy = { mode: 'user', review: 'always' };
-    }
+    // Either read failing throws before anything moves: every proposal stays pending for the sweep to settle.
+    const policy = await this.policy(run.orgId);
     const off = await this.personOff(run.orgId, run.actorId);
     const counts = { accepted: 0, proposed: 0, discarded: 0, buried: 0 };
     const now = this.now();
@@ -935,41 +978,146 @@ export class MemoryService {
    * process died between the commit and its listener): runs that ended with
    * proposals still pending settle with their stored label. Proposals of a
    * running run wait for its end. Answers how many runs settled.
+   *
+   * The batch is shared between orgs: first one run of each org due, in turn, then more of each as room is left. An
+   * org whose memory policy, or a person whose switch, cannot be read is deferred (one warning per tick) and backed
+   * off, and the batch is filled again without them: their runs never leave the queue while they cannot be read, and
+   * would otherwise fill every batch.
    */
   async settleDue(limit: number): Promise<number> {
+    const now = this.now();
+    const waitingOrgs = new Set(
+      [...this.settleBackoff]
+        .filter(([key, wait]) => wait.until > now && !key.includes('\u0000'))
+        .map(([key]) => key),
+    );
+    const deferred = new Map<string, number>();
+    const tried: PendingRun[] = [];
+    const looked = new Set<string>();
+    // Orgs that may have more runs due: those whose share the last pass filled.
+    let withWork = 0;
     let settled = 0;
-    for (const pending of await this.store.pendingRuns(
-      this.now() - SETTLE_GRACE_MS,
-      limit,
-    )) {
-      try {
-        const done = await forEnumeratedOrg(
-          pending.orgId,
-          'agent-harness.memory-settle',
-          async () => {
-            const ending = await this.runs.readEnding(
-              pending.orgId,
-              pending.runId,
-            );
-            if (ending === null) return false;
-            await this.settleRun(ending.run, ending.label);
-            return true;
-          },
-        );
-        if (done) settled += 1;
-      } catch (error) {
-        this.logger.warn(
-          'memory.settle_failed',
-          harnessLogMeta('memory.settle_failed', {
-            orgId: pending.orgId,
-            runId: pending.runId,
-            errorType: error instanceof Error ? error.name : typeof error,
-            choice: 'left_pending',
-          }),
-        );
+    let budget = limit;
+    for (let pass = 0; pass < SETTLE_PASSES && budget > 0; pass += 1) {
+      // One run of each org first; then what is left of the batch, shared by the orgs that may have more.
+      const share =
+        pass === 0 ? 1 : Math.max(1, Math.ceil(budget / Math.max(1, withWork)));
+      const due = await this.store.pendingRuns(now - SETTLE_GRACE_MS, limit, {
+        perOrg: share,
+        skipOrgs: [
+          ...waitingOrgs,
+          ...[...deferred.keys()].filter((key) => !key.includes('\u0000')),
+        ],
+        skipRuns: tried,
+        // A person backing off, or deferred in this tick, is left out before each org's share is taken.
+        skipOwners: [
+          ...[...this.settleBackoff]
+            .filter(([key, wait]) => wait.until > now && key.includes('\u0000'))
+            .map(([key]) => key),
+          ...[...deferred.keys()].filter((key) => key.includes('\u0000')),
+        ].map(ownerOf),
+      });
+      // Never the same run twice in a tick, whatever the store answered.
+      const fresh = due.filter(
+        (run) => !looked.has(`${run.orgId}\u0000${run.runId}`),
+      );
+      if (fresh.length === 0) break;
+      for (const pending of inTurnByOrg(fresh)) {
+        if (budget === 0) break;
+        if (deferred.has(pending.orgId)) continue;
+        tried.push(pending);
+        looked.add(`${pending.orgId}\u0000${pending.runId}`);
+        const outcome = await this.settleOneDue(pending, now);
+        if (outcome.waiting === true) continue;
+        if (outcome.deferred !== undefined) {
+          deferred.set(
+            outcome.deferred,
+            (deferred.get(outcome.deferred) ?? 0) + 1,
+          );
+          continue;
+        }
+        budget -= 1;
+        if (outcome.settled) settled += 1;
       }
+      const fetched = new Map<string, number>();
+      for (const run of due)
+        fetched.set(run.orgId, (fetched.get(run.orgId) ?? 0) + 1);
+      withWork = [...fetched].filter(
+        ([orgId, count]) => count >= share && !deferred.has(orgId),
+      ).length;
     }
+    for (const [key, runs] of deferred) this.deferSettling(key, runs, now);
     return settled;
+  }
+
+  /** One due run: settled, still running, or deferred under the back-off key of the read that failed. */
+  private async settleOneDue(
+    pending: PendingRun,
+    now: number,
+  ): Promise<{ settled: boolean; deferred?: string; waiting?: true }> {
+    try {
+      return await forEnumeratedOrg(
+        pending.orgId,
+        'agent-harness.memory-settle',
+        async () => {
+          const ending = await this.runs.readEnding(
+            pending.orgId,
+            pending.runId,
+          );
+          if (ending === null) return { settled: false };
+          const person = personKey(pending.orgId, ending.run.actorId);
+          // Still backing off: left alone, without another read or warning.
+          if ((this.settleBackoff.get(person)?.until ?? 0) > now) {
+            return { settled: false, waiting: true };
+          }
+          await this.settleRun(ending.run, ending.label);
+          this.settleBackoff.delete(pending.orgId);
+          this.settleBackoff.delete(person);
+          return { settled: true };
+        },
+      );
+    } catch (error) {
+      if (error instanceof MemoryCheckUnavailableError) {
+        return {
+          settled: false,
+          deferred:
+            error.userId === undefined
+              ? pending.orgId
+              : personKey(pending.orgId, error.userId),
+        };
+      }
+      this.logger.warn(
+        'memory.settle_failed',
+        harnessLogMeta('memory.settle_failed', {
+          orgId: pending.orgId,
+          runId: pending.runId,
+          errorType: error instanceof Error ? error.name : typeof error,
+          choice: 'left_pending',
+        }),
+      );
+      return { settled: false };
+    }
+  }
+
+  /** Backs `key` off (doubling per miss, capped, jittered) and says so once for this tick. */
+  private deferSettling(key: string, runs: number, now: number): void {
+    const misses = (this.settleBackoff.get(key)?.misses ?? 0) + 1;
+    const backoffMs = Math.round(
+      Math.min(SETTLE_BACKOFF_MAX_MS, SETTLE_BACKOFF_MS * 2 ** (misses - 1)) *
+        (1 + SETTLE_BACKOFF_JITTER * this.random()),
+    );
+    this.settleBackoff.set(key, { until: now + backoffMs, misses });
+    const [orgId, actorId] = key.split('\u0000');
+    this.logger.warn(
+      'memory.settle_deferred',
+      harnessLogMeta('memory.settle_deferred', {
+        orgId,
+        ...(actorId !== undefined ? { actorId } : {}),
+        runs,
+        backoffMs,
+        choice: 'left_pending',
+      }),
+    );
   }
 
   /** A run-ending listener: a failure is logged and never reaches the run's ending. */

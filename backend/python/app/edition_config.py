@@ -3,6 +3,8 @@ oauth_apps_router = None
 knowledge_hub_service_factory = None
 sharing_router = None 
 agent_sharing_router = None
+# Who a connector is shared with, for the notice of its removal. None: connectors are not shared by name.
+connector_share_user_ids = None
 # Routes mounted ahead of the shared query routers / beside the entity router.
 query_extension_router = None
 entity_extension_router = None
@@ -86,6 +88,7 @@ from app.connectors.api.connector_resolvers import (
     oauth_create_extra_fields,
     prepare_oauth_app_delete,  # noqa: F401  (re-exported for the router)
     resolve_config_service,
+    resolve_job_config_service,  # noqa: F401  (re-exported for the router)
     resolve_oauth_config,
     resolve_oauth_configs,
     resolve_shared_oauth_config_for_flow,

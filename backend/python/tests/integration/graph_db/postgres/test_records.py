@@ -56,6 +56,7 @@ def bound(pg_db: object, org: str | None = None) -> OrgBound:
 NAMES = [n for n, f in vars(RecordsMixin).items() if not n.startswith("__") and callable(f)]
 CALLS = {
     "get_record_by_external_id": ("c1", "e"), "get_record_by_id": ("r",), "get_records_by_virtual_record_id": ("v",), "get_records_by_parent": ("c1", "p"),
+    "get_records_by_connector_external_ids": ("c1", ["e"]),
     "get_record_by_external_revision_id": ("c1", "rev"), "get_existing_record_keys": (["r"],), "get_records_by_record_ids": (["r"], "o"),
     "get_typed_records_batch": (["r"],), "get_virtual_record_ids_for_record_ids": (["r"],), "get_virtual_record_ids_in_use": (["v"],),
     "get_virtual_record_holders": (["v"], "o"),

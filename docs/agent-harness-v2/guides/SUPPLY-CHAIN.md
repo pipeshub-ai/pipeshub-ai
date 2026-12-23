@@ -162,8 +162,11 @@ What stays by tag is a decision per category (recorded in the file's `$comment`)
   together; `deployment/helm/tests/install_deps_test.sh` checks every platform has one.
 - `ACTION-PIN`: every non-local action is a 40-hex commit, the tag kept as a comment; Dependabot moves both.
 - `scripts/workflow_lint.py`: per-job write permissions, `persist-credentials: false`, inputs through `env:`, an LLM
-  agent with file tools only, no `pull_request_target`, and CODEOWNERS on what CI and installs trust. Excused jobs
-  are in `contracts/supply-chain/workflow-exceptions.json`.
+  agent with file tools only, no `pull_request_target` unless the workflow is excepted, and CODEOWNERS on what CI
+  and installs trust. Excused jobs are in `contracts/supply-chain/workflow-exceptions.json`. A `pull_request_target`
+  workflow is allowed only when it is listed there with job `*` and a non-blank reason, and its file is pinned by the
+  SHA-256 of its bytes under `privileged` in `.github/workflow-trust-pins.json`; the exception fails when the reason
+  is blank, the file is unpinned or changed, or it excuses nothing (the `WF-TRIGGER` row of ADR-SEC-05).
 
 ## Updating a dependency safely
 

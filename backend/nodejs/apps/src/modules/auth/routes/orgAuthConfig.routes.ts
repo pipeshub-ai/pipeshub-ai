@@ -12,6 +12,7 @@ import { UserAccountController } from '../controller/userAccount.controller';
 import {
   REMOVED_SIGN_IN_METHODS,
   RENAMED_SIGN_IN_METHODS,
+  UNSUPPORTED_SIGN_IN_METHODS,
 } from '../../../edition';
 import { findSignInRemovalNotice } from '../services/signInRemoval.service';
 import { getSignInGate } from '../../../libs/edition/sign-in-gate';
@@ -48,6 +49,8 @@ export const signInMethodRemoved = (type: string): string =>
   `"${type}" sign-in was removed in PipesHub 1.0. Use password, email OTP, Google or Microsoft sign-in instead.`;
 export const signInMethodRenamed = (type: string, now: string): string =>
   `"${type}" sign-in is now "${now}". Use "${now}" instead.`;
+export const signInMethodUnsupported = (type: string): string =>
+  `"${type}" sign-in isn't supported. Use password, email OTP, Google or Microsoft sign-in instead.`;
 export const signInMethodUnavailable = (type: string): string =>
   `"${type}" sign-in is not available: the license key here does not cover it. Choose another method, or enter a license key that covers it.`;
 export const SAML_KEPT_IN_ONE_STEP =
@@ -80,6 +83,12 @@ const authStepsSchema = z
           ctx.addIssue({
             code: 'custom',
             message: signInMethodRemoved(method.type),
+          });
+        }
+        if (UNSUPPORTED_SIGN_IN_METHODS.includes(method.type)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: signInMethodUnsupported(method.type),
           });
         }
         const renamed = RENAMED_SIGN_IN_METHODS[method.type];
@@ -188,6 +197,11 @@ export function createOrgAuthConfigRouter(container: Container) {
           if (kept === null) throw new BadRequestError(SAML_KEPT_IN_ONE_STEP);
           (req.body as { authMethod: unknown }).authMethod = kept;
         }
+        // What the admin sent, without the held-back methods: nobody can sign in with those now.
+        await userAccountController.assertEveryStepUsable(
+          steps,
+          String(currentOrgContext().orgId),
+        );
         await userAccountController.updateAuthMethod(req, res, next);
       } catch (error) {
         next(error);
