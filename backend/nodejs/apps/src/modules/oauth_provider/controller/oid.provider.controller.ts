@@ -238,7 +238,11 @@ export class OIDCProviderController {
         'client_secret_post',
       ],
       subject_types_supported: ['public'],
-      // No ID token is issued, so no signing algorithm for one is named: these are the claims of the userinfo endpoint.
+      // No ID token is issued, but clients refuse a document without this field (the MCP SDK's schema requires it).
+      id_token_signing_alg_values_supported: [
+        this.oauthTokenService.getAlgorithm(),
+      ],
+      // The claims of the userinfo endpoint.
       claims_supported: [
         'sub',
         'user_id',
