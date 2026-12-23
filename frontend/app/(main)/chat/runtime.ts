@@ -451,7 +451,11 @@ export function buildStreamChatRequestForSlot(
     // Only meaningful for a brand-new conversation — once `convId` exists the
     // session row is the source of truth and this is ignored server-side.
     ...(!currentSlot.convId && currentSlot.projectId
-      ? { projectId: currentSlot.projectId }
+      ? {
+          projectId: currentSlot.projectId,
+          // Only "Only you" is taken from the slot: it can but narrow who reads the chat.
+          ...(currentSlot.projectVisibility === 'private' ? { projectVisibility: 'private' as const } : {}),
+        }
       : {}),
     ...chatHarnessField(turnHarnessChoice(currentSlot, currentState.settings.queryMode, isAgent)),
     ...newChatEngineField(currentSlot.convId, effectiveAgentId ?? null),

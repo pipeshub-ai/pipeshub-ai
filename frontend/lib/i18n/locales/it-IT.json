@@ -535,7 +535,11 @@
     "loadingList": "Caricamento notifiche…",
     "emptyBody": "Condivisioni, menzioni e modifiche alle tue chat compaiono qui.",
     "showMore": "Mostra altro",
-    "showLess": "Mostra meno"
+    "showLess": "Mostra meno",
+    "projectAdded": {
+      "title": "{{name}} ti ha aggiunto al progetto {{project}}",
+      "body": "Ora puoi aprire le sue chat e i suoi file."
+    }
   },
   "action": {
     "find": "Trova",
@@ -1128,7 +1132,8 @@
       "notConnected": "Non connesso",
       "connect": "Connetti",
       "actionConnected": "{{name}} è connesso",
-      "limitedToCount": "· {{count}} selezionati"
+      "limitedToCount": "· {{count}} selezionati",
+      "allTabsOff": "La ricerca interna e le azioni sono disattivate. Attivane una nel menu + per scegliere cosa usa questa chat."
     },
     "projectResources": {
       "noConnectors": "Nessun connettore abilitato per questo progetto.",
@@ -1561,10 +1566,11 @@
       "deleteProject": "Elimina progetto",
       "shareProject": "Condividi progetto",
       "backToProjects": "Tutti i progetti",
+      "unavailable": "Questo progetto non è disponibile per te",
+      "unavailableBody": "Potrebbe essere stato eliminato oppure potresti non avere accesso.",
       "backToProject": "Torna al progetto",
       "newChatInProject": "Nuova chat",
       "recentChats": "Chat recenti",
-      "noChats": "Ancora nessuna chat in questo progetto",
       "startChatInProject": "Avvia una chat in questo progetto",
       "createDialog": {
         "title": "Nuovo progetto",
@@ -1753,7 +1759,8 @@
       "archiveSuccess": "Progetto archiviato",
       "archivedNoNewChats": "Questo progetto è archiviato, quindi non è possibile avviare nuove chat.",
       "archivedBanner": "Questo progetto è archiviato. Ripristinalo dall'archivio per avviare nuove chat.",
-      "archivedBannerMember": "Questo progetto è archiviato, quindi non è possibile avviare nuove chat. Chiedi al proprietario di ripristinarlo dall'archivio."
+      "archivedBannerMember": "Questo progetto è archiviato, quindi non è possibile avviare nuove chat. Chiedi al proprietario di ripristinarlo dall'archivio.",
+      "newOnlyYouChat": "Nuova chat visibile solo a te"
     },
     "scrollAttachmentsLeft": "Scorri gli allegati a sinistra",
     "scrollAttachmentsRight": "Scorri gli allegati a destra",
@@ -1795,6 +1802,7 @@
     },
     "voiceSttNotConfigured": "Configura un modello di riconoscimento vocale (STT) nelle impostazioni dei modelli AI per abilitare l'input vocale.",
     "voiceSttLoading": "Verifica delle funzionalità vocali…",
+    "voiceSttCheckFailed": "Al momento non è stato possibile verificare l'input vocale. Riprova tra poco.",
     "expandComposer": "Espandi l'editor",
     "stopGenerating": "Interrompi generazione",
     "backToChat": "Torna alla chat",
@@ -1875,7 +1883,9 @@
       "newHarnessAgentNeeds": "Questo agente richiede il nuovo harness degli agenti",
       "newHarnessNewChats": "Si applica alle nuove chat",
       "newHarnessPaused": "Le esecuzioni del nuovo harness degli agenti sono sospese per la tua organizzazione. Le chat usano la chat classica finché non riprendono.",
-      "newHarnessPausedHint": "Sospeso per ora: le chat usano la chat classica"
+      "newHarnessPausedHint": "Sospeso per ora: le chat usano la chat classica",
+      "actions": "Azioni",
+      "actionsTooltip": "Azioni: consenti all'agente di usare le app collegate e i server MCP"
     },
     "resizePanels": "Ridimensiona i pannelli di chat e anteprima",
     "sendMessage": "Invia messaggio",
@@ -2085,7 +2095,11 @@
       "noMatches": "Nessuna corrispondenza",
       "keysHint": "↑ ↓ per spostarti · Invio per scegliere · → per aprire una fonte · Esc per chiudere",
       "keysHintTick": "↑ ↓ per spostarti · Invio per scegliere · Alt+Invio per spuntare · → per aprire una fonte · Esc per chiudere",
-      "tooManySources": "Un messaggio può citare fino a {{max}} fonti. Rimuovine alcune e invia di nuovo."
+      "tooManySources": "Un messaggio può citare fino a {{max}} fonti. Rimuovine alcune e invia di nuovo.",
+      "projectFiles": "File del progetto",
+      "notInProject": "Non in questo progetto, quindi non inviato: {{names}}",
+      "projectSourcesFailed": "Non è stato possibile caricare alcune fonti del progetto.",
+      "someSourcesNotSearched": "Alcune fonti non sono state cercate. Apri una fonte per cercare al suo interno."
     },
     "answerFailedTitle": "Questa risposta non è riuscita",
     "answerFailedRetry": "Riprova",

@@ -524,7 +524,11 @@
     "loadingList": "알림을 불러오는 중…",
     "emptyBody": "채팅의 공유, 멘션, 변경 사항이 여기에 표시됩니다.",
     "showMore": "더 보기",
-    "showLess": "간략히 보기"
+    "showLess": "간략히 보기",
+    "projectAdded": {
+      "title": "{{name}}님이 회원님을 {{project}} 프로젝트에 추가했습니다",
+      "body": "이제 프로젝트의 채팅과 파일을 열 수 있습니다."
+    }
   },
   "action": {
     "find": "찾기",
@@ -1108,7 +1112,8 @@
       "notConnected": "연결 안 됨",
       "connect": "연결",
       "actionConnected": "{{name}} 연결됨",
-      "limitedToCount": "· {{count}}개로 제한됨"
+      "limitedToCount": "· {{count}}개로 제한됨",
+      "allTabsOff": "내부 검색과 액션이 꺼져 있습니다. 이 채팅에서 사용할 항목을 고르려면 + 메뉴에서 하나를 켜세요."
     },
     "projectResources": {
       "noConnectors": "이 프로젝트에 활성화된 커넥터가 없습니다.",
@@ -1503,10 +1508,11 @@
       "deleteProject": "프로젝트 삭제",
       "shareProject": "프로젝트 공유",
       "backToProjects": "모든 프로젝트",
+      "unavailable": "이 프로젝트를 사용할 수 없습니다",
+      "unavailableBody": "삭제되었거나 접근 권한이 없을 수 있습니다.",
       "backToProject": "프로젝트로 돌아가기",
       "newChatInProject": "새 채팅",
       "recentChats": "최근 채팅",
-      "noChats": "이 프로젝트에 아직 채팅이 없습니다",
       "startChatInProject": "이 프로젝트에서 채팅 시작",
       "createDialog": {
         "title": "새 프로젝트",
@@ -1689,7 +1695,8 @@
       "archiveSuccess": "프로젝트를 보관했습니다",
       "archivedNoNewChats": "이 프로젝트는 보관되어 새 채팅을 시작할 수 없습니다.",
       "archivedBanner": "이 프로젝트는 보관되었습니다. 새 채팅을 시작하려면 보관을 해제하세요.",
-      "archivedBannerMember": "이 프로젝트는 보관되어 새 채팅을 시작할 수 없습니다. 소유자에게 보관 해제를 요청하세요."
+      "archivedBannerMember": "이 프로젝트는 보관되어 새 채팅을 시작할 수 없습니다. 소유자에게 보관 해제를 요청하세요.",
+      "newOnlyYouChat": "나만 볼 수 있는 새 채팅"
     },
     "demoHide": "데모 데이터 숨기기",
     "scrollAttachmentsLeft": "첨부 파일 왼쪽으로 스크롤",
@@ -1769,6 +1776,7 @@
     },
     "voiceSttNotConfigured": "음성 입력을 사용하려면 AI 모델 설정에서 음성 인식(STT) 모델을 구성하세요.",
     "voiceSttLoading": "음성 기능을 확인하는 중…",
+    "voiceSttCheckFailed": "지금은 음성 입력을 확인할 수 없습니다. 잠시 후 다시 시도하세요.",
     "expandComposer": "입력창 펼치기",
     "stopGenerating": "생성 중지",
     "backToChat": "채팅으로 돌아가기",
@@ -1847,7 +1855,9 @@
       "newHarnessAgentNeeds": "이 에이전트에는 새 에이전트 하네스가 필요합니다",
       "newHarnessNewChats": "새 채팅에 적용됩니다",
       "newHarnessPaused": "조직의 새 agent harness 실행이 일시 중지되었습니다. 재개될 때까지 채팅은 클래식 채팅을 사용합니다.",
-      "newHarnessPausedHint": "일시 중지됨: 채팅은 클래식 채팅을 사용합니다"
+      "newHarnessPausedHint": "일시 중지됨: 채팅은 클래식 채팅을 사용합니다",
+      "actions": "액션",
+      "actionsTooltip": "액션: 에이전트가 연결된 앱과 MCP 서버를 사용하도록 허용"
     },
     "resizePanels": "채팅 및 미리보기 패널 크기 조정",
     "steering": {
@@ -2050,7 +2060,11 @@
       "noMatches": "일치하는 항목 없음",
       "keysHint": "↑ ↓ 이동 · Enter 선택 · → 소스 열기 · Esc 닫기",
       "keysHintTick": "↑ ↓ 이동 · Enter 선택 · Alt+Enter 체크 · → 소스 열기 · Esc 닫기",
-      "tooManySources": "메시지 하나에 소스를 최대 {{max}}개까지 지정할 수 있습니다. 일부를 제거하고 다시 보내세요."
+      "tooManySources": "메시지 하나에 소스를 최대 {{max}}개까지 지정할 수 있습니다. 일부를 제거하고 다시 보내세요.",
+      "projectFiles": "프로젝트 파일",
+      "notInProject": "이 프로젝트에 없으므로 보내지 않음: {{names}}",
+      "projectSourcesFailed": "일부 프로젝트 소스를 불러오지 못했습니다.",
+      "someSourcesNotSearched": "일부 소스는 검색되지 않았습니다. 소스 안에서 검색하려면 해당 소스를 여세요."
     },
     "answerFailedTitle": "이 답변을 생성하지 못했습니다",
     "answerFailedRetry": "다시 시도",

@@ -30,10 +30,17 @@ import {
   resolveTeamUserIds,
 } from '../utils/team-membership';
 import {
+  withOpenableSourceNames,
+  withOpenableSourceNamesOne,
+} from '../utils/source-names';
+import {
   conversationContextOf,
   listScopeOf,
 } from '../../enterprise_search/services/conversation/http/conversation-context';
-import { getConversationRepository } from '../../../libs/repositories/conversation';
+import {
+  getConversationRepository,
+  type ConversationListSection,
+} from '../../../libs/repositories/conversation';
 import {
   conversationExtensions,
   ProjectSettingsExtension,
@@ -56,6 +63,22 @@ function projectWithRole(
   userId: string,
 ): Omit<IProject, 'pinnedBy'> & { role: ProjectRole } {
   return { ...ProjectService.toCallerView(project, userId), role };
+}
+
+/** `projectWithRole`, naming only the sources the caller can open (`withOpenableSourceNames`). */
+async function shownProject(
+  appConfig: AppConfig,
+  req: AuthenticatedUserRequest,
+  orgId: string,
+  project: ProjectDto,
+  role: ProjectRole,
+): Promise<Omit<IProject, 'pinnedBy'> & { role: ProjectRole }> {
+  return withOpenableSourceNamesOne(
+    appConfig,
+    req,
+    orgId,
+    projectWithRole(project, role, req.user?.userId as string),
+  );
 }
 
 type ProjectRouteHandler = (
@@ -118,7 +141,12 @@ export const listProjects =
         callerTeamIds,
       );
       res.status(200).json({
-        projects,
+        projects: await withOpenableSourceNames(
+          appConfig,
+          req,
+          orgId,
+          projects,
+        ),
         pagination: {
           page,
           limit,
@@ -146,7 +174,9 @@ export const getProjectById =
         'viewer',
         callerTeamIds,
       );
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }
@@ -217,7 +247,9 @@ export const updateProject =
           project,
         );
       }
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }
@@ -326,7 +358,9 @@ export const archiveProject =
             userId,
           ),
       );
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }
@@ -363,7 +397,9 @@ export const unarchiveProject =
             userId,
           ),
       );
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }
@@ -390,7 +426,9 @@ export const pinProject =
         orgId,
         callerTeamIds,
       );
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }
@@ -417,7 +455,9 @@ export const unpinProject =
         orgId,
         callerTeamIds,
       );
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }
@@ -425,11 +465,11 @@ export const unpinProject =
 
 /**
  * GET /:projectId/conversations — chat + agent sessions in this project that
- * the caller may see: rows they own, plus rows with `projectVisibility:
- * 'project'` if they have at least viewer access to the project itself, plus
- * any other rows the conversation guard's list filter lets them see.
- * Access to the project has already been asserted, so a private chat that
- * belongs to a *different* project member never leaks here.
+ * the caller may see: rows they own, rows shared with them by name, and rows
+ * with `projectVisibility: 'project'`, as the conversation guard's list filter
+ * lets them.
+ * Access to the project is asserted first; another member's private chat is
+ * listed only for the people it is shared with.
  */
 export const getProjectConversations =
   (appConfig: AppConfig): ProjectRouteHandler =>
@@ -448,9 +488,10 @@ export const getProjectConversations =
         callerTeamIds,
       );
 
-      const { page, limit } = req.query as unknown as {
+      const { page, limit, section } = req.query as unknown as {
         page: number;
         limit: number;
+        section?: ConversationListSection;
       };
       const skip = (page - 1) * limit;
 
@@ -460,8 +501,10 @@ export const getProjectConversations =
           orgId,
           userId,
           scope: listScopeOf(req),
-          archived: 'any',
+          // As the spec says and the main list does: an archived chat is in Archived chats, not the project's lists.
+          archived: 'no',
           projectFilter: { kind: 'project', id: projectId },
+          ...(section && { section }),
           sort: { lastActivityAt: -1, _id: -1 },
           skip,
           limit,
@@ -469,18 +512,25 @@ export const getProjectConversations =
           editionSelect: lists.select(ctx),
         });
 
-      const decorate = await lists.rowDecorator(ctx, conversations);
+      const [access, decorate] = await Promise.all([
+        lists.accessViews(ctx, conversations),
+        lists.rowDecorator(ctx, conversations),
+      ]);
+      const viewOf = (id: unknown): ReturnType<typeof access.get> =>
+        access.get(String(id));
       res.status(200).json({
-        conversations: conversations.map((row) =>
-          decorate(
-            lists.redactRecipients(
+        conversations: conversations.map((row) => {
+          const view = viewOf(row._id);
+          return decorate({
+            ...lists.redactRecipients(
               ctx,
               row.userId === userId
                 ? conversationExtensions().views.viewRunFailures(row, userId)
                 : withoutOwnerOnlyFields(row),
             ),
-          ),
-        ),
+            ...(view && { access: view }),
+          });
+        }),
         pagination: {
           page,
           limit,

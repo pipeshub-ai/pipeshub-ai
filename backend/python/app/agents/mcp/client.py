@@ -60,7 +60,7 @@ from app.agents.mcp.url_guard import (
 from app.harness.mcp_runner.settings import runners_enabled
 from app.harness.mcp_runner.transport import RunnerClientTransport, wrapped_refusal
 from app.utils.env_utils import env_int
-from app.utils.error_class import innermost_type
+from app.utils.error_class import error_text, innermost_type
 from app.utils.log_redaction import redact_secrets_in_text, redact_values
 from app.utils.logging_fields import log_event
 from app.utils.temp_sweep import owner_marker, remove_owned
@@ -793,7 +793,7 @@ class MCPClientManager:
         try:
             await session.runner.stop()
         except Exception as e:
-            logger.debug(f"Error closing MCP session for {self.config.id} ({self.config.name}): {e}")
+            logger.debug(f"Error closing MCP session for {self.config.id} ({self.config.name}): {error_text(e)}")
         finally:
             _cleanup_stderr_capture_path(session.stderr_path)
 

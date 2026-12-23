@@ -279,14 +279,18 @@ export interface ForkChatSessionResult {
 
 /**
  * The source's project, or undefined when the caller can no longer see it: a
- * fork must not put a new chat into a project the caller lost access to.
+ * fork must not put a new chat into a project the caller lost access to. An
+ * agent chat's fork never goes in a project: agent chats can't be in one.
  */
 export async function resolveForkProjectId(
-  source: { projectId?: { toString(): string } | null },
+  source: {
+    projectId?: { toString(): string } | null;
+    sessionType?: 'chat' | 'agent';
+  },
   orgId: string,
   userId: string,
 ): Promise<string | undefined> {
-  if (!source.projectId) {
+  if (!source.projectId || source.sessionType === 'agent') {
     return undefined;
   }
   // A stored chat holds a driver id, a repository row a string.
