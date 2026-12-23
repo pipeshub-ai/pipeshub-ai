@@ -898,6 +898,10 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(due.map((r) => r.id)).to.deep.equal([mine._id]);
       expect((await repo.findById(theirs._id))!.isDeleted).to.not.equal(true);
       expect(await repo.softDeleteByOwner(org, u1, 1_000)).to.equal(0);
+      const [kept, other] = [await open(org, u1), await open(org, u1)];
+      expect(await repo.softDeleteByOwner(org, u1, 1_000, [kept._id]), 'but for one').to.equal(1);
+      expect((await repo.findById(kept._id))!.isDeleted).to.not.equal(true);
+      expect(await repo.findById(other._id)).to.include({ isDeleted: true });
     });
   });
 
@@ -3667,11 +3671,17 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const own = await open(org, user);
       const shared = await open(org, user);
       await repo.setSharing(CHAT, shared._id, { isShared: true, sharedWith: [{ userId: reader, accessLevel: 'read' }, { userId: admin, accessLevel: 'write' }] });
+      const project = fx.newId();
+      const inProject = await open(org, user, { projectId: project, projectVisibility: 'project' });
+      const kept = await open(org, user, { projectId: project, projectVisibility: 'private' });
       const gone = await open(org, user);
       await repo.softDelete(gone._id, actor(org, user));
       await open(org, reader);
       expect(await repo.listOwnedForHandover(org, user)).to.deep.equal(
-        [{ sessionId: own._id, shared: false }, { sessionId: shared._id, shared: true }].sort((a, b) => a.sessionId.localeCompare(b.sessionId)),
+        [
+          { sessionId: own._id, shared: false }, { sessionId: shared._id, shared: true },
+          { sessionId: inProject._id, shared: false, projectId: project }, { sessionId: kept._id, shared: false },
+        ].sort((a, b) => a.sessionId.localeCompare(b.sessionId)),
       );
       expect(await repo.listOwnedForHandover(fx.newId(), user)).to.deep.equal([]);
       expect(await repo.transferOwners(org, [shared._id], reader, admin)).to.equal(0);
@@ -3702,7 +3712,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const { groups } = await repo.listArchivedAgentGroups({ orgId: org, userId: admin, deletedAgentKeys: null, agentSkip: 0, agentLimit: 10, chatsPerAgent: 3 });
       expect(groups.flatMap((g) => g.conversations.map((c) => c._id))).to.deep.equal([agentChat._id]);
       expect(groups[0]!.conversations[0]).to.not.have.property('metadata');
-      expect((await repo.listOwnedForHandover(org, user)).map((r) => r.sessionId)).to.deep.equal([own._id]);
+      expect((await repo.listOwnedForHandover(org, user)).map((r) => r.sessionId)).to.have.members([own._id, inProject._id, kept._id]);
     });
 
     it("an org's deletion: every session id by id, sessions marked deleted for erasure once, the org's citations removed in batches", async () => {

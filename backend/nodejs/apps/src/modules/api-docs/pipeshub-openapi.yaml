@@ -41713,10 +41713,12 @@ paths:
           runs before the lookup, so a member gets `403` for an unknown id too
         - An already deleted user is `404`
 
-        The user's own conversations shared with nobody are erased (with their runs,
-        workspaces, uploads and sandboxes); the ones shared with others move to the
-        organization's earliest active admin, recorded in the audit chain, so nobody loses
-        them. Their schedules, memories, model accounts and Claude sign-in are deleted.
+        The user's own conversations nobody else can open are erased (with their runs,
+        workspaces, uploads and sandboxes). One open to a project moves to whoever holds
+        the project once the user's own projects are handed over, or stays as it is, for
+        the project's people to read, while the project has no owner; the others shared with
+        people move to the organization's earliest active admin. Each move is recorded in
+        the audit chain, so nobody loses them. Their schedules, memories, model accounts and Claude sign-in are deleted.
 
         **Note:** There is no recovery mechanism via API — a deleted user can be re-invited via
         `POST /users/bulk/invite`, which restores the account with none of the above.
@@ -41765,7 +41767,7 @@ paths:
             Invalid request. Possible reasons:
 
             - Invalid user ID format (Zod validation)
-            - The user owns conversations shared with others and the organization has no other active admin to take them over;
+            - The user owns conversations shared with named people and the organization has no other active admin to take them over;
               `error.reasonCode` is `owner_handover_no_admin` and nothing is deleted. Make another user an admin, then retry.
             - Target user's role is not `member` (`User cannot be deleted. Please demote the user from admin first.`)
             - Target user is an admin at the moment the account is removed, because they were made an admin while the deletion was running (`This user was made an admin while being deleted, so the account was kept. Cleanup that had already run is not undone.`). The account stays, as an admin. Cleanup the deletion had already done is not undone: the group and project memberships it removed, the OAuth hand-over to the deleting admin, the cleared password and the sessions ended by the deletion record. A user who was promoted and then demoted again before that moment is a member again, so the account is removed.
@@ -44605,9 +44607,11 @@ paths:
         permission graph, which marks its node inactive. The name can be used
         again, which restores this record rather than creating a second one.
 
-        Its conversations shared with nobody are erased; the ones shared with
-        others move to the organization's earliest active admin, recorded in the
-        audit chain. Its knowledge bases, agents, skills and projects go to the
+        Its conversations nobody else can open are erased. One open to a project
+        moves to whoever holds the project once its own projects are handed over,
+        or stays as it is while the project has no owner;
+        the others shared with people move to the organization's earliest active
+        admin. Each move is recorded in the audit chain. Its knowledge bases, agents, skills and projects go to the
         admin who deletes it. Its model accounts, memories and control-plane installations,
         connections and grant are deleted, so a restored record starts empty.
       operationId: deleteServiceAccount
@@ -44623,7 +44627,7 @@ paths:
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
 
-            Also returned when the service account owns conversations shared with others and the organization has no
+            Also returned when the service account owns conversations shared with named people and the organization has no
             active admin to take them over; `error.reasonCode` is `owner_handover_no_admin` and
             nothing is deleted.
           content:

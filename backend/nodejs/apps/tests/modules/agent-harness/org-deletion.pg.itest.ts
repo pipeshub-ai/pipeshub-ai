@@ -12,6 +12,8 @@ import { randomUUID } from 'node:crypto';
 import { getConversationRepository } from '../../../src/libs/repositories/conversation';
 import { setNotificationRepository } from '../../../src/libs/repositories/notification';
 import { PgNotificationRepository } from '../../../src/libs/repositories/notification/pg';
+import { setProjectRepository } from '../../../src/libs/repositories/project';
+import { PgProjectRepository } from '../../../src/libs/repositories/project/pg';
 import { setOutboxRepository } from '../../../src/libs/repositories/outbox';
 import { PgOutboxRepository } from '../../../src/libs/repositories/outbox/pg';
 import { newObjectId } from '../../../src/libs/repositories/pg-util';
@@ -26,6 +28,7 @@ import {
 } from '../../../src/libs/repositories/agent-harness/principal-erasure/pg';
 import { PgErasureJobStore } from '../../../src/libs/repositories/agent-harness/session-erasure/pg';
 import { PrincipalDeletionService } from '../../../src/modules/user_management/services/principal-deletion.service';
+import { expectProjectChatsPassOn } from './support/project-chats-hand-over';
 import { describeOrgDeletionDataContract, SeedUser } from './support/org-deletion-data-contract';
 import { usePgIdentityRepositories } from './support/harness-pg-identity';
 import { PgStack, boundStore, inOrg, pgBins, pgSuite, resetHarnessPg, startHarnessPg, transactAs } from './support/harness-pg';
@@ -41,6 +44,7 @@ for (const bin of pgBins()) {
       restore = usePgIdentityRepositories();
       setNotificationRepository(new PgNotificationRepository());
       setOutboxRepository(new PgOutboxRepository());
+      setProjectRepository(new PgProjectRepository());
       docStore = process.env.DOC_STORE;
       process.env.DOC_STORE = 'postgres';
     });
@@ -50,6 +54,7 @@ for (const bin of pgBins()) {
       restore?.();
       setNotificationRepository();
       setOutboxRepository();
+      setProjectRepository();
       await stack?.stop();
     });
 
@@ -152,6 +157,16 @@ for (const bin of pgBins()) {
         expect(await boundStore(new PgErasureJobStore()).find(org, own)).to.deep.include({ reason: 'user_delete', status: 'pending' });
         const [job] = (await boundStore(new PgPrincipalErasureJobs()).due(Number.MAX_SAFE_INTEGER, 10)).filter((j) => j.orgId === org);
         expect(job).to.deep.include({ kind: 'user', userId: leaving, transfers: [{ sessionId: shared, to: admin }] });
+      });
+
+      it('a conversation open to a project passes to whoever holds the project, and its files stay open to its people', async () => {
+        await expectProjectChatsPassOn({
+          org: await seedOrg(),
+          otherOrg: await seedOrg(),
+          inOrg,
+          user: (org, role) => seedUser(org, { role }),
+          remove: (org, userId, by) => inOrg(org, () => service().handOverUser(org, userId, by)),
+        });
       });
     });
 

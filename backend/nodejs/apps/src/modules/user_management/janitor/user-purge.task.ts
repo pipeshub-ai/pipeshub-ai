@@ -34,6 +34,7 @@ import {
   EventType,
   type Event,
 } from '../services/entity_events.service';
+import { conversationsLeftBehind } from '../services/principal-deletion.service';
 import {
   pickHeir,
   settleProjectsForDataDelete,
@@ -119,8 +120,8 @@ export interface UserPurgeDeps {
     deletedAt: Date,
     signal?: AbortSignal,
   ) => Promise<void>;
-  /** Up to `limit` live chats of the person that are someone else's now. */
-  chatsTakenFrom: (
+  /** The person's live chats that outlive them, someone else's now (up to `limit`) or left as they are. */
+  chatsThatStay: (
     orgId: string,
     userId: string,
     limit: number,
@@ -131,7 +132,7 @@ export interface UserPurgeDeps {
 /** More chats than this are not named in an event: without the list the made files of every chat stay. */
 export const PASSED_ON_CHATS_MAX = 20_000;
 
-/** Chats and search history go to their own purge, then activities, the calls made with their tokens, used reset links,
+/** Chats and search history go to their own purge (but for chats a project's people still open), then activities, the calls made with their tokens, used reset links,
  * sign-ins (refresh-token families), picture and Slack links. */
 export async function eraseUserDocs(
   user: UserDto,
@@ -157,6 +158,7 @@ export async function eraseUserDocs(
     orgId,
     userId,
     deletedAt.getTime(),
+    await conversationsLeftBehind(orgId, userId),
   );
   stillOurs();
   await getSemanticSearchRepository().deleteVisible(orgId, userId, {
@@ -188,8 +190,10 @@ const defaultDeps = (
   heirOf: (orgId, userId, stored) => pickHeir(orgId, userId, stored),
   users: getUserRepository,
   eraseDocs: eraseUserDocs,
-  chatsTakenFrom: (orgId, userId, limit) =>
-    getConversationRepository().listTakenFrom(orgId, userId, limit),
+  chatsThatStay: async (orgId, userId, limit) => [
+    ...(await conversationsLeftBehind(orgId, userId)),
+    ...(await getConversationRepository().listTakenFrom(orgId, userId, limit)),
+  ],
   hooks: installed,
 });
 
@@ -252,11 +256,7 @@ export function createUserPurgeTask(
   ): Promise<Event> => {
     const passedOnChats = dryRun
       ? undefined
-      : await deps.chatsTakenFrom(
-          user.orgId,
-          user._id,
-          PASSED_ON_CHATS_MAX + 1,
-        );
+      : await deps.chatsThatStay(user.orgId, user._id, PASSED_ON_CHATS_MAX + 1);
     return {
       eventType: EventType.PurgeUserEvent,
       timestamp: Date.now(),

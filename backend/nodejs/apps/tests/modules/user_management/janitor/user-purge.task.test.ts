@@ -134,7 +134,7 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
         return heirs.heir;
       },
       users: () => users,
-      chatsTakenFrom: async (org, user, limit) => (org === ORG && user === U1 ? taken.chats.slice(0, limit) : []),
+      chatsThatStay: async (org, user, limit) => (org === ORG && user === U1 ? taken.chats.slice(0, limit) : []),
       eraseDocs: async () => {
         on.erase?.();
         calls.push('docs');
@@ -309,7 +309,7 @@ describe('userPurge janitor task', () => {
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
-        chatsTakenFrom: async () => [],
+        chatsThatStay: async () => [],
         orgs: async () => [ORG],
         appendEvent: async (e) => {
           published.push(e);
@@ -452,7 +452,7 @@ describe('userPurge: a stuck page does not starve the rest of the organisation',
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
-        chatsTakenFrom: async () => [],
+        chatsThatStay: async () => [],
         orgs: async () => [ORG],
         appendEvent: async (e) => void published.push(e),
         heirOf: async () => HEIR,
@@ -505,7 +505,7 @@ describe('userPurge: an eligibility hook that fails', () => {
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
-        chatsTakenFrom: async () => [],
+        chatsThatStay: async () => [],
         orgs: async () => [ORG],
         appendEvent: async (e) => void published.push((e.payload as { userId: string }).userId),
         heirOf: async () => HEIR,
@@ -585,7 +585,7 @@ describe('userPurge: an eligibility hook that fails', () => {
     const task = createUserPurgeTask(
       { get: async <T>() => JSON.stringify({ state: 'done', counts: {} }) as T, delete: async () => undefined },
       {
-        chatsTakenFrom: async () => [],
+        chatsThatStay: async () => [],
         orgs: async () => [ORG],
         appendEvent: async () => undefined,
         heirOf: async () => HEIR,
@@ -707,7 +707,7 @@ describe('userPurge: a batch the runner gives up on', () => {
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
-        chatsTakenFrom: async () => [],
+        chatsThatStay: async () => [],
         orgs: async () => {
           controller.abort(stopped());
           return [ORG];
@@ -734,7 +734,7 @@ describe('userPurge: an eligibility check that outruns the batch', () => {
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
-        chatsTakenFrom: async () => [],
+        chatsThatStay: async () => [],
         orgs: async () => [ORG],
         appendEvent: async () => undefined,
         heirOf: async () => HEIR,
@@ -1001,6 +1001,7 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
     const controller = new AbortController();
     const calls: string[] = [];
     setConversationRepository({
+      listOwnedForHandover: async () => [],
       softDeleteByOwner: async () => {
         calls.push('chats');
         controller.abort(new Error('batch took too long'));
@@ -1028,7 +1029,7 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
       return { transferred: 0, deleted: 0 };
     });
     const calls: string[] = [];
-    setConversationRepository({ softDeleteByOwner: async () => void calls.push('chats') } as never);
+    setConversationRepository({ listOwnedForHandover: async () => [], softDeleteByOwner: async () => void calls.push('chats') } as never);
     try {
       let failed = false;
       await eraseUserDocs(
@@ -1054,7 +1055,7 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
     const task = createUserPurgeTask(
       { get: async <T>() => w.kv.get(key) as T, delete: async () => undefined },
       {
-        chatsTakenFrom: async () => [],
+        chatsThatStay: async () => [],
         orgs: async () => [ORG],
         heirOf: async () => HEIR,
         users: () => ({
@@ -1092,7 +1093,7 @@ describe("userPurge: the person's own documents", () => {
       calls.push(`${name}:${String(args[0])}:${String(args[1])}`);
       return 0;
     };
-    setConversationRepository({ softDeleteByOwner: note('chats') } as never);
+    setConversationRepository({ listOwnedForHandover: async () => [], softDeleteByOwner: note('chats') } as never);
     setSemanticSearchRepository({ deleteVisible: note('searches') } as never);
     setActivityRepository({ deleteForUser: note('activities') } as never);
     setAgentCallEraser(note('agentCalls'));

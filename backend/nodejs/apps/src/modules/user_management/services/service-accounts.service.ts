@@ -532,9 +532,20 @@ export class ServiceAccountsService {
   async remove(orgId: string, id: string, by?: string): Promise<void> {
     const account = await this.findOrThrow(orgId, id);
 
-    // CLEANUP-G2: what the account started goes; what it shares with people moves to an admin. Only where a delete
+    const erases = await erasureOnDelete(orgId);
+    if (erases)
+      await this.principalDeletion?.assertHandOverPossible(
+        orgId,
+        idOf(account),
+      );
+
+    // What the account made goes to the admin who removes it, as a removed person's things do: its projects here, and
+    // its knowledge bases, agents and skills by the event below. No restore gives them back.
+    if (by !== undefined) await transferProjects(orgId, idOf(account), by);
+
+    // CLEANUP-G2: what the account started goes; what others can open moves on, after its projects. Only where a delete
     // erases for the org (ADR-OPS-08); otherwise its conversations stay as a release without CLEANUP-G2 kept them.
-    if (await erasureOnDelete(orgId)) {
+    if (erases) {
       await this.principalDeletion?.handOverUser(
         orgId,
         idOf(account),
@@ -548,10 +559,6 @@ export class ServiceAccountsService {
     await this.extension?.eraseUser(orgId, idOf(account));
     // An account is an ordinary user record, so it may have added its own actions and MCP servers (main #4324).
     await this.personalInstances?.eraseUser(orgId, idOf(account));
-
-    // What the account made goes to the admin who removes it, as a removed person's things do: its projects here, and
-    // its knowledge bases, agents and skills by the event below. No restore gives them back.
-    if (by !== undefined) await transferProjects(orgId, idOf(account), by);
 
     // Of two deletes at once, one removes and announces the account; the other answers as for a removed one.
     if (

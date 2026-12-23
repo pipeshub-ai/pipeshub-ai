@@ -1,3 +1,4 @@
+import type { OwnedForHandover } from '../../conversation/types';
 import type { Tx } from '../../uow';
 
 /**
@@ -13,11 +14,11 @@ export interface OrgDeletionData {
     userId: string,
     disabled: boolean,
   ): Promise<void>;
-  /** A user's own live conversations; `shared` when someone else holds a share of it. */
+  /** A user's own live conversations. */
   ownedConversations(
     orgId: string,
     userId: string,
-  ): Promise<Array<{ sessionId: string; shared: boolean }>>;
+  ): Promise<OwnedForHandover[]>;
   /** The user's conversations among `sessionIds` become `to`'s (owner and initiator), and `to` no longer holds a share of them, in `tx`. */
   transferConversations(
     orgId: string,

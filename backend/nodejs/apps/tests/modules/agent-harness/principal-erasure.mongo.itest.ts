@@ -18,6 +18,7 @@ import { FolderSandboxBroker } from './support/folder-sandbox-broker';
 import { composedWorker, drain, expectErasedByCensus, Rig, seeded } from './support/erasure-census-rig';
 import { MemoryKv, platformCipher, KEYS } from './support/model-accounts';
 import { aSchedule } from './support/schedules';
+import { expectProjectChatsPassOn } from './support/project-chats-hand-over';
 import { describePrincipalErasureJobsContract } from './support/principal-erasure-jobs-contract';
 import { MongoPrincipalErasureJobs } from '../../../src/libs/repositories/agent-harness/principal-erasure/mongo';
 import { AgentPrincipalErasureModel } from '../../../src/libs/repositories/agent-harness/principal-erasure/schema/principal-erasure.schema';
@@ -161,6 +162,31 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
     expect(await ChatSession.countDocuments({ orgId: new Types.ObjectId(o.orgId), userId: new Types.ObjectId(o.memberId), isDeleted: { $ne: true } })).to.equal(0);
     expect(await AgentScheduleModel.countDocuments({ orgId: o.orgId, actorId: o.memberId })).to.equal(0);
     expect(await o.vault.list(o.orgId, { kind: 'user', userId: o.memberId })).to.deep.equal([]);
+  });
+
+  it('a conversation open to a project passes to whoever holds the project, and its files stay open to its people', async () => {
+    let age = 0;
+    await expectProjectChatsPassOn({
+      org: new Types.ObjectId().toHexString(),
+      otherOrg: new Types.ObjectId().toHexString(),
+      inOrg: (_org, work) => work(),
+      user: async (org, role = 'member') => {
+        const id = new Types.ObjectId().toHexString();
+        age += 1;
+        await mongoose.connection.collection('users').insertOne({
+          _id: new Types.ObjectId(id), orgId: new Types.ObjectId(org), slug: id, email: `${id}@example.com`, role, isDeleted: false, createdAt: new Date(age),
+        } as never);
+        return id;
+      },
+      remove: async (org, userId, by) => {
+        const handed = await new PrincipalDeletionService().handOverUser(org, userId, by);
+        const erased = await ChatSession.find({ orgId: new Types.ObjectId(org), isDeleted: true }).lean();
+        for (const chat of erased) expect(await drain(rig, composedWorker(rig), { sessionId: String(chat._id), orgId: org } as Seeded)).to.equal('completed');
+        await runner().tick(Date.now());
+        expect(await AgentPrincipalErasureModel.countDocuments({})).to.equal(0);
+        return handed;
+      },
+    });
   });
 });
 

@@ -601,12 +601,15 @@ describe('ServiceAccountsService', () => {
       const account: any = { _id: id, orgId, email: `svc-y-${orgId}@service.pipeshub.internal`, isDeleted: false, save: sinon.stub().resolvesThis() };
       const handOverUser = sinon.stub().callsFake(async () => {
         expect(account.isDeleted).to.equal(false);
+        expect(steps).to.deep.equal(['checked', 'projects']);
         return { erased: 0, transferred: 0 };
       });
+      const steps: string[] = [];
+      const assertHandOverPossible = async () => void steps.push('checked');
       const events = { start: sinon.stub().resolves(), stop: sinon.stub().resolves(), publishEvent: sinon.stub().resolves() };
-      const service = new ServiceAccountsService(events as any, null, null, { handOverUser } as any);
+      const service = new ServiceAccountsService(events as any, null, null, { handOverUser, assertHandOverPossible } as any);
       storesHold(account);
-      setProjectRepository({ transferOwner: async () => [] } as never);
+      setProjectRepository({ transferOwner: async () => (steps.push('projects'), []) } as never);
 
       await service.remove(orgId, id, 'admin-1');
 

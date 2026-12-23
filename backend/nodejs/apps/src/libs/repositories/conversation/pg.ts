@@ -135,6 +135,7 @@ import type {
   ContentCandidates,
   ListAccess,
   ListScope,
+  OwnedForHandover,
 } from './types';
 import {
   CHAT_ATTACHMENT_CONNECTOR,
@@ -2593,6 +2594,7 @@ export class PgConversationRepository
     orgId: string,
     userId: string,
     deletedAt: number,
+    keep: readonly string[] = [],
   ): Promise<number> {
     const owner = oidOf(userId);
     if (!owner) return 0;
@@ -2603,6 +2605,7 @@ export class PgConversationRepository
       null,
       undefined,
       deletedAt,
+      keep,
     );
   }
 
@@ -2630,14 +2633,14 @@ export class PgConversationRepository
               WHERE org_id = $1 AND project_id = $2::text AND NOT is_deleted RETURNING id`
             : `/* pipeshub:conversation.soft_delete_by_owner */ UPDATE conversation.chat_sessions SET is_deleted = true,
               deleted_by = COALESCE($3, deleted_by), last_activity_at = $4, updated_at = $4, deleted_at = $5
-              WHERE org_id = $1 AND user_id = $2::text AND NOT is_deleted RETURNING id`,
+              WHERE org_id = $1 AND user_id = $2::text AND NOT is_deleted AND id <> ALL($6::text[]) RETURNING id`,
         [
           k.orgId,
           value,
           (deletedBy && oidOf(deletedBy)) || null,
           now,
           deletedAt ?? now.getTime(),
-          ...(by === 'agent' ? [kept] : []),
+          ...(by === 'project' ? [] : [kept]),
         ],
       );
       await this.sessionsChanged(
@@ -5046,19 +5049,28 @@ export class PgConversationRepository
   async listOwnedForHandover(
     orgId: string,
     userId: string,
-  ): Promise<Array<{ sessionId: string; shared: boolean }>> {
+  ): Promise<OwnedForHandover[]> {
     const user = oidOf(userId);
     if (!oidOf(orgId) || !user) return [];
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, orgId);
-      const { rows } = await k.query<{ id: string; shared: boolean }>(
+      const { rows } = await k.query<{
+        id: string;
+        shared: boolean;
+        project_id: string | null;
+      }>(
         `/* pipeshub:conversation.owned_for_handover */ SELECT s.id, s.is_shared AND EXISTS (
-             SELECT 1 FROM conversation.chat_session_members m WHERE m.org_id = s.org_id AND m.session_id = s.id) AS shared
+             SELECT 1 FROM conversation.chat_session_members m WHERE m.org_id = s.org_id AND m.session_id = s.id) AS shared,
+             CASE WHEN s.project_visibility = 'project' THEN s.project_id END AS project_id
            FROM conversation.chat_sessions s
           WHERE s.org_id = $1 AND s.user_id = $2::text AND NOT s.is_deleted ORDER BY s.id`,
         [k.orgId, user],
       );
-      return rows.map((r) => ({ sessionId: r.id, shared: r.shared }));
+      return rows.map((r) => ({
+        sessionId: r.id,
+        shared: r.shared,
+        ...(r.project_id ? { projectId: r.project_id } : {}),
+      }));
     });
   }
 

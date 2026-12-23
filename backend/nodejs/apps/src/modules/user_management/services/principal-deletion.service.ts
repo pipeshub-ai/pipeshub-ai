@@ -8,13 +8,18 @@ import {
   markConversationsErased,
   ownedConversations,
   transferConversations,
+  type OwnedForHandover,
 } from '../../../libs/repositories/agent-harness/org-deletion';
 import { createPrincipalErasureJobs } from '../../../libs/repositories/agent-harness/principal-erasure';
 import { createErasureJobStore } from '../../../libs/repositories/agent-harness/session-erasure';
+import { getProjectRepository } from '../../../libs/repositories/project';
+import { getUserRepository } from '../../../libs/repositories/user';
+import { Logger } from '../../../libs/services/logger.service';
 import { OwnerTransfer } from '../../agent-harness/domain/principal-erasure';
 import { principalRefFor } from '../../agent-harness/domain/run-spec';
 import { PrincipalErasureJobStore } from '../../agent-harness/ports/principal-erasure';
 import { SessionErasureQueue } from '../../agent-harness/ports/session-erasure';
+import { isSharedProject } from './user-lifecycle.service';
 
 /** The container token of the deletion service (absent: user deletion erases at once, as before). */
 export const PRINCIPAL_DELETION = 'PrincipalDeletionService';
@@ -33,6 +38,55 @@ export class NoAdminForHandoverError extends BadRequestError {
 }
 
 /**
+ * Whether others than `userId` can open the project (null: nobody can), and whose it is: a deactivated owner's too, as
+ * the account may come back. `owner` is null while it is in the name of `userId` or of a removed account.
+ */
+async function projectOfOthers(
+  orgId: string,
+  userId: string,
+  projectId: string,
+): Promise<{ owner: string | null } | null> {
+  const project = await getProjectRepository().getLive(projectId);
+  if (!project || project.orgId !== orgId) return null;
+  if (project.userId === userId)
+    return isSharedProject(project) ? { owner: null } : null;
+  const owner = await getUserRepository().getAny(orgId, project.userId);
+  return { owner: owner && !owner.isDeleted ? project.userId : null };
+}
+
+/** `userId`'s own conversations, each with the project others can open it through, if any. */
+async function withProjects(
+  orgId: string,
+  userId: string,
+): Promise<
+  Array<OwnedForHandover & { project: { owner: string | null } | null }>
+> {
+  const owned = await ownedConversations(orgId, userId);
+  const projects = new Map<string, { owner: string | null } | null>();
+  for (const { projectId } of owned) {
+    if (projectId && !projects.has(projectId))
+      projects.set(projectId, await projectOfOthers(orgId, userId, projectId));
+  }
+  return owned.map((session) => ({
+    ...session,
+    project: (session.projectId && projects.get(session.projectId)) || null,
+  }));
+}
+
+/**
+ * The conversations of a removed person that are still theirs and open to others through a project, which had no owner
+ * to take them: the erasure of the account leaves them and their files.
+ */
+export async function conversationsLeftBehind(
+  orgId: string,
+  userId: string,
+): Promise<string[]> {
+  return (await withProjects(orgId, userId))
+    .filter((session) => session.project !== null)
+    .map((session) => session.sessionId);
+}
+
+/**
  * Deleting a user or an org (CLEANUP-G1, G2): what
  * happens in the request, in one transaction; the rest is the durable job the
  * harness's retention sweeper runs.
@@ -46,49 +100,74 @@ export class PrincipalDeletionService {
     ) => Promise<T> = inDurableTransaction,
   ) {}
 
-  /**
-   * A user's own conversations when the user is deleted (CLEANUP-G2): the
-   * private ones are marked deleted and their erasure enqueued; the ones
-   * shared with others move to the org's earliest active admin, so nobody
-   * they were shared with loses them. The job journals each move and erases
-   * the uploads the user never sent.
-   */
-  /** Throws as ``handOverUser`` would for want of an admin, writing nothing: a delete checks this before the steps that can
-   * hang, and hands over only after them, so a hung step leaves the person's conversations as they were. */
+  /** Throws as ``handOverUser`` would when nobody can take a conversation over, writing nothing: a delete checks this before
+   * the steps that can hang, and hands over only after them, so a hung step leaves the person's conversations as they were. */
   async assertHandOverPossible(orgId: string, userId: string): Promise<void> {
-    const owned = await ownedConversations(orgId, userId);
-    if (
-      owned.some((session) => session.shared) &&
-      (await earliestActiveAdmin(orgId, userId)) === null
-    )
-      throw new NoAdminForHandoverError();
+    await this.receivers(orgId, userId);
   }
 
+  /**
+   * Who takes over each of the user's own conversations. One open to a project goes to the project's owner, who can open
+   * it already; while the project has none it is `left` as it is, for no admin to get into a project they were not in.
+   * One shared only with named people goes to the org's earliest active admin. The rest nobody else can open.
+   */
+  private async receivers(
+    orgId: string,
+    userId: string,
+  ): Promise<{
+    owned: OwnedForHandover[];
+    to: Map<string, string>;
+    left: Set<string>;
+  }> {
+    const owned = await withProjects(orgId, userId);
+    const toAdmin = owned.filter((s) => s.project === null && s.shared);
+    const admin =
+      toAdmin.length > 0 ? await earliestActiveAdmin(orgId, userId) : null;
+    if (toAdmin.length > 0 && admin === null)
+      throw new NoAdminForHandoverError();
+    const to = new Map<string, string>();
+    const left = new Set<string>();
+    for (const { sessionId, shared, project } of owned) {
+      const receiver = project ? project.owner : shared ? admin : null;
+      if (receiver) to.set(sessionId, receiver);
+      else if (project) left.add(sessionId);
+    }
+    return { owned, to, left };
+  }
+
+  /**
+   * A user's own conversations when the user is deleted (CLEANUP-G2), once
+   * their projects are handed over: the ones others can open pass on
+   * or stay (`receivers`), so nobody loses them; the others are marked deleted and
+   * their erasure enqueued. The job journals each move and erases the uploads
+   * the user never sent.
+   */
   async handOverUser(
     orgId: string,
     userId: string,
     byUserId: string,
   ): Promise<{ erased: number; transferred: number }> {
-    const owned = await ownedConversations(orgId, userId);
-    const shared = owned.filter((session) => session.shared);
-    const admin =
-      shared.length > 0 ? await earliestActiveAdmin(orgId, userId) : null;
-    if (shared.length > 0 && admin === null)
-      throw new NoAdminForHandoverError();
+    const { owned, to, left } = await this.receivers(orgId, userId);
     const now = await this.jobs.now();
     const by = principalRefFor(byUserId);
-    const moved = shared.map((session) => session.sessionId);
     const erased = owned
-      .filter((session) => !session.shared)
+      .filter(({ sessionId }) => !to.has(sessionId) && !left.has(sessionId))
       .map((session) => session.sessionId);
-    const transfers: OwnerTransfer[] =
-      admin === null
-        ? []
-        : moved.map((sessionId) => ({ sessionId, to: admin }));
-    // One write per kind, not per conversation: a person may own thousands, all in this one transaction.
+    const transfers: OwnerTransfer[] = [...to].map(([sessionId, receiver]) => ({
+      sessionId,
+      to: receiver,
+    }));
+    // One write per kind and receiver, not per conversation: a person may own thousands, all in this one transaction.
     await this.transaction(async (tx) => {
-      if (admin !== null && transfers.length > 0) {
-        await transferConversations(orgId, userId, moved, admin, tx);
+      for (const receiver of new Set(to.values())) {
+        const moved = transfers.filter((t) => t.to === receiver);
+        await transferConversations(
+          orgId,
+          userId,
+          moved.map((t) => t.sessionId),
+          receiver,
+          tx,
+        );
       }
       if (erased.length > 0) {
         await markConversationsErased(orgId, erased, now, tx);
@@ -107,8 +186,13 @@ export class PrincipalDeletionService {
         tx,
       );
     });
+    if (left.size > 0)
+      Logger.getInstance().info(
+        'Conversations left with their removed owner: their project has no owner',
+        { orgId, count: left.size },
+      );
     return {
-      erased: owned.length - transfers.length,
+      erased: erased.length,
       transferred: transfers.length,
     };
   }
