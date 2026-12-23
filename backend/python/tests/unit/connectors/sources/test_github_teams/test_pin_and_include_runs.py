@@ -58,8 +58,8 @@ def _real_logger(c: MagicMock) -> MagicMock:
 
 
 def _refusals(c: MagicMock) -> str:
-    """The text of the ERROR records the run logged."""
-    return "\n".join(r.getMessage() for r in c._log_records.records if r.levelno == logging.ERROR)
+    """The text of the records that say a repository was refused: one skipped repository is a WARNING."""
+    return "\n".join(r.getMessage() for r in c._log_records.records if r.levelno >= logging.WARNING)
 
 
 def _filters(*, pins: list[str] | None = None, includes: list[str] | None = None, excludes: list[str] | None = None) -> FilterCollection:
