@@ -206,6 +206,7 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
           {
             recordId: { type: String, required: true },
             userId: { type: String, required: true },
+            assumed: { type: Boolean },
           },
           { _id: false },
         ),

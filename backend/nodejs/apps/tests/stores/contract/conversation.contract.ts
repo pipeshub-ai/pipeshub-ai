@@ -3066,6 +3066,47 @@ export function describeConversationContract(fx: ConversationFixture): void {
         }
       });
 
+      it('asked again and again by someone else, only a name noted when the file was put there says it is not the owner\'s', async () => {
+        const { org, ann, bob, carries } = world();
+        const file = (recordId: string) => ({ recordId, recordName: 'f' });
+        const chat = await open(org, ann, {}, userMsg('hello'));
+        let [question] = await repo.appendMessages(chat._id, org, [
+          naming('ann-1', {
+            senderId: bob,
+            attachments: ['ann-1', 'ann-2'].map(file),
+            filesPutBy: [{ recordId: 'ann-2', userId: bob }],
+          }),
+        ]);
+        const stillSo = async (when: string) => {
+          expect(await carries('ann-1'), `no name noted, ${when}`).to.equal(true);
+          expect(await carries('ann-2'), `noted as someone else's, ${when}`).to.equal(false);
+        };
+        await stillSo('as first stored');
+        for (const when of ['asked again', 'asked again twice']) {
+          const filesPutBy = await repo.whoPutQuestionFiles(org, chat._id, question!._id);
+          expect(filesPutBy, when).to.deep.equal([
+            { recordId: 'ann-1', userId: bob, assumed: true },
+            { recordId: 'ann-2', userId: bob },
+          ]);
+          await repo.deleteMessages([question!._id], org, undefined, chat._id);
+          [question] = await repo.appendMessages(chat._id, org, [
+            naming('ann-1', { senderId: bob, attachments: ['ann-1', 'ann-2'].map(file), filesPutBy }),
+          ]);
+          await stillSo(when);
+        }
+        // An edit that leaves the files where they are changes nothing of it.
+        await repo.updateUserQueryContent(question!._id, org, chat._id, 'edited', { attachments: ['ann-1', 'ann-2'].map(file), putBy: bob });
+        await stillSo('edited');
+        // Another chat of hers that holds both goes.
+        const other = await open(org, ann, {}, naming('ann-1', { attachments: ['ann-1', 'ann-2'].map(file) }));
+        expect(await carries('ann-2'), 'while her other chat holds it').to.equal(true);
+        await repo.deleteMessages((await repo.listMessages(other._id, { orgId: org })).map((m) => m.dto._id), org, undefined, other._id);
+        await stillSo('her other chat gone');
+        // What a file opens for is by the name alone, assumed or noted.
+        const holding = await repo.listOwnedChatsHolding(org, [{ recordId: 'ann-1', ownerId: ann }]);
+        expect(holding).to.deep.equal([]);
+      });
+
       it('in a chat its owner has written in, a file someone else names is kept too, unless who put it there is noted', async () => {
         const { org, ann, bob, carries } = world();
         const chat = await open(org, bob, {}, naming('bob-1'));
@@ -3210,7 +3251,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       it('an edit put back leaves every file as it had been put', async () => {
         const { org, bob, ann, chat, question, holds } = await world();
         const by = await repo.whoPutQuestionFiles(org, chat._id, question._id);
-        expect(by).to.deep.equal([{ recordId: 'bob-1', userId: bob }]);
+        expect(by).to.deep.equal([{ recordId: 'bob-1', userId: bob, assumed: true }]);
         await repo.updateUserQueryContent(question._id, org, chat._id, 'edited', { attachments: [file('ann-1')], putBy: ann });
         expect(await repo.whoPutQuestionFiles(org, chat._id, question._id)).to.deep.equal([{ recordId: 'ann-1', userId: ann }]);
         await repo.updateUserQueryContent(question._id, org, chat._id, 'hi', { attachments: [file('bob-1')], putBy: by });

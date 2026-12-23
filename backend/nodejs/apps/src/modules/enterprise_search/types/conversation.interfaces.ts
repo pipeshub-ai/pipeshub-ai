@@ -155,6 +155,8 @@ export interface IChatAttachmentRef {
 export interface FilePutBy {
   recordId: string;
   userId: string;
+  /** Nobody noted it when the file was put there: `userId` is the question's writer. */
+  assumed?: true;
 }
 export interface IToolCallItem {
   toolName: string;

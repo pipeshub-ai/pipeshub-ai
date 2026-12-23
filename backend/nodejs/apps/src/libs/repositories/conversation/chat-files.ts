@@ -108,7 +108,7 @@ const recordIdsOf = (attachments: unknown): string[] =>
     ? (attachments as Array<{ recordId: string }>).map((a) => a.recordId)
     : [];
 
-/** Who put each file on a question there: as noted when it was put, else the question's writer. */
+/** Who put each file on a question there: as noted when it was put, else the question's writer, marked `assumed`. */
 export function whoPutFiles(
   question: RowAuthorship & {
     seq: number;
@@ -118,13 +118,13 @@ export function whoPutFiles(
   chat: Pick<FileChat, 'ownerId' | 'handedOver'>,
 ): FilePutBy[] {
   const noted = new Map(
-    putByOf(question.filesPutBy).map((f) => [f.recordId, f.userId]),
+    putByOf(question.filesPutBy).map((f) => [f.recordId, f]),
   );
   const writer = writerOf(question) ?? ownerAt(chat, question.seq);
-  return [...new Set(recordIdsOf(question.attachments))].map((recordId) => ({
-    recordId,
-    userId: noted.get(recordId) ?? writer,
-  }));
+  return [...new Set(recordIdsOf(question.attachments))].map(
+    (recordId) =>
+      noted.get(recordId) ?? { recordId, userId: writer, assumed: true },
+  );
 }
 
 /**
@@ -137,12 +137,12 @@ export function filesPutByAfterEdit(
   editorId: string,
 ): FilePutBy[] {
   const had = new Set(recordIdsOf(before.attachments));
-  const noted = new Map(
-    putByOf(before.filesPutBy).map((f) => [f.recordId, f.userId]),
-  );
+  const noted = new Map(putByOf(before.filesPutBy).map((f) => [f.recordId, f]));
   return [...new Set(recordIdsOf(next))].flatMap((recordId) => {
-    const userId = had.has(recordId) ? noted.get(recordId) : editorId;
-    return userId === undefined ? [] : [{ recordId, userId }];
+    const entry = had.has(recordId)
+      ? noted.get(recordId)
+      : { recordId, userId: editorId };
+    return entry === undefined ? [] : [entry];
   });
 }
 
@@ -201,7 +201,7 @@ export function chatsHolding(
 
 /** A row that attaches a file, and its chat (none once it is gone), as read to tell whether the file is still needed. */
 export interface CarryingRow extends FileRow {
-  /** `author` is noted for this very file (`filesPutBy`), not only the row's writer. */
+  /** `author` was noted when this very file was put there (`filesPutBy`), neither assumed nor only the row's writer. */
   noted?: boolean;
   copied?: boolean | null;
   chat?: {
@@ -257,7 +257,7 @@ function carriesFor(
 /**
  * The rows that carry the file they attach: the file's owner put it there, or the row is a copy. Every doubt counts:
  * - a file whose owner `ownerOf` leaves out, and a row of a chat that is gone;
- * - a row without a note of who put the file there, in a chat its owner has written in, owned or may write in: asked
+ * - a row without a note of who put the file there, or with an assumed one, in a chat its owner has written in, owned or may write in: asked
  *   again by someone else, a question of theirs reads as that person's;
  * - a row that names no one when the file's owner has no account any more: a chat taken over from them may not say so.
  */

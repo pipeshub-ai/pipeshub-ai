@@ -4322,8 +4322,8 @@ export class MongoConversationRepository implements ConversationRepository {
       const sessionId = String(message.sessionId);
       const chat = chats.get(sessionId);
       if (liveOnly && (!chat || chat.isDeleted === true)) return [];
-      const noted = new Map(
-        putByOf(message.filesPutBy).map((f) => [f.recordId, f.userId]),
+      const putBy = new Map(
+        putByOf(message.filesPutBy).map((f) => [f.recordId, f]),
       );
       return (message.attachments ?? [])
         .filter(({ recordId }) => wanted.has(recordId))
@@ -4331,8 +4331,8 @@ export class MongoConversationRepository implements ConversationRepository {
           sessionId,
           recordId,
           seq: message.seq,
-          author: noted.get(recordId) ?? writerOf(message),
-          noted: noted.has(recordId),
+          author: putBy.get(recordId)?.userId ?? writerOf(message),
+          noted: putBy.has(recordId) && putBy.get(recordId)?.assumed !== true,
           copied: message.copied,
           chat: chat && {
             ownerId: String(chat.userId),
