@@ -844,6 +844,34 @@ class TestNextcloudSaysWhyItsAddressWasRefused:
         assert "it must be a public address" in connector.notify.await_args.kwargs["message"]
         assert connects == []
 
+    @pytest.mark.parametrize("cursor", [None, {"cursor": "7", "last_full_sync_ms": 4102444800000}], ids=["full", "incremental"])
+    async def test_a_connector_that_already_read_its_user_is_told_too(
+        self, monkeypatch: pytest.MonkeyPatch, connects: list, cursor: dict | None
+    ) -> None:
+        """The signed-in user is kept once read, so here the file listing or the activity request is what is refused."""
+        _fake_dns(monkeypatch, {"cloud.corp.example": [["10.0.0.7"]]})
+        connector = self._connector()
+        assert await connector.init() is True
+        connector.current_user_id, connector.current_user_email = "u", "u@example.com"
+        connector.activity_sync_point = MagicMock(read_sync_point=AsyncMock(return_value=cursor), update_sync_point=AsyncMock())
+        group = MagicMock(external_group_id="u")
+        connector.data_entities_processor = MagicMock(
+            org_id="org-1", get_record_group_by_external_id=AsyncMock(return_value=group), on_new_record_groups=AsyncMock(),
+        )
+        connector._link_creator_to_app = AsyncMock()
+        connector._newest_activity_id = AsyncMock(return_value="7")
+        incremental = AsyncMock(wraps=connector._run_incremental_sync_internal)
+        with patch("app.connectors.sources.nextcloud.connector.load_connector_filters", new=AsyncMock(return_value=(MagicMock(), MagicMock()))), \
+                patch.object(connector, "_get_date_filters", return_value=(None, None)), \
+                patch.object(connector, "_run_incremental_sync_internal", new=incremental), \
+                pytest.raises(Exception, match="it must be a public address"):
+            await connector.run_sync()
+
+        assert incremental.await_count == (1 if cursor else 0), "the scenario did not happen"
+        message = connector.notify.await_args.kwargs["message"]
+        assert "it must be a public address" in message and message.endswith("Check the server URL.")
+        assert connects == []
+
 
 class TestNextcloudBearerClientFromServices:
     @pytest.mark.parametrize("flag", [True, False])

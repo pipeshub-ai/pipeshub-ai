@@ -1179,7 +1179,10 @@ class NextcloudConnector(BaseConnector):
 
             try:
                 entries, unreadable = await self._list_tree(user_id, "")
-            except (NextcloudAppPasswordRejectedError, NextcloudNoFilesystemAccessError, NextcloudSyncError):
+            except (
+                NextcloudAddressNotAllowedError, NextcloudAppPasswordRejectedError,
+                NextcloudNoFilesystemAccessError, NextcloudSyncError,
+            ):
                 raise
             except Exception as e:
                 log_skipped_part(self.logger, e, f"❌ Could not list the drive of {user_email}: {e}")
@@ -1308,7 +1311,7 @@ class NextcloudConnector(BaseConnector):
                 return False
             return all_saved
 
-        except (NextcloudAppPasswordRejectedError, NextcloudNoFilesystemAccessError):
+        except (NextcloudAddressNotAllowedError, NextcloudAppPasswordRejectedError, NextcloudNoFilesystemAccessError):
             raise
         except Exception as e:
             log_skipped_part(self.logger, e, f"Error syncing files for {user_email}: {e}")
@@ -1627,11 +1630,14 @@ class NextcloudConnector(BaseConnector):
                 # the address (429), so the sync's own requests never see a 401 to report.
                 await self._app_password_rejected()
             if not isinstance(ex, ALREADY_NOTIFIED_ERRORS):
+                reason = str(ex) or type(ex).__name__
+                if isinstance(ex, NextcloudAddressNotAllowedError):
+                    reason = f"{reason}. Check the server URL."
                 await self.notify(
                     type=NotificationType.CONNECTOR_SYNC_ERROR,
                     severity=NotificationSeverity.ERROR,
                     title=f"{self.display_name}: Nextcloud sync failed",
-                    message=f"{self.display_name}: {redact_urls_in_text(str(ex) or type(ex).__name__)}",
+                    message=f"{self.display_name}: {redact_urls_in_text(reason)}",
                 )
             raise
 
