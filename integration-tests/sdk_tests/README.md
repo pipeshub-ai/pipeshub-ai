@@ -44,10 +44,14 @@ release is tested from the next run on; there is no tag to update.
   languages have the same tests, and `handwritten/operations.txt` lists the operations
   they call. `generate_sdks.sh` copies them into the generated SDK.
 - **Tests of the released SDKs:** a release tag holds only the few tests Speakeasy generated
-  for it. `checkout_released_sdks.sh` adds the hand-written tests from the last commit on
-  `main` before the release was published: they expect what that release's users rely on,
-  so a server change that breaks them fails the previous run. A change to a hand-written test
-  does not reach the previous run until the next SDK release.
+  for it. `find_released_sdks.sh` also lists the last commit on `main` before each release
+  was published, and `checkout_released_sdks.sh` adds that commit's hand-written tests: they
+  expect what that release's users rely on, so a server change that breaks them fails the
+  previous run. A change to a hand-written test does not reach the previous run until the
+  next SDK release. The report names the commit, and an approval of a FLAG covers that
+  commit's failures only. Only `find_released_sdks.sh` gets a GitHub token; the released
+  SDKs and their tests run without one. A language whose released SDK cannot be prepared is
+  reported as such (`previous checkout`), and the other languages still run.
 
 ## Rules for a test
 
@@ -112,9 +116,11 @@ python provision_sdk_test_env.py
 # 3. Current run, then the previous run for the SDKs that passed. with_oauth_app.py
 #    gives each run an OAuth app and a session JWT (the PIPESHUB_* variables).
 ./with_oauth_app.py ./run_sdk_tests.sh current /tmp/sdk-work /tmp/sdk-reports
-./find_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml
-./checkout_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml /tmp/sdk-released
-./with_oauth_app.py ./run_sdk_tests.sh previous /tmp/sdk-released /tmp/sdk-reports
+#    Each command runs only if the one before it worked: a checkout that did not get its
+#    release-day tests would otherwise run the tag's few tests alone and look fine.
+./find_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml \
+  && ./checkout_released_sdks.sh /tmp/sdk-reports/released-sdks.yaml /tmp/sdk-released \
+  && ./with_oauth_app.py ./run_sdk_tests.sh previous /tmp/sdk-released /tmp/sdk-reports
 
 # 4. Verdict and report.
 python report.py /tmp/sdk-reports --out /tmp/sdk-reports/report --releases /tmp/sdk-reports/released-sdks.yaml

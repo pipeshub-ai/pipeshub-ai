@@ -305,6 +305,7 @@ jobs:
             integration-tests/sdk_tests/run_sdk_tests.sh current "$SDK_WORK_DIR" "$SDK_REPORTS_DIR"
 
       # Read at run time, so a new SDK release is tested from the next run with no file to update.
+      # The only previous-run step with a token: the released SDKs and their tests never get one.
       # A failure leaves no release list, the previous run then writes no results, and that is a FLAG.
       - name: Find the last released SDKs
         id: releases
@@ -317,8 +318,6 @@ jobs:
         id: previous
         continue-on-error: true
         env:
-          # checkout_released_sdks.sh reads each release's date to find its hand-written tests.
-          GH_TOKEN: ${{ github.token }}
           PIPESHUB_TEST_USER_EMAIL: ${{ secrets.PIPESHUB_TEST_USER_EMAIL }}
           PIPESHUB_TEST_USER_PASSWORD: ${{ secrets.PIPESHUB_TEST_USER_PASSWORD }}
         run: |
@@ -327,9 +326,19 @@ jobs:
             echo "No SDK passed the current run; the previous run does not start."
             exit 0
           fi
-          integration-tests/sdk_tests/checkout_released_sdks.sh "$SDK_RELEASES" "$SDK_RELEASED_DIR" "${passed[@]}"
-          "$SDK_HELPERS_PYTHON" integration-tests/sdk_tests/with_oauth_app.py \
-            integration-tests/sdk_tests/run_sdk_tests.sh previous "$SDK_RELEASED_DIR" "$SDK_REPORTS_DIR" "${passed[@]}"
+          # A language whose released SDK cannot be prepared is left out, with the reason in the
+          # reports folder; the others still run.
+          checkout=0
+          integration-tests/sdk_tests/checkout_released_sdks.sh "$SDK_RELEASES" "$SDK_RELEASED_DIR" "${passed[@]}" || checkout=$?
+          ready=()
+          for lang in "${passed[@]}"; do
+            [ ! -d "$SDK_RELEASED_DIR/pipeshub-sdk-$lang" ] || ready+=("$lang")
+          done
+          if [ ${#ready[@]} -gt 0 ]; then
+            "$SDK_HELPERS_PYTHON" integration-tests/sdk_tests/with_oauth_app.py \
+              integration-tests/sdk_tests/run_sdk_tests.sh previous "$SDK_RELEASED_DIR" "$SDK_REPORTS_DIR" "${ready[@]}"
+          fi
+          exit "$checkout"
 
       - name: Report
         id: report
