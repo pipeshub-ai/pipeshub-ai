@@ -456,8 +456,10 @@ def matrix(cluster):
                 return a.execute(f"SELECT {MATRIX}(%s, %s)", (key, write)).fetchone()[0]
             finally:
                 a.execute("RESET ROLE")
-        # Of kv_may itself: a matrix an overlay puts around it names none of kv_may's keys, and its own are in the overlay's READS.
-        may.source = a.execute("SELECT prosrc FROM pg_proc WHERE oid = 'platform.kv_may(text,boolean)'::regprocedure").fetchone()[0]
+        # Of kv_may and of the matrix an overlay puts around it: either may name a key of its own.
+        may.source = "\n".join(
+            a.execute("SELECT prosrc FROM pg_proc WHERE oid = %s::regprocedure", (f"{f}(text,boolean)",)).fetchone()[0]
+            for f in dict.fromkeys(("platform.kv_may", MATRIX)))
         yield may
     with cluster.admin() as a:
         a.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
@@ -518,7 +520,9 @@ def _named_keys(source: str) -> set[str]:
     """A key for every key, prefix and pattern the matrix's SQL names, for any role."""
     # A key put together from pieces would be read here as its pieces, so its grant would go unchecked: write it as one literal.
     assert not re.search(r"\|\||\bconcat(_ws)?\s*\(|\bformat\s*\(", source, re.I), "the matrix builds a key from pieces"
-    named = {k.removeprefix("^").replace("[^/]+", "x") for k in re.findall(r"'([^']+)'", source) if not k.startswith("pipeshub_")}
+    # "([0-9a-f]{24})?" is an org's id that may stand before the key.
+    named = {k.removeprefix("^").removesuffix("$").replace("([0-9a-f]{24})?", "").replace("[^/]+", "x")
+             for k in re.findall(r"'([^']+)'", source) if not k.startswith("pipeshub_")}
     # A pattern left in a name is no key, so its grant would go unchecked: teach this function the pattern.
     assert [k for k in named if re.search(r"[\\\[\](){}*+?$|^]", k)] == []
     return named
@@ -526,6 +530,7 @@ def _named_keys(source: str) -> set[str]:
 
 def test_a_key_the_matrix_builds_from_pieces_or_leaves_as_a_pattern_is_refused():
     assert _named_keys("p_key ^@ '/services/a/' OR p_key ~ '^/services/b/[^/]+'") == {"/services/a/", "/services/b/x"}
+    assert _named_keys("p_key ~ '^([0-9a-f]{24})?/services/c$'") == {"/services/c"}
     for source in ("p_key ^@ ('/services/a/' || 'b/')", "p_key ^@ concat('/services/a/', 'b/')", "p_key ~ '^/services/(a|b)/'"):
         with pytest.raises(AssertionError):
             _named_keys(source)
