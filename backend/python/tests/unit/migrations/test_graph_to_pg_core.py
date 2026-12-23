@@ -30,7 +30,7 @@ from app.migrations.graph_to_pg.model import (
     entry,
     node_row,
 )
-from app.migrations.graph_to_pg.oracle import _classify
+from app.migrations.graph_to_pg.oracle import _classify, verify
 from app.migrations.graph_to_pg.ports import Page, Stream
 from app.migrations.graph_to_pg.stage import REFUSED_KEPT, GraphStage, Stores
 
@@ -145,6 +145,7 @@ class _Reader:
 
     def __init__(self, streams: int) -> None:
         self.n = streams
+        self.hidden = 0          # rows the source holds that paging does not return
 
     async def streams(self) -> list[Stream]:
         return [Stream(NODE, f"collection_with_a_long_name_{i:02}") for i in range(self.n)]
@@ -163,6 +164,9 @@ class _Reader:
 
     async def uptime(self) -> float:
         return 1000.0
+
+    async def count(self, stream: Stream) -> int:
+        return 2 + self.hidden
 
 
 def _stage(streams: int, refuse: int, monkeypatch: pytest.MonkeyPatch) -> tuple[GraphStage, _Jobs]:
@@ -287,3 +291,27 @@ async def test_the_lock_is_refused_through_a_pooler_whose_server_process_changes
     else:
         with pytest.raises(error, match="direct address"):
             await store.lock()
+
+
+class _Pg:
+    """The PostgreSQL side holding exactly the rows paging read from the source."""
+
+    def __init__(self, rows: list) -> None:
+        self.rows = rows
+
+    async def census(self) -> dict:
+        return {(r.kind, r.coll): sum(1 for x in self.rows if (x.kind, x.coll) == (r.kind, r.coll)) for r in self.rows}
+
+    async def page(self, kind: str, coll: str, after: object, limit: int) -> tuple[list, None]:
+        return [r for r in self.rows if (r.kind, r.coll) == (kind, coll)], None
+
+
+async def test_verify_fails_when_the_source_holds_rows_paging_did_not_read() -> None:
+    reader = _Reader(1)
+    [stream] = await reader.streams()
+    pg = _Pg((await reader.page(stream, None, 10)).rows)
+    report = await verify(reader, pg)
+    assert report["ok"] and report["unread_rows"] == {}
+    reader.hidden = 1                            # both sides agree on what paging read, and the source holds one row more
+    report = await verify(reader, pg)
+    assert not report["ok"] and report["diffs"] == [] and report["unread_rows"] == {stream.name: {"source": 3, "read": 2}}

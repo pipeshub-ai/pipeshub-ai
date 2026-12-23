@@ -58,6 +58,11 @@ class SourceGraphReader(Protocol):
         """Rows that name an org other than ``org``, and rows the copy would collapse (two source rows, one PostgreSQL key)."""
         ...
 
+    async def count(self, stream: Stream) -> int:
+        """How many rows the stream holds, by the source's own count (not by paging). Verify compares it with the rows paging read, so a
+        row paging never reaches is found."""
+        ...
+
     async def read_only(self) -> bool:
         """Whether the source refuses writes now. An offline copy is only a copy if nothing changes under it."""
         ...

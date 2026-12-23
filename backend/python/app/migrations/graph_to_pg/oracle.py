@@ -27,11 +27,14 @@ DIFFS_PER_COLL = 100
 BAD_BUCKETS = 8            # of 256: more differing buckets in one collection is reported as counts, without naming rows
 
 
-async def _source_rows(reader: SourceGraphReader, page: int) -> AsyncIterator[Row]:
+async def _source_rows(reader: SourceGraphReader, page: int, read: dict[str, int] | None = None) -> AsyncIterator[Row]:
+    """Every source row, stream by stream; ``read`` counts them per stream."""
     for s in await reader.streams():
         after: str | None = None
         while True:
             p = await reader.page(s, after, page)
+            if read is not None:
+                read[s.name] = read.get(s.name, 0) + len(p.rows)
             for r in p.rows:
                 yield r
             if p.after is None:
@@ -85,7 +88,11 @@ def _classify(ident: str, want: list[int], got: list[int]) -> tuple[str, list[tu
 async def verify(reader: SourceGraphReader, pg: PgGraphReader, *, accept: frozenset[tuple[str, str, str]] = frozenset(),
                  page: int = PAGE) -> dict[str, Any]:
     """``ok`` only when every collection holds the same rows on both sides, but for the differences ``accept`` names (``model.entry``)."""
-    src = await _fold(_source_rows(reader, page))
+    read: dict[str, int] = {}
+    src = await _fold(_source_rows(reader, page, read))
+    # Both sides are compared as paging reads them: a source row paging never reaches would be missing from both.
+    counts = {s.name: await reader.count(s) for s in await reader.streams()}
+    unread = {name: {"source": n, "read": read.get(name, 0)} for name, n in counts.items() if n != read.get(name, 0)}
     dst_census = await pg.census()
     dst = await _fold(_pg_rows(pg, dst_census, page))
     colls = sorted(set(src) | set(dst))
@@ -121,13 +128,14 @@ async def verify(reader: SourceGraphReader, pg: PgGraphReader, *, accept: frozen
         # A bucket that differs while no row in it does: a read that did not repeat. Nothing names it, so nothing can accept it.
         unexplained_buckets = [f"{k}:{c}:{b}" for (k, c), bs in named.items() for b in sorted(bs) if ((k, c), b) not in explained]
     return {
-        "ok": unexplained == 0 and not wide and not unexplained_buckets,
+        "ok": unexplained == 0 and not wide and not unexplained_buckets and not unread,
         "collections": {f"{k}:{c}": {"source": sum(f.n for f in src.get((k, c), empty)), "target": sum(f.n for f in dst.get((k, c), empty))}
                         for k, c in colls},
         "diffs": diffs,
         "unexplained": unexplained,
         "unexplained_buckets": unexplained_buckets,
         "wide": {f"{k}:{c}": n for (k, c), n in wide.items()},
+        "unread_rows": unread,
     }
 
 
