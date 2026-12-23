@@ -2703,7 +2703,15 @@ class RetrievalService:
         except _STORE_FAILURES:
             raise
         except VectorSearchUnavailableError as exc:
-            self.logger.error("Filtered search could not reach the vector store: %s", error_text(exc))
+            # search_started=false, or a small budget, is a request deadline used up before the store was asked (a slow
+            # query embedding), not a store outage.
+            self.logger.error(
+                "Filtered search could not reach the vector store: %s", error_text(exc),
+                extra={
+                    "search_started": exc.started,
+                    "search_budget_seconds": None if exc.budget_seconds is None else round(exc.budget_seconds, 1),
+                },
+            )
             return self._create_empty_response(
                 _SEARCH_INDEX_FAILURE_MESSAGES[exc.kind], Status.SEARCH_INDEX_UNAVAILABLE,
             )

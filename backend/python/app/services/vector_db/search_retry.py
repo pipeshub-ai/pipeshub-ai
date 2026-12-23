@@ -103,12 +103,27 @@ def _first_attempt_seconds(budget: float, late_cut_off: float = _CUT_OFF_MARGIN_
 
 
 class VectorSearchUnavailableError(Exception):
-    """The vector store could not answer a search, after the retry if one ran."""
+    """The vector store could not answer a search, after the retry if one ran.
 
-    def __init__(self, kind: SearchFailureKind, collection_name: str) -> None:
+    ``started`` is False when the store was never asked: the request's deadline
+    had too little left, so the time went to an earlier step (the query
+    embedding), not to the store. ``budget_seconds`` is the time the search was
+    given, after the cut to fit that deadline.
+    """
+
+    def __init__(
+        self,
+        kind: SearchFailureKind,
+        collection_name: str,
+        *,
+        budget_seconds: float | None = None,
+        started: bool = True,
+    ) -> None:
         super().__init__(f"vector search on '{collection_name}' failed: {kind.value}")
         self.kind = kind
         self.collection_name = collection_name
+        self.budget_seconds = budget_seconds
+        self.started = started
 
 
 def classify_search_error(
@@ -165,7 +180,9 @@ async def query_nearest_points_with_retry(
                 "Vector search on '%s' not started: %.1fs left before the request's deadline",
                 collection_name, left,
             )
-            raise VectorSearchUnavailableError(SearchFailureKind.TIMEOUT, collection_name)
+            raise VectorSearchUnavailableError(
+                SearchFailureKind.TIMEOUT, collection_name, budget_seconds=max(0.0, fitted), started=False,
+            )
         budget = fitted
     with span("vector"):
         return await _query_with_retry(service, collection_name, requests, logger=logger, budget=budget)
@@ -235,7 +252,7 @@ async def _query_with_retry(
             platform_events.emit("vector_search.retried", provider=_provider_name(service), outcome="failed")
         if kind is None:
             raise
-        raise VectorSearchUnavailableError(kind, collection_name) from error
+        raise VectorSearchUnavailableError(kind, collection_name, budget_seconds=budget) from error
     if attempts > 1:
         platform_events.emit("vector_search.retried", provider=_provider_name(service), outcome="recovered")
         logger.warning("Vector search on '%s' recovered on retry", collection_name)

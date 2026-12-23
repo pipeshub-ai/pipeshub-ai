@@ -180,6 +180,27 @@ async def test_failing_twice_says_why_and_is_not_an_empty_result(
     assert mock_vector_db_service.query_nearest_points.await_count == 2
 
 
+async def test_the_failure_line_says_whether_the_search_started_and_the_time_it_had(
+    service, mock_vector_db_service, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A deadline used up before the store was asked reads differently from a store that did not answer."""
+    import logging
+
+    from app.services.vector_db import search_retry
+    from app.utils.logger import log_record_fields
+
+    mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=_rpc_error(grpc.StatusCode.DEADLINE_EXCEEDED))
+
+    with caplog.at_level(logging.ERROR, logger=service.logger.name):
+        await _search(service)
+
+    lines = [r for r in caplog.records if r.getMessage().startswith("Filtered search could not reach the vector store")]
+    assert len(lines) == 1
+    fields = log_record_fields(lines[0])
+    assert fields["search_started"] is True
+    assert fields["search_budget_seconds"] == round(search_retry.SEARCH_RETRY_BUDGET_SECONDS, 1)
+
+
 async def test_one_collection_failing_keeps_the_others_results_and_says_so(
     service, mock_vector_db_service,
 ) -> None:
