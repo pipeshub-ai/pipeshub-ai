@@ -246,7 +246,7 @@ trustProxy: ""
 
 # Per-account limit for login, OTP and password endpoints (per client IP and
 # email, or per signed-in user). One client IP may send six times this in total.
-# Each replica counts on its own, so N replicas allow up to N times this.
+# All replicas count together (shared through Redis; per replica when Redis does not answer).
 maxAuthRequestsPerMinute: 10
 
 # Limit on password-reset, sign-in-code and email-change requests about one email

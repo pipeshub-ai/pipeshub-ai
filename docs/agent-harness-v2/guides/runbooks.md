@@ -430,8 +430,9 @@ on each of many accounts, so each account stays under its own lock and only the 
 2. Where from: the account activity records and the reverse proxy's access log for `/api/v1/userAccount/authenticate`,
    grouped by client address.
 
-**Act.** Block the sources at the reverse proxy or the tunnel in front of the app. Turn on the sign-in challenge
-(`TURNSTILE_SECRET_KEY`) if it is off. Accounts the run guessed right show up as a success from the same sources:
+**Act.** Block the sources at the reverse proxy or the tunnel in front of the app. If people sign in through a page of
+your own that sends a Turnstile token, turn on the sign-in challenge (`TURNSTILE_SECRET_KEY`); the PipesHub web app sends
+none, so with it on nobody can sign in there with a password. Accounts the run guessed right show up as a success from the same sources:
 sign those people out ([Credential rotation](#credential-rotation)) and ask them to change their password.
 
 ### Egress refusal burst
