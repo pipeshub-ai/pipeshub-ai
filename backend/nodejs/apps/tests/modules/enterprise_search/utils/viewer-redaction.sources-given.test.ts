@@ -826,6 +826,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
           copied: { copied: true },
           'steps left out': { activityWithheld: true },
           'results it was given': { earlierResults: true },
+          'a run it names, with no list': { runId: 'run-1' },
           'a label and no list': { label: { complete: false, sources: [] } },
           'a list that is whole': { sourcesRead: FROM_1, parts: [step('knowledgegraph__navigate'), TEXT] },
           'a live citation': { citations: [cite('rec-1'), cite('live:1')] },

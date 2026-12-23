@@ -3344,7 +3344,7 @@ export const broughtByAsker = (
   );
 
 /**
- * Whether an answer is from before runs kept what they read, and shows by what it names: it has no list and no label,
+ * Whether an answer is from before runs kept what they read, and shows by what it names: it has no list, no label and no run,
  * its steps are here and none used what nothing names, and every citation and reference of its turn names what the
  * access check can be asked about. A later answer was then given its text and nothing else of it (`resultsUnlisted`).
  */
@@ -3355,7 +3355,8 @@ const isOlderText = (
 ): boolean => {
   const row = m as ViewerMessage & Record<string, unknown>;
   return (
-    [row.sourcesRead, row.sourcesGiven, row.label].every(
+    // A row that names its run has more of it kept elsewhere: not its text alone.
+    [row.sourcesRead, row.sourcesGiven, row.label, row.runId].every(
       (kept) => (kept ?? null) === null,
     ) &&
     m.messageType !== 'error' &&

@@ -494,7 +494,7 @@ describe("the harness's checks of a person's own answers", () => {
       readable = ['rec-1']
       const search = { type: 'tool_call', toolCallId: 'c1', toolName: 'knowledgegraph__search', args: '{"query":"budget"}', status: 'completed', resultPreview: 'other rows' }
       const older = (seq: number, recordId: string, toolName = search.toolName) =>
-        [ask(seq, 'budget?'), answer(seq + 1, FACT, { citations: [cite(recordId)], parts: [{ ...search, toolName }, { type: 'text', content: FACT }] })]
+        [ask(seq, 'budget?'), answer(seq + 1, FACT, { runId: undefined, citations: [cite(recordId)], parts: [{ ...search, toolName }, { type: 'text', content: FACT }] })]
       rows = older(1, 'rec-1')
       expect((await check())?.given).to.deep.equal({ recordIds: ['rec-1'], readCut: true, olderText: true, complete: true })
       expect((await check({ leaving: rows[1]!._id }))?.given).to.not.have.property('olderText')
