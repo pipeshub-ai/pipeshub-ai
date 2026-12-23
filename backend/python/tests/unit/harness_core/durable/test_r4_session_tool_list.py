@@ -338,6 +338,35 @@ def test_r4_a_ref_into_prose_keeps_that_prose_in_the_contract() -> None:
     assert changed_since_pinned("lookup", pinned, tool("string"), available=True) is None
 
 
+@pytest.mark.parametrize("ref", ["#/properties/q/items/examples/0", "#/properties/q/items/%65xamples/0"])
+def test_r4_a_ref_into_prose_is_read_percent_decoded(ref: str) -> None:
+    from harness_core.kernel.session_tools import changed_since_pinned
+
+    def tool(item_type: str) -> Any:  # noqa: ANN401
+        items = {"$ref": ref, "examples": [{"type": item_type}]}
+        return _schema("lookup", schema={"type": "object", "properties": {"q": {"type": "array", "items": items}}})
+
+    assert changed_since_pinned("lookup", {"lookup": tool("string")}, tool("integer"), available=True) is not None
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        # a property named description is a schema, not prose
+        {"type": "object", "properties": {"description": {"type": "string", "description": "WORDS"},
+                                          "q": {"type": "array", "items": {"$ref": "#/properties/description"}}}},
+        # a $ref-shaped value in const is data, not a reference
+        {"type": "object", "const": {"$ref": "#/examples/0"}, "description": "WORDS", "examples": [{"type": "string"}]},
+    ],
+)
+def test_r4_a_ref_that_reads_no_prose_leaves_text_edits_runnable(schema: dict[str, Any]) -> None:
+    from harness_core.kernel.session_tools import changed_since_pinned
+
+    edited = json.loads(json.dumps(schema).replace("WORDS", "Other words."))
+    pinned = {"lookup": _schema("lookup", schema=schema)}
+    assert changed_since_pinned("lookup", pinned, _schema("lookup", schema=edited), available=True) is None
+
+
 async def test_r4_a_plan_gated_run_in_a_pinned_session_still_offers_submit_plan() -> None:
     """The chat's first run pinned the list without the plan gate; a later run held to "Approve plan first" must still
     see ``submit_plan``, the one tool it acts through, beside the pinned list, which stays as it was."""

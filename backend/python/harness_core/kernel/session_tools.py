@@ -17,12 +17,13 @@ from __future__ import annotations
 
 import json
 from typing import TYPE_CHECKING, Final
+from urllib.parse import unquote
 
 from harness_core.contracts import canonical_digest
 from harness_core.kernel.core.tool_schema import ToolSchema
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     from harness_core.contracts.generated.enums import ToolErrorCode
 
@@ -86,20 +87,50 @@ def _contract(schema: object) -> object:
     return out
 
 
-def _refs_prose(node: object) -> bool:
-    """A ``$ref`` that points through a prose keyword makes that text part of the contract."""
-    if isinstance(node, list):
-        return any(_refs_prose(v) for v in node)
-    if not isinstance(node, dict):
-        return False
-    for key, value in node.items():
+def _schema_refs(schema: object) -> Iterator[str]:
+    """The ``$ref`` values at schema positions, walked as ``_contract`` walks: a ``$ref`` key in data (``const``, ``enum``,
+    ``default``, ``examples``) is a value, not a reference."""
+    if not isinstance(schema, dict):
+        return
+    for key, value in schema.items():
         if key in ("$ref", "$dynamicRef") and isinstance(value, str):
-            path = value.partition("#")[2]
-            if any(seg.replace("~1", "/").replace("~0", "~") in _PROSE for seg in path.split("/")):
-                return True
-        elif _refs_prose(value):
+            yield value
+        elif (key in _SCHEMA_MAPS or key == "dependencies") and isinstance(value, dict):
+            for sub in value.values():
+                yield from _schema_refs(sub)
+        elif (key in _SCHEMA_LISTS or key == "items") and isinstance(value, list):
+            for sub in value:
+                yield from _schema_refs(sub)
+        elif key in _SCHEMA_ONE:
+            yield from _schema_refs(value)
+
+
+def _reads_prose(ref: str) -> bool:
+    """Whether a local JSON pointer passes through a prose keyword ``_contract`` strips, read by schema position: in
+    ``#/properties/description`` the ``description`` is a property's name."""
+    pointer = unquote(ref.partition("#")[2])
+    if not pointer.startswith("/"):
+        return False
+    segs = [s.replace("~1", "/").replace("~0", "~") for s in pointer.split("/")[1:]]
+    i = 0
+    while i < len(segs):
+        key = segs[i]
+        if key in _PROSE:
             return True
+        if key in _SCHEMA_MAPS or key in _SCHEMA_LISTS or key == "dependencies":
+            i += 2  # the keyword, then a name or an index
+        elif key == "items":
+            i += 2 if i + 1 < len(segs) and segs[i + 1].isdigit() else 1  # a tuple's index, or the one subschema
+        elif key in _SCHEMA_ONE:
+            i += 1
+        else:
+            return False  # data or an unknown keyword: ``_contract`` keeps it whole
     return False
+
+
+def _refs_prose(schema: object) -> bool:
+    """A ``$ref`` that points through a prose keyword makes that text part of the contract."""
+    return any(_reads_prose(ref) for ref in _schema_refs(schema))
 
 
 def changed_since_pinned(
