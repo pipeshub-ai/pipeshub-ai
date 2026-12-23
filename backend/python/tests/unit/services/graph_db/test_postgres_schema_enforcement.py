@@ -246,6 +246,7 @@ CLASSIFICATION: dict[str, str] = {
     **dict.fromkeys(["update_node", "batch_update_nodes", "update_node_fields_if_match", "update_node_fields_if", "update_knowledge_base", "compare_and_set_record_fields",
                      "write_attempt_start", "update_nodes_if", "settle_owed_copy"], "update"),
     "update_node_if_match": "replace",
+    "import_nodes": "replace",
     "update_record_fields_for_ids": "update", "update_queued_duplicates_status": "targeted",
     **dict.fromkeys(["batch_update_connector_status", "compare_and_set_indexing_status", "update_indexing_status_for_record_ids",
                      "stage_state_compare_and_set", "soft_delete_records", "restore_records", "record_purge_failure", "retag_push_record",
@@ -388,6 +389,7 @@ INVALID: list[tuple[str, str, tuple, dict]] = [
 VALID: list[tuple[str, str, tuple, dict]] = [
     ("intent-only fields", "update_record_fields_for_ids", (["r1"], {"refreshIntentId": "i1", "refreshIntentAtMs": 1}), {}),
     ("create", "create_node_if_absent", ("r1", "records", rec()), {}),
+    ("import", "import_nodes", ([rec("r1")], "records"), {}),
     ("create with nullables", "create_node_if_absent", ("r1", "records", rec(mimeType=None, externalParentId=None, webUrl=None)), {}),
     ("ensure_nodes", "ensure_nodes", ([rec("r1"), rec("r2")], "records"), {}),
     ("stage_state_create no schema match skipped", "stage_state_create", ({"id": "s1", "orgId": ORG, "virtualRecordId": "v", "rev": "1", "stage": "parse", "status": "NOT_STARTED",
@@ -465,7 +467,8 @@ def test_every_payload_writer_has_an_invalid_and_a_valid_case() -> None:
     # can make them invalid (their edges are checked in test_edge_helpers_validate_the_edges_they_build_before_writing)
     exempt = {"batch_update_connector_status", "update_indexing_status_for_record_ids", "link_record_to_group", "ensure_team_app_edge",
               "ensure_taxonomy_hierarchy_edge",     # its edge too; and a taxonomy node has no schema to break
-              "create_taxonomy_node_if_absent"}
+              "create_taxonomy_node_if_absent",
+              "import_nodes"}     # refuses an invalid document instead of raising: test_graph_import.py (PostgreSQL integration) checks its refusals
     assert needing - {m for _, m, _, _ in INVALID} - exempt == set(), "writers with no invalid-payload case"
     assert needing - {m for _, m, _, _ in VALID} == set(), "writers with no valid-payload case"
     assert {m for _, m, _, _ in INVALID} <= set(CLASSIFICATION)
