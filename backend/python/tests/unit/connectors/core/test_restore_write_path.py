@@ -24,9 +24,14 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     RestoreRefused,
 )
 from app.models.entities import FileRecord, Record, RecordType
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    in_connector_trash,
+)
 from app.services.graph_db.common.utils import TRASHED_EXTERNAL_ID_PREFIX
 from tests.support.platform_event_capture import event_calls
+from tests.support.trash_store import LIVE, TrashWorld
 
 MODULE = "app.connectors.core.base.data_processor.data_source_entities_processor"
 
@@ -350,6 +355,70 @@ class TestSyncBringsBackWhatTheConnectorDeleted:
         store.restore_records = AsyncMock(return_value=[])
         with pytest.raises(RuntimeError):
             await proc._process_record(_incoming(), [], store)
+
+
+class TestARestoreSetsTheGrants:
+    """No sync follows the sharing of an item in the trash, so the grants stored before it went there are not its
+    grants any more. The write that brings it back says who may read it; a later write adds to that, as on any record."""
+
+    BOB, CAROL, DANA = "bob@example.com", "carol@example.com", "dana@example.com"
+
+    @staticmethod
+    def _read(*emails: str) -> list[Permission]:
+        return [Permission(email=e, type=PermissionType.READ, entity_type=EntityType.USER) for e in emails]
+
+    async def _trashed_with_grants(self, *emails: str) -> TrashWorld:
+        trash = TrashWorld("c1")
+        for email in (self.BOB, self.CAROL, self.DANA):
+            trash.add_user(email)
+        await trash.processor.on_new_records([(_incoming(), self._read(*emails))])
+        await trash.processor.on_record_deleted(trash.row("ext-1")["_key"])
+        assert trash.readers("ext-1") == set(emails)
+        return trash
+
+    async def test_access_revoked_while_it_was_in_the_trash_does_not_return(self) -> None:
+        trash = await self._trashed_with_grants(self.BOB, self.CAROL)
+        await trash.processor.on_new_records([(_incoming(), self._read(self.CAROL))])
+        assert trash.where("ext-1") == LIVE
+        assert trash.readers("ext-1") == {self.CAROL}
+
+    async def test_with_no_list_to_give_it_comes_back_without_the_old_grants(self) -> None:
+        trash = await self._trashed_with_grants(self.BOB)
+        await trash.processor.on_new_records([(_incoming(), [])])
+        assert trash.where("ext-1") == LIVE
+        assert trash.readers("ext-1") == set()
+
+    async def test_the_next_write_adds_to_the_grants_it_came_back_with(self) -> None:
+        """Two people's syncs both saw it in the trash: the second one's write must not undo the first one's."""
+        trash = await self._trashed_with_grants(self.BOB)
+        await trash.processor.on_new_records([(_incoming(), self._read(self.CAROL))])
+        await trash.processor.on_new_records([(_incoming(), self._read(self.DANA))])
+        assert trash.readers("ext-1") == {self.CAROL, self.DANA}
+
+    async def test_a_write_that_says_it_only_adds_keeps_the_stored_grants(self) -> None:
+        trash = await self._trashed_with_grants(self.BOB)
+        await trash.processor.on_new_records([(_incoming(adds_permissions=True), self._read(self.CAROL))])
+        assert trash.where("ext-1") == LIVE
+        assert trash.readers("ext-1") == {self.BOB, self.CAROL}
+
+
+@pytest.mark.parametrize(
+    ("deleted", "source", "expected"),
+    [
+        (True, DeleteSource.CONNECTOR, True),
+        (True, DeleteSource.USER, False),
+        (True, DeleteSource.SYSTEM, False),
+        (True, None, False),
+        (False, None, False),
+        # A restore clears the source; one left behind on a live record says nothing.
+        (False, DeleteSource.CONNECTOR, False),
+    ],
+)
+def test_in_connector_trash_reads_a_record_and_a_stored_document(deleted, source, expected) -> None:
+    record = _stored("r1", is_deleted=deleted, delete_source=source)
+    assert in_connector_trash(record) is expected
+    assert in_connector_trash(record.to_arango_base_record()) is expected
+    assert in_connector_trash(None) is False
 
 
 class TestOnRecordDeletedReportsTheTrash:

@@ -11,7 +11,7 @@ Every provider query that filters on deletion builds its clause from here, so
 from collections.abc import Mapping
 from enum import Enum
 
-from app.config.constants.arangodb import ProgressStatus
+from app.config.constants.arangodb import DeleteSource, ProgressStatus
 
 
 class RecordVisibility(str, Enum):
@@ -132,6 +132,16 @@ def is_live_record(record: object) -> bool:
     if isinstance(record, Mapping):
         return record.get("isDeleted") is not True
     return getattr(record, "is_deleted", False) is not True
+
+
+def in_connector_trash(record: object | None) -> bool:
+    """Whether a stored document or ``Record`` is in the trash because its connector put it there: the source had
+    deleted it, or a filter left it out. A sync that sees the item again writes it as new, which restores it: a metadata
+    or permission update leaves it in the trash. One a user deleted stays there until the purge."""
+    if record is None or is_live_record(record):
+        return False
+    source = record.get("deleteSource") if isinstance(record, Mapping) else getattr(record, "delete_source", None)
+    return source == DeleteSource.CONNECTOR
 
 
 def matches_visibility(record: object, visibility: RecordVisibility) -> bool:

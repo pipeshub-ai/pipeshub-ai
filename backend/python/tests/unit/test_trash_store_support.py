@@ -1,0 +1,96 @@
+"""``tests/support/trash_store.py`` behaves as a graph store with the trash on, so a connector test built on it can fail."""
+
+from __future__ import annotations
+
+from app.config.constants.arangodb import (
+    Connectors,
+    MimeTypes,
+    OriginTypes,
+    ProgressStatus,
+)
+from app.models.entities import FileRecord, RecordGroupType, RecordType
+from app.models.permission import EntityType, Permission, PermissionType
+from tests.support.trash_store import LIVE, TRASH, TrashWorld
+
+BOB = "bob@example.com"
+CAROL = "carol@example.com"
+
+
+def a_file(external_id: str, *, parent: str | None = None, revision: str = "rev-1", **fields: object) -> FileRecord:
+    return FileRecord(
+        record_name=f"{external_id}.txt", record_type=RecordType.FILE, external_record_id=external_id,
+        external_revision_id=revision, version=0, origin=OriginTypes.CONNECTOR, connector_name=Connectors.GOOGLE_DRIVE,
+        connector_id="conn-1", mime_type=MimeTypes.PLAIN_TEXT.value, is_file=True, extension="txt",
+        record_group_type=RecordGroupType.DRIVE, external_record_group_id="drive-1", parent_external_record_id=parent,
+        parent_record_type=RecordType.FILE if parent else None, **fields,
+    )
+
+
+def read(email: str) -> Permission:
+    return Permission(email=email, type=PermissionType.READ, entity_type=EntityType.USER)
+
+
+async def test_a_deleted_record_stays_stored_with_its_edges() -> None:
+    trash = TrashWorld()
+    trash.add_user(BOB)
+    await trash.processor.on_new_records([(a_file("folder"), []), (a_file("file", parent="folder"), [read(BOB)])])
+    row = trash.snapshot("folder")
+
+    await trash.processor.on_records_deleted_cascade([row["_key"]], "conn-1")
+
+    assert [trash.where(x) for x in ("folder", "file")] == [TRASH, TRASH]
+    assert trash.readers("file") == {BOB}
+    assert trash.inherits_from("file") == {"folder"}
+    found = await trash.processor.get_record_by_external_id("conn-1", "file")
+    assert found.is_deleted and found.delete_source.value == "CONNECTOR"
+    assert await trash.processor.get_records_by_parent("conn-1", "folder") == []      # the listings answer live ones only
+
+
+async def test_only_a_new_write_of_what_the_connector_deleted_restores_it() -> None:
+    trash = TrashWorld()
+    await trash.processor.on_new_records([(a_file("file"), [])])
+    before = trash.snapshot("file")
+    trash.mark_indexed()
+    await trash.processor.on_record_deleted(before["_key"])
+
+    await trash.processor.on_record_metadata_update(a_file("file"))
+    assert trash.where("file") == TRASH      # neither the upsert nor the metadata path clears the mark
+
+    await trash.processor.on_new_records([(a_file("file"), [])])
+    assert trash.where("file") == LIVE
+    assert (trash.row("file")["_key"], trash.row("file")["version"]) == (before["_key"], before["version"])
+    assert trash.indexed_again("file")
+
+
+async def test_what_a_person_deleted_stays() -> None:
+    trash = TrashWorld()
+    await trash.processor.on_new_records([(a_file("file"), [])])
+    await trash.processor.on_record_deleted(trash.row("file")["_key"])
+    trash.deleted_by_user("file")
+
+    await trash.processor.on_new_records([(a_file("file"), [])])
+
+    assert trash.where("file") == TRASH
+
+
+async def test_an_unchanged_live_record_is_not_indexed_again() -> None:
+    trash = TrashWorld()
+    await trash.processor.on_new_records([(a_file("file"), [])])
+    assert trash.indexed_again("file")
+    trash.mark_indexed()
+
+    await trash.processor.on_new_records([(a_file("file"), [])])
+
+    assert trash.row("file")["indexingStatus"] == ProgressStatus.COMPLETED.value
+    assert trash.events == []
+
+
+async def test_outside_a_full_sync_a_write_of_a_live_record_adds_grants() -> None:
+    trash = TrashWorld()
+    for email in (BOB, CAROL):
+        trash.add_user(email)
+    await trash.processor.on_new_records([(a_file("file"), [read(BOB)])])
+
+    await trash.processor.on_new_records([(a_file("file"), [read(CAROL)])])
+
+    assert trash.readers("file") == {BOB, CAROL}
