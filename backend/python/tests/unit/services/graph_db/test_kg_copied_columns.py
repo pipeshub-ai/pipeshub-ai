@@ -24,6 +24,8 @@ from sqlglot import exp
 from sqlglot.optimizer.scope import Scope, build_scope
 from sqlglot.tokens import TokenType
 
+from app.services.graph_db.common.utils import KH_DATES_RECORDS_ONLY
+
 # sqlglot is a dev dependency: imported, not skipped, so the guard cannot go missing
 BACKEND = Path(__file__).resolve().parents[5]
 TABLE = "kg.records"
@@ -513,6 +515,9 @@ def listing_statements() -> list[str]:
                     out.append(kgl.page_sql(field_, sort_dir, direction, where, branches, held_twice=True))
     p = kgl.Params([None, None, None])
     where = kgl.filters_sql(filters, p)
+    # a turn's dates hold records only: a group or a folder is listed whatever its own dates
+    dated = {**filters, "created_at": {"gte": 1, "lte": 2, KH_DATES_RECORDS_ONLY: True}, "updated_at": {"lte": 2, KH_DATES_RECORDS_ONLY: True}}
+    out += [kgl.scan_sql(kgl.filters_sql(dated, kgl.Params([None, None, None])), "$4")]
     out += [kgl.scan_sql(where, "$4"), kgl.undecided_sql(where, "$4"), kgl.count_sql(where, "$4", "$5", "$6", "$7"), kgl.count_sql(where, "$4", "$5", "$6", "$7", by_sk=True), kgl.arrows_sql(kgl.class_admit("c", p, viewer))]
     # a browse: a node's children by its own ranges, and by the keys of its linked children and chain-tops ($5)
     for links in (None, "$5"):
@@ -576,9 +581,10 @@ def kb_folder_statements() -> list[str]:
 
 
 def read_statements() -> list[str]:
-    """The access check's kg read: the literal check is composed at import with the listing's seek of an id in another collection (``kg.listing.held_elsewhere``)."""
+    """The access check's kg read: the literal check is composed at import with the listing's seek of an id in another collection (``kg.listing.held_elsewhere``), and the
+    epoch and the connector's classes with the drainer's read of the epoch (``kg.drainer.EPOCH_SQL``)."""
     r = importlib.import_module("app.services.graph_db.postgres.kg.read")
-    return [r.LITERALS]
+    return [r.LITERALS, r.EPOCH, r.CLASSES_AT]
 
 
 def gone_statements() -> list[str]:

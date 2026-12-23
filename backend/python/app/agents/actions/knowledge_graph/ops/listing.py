@@ -17,7 +17,14 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
-from app.agents.actions.knowledge_graph.navigator import cursor_keeps_to
+from app.agents.actions.knowledge_graph.navigator import (
+    cursor_keeps_to,
+    cursor_page_held_to_dates,
+)
+from app.agents.actions.knowledge_graph.ops.time_range import (
+    records_only,
+    time_range_to_kh_filters,
+)
 from app.agents.actions.knowledge_graph.views import (
     CITE_NOTE,
     PREPARING,
@@ -43,7 +50,14 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.models.entities import RecordType
 from app.modules.demo_data.chat import excluded_app_ids
 from app.modules.retrieval.selection_scope import unavailable_message
+from app.modules.retrieval.turn_filters import (
+    TURN_DATES_NOTE,
+    turn_window,
+    unwindowed_cursor,
+    window_cursor,
+)
 from app.services.graph_db.interface.graph_db_provider import SCOPE_CARRIED_FILTER_KEYS
+from app.utils.error_class import error_text
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
@@ -300,6 +314,10 @@ class ScopedListing:
     note: str | None = None
     in_selection: bool = False
     connector_ids: tuple[str, ...] = ()
+    # The turn's dates as ``fetch`` passes them (``created_at``, ``updated_at``); a cursor issued outside them must not resume.
+    dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None = None
+    # A root listing (sources alone), which the dates do not bound.
+    root: bool = False
 
 
 async def plan_listing(
@@ -329,6 +347,7 @@ async def plan_listing(
         return False, "Graph provider not available."
 
     from app.agents.actions.knowledge_graph.ops.scope import (
+        OUTSIDE_FILTERS_MESSAGES,
         SELECTION_OUTSIDE_MESSAGE,
         browsable_app_ids,
         ids_within_scope,
@@ -449,7 +468,7 @@ async def plan_listing(
                 state, graph_provider, bound_user_key, org_id, source_ids_norm[0],
             )
             if refusal:
-                return False, refusal
+                return refusal in OUTSIDE_FILTERS_MESSAGES, refusal
             start = source_ids_norm[0]
         if start:
             # The start node bounds the search; its app may not be a touched one.
@@ -511,6 +530,13 @@ async def plan_listing(
         excluded_app_ids=excluded_app_ids(state),
         config_service=state.get("config_service"),
     )
+    # The turn's dates hold every record listed, in the service's query. A root listing names only the sources,
+    # which are not records: the dates are not theirs to meet.
+    root = flattened is False and parent_id is None
+    created_at, updated_at = (None, None) if root else records_only(*time_range_to_kh_filters(turn_window(state)))
+    dates = {
+        **({"created_at": created_at} if created_at else {}), **({"updated_at": updated_at} if updated_at else {}),
+    }
 
     async def fetch(service_page: int, service_limit: int, service_cursor: str | None = None) -> KnowledgeHubNodesResponse:
         return await service.get_nodes(
@@ -529,6 +555,7 @@ async def plan_listing(
             connector_ids=use_connector_ids or None,
             flattened=flattened,
             cursor=service_cursor,
+            **dates,
         )
 
     inside = None
@@ -542,6 +569,8 @@ async def plan_listing(
         fetch=fetch, inside=inside, query=query, note=note,
         in_selection=selection_search and parent_id is None,
         connector_ids=tuple(use_connector_ids),
+        dates=(created_at, updated_at) if dates else None,
+        root=root,
     )
 
 
@@ -567,6 +596,12 @@ async def execute_list_files(
     """
     if not state:
         return False, "Tool state not initialized."
+    # A cursor printed in a dated turn names its dates (the selection's too): one from other dates, or none, would
+    # resume a listing of another set.
+    try:
+        cursor = unwindowed_cursor(cursor, turn_window(state))
+    except ValueError as exc:
+        return False, str(exc)
 
     try:
         planned = await plan_listing(
@@ -603,6 +638,13 @@ async def execute_list_files(
                 and not cursor_keeps_to(response, list(planned.connector_ids))
             ):
                 # The cursor's own filters decide the page, so one issued for wider sources must not resume here.
+                return False, _NOT_THIS_LISTING_CURSOR
+            turn_dates = turn_window(state)
+            if (
+                cursor and turn_dates and response.success
+                and not cursor_page_held_to_dates(response, *time_range_to_kh_filters(turn_dates), root=planned.root)
+            ):
+                # Nor one issued outside the turn's dates, whatever this call would list.
                 return False, _NOT_THIS_LISTING_CURSOR
 
         from app.agents.actions.knowledge_graph.ops.turn_people import (
@@ -648,17 +690,24 @@ async def execute_list_files(
         from app.utils.chat_helpers import get_record_id_shortener_if_enabled
         record_id_shortener = get_record_id_shortener_if_enabled(state)
 
+        pagination = getattr(response, "pagination", None)
+        if pagination is not None and getattr(pagination, "nextCursor", None):
+            pagination.nextCursor = window_cursor(pagination.nextCursor, turn_window(state))
         text = _render_flat_text(
             response, planned.query, record_id_shortener, cite_refs, page=page,
             more_matches=more_pages if people_filtered else None,
         )
         if unnamed_sources:
             text = f"{text}\n{unnamed_sources_note(unnamed_sources)}"
+        completed = response.success and not (not response.items and getattr(response, "preparing", None) is True)
+        if planned.dates and completed and len(response.items or []) < 3:
+            # "No items" inside the dates is not "no items"; a failed or unfinished read looked at nothing.
+            text = f"{text}\n{TURN_DATES_NOTE}"
         return True, "\n".join(part for part in (planned.note, text, hint) if part)
 
     except Exception as exc:
         logger_instance = state.get("logger", logger) if state else logger
-        logger_instance.error("knowledgegraph__list_files error: %s", exc, exc_info=True)
+        logger_instance.error("knowledgegraph__list_files error: %s", error_text(exc), exc_info=True)
         # The graph's own error text is never shown: a store failure says only "try again".
         said = unavailable_message() if isinstance(exc, PermissionVerificationUnavailableError) else f"Listing error: {exc}"
         return False, json.dumps({"status": "error", "message": said})

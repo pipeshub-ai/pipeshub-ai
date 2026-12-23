@@ -39,7 +39,6 @@ const selectStyle: React.CSSProperties = {
   fontSize: '14px',
   width: '100%',
   outline: 'none',
-  appearance: 'auto',
 };
 
 interface StepOrgProfileProps {
@@ -307,23 +306,8 @@ export function StepOrgProfile({ onSuccess }: StepOrgProfileProps) {
           <Button
             onClick={handleSubmit}
             disabled={!isFormValid || submitting || savedSuccessfully}
-            style={{
-              width: '100%',
-              backgroundColor:
-                !isFormValid || submitting || savedSuccessfully
-                  ? 'var(--gray-4)'
-                  : 'var(--accent-9)',
-              color:
-                !isFormValid || submitting || savedSuccessfully
-                  ? 'var(--gray-9)'
-                  : 'white',
-              cursor:
-                !isFormValid || submitting || savedSuccessfully
-                  ? 'not-allowed'
-                  : 'pointer',
-              height: '40px',
-              opacity: 1,
-            }}
+            size="3"
+          style={{ width: '100%' }}
           >
             {submitting ? (
               <Flex align="center" gap="2">

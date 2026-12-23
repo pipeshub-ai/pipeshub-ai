@@ -61,7 +61,7 @@ D1_FUNCTIONS=(sandbox_plan sync_docker_proxy_app_token service_health wait_servi
   refuse_gvisor_engines engines_env_get harden_gvisor
   gvisor_choice gvisor_privilege gvisor_upgrades_in_place preflight_gvisor_engines
   ensure_gvisor engines_wanted sandbox_isolation_label prepare_sandbox_plane)
-for fn in "${D1_FUNCTIONS[@]}" opt_in_profiles derive_compose_profiles persist_env_var env_assignments get_existing_val _unquote env_unquoted gen_secret; do
+for fn in "${D1_FUNCTIONS[@]}" opt_in_profiles derive_compose_profiles env_copy_left persist_env_var env_assignments get_existing_val _unquote env_unquoted gen_secret; do
   body="$(extract_fn "$fn" "$INSTALLER")"
   if [[ -z "$body" ]]; then fail "install.sh defines $fn"; continue; fi
   eval "$body"
@@ -688,6 +688,8 @@ contains "the sandbox plane is prepared before the prebuilt start" "$inner" '  p
   info "Starting containers..."'
 eq "isolation label on runc says reduced" "$(sandbox_isolation_label broker skip:docker_desktop)" "hardened Docker (runc) via the sandbox broker: reduced isolation, shared host kernel"
 eq "isolation label with gVisor" "$(sandbox_isolation_label migrate present)" "gVisor (runsc) via the sandbox broker"
+eq "isolation label without the broker" "$(SANDBOX_MODE=docker sandbox_isolation_label docker '')" \
+  "hardened Docker (runc) through the Docker API proxy (SANDBOX_MODE=docker): reduced isolation, shared host kernel"
 eq "isolation label for eval" "$(sandbox_isolation_label disabled '')" "off (run_code unavailable)"
 
 echo "== IN-8 the real installer on an existing .env (--upgrade --print-env-only) =="

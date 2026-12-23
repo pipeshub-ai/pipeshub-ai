@@ -176,6 +176,10 @@ export interface AgentMcpServer {
   /** Absent on attachments saved before it existed — those use exactly `tools`. */
   allTools?: boolean;
   tools: AgentMcpTool[];
+  /** `false` when the person viewing may not use this server: chat leaves it out, the builder still shows it. */
+  usableByViewer?: false;
+  /** Why it can't be used here, when the edition says: a short code the edition sets. */
+  unusableReason?: string;
 }
 
 /**
@@ -570,6 +574,11 @@ export interface AgentRunAdmissionInput {
   recordIds?: string[];
   filters?: Record<string, unknown>;
   appliedFilters?: Record<string, unknown>;
+  /** The turn's date bounds, as on a chat request. */
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
   attachments?: Array<{
     recordId: string;
     recordName?: string;

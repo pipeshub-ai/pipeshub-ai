@@ -20,6 +20,7 @@ import httpx
 
 from app.services.model_identity.propagation import PCP_CLAIM, encode_pcp
 from app.services.resource_governor.feedback import get_default_downstream_feedback
+from app.utils import http_client_events
 from app.utils.jwt import generate_jwt
 from app.utils.logging_fields import log_event
 from app.utils.request_context import inject_request_headers
@@ -625,7 +626,13 @@ class BaseServiceClient:
                         kwargs["data"] = data
 
                     async with self._attempt_slot():
-                        response = await client.request(method, url, **kwargs)
+                        attempt_started = time.perf_counter()
+                        try:
+                            response = await client.request(method, url, **kwargs)
+                        except BaseException:
+                            http_client_events.completed(self.service_name, method, attempt_started)
+                            raise
+                        http_client_events.completed(self.service_name, method, attempt_started, response.status_code)
                     last_status = response.status_code
                     response.extensions[EARLIER_ATTEMPT_DELIVERED] = delivered
                     marked = (
@@ -875,7 +882,15 @@ class BaseServiceClient:
         propagated = encode_pcp()
         if propagated is not None and (not org_id or propagated["org"] in ("", org_id)):
             claims[PCP_CLAIM] = propagated
-        token = await generate_jwt(self._config_service, claims)
+        try:
+            token = await generate_jwt(self._config_service, claims)
+        except Exception as exc:
+            # Nothing was sent: the caller treats it as the service not serving (fallback, then a retry), never as
+            # the file's fault, and the secrets read may succeed on the next attempt.
+            raise ServiceUnavailableError(
+                f"{self.service_name} could not mint its {self._service_scope.value} service token",
+                service_name=self.service_name, delivered=False,
+            ) from exc
         return {"Authorization": f"Bearer {token}"}
 
     async def _post_json(

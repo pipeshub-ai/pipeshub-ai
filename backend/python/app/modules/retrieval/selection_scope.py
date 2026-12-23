@@ -439,13 +439,15 @@ def within_connection(
     a connected app's limit set as a bound. A request that picks nothing picks
     the whole limit, so the vector search runs inside it rather than every hit
     outside it being dropped after. The turn is always strict: a tool left with
-    no app to work on must reach nothing, never every app the user can read."""
+    no app to work on must reach nothing, never every app the user can read.
+    A request already strict (a project's search) that picks nothing keeps its
+    empty pick: the limit only bounds it, so it reaches nothing."""
     turn = {key: value for key, value in (filters or {}).items() if key not in SERVER_SET_FILTER_KEYS}
     if connection_sources is None:
         return turn
     _set_bound(turn, CONNECTION_BOUND_FILTER_KEYS, connection_sources)
     picked = any(_ids(turn, key) for key in (*CONTAINER_SCOPE_FILTER_KEYS, *SELECTION_FILTER_KEYS))
-    if not picked:
+    if not picked and not turn.get(STRICT_SCOPE_FILTER_KEY):
         turn.update({target: turn[key] for key, target in CONNECTION_BOUND_FILTER_KEYS.items()})
     turn[STRICT_SCOPE_FILTER_KEY] = True
     return turn
@@ -547,6 +549,9 @@ class NamedNode:
     key: str
     id: str
     doc: Mapping[str, Any]
+    #: Extra fields a listing extension puts on the node's listing row (``KnowledgeHubService.named_node_items`` sets each on the row
+    #: after the row is built; a key the row already has is refused). Empty for every node a selection or a limit names.
+    extra: Mapping[str, Any] = field(default_factory=dict)
 
     @property
     def node_type(self) -> str:
@@ -599,10 +604,10 @@ _DATES = ["createdAtTimestamp", "updatedAtTimestamp", "sourceCreatedAtTimestamp"
 _NAMED_FIELDS = {
     CollectionNames.APPS.value: ["name", "type", "connectorName", *_DATES],
     CollectionNames.RECORD_GROUPS.value: [
-        "groupName", "groupType", "connectorName", "connectorId", "webUrl", *_DATES,
+        "groupName", "groupType", "connectorName", "connectorId", "webUrl", "hideWeburl", *_DATES,
     ],
     CollectionNames.RECORDS.value: [
-        "recordName", "recordType", "mimeType", "connectorName", "connectorId", "origin", "webUrl",
+        "recordName", "recordType", "mimeType", "connectorName", "connectorId", "origin", "webUrl", "hideWeburl",
         "indexingStatus", "reason", "uploadedBy", "sizeInBytes", "extension", *_DATES,
     ],
 }

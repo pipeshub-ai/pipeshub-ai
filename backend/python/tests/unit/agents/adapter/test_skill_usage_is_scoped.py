@@ -111,7 +111,7 @@ async def test_a_name_created_again_during_the_read_reports_nothing(graph) -> No
     store = _scoped(graph, "user-a")
     inner = graph.get_edges_to_node
 
-    async def recreated(node_id: str, edge_collection: str, transaction: str | None = None) -> list[dict]:
+    async def recreated(node_id: str, edge_collection: str, transaction: str | None = None, **_: object) -> list[dict]:
         if edge_collection == "agentHasSkill" and f"{ORG}_a-private" in graph._col("agentSkills") and \
                 graph._col("agentSkills")[f"{ORG}_a-private"]["createdBy"] == "user-a":
             assert await skill_store(graph, ORG, "user-a").delete_skill("a-private")

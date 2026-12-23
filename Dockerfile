@@ -3,7 +3,8 @@
 # Override with local tags if registry images are missing:
 #   docker build --build-arg PYTHON_DEPS_IMAGE=myreg/python-deps --build-arg RUNTIME_BASE_IMAGE=myreg/runtime .
 # Slim app image (no pre-baked BGE; ~1.3 GB smaller — model downloads on first use):
-#   docker build --build-arg PYTHON_DEPS_IMAGE=pipeshubai/pipeshub-ai-base:python-deps-slim -t pipeshubai/pipeshub-ai:slim .
+#   docker build --build-arg PYTHON_DEPS_IMAGE=pipeshubai/pipeshub-ai-base:python-deps-slim --build-arg IMAGE_VARIANT=slim \
+#     -t pipeshubai/pipeshub-ai:slim .
 ARG PYTHON_DEPS_IMAGE=pipeshubai/pipeshub-ai-base:python-deps
 ARG RUNTIME_BASE_IMAGE=pipeshubai/pipeshub-ai-base:runtime
 
@@ -109,7 +110,9 @@ RUN npm run build && \
 
 # tsc does not emit .hbs, and emailTemplates.ts reads them from ${process.cwd()}/src
 # at runtime, so every template under src is staged here with its path kept.
-RUN mkdir -p /app/templates && cd src && find . -name '*.hbs' -exec cp --parents {} /app/templates/ \;
+# The same goes for the API reference a plug-in brings (openapi-overlay.yaml in
+# its directory).
+RUN mkdir -p /app/templates && cd src && find . \( -name '*.hbs' -o -path './plugins/*/openapi-overlay.yaml' \) -exec cp --parents {} /app/templates/ \;
 
 # -----------------------------------------------------------------------------
 # Stage 2: Frontend Build (Next.js in `frontend/`)
@@ -136,6 +139,7 @@ ARG FRONTEND_BUILD_HEAP_MB=4096
 # Force static export for container builds by setting the env flag that
 # `frontend-new/next.config.mjs` already uses to enable `output: 'export'`.
 RUN NODE_OPTIONS="--max-old-space-size=${FRONTEND_BUILD_HEAP_MB}" ELECTRON_STATIC=1 npm run build && \
+    node scripts/compress-static.mjs out && \
     mkdir -p /out && \
     cp -a out/. /out/
 
@@ -271,17 +275,21 @@ LABEL ai.pipeshub.sandbox-plane.version="2"
 # What this image can run, for the installer and the chart to choose by (an image without the label predates them all
 # and gets the upstream layout): the sandbox broker and egress proxy, SECRET_KEY read from a file, the agent harness,
 # the engine image build files under /app/engine-src, the Private AI modes (model calls held to local models), and the
-# shallow /health/live route of the parsing service (the chart probes liveness there only when the capability is listed).
+# shallow /health/live route of the parsing service (the chart probes liveness there only when the capability is listed),
+# and the app's /api/v1/health/ready route (the chart probes readiness there only when ready-probes is listed).
 # release_tooling_test.sh keeps install.sh's list equal to this one.
-LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor"
+LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes"
 
 # Which build this image is; each service returns it from /health. Declared
 # last so a new commit rebuilds only these layers. With no build args the
 # variables are empty and the services report null.
 ARG APP_VERSION=""
 ARG GIT_COMMIT=""
+# "slim" on the slim release image: the update notice's upgrade command keeps a slim install on X.Y.Z-slim.
+ARG IMAGE_VARIANT=""
 ENV APP_VERSION=${APP_VERSION} \
-    GIT_COMMIT=${GIT_COMMIT}
+    GIT_COMMIT=${GIT_COMMIT} \
+    PIPESHUB_IMAGE_VARIANT=${IMAGE_VARIANT}
 LABEL org.opencontainers.image.version=${APP_VERSION} \
       org.opencontainers.image.revision=${GIT_COMMIT}
 

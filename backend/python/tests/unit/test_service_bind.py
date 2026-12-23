@@ -22,7 +22,7 @@ SERVICES = [
 ]
 PORT_VARS = ("EMBEDDING_SERVER_PORT", "PARSING_SERVICE_PORT", "EXTRACTION_SERVICE_PORT")
 # Called only from inside their own container, so they listen on loopback unless told otherwise.
-LOOPBACK_BY_DEFAULT = {"app.embedding_main"}
+LOOPBACK_BY_DEFAULT = {"app.docling_main", "app.embedding_main"}
 
 
 def _default_host(module_name: str) -> str:

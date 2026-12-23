@@ -18,6 +18,8 @@ require:
   - './tests/helpers/logger-isolation-global.ts'
   - './tests/helpers/stray-async-errors-global.ts'
   - './tests/helpers/access-breakers-hooks.ts'
+  - './tests/helpers/conversation-write-guard-global.ts'
+  - './tests/helpers/conversation-change-rows-global.ts'
 spec:
   - 'tests/**/*.test.ts'
   # Tests of the ee/ features this repository ships under their own paths (SAML).

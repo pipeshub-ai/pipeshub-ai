@@ -104,7 +104,13 @@ from app.harness.labels import (
     inherited_label,
     spec_pins_history,
 )
-from app.harness.memories import recalled_event_for, source_free
+from app.harness.memories import (
+    MEMORY_UNAVAILABLE_NOTICE,
+    memory_unavailable_notice,
+    recalled_event_for,
+    source_free,
+)
+from app.harness.plugin_metrics import read_cache_metrics
 from app.harness.quarantine import bind_summarizer
 from app.harness.repositories import (
     REPOSITORY_FETCH,
@@ -126,6 +132,7 @@ from app.harness.repositories import (
 )
 from app.harness.run_gates import RunCitationSources
 from app.harness.run_policy.resolved import bind_run_tuning
+from app.harness.run_usage import NO_RUN_USAGE_SCOPE, RunUsageScope, run_usage
 from app.harness.schedules import SCHEDULE_CREATE_TOOL, schedule_asks, schedule_reader
 from app.harness.site_uploads import SiteUploads
 from app.harness.skills.pinned_labels import (
@@ -146,8 +153,8 @@ from app.harness.write_identity.ports import write_identity_port
 from app.harness.write_identity.settings import use_write_identity
 from app.services.artifact_registry.models import Actor
 from app.services.featureflag.platform_settings import bind_pinned_stages
-from app.telemetry.modules.harness_gateway_metrics import READ_CACHE_METRICS
 from app.utils.citations import WEB_CITATION_STYLE, WebCitationStyle
+from app.utils.output_language import build_response_language
 from app.utils.run_model_scope import hold_run_model_scope
 from harness_core import bindings
 from harness_core.access.types import spec_route_id
@@ -183,6 +190,7 @@ from harness_core.gateway.types import RunAttemptBinding, grant_digest
 from harness_core.ids import RandomIds
 from harness_core.invoker import InvocationScope
 from harness_core.journal.types import (
+    AGENT_READS,
     KNOWLEDGE_EXPORTS,
     PROVENANCE_RECORDS,
     REPOSITORY_FETCHES,
@@ -195,6 +203,7 @@ from harness_core.kernel.hooks.registry import HookRegistry
 from harness_core.knowledge.bulk_export import ShelfRelay
 from harness_core.logs import HarnessLog
 from harness_core.memories import (
+    UNAVAILABLE_NOTE,
     MemoryUnavailable,
     RenderedMemories,
     render_memories,
@@ -661,7 +670,12 @@ class PipesHubEngineAssembler:
                 pricing_model=model_name(run), ids=RandomIds(),
             )
             _ = bind_summarizer(env.context.tool_state, summarizing, model_id=model_name(run), guard=guard)
+            usage: RunUsageScope = NO_RUN_USAGE_SCOPE
             try:
+                # As the loop assembler: before the tools load and the first in-process model call, what this
+                # attempt's spend is recorded as beyond its ledger account, and whether it may spend (``RunUsagePort``).
+                usage = await run_usage().begin(run, model, log)
+                env.usage = usage
                 # Before the tools load: who the run's writes are from (OWD-18, an extension point).
                 await write_identity_port().prepare(run, env, policy, log)
                 # QA6-F7: a run whose pin grants a memory write scope proposes through the gateway, whatever runs it.
@@ -689,7 +703,9 @@ class PipesHubEngineAssembler:
                     tool_state=env.context.tool_state,
                 )
                 content = await container.content_store()
-                citations = CitationJournal(env.context, registry=registry, log=log)
+                citations = CitationJournal(
+                    env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS)
+                )
                 await citations.restore(await attempt.run_events())
                 memory = await engine_memory(run, claim, log)
                 mounted = await mounted_skills(
@@ -730,85 +746,97 @@ class PipesHubEngineAssembler:
                     input_max_mb=tuning.input_max_mb,
                 )
             except BaseException:
-                await close_environment(env.context, log)
+                try:
+                    await close_environment(env.context, log)
+                finally:
+                    await usage.end()
                 raise
-        runtime = dataclasses.replace(
-            runtime,
-            wrap_up=engine_wrap_up(model, run, claim, log, guard),
-            usage=AccountUsageLedger(claim.budget, RunAccountRef(run.org_id, run.run_id)) if claim.budget else None,
-            snapshot_ttl=timedelta(days=policy.snapshot_ttl_days()),
-            checkout=checkout,
-            result_cap_chars=tuning.result_cap_chars,
-            resource_caps=tuning.resources,
-        )
-        # WP-63: the run's allowed websites, folded again at each turn; the engine is told the ones it starts with.
-        # The upload card: a read-write site held after a private read asks the person once per run and site.
-        egress_control = self._egress_control
-        uploads = SiteUploads(
-            run_id=claim.run_id,
-            append=attempt.append,
-            run_events=attempt.run_events,
-            stamp=attempt.stamp,
-            presenter=runtime.presenter or SilentPresenter(),
-            ledger=runtime.ledger,
-            control=egress_control,
-            sandbox=shelf,
-            journal_asks=claim.journal_accepts(SITE_UPLOAD_ASKS),
-            log=log,
-        )
-        closers.append(uploads.close)
-        sites = RunSites(
-            policy, approvals.classification, runtime.ledger, claim.run_id, tuple(approvals.flow_rules), log,
-            uploads=uploads,
-        )
-        # What the engine is told it starts with; the turns' own reads ask the person, not this one.
-        told = await dataclasses.replace(sites, uploads=None)()
-        hosts = await told_repository_hosts(repository_hosts, log)
-        # ADR-RUN-03 D5: what the run cannot do is said in its brief and carried in its hand-back.
-        limits = run_limits(web=env.web_search_provider is not None, repository_hosts=hosts, unavailable=env.unavailable)
-        # R41-CLONE: the repositories the task names, each told as its clone command and, never cloned, said so.
-        named = named_repositories(claim.input_text, hosts)
-        typed = claim.journal_accepts(REPOSITORY_NOT_CLONED)
-        accepted = InputsAccepted.of(claim.journal_accepts)
-        if named:
-            log.info("engine.repositories_named", named=len(named), allowed=sum(r.allowed for r in named))
-        if isinstance(runtime.presenter, PipesHubEngineRunPresenter):
-            runtime.presenter.expect_repositories(named, typed=typed)
-            runtime.presenter.expect_inputs(accepted)
-        # SEC-A-02: a gateway result that makes the conversation hold more narrows the live sandbox before it is read.
-        live = LiveFlowHold(sites, egress_control, shelf, log)
-        runtime = dataclasses.replace(
-            runtime,
-            sites=live.sites,
-            egress_flow=live.narrow,
-            instructions=runtime.instructions
-            + sites_instructions(told)
-            + repository_instructions(hosts)
-            + limits_instructions(limits),
-            child_result=(
-                runtime.child_result.with_limits(limits, named=named, typed=typed, accepted=accepted)
-                if isinstance(runtime.child_result, EngineChildResult)
-                else runtime.child_result
-            ),
-            task_facts="\n\n".join(
-                line for line in (named_repositories_line(named), engine_time_line(run.prompt_time, run.timezone)) if line
-            ),
-        )
-        log.info(
-            "engine.assembly",
-            granted=len(granted),
-            withheld=len(catalog.effects()) - len(granted),
-            skills=len(runtime.skills),
-            engine=attempt.profile.engine.kind,
-        )
 
         async def close() -> None:
-            for closer in closers:
-                await closer()
-            await commands.aclose()
-            await tools.items.close()
-            await close_environment(env.context, log)
+            try:
+                for closer in closers:
+                    await closer()
+                await commands.aclose()
+                await tools.items.close()
+                await close_environment(env.context, log)
+            finally:
+                await usage.end()
 
+        # A runtime build() does not return is one the kernel never closes: from here to the return, a failure closes
+        # what the attempt acquired and ends its usage scope before it propagates, as the loop assembler does.
+        try:
+            runtime = dataclasses.replace(
+                runtime,
+                wrap_up=engine_wrap_up(model, run, claim, log, guard),
+                usage=AccountUsageLedger(claim.budget, RunAccountRef(run.org_id, run.run_id)) if claim.budget else None,
+                snapshot_ttl=timedelta(days=policy.snapshot_ttl_days()),
+                checkout=checkout,
+                result_cap_chars=tuning.result_cap_chars,
+                resource_caps=tuning.resources,
+            )
+            # WP-63: the run's allowed websites, folded again at each turn; the engine is told the ones it starts with.
+            # The upload card: a read-write site held after a private read asks the person once per run and site.
+            egress_control = self._egress_control
+            uploads = SiteUploads(
+                run_id=claim.run_id,
+                append=attempt.append,
+                run_events=attempt.run_events,
+                stamp=attempt.stamp,
+                presenter=runtime.presenter or SilentPresenter(),
+                ledger=runtime.ledger,
+                control=egress_control,
+                sandbox=shelf,
+                journal_asks=claim.journal_accepts(SITE_UPLOAD_ASKS),
+                log=log,
+            )
+            closers.append(uploads.close)
+            sites = RunSites(
+                policy, approvals.classification, runtime.ledger, claim.run_id, tuple(approvals.flow_rules), log,
+                uploads=uploads,
+            )
+            # What the engine is told it starts with; the turns' own reads ask the person, not this one.
+            told = await dataclasses.replace(sites, uploads=None)()
+            hosts = await told_repository_hosts(repository_hosts, log)
+            # ADR-RUN-03 D5: what the run cannot do is said in its brief and carried in its hand-back.
+            limits = run_limits(web=env.web_search_provider is not None, repository_hosts=hosts, unavailable=env.unavailable)
+            # R41-CLONE: the repositories the task names, each told as its clone command and, never cloned, said so.
+            named = named_repositories(claim.input_text, hosts)
+            typed = claim.journal_accepts(REPOSITORY_NOT_CLONED)
+            accepted = InputsAccepted.of(claim.journal_accepts)
+            if named:
+                log.info("engine.repositories_named", named=len(named), allowed=sum(r.allowed for r in named))
+            if isinstance(runtime.presenter, PipesHubEngineRunPresenter):
+                runtime.presenter.expect_repositories(named, typed=typed)
+                runtime.presenter.expect_inputs(accepted)
+            # SEC-A-02: a gateway result that makes the conversation hold more narrows the live sandbox before it is read.
+            live = LiveFlowHold(sites, egress_control, shelf, log)
+            runtime = dataclasses.replace(
+                runtime,
+                sites=live.sites,
+                egress_flow=live.narrow,
+                instructions=runtime.instructions
+                + sites_instructions(told)
+                + repository_instructions(hosts)
+                + limits_instructions(limits),
+                child_result=(
+                    runtime.child_result.with_limits(limits, named=named, typed=typed, accepted=accepted)
+                    if isinstance(runtime.child_result, EngineChildResult)
+                    else runtime.child_result
+                ),
+                task_facts="\n\n".join(
+                    line for line in (named_repositories_line(named), engine_time_line(run.engine_time, run.timezone)) if line
+                ),
+            )
+            log.info(
+                "engine.assembly",
+                granted=len(granted),
+                withheld=len(catalog.effects()) - len(granted),
+                skills=len(runtime.skills),
+                engine=attempt.profile.engine.kind,
+            )
+        except BaseException:
+            await close()
+            raise
         return dataclasses.replace(runtime, close=close)
 
     def _runtime(
@@ -1068,7 +1096,7 @@ class PipesHubEngineAssembler:
                 ReadScope(claim.org_id, claim.run.actor_id if claim.run is not None else "", claim.run_id),
                 cacheable_reads(served, rules),
                 log=log,
-                metrics=READ_CACHE_METRICS,
+                metrics=read_cache_metrics(),
                 executor="engine",
             ),
         )
@@ -1077,6 +1105,7 @@ class PipesHubEngineAssembler:
             log=log,
             label=lambda: sessions.answer_label(claim.run_id),
             recalled=recalled_event_for(memory.shown, memory.chars, truncated=memory.truncated),
+            memory_notice=engine_memory_notice(run, claim, memory),
             mounted=mounted.labels,
             answer=EngineAnswer(env.context, lambda: cited.read, fetched_repositories),
             commands=commands,
@@ -1141,8 +1170,9 @@ class PipesHubEngineAssembler:
             withhold=withholding(catalog),
             # G-05: the sources the run read; the kernel reads the workspace its turns saved.
             verify=VerifyPorts(citations=RunCitationSources(env.context)) if verify_gate(claim.spec) is not None else None,
-            # G-52: the person's language, from the run's pinned locale, at the first task's tail.
-            answer_language=engine_answer_language(claim.run),
+            # G-52: the organization's answer language, else the person's from the run's pinned locale, at the first
+            # task's tail.
+            answer_language=build_response_language(env.context.response_language) or engine_answer_language(claim.run),
         )
 
     def _repository_tools(
@@ -1261,14 +1291,17 @@ def own_login_of(claim: NodeClaim) -> PlanSignIn | None:
 
 async def engine_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> RenderedMemories:
     """The memories an engine run is given (P7.3): its pinned ones derived from no record, rendered as the loop's
-    are, for its instructions. Nothing pinned, no route or an unavailable store: none."""
+    are, for its instructions. Nothing pinned or no route: none. Memory that could not be checked (at admission, or
+    the store now): the note that says so, never silence."""
+    if run.memory is not None and run.memory.unavailable:
+        return RenderedMemories(UNAVAILABLE_NOTE, (), truncated=False)
     if run.memory is None or not run.memory.recalled or claim.memories is None:
         return render_memories(())
     try:
         recalled = await claim.memories.recall()
     except MemoryUnavailable as exc:
         log.warning("memory.recall_unavailable", reason=MemoryUnavailable.reason_code, errorType=type(exc).__name__)
-        return render_memories(())
+        return RenderedMemories(UNAVAILABLE_NOTE, (), truncated=False)
     given = source_free(recalled)
     rendered = render_memories(given)
     log.info(
@@ -1280,6 +1313,20 @@ async def engine_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> R
         truncated=rendered.truncated,
     )
     return rendered
+
+
+def engine_memory_notice(run: RunContext, claim: NodeClaim, rendered: RenderedMemories) -> NewEvent | None:
+    """The engine run's ``memory_unavailable`` notice, when its memory could not be checked after admission and the
+    claim's Node accepts the notice (an older Node refuses the code: the model still gets the note)."""
+    if not memory_unchecked_after_admission(run, rendered) or not claim.journal_accepts(MEMORY_UNAVAILABLE_NOTICE):
+        return None
+    return memory_unavailable_notice()
+
+
+def memory_unchecked_after_admission(run: RunContext, rendered: RenderedMemories) -> bool:
+    """Whether an engine run's memory, checked at admission, could not be read when the run started: the person is
+    told as on the loop path (Node already told them for a run pinned unavailable at admission)."""
+    return run.memory is not None and not run.memory.unavailable and rendered.text == UNAVAILABLE_NOTE
 
 
 def _pins(claim: NodeClaim) -> tuple[SkillPin, ...]:

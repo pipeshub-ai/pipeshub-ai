@@ -27,10 +27,6 @@ import {
   setFrontendUrl,
   getConnectorPublicUrl,
   setConnectorPublicUrl,
-  toggleMetricsCollection,
-  getMetricsCollection,
-  setMetricsCollectionPushInterval,
-  setMetricsCollectionRemoteServer,
   getAvailableModelsByType,
   addAIModelProvider,
   prepareEmbeddingModel,
@@ -64,6 +60,7 @@ import {
   getSlackBotConfigs,
   getInternalSlackBotConfigs,
   createSlackBotConfig,
+  requireSlackBotAgent,
   updateSlackBotConfig,
   deleteSlackBotConfig,
   getAIModelRegistry,
@@ -95,9 +92,6 @@ import {
   googleWorkspaceConfigSchema,
   platformSettingsSchema,
   urlSchema,
-  metricsCollectionPushIntervalSchema,
-  metricsCollectionToggleSchema,
-  metricsCollectionRemoteServerSchema,
   modelTypeSchema,
   updateDefaultModelSchema,
   deleteProviderSchema,
@@ -125,6 +119,8 @@ import { FileProcessorFactory } from '../../../libs/middlewares/file_processor/f
 import { FileProcessingType } from '../../../libs/middlewares/file_processor/fp.constant';
 
 import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
+import { allowReplaceUnreadable } from '../../../libs/secrets/replaceUnreadable';
+import { addDataCollectionDefaultRoute } from './data-collection-default';
 import {
   decideSlackLinkRequest,
   inspectSlackLinkRequest,
@@ -277,6 +273,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
+    allowReplaceUnreadable(),
     ValidationMiddleware.validate(smtpConfigSchema),
     createSmtpConfig(
       adminStore,
@@ -555,6 +552,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
+    allowReplaceUnreadable(),
     ValidationMiddleware.validate(platformSettingsSchema),
     setPlatformSettings(adminStore, controlPlane),
   );
@@ -628,6 +626,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(createSlackBotConfigSchema),
+    requireSlackBotAgent(serviceStore, appConfig),
     createSlackBotConfig(adminStore),
   );
 
@@ -638,6 +637,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(updateSlackBotConfigSchema),
+    requireSlackBotAgent(serviceStore, appConfig),
     updateSlackBotConfig(adminStore),
   );
 
@@ -678,6 +678,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.get(
     '/slack-bot/identity-links',
     authenticate,
+    requireScopes(OAuthScopeNames.CONFIG_READ),
     userAdminCheck,
     listSlackIdentityLinks(links),
   );
@@ -1036,6 +1037,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
+    allowReplaceUnreadable(),
     ValidationMiddleware.validate(batchAddModelsRequestSchema),
     batchAddAIModels(adminStore, aiConfigEventService, appConfig, saveAiModels),
   );
@@ -1195,6 +1197,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
+    allowReplaceUnreadable(),
     ValidationMiddleware.validate(addProviderRequestSchema),
     addAIModelProvider(
       adminStore,
@@ -1416,51 +1419,12 @@ export function createConfigurationManagerRouter(container: Container): Router {
     setConnectorPublicUrl(adminStore, syncEventService),
   );
 
-  // metrics collection routes
-  router.put(
-    '/metricsCollection/toggle',
-    authMiddleware.authenticate,
-    requireSessionAuth,
-    requireScopes(OAuthScopeNames.CONFIG_WRITE),
-    userAdminCheck,
-    ValidationMiddleware.validate(metricsCollectionToggleSchema),
-    toggleMetricsCollection(adminStore),
-  );
-
-  router.post(
-    '/internal/metricsCollection/toggle',
-    authMiddleware.scopedTokenValidator(TokenScopes.FETCH_CONFIG),
-    ValidationMiddleware.validate(metricsCollectionToggleSchema),
-    toggleMetricsCollection(serviceStore),
-  );
-
-  router.get(
-    '/metricsCollection',
+  // The Data Collection read a build without usage data collection answers.
+  addDataCollectionDefaultRoute(router, [
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONFIG_READ),
     userAdminCheck,
-    getMetricsCollection(serviceStore),
-  );
-
-  router.patch(
-    '/metricsCollection/pushInterval',
-    authMiddleware.authenticate,
-    requireSessionAuth,
-    requireScopes(OAuthScopeNames.CONFIG_WRITE),
-    userAdminCheck,
-    ValidationMiddleware.validate(metricsCollectionPushIntervalSchema),
-    setMetricsCollectionPushInterval(adminStore),
-  );
-
-  router.patch(
-    '/metricsCollection/serverUrl',
-    authMiddleware.authenticate,
-    requireSessionAuth,
-    requireScopes(OAuthScopeNames.CONFIG_WRITE),
-    userAdminCheck,
-    ValidationMiddleware.validate(metricsCollectionRemoteServerSchema),
-    setMetricsCollectionRemoteServer(adminStore),
-  );
+  ]);
 
   return router;
 }

@@ -16,6 +16,7 @@ from harness_core.engines.durable.kernel import (
     ENGINE_PROFILE_MISSING,
 )
 from harness_core.kernel.durable.capability import CAPABILITY_RECHECK_S
+from harness_core.kernel.durable.driver import MAX_ATTEMPTS
 from harness_core.logs import HarnessLog
 from harness_core.testing.engines.binary import sha256sum_program
 from harness_core.testing.engines.durable import (
@@ -164,14 +165,21 @@ async def test_ek16_an_attempt_reaps_the_sandboxes_an_earlier_one_left(world: En
     assert leftover.id not in world.broker.sandboxes
 
 
-async def test_ek17_past_the_attempt_cap_the_run_is_quarantined(world: EngineWorld) -> None:
+@pytest.mark.parametrize(
+    ("attempt", "status"),
+    [(MAX_ATTEMPTS - 1, "completed"), (MAX_ATTEMPTS, "completed"), (MAX_ATTEMPTS + 1, "quarantined")],
+)
+async def test_ek17_past_the_attempt_cap_the_run_is_quarantined(
+    world: EngineWorld, attempt: int, status: str
+) -> None:
+    """The cap is the loop's: ``MAX_ATTEMPTS`` attempts run, the claim after them quarantines (``attempts_exhausted``)."""
     world.admit(RUN, "say hi")
-    for _ in range(3):
+    for _ in range(attempt - 1):
         claim = await world.journal.claim(RUN, worker_id="crashing")
         assert claim is not None
         world.expire()
     disposition = await world.attempt(RUN)
-    assert disposition.status == "quarantined"
+    assert disposition.status == status
 
 
 def _lease():  # noqa: ANN202

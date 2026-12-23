@@ -147,7 +147,12 @@ def test_a_build_that_cannot_take_its_lock_for_lack_of_space_ends_its_run_and_is
 def test_the_build_reports_progress(repo, monkeypatch):
     put(repo, **{f"f{i}.py": f"x = {i}\n" for i in range(30)})
     ticks = iter(range(0, 10**6, 11))
-    monkeypatch.setattr(store, "_monotonic", lambda: float(next(ticks)))  # every report is due: ten seconds pass between two rows
+    real_clock = store._monotonic
+
+    def clock() -> float:  # every report is due: more than ten seconds pass between two rows, for the build only: the deadline of ``wait_commit`` is on this clock too
+        return float(next(ticks)) if threading.current_thread().name.startswith("local-repo-commit") else real_clock()
+
+    monkeypatch.setattr(store, "_monotonic", clock)
     real = store.Repo._changes_code
     seen: list[dict] = []
 
@@ -157,7 +162,7 @@ def test_the_build_reports_progress(repo, monkeypatch):
 
     monkeypatch.setattr(store.Repo, "_changes_code", paused)
     status = repo.request_commit()
-    assert repo.wait_commit(status["epoch"], 60)
+    assert repo.wait_commit(status["epoch"])  # no timeout: the wait's own clock reads would otherwise spend the fake clock's ticks (and its 60 s) in the middle of the build
     assert seen and seen[0]["total"] == 30 and seen[0]["done"] >= 29  # the persisted progress advanced, not only the calls
 
 
@@ -686,3 +691,27 @@ def test_a_failed_commit_logs_no_path_driver_text_or_org_and_user_id(tmp_path, m
     assert any("commit_failed" in r.getMessage() for r in caplog.records), "the failure was not logged"
     for text in (caplog.text, *(str(r.exc_text) for r in caplog.records)):
         assert "secret-query" not in text and "org-secret-id" not in text and "user-secret-id" not in text, text
+
+
+def test_a_status_read_while_the_build_ends_does_not_start_a_second_build(repo, monkeypatch):
+    # The run ends (its failure recorded, then done) while the status reads the stored state, which still says "queued".
+    db = repo._db(create=True)
+    with db.tx() as conn:
+        store.ManifestDB.set_meta(conn, "commit_epoch", 1)
+        store.ManifestDB.set_meta(conn, "committed_epoch", 0)
+        store.ManifestDB.set_meta(conn, "commit_state", "queued")
+    run = store._Build()
+    monkeypatch.setitem(store._builds, str(repo.dir), run)
+    real_get = store.ManifestDB.get_meta
+
+    def get_meta(conn, key, default=None):
+        value = real_get(conn, key, default)
+        if key == "commit_state":
+            run.done.set()
+        return value
+
+    monkeypatch.setattr(store.ManifestDB, "get_meta", staticmethod(get_meta))
+    started = []
+    monkeypatch.setattr(store.Repo, "_start_build", lambda self: started.append(1))
+    assert repo.commit_status()["state"] == "queued"
+    assert started == []  # the run was alive when the status began; a stale "queued" must not start another

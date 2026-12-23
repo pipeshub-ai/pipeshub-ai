@@ -8,6 +8,10 @@ import {
   requestFiltersSchema,
 } from '../../../libs/validators/request-filters';
 import { keywordSearchBudgetSchema } from '../../../libs/validators/keyword-search-budget';
+import {
+  checkTurnDates,
+  turnDateFieldsSchema,
+} from '../../../libs/validators/turn-dates';
 import { RELEASE_DEFAULTS } from '../contracts/generated/core/policy-data';
 import { MAX_LEASE_DURATION_MS } from '../domain/authority';
 import { MAX_FOLLOWUPS_WAIT_MS } from '../domain/followups';
@@ -1011,6 +1015,7 @@ const sandboxCommandBody = z
         internalSearch: z.boolean(),
         webSearch: z.boolean(),
         deepSearch: z.boolean().optional(),
+        actions: z.boolean().optional(),
       })
       .strict()
       .optional(),
@@ -1171,6 +1176,7 @@ export const runInputSchema = z
         internalSearch: z.boolean(),
         webSearch: z.boolean(),
         deepSearch: z.boolean().optional(),
+        actions: z.boolean().optional(),
       })
       .strict()
       .optional(),
@@ -1188,29 +1194,33 @@ export const runInputSchema = z
     includeRetrievalContext: z.boolean().optional(),
     /** How long each knowledge search waits for its keyword matches (the chat routes' field, one schema). */
     keywordSearchBudget: keywordSearchBudgetSchema.optional(),
+    /** The turn's date bounds, as the chat routes take them (`/search`'s names). */
+    ...turnDateFieldsSchema,
   })
   .strict();
 
-export const admissionBodySchema = runInputSchema.extend({
-  idempotencyKey: boundedId,
-  /** Add to the session's running task only; never start a run (T2). */
-  steer: z.boolean().optional(),
-  /** Regenerate (UX3): ask the question of the conversation's last answer again, replacing that answer. */
-  regenerate: z.object({ messageId: boundedId }).strict().optional(),
-  /**
-   * G-13: the run whose question this message answers (the inbox's Questions tab). The turn continues on that
-   * run's model, mode, model account and tools wherever the body names none.
-   */
-  answers: boundedId.optional(),
-  /** GIT-FLOW (WP-26): the new conversation's GitHub repository; an existing one's is set with `PUT …/repository`. */
-  repository: sessionRepositoryBody.optional(),
-  deadlineMs: z
-    .number()
-    .int()
-    .min(60_000)
-    .max(24 * 60 * 60 * 1000)
-    .default(RELEASE_DEFAULTS.runs.deadlineMs),
-});
+export const admissionBodySchema = runInputSchema
+  .extend({
+    idempotencyKey: boundedId,
+    /** Add to the session's running task only; never start a run (T2). */
+    steer: z.boolean().optional(),
+    /** Regenerate (UX3): ask the question of the conversation's last answer again, replacing that answer. */
+    regenerate: z.object({ messageId: boundedId }).strict().optional(),
+    /**
+     * G-13: the run whose question this message answers (the inbox's Questions tab). The turn continues on that
+     * run's model, mode, model account and tools wherever the body names none.
+     */
+    answers: boundedId.optional(),
+    /** GIT-FLOW (WP-26): the new conversation's GitHub repository; an existing one's is set with `PUT …/repository`. */
+    repository: sessionRepositoryBody.optional(),
+    deadlineMs: z
+      .number()
+      .int()
+      .min(60_000)
+      .max(24 * 60 * 60 * 1000)
+      .default(RELEASE_DEFAULTS.runs.deadlineMs),
+  })
+  .superRefine(checkTurnDates);
 
 export const createSessionRunSchema = z.object({
   params: z.object({ agentKey: boundedId }),

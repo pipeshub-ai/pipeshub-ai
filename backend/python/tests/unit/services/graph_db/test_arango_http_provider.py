@@ -311,7 +311,72 @@ class TestTransactionManagement:
         assert txn_id == "txn123"
 
     @pytest.mark.asyncio
-    async def test_begin_transaction_failure(self, connected_provider):
+    async def test_begin_transaction_declares_the_added_edge_collections_that_exist(self, connected_provider, monkeypatch) -> None:
+        """A cleanup in the transaction removes edges from every added edge collection, so each one that exists is declared
+        for read and write (not twice); one not created yet is left out, as naming it fails the begin."""
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {"extraEdge": {"rule": {}}, "notYetCreated": {"rule": {}}})
+        client = connected_provider.http_client
+        client.has_collection = AsyncMock(side_effect=lambda name, **_: name != "notYetCreated")
+        client.begin_transaction = AsyncMock(return_value="txn-1")
+
+        assert await connected_provider.begin_transaction(["records"], ["records", "extraEdge"]) == "txn-1"
+
+        client.begin_transaction.assert_awaited_once_with(["records", "extraEdge"], ["records", "extraEdge"])
+
+    @pytest.mark.asyncio
+    async def test_begin_transaction_declares_exactly_the_given_collections_when_none_are_added(self, connected_provider, monkeypatch) -> None:
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {})
+        client = connected_provider.http_client
+        client.has_collection = AsyncMock()
+        client.begin_transaction = AsyncMock(return_value="txn-1")
+
+        await connected_provider.begin_transaction(["a"], ["b"])
+
+        client.begin_transaction.assert_awaited_once_with(["a"], ["b"])
+        client.has_collection.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_begin_transaction_forgets_an_added_collection_that_was_dropped_and_begins_again(self, connected_provider, monkeypatch) -> None:
+        """A collection seen and dropped since is named by the begin's 1203 error: it is looked for again and the begin retried once."""
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {"extraEdge": {"rule": {}}})
+        client = connected_provider.http_client
+        exists = {"extraEdge": True}
+        client.has_collection = AsyncMock(side_effect=lambda name, **_: exists[name])
+
+        async def begin(read: list[str], write: list[str]) -> str:
+            if "extraEdge" in write and not exists["extraEdge"]:
+                raise RuntimeError("Failed to begin transaction: collection or view not found: extraEdge (1203)")
+            return "txn-1"
+
+        client.begin_transaction = AsyncMock(side_effect=begin)
+        assert await connected_provider.begin_transaction([], ["records"]) == "txn-1"  # seen
+        exists["extraEdge"] = False  # dropped
+
+        assert await connected_provider.begin_transaction([], ["records"]) == "txn-1"
+
+        assert client.begin_transaction.await_args.args == ([], ["records"])
+        assert client.begin_transaction.await_count == 3  # the first begin, the failed one, the retry
+
+    @pytest.mark.asyncio
+    async def test_begin_transaction_does_not_retry_other_failures(self, connected_provider, monkeypatch) -> None:
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {"extraEdge": {"rule": {}}})
+        client = connected_provider.http_client
+        client.has_collection = AsyncMock(return_value=True)
+        client.begin_transaction = AsyncMock(side_effect=RuntimeError("boom"))
+        with pytest.raises(RuntimeError):
+            await connected_provider.begin_transaction([], ["records"])
+        assert client.begin_transaction.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_begin_transaction_failure(self, connected_provider) -> None:
         connected_provider.http_client.begin_transaction.side_effect = Exception("fail")
         with pytest.raises(Exception):
             await connected_provider.begin_transaction(["col1"], ["col2"])
@@ -3609,7 +3674,7 @@ class TestUpdateQueuedDuplicatesStatus:
             connected_provider, "batch_update_nodes",
             new_callable=AsyncMock, return_value=True
         ), patch.object(
-            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None: len(updates)),
+            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ):
             result = await connected_provider.update_queued_duplicates_status(
                 "r1", "COMPLETED", virtual_record_id="vr1"
@@ -3626,7 +3691,7 @@ class TestUpdateQueuedDuplicatesStatus:
             connected_provider, "batch_update_nodes",
             new_callable=AsyncMock, return_value=True
         ) as mock_update, patch.object(
-            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None: len(updates)),
+            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ) as promote:
             await connected_provider.update_queued_duplicates_status("r1", "EMPTY")
             # Verify extraction status is EMPTY
@@ -3651,7 +3716,7 @@ class TestUpdateQueuedDuplicatesStatus:
             connected_provider, "batch_update_nodes",
             new_callable=AsyncMock, return_value=True
         ) as mock_update, patch.object(
-            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None: len(updates)),
+            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ) as promote:
             await connected_provider.update_queued_duplicates_status("r1", "FAILED")
             mock_update.assert_not_awaited()
@@ -3669,7 +3734,7 @@ class TestUpdateQueuedDuplicatesStatus:
             connected_provider, "batch_update_nodes",
             new_callable=AsyncMock, return_value=True
         ), patch.object(
-            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None: len(updates)),
+            connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ) as promote:
             await connected_provider.update_queued_duplicates_status(
                 "r1",
@@ -4921,8 +4986,7 @@ class TestReindexSingleRecord:
             return_value=AccessCheck()
         ):
             result = await connected_provider.reindex_single_record("r1", "u1", "org1")
-            assert result["success"] is False
-            assert result["code"] == 403
+            assert result == {"success": False, "code": 404, "reason": "Record not found: r1"}
 
     @pytest.mark.asyncio
     async def test_connector_disabled(self, connected_provider):
@@ -5062,8 +5126,7 @@ class TestReindexSingleRecord:
             new_callable=AsyncMock, return_value=None
         ):
             result = await connected_provider.reindex_single_record("r1", "u1", "org1")
-            assert result["success"] is False
-            assert result["code"] == 403
+            assert result == {"success": False, "code": 404, "reason": "Record not found: r1"}
 
     @pytest.mark.asyncio
     async def test_upload_origin_with_depth_routes_to_sync_events(self, connected_provider):
@@ -5212,6 +5275,7 @@ class TestEnsureIndexes:
             ("orgId", "filePath"),
             ("orgId", "filePath", "connectorId", "recordGroupId"),  # a path within its connector and repo
             ("orgId", "_key"),  # one org's code files by key (the scope backfill's per-org walk)
+            ("fileHash",),  # the GitLab git cache's lookup by blob id alone
         }
 
 
@@ -8191,6 +8255,40 @@ class TestCheckMcpInstanceInUse:
         connected_provider.http_client.execute_aql = AsyncMock(side_effect=RuntimeError("arango down"))
         with pytest.raises(RuntimeError, match="arango down"):
             await connected_provider.check_mcp_instance_in_use("inst1")
+
+
+class TestGetAgentsUsingMcpInstance:
+    @pytest.mark.asyncio
+    async def test_lists_each_agent_once_with_its_key_and_name(self, connected_provider) -> None:
+        connected_provider.http_client.execute_aql = AsyncMock(
+            return_value=[
+                {"agentId": "a1", "agentName": "Sales bot"},
+                {"agentId": "a2", "agentName": "Sales bot"},
+                {"agentId": "a1", "agentName": "Sales bot"},
+            ]
+        )
+        assert await connected_provider.get_agents_using_mcp_instance("inst1", "org1") == [
+            {"id": "a1", "name": "Sales bot"},
+            {"id": "a2", "name": "Sales bot"},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_query_keeps_only_live_agents_whose_creator_is_in_the_org(self, connected_provider) -> None:
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[])
+        await connected_provider.get_agents_using_mcp_instance("inst1", "org1", transaction="t1")
+        call = connected_provider.http_client.execute_aql.await_args
+        query = call.args[0]
+        assert "agentHasMcpServer" in query and "isDeleted != true" in query
+        assert 'DOCUMENT("users", agent.createdBy)' in query and "creator.orgId == @org_id" in query
+        assert call.kwargs["bind_vars"] == {"instance_id": "inst1", "org_id": "org1"}
+        assert call.kwargs["txn_id"] == "t1"
+
+    @pytest.mark.asyncio
+    async def test_an_org_is_required(self, connected_provider) -> None:
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[])
+        with pytest.raises(ValueError):
+            await connected_provider.get_agents_using_mcp_instance("inst1", "")
+        connected_provider.http_client.execute_aql.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -19233,6 +19331,19 @@ class TestGetConnectorStatsKB:
         assert bind_vars["app_handle"] == f"{CollectionNames.APPS.value}/kb1"
         for name in bind_vars:
             assert "@" + name in query
+
+    @pytest.mark.asyncio
+    async def test_the_stage_state_read_and_its_bind_are_left_out_when_not_asked_for(self, connected_provider) -> None:
+        connected_provider.get_document = AsyncMock(return_value={"type": "SLACK"})
+        connected_provider.http_client.execute_aql.return_value = []
+
+        await connected_provider.get_connector_stats("org1", "conn1", include_entities=False)
+
+        call_args = connected_provider.http_client.execute_aql.call_args
+        query, bind_vars = call_args[0][0], call_args[1]["bind_vars"]
+        assert "DOCUMENT(" not in query and "@@stage_states" not in query
+        assert "LET entitiesStatus = null" in query
+        assert set(bind_vars) == {"app_handle", "folder_mime_types", "@belongs_to"}
 
 
 class TestArangoPersonMigrationAndReaper:

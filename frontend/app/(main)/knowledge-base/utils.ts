@@ -11,9 +11,31 @@ import type {
   SizeRange,
   DateFilterType,
 } from './types';
+import { extraRequestParams } from './listing-extras';
 
 /** Must match backend `MIN_SEARCH_QUERY_LENGTH` in `knowledge_hub_router.py`. */
 export const KB_MIN_SEARCH_QUERY_LENGTH = 2;
+
+/** A page of a search with the collections of that name before its first row; the later pages only count them. */
+export function withCollectionsInFront(
+  page: KnowledgeHubApiResponse,
+  collections: KnowledgeHubApiResponse['items'],
+): KnowledgeHubApiResponse {
+  const n = collections.length;
+  if (n === 0) return page;
+  const { pagination } = page;
+  const first = !pagination.hasPrev;
+  return {
+    ...page,
+    items: first ? [...collections, ...page.items] : page.items,
+    pagination: {
+      ...pagination,
+      totalItems: pagination.totalItems + n,
+      startIndex: first ? 1 : (pagination.startIndex ?? 0) + n,
+      endIndex: (pagination.endIndex ?? page.items.length) + n,
+    },
+  };
+}
 
 /** Filters that require flattened/search mode on the knowledge-hub nodes API. */
 export function hasKnowledgeHubFlatteningFilters(
@@ -22,6 +44,7 @@ export function hasKnowledgeHubFlatteningFilters(
     | 'recordTypes'
     | 'indexingStatus'
     | 'authorIds'
+    | 'modifierIds'
     | 'sizeRange'
     | 'createdAfter'
     | 'createdBefore'
@@ -35,6 +58,7 @@ export function hasKnowledgeHubFlatteningFilters(
   if (filter.recordTypes?.length) return true;
   if (filter.indexingStatus?.length) return true;
   if (filter.authorIds?.length) return true;
+  if (filter.modifierIds?.length) return true;
   if (filter.sizeRange) return true;
   if (filter.createdAfter || filter.createdBefore) return true;
   if (filter.updatedAfter || filter.updatedBefore) return true;
@@ -186,9 +210,13 @@ export function toTablePagination(
 export function buildFilterParams(
   filter: KnowledgeBaseFilter,
   sort: SortConfig,
-  pagination?: { cursor: string | null; limit: number }
+  pagination?: { cursor: string | null; limit: number },
+  /** The extra parameters in use (an edition's); with none given, the filter's extras are not sent. */
+  extraKeys?: readonly string[]
 ): KnowledgeHubQueryParams {
   const params: KnowledgeHubQueryParams = {
+    // An edition's extra parameters come first, so none of the listing's own can be replaced by one.
+    ...extraRequestParams(filter.extra, extraKeys),
     // No cursor means the first page; sending one the server did not issue is
     // a 400, so it is only ever passed straight back.
     ...(pagination?.cursor ? { cursor: pagination.cursor } : {}),
@@ -273,9 +301,12 @@ export function buildFilterParams(
 export function buildAllRecordsFilterParams(
   filter: AllRecordsFilter,
   sort: AllRecordsSortConfig,
-  pagination: AllRecordsPagination
+  pagination: AllRecordsPagination,
+  /** The extra parameters in use (an edition's); with none given, the filter's extras are not sent. */
+  extraKeys?: readonly string[]
 ): KnowledgeHubQueryParams {
   const params: KnowledgeHubQueryParams = {
+    ...extraRequestParams(filter.extra, extraKeys),
     ...(pagination.cursor ? { cursor: pagination.cursor } : {}),
     limit: pagination.limit,
     include: 'counts,permissions,breadcrumbs,availableFilters',
@@ -313,6 +344,10 @@ export function buildAllRecordsFilterParams(
 
   if (filter.authorIds?.length) {
     params.authorIds = filter.authorIds.join(',');
+  }
+
+  if (filter.modifierIds?.length) {
+    params.modifierIds = filter.modifierIds.join(',');
   }
 
   // Size range

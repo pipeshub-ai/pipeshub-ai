@@ -171,7 +171,7 @@ describe('ValidationMiddleware: a refused request is logged once, at WARNING, wi
   // Controls: what support needs is on the failure line, and the values sent are on no line. Both hold on main
   // and must keep holding after the fix.
   it('the failure line names the route, status, class, request id, field and rule', async () => {
-    const r = await post('/api/v1/configurationManager/smtpConfig', { host: 'h', port: 'x', fromEmail: 'f' })
+    const r = await post('/api/v1/configurationManager/smtpConfig', { host: 'h', port: 'x', fromEmail: FROM })
 
     const failure = r.lines.find((l) => l.message === 'http.request.error')
     expect(failure, 'http.request.error').to.not.equal(undefined)

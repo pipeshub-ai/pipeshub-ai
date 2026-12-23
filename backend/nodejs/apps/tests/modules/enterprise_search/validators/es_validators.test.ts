@@ -51,6 +51,8 @@ import {
   updateAgentSchema,
   listAgentsQuerySchema,
   REASONING_EFFORT_VALUES,
+  agentCreateConversationSchema,
+  agentAddMessageSchema,
 } from '../../../../src/modules/enterprise_search/validators/es_validators'
 
 describe('enterprise_search/validators/es_validators', () => {
@@ -306,7 +308,7 @@ describe('enterprise_search/validators/es_validators', () => {
           body: { query: 'hello', ...body, keywordSearchBudget: 'short' },
         })
         expect(result.success, JSON.stringify(result.error?.issues)).to.be.true
-        expect(result.data.body.keywordSearchBudget).to.equal('short')
+        expect((result.data as { body: { keywordSearchBudget: string } }).body.keywordSearchBudget).to.equal('short')
       })
     }
 
@@ -368,7 +370,10 @@ describe('enterprise_search/validators/es_validators', () => {
         'AgentAddMessageRequest', 'SemanticSearchRequest', 'RetrieveRequest',
       ]) {
         const field = spec.components.schemas[name].properties.codeVectorScope
-        expect(field, name).to.include({ type: 'string', default: 'units' })
+        expect(field, name).to.include({ type: 'string' })
+        // The SDKs send a declared default with every request, so the description states it instead.
+        expect(field, name).to.not.have.property('default')
+        expect(field.description, name).to.include('`units` (the default')
         expect(field.enum, name).to.deep.equal(['units', 'summary'])
       }
     })
@@ -723,20 +728,10 @@ describe('enterprise_search/validators/es_validators', () => {
       })
     })
 
-    it('should reject search with XSS patterns', () => {
-      const result = listAgentsQuerySchema.safeParse({
-        query: { search: '<script>alert(1)</script>' },
-      })
-
-      expect(result.success).to.be.false
-    })
-
-    it('should reject search with format specifiers', () => {
-      const result = listAgentsQuerySchema.safeParse({
-        query: { search: 'hello %s' },
-      })
-
-      expect(result.success).to.be.false
+    it('takes any text as a search word: it is only compared with names', () => {
+      for (const search of ['<b>', 'onboarding=2026', '50 %x']) {
+        expect(listAgentsQuerySchema.safeParse({ query: { search } }).data?.query.search).to.equal(search)
+      }
     })
   })
 
@@ -823,6 +818,21 @@ describe('enterprise_search/validators/es_validators', () => {
       const data = { body: { query: '' } }
       const result = enterpriseSearchSearchSchema.safeParse(data)
       expect(result.success).to.be.false
+    })
+
+    it('rejects a query of only spaces', () => {
+      expect(enterpriseSearchSearchSchema.safeParse({ body: { query: '  \n ' } }).success).to.be.false
+    })
+
+    it('keeps a projectId, so a search can run inside a project', () => {
+      const result = enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', projectId: '507f1f77bcf86cd799439011' } })
+      expect(result.success && result.data.body.projectId).to.equal('507f1f77bcf86cd799439011')
+    })
+
+    it('rejects a projectId that is not a project id', () => {
+      for (const projectId of ['', 'not-an-id', 123]) {
+        expect(enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', projectId } }).success, String(projectId)).to.be.false
+      }
     })
 
     it('should reject a query over 100000 characters, like a chat question', () => {
@@ -1163,16 +1173,21 @@ describe('enterprise_search/validators/es_validators', () => {
         ).to.equal(true)
       })
 
-      it('nested people ids count toward the 200 cap', () => {
-        const apps = Array.from({ length: 190 }, (_, i) => nodeId(i))
-        const withPeople = (count: number) => ({
-          apps,
-          people: [{ roles: ['author'], ids: Array.from({ length: count }, (_, i) => `p${i}`) }],
+      // A person refines the sources picked: 200 sources and a people filter are not refused, in search or chat.
+      it('people ids do not count toward the 200 cap, sources still do', () => {
+        const withPeople = (sources: number) => ({
+          apps: Array.from({ length: sources }, (_, i) => nodeId(i)),
+          people: [
+            { roles: ['author'], ids: ['p1'] },
+            { roles: ['editor'], ids: ['p2'] },
+          ],
         })
-        const parse = (filters: unknown) =>
-          enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', filters } }).success
-        expect(parse(withPeople(10))).to.equal(true)
-        expect(parse(withPeople(11))).to.equal(false)
+        const parse = (filters: unknown) => [
+          enterpriseSearchSearchSchema.safeParse({ body: { query: 'q', filters } }).success,
+          enterpriseSearchStreamCreateSchema.safeParse({ body: { query: 'q', filters } }).success,
+        ]
+        expect(parse(withPeople(200))).to.deep.equal([true, true])
+        expect(parse(withPeople(201))).to.deep.equal([false, false])
       })
 
       it('should send the same people through search and the chat schemas', () => {
@@ -1309,6 +1324,15 @@ describe('enterprise_search/validators/es_validators', () => {
       conversationId: '507f1f77bcf86cd799439011',
       messageId: '507f1f77bcf86cd799439012',
     }
+
+    // The route passes it to applyProjectScope, as a send does: without it the turn is the whole project again.
+    it('keeps noSources on the regenerate body', () => {
+      const result = regenerateAnswersParamsSchema.safeParse({
+        params: regenParams,
+        body: { filters: { apps: [], kb: [] }, noSources: true },
+      })
+      expect(result.success && result.data.body.noSources).to.equal(true)
+    })
 
     it('keeps an edited question on the regenerate body', () => {
       const result = regenerateAnswersParamsSchema.safeParse({
@@ -1458,7 +1482,7 @@ describe('enterprise_search/validators/es_validators', () => {
   describe('agentCapabilities — survives unknown-key stripping', () => {
     // The validation middleware replaces req.body with the parsed result, so a
     // field absent from the schema is deleted before the controller reads it.
-    const caps = { internalSearch: false, webSearch: false, deepSearch: false }
+    const caps = { internalSearch: false, webSearch: false, deepSearch: false, actions: false }
 
     it('is preserved on the new-conversation stream body', () => {
       const result = enterpriseSearchStreamCreateSchema.safeParse({
@@ -1546,6 +1570,25 @@ describe('enterprise_search/validators/es_validators', () => {
       })
       expect(result.success).to.be.false
     })
+  })
+
+  it('refuses more than 1024 actions on every turn schema, before a turn is stored', () => {
+    const params = { agentKey: 'a1', conversationId: '507f1f77bcf86cd799439011' }
+    const tools = Array.from({ length: 1025 }, (_, i) => `t.${i}`)
+    for (const schema of [
+      enterpriseSearchStreamCreateSchema,
+      addMessageStreamParamsSchema,
+      agentStreamCreateSchema,
+      agentAddMessageParamsSchema,
+      agentCreateConversationSchema,
+      agentAddMessageSchema,
+    ]) {
+      expect(schema.safeParse({ params, body: { query: 'q', tools: tools.slice(1) } }).success).to.be.true
+      const refused = schema.safeParse({ params, body: { query: 'q', tools } })
+      expect(refused.error?.issues[0]?.message).to.equal(
+        'Too many actions: maximum 1024 actions are allowed per request.',
+      )
+    }
   })
 
   describe('agent stream schemas — attachments', () => {

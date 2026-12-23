@@ -20,6 +20,7 @@ import pytest
 
 from app.agent_loop_lib.tools.base import ToolOutput
 from app.agent_loop_lib.tools.decorators import TOOL_META_ATTR, BoundMethodTool
+from app.agent_loop_lib.tools.errors import ToolValidationError
 from app.agents.actions.knowledge_graph.knowledge_graph import KnowledgeGraph
 from app.agents.actions.knowledge_graph.navigator import GraphNavigator
 from app.agents.actions.knowledge_graph.ops import INVALID_CALL, entity_filters
@@ -52,10 +53,12 @@ CONTEXT = EntityAccessContext(
 )
 
 
+def _tool(tool: str) -> BoundMethodTool:
+    return BoundMethodTool(getattr(KnowledgeGraph(), tool), getattr(getattr(KnowledgeGraph, tool), TOOL_META_ATTR))
+
+
 def _schema(tool: str) -> dict[str, Any]:
-    method = getattr(KnowledgeGraph, tool)
-    meta = getattr(method, TOOL_META_ATTR)
-    return BoundMethodTool(getattr(KnowledgeGraph(), tool), meta).to_schema().input_schema
+    return _tool(tool).to_schema().input_schema
 
 
 def _range(**dates: str) -> dict[str, int]:
@@ -109,7 +112,16 @@ def test_schema_enum_from_registry(tool: str) -> None:
     for role in PERSON_ROLES:
         assert f"{role.name}: {role.description}" in param.description
     prop = _schema(tool)["properties"]["people"]
-    assert prop["maxItems"] == 3 and prop["type"] == "array"
+    # The cap is in the description and enforced by the server, never sent as `maxItems`: models read that keyword
+    # as an argument name and send `maxItems`, which the tool refuses as unexpected.
+    assert prop["type"] == "array" and "maxItems" not in prop and f"at most {MAX_PEOPLE_ARGS}" in prop["description"]
+
+
+@pytest.mark.parametrize("tool", _TOOLS)
+def test_a_max_items_argument_is_refused(tool: str) -> None:
+    """What a model sent when the schema carried `maxItems`: an unknown argument, so the call failed before it ran."""
+    with pytest.raises(ToolValidationError, match="maxItems"):
+        _tool(tool).validate({"query": "x", "maxItems": 3})
 
 
 def test_golden_calls_validate() -> None:
@@ -123,8 +135,11 @@ def test_golden_calls_validate() -> None:
     assert by_question["files Priya wrote last month"]["people"] == [{"person": "Priya", "roles": ["author"]}]
     assert by_question["tickets assigned to me"]["people"] == [{"person": "me", "roles": ["assignee"]}]
     for case in golden["invalid"]:
-        with pytest.raises(jsonschema.ValidationError):
+        if case.get("server_only"):  # the cap is not in the schema (see test_schema_enum_from_registry)
             jsonschema.validate(case["arguments"], _schema(case["tool"]))
+        else:
+            with pytest.raises(jsonschema.ValidationError):
+                jsonschema.validate(case["arguments"], _schema(case["tool"]))
         with pytest.raises(PeopleArgsError):
             parse_people_args(case["arguments"]["people"])
 

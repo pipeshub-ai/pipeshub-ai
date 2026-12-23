@@ -116,7 +116,7 @@ def _make_context(**overrides: Any) -> AgentContext:
 
 
 class TestSandboxNetworkEnabled:
-    def test_defaults_to_disabled_when_unset(self, monkeypatch) -> None:
+    def test_defaults_to_disabled_mode(self, monkeypatch) -> None:
         monkeypatch.delenv("SANDBOX_ALLOW_NETWORK", raising=False)
         assert sandbox_network_enabled() is False
 

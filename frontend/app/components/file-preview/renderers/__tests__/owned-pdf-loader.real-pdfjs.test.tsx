@@ -128,8 +128,7 @@ describe('OwnedPdfLoader releases its pdf.js worker', () => {
       const view = render(
         <OwnedPdfLoader
           url="record-range:"
-          range={out.transport}
-          length={out.length}
+          rangeSource={out.transport}
           {...RECORD_RANGE_LOADER_OPTIONS}
           isEvalSupported={false}
           beforeLoad={<span>loading</span>}
@@ -140,6 +139,8 @@ describe('OwnedPdfLoader releases its pdf.js worker', () => {
       for (let t = 0; t < 100 && s.held.length === 0; t += 1) await tick(20);
       expect(s.held.length, `cycle ${i}: a range must be in flight at close`).toBeGreaterThan(0);
       view.unmount();
+      // The close releases the load's handle at once: its range is cancelled before the record itself goes.
+      expect(s.held.every((h) => h.aborted), `cycle ${i}: the closed viewer's range is cancelled`).toBe(true);
       out.transport.destroy();
     }
     expect(live.created - before).toBe(CYCLES);
@@ -154,7 +155,6 @@ describe('OwnedPdfLoader releases its pdf.js worker', () => {
     render(
       <OwnedPdfLoader
         url="record-range:"
-        range={undefined}
         data={new Uint8Array([1, 2, 3])}
         isEvalSupported={false}
         onError={onError}

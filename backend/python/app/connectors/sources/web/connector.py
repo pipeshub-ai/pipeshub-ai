@@ -35,6 +35,7 @@ from app.config.constants.arangodb import (
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import DefaultEndpoints, config_node_constants
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
@@ -130,6 +131,8 @@ from app.models.permission import Permission
 from app.modules.parsers.image_parser.image_parser import ImageParser
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.utils.api_call import make_api_call
+from app.utils.error_class import log_skipped_part
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -669,6 +672,8 @@ class WebConnector(BaseConnector):
         self.processed_urls: int = 0
         self.base_domain: Optional[str] = None
         self.session: Optional[aiohttp.ClientSession] = None
+        # WEB_CONNECTOR_ALLOWED_HOSTS opens internal hosts to an admin's (team) crawl, never a member's.
+        self._operator_hosts = not public_only_for_scope(self.scope)
         self.full_sync: bool = False
         self.use_headless_browser: bool = False
         self.respect_robots_txt: bool = True
@@ -727,6 +732,7 @@ class WebConnector(BaseConnector):
             timeout = aiohttp.ClientTimeout(total=30)
             self.session = create_guarded_session(
                 via_proxy=True,
+                operator_hosts=self._operator_hosts,
                 timeout=timeout,
                 headers=self._session_headers(),
             )
@@ -778,13 +784,13 @@ class WebConnector(BaseConnector):
 
             # No saved config at all is a connector nobody has given a URL yet.
             if config is not None and not isinstance(config, dict):
-                self.logger.error("❌ WebPage config not found")
+                self.logger.debug("❌ WebPage config not found")
                 raise ValueError("Web connector configuration not found")
 
             sync_config = (config or {}).get("sync") or {}
             url = sync_config.get("url")
             if not url:
-                self.logger.error("❌ WebPage url not found")
+                self.logger.debug("❌ WebPage url not found")
                 raise ConnectorInitError(
                     "This web connector has no URL configured. Add a Start URL in its settings, then turn it on."
                 )
@@ -879,7 +885,7 @@ class WebConnector(BaseConnector):
                 "run_limits": run_limits(sync_config, os.environ),
             }
         except Exception as e:
-            self.logger.error(f"❌ Failed to fetch and parse config: {e}")
+            self.logger.debug(f"❌ Failed to fetch and parse config: {e}")
             raise
 
     async def test_connection_and_access(self) -> bool:  # type: ignore[override]
@@ -892,6 +898,7 @@ class WebConnector(BaseConnector):
 
         try:
             result = await fetch_url_with_fallback(
+                operator_hosts=self._operator_hosts,
                 browser_like=self.browser_like_identity,
                 url=self.url,
                 session=self.session,
@@ -964,7 +971,7 @@ class WebConnector(BaseConnector):
             await self.data_entities_processor.on_new_record_groups([(record_group, [])])
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to create record group: {e}", exc_info=True)
+            self.logger.debug(f"❌ Failed to create record group: {e}", exc_info=True)
             raise
 
     async def reload_config(self) -> None:
@@ -983,10 +990,10 @@ class WebConnector(BaseConnector):
             new_start_path_prefix = config_values["start_path_prefix"]
 
             if self.url is not None and new_url.lower() != self.url.lower():
-                self.logger.error(f"❌ Cannot change URL from {self.url} to {new_url}. Please create a new connector for {new_url}")
+                self.logger.debug(f"❌ Cannot change URL from {self.url} to {new_url}. Please create a new connector for {new_url}")
                 raise ValueError("Cannot change URL for web connector.")
             if new_base_domain != self.base_domain:
-                self.logger.error(f"❌ Cannot change base domain from {self.base_domain} to {new_base_domain}. Please create a new connector for {new_base_domain}")
+                self.logger.debug(f"❌ Cannot change base domain from {self.base_domain} to {new_base_domain}. Please create a new connector for {new_base_domain}")
                 raise ValueError("Cannot change base domain for web connector.")
 
             if new_crawl_type != self.crawl_type:
@@ -1020,7 +1027,7 @@ class WebConnector(BaseConnector):
                 self.url_should_contain = new_url_should_contain
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to reload config: {e}", exc_info=True)
+            self.logger.debug(f"❌ Failed to reload config: {e}", exc_info=True)
             raise
 
     async def run_sync(self) -> None:  # type: ignore[override]
@@ -1202,9 +1209,8 @@ class WebConnector(BaseConnector):
                 message=message + self._budget_summary(budget_stop) + self._identity_hint() + self._robots_summary(),
             )
 
-        except BrowserUnavailableError as e:
+        except BrowserUnavailableError:
             # Raised before process_retry_urls, so no page is recorded as unreachable for a fault of ours.
-            self.logger.error("❌ Web sync stopped, headless browser unavailable: %s", e)
             await self._save_unfinished_run(sync_point_key, sync_point, report, RunOutcome.FAILED, "browser_unavailable")
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,
@@ -1223,7 +1229,6 @@ class WebConnector(BaseConnector):
             )
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error during web sync: {e}", exc_info=True)
             await self._save_unfinished_run(sync_point_key, sync_point, report, RunOutcome.FAILED, type(e).__name__)
             raise
         finally:
@@ -1427,7 +1432,7 @@ class WebConnector(BaseConnector):
         except BrowserUnavailableError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error crawling single page {url}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error crawling single page {url}: {e}")
 
 
     async def _create_ancestor_placeholder_records(self, start_url: str) -> None:
@@ -1531,15 +1536,13 @@ class WebConnector(BaseConnector):
 
         except ValueError as e:
             # Raised by urlparse/urlunparse when start_url is structurally invalid
-            self.logger.error(
-                f"❌ Invalid URL while building ancestor placeholders for {start_url}: {e}",
-                exc_info=True,
+            log_skipped_part(
+                self.logger, e, f"❌ Invalid URL while building ancestor placeholders for {start_url}: {e}",
             )
         except Exception as e:
             # Covers data-store transaction failures and Kafka messaging errors
-            self.logger.error(
-                f"❌ Persistence error while upserting ancestor placeholder records for {start_url}: {e}",
-                exc_info=True,
+            log_skipped_part(
+                self.logger, e, f"❌ Persistence error while upserting ancestor placeholder records for {start_url}: {e}",
             )
 
     async def _crawl_recursive(self, start_url: str, depth: int) -> None:
@@ -1620,7 +1623,7 @@ class WebConnector(BaseConnector):
         except BrowserUnavailableError:
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error in recursive crawl: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error in recursive crawl: {e}", exc_info=True)
             raise
 
     async def _consume(
@@ -1982,6 +1985,7 @@ class WebConnector(BaseConnector):
                     shared_host_gate.observe(host, raw_result.status_code if raw_result else None, now=self._monotonic())
                     return url, depth, referer, raw_result
                 raw_result = await fetch_url_with_fallback(
+                    operator_hosts=self._operator_hosts,
                     browser_like=self.browser_like_identity,
                     url=url,
                     session=self.session,  # type: ignore[arg-type]
@@ -2043,7 +2047,7 @@ class WebConnector(BaseConnector):
 
     async def _fetch_sitemap(self, url: str, limit: int) -> bytes | None:
         """A sitemap's body (at most ``limit`` bytes, a byte more marks it too large), or None."""
-        if self.session is None or await is_unsafe_url(url):
+        if self.session is None or await is_unsafe_url(url, operator_hosts=self._operator_hosts):
             return None
         if self.respect_robots_txt and not await self._robots_allows(url):
             return None
@@ -2455,13 +2459,14 @@ class WebConnector(BaseConnector):
         results from CSS-hidden elements.
         """
         # The browser opens file: and other non-http URLs itself, past the guard proxy.
-        if await is_unsafe_url(url):
+        if await is_unsafe_url(url, operator_hosts=self._operator_hosts):
             return False
         try:
             # The shared, governed browser: a private one per connector would sit outside every limit.
             async with shared_fetcher(browser_like=self.browser_like_identity) as probe:
                 rendered = await probe.fetch(
                     url, browser_like=self.browser_like_identity, context_key=f"{self.connector_id}:csr-probe",
+                    operator_hosts=self._operator_hosts,
                     js_code=CSR_PROBE_JS, js_code_before_wait=PRE_HYDRATION_CAPTURE_JS,
                 )
 
@@ -2520,6 +2525,7 @@ class WebConnector(BaseConnector):
             return None
         try:
             served = await fetch_url_with_fallback(
+                operator_hosts=self._operator_hosts,
                 browser_like=self.browser_like_identity, url=url, session=self.session, logger=self.logger,
                 timeout=15, max_size_mb=self.max_size_mb, allow_hop=self._hop_allowed,
             )
@@ -2651,6 +2657,7 @@ class WebConnector(BaseConnector):
         if self.session is None:
             return None
         return await fetch_url_with_fallback(
+            operator_hosts=self._operator_hosts,
             browser_like=self.browser_like_identity,
             url=url, session=self.session, logger=self.logger, timeout=15, max_size_mb=self.max_size_mb,
             validators_for=functools.partial(self._conditional_headers, links_needed=False),
@@ -2706,7 +2713,7 @@ class WebConnector(BaseConnector):
         if fetcher is None:
             return None
         # The browser opens file: and other non-http URLs itself, past the guard proxy.
-        if await is_unsafe_url(url):
+        if await is_unsafe_url(url, operator_hosts=self._operator_hosts):
             return unsafe_address_response(url)
         if self._is_document_url(url):
             return await self._fetch_linked_document(url)
@@ -2714,6 +2721,7 @@ class WebConnector(BaseConnector):
             return refused
         result = await fetcher.fetch(
             url, browser_like=self.browser_like_identity, context_key=self._browser_context_key,
+            operator_hosts=self._operator_hosts,
         )
         if result.crashed_browser:
             return FetchResponse(
@@ -2746,7 +2754,7 @@ class WebConnector(BaseConnector):
         if probed[1] == PROBE_UNENDING:
             return too_many_redirects_response(url)
         landing = probed[0]
-        if await is_unsafe_url(landing):
+        if await is_unsafe_url(landing, operator_hosts=self._operator_hosts):
             return unsafe_address_response(landing)
         return self._out_of_scope_response(landing) if self._outside_crawl(landing) else self._robots_skip_response(landing)
 
@@ -2842,7 +2850,7 @@ class WebConnector(BaseConnector):
         if self.session is None:
             return None
         for _ in range(MAX_PROBE_REDIRECTS + 1):
-            if await is_unsafe_url(url):
+            if await is_unsafe_url(url, operator_hosts=self._operator_hosts):
                 return url, 0, None  # never requested: not a public address
             try:
                 status, location, content_type = await self._probe_hop("HEAD", url)
@@ -3083,6 +3091,7 @@ class WebConnector(BaseConnector):
                     raw = await self._headless_fetch(url)
                 else:
                     raw = await fetch_url_with_fallback(
+                        operator_hosts=self._operator_hosts,
                         browser_like=self.browser_like_identity,
                         url=url,
                         session=self.session,
@@ -3129,6 +3138,7 @@ class WebConnector(BaseConnector):
                 # cleanup deals with the old record. Validated as the URL that was asked for, so a
                 # gone landing is filed with it as the source and the old record goes too.
                 refetched = await fetch_url_with_fallback(
+                    operator_hosts=self._operator_hosts,
                     browser_like=self.browser_like_identity,
                     url=moved_to, session=self.session, logger=self.logger, referer=referer,
                     timeout=15, max_size_mb=self.max_size_mb, allow_hop=self._hop_allowed,
@@ -3224,7 +3234,7 @@ class WebConnector(BaseConnector):
                     if cleaned_html:
                         processed_content_bytes = cleaned_html.encode("utf-8")
                 except Exception as e:
-                    self.logger.warning(f"⚠️ Failed to process HTML for {url}: {e}")
+                    log_skipped_part(self.logger, e, f"⚠️ Failed to process HTML for {url}: {e}")
 
             # Ensure title is never empty (schema requirement)
             if not title or not title.strip():
@@ -3361,7 +3371,7 @@ class WebConnector(BaseConnector):
             self.logger.warning(f"⚠️ Timeout fetching {url}")
             return None
         except Exception as e:
-            self.logger.error(f"❌ Error fetching {url}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error fetching {url}: {e}")
             return None
 
     async def _handle_record_updates(self, record_update: RecordUpdate) -> None:
@@ -3412,6 +3422,7 @@ class WebConnector(BaseConnector):
                     result = await self._headless_fetch(file_record.weburl)
                 else:
                     result = await fetch_url_with_fallback(
+                        operator_hosts=self._operator_hosts,
                         browser_like=self.browser_like_identity,
                         url=file_record.weburl,
                         session=self.session,
@@ -3739,8 +3750,8 @@ class WebConnector(BaseConnector):
             await self.data_entities_processor.on_records_attached_to_parent(folder.id, [c.id for c in children])
             self._relink_pending.discard(removed_external_id)
         except Exception as e:
-            self.logger.error(
-                "Removed %s, but the %d page(s) under it could not be linked to a folder in its place; "
+            log_skipped_part(
+                self.logger, e, "Removed %s, but the %d page(s) under it could not be linked to a folder in its place; "
                 "the next sync tries again: %s",
                 removed_external_id, len(children), e,
             )
@@ -4203,9 +4214,8 @@ class WebConnector(BaseConnector):
             self._ancestors_done.update(done)
 
         except Exception as e:
-            self.logger.error(
-                f"❌ Error ensuring parent records exist for {parent_url}: {e}",
-                exc_info=True,
+            log_skipped_part(
+                self.logger, e, f"❌ Error ensuring parent records exist for {parent_url}: {e}",
             )
 
 
@@ -4235,8 +4245,8 @@ class WebConnector(BaseConnector):
                 await self.data_entities_processor.on_records_attached_to_parent(parent.id, children)
         except Exception as e:
             # Only a full sync links them here, so the pending mark is what gets it done later.
-            self.logger.error(
-                "Could not link the pages under %s to it again; the next sync tries again: %s",
+            log_skipped_part(
+                self.logger, e, "Could not link the pages under %s to it again; the next sync tries again: %s",
                 parent.external_record_id, e,
             )
             self._relink_pending.add(parent.external_record_id)
@@ -4302,7 +4312,7 @@ class WebConnector(BaseConnector):
                 download_endpoint = f"{storage_url}/api/v1/document/internal/{record.storage_document_id}/download"
 
                 # Not self.session: the storage service is internal, which the crawl's session refuses.
-                session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+                session = aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=30))
                 try:
                     async with session.get(
                         download_endpoint,
@@ -4668,6 +4678,7 @@ class WebConnector(BaseConnector):
                 return
 
             img_result = await fetch_url_with_fallback(
+                operator_hosts=self._operator_hosts,
                 browser_like=self.browser_like_identity,
                 url=absolute_url,
                 session=self.session,
@@ -4892,7 +4903,7 @@ class WebConnector(BaseConnector):
 
 
         except Exception as e:
-            self.logger.error(f"⚠️ Failed to parse/clean HTML: {e}")
+            self.logger.debug(f"⚠️ Failed to parse/clean HTML: {e}")
             raise
 
     # ==================== Storage Helpers ====================
@@ -4952,7 +4963,7 @@ class WebConnector(BaseConnector):
         """PUT raw bytes to a storage-service redirect Location (presigned URL)."""
         location = resp.headers.get("Location") or resp.headers.get("location")
         if not location:
-            self.logger.error("Storage direct-upload redirect missing Location header")
+            self.logger.warning("Storage direct-upload redirect missing Location header")
             return None
         try:
             data = await resp.json()
@@ -4970,7 +4981,7 @@ class WebConnector(BaseConnector):
         ) as put_resp:
             if put_resp.status < 200 or put_resp.status >= 300:
                 error = await put_resp.text()
-                self.logger.error(
+                self.logger.warning(
                     "Failed to upload to storage (status %d): %s",
                     put_resp.status, error,
                 )
@@ -5014,7 +5025,7 @@ class WebConnector(BaseConnector):
             form.add_field("documentPath", f"WebConnector/{self.connector_id}")
             form.add_field("isVersionedFile", "false")
 
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage")) as session:
                 async with session.post(
                     f"{storage_url}/api/v1/document/internal/upload",
                     data=form,
@@ -5031,13 +5042,13 @@ class WebConnector(BaseConnector):
                             resp.headers, data
                         )
                     error = await resp.text()
-                    self.logger.error(
+                    self.logger.warning(
                         "Failed to upload to storage (status %d): %s",
                         resp.status, error,
                     )
                     return None
         except Exception as e:
-            self.logger.error("Error uploading new doc to storage: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error uploading new doc to storage: %s", e)
             return None
 
     async def _update_storage_buffer(
@@ -5064,7 +5075,7 @@ class WebConnector(BaseConnector):
                 content_type=mime_type,
             )
 
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage")) as session:
                 async with session.put(
                     f"{storage_url}/api/v1/document/internal/{storage_document_id}/buffer",
                     data=form,
@@ -5074,13 +5085,13 @@ class WebConnector(BaseConnector):
                         return True
                     else:
                         error = await resp.text()
-                        self.logger.error(
+                        self.logger.warning(
                             "Failed to update buffer for storage doc %s (status %d): %s",
                             storage_document_id, resp.status, error,
                         )
                         return False
         except Exception as e:
-            self.logger.error("Error updating storage buffer: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error updating storage buffer: %s", e)
             return False
 
     async def _store_crawled_content(
@@ -5130,7 +5141,7 @@ class WebConnector(BaseConnector):
         try:
             storage_url = await self._get_storage_url()
             token = await self._get_storage_token()
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage")) as session:
                 async with session.delete(
                     f"{storage_url}/api/v1/document/internal/{storage_document_id}",
                     headers={"Authorization": f"Bearer {token}"},
@@ -5197,6 +5208,7 @@ class WebConnector(BaseConnector):
                     await asyncio.shield(release_shared_fetcher())
             else:
                 result = await fetch_url_with_fallback(
+                    operator_hosts=self._operator_hosts,
                     browser_like=self.browser_like_identity,
                     url=record.weburl,
                     session=self.session,

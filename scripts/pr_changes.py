@@ -85,6 +85,10 @@ PYTHON_APP = (
     "backend/nodejs/apps/src/modules/mcp/entity.tools.ts",
     "backend/nodejs/apps/src/modules/enterprise_search/validators/es_validators.ts",
     "backend/nodejs/apps/tests/contract/people-filter-cases.json",
+    # Where local storage keeps a mount's files: the Python storage search must resolve the same folder
+    # (test_storage_search_mount_root.py reads both tables).
+    "backend/nodejs/apps/tests/modules/storage/providers/local-mount-path.cases.json",
+    "backend/nodejs/apps/tests/modules/storage/providers/local-mount-path.generated.json",
 )
 
 PYTHON_PACKAGING = (f"{PYTHON}/pyproject.toml", f"{PYTHON}/pytest.ini", f"{PYTHON}/requirements/**")
@@ -241,8 +245,11 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/permissions/linked_readers.py",
     f"{PYTHON}/tests/permissions/kh_stub_worlds.py",
     f"{PYTHON}/tests/permissions/limit_reach.py",
+    f"{PYTHON}/tests/permissions/pinned_scope.py",
     f"{PYTHON}/tests/permissions/test_access_limit_flip.py",
     f"{PYTHON}/tests/permissions/test_access_limit_reach.py",
+    f"{PYTHON}/tests/permissions/test_app_level_search_every_path.py",
+    f"{PYTHON}/tests/permissions/test_app_level_read_scale.py",
     # The connector gate cost test (tests/integration/connector_gate_cost) reuses the permission suite's stores and worlds.
     f"{PYTHON}/tests/permissions/conftest.py",
     f"{PYTHON}/tests/permissions/layers.py",
@@ -250,6 +257,8 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/services/cache/test_accessible_records_cache.py",
     f"{PYTHON}/tests/cleanup_contract/**",
     f"{PYTHON}/tests/permissions/scenarios/**",
+    # The synthetic world generator (tests/integration/graph_db/postgres/test_worldgen_pg.py).
+    f"{PYTHON}/tests/worldgen/**",
     # The harness lanes the integration suites drive (the durable stack, the tool matrix, the egress stack).
     f"{PYTHON}/tests/harness_replay/search.py",
     f"{PYTHON}/tests/harness_replay/world.py",
@@ -291,6 +300,7 @@ MATRIX_PYTHON = (
     # Which test files each suite runs.
     "scripts/integration_discovery.py",
     "scripts/graph_shards.py",
+    "scripts/gitlab_shards.py",
 ) + INTEGRATION_HELPERS + PYTHON_PACKAGING
 
 for _suite in ("messaging", "vector", "kv", "graph", "gitlab"):
@@ -360,14 +370,13 @@ IT_WORKFLOW = ".github/workflows/integration-tests.yml"
 CONNECTOR_SHARDS = {
     "connectors-1": (
         "nextcloud", "bookstack", "bookstack_sim", "mariadb", "minio", "web", "local_fs", "local_fs_sim", "github",
-        "sharepoint", "gitlab_sim",
+        "sharepoint",
     ),
     "connectors-2": (
-        "jira", "azure_files", "smb", "zendesk", "outlook", "gmail_workspace", "gmail_individual", "servicenow",
-        "zammad_sim",
+        "jira", "azure_files", "smb", "outlook", "gmail_workspace", "gmail_individual", "zammad_sim",
     ),
     "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres", "salesforce"),
-    "connectors-4": ("google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim"),
+    "connectors-4": ("azure_blob", "rss", "github_teams", "linear", "servicenow_sim", "gitlab_sim"),
     "connectors-5": ("google_drive_workspace", "s3", "github_teams_sim"),
     "connectors-6": ("linear_sim", "drupal_wiki_sim", "zoom_sim", "zendesk_sim"),
 }
@@ -496,7 +505,7 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     **{
         name: ()
         for name in (
-            "airtable", "asana", "bitbucket", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
+            "airtable", "asana", "bitbucket", "box_personal", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
             "dropbox_individual", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
             "lumos", "monday", "pagerduty", "posthog", "redshift", "trello", "workday",
         )
@@ -516,9 +525,10 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "google_cloud_storage": ("gcs",),
     "github": ("github", "github_teams", "github_teams_sim"),
     "github_teams": ("github", "github_teams", "github_teams_sim"),
-    "gitlab": ("gitlab", "gitlab_sim"),
-    "gitlab_personal": ("gitlab", "gitlab_sim"),
-    "google": ("google_drive_workspace", "google_drive_individual", "gmail_workspace", "gmail_individual"),
+    # The live gitlab, servicenow, zendesk and google_drive_individual suites run on dispatch only.
+    "gitlab": ("gitlab_sim",),
+    "gitlab_personal": ("gitlab_sim",),
+    "google": ("google_drive_workspace", "gmail_workspace", "gmail_individual"),
     # demo/fields.py maps work fields with the Linear, Salesforce and Zendesk connectors' own tables.
     "linear": ("linear", "linear_sim", "demo"),
     "minio": ("minio",),
@@ -527,10 +537,10 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "nextcloud": ("nextcloud",),
     "rss": ("rss",),
     "salesforce": ("salesforce", "demo"),
-    "servicenow": ("servicenow", "servicenow_sim"),
+    "servicenow": ("servicenow_sim",),
     "smb": ("smb",),
     "zammad": ("zammad", "zammad_sim"),
-    "zendesk": ("zendesk", "zendesk_sim", "demo"),
+    "zendesk": ("zendesk_sim", "demo"),
     "zoom": ("zoom_sim",),
 }
 CONNECTOR_TESTS = "integration-tests/connectors"
@@ -542,12 +552,15 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "box": (),
     "jira": ("jira",),
     "drupal_wiki": ("drupal_wiki_sim",),
-    "servicenow": ("servicenow", "servicenow_sim"),
+    # Their live suites (marked servicenow, gitlab, zendesk) run on dispatch only, so only the simulator's counts.
+    "servicenow": ("servicenow_sim",),
+    "gitlab": ("gitlab_sim",),
+    "zendesk": ("zendesk_sim",),
+    # Marked google_drive_individual, which no shard selects: a live account, on dispatch only.
+    "google_drive_individual": (),
     "zammad": ("zammad", "zammad_sim"),
     "github_teams": ("github_teams", "github_teams_sim"),
-    "gitlab": ("gitlab", "gitlab_sim"),
     "linear": ("linear", "linear_sim"),
-    "zendesk": ("zendesk", "zendesk_sim"),
     "zoom": ("zoom_sim",),
     "github_personal": ("github",),
     "gmail": ("gmail_workspace", "gmail_individual"),
@@ -565,16 +578,20 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
 # Teams' (which, like GitLab's, uses Jira's block parser), Gmail and the individual
 # Google Drive suite on the workspace Drive suite's helpers, Salesforce on Gmail's
 # user helper, and the cleanup tests on core create MinIO, Postgres and S3 connectors.
-# jira_sim and google_drive_workspace_sim run on dispatch only, which the rules count as core.
+# jira_sim, google_drive_workspace_sim and the live gitlab, servicenow and zendesk suites run on dispatch only, which the
+# rules count as core.
 # test_pr_changes.py follows the suite's imports and fails when this misses one.
 CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
     "github_teams": ("connectors-1",),
+    "gitlab": ("core",),
     "gmail": ("connectors-3",),
-    "google_drive_workspace": ("connectors-2", "connectors-4", "core"),
+    "google_drive_workspace": ("connectors-2", "core"),
     "jira": ("connectors-1", "connectors-4", "core"),
     "minio": ("core",),
     "postgres": ("core",),
     "s3": ("connectors-1", "core"),
+    "servicenow": ("core",),
+    "zendesk": ("core",),
 }
 
 # Markdown under these follows its folder's rule, as it does in the runtime trees.
