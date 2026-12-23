@@ -5059,8 +5059,12 @@ class DataSourceEntitiesProcessor:
         moves: list[tuple[str, Record, list[Permission]]],
         *,
         permissions_fetched: bool = False,
+        check: Callable[[TransactionStore], Awaitable[None]] | None = None,
     ) -> None:
         """Apply in-place rename / move for a batch of records.
+
+        ``check`` runs first in the transaction that writes the moves; what it
+        raises is raised here and nothing is written.
 
         ``permissions_fetched``: each move's permission list is the complete one
         the connector read for the record (Local FS). Only then may a full sync
@@ -5102,7 +5106,11 @@ class DataSourceEntitiesProcessor:
 
         try:
             await self.limit_if_licence_lapsed(record.connector_id for _, record, _ in moves)
-            async with self._drop_access_after(narrowed_connectors), self._sync_transaction() as tx_store:
+            # The locks a check takes must hold until the moves are committed.
+            explicit = True if check is not None else None
+            async with self._drop_access_after(narrowed_connectors), self._sync_transaction(explicit=explicit) as tx_store:
+                if check is not None:
+                    await check(tx_store)
                 # Snapshot old paths BEFORE any mutations in the loop.
                 # Sequential: an ArangoDB stream transaction does not support
                 # overlapping requests on the same transaction id.
