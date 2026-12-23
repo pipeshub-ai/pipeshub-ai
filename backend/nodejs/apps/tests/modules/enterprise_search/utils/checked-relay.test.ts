@@ -4,6 +4,10 @@ import sinon from 'sinon'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { resetActiveRunsForTests } from '../../../../src/modules/enterprise_search/utils/active-runs'
+import { CheckedRelay } from '../../../../src/modules/enterprise_search/utils/checked-relay'
+import { LiveSources } from '../../../../src/modules/agent-harness/projection/live-sources'
+import { OwnerRecords } from '../../../../src/modules/agent-harness/projection/owner-records'
+import { Logger } from '../../../../src/libs/services/logger.service'
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { appConfig, delta, finalAnswer, flows, RUN, startStream } from '../controller/streaming-flows'
 import { conversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
@@ -215,6 +219,65 @@ describe('the sources a running answer names to its asker', () => {
       run.ai.finish()
       await run.res.ended
       expect(atEnd).to.deep.equal(['kept'])
+    })
+
+    it(`${flow.name}: a frame in the middle that can't be made is left out, and those after it go`, async () => {
+      const run = await start(flow)
+      const made = sinon.stub(OwnerRecords.prototype, 'citations').callThrough()
+      made.onFirstCall().throws(new Error('TEXT-lost'))
+      run.ai.send('STATE_DELTA', numbered('Bo', [KEPT, LOST]))
+      run.ai.send('TEXT_MESSAGE_CONTENT', delta('Both.'))
+      run.ai.send('STATE_DELTA', numbered('Both.', [KEPT]))
+      run.ai.send('STATE_SNAPSHOT', closing([KEPT]))
+      run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
+      run.ai.finish()
+      await run.res.ended
+      expect(citationsOf(run.res)).to.deep.equal([[KEPT]])
+      expect(run.res.eventsOf('TEXT_MESSAGE_CONTENT').map((e) => e.data.delta)).to.deep.equal(['Both.'])
+      expect(closingState(run.res).citations).to.deep.equal([KEPT])
+      expect(run.res.eventsOf('RUN_FINISHED')).to.have.length(1)
+      expect(run.res.body).to.not.include('TEXT-lost')
+    }).timeout(10000)
+
+    it(`${flow.name}: with a closing state that can't be made the stream still ends with the saved answer`, async () => {
+      const run = await start(flow)
+      run.ai.send('TEXT_MESSAGE_CONTENT', delta('Both.'))
+      await settle(20)
+      const made = sinon.stub(OwnerRecords.prototype, 'citations').callThrough()
+      made.onFirstCall().throws(new Error('TEXT-lost'))
+      // The end is there before the closing state is made, so it waits for it.
+      delayMs = 300
+      run.ai.send('STATE_SNAPSHOT', closing([KEPT, LOST]))
+      run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
+      run.ai.finish()
+      await run.res.ended
+      expect(run.res.eventsOf('STATE_SNAPSHOT')).to.deep.equal([])
+      expect(run.res.events().at(-1)?.event).to.equal('RUN_FINISHED')
+      const { conversation } = run.res.eventsOf('RUN_FINISHED')[0].data.result as { conversation: { messages: Array<{ messageType: string; content: string }> } }
+      expect(conversation.messages.filter((m) => m.messageType === 'bot_response').at(-1)?.content).to.equal('Both.')
+    }).timeout(10000)
+  }
+
+  const unreadable = {
+    'cut short': 'event: STATE_DELTA\ndata: {"delta":[{"path":"/citations","value":[{"content":"TEXT-lost"\n\n',
+    'a closing state cut short': 'event: STATE_SNAPSHOT\ndata: {"snapshot":{"citations":[{"content":"TEXT-lost"\n\n',
+    'without a list of sources': 'event: STATE_DELTA\ndata: {"delta":[{"path":"/citations","value":{"a":{"content":"TEXT-lost"}}}]}\n\n',
+    'a closing state without a list of sources': 'event: STATE_SNAPSHOT\ndata: {"snapshot":{"final":true,"citations":{"a":{"content":"TEXT-lost"}}}}\n\n',
+  }
+  for (const [name, frame] of Object.entries(unreadable)) {
+    it(`a frame that names sources and can't be read is left out, the rest goes: ${name}`, async () => {
+      const warned = sinon.stub(Logger.getInstance({ service: 'Checked relay' }), 'warn')
+      const word = (text: string) => `event: TEXT_MESSAGE_CONTENT\ndata: {"delta":"${text}"}\n\n`
+      const written: string[] = []
+      const relay = new CheckedRelay((text) => written.push(text), new LiveSources((ids) => Promise.resolve(new Set(ids))))
+      relay.send(word('Bo') + frame + word('th.'), { read: undefined, asAgent: false })
+      const ended = sinon.spy()
+      relay.after(ended)
+      await relay.written()
+      expect(written.join('')).to.equal(word('Bo') + word('th.'))
+      expect(ended.callCount).to.equal(1)
+      expect(warned.callCount).to.equal(1)
+      expect(JSON.stringify(warned.args)).to.match(/SyntaxError|TypeError/).and.not.include('TEXT-lost')
     })
   }
 })

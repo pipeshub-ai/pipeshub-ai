@@ -1,3 +1,4 @@
+import { Logger } from '../../../libs/services/logger.service';
 import {
   LAST_WAIT_MS,
   type LiveSources,
@@ -10,6 +11,8 @@ import {
 import type { LiveAnswerSnapshot } from '../services/conversation/turn/turn-extension';
 import type { StreamRelay } from './relay-events';
 import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
+
+const logger = Logger.getInstance({ service: 'Checked relay' });
 
 type Json = Record<string, unknown>;
 
@@ -25,13 +28,26 @@ interface CitingFrame {
   text(records: OwnerRecords, confirmed: boolean): string;
 }
 
-/** `frame` read as one that names sources; undefined for any other. */
+/** The citations of a frame, none for no value. Throws for anything but a list: its sources can't be checked. */
+function listOf(value: unknown): unknown[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new TypeError('Citations are not a list');
+  return value as unknown[];
+}
+
+/** A frame that can't be read or made is left out; its error's message may quote it, so only the kind is logged. */
+function logLeftOut(error: unknown): void {
+  logger.warn('Left out a frame whose sources could not be checked', {
+    errorType: error instanceof Error ? error.name : typeof error,
+  });
+}
+
+/** `frame` read as one that names sources; undefined for any other. Throws when it names some and can't be read. */
 function citing(frame: string): CitingFrame | undefined {
   const [head = '', ...rest] = frame.split('\ndata: ');
   const type = head.replace('event: ', '');
   const isDelta = type === 'STATE_DELTA' && frame.includes('"/citations"');
-  const isLast = type === 'STATE_SNAPSHOT' && frame.includes('"final":true');
-  if (!isDelta && !isLast) return undefined;
+  if (!isDelta && type !== 'STATE_SNAPSHOT') return undefined;
   // The relay wrote it: one line of JSON.
   const body = JSON.parse(rest.join('\ndata: ')) as Json;
   const written = (next: Json): string =>
@@ -39,9 +55,7 @@ function citing(frame: string): CitingFrame | undefined {
   if (isDelta) {
     const ops = body.delta as Json[];
     const lists = ops.flatMap((op) =>
-      op.path === '/citations' && Array.isArray(op.value)
-        ? (op.value as unknown[])
-        : [],
+      op.path === '/citations' ? listOf(op.value) : [],
     );
     return {
       citations: lists,
@@ -59,11 +73,8 @@ function citing(frame: string): CitingFrame | undefined {
   }
   const { snapshot } = body;
   if (!isPlain(snapshot) || snapshot.final !== true) return undefined;
-  const citations = Array.isArray(snapshot.citations)
-    ? (snapshot.citations as unknown[])
-    : [];
   return {
-    citations,
+    citations: listOf(snapshot.citations),
     last: true,
     text: (records, confirmed) => {
       const { parts: _parts, ...bare } = snapshot;
@@ -83,7 +94,8 @@ function citing(frame: string): CitingFrame | undefined {
 
 /**
  * Writes a turn's relayed frames to its asker, in order, with no source in them their chat would not count as open to
- * them now (`LiveSources`). A frame that has to wait for the check holds back those after it, never for long.
+ * them now (`LiveSources`). A frame that has to wait for the check holds back those after it, never for long; one that
+ * can't be made is left out, and those after it still go.
  */
 export class CheckedRelay {
   private waiting = 0;
@@ -111,33 +123,37 @@ export class CheckedRelay {
     }
     let plain = '';
     for (const frame of frames.split(/(?<=\n\n)/)) {
-      const cited = citing(frame);
-      if (cited === undefined) {
-        plain += frame;
-        continue;
+      try {
+        const cited = citing(frame);
+        if (cited === undefined) {
+          plain += frame;
+          continue;
+        }
+        this.pass(plain);
+        plain = '';
+        const read = cited.last ? parseSourcesRead(said.read) : undefined;
+        const named = [
+          ...cited.citations,
+          ...(read?.recordIds ?? []).map((recordId) => ({
+            metadata: { recordId },
+          })),
+        ];
+        if (said.asAgent || read?.asAgent === true) sources.readAsAgent(named);
+        const check = sources.refresh(
+          named,
+          cited.last ? { afresh: true, waitMs: LAST_WAIT_MS } : {},
+        );
+        this.put(
+          () =>
+            cited.text(
+              this.records,
+              read?.complete === true && sources.confirmed(),
+            ),
+          check,
+        );
+      } catch (error: unknown) {
+        logLeftOut(error);
       }
-      this.pass(plain);
-      plain = '';
-      const read = cited.last ? parseSourcesRead(said.read) : undefined;
-      const named = [
-        ...cited.citations,
-        ...(read?.recordIds ?? []).map((recordId) => ({
-          metadata: { recordId },
-        })),
-      ];
-      if (said.asAgent || read?.asAgent === true) sources.readAsAgent(named);
-      const check = sources.refresh(
-        named,
-        cited.last ? { afresh: true, waitMs: LAST_WAIT_MS } : {},
-      );
-      this.put(
-        () =>
-          cited.text(
-            this.records,
-            read?.complete === true && sources.confirmed(),
-          ),
-        check,
-      );
     }
     this.pass(plain);
   }
@@ -171,15 +187,30 @@ export class CheckedRelay {
 
   private put(text: () => string, check?: Promise<void>): void {
     if (this.waiting === 0 && check === undefined) {
-      this.write(text());
+      this.out(text);
       return;
     }
     this.waiting += 1;
+    // It never rejects: the end of the stream waits for it.
     this.tail = this.tail
       .then(() => check)
-      .then(() => {
-        this.waiting -= 1;
-        this.write(text());
-      });
+      .then(
+        () => {
+          this.waiting -= 1;
+          this.out(text);
+        },
+        (error: unknown) => {
+          this.waiting -= 1;
+          logLeftOut(error);
+        },
+      );
+  }
+
+  private out(text: () => string): void {
+    try {
+      this.write(text());
+    } catch (error: unknown) {
+      logLeftOut(error);
+    }
   }
 }
