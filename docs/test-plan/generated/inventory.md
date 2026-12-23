@@ -4640,6 +4640,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/lib/api/__tests__/error-toast-reference.test.ts` unit
 - `frontend/lib/api/__tests__/frontend-public-url.test.ts` unit
 - `frontend/lib/api/__tests__/refreshed-token-read.test.ts` unit
+- `frontend/lib/api/__tests__/refused-search.test.ts` unit
 - `frontend/lib/api/__tests__/session-cache.test.ts` unit
 - `frontend/lib/api/__tests__/session-check-retry.test.ts` unit
 - `frontend/lib/api/__tests__/session-end.test.ts` unit
@@ -4656,6 +4657,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/lib/api/__tests__/user-facing-message.test.ts` unit
 - `frontend/lib/auth/__tests__/desktop-oauth.test.ts` unit
 - `frontend/lib/auth/__tests__/edition-refresh-credential.test.ts` unit
+- `frontend/lib/auth/__tests__/post-sign-in-return.test.ts` unit
 - `frontend/lib/auth/__tests__/session-restore.test.ts` unit
 - `frontend/lib/auth/__tests__/session-rotation.test.ts` unit
 - `frontend/lib/commands/__tests__/render.test.ts` unit
@@ -4994,6 +4996,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/workspace/components/__tests__/owner-handover.test.ts` unit
 - `frontend/app/(main)/workspace/components/__tests__/responsive-table-parts.test.tsx` unit
 - `frontend/app/(main)/workspace/components/__tests__/searchable-checkbox-dropdown-escape.test.tsx` unit
+- `frontend/app/(main)/workspace/components/__tests__/searchable-checkbox-dropdown-keyboard.test.tsx` unit
 - `frontend/app/(main)/workspace/components/__tests__/settings-page-container.test.tsx` unit
 - `frontend/app/(main)/workspace/components/__tests__/settings-save-bar.test.tsx` unit
 - `frontend/app/(main)/workspace/components/__tests__/status-badge.test.tsx` unit

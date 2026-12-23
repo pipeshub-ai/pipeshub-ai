@@ -23051,6 +23051,11 @@
      "markers": []
     },
     {
+     "path": "frontend/lib/api/__tests__/refused-search.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/lib/api/__tests__/session-cache.test.ts",
      "level": "unit",
      "markers": []
@@ -23127,6 +23132,11 @@
     },
     {
      "path": "frontend/lib/auth/__tests__/edition-refresh-credential.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/lib/auth/__tests__/post-sign-in-return.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -24814,6 +24824,11 @@
     },
     {
      "path": "frontend/app/(main)/workspace/components/__tests__/searchable-checkbox-dropdown-escape.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/workspace/components/__tests__/searchable-checkbox-dropdown-keyboard.test.tsx",
      "level": "unit",
      "markers": []
     },
