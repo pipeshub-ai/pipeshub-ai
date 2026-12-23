@@ -17,11 +17,19 @@ from tests.support.agent_routes import (
     make_client,
     user_key,
 )
+from tests.support.edition_defaults import (
+    NEW_SERVICE_AGENT,
+    REMOVED_SERVICE_ACCOUNT_ANSWER,
+    add_service_agent_accounts,
+    service_agent_caller,  # noqa: F401 - a fixture, used by name
+)
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
 
-SERVICE_AGENT = [{}, {"isServiceAccount": True}]
+pytestmark = pytest.mark.usefixtures("service_agent_caller")
+
+SERVICE_AGENT = [{}, NEW_SERVICE_AGENT]
 # What the service agent rule says of a collection somebody else owns, and of an id it does not find.
 TELLS_THEM_APART = ("someone else owns", "were not found in your organization")
 
@@ -29,6 +37,7 @@ TELLS_THEM_APART = ("someone else owns", "were not found in your organization")
 @pytest.fixture
 def graph() -> InMemoryGraph:
     g = InMemoryGraph()
+    add_service_agent_accounts(g)
     for key, kind, scope, owner, limit in (
         ("kb-bob", "KB", "personal", "u-bob", None),
         ("drive-bob", "DRIVE", "personal", "u-bob", None),
@@ -98,7 +107,7 @@ def test_update_answers_a_source_the_caller_cannot_open_as_a_missing_one(client,
     assert not graph.calls_to("update_agent")
 
 
-@pytest.mark.parametrize(("agent", "fields"), [("private", {}), ("sa", {"isServiceAccount": True})], ids=["agent", "service agent"])
+@pytest.mark.parametrize(("agent", "fields"), [("private", {}), ("sa", NEW_SERVICE_AGENT)], ids=["agent", "service agent"])
 @pytest.mark.parametrize("key", ["records", "recordGroups"])
 def test_a_folder_or_record_the_caller_cannot_open_is_refused_as_a_missing_one(client, graph, key, agent, fields) -> None:
     graph.let_open("alice", "open-item")
@@ -197,7 +206,7 @@ def test_making_a_service_agent_answers_the_same_for_every_source_the_caller_can
     for source in CLOSED:
         graph.add_agent(f"plain-{source}", "alice", serviceAccountUserId="u-svc" if bound else None)
         _attach(graph, f"plain-{source}", source)
-        body: dict[str, Any] = {"isServiceAccount": True}
+        body: dict[str, Any] = dict(NEW_SERVICE_AGENT)
         if resent:
             body["knowledge"] = [{"connectorId": source}]
         response = client.put(f"/api/v1/agent/plain-{source}", headers=as_user("alice"), json=body)
@@ -236,7 +245,7 @@ def test_changing_the_binding_answers_the_same_for_every_source_the_caller_canno
     assert len(answers) == 1
     ((status, detail),) = answers
     assert status == 400
-    assert "what it searches as can't be changed" in detail
+    assert (REMOVED_SERVICE_ACCOUNT_ANSWER if account is None else "what it searches as can't be changed") in detail
     assert not graph.calls_to("update_agent")
 
 

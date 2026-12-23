@@ -322,3 +322,19 @@ def raw_llm_readers_extra() -> frozenset[str]:
     """Modules this build adds to ``RAW_LLM_READERS`` in ``tests/unit/harness/test_wp49_meter_all.py`` (paths under
     ``backend/python``): each reads the provider's model without handing it on. Here none."""
     return frozenset()
+
+
+# The fields that make a service agent, on create or on an agent that becomes one.
+NEW_SERVICE_AGENT: dict[str, object] = {"isServiceAccount": True}
+
+# What a save that takes a service agent's account away is told when the agent has a source its editor cannot open.
+REMOVED_SERVICE_ACCOUNT_ANSWER = "what it searches as can't be changed"
+
+
+@pytest.fixture
+def service_agent_caller() -> None:
+    """Who makes and changes service agents in the shared route tests: here any editor."""
+
+
+def add_service_agent_accounts(graph: object) -> None:
+    """The service accounts ``NEW_SERVICE_AGENT`` names, in the in-memory graph of the agent route tests. Here it names none."""
