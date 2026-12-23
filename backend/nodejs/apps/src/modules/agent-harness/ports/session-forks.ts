@@ -17,6 +17,8 @@ export class ForkAlreadyCommittedError extends Error {
 /** The source conversation as a fork reads it, before anyone's role is decided. */
 export interface ForkSource {
   participants: SessionParticipants;
+  /** The chat was somebody else's before its owner's: the session's workspace is not theirs to copy. */
+  takenOver?: true;
   sessionType: 'chat' | 'agent';
   agentKey: string | null;
   title: string;

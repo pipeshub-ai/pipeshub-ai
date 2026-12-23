@@ -156,6 +156,7 @@ function mongoForkBackend(): MongoForkBackend {
         ...(isAgent ? { sessionType: 'agent', agentKey: conversation.agentKey } : { sessionType: 'chat' }),
         ...(conversation.durable === true ? { harnessVersion: 'durable-v1' } : {}),
         ...(conversation.memoryOff === true ? { memoryOn: false } : {}),
+        ...(conversation.handedOver !== undefined ? { metadata: { handedOver: conversation.handedOver } } : {}),
       });
       let seq = 0;
       for (const message of conversation.messages) {

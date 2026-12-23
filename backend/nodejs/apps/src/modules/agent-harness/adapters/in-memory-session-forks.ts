@@ -29,6 +29,8 @@ export interface InMemoryConversation {
   durable?: boolean;
   /** The person turned memory off for it; absent: on. */
   memoryOff?: true;
+  /** It was somebody else's before its owner's. */
+  takenOver?: true;
   deleted: boolean;
   messages: InMemoryMessage[];
 }
@@ -115,6 +117,9 @@ export class InMemorySessionForkStore implements SessionForkStore<InMemoryForkTx
     return Promise.resolve(
       structuredClone({
         participants: conversation.participants,
+        ...(conversation.takenOver === true
+          ? { takenOver: true as const }
+          : {}),
         sessionType: conversation.sessionType,
         agentKey: conversation.agentKey,
         title: conversation.title,

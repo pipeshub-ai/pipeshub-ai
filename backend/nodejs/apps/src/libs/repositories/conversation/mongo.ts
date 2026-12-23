@@ -43,12 +43,15 @@ import {
   putByOf,
   whoPutFiles,
   withoutHandOvers,
+  placesOfOthers,
   writerOf,
   type FileRow,
   type RowAuthorship,
 } from './chat-files';
 import { CHAT_SOURCE_KIND } from './citation-fields';
 import { appendChanges, inChangeUnit } from './change-rows/mongo';
+import { handedOverChats, notAnEarlierOwners } from './hand-overs/mongo';
+import { withTheirOwners } from './hand-overs/rows';
 import {
   audienceOf,
   changesOfRows,
@@ -553,6 +556,31 @@ const SUMMARY_FIELDS = {
 
 /** A message row as it leaves the repository, without what only the store reads. */
 const msgOf = (doc: unknown): MessageDto => rows.messageOf(doc);
+
+/** A row just read, as `asOfItsOwner` names it. */
+const named = async (
+  row: MessageDto,
+  orgId: string,
+  tx?: Tx | null,
+): Promise<MessageDto> =>
+  (
+    await withTheirOwners([row], orgId, { session: sessionOf(tx ?? undefined) })
+  )[0] ?? row;
+
+/** The label fields, and the sender beside them: with it a row of a chat that was handed over says whose it is. */
+const LABEL_READ_FIELDS = [...MESSAGE_LABEL_FIELDS, 'senderId'].join(' ');
+
+/** Rows read with `LABEL_READ_FIELDS`, as `asOfItsOwner` names them, without the sender. */
+const labelRows = async (
+  read: readonly object[],
+  orgId: string,
+): Promise<MessageLabelRow[]> =>
+  (
+    await withTheirOwners(
+      read.map((row) => toPlain<MessageLabelRow & { senderId?: string }>(row)),
+      orgId,
+    )
+  ).map(({ senderId: _senderId, ...row }) => row);
 
 const toRow = (dto: MessageDto): MessageRow => ({ dto });
 
@@ -1275,16 +1303,18 @@ export class MongoConversationRepository implements ConversationRepository {
       .lean()
       .exec();
     if (own.length === 0) return { ids: [], truncated: false };
+    const searched = own.slice(0, limit).map((row) => row._id);
     const rows = await ChatSessionMessage.aggregate<{
       _id: mongoose.Types.ObjectId;
     }>([
       {
         $match: {
           orgId: oid(orgId),
-          sessionId: { $in: own.slice(0, limit).map((row) => row._id) },
-          // A row with no author is the owner's: only the owner added turns before authorship was stored.
+          sessionId: { $in: searched },
+          // A row with no author is the owner's of its time (`notAnEarlierOwners`).
           authorUserId: { $in: [owner, null] },
           requestedBy: { $in: [owner, null] },
+          ...notAnEarlierOwners(owner, await handedOverChats(searched, orgId)),
           messageType: { $ne: 'tool_call' },
           content: { $regex: escapedSearch, $options: 'i' },
         },
@@ -2553,7 +2583,7 @@ export class MongoConversationRepository implements ConversationRepository {
           unit,
         );
       }
-      return replaced;
+      return replaced && named(replaced, orgId, unit);
     });
   }
 
@@ -2686,7 +2716,7 @@ export class MongoConversationRepository implements ConversationRepository {
         (changed) => (text.changed = changed),
       );
       if (updated && text.changed) await this.rewritten(orgId, updated, unit);
-      return updated;
+      return updated && named(updated, orgId, unit);
     });
   }
 
@@ -2731,7 +2761,8 @@ export class MongoConversationRepository implements ConversationRepository {
     feedback: unknown,
     tx?: Tx,
   ): Promise<MessageDto | null> {
-    return rows.putFeedback(messageId, orgId, feedback, tx);
+    const updated = await rows.putFeedback(messageId, orgId, feedback, tx);
+    return updated && named(updated, orgId, tx);
   }
 
   async listMessageLabels(
@@ -2749,13 +2780,10 @@ export class MongoConversationRepository implements ConversationRepository {
       _id: { $in: oids(ids) },
       orgId: oid(orgId),
     })
-      .select(MESSAGE_LABEL_FIELDS.join(' '))
+      .select(LABEL_READ_FIELDS)
       .lean()
       .exec();
-    for (const row of rows) {
-      const plain = toPlain<MessageLabelRow>(row);
-      out.set(plain._id, plain);
-    }
+    for (const row of await labelRows(rows, orgId)) out.set(row._id, row);
     return out;
   }
 
@@ -2914,10 +2942,10 @@ export class MongoConversationRepository implements ConversationRepository {
         ],
       }),
     )
-      .select(MESSAGE_LABEL_FIELDS.join(' '))
+      .select(LABEL_READ_FIELDS)
       .lean()
       .exec();
-    return rows.map((row) => toPlain<MessageLabelRow>(row));
+    return labelRows(rows, orgId);
   }
 
   async findOpeningMessage(
@@ -2964,7 +2992,7 @@ export class MongoConversationRepository implements ConversationRepository {
       null,
       opts(tx),
     );
-    return doc ? msgOf(doc) : null;
+    return doc ? named(msgOf(doc), orgId, tx) : null;
   }
 
   /** `limit <= 0` is an empty page: Mongo's own `.limit(0)` means no limit. */
@@ -2977,6 +3005,7 @@ export class MongoConversationRepository implements ConversationRepository {
       withCitations?: boolean;
       order?: 'asc' | 'desc';
       withLabels?: boolean;
+      withSenders?: boolean;
       afterSeq?: number;
       maxSeq?: number;
       messageTypes?: readonly string[];
@@ -2991,6 +3020,7 @@ export class MongoConversationRepository implements ConversationRepository {
       withCitations = false,
       order = 'asc',
       withLabels = false,
+      withSenders = false,
       afterSeq,
       maxSeq,
       rowFilter = {},
@@ -3028,7 +3058,12 @@ export class MongoConversationRepository implements ConversationRepository {
     const session = sessionOf(tx);
     if (session) query = query.session(session);
     const rows = await query.lean().exec();
-    return rows.map((row) => toRow(msgOf(row)));
+    return (
+      await withTheirOwners(rows.map(msgOf), orgId, {
+        session,
+        withSender: withSenders,
+      })
+    ).map(toRow);
   }
 
   async listMessagesOfSessions(
@@ -3049,8 +3084,8 @@ export class MongoConversationRepository implements ConversationRepository {
         select: '-__v',
       });
     }
-    for (const row of await query.lean().exec()) {
-      const dto = msgOf(row);
+    const rows = await query.lean().exec();
+    for (const dto of await withTheirOwners(rows.map(msgOf), q.orgId)) {
       const bucket = out.get(dto.sessionId) ?? [];
       bucket.push(toRow(dto));
       out.set(dto.sessionId, bucket);
@@ -3073,13 +3108,19 @@ export class MongoConversationRepository implements ConversationRepository {
         ...NOT_REMOVED,
         content: { $regex: '::artifact\\[' },
       },
-      { content: 1, senderId: 1 },
+      { content: 1, senderId: 1, seq: 1 },
     )
       .sort({ seq: 1 })
       .lean();
+    const chat = (await handedOverChats([sessionId], orgId)).get(sessionId);
+    const others = chat === undefined ? [] : placesOfOthers(chat);
     // The owner's own turns only, checked here: a `senderId` key in the query would replace one the row filter holds.
     return rows
-      .filter((row) => (row as { senderId?: unknown }).senderId == null)
+      .filter(
+        (row) =>
+          (row as { senderId?: unknown }).senderId == null &&
+          !others.some((p) => row.seq > p.after && row.seq <= p.upTo),
+      )
       .map((row) => {
         const { content } = row as { content?: unknown };
         return typeof content === 'string' ? content : '';

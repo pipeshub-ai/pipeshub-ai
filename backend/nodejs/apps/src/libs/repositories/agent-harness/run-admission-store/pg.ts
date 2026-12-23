@@ -869,6 +869,7 @@ export class PgRunAdmissionStore
     const context = {
       ownerId: binding.ownerId,
       shared: binding.shared,
+      ...(binding.takenOver === true ? { takenOver: true } : {}),
       actors,
     };
     if (runAudience(command.actorId, role, context, []) === null) return null;

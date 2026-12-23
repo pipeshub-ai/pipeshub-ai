@@ -58,6 +58,7 @@ import {
 } from '../../../libs/context/request-context';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
+import { writerOf } from '../../../libs/repositories/conversation/chat-files';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
   cardStubsOf,
@@ -808,11 +809,12 @@ export interface ViewerMessage {
   referenceData?: Array<RefEntry | null>;
   appliedFilters?: object;
 }
-/** Whose turn a message is: its sender's, or the conversation's owner's when it names none. */
+/** Whose turn a message is: whoever it names (`writerOf`), or the conversation's owner's when it names none. */
 export const messageActor = (message: unknown, owner: string): string => {
   // An ObjectId as Mongo stores it, or its hex string.
-  const sender = (message as ViewerMessage | null)?.senderId;
-  return sender === undefined || sender === null ? owner : sender.toString();
+  return message === null || typeof message !== 'object'
+    ? owner
+    : (writerOf(message) ?? owner);
 };
 export interface ViewerSearch {
   userId?: unknown;

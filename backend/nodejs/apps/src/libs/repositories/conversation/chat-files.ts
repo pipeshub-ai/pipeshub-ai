@@ -27,14 +27,14 @@ export interface FileChat {
   handedOver: unknown;
 }
 
+/** What tells whose a chat was at each of its rows. */
+export type HandedChat = Pick<FileChat, 'ownerId' | 'handedOver'>;
+
 const handOversOf = (stored: unknown): HandOver[] =>
   Array.isArray(stored) ? (stored as HandOver[]) : [];
 
 /** Whose chat it was when its row `seq` was written. */
-const ownerAt = (
-  chat: Pick<FileChat, 'ownerId' | 'handedOver'>,
-  seq: number,
-): string =>
+const ownerAt = (chat: HandedChat, seq: number): string =>
   handOversOf(chat.handedOver).find((h) => seq <= h.seq)?.from ?? chat.ownerId;
 
 /** The earlier owners of sessions read with their hand-overs taken out: beside the session, so no answer carries them. */
@@ -52,10 +52,10 @@ export function keepEarlierOwners<T extends object>(from: object, to: T): T {
 }
 
 /**
- * A session's metadata without its hand-overs, which name earlier owners: only `chatsHolding` and `earlierOwnersOf`
- * read them.
+ * A session's metadata without its hand-overs, which name earlier owners: only `chatsHolding`, `asOfItsOwner` and
+ * `earlierOwnersOf` read them.
  */
-export function withoutHandOvers<T extends object>(session: T): T {
+export function stripHandOvers<T extends object>(session: T): T {
   const { metadata, ...rest } = session as T & { metadata?: unknown };
   const entries =
     metadata instanceof Map
@@ -77,6 +77,63 @@ export function withoutHandOvers<T extends object>(session: T): T {
   return shown as T;
 }
 
+/**
+ * Why runs failed, as a chat that was handed over keeps it for its owner: the errors of their own runs, and the reason
+ * while the newest error is theirs. Any other error stays on its message.
+ */
+export function ownersFailures<E extends object, R>(
+  ownerId: unknown,
+  errors: readonly E[],
+  failReason: R,
+): { errors: E[]; failReason: R | undefined } {
+  const theirs = (entry: E | undefined): boolean => {
+    const by = (entry as { requestedBy?: unknown } | undefined)?.requestedBy;
+    return by != null && ownerId != null && idText(by) === idText(ownerId);
+  };
+  return {
+    errors: errors.filter(theirs),
+    failReason: theirs(errors.at(-1)) ? failReason : undefined,
+  };
+}
+
+/** `stripHandOvers`, and of a chat that was handed over only its owner's own failures (`ownersFailures`). */
+export function withoutHandOvers<T extends object>(session: T): T {
+  const shown = stripHandOvers(session);
+  if (shown === session) return session;
+  const { conversationErrors, failReason, ...rest } = shown as T & {
+    userId?: unknown;
+    initiator?: unknown;
+    conversationErrors?: object[];
+    failReason?: unknown;
+  };
+  const kept = ownersFailures(
+    // A hand-over changes both; a read may leave out the first.
+    rest.userId ?? rest.initiator,
+    conversationErrors ?? [],
+    failReason,
+  );
+  return keepEarlierOwners(shown, {
+    ...rest,
+    ...(conversationErrors !== undefined && {
+      conversationErrors: kept.errors,
+    }),
+    ...(kept.failReason !== undefined && { failReason: kept.failReason }),
+  } as unknown as T);
+}
+
+/** Whether a chat just read was ever anyone else's than `ownerId`'s: some of its turns may be theirs. */
+export const wasEverAnothers = (session: object, ownerId: string): boolean =>
+  earlierOwnersOf(session).some((owner) => owner !== ownerId);
+
+/** Whether a chat just read was somebody else's before it was `ownerId`'s: what it kept from then is not `ownerId`'s. */
+export const wasFirstAnothers = (session: object, ownerId: string): boolean => {
+  const [first] = earlierOwnersOf(session);
+  return first !== undefined && first !== ownerId;
+};
+
+const idText = (id: unknown): string =>
+  (id as { toString(): string }).toString();
+
 /** What a row says of who wrote it; ids as either store reads them. */
 export interface RowAuthorship {
   senderId?: unknown;
@@ -92,10 +149,53 @@ export function writerOf(row: RowAuthorship): string | null {
     row.senderId ??
     row.authorUserId ??
     (row.copied === true ? null : row.requestedBy);
-  return id === undefined || id === null
-    ? null
-    : (id as { toString(): string }).toString();
+  return id === undefined || id === null ? null : idText(id);
 }
+
+/**
+ * `row` of a chat that was handed over, naming who wrote it as the readers of a row ask for it (`requestedBy`, and
+ * `authorUserId` of a question or note): a row that names no one is the one's whose chat it was when it was written.
+ * What is stored stays as it is. A row of the present owner stays as it is too, and so does every row of a chat that
+ * was never handed over. `withSender`: such a row also names its writer as its sender, as a turn's history reads it.
+ */
+export function asOfItsOwner<T extends object>(
+  row: T,
+  chat: HandedChat | undefined,
+  withSender = false,
+): T {
+  const { seq, messageType, ...by } = row as RowAuthorship & {
+    seq?: unknown;
+    messageType?: unknown;
+  };
+  if (
+    chat === undefined ||
+    typeof seq !== 'number' ||
+    handOversOf(chat.handedOver).length === 0
+  )
+    return row;
+  const writer = writerOf(by) ?? ownerAt(chat, seq);
+  if (writer === chat.ownerId) return row;
+  const written = messageType === 'user_query' || messageType === 'note';
+  return {
+    ...row,
+    ...(by.authorUserId == null &&
+      by.requestedBy == null && {
+        requestedBy: writer,
+        ...(written && { authorUserId: writer }),
+      }),
+    ...(withSender && by.senderId == null && { senderId: writer }),
+  };
+}
+
+/** Each stretch of a chat's rows, after `after` up to `upTo`, that was written while it was not its present owner's. */
+export const placesOfOthers = (
+  chat: HandedChat,
+): Array<{ after: number; upTo: number }> =>
+  handOversOf(chat.handedOver).flatMap((h, i, all) =>
+    h.from === chat.ownerId
+      ? []
+      : [{ after: all[i - 1]?.seq ?? -1, upTo: h.seq }],
+  );
 
 /** Stored entries of `filesPutBy`; anything else says nothing. */
 export const putByOf = (stored: unknown): FilePutBy[] =>
@@ -113,7 +213,7 @@ export function whoPutFiles(
     attachments?: unknown;
     filesPutBy?: unknown;
   },
-  chat: Pick<FileChat, 'ownerId' | 'handedOver'>,
+  chat: HandedChat,
 ): FilePutBy[] {
   const noted = new Map(
     putByOf(question.filesPutBy).map((f) => [f.recordId, f.userId]),

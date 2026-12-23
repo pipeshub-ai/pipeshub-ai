@@ -1607,6 +1607,11 @@ export interface ConversationRepository {
       order?: 'asc' | 'desc';
       /** A durable answer's label (P2.5a), never read unless asked for: it names sources a reader may not see. */
       withLabels?: boolean;
+      /**
+       * In a chat that was handed over, a row someone else than its owner wrote names them as its sender too: a turn's
+       * history is read so.
+       */
+      withSenders?: boolean;
       /** Only messages after this seq (a keyset page); with `skip` it counts from there. */
       afterSeq?: number;
       maxSeq?: number;

@@ -14,6 +14,7 @@ import {
   searchHistory,
 } from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
+import * as handOvers from '../../../../src/libs/repositories/conversation/hand-overs/mongo'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import EnterpriseSemanticSearch from '../../../../src/modules/enterprise_search/schema/search.schema'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
@@ -186,7 +187,7 @@ const res = (): any => {
 /** Stubs the access route: it names `readable` as readable; `null` makes it fail. Returns the verdict calls seen (the
  * provenance pass after them, `include: ['provenance']`, asks readable records again and decides nothing). */
 const askedUrls: string[] = []
-const stubAccess = (readable: string[] | null, unmatched: string[] = []) => {
+const stubAccess = (readable: string[] | null, unmatched: string[] = [], deleted: string[] = []) => {
   askedUrls.length = 0
   const asked: string[][] = []
   sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
@@ -195,7 +196,7 @@ const stubAccess = (readable: string[] | null, unmatched: string[] = []) => {
       if (body.include === undefined) asked.push(body.recordIds ?? [])
       askedUrls.push(...(body.webUrls ?? []))
       if (readable === null) throw new Error('access service down')
-      return { statusCode: 200, data: { accessible: readable.filter((r) => !r.startsWith('http')), accessibleUrls: readable.filter((r) => r.startsWith('http')), unmatchedUrls: unmatched }, msg: '' } as any
+      return { statusCode: 200, data: { accessible: readable.filter((r) => !r.startsWith('http')), accessibleUrls: readable.filter((r) => r.startsWith('http')), unmatchedUrls: unmatched, deleted }, msg: '' } as any
     }
     return { statusCode: 200, data: {}, msg: '' } as any // the unrelated permission sync
   })
@@ -1656,6 +1657,105 @@ describe("the owner reads a collaborator's turn the chat's own turn code wrote a
 
     expect(reply.content).to.contain('the key is')
     expect(reply.content).to.not.contain(secret)
+  })
+})
+
+describe("in a chat that was handed over, a turn that names no one is its owner's of that time", () => {
+  afterEach(() => sinon.restore())
+  const EARLIER = '888888888888888888888888'
+  const handed = (...from: string[]) =>
+    sinon.stub(handOvers, 'handedOverChats').resolves(new Map([[SESSION, { ownerId: OWNER, handedOver: from.map((by, i) => ({ from: by, seq: 2 * (i + 1) })) }]]))
+  const steps = (text: string) => [
+    { type: 'tool_call', toolCallId: 'c1', toolName: 'search', status: 'completed', resultPreview: SECRET, resultSummary: SECRET },
+    { type: 'text', content: text, isFinal: true },
+  ]
+  const at = (seq: number) => ({ _id: String(seq).repeat(24), sessionId: SESSION, orgId: ORG, seq })
+  /** Two turns, neither naming anyone: the first from before the hand-over, the second the present owner's. */
+  const rows = (over: Record<string, unknown> = {}, named: Record<string, unknown> = {}) => [
+    { ...at(1), messageType: 'user_query', content: 'asked before', ...(named.requestedBy ? { authorUserId: named.requestedBy } : {}) },
+    { ...at(2), messageType: 'bot_response', content: 'answered before', parts: steps('answered before'), ...over, ...named },
+    { ...at(3), messageType: 'user_query', content: 'asked since' },
+    { ...at(4), messageType: 'bot_response', content: 'answered since', parts: steps('answered since') },
+  ]
+  const read = async (messages: unknown[], readable: string[], deleted: string[] = []) => {
+    stubAccess(readable, [], deleted)
+    stubConversation(messages, [])
+    const r = res()
+    const next = sinon.stub()
+    await getChat()(req(OWNER, { params: { conversationId: SESSION } }), r, next)
+    sinon.assert.notCalled(next)
+    return r.json.firstCall.args[0].conversation.messages as any[]
+  }
+  const cites = { citations: [{ citationId: citation(CIT_NO, 'rec-no', SECRET) }] }
+
+  for (const [form, named] of [['names no one', {}], ['names who asked', { requestedBy: EARLIER }]] as const) {
+    it(`an earlier owner's answer from a record the owner can't open is closed; it ${form}`, async () => {
+      handed(EARLIER)
+      const [question, answered] = await read(rows(cites, named), ['rec-ok'])
+      expect(question.content).to.equal('asked before')
+      expect(answered.answerHidden.redacted).to.equal(true)
+      expect(JSON.stringify([question, answered])).to.not.contain(SECRET)
+      expect(JSON.stringify(answered)).to.not.contain('answered before')
+    })
+    it(`from one the owner can open it is shown, without its steps; it ${form}`, async () => {
+      handed(EARLIER)
+      const [, answered] = await read(rows(cites, named), ['rec-no'])
+      expect(answered.answerHidden).to.equal(undefined)
+      expect(answered.content).to.equal('answered before')
+      expect(JSON.stringify(answered.parts)).to.not.contain(SECRET)
+    })
+  }
+
+  for (const [form, named] of [['names no one', {}], ['names who asked', { requestedBy: EARLIER }]] as const) {
+    it(`an earlier owner's answer is judged by every record it rests on, cited or not; it ${form}`, async () => {
+      handed(EARLIER)
+      const uncited = rows({ sourcesRead: { recordIds: ['rec-no'], complete: true } }, named)
+      const [, closed] = await read(uncited, ['rec-ok'])
+      expect(closed.answerHidden.redacted).to.equal(true)
+      expect(JSON.stringify(closed)).to.not.contain('answered before')
+      sinon.restore()
+      handed(EARLIER)
+      expect((await read(uncited, ['rec-no']))[1].content).to.equal('answered before')
+    })
+    it(`a deleted source, cited or picked for the question, counts for it as a closed one does; it ${form}`, async () => {
+      const picked = rows({}, named)
+      Object.assign(picked[0]!, { appliedFilters: { apps: [], kb: [{ id: 'rec-no', name: 'Plan' }] } })
+      for (const stored of [rows(cites, named), picked]) {
+        sinon.restore()
+        handed(EARLIER)
+        const answered = (await read(stored, ['rec-ok'], ['rec-no']))[1]
+        expect(answered.answerHidden.redacted).to.equal(true)
+        expect(JSON.stringify(answered)).to.not.contain('answered before')
+      }
+    })
+  }
+
+  it('what a tool returned to an earlier owner stays out', async () => {
+    handed(EARLIER)
+    const [, answered] = await read(rows(), [])
+    expect(JSON.stringify(answered)).to.not.contain(SECRET)
+  })
+
+  it("the owner's own later answers keep their text and steps", async () => {
+    handed(EARLIER)
+    const messages = await read(rows(cites), [])
+    expect(messages[3].content).to.equal('answered since')
+    expect(messages[3].answerHidden).to.equal(undefined)
+    expect(JSON.stringify(messages[3].parts)).to.contain(SECRET)
+  })
+
+  it('no reply tells whose chat it was', async () => {
+    handed(EARLIER)
+    expect(JSON.stringify(await read(rows(cites), ['rec-no']))).to.not.contain(EARLIER)
+  })
+
+  it('back with its first owner, the chat reads as one that was never handed over', async () => {
+    const never = await read(rows(cites), ['rec-ok'])
+    sinon.restore()
+    sinon.stub(handOvers, 'handedOverChats').resolves(
+      new Map([[SESSION, { ownerId: OWNER, handedOver: [{ from: OWNER, seq: 4 }, { from: EARLIER, seq: 4 }] }]]),
+    )
+    expect(await read(rows(cites), ['rec-ok'])).to.deep.equal(never)
   })
 })
 

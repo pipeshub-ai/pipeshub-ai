@@ -447,6 +447,18 @@ export const principalWorkspaceId = (principal: WorkspacePrincipal): string =>
     : sessionWorkspaceId(principal.sessionId);
 
 /**
+ * The workspace a chat's owner sees in it: the session's, or their own beside it where the chat was somebody else's first
+ * (`own`: the owner), which is the one their runs write (`runAudience`).
+ */
+export const ownersWorkspaceId = (scope: {
+  sessionId: string;
+  own?: string;
+}): string =>
+  scope.own === undefined
+    ? sessionWorkspaceId(scope.sessionId)
+    : ownWorkspaceId({ sessionId: scope.sessionId, actorId: scope.own });
+
+/**
  * Whether the workspace is the principal's own or one under it, such as a
  * fork (Python: `workspace_of_principal`). A person's own workspace beside the
  * session's is theirs whatever their role; the owner's tree is also the

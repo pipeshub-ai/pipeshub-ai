@@ -57,6 +57,17 @@ describe('SS2 AU-1: a run audience', () => {
     expect(runAudience('alice', 'owner', { ...context, actors: ['alice', 'bob'] }, [])?.sessionRole).to.equal('owner');
   });
 
+  it("in a chat that was somebody else's first, its owner's runs are told apart and work beside it, as a collaborator's", () => {
+    expect(runAudience('alice', 'owner', { ...context, shared: true, takenOver: true }, ['r1'])).to.deep.equal({
+      sessionRole: 'collaborator',
+      ownerRef: 'p_alice',
+      ownRuns: ['r1'],
+    });
+    const bobs = { role: 'user_query', content: 'bob asked', sender: 'p_bob' };
+    const own = { role: 'user_query', content: 'alice asked' };
+    expect(projectHistoryTurns([bobs, own], 'p_alice', 'p_alice')).to.deep.equal([STUBS[0], own]);
+  });
+
   it(`lists at most the newest ${String(MAX_OWN_RUNS)} own runs; an older one reads as someone else's`, () => {
     const runs = Array.from({ length: MAX_OWN_RUNS + 5 }, (_, i) => `r${String(i).padStart(5, '0')}`);
     const audience = runAudience('bob', 'collaborator', context, runs)!;

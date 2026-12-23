@@ -35,14 +35,19 @@ export interface SessionContext {
   ownerId: string;
   /** Shared with at least one participant now. */
   shared: boolean;
+  /**
+   * The chat was somebody else's before it was `ownerId`'s, so the session's workspace and earlier turns are not theirs:
+   * its owner's runs are told apart from those, and work beside them, as a collaborator's do.
+   */
+  takenOver?: boolean;
   /** Everyone a run was admitted for in this session so far. */
   actors: readonly string[];
 }
 
 /**
  * The audience of a run `actorId` sends as `role`, or null when the run is in
- * a personal context (owner, never shared, nobody else ever ran there): such a
- * run sees its whole session, as before SS2. `ownRunIds` oldest first;
+ * a personal context (its owner from the start, never shared, nobody else ever
+ * ran there): such a run sees its whole session, as before SS2. `ownRunIds` oldest first;
  * `visibleRunIds` the foreign runs whose label passed (own ones are dropped).
  */
 export function runAudience(
@@ -55,6 +60,7 @@ export function runAudience(
   const shared =
     role === 'collaborator' ||
     context.shared ||
+    context.takenOver === true ||
     context.actors.some((actor) => actor !== actorId);
   if (!shared) return null;
   const ownRuns = [...new Set(ownRunIds.slice(-MAX_OWN_RUNS))].sort();
@@ -64,7 +70,7 @@ export function runAudience(
     .sort()
     .slice(0, MAX_VISIBLE_RUNS);
   return {
-    sessionRole: role,
+    sessionRole: context.takenOver === true ? 'collaborator' : role,
     ownerRef: principalRefFor(context.ownerId),
     ownRuns,
     ...(visibleRuns.length > 0 ? { visibleRuns } : {}),

@@ -145,10 +145,12 @@ for (const bin of pgBins()) {
           seed: (conversation) =>
             inOrg(conversation.orgId, async () => {
               const { orgId, ownerId } = conversation;
+              const owners = conversation.handedOver ?? [];
+              const first = owners[0]?.from ?? ownerId;
               const session = await repo().createSession({
                 orgId,
-                userId: ownerId,
-                initiator: ownerId,
+                userId: first,
+                initiator: first,
                 title: conversation.title,
                 lastActivityAt: 1,
                 status: 'Complete',
@@ -166,7 +168,9 @@ for (const bin of pgBins()) {
                   sharedWith: conversation.shares.map(([userId, accessLevel]) => ({ userId, accessLevel })),
                 });
               }
-              for (const message of conversation.messages) {
+              for (const [i, message] of conversation.messages.entries()) {
+                const at = owners.findIndex((h) => h.seq === i);
+                if (at >= 0) await repo().transferOwners(orgId, [session._id], owners[at]!.from, owners[at + 1]?.from ?? ownerId);
                 const citations = message.citations?.length
                   ? await repo().createCitations(message.citations.map((data) => ({ ...data })) as never)
                   : [];

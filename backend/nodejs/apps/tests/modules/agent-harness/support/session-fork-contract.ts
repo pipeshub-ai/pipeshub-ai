@@ -140,6 +140,8 @@ export interface SeedConversation {
   durable?: boolean;
   /** The person turned memory off for this conversation. */
   memoryOff?: true;
+  /** Whose it was before `ownerId`: the chat was handed over at message `seq`. */
+  handedOver?: Array<{ from: string; seq: number }>;
   messages: SeedMessage[];
 }
 
@@ -542,6 +544,30 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
       const collaborator = await forkAs(world, s, s.bob);
       expect(collaborator.counts.files).to.equal(0);
       expect(await workspaceFiles(world.backend, s.orgId, collaborator.sessionId)).to.equal(null);
+    });
+
+    it("FK-6: a fork by the owner of a chat that was somebody else's first copies no workspace, and that person's turns are stubs", async () => {
+      const orgId = world.backend.newId(), first = world.backend.newId(), alice = world.backend.newId();
+      const sessionId = await world.backend.seed({
+        orgId,
+        ownerId: alice,
+        shares: [],
+        title: 'handed over',
+        handedOver: [{ from: first, seq: 2 }],
+        messages: [
+          { messageType: 'user_query', senderId: null, content: 'FIRST question' },
+          { messageType: 'bot_response', senderId: null, content: 'FIRST answer' },
+          { messageType: 'user_query', senderId: null, content: 'own question' },
+          { messageType: 'bot_response', senderId: null, content: 'own answer' },
+        ],
+      });
+      await seedWorkspace(world.backend, orgId, sessionId, [{ path: 'report.md', text: 'quarterly report' }]);
+      const outcome = await forkAs(world, { orgId, sessionId, alice, bob: first, carol: first }, alice);
+      expect(outcome.counts).to.deep.include({ files: 0, messages: 2, stubs: 2 });
+      expect(await workspaceFiles(world.backend, orgId, outcome.sessionId)).to.equal(null);
+      const copied = await world.backend.messages(outcome.sessionId);
+      expect(copied.map((m) => m.foreignTurn)).to.deep.equal([true, true, false, false]);
+      expect(JSON.stringify(copied)).to.not.include('FIRST');
     });
 
     it('FK-6: a source without a workspace gives the owner\'s fork none', async () => {

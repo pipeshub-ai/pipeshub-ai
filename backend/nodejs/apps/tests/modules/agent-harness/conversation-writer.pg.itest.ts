@@ -682,6 +682,25 @@ for (const bin of pgBins()) {
         });
         expect(await bind(owner, 'owner')).to.deep.include({ ownerId: owner });
 
+        // Handed over: its owner was not its first, so its workspace and earlier turns are told apart from theirs.
+        expect(
+          await conversations.transferOwners(org, [sessionId], owner, stranger),
+        ).to.equal(1);
+        expect(await bind(stranger, 'owner')).to.deep.include({
+          ownerId: stranger,
+          shared: true,
+          takenOver: true,
+        });
+        expect(
+          await sessions.findStreamAccess(scope(stranger)),
+        ).to.deep.include({ audience: 'owner', takenOver: true });
+        await conversations.transferOwners(org, [sessionId], stranger, owner);
+        expect(await bind(owner, 'owner')).to.not.have.property('takenOver');
+        expect(await sessions.findStreamAccess(scope(owner))).to.deep.equal({
+          audience: 'owner',
+          title: 'A question',
+        });
+
         // A legacy pin is never taken over; a deleted session binds nothing.
         const legacy = await newSession(org, owner);
         await transactAs(

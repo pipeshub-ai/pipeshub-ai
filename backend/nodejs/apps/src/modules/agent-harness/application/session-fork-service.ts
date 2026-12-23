@@ -196,7 +196,11 @@ export class SessionForkService<Tx> {
       )),
     ]);
     const refs = dedupe([...refsOf(own), ...refsOf(passed)]);
-    const files = await this.forkWorkspace(request, role, forkSessionId);
+    // A chat that was somebody else's first: its workspace holds that person's files.
+    const files =
+      source.takenOver === true
+        ? 0
+        : await this.forkWorkspace(request, role, forkSessionId);
 
     let citations = 0;
     let citationsHidden = 0;

@@ -22,6 +22,8 @@ export interface SessionExecutionBinding extends SessionExecutionScope {
  */
 export interface SessionStreamAccess {
   audience: 'owner' | 'shared';
+  /** The owner's alone: the chat was somebody else's first, so its session workspace is not theirs. */
+  takenOver?: true;
   /** The owner's alone: a member's view of the title may differ ("From now on"), and their app already has it. */
   title?: string;
 }
@@ -92,8 +94,10 @@ export interface SessionPlacement {
 /** The session a durable admission bound, as its transaction read it. */
 export interface SessionBinding {
   ownerId: string;
-  /** Shared with at least one participant. */
+  /** Shared with at least one participant, or handed over: some of its turns may be somebody else's. */
   shared: boolean;
+  /** It was somebody else's first (`SessionContext.takenOver`). */
+  takenOver?: true;
   /**
    * Read by people besides its owner as the turn starts: shared now, or open to its project (`readByOthers`). Its
    * run's model is then given the earlier turns' questions and answers' text only.

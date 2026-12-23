@@ -15,7 +15,13 @@ import {
   shapeAttachment,
   shapeHarnessFields,
 } from './pg-schema';
-import { withoutHandOvers } from './chat-files';
+import {
+  asOfItsOwner,
+  HANDED_OVER,
+  ownersFailures,
+  stripHandOvers,
+  type HandedChat,
+} from './chat-files';
 import { clean } from './stored-shapes';
 
 /** Also exported here, beside the row conversions, for callers that import it from this module. */
@@ -102,6 +108,8 @@ export interface MessageSqlRow {
   consent?: unknown;
   /** Only when the read asked for labels. */
   label?: unknown;
+  /** The row's chat, when it was handed over (`asOfItsOwner`). */
+  handed?: HandedChat | null;
 }
 
 export interface CitationSqlRow {
@@ -159,6 +167,10 @@ export function sessionDto(
   orgId: string,
   s: SessionShape,
 ): ChatSessionDto {
+  // Of a chat that was handed over, only its owner's own failures (`withoutHandOvers`).
+  const failures = r.metadata?.[HANDED_OVER]
+    ? ownersFailures(r.user_id, r.conversation_errors, r.fail_reason)
+    : { errors: r.conversation_errors, failReason: r.fail_reason };
   const o: Record<string, unknown> = {
     _id: r.id,
     orgId,
@@ -168,7 +180,7 @@ export function sessionDto(
     isDeleted: r.is_deleted,
     isArchived: r.is_archived,
     modelInfo: r.model_info,
-    conversationErrors: sessionErrors(r.conversation_errors, s.doc),
+    conversationErrors: sessionErrors(failures.errors, s.doc),
   };
   put(o, 'title', r.title);
   put(o, 'shareLink', r.share_link);
@@ -182,7 +194,7 @@ export function sessionDto(
   else if (r.nulls.includes('archived_by')) o.archivedBy = null;
   if (r.last_activity_at) o.lastActivityAt = r.last_activity_at.getTime();
   put(o, 'status', r.status);
-  put(o, 'failReason', r.fail_reason);
+  put(o, 'failReason', failures.failReason);
   if (r.metadata) o.metadata = s.doc ? asMap(r.metadata) : r.metadata;
   put(o, 'agentKey', r.agent_key);
   put(o, 'conversationSource', r.conversation_source);
@@ -201,7 +213,7 @@ export function sessionDto(
     o.sessionType = r.session_type;
     o.nextSeq = r.next_seq ?? 0;
   }
-  return withoutHandOvers(o) as unknown as ChatSessionDto;
+  return stripHandOvers(o) as unknown as ChatSessionDto;
 }
 
 /** The fields a new session is created with, as the document store would have stored them. */
@@ -297,6 +309,7 @@ export function messageDto(
   r: MessageSqlRow,
   orgId: string,
   citationDocs?: Map<string, CitationDto | undefined>,
+  withSender = false,
 ): MessageRow {
   const o: Record<string, unknown> = {
     _id: r.id,
@@ -341,7 +354,13 @@ export function messageDto(
   put(o, 'changeRev', r.change_rev);
   // An answer's share, as the document store returns it; whom it covers and who asked stay on the server.
   put(o, 'consent', r.consent);
-  return { dto: o as unknown as MessageDto };
+  return {
+    dto: asOfItsOwner(
+      o,
+      r.handed ?? undefined,
+      withSender,
+    ) as unknown as MessageDto,
+  };
 }
 
 export function citationDto(

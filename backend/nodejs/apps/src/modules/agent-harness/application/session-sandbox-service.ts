@@ -6,6 +6,7 @@ import type { DeploymentCapabilities } from '../domain/capabilities';
 import {
   ChatSessionRepository,
   SessionExecutionScope,
+  SessionStreamAccess,
 } from '../ports/chat-session-repository';
 import type { WorkspaceService } from './workspace-service';
 import {
@@ -92,9 +93,13 @@ export class SessionSandboxService {
   }
 
   async view(scope: SessionExecutionScope): Promise<SessionSandboxView> {
-    await this.owner(scope);
+    const { takenOver } = await this.owner(scope);
     const [head, codeRuns, kept, codingEngine] = await Promise.all([
-      this.options.workspaces.sessionFiles(scope),
+      this.options.workspaces.sessionFiles({
+        orgId: scope.orgId,
+        sessionId: scope.sessionId,
+        ...(takenOver === true ? { own: scope.actorId } : {}),
+      }),
       this.codeRuns(scope),
       this.kept(scope),
       this.options.codingEngines?.sessionChoice(scope.orgId, scope.sessionId) ??
@@ -168,8 +173,11 @@ export class SessionSandboxService {
     };
   }
 
-  private async owner(scope: SessionExecutionScope): Promise<void> {
+  private async owner(
+    scope: SessionExecutionScope,
+  ): Promise<SessionStreamAccess> {
     const access = await this.options.sessions.findStreamAccess(scope);
     if (access?.audience !== 'owner') throw new HarnessNotFoundError();
+    return access;
   }
 }

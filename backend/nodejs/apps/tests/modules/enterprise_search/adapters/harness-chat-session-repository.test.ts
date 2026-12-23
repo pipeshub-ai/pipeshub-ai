@@ -96,7 +96,7 @@ describe('HarnessChatSessionRepository', () => {
     });
     expect(options).to.deep.equal({ returnDocument: 'after', session: tx });
     expect(
-      select.calledWith('+sessionType +harnessVersion +nextSeq +harnessLedger userId isShared sharedWith projectVisibility rev'),
+      select.calledWith('+sessionType +harnessVersion +nextSeq +harnessLedger userId isShared sharedWith projectVisibility rev metadata'),
     ).to.equal(true);
   });
 
@@ -119,6 +119,28 @@ describe('HarnessChatSessionRepository', () => {
     expect(await bound({ projectId: 'p1', projectVisibility: 'private' })).to.equal(false);
     // Unshared, its share rows kept: nobody can read it.
     expect(await bound({ isShared: false, sharedWith: [{ userId: 'u2', accessLevel: 'read' }] })).to.equal(false);
+  });
+
+  it('a chat handed over: its owner was not its first, or got it back, and some of its turns may be somebody else\'s', async () => {
+    const scope = {
+      orgId: '507f1f77bcf86cd799439011',
+      actorId: '507f191e810c19729de860ea',
+      sessionId: '507f1f77bcf86cd799439012',
+    };
+    const read = async (from: string[]) => {
+      sinon.restore();
+      const session = { userId: scope.actorId, metadata: { handedOver: from.map((by, i) => ({ from: by, seq: i + 1 })) } };
+      const query = { select: sinon.stub().returns({ lean: sinon.stub().resolves(session) }) };
+      sinon.stub(ChatSession, 'findOneAndUpdate').returns(query as never);
+      sinon.stub(ChatSession, 'findOne').returns(query as never);
+      const repo = new HarnessChatSessionRepository();
+      const bound = await repo.bindDurableSession(scope, 1_000, { id: 'tx' } as never);
+      const access = await repo.findStreamAccess(scope);
+      return { shared: bound?.shared, takenOver: bound?.takenOver, seen: access?.takenOver };
+    };
+    expect(await read(['someone'])).to.deep.equal({ shared: true, takenOver: true, seen: true });
+    expect(await read([scope.actorId, 'someone'])).to.deep.equal({ shared: true, takenOver: undefined, seen: undefined });
+    expect(await read([])).to.deep.equal({ shared: false, takenOver: undefined, seen: undefined });
   });
 
   it('CA-5: binds a collaborator only through a write share of a shared session, in the transaction', async () => {
