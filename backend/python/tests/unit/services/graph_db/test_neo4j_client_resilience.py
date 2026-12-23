@@ -1009,3 +1009,55 @@ class TestAQueryInFlightDuringAFailedRebuild:
         else:
             assert isinstance(outcome, Neo4jUnavailableError), outcome
             assert TestAServerThatStaysDownIsATypedOutage._retried(outcome)
+
+
+class TestRepeatedFailedConnectsPause:
+    """A server that refuses at once was dialled, and logged, by every query of an outage."""
+
+    @staticmethod
+    def _dialling(built: list, *, up: list[bool]):  # noqa: ANN205
+        return patch(
+            "app.services.graph_db.neo4j.neo4j_client.AsyncGraphDatabase.driver",
+            side_effect=lambda *a, **kw: built.append(_driver([], reachable=up[0])) or built[-1],
+        )
+
+    async def test_queries_of_an_outage_fail_at_once_as_the_retryable_error_after_two_connects(self, ensure_db) -> None:
+        built: list = []
+        with self._dialling(built, up=[False]):
+            client = _client()
+            for _ in range(6):  # one after the other: none of them waited on another's connect
+                with pytest.raises(Neo4jUnavailableError):
+                    await client.execute_query("RETURN 1")
+
+        assert len(built) == 2
+
+    async def test_the_first_query_after_the_pause_connects_and_a_success_ends_the_run_of_failures(self, ensure_db) -> None:
+        built: list = []
+        up = [False]
+        with self._dialling(built, up=up):
+            client = _client(connect_cooldown=60)
+            assert [await client.connect(), await client.connect()] == [False, False]
+            up[0] = True
+            assert await client.connect() is False, "still inside the pause"
+            loop = asyncio.get_running_loop()
+            failed, at = client._connect_down[loop]
+            client._connect_down[loop] = (failed, at - 60)
+            assert await client.execute_query("RETURN 1") == [{"ok": True}]
+            assert len(built) == 3
+
+            up[0] = False
+            await client._close_driver_safely()
+            assert await client.connect() is False
+            up[0] = True
+            assert await client.connect() is True, "one failure after a success does not pause"
+
+    async def test_the_pause_is_the_failing_loops_own(self, ensure_db) -> None:
+        built: list = []
+        up = [False]
+        with self._dialling(built, up=up):
+            client = _client(connect_cooldown=60)
+            assert [await client.connect(), await client.connect()] == [False, False]
+            up[0] = True
+            assert await asyncio.to_thread(lambda: asyncio.run(client.connect())) is True
+
+        assert len(built) == 3
