@@ -1,16 +1,22 @@
 import { expect } from 'chai'
+import { setConversationRepository } from '../../../../../../src/libs/repositories/conversation'
 import {
+  readerView,
   resetVisibility,
-  visibleRows,
   type Reader,
   type ReaderRow,
   type ReaderSession,
   type VisibilityDeps,
 } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { VerdictStore } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/verdict-store'
+import { newReadable } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { labelContentHash } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 
-/** Where answers go by their labels, a record published to a reader counts for the answers that name them as asker. */
+/**
+ * Where answers go by their labels, a record published to a reader counts for the answers they asked for. No label hides
+ * an answer from its own asker (`visibleRows`): the per-record view decides it after, so these go through both, as a page
+ * does.
+ */
 
 const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa'
 const ROOM = 'bbbbbbbbbbbbbbbbbbbbbbbb'
@@ -19,21 +25,27 @@ const OTHER = 'c00000000000000000000002'
 const T0 = new Date('2026-10-01T10:00:00Z')
 const T1 = new Date('2026-10-02T10:00:00Z')
 const VER = '00000000000000000000000f'
+const TEXT = 'It says hello.'
+const question = { _id: '000000000000000000000009', sessionId: ROOM, orgId: ORG, seq: 1, messageType: 'user_query', content: 'q', requestedBy: ASKER, createdAt: T1 }
 const session: ReaderSession = { _id: ROOM, orgId: ORG, userId: ASKER, sharedWith: [{ userId: OTHER, accessLevel: 'write', addedAt: T0 }] }
 
 const answer = (over: Record<string, unknown> = {}): ReaderRow & Record<string, unknown> => {
-  const parts = [{ type: 'text', content: 'It says hello.' }]
+  const parts = [{ type: 'text', content: TEXT }]
   return {
     _id: '00000000000000000000000a',
     sessionId: ROOM,
     orgId: ORG,
+    seq: 2,
     messageType: 'bot_response',
     requestedBy: ASKER,
-    content: 'It says hello.',
+    content: TEXT,
+    citations: [{ citationId: 'c-1', citationData: { _id: 'c-1', chunkIndex: 1, metadata: { recordId: 'rec-1' } } }],
+    sourcesRead: { recordIds: ['rec-1'], complete: true },
+    sourcesGiven: { recordIds: [], complete: true },
     parts,
     labelVer: VER,
     provenance: {
-      v: 5, ver: VER, contentHash: labelContentHash('It says hello.', parts), parents: [], complete: true, tagset: 1, pub: true,
+      v: 5, ver: VER, contentHash: labelContentHash(TEXT, parts), parents: [], complete: true, tagset: 1, pub: true,
       direct: { records: ['rec-1'], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] },
     },
     createdAt: T1,
@@ -41,7 +53,8 @@ const answer = (over: Record<string, unknown> = {}): ReaderRow & Record<string, 
   }
 }
 
-const verdictFor = async (userId: string, said: { published?: string[]; publishedUnread?: string[] }, row = answer()) => {
+/** What the page gives `userId` of the answer: that it is shown, or why not. */
+const seenBy = async (userId: string, said: { published?: string[]; publishedUnread?: string[] }, row = answer()) => {
   const deps: Partial<VisibilityDeps> = {
     readable: async (_who, ids) => ({
       readable: new Set(),
@@ -61,27 +74,52 @@ const verdictFor = async (userId: string, said: { published?: string[]; publishe
     store: new VerdictStore(),
   }
   const reader: Reader = { userId, orgId: ORG, member: true }
-  return (await visibleRows(reader, session, [row], { deps, member: true })).get(String(row._id))?.verdict
+  const known = {
+    ...newReadable(),
+    asked: new Set(['i:rec-1']),
+    published: new Set(said.published),
+    publishedUnread: new Set(said.publishedUnread),
+  }
+  const { rows } = await readerView(reader, session, [question, row], { deps, member: true, known })
+  const shown = rows[1] as { content?: string; citations?: unknown[]; answerHidden?: { reason?: string } }
+  if (shown.answerHidden === undefined) {
+    expect(shown.content).to.equal(TEXT)
+    return 'shown'
+  }
+  expect(JSON.stringify(shown)).to.not.include(TEXT)
+  expect(shown.citations ?? []).to.deep.equal([])
+  return shown.answerHidden.reason
 }
 
+const LOST = 'no_longer_accessible'
+const UNCONFIRMED = 'access_check_unavailable'
+
 describe('a labelled answer made from a published record', () => {
-  afterEach(() => resetVisibility())
+  beforeEach(() => setConversationRepository({ listRedactedRecordIds: async () => [] } as never))
+  afterEach(() => {
+    setConversationRepository()
+    resetVisibility()
+  })
 
   it('its asker reads it while the record is published to them, and not after', async () => {
-    expect(await verdictFor(ASKER, { published: ['rec-1'] })).to.equal('visible')
-    expect(await verdictFor(ASKER, {})).to.equal('hidden')
+    expect(await seenBy(ASKER, { published: ['rec-1'] })).to.equal('shown')
+    expect(await seenBy(ASKER, {})).to.equal(LOST)
   })
 
   it('another reader does not, though it is published to them too', async () => {
-    expect(await verdictFor(OTHER, { published: ['rec-1'] })).to.equal('hidden')
+    expect(await seenBy(OTHER, { published: ['rec-1'] })).to.equal('no_access')
   })
 
-  it('nor does the chat’s owner where the answer names nobody', async () => {
-    expect(await verdictFor(ASKER, { published: ['rec-1'] }, answer({ requestedBy: undefined }))).to.equal('hidden')
+  it('an answer that names nobody is its chat’s owner’s; a copy that names nobody says nothing of whose it was', async () => {
+    const nobodys = (over: Record<string, unknown> = {}) => answer({ requestedBy: undefined, ...over })
+    expect(await seenBy(ASKER, { published: ['rec-1'] }, nobodys())).to.equal('shown')
+    expect(await seenBy(ASKER, {}, nobodys())).to.equal(LOST)
+    expect(await seenBy(ASKER, { published: ['rec-1'] }, nobodys({ copied: true }))).to.equal(LOST)
+    expect(await seenBy(OTHER, { published: ['rec-1'] }, nobodys())).to.equal('no_access')
   })
 
-  it('while it cannot be read whether it is published, it is unchecked for its asker alone', async () => {
-    expect(await verdictFor(ASKER, { publishedUnread: ['rec-1'] })).to.equal('unchecked')
-    expect(await verdictFor(OTHER, { publishedUnread: ['rec-1'] })).to.equal('hidden')
+  it('while it cannot be read whether it is published, it is unconfirmed for its asker, and closed to anyone else', async () => {
+    expect(await seenBy(ASKER, { publishedUnread: ['rec-1'] })).to.equal(UNCONFIRMED)
+    expect(await seenBy(OTHER, { publishedUnread: ['rec-1'] })).to.equal('no_access')
   })
 })
