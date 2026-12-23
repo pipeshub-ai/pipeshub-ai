@@ -158,6 +158,44 @@ async def test_st3_an_answer_streamed_while_input_was_queued_becomes_a_follow_up
     assert _lines(caplog, "run.follow_up") == []
 
 
+async def test_st3_several_inputs_queued_while_an_answer_streams_are_answered_one_by_one() -> None:
+    world = _world()
+    _, port = scripted(reply("the essay"), reply("102"), reply("103"), reply("104"))
+    for text in ("2 plus 100?", "3 plus 100?", "4 plus 100?"):
+        _queue_on_turn(port, world, 1, text)
+    assert (await world.run(world.kernel(port))).status == "completed"
+    asked = [_texts(call.messages)[1:] for call in port.calls]
+    # The stacked hooks queue the last one first.
+    assert [len(texts) for texts in asked] == [0, 1, 2, 3]
+    assert [texts[-1] for texts in asked[1:]] == ["4 plus 100?", "3 plus 100?", "2 plus 100?"]
+    assert world.types().count("input.consumed") == 3
+    assert world.journal.pending_inputs(RUN) == []
+
+
+async def test_st3_inputs_are_taken_together_when_too_few_turns_are_left_for_one_each() -> None:
+    world = World()
+    world.admit(max_turns=2)
+    _, port = scripted(reply("the essay"), reply("102 and 103"))
+    _queue_on_turn(port, world, 1, "3 plus 100?")
+    _queue_on_turn(port, world, 1, "2 plus 100?")
+    assert (await world.run(world.kernel(port))).status == "completed"
+    assert _texts(port.calls[1].messages)[1:] == ["2 plus 100?", "3 plus 100?"]
+    assert world.journal.pending_inputs(RUN) == []
+
+
+async def test_st3_an_input_taken_before_a_crash_is_answered_before_the_next_is_taken() -> None:
+    world = _world()
+    _, port = scripted(reply("the essay"), reply("102"), reply("103"))
+    _queue_on_turn(port, world, 1, "3 plus 100?")
+    _queue_on_turn(port, world, 1, "2 plus 100?")
+    registry.arm("worker.input.after_consume_commit", Arm(Raise(Crash), Nth(1)))
+    await world.crash(world.kernel(port))
+    registry.reset()
+    assert (await world.run(world.kernel(port))).status == "completed"
+    assert _texts(port.calls[1].messages)[1:] == ["2 plus 100?"]
+    assert _texts(port.calls[2].messages)[1:] == ["2 plus 100?", "3 plus 100?"]
+
+
 async def test_st3_input_queued_during_the_completion_commit_is_refused_then_followed_up(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

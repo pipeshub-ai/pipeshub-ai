@@ -26,7 +26,8 @@ Commit rules as implemented:
 * Steering (D19): input the user queued is consumed at the boundary before the
   next model call, in its own commit, so the transcript shows it before the
   turn that reads it. A turn that would end the run with input queued becomes
-  a follow-up turn instead; Node refuses a completion while input is queued
+  a follow-up turn instead, one message at a time, so each gets an answer of
+  its own; Node refuses a completion while input is queued
   (``InputPending``), which closes the race with a message queued mid-commit.
 
 Within a batch, reads run concurrently and effects run one at a time in
@@ -1392,7 +1393,12 @@ class _ClaimedRun:
                 _ = await self.k.wrap_up.hold()
             await self._user_compact(self.k.context or self.k.compactor)
         # No turn is left to take queued input after the budget: the answer-only turn answers what was asked.
-        if self.run.queued_inputs and self.run.input_recorded and self._final_turn != turn:
+        if (
+            self.run.queued_inputs
+            and self.run.input_recorded
+            and self._final_turn != turn
+            and not self._input_unanswered()
+        ):
             previous = self.run.response_for(turn - 1)
             boundary = "tool_results" if previous and previous.tool_calls else "turn_end"
             # Back to the loop: cancel and drain are checked before the model sees it.
@@ -3301,6 +3307,11 @@ class _ClaimedRun:
         await self._after_committed(landed=True)
         return True
 
+    def _input_unanswered(self) -> bool:
+        """Whether a message the run took is still the newest thing the model has not answered."""
+        last = self.session.entries[-1] if self.session.entries else None
+        return last is not None and last.run_id == self.claim.run_id and last.input_seq is not None
+
     async def _consume(
         self,
         turn: int,
@@ -3309,9 +3320,13 @@ class _ClaimedRun:
         *,
         end_turn: bool = False,
     ) -> None:
-        """Takes every queued input into the transcript (REPORT 6.2.2, D19);
+        """Takes queued input into the transcript (REPORT 6.2.2, D19): all of it between two steps, the first message
+        only where the run would have ended, for a model given several at once answers the last one.
         ``keep``: the outcomes the turn settled, committed with it."""
         pending = list(self.run.queued_inputs)
+        # With too few turns left for one each they are taken together, or the last ones would never be read.
+        if boundary == "turn_end" and self.claim.spec.budgets.max_turns - turn >= len(pending):
+            pending = pending[:1]
         events: list[NewEvent | CommitUnit] = list(_closed(keep, self.k.max_commit_events, self.k.max_commit_bytes))
         if end_turn and self.run.turn_completed < turn:
             events.append(NewEvent("turn.completed", {"turn": turn}))

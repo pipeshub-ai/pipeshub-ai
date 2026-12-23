@@ -12,6 +12,7 @@ import {
   toolActivityLabel,
   hasMultiStepActivity,
   holdsLiveText,
+  earlierReplies,
   getVisibleRootParts,
   buildActivitySummary,
   CollapsibleActivitySection,
@@ -1623,6 +1624,30 @@ describe('AgentActivityTimeline — a message the user added while it worked (T2
       },
     ]);
     expect(screen.getByTestId('steering-attachments').textContent).toContain('q4.pdf');
+  });
+
+  it('keeps an answer the run gave before it took the message, and the message, out of the steps', () => {
+    const essay: MessagePart = { type: 'text', content: 'The essay.' };
+    const first: MessagePart = { type: 'user_input', content: '2 plus 100?', messageSeq: 1 };
+    const reply: MessagePart = { type: 'text', content: '102' };
+    const second: MessagePart = { type: 'user_input', content: '3 plus 100?', messageSeq: 2 };
+    const final: MessagePart = { type: 'text', content: '103', isFinal: true };
+    const search: MessagePart = { type: 'tool_call', toolCallId: 't1', toolName: 'search', status: 'completed' };
+    const parts = [search, essay, { type: 'reasoning', content: 'hm' } as MessagePart, first, reply, second, final];
+    expect(earlierReplies(parts)).toEqual([essay, first, reply, second]);
+    expect(getVisibleRootParts(parts, false).map((part) => part.type)).toEqual(['tool_call', 'reasoning']);
+  });
+
+  it('leaves what the run said before a step, and a message it took after one, among the steps', () => {
+    const parts: MessagePart[] = [
+      { type: 'text', content: 'Let me search.', settled: true },
+      { type: 'tool_call', toolCallId: 't1', toolName: 'search', status: 'completed' },
+      { type: 'user_input', content: 'Also 2025', messageSeq: 1 },
+      { type: 'text', content: 'Done.', isFinal: true },
+      { type: 'user_input', content: 'Too late', messageSeq: 2, consumed: false },
+    ];
+    expect(earlierReplies(parts)).toEqual([]);
+    expect(getVisibleRootParts(parts, false)).toHaveLength(4);
   });
 
   it('makes a response multi-step, so its timeline is shown', () => {

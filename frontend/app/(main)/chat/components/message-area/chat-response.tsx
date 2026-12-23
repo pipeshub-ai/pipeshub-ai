@@ -92,7 +92,7 @@ import { cannotRun, toolsBlockedDetails, type ChatStreamErrorInfo } from '../../
 import type { UnavailableTool } from '../../unavailable-tools';
 import { TurnJobs } from './job-card/turn-jobs';
 import { useIsJobPart } from './job-card/job-parts';
-import { AgentActivityTimeline, AskedPerson, CollapsibleActivitySection, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
+import { AgentActivityTimeline, AskedPerson, CollapsibleActivitySection, earlierReplies, earlierReplyText, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
 import { TRAIL_FOLD_EVENT } from './keep-on-screen';
 import { ExpandableUserQuery } from './expandable-user-query';
 import { answerQuestionCard } from '../../question-answer';
@@ -919,6 +919,7 @@ export const ChatResponse = React.memo(function ChatResponse({
     [effectiveParts, isStreaming],
   );
   const hasVisibleActivity = visibleActivityParts.length > 0;
+  const earlier = useMemo(() => earlierReplies(effectiveParts ?? []), [effectiveParts]);
   // BGUI-2: the turn's jobs are drawn once, after its steps (`TurnJobs`); the steps leave them out.
   const isJob = useIsJobPart();
   const jobParts = useMemo(() => visibleActivityParts.filter(isJob), [visibleActivityParts, isJob]);
@@ -1433,7 +1434,7 @@ export const ChatResponse = React.memo(function ChatResponse({
                 visible above (not just a lone isFinal part that the
                 timeline itself filtered out) and content to show below
                 (answer text or the ask_user_question card). */}
-            {hasVisibleActivity && (answerShown || toolApproval || approvalReceipts.length > 0) && (
+            {hasVisibleActivity && (answerShown || earlier.length > 0 || toolApproval || approvalReceipts.length > 0) && (
               <Box
                 className="agent-activity-enter"
                 style={{
@@ -1451,6 +1452,23 @@ export const ChatResponse = React.memo(function ChatResponse({
                 {[...anchoredInteractions.entries()].flatMap(([anchor, nodes]) => (jobAnchors.has(anchor) ? [] : nodes)).concat(looseInteractions)}
               </Box>
             ) : null}
+
+            {earlier.length > 0 && (
+              <Flex direction="column" gap="3" mb="4" data-testid="earlier-replies">
+                {earlier.map((part, index) =>
+                  part.type === 'user_input' ? (
+                    <SteeringMessage key={`input-${part.messageSeq ?? index}`} part={part} />
+                  ) : (
+                    <AnswerContent
+                      key={`reply-${index}`}
+                      content={earlierReplyText(part)}
+                      citationMaps={effectiveCitationMaps}
+                      citationCallbacks={wrappedCallbacks}
+                    />
+                  ),
+                )}
+              </Flex>
+            )}
 
             {ext.answerExtras}
 

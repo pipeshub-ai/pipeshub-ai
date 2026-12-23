@@ -244,6 +244,29 @@ describe('UXINT-5: waiting states', () => {
     expect(screen.getByTestId('steering-message')).toBeTruthy();
   });
 
+  it('UXW-4b: every answer of a run that took messages reads in order, none of it folded away', () => {
+    slot();
+    renderAnswer({
+      answer: '103',
+      persistedParts: [
+        tool('c1', 'Search'),
+        { type: 'text', content: 'The essay.\n\n---\nConfidence: High', runId: RUN },
+        { type: 'user_input', content: '2 plus 100?', messageSeq: 1, runId: RUN },
+        { type: 'text', content: '102', runId: RUN },
+        { type: 'user_input', content: '3 plus 100?', messageSeq: 2, runId: RUN },
+        { type: 'text', content: '103', isFinal: true, runId: RUN },
+      ],
+    });
+    const earlier = screen.getByTestId('earlier-replies');
+    expect(earlier.closest('[inert]')).toBeNull();
+    const text = document.body.textContent ?? '';
+    const at = ['The essay.', '2 plus 100?', '102', '3 plus 100?', '103'].map((words) => text.indexOf(words));
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    expect(at[0]).toBeGreaterThan(-1);
+    expect(text.split('The essay.')).toHaveLength(2);
+    expect(text).not.toContain('Confidence: High');
+  });
+
   it('UXW-5: a new run on the slot drops the old run’s waiting state and queued messages', () => {
     const id = slot({ durableRun: { runId: RUN, sessionId: 's', agentId: 'a' }, interactionWaiting: { count: 1, paused: true }, queuedSteers: [{ messageSeq: 1, text: 'x' }] });
     useChatStore.getState().updateSlot(id, { durableRun: { runId: RUN2, sessionId: 's', agentId: 'a' } });
