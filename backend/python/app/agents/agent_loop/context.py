@@ -174,6 +174,9 @@ class AgentContext(BaseModel):
     # triggers a `ScopedSkillManager` wrap that narrows the catalog/search/
     # activation surface to exactly this allowlist.
     agent_skills: list[str] | None = None
+    # Set where ``agent_skills`` is a run's whole offer (a durable run): the names among them the agent itself
+    # assigns, which its owner grants. The rest are judged by the asker's own access. None: all are assigned.
+    agent_assigned_skills: list[str] | None = None
     # Graph user key of the agent's owner. An assigned skill is loaded only while this
     # person can still see it (`manager_factory._agent_grant_owners`).
     agent_owner_key: str | None = None

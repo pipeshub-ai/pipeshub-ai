@@ -781,6 +781,9 @@ async def _agent_environment(
         is_reasoning_model=model.is_reasoning,
         run_id=run.run_id,
     )
+    context.agent_assigned_skills = [
+        skill["name"] for skill in (agent or {}).get("skills") or [] if isinstance(skill, dict) and skill.get("name")
+    ]
     _log(run).info(
         "run.tool_environment",
         toolsets=len(toolsets),

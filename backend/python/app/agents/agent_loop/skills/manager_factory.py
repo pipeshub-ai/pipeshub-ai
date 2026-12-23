@@ -353,7 +353,7 @@ async def _build_manager(
 
 def runtime_visibility(context: "AgentContext") -> SkillVisibility:
     """The same on both loops: the durable worker fills `AgentContext` as the query service does."""
-    return SkillVisibility.of(skill_viewers(context), shared=context.agent_skills or ())
+    return SkillVisibility.of(skill_viewers(context), shared=_assigned_skills(context))
 
 
 async def _is_callers_user_here(context: "AgentContext", key: str) -> bool:
@@ -430,10 +430,18 @@ async def agent_grant_owners(graph: "IGraphDBProvider", org_id: str | None, owne
     return (owner, *await vetted_owner_aliases(graph, owner, (doc.get("userId"),)))
 
 
+def _assigned_skills(context: "AgentContext") -> tuple[str, ...]:
+    """The skills the run's agent assigns: a durable run's `agent_skills` also hold the asker's own."""
+    assigned = getattr(context, "agent_assigned_skills", None)
+    if assigned is None:
+        assigned = getattr(context, "agent_skills", None)
+    return tuple(n for n in assigned or () if isinstance(n, str) and n)
+
+
 async def _agent_grant_owners(context: "AgentContext") -> tuple[str, ...] | None:
     """`agent_grant_owners` for the run's agent owner (`context.agent_owner_key`); `None` without an assignment
-    (`context.agent_skills`)."""
-    if not any(isinstance(n, str) and n for n in (getattr(context, "agent_skills", None) or ())):
+    (`_assigned_skills`)."""
+    if not _assigned_skills(context):
         return None
     return await agent_grant_owners(context.graph_provider, context.org_id, getattr(context, "agent_owner_key", None))
 
@@ -454,6 +462,7 @@ async def build_runtime_skill_manager(
     context: "AgentContext", transport_registry: "TransportRegistry",
     *, provenance: "Callable[[], SkillProvenance] | None" = None,
     origins: "SkillOrigins | None" = None, own_skills: bool = True,
+    pinned: "Collection[str]" = (), held_back: "set[str] | None" = None,
 ) -> SkillManager | None:
     """Full profile for the agent loop. `None` when this request has no
     graph provider wired — the store hard-depends on `IGraphDBProvider`,
@@ -463,7 +472,12 @@ async def build_runtime_skill_manager(
     write is stamped with (a durable run's label and conversation,
     FOLLOWUPS1-1). `origins` is told where each skill the store reads came
     from, for the answer's label. `own_skills=False` leaves the person's own
-    skills out of a run whose answer others read."""
+    skills out of a run whose answer others read. An imported skill the trust
+    check refuses is not listed or loaded: its name is added to `held_back`.
+    `pinned`: the skills the run reads at their pinned content, which
+    `PinnedSkills` checks instead."""
+    from app.harness.supply_chain.skills import SkillTrust
+
     if context.graph_provider is None:
         if log_once("agent_wiring.skills_no_graph_provider"):
             log_event(logger, "skills.unavailable", level=logging.WARNING, reason="no_graph_provider")
@@ -493,7 +507,7 @@ async def build_runtime_skill_manager(
         # Never the raw account id unvetted, and never the org-wide view: a skill reaches another
         # person's run only through the agent's assignment.
         visibility=SkillVisibility.of(
-            [owner_key, *aliases], shared=getattr(context, "agent_skills", None) or (),
+            [owner_key, *aliases], shared=_assigned_skills(context),
             teams=await member_teams(context.graph_provider, context.org_id, [owner_key]),
         ),
         provenance=provenance,
@@ -505,6 +519,9 @@ async def build_runtime_skill_manager(
         agent_grant_teams=await member_teams(context.graph_provider, context.org_id, grant_owners[:1]) if grant_owners else (),
         # A run's writes are the model's: it changes no shared skill (`GraphSkillStore._check_writable`).
         run_writes=True,
+        trust=SkillTrust(getattr(context, "config_service", None)),
+        pinned=pinned,
+        held_back=held_back,
     )
     schedule_builtin_skill_reconcile(context.graph_provider, context.org_id)
     return manager

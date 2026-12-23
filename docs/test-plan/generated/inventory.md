@@ -1673,6 +1673,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/integration/skills/test_npm_import_live.py` integration `integration`
 - `backend/python/tests/unit/agents/adapter/test_skills_graph_store.py` unit
 - `backend/python/tests/unit/agents/agent_loop/skills/test_qafix4_pptx_skill.py` unit
+- `backend/python/tests/unit/agents/agent_loop/skills/test_run_skill_trust.py` unit
 - `backend/python/tests/unit/agents/agent_loop/skills/test_skill_visibility.py` unit
 - `backend/python/tests/unit/agents/test_run_definition_skills.py` unit
 - `backend/python/tests/unit/api/routes/test_skill_candidate_approval.py` unit
@@ -3584,6 +3585,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/agent_loop/skills/test_qafix4_pptx_skill.py` unit
 - `backend/python/tests/unit/agents/agent_loop/skills/test_run_skill_catalog_scope.py` unit
 - `backend/python/tests/unit/agents/agent_loop/skills/test_run_skill_scope_probes.py` unit
+- `backend/python/tests/unit/agents/agent_loop/skills/test_run_skill_trust.py` unit
 - `backend/python/tests/unit/agents/agent_loop/skills/test_run_skills_by_user_key.py` unit
 - `backend/python/tests/unit/agents/agent_loop/skills/test_semantic_index_cache.py` unit
 - `backend/python/tests/unit/agents/agent_loop/skills/test_session_skill_candidates.py` unit

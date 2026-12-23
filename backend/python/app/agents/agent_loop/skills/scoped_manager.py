@@ -26,6 +26,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from app.agent_loop_lib.modules.providers.skills.base import (
         Skill,
         SkillFilter,
@@ -40,9 +42,14 @@ __all__ = ["ScopedSkillManager"]
 
 
 class ScopedSkillManager:
-    def __init__(self, manager: "SkillManager", allowed_names: set[str]) -> None:
+    def __init__(
+        self, manager: "SkillManager", allowed_names: set[str], *, held_back: "Collection[str]" = (),
+    ) -> None:
+        """`held_back`: the skills the run could see but for the trust check, which a load by name is told of
+        even where admission already left them out of `allowed_names`."""
         self._manager = manager
         self._allowed = set(allowed_names)
+        self._held_back = held_back
 
     def __getattr__(self, item: str) -> Any:  # noqa: ANN401 - transparent delegation
         return getattr(self._manager, item)
@@ -54,6 +61,17 @@ class ScopedSkillManager:
 
     def _visible(self, name: str) -> bool:
         return name in self._allowed or any(m.name == name and self._shown(m) for m in self._manager.catalog_snapshot())
+
+    def _require_visible(self, name: str) -> None:
+        from app.agent_loop_lib.core.exceptions import RegistryError
+
+        if self._visible(name):
+            return
+        if name in self._held_back:
+            from app.agents.agent_loop.skills.graph_store import held_back_text
+
+            raise RegistryError(held_back_text(name))
+        raise RegistryError(f"Skill {name!r} is not assigned to this agent")
 
     # ---- Tier 1: catalog -----------------------------------------------
 
@@ -86,17 +104,11 @@ class ScopedSkillManager:
     # ---- Tier 2/3: activation + resources --------------------------------
 
     async def get_skill(self, name: str) -> "Skill":
-        from app.agent_loop_lib.core.exceptions import RegistryError
-
-        if not self._visible(name):
-            raise RegistryError(f"Skill {name!r} is not assigned to this agent")
+        self._require_visible(name)
         return await self._manager.get_skill(name)
 
     async def activate_skill(self, name: str, session_id: str | None = None) -> "Skill":
-        from app.agent_loop_lib.core.exceptions import RegistryError
-
-        if not self._visible(name):
-            raise RegistryError(f"Skill {name!r} is not assigned to this agent")
+        self._require_visible(name)
         return await self._manager.activate_skill(name, session_id)
 
     async def create(self, *args: Any, **kwargs: Any) -> "SkillMetadata":  # noqa: ANN401
@@ -106,8 +118,5 @@ class ScopedSkillManager:
         return metadata
 
     async def load_resource(self, name: str, path: str) -> str | bytes:
-        from app.agent_loop_lib.core.exceptions import RegistryError
-
-        if not self._visible(name):
-            raise RegistryError(f"Skill {name!r} is not assigned to this agent")
+        self._require_visible(name)
         return await self._manager.load_resource(name, path)

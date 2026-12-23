@@ -23,12 +23,16 @@ from app.agents.agent_environment import stored_agent_environment
 from app.agents.agent_gates import stored_agent_gates
 from app.agents.role_models import stored_role_models
 from harness_core.contracts.generated.policy_data import RELEASE_DEFAULTS
-from harness_core.skills import SkillBundleInvalid, SkillRef
+from harness_core.logs import HarnessLog
+from harness_core.skills import SkillBundleInvalid, SkillBundleUnavailable, SkillRef
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping
 
+    from app.agents.agent_loop.skills.bundle_source import SkillCheck
     from app.harness.assembly.descriptor_pins import ToolDescriptorSource
+
+_LOG = HarnessLog.named("app.agents.run_definition")
 
 # The system assistant definition (ASSIST1): the built-in assistant's Agent mode, under the name legacy gives
 # Universal Agent Mode. Node's `ASSISTANT_AGENT_DEFINITION_KEY`.
@@ -330,22 +334,33 @@ def _knowledge(entries: list[object]) -> list[RunDefinitionKnowledge]:
 class SkillDigestSource(Protocol):
     async def content_digest(self, tenant_id: str, skill: SkillRef) -> str | None: ...
 
+    async def trusted_digest(self, tenant_id: str, skill: SkillRef, trust: SkillCheck) -> str | None: ...
+
 
 async def pin_skill_content(
-    definition: AgentRunDefinition, source: SkillDigestSource, tenant_id: str
+    definition: AgentRunDefinition, source: SkillDigestSource, tenant_id: str, *, trust: SkillCheck | None = None
 ) -> AgentRunDefinition:
     """Each granted skill with the digest of its content now, so a run sees this content however the
-    skill changes later. A skill with nothing to pin keeps no digest and Node pins it by name and version."""
+    skill changes later. A skill with nothing to pin keeps no digest and Node pins it by name and version.
 
-    async def pinned(skill: RunDefinitionSkill) -> RunDefinitionSkill:
+    ``trust`` leaves out a skill it refuses at that content (ADR-SEC-01 D3), and one gone or unreadable since the
+    offer: a run never starts on less than its pins, so pinning one would only hold the run until it fails."""
+
+    async def pinned(skill: RunDefinitionSkill) -> RunDefinitionSkill | None:
         try:
             ref = SkillRef(skill.name, skill.version)
         except SkillBundleInvalid:
             return skill
-        return skill.model_copy(update={"bundle_digest": await source.content_digest(tenant_id, ref)})
+        if trust is None:
+            return skill.model_copy(update={"bundle_digest": await source.content_digest(tenant_id, ref)})
+        try:
+            return skill.model_copy(update={"bundle_digest": await source.trusted_digest(tenant_id, ref, trust)})
+        except SkillBundleUnavailable as refused:
+            _LOG.warning("run_definition.skill_left_out", orgId=tenant_id, skill=skill.name, reasonCode=refused.reason)
+            return None
 
     skills = await asyncio.gather(*(pinned(skill) for skill in definition.skills))
-    return definition.model_copy(update={"skills": tuple(skills)})
+    return definition.model_copy(update={"skills": tuple(skill for skill in skills if skill is not None)})
 
 
 async def with_offered_skills(

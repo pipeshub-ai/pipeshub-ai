@@ -7963,6 +7963,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/agent_loop/skills/test_run_skill_trust.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_skill_visibility.py",
      "level": "unit",
      "markers": []
@@ -17759,6 +17764,11 @@
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_run_skill_scope_probes.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/agents/agent_loop/skills/test_run_skill_trust.py",
      "level": "unit",
      "markers": []
     },

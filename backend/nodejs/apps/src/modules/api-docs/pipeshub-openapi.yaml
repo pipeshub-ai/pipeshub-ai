@@ -14417,8 +14417,9 @@ components:
         `query` starting with `/name`; text that names none of the caller's
         commands is sent as text. Errors (HTTP 400/404) carry `code`:
         `command_not_found`, `command_argument_missing`,
-        `command_argument_invalid` or `command_too_long`, and `names` for the
-        arguments at fault.
+        `command_argument_invalid`, `command_too_long` or
+        `command_not_approved` (the safety check held the skill back), and
+        `names` for the arguments at fault.
       required:
         - name
       properties:

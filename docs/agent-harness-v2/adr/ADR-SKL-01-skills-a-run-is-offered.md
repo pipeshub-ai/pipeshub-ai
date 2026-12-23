@@ -32,6 +32,7 @@ An assignment narrows the person's own skills away, never the builtins: `ScopedS
 
 **D4. A pin holds while the skill is still offered** (`GraphSkillStore.in_force`). A pinned skill holds when it exists and is not disabled, and one of these is true: it is a builtin, the run's agent assigns it, or it belongs to the run's person (`PinnedSkills(viewers=…)`) while the agent assigns none.
 - Before this, the check required an agent→skill edge for any run with an agent, so the assistant's pins could never hold.
+- The loop judges the offer the same way: what the agent assigns by its owner's access, the rest by the access of the run's person (`AgentContext.agent_assigned_skills`).
 - Deleting or disabling a skill after admission still narrows runs in flight, as before (FB-11). An edit still does not.
 
 **D5. The engine is told its skills in one line each.** After its task instructions, the engine gets the name and description of each mounted skill, taken from the pinned `SKILL.md` and cut at 240 characters, and is told to read a skill's `SKILL.md` when the task matches it (`mounted_skills_instructions`). Skill bodies never go into the prompt. The engine loads one when it needs it (progressive disclosure).
