@@ -238,8 +238,7 @@ describe('CreateOAuthApplicationPanel client credentials', () => {
   }
 
   function clientCredentialsBox(): HTMLElement {
-    const row = screen.getByText('Client credentials').closest('div');
-    return row?.querySelector('[role="checkbox"]') as HTMLElement;
+    return screen.getByRole('checkbox', { name: 'Client credentials' });
   }
 
   afterEach(() => {

@@ -111,6 +111,7 @@ import type {
   ShareMarkRow,
   DeletedSessionCursor,
   DeletedSessionDto,
+  IdleRunSession,
   UndatedDeletedSession,
   AgentSessionInProject,
   SessionAttachmentRef,
@@ -1645,6 +1646,10 @@ export class MongoConversationRepository implements ConversationRepository {
         ...(patch.leaseRunId !== undefined && {
           'activeRun.runId': patch.leaseRunId,
         }),
+        ...(patch.onlyIfIdleSince !== undefined && {
+          status: CONVERSATION_STATUS.INPROGRESS,
+          lastActivityAt: { $lte: patch.onlyIfIdleSince },
+        }),
         _id: id,
         orgId,
         isDeleted: false,
@@ -2383,6 +2388,36 @@ export class MongoConversationRepository implements ConversationRepository {
       { $set: { lastActivityAt: Date.now() } },
       { timestamps: false },
     );
+  }
+
+  async listIdleRuns(
+    since: number,
+    until: number,
+    limit: number,
+  ): Promise<IdleRunSession[]> {
+    const rows = await ChatSession.find(
+      asQueryFilter<IChatSessionDocument>({
+        lastActivityAt: { $gte: since, $lte: until },
+        status: CONVERSATION_STATUS.INPROGRESS,
+        isDeleted: { $ne: true },
+        harnessVersion: { $exists: false },
+        'activeRun.runId': { $exists: false },
+      }),
+      { _id: 1, orgId: 1, userId: 1, lastActivityAt: 1 },
+      // The schema has no `activeRun`; without this its condition would be dropped.
+      { strictQuery: false },
+    )
+      .sort({ lastActivityAt: 1 })
+      .limit(Math.max(1, limit))
+      .read('primary')
+      .lean()
+      .exec();
+    return rows.map((r) => ({
+      orgId: String(r.orgId),
+      id: String(r._id),
+      userId: String(r.userId),
+      lastActivityAt: Number(r.lastActivityAt),
+    }));
   }
 
   // ---- messages: the row writer (`row-writer/mongo.ts`) stamps every write

@@ -21,7 +21,7 @@ export interface KindRow {
 }
 
 /** The label column is one width, so the values line up. */
-const LABEL_WIDTH = 'calc(var(--space-9) + var(--space-7))';
+const LABEL_WIDTH = 'calc(var(--space-9) * 2)';
 
 /**
  * The home view: one row per kind, each with its value in words. A row is a button over the whole line (a hit layer)

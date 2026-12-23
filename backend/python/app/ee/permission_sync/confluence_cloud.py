@@ -21,6 +21,7 @@ from typing import (
 from app.config.constants.arangodb import (
     AccessRule,
     Connectors,
+    ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.sync_point.sync_point import (
@@ -145,7 +146,7 @@ class ConfluenceCloudPermissionsMixin:
             self._group_name_to_external_id = None
             self._group_read_complete = False
             self._pending_inactive_ids = set()
-            self._pending_active_emails = set()
+            self._pending_active_emails = {}
             if await self._copies_no_source_access():
                 return
             every_member_list_read = True
@@ -253,6 +254,8 @@ class ConfluenceCloudPermissionsMixin:
             # Members resolve only to users linked to the connector, so a reactivated
             # account has to be linked again before its groups are saved.
             await self._restore_reactivated_users()
+            # Group members carry emails where the user search hides them.
+            await self._link_moved_addresses()
 
             for group_data, member_emails, member_account_ids in read_groups:
                 group_name = group_data.get("name")
@@ -576,6 +579,8 @@ class ConfluenceCloudPermissionsMixin:
             return None
         # A stub of an item the filters leave out stays a stub: only its access changes.
         record.is_placeholder = bool(getattr(existing_record, "is_placeholder", False))
+        if existing_record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value:
+            record.indexing_status = existing_record.indexing_status  # an access change does not ask for indexing
         permissions = await self._fetch_page_permissions(item_id)
         if permissions is None:
             raise ValueError(f"Restrictions for {item_id} could not be read; keeping what is stored")
@@ -1028,12 +1033,42 @@ class ConfluenceCloudPermissionsMixin:
         self.logger.warning(f"Restrictions of {page_id} have more than {self._RESTRICTION_MAX_PAGES} pages")
         return None
 
-    async def _fetch_page_permissions(self, page_id: str) -> Optional[list[Permission]]:
+    @staticmethod
+    def _listed_restrictions(item: Optional[dict[str, Any]]) -> Optional[list[dict[str, Any]]]:
+        """The read and update restrictions a listing returned inline (``LISTING_RESTRICTION_EXPAND``), in the shape
+        ``_read_all_restrictions`` returns; None unless every list is there and complete, so the caller reads them."""
+        listed = item.get("restrictions") if isinstance(item, dict) else None
+        if not isinstance(listed, dict):
+            return None
+        out = []
+        for operation in ("read", "update"):
+            principals = (listed.get(operation) or {}).get("restrictions") if isinstance(listed.get(operation), dict) else None
+            if not isinstance(principals, dict):
+                return None
+            merged: dict[str, dict[str, list]] = {}
+            for kind in ("user", "group"):
+                page = principals.get(kind)
+                entries = page.get("results") if isinstance(page, dict) else None
+                if not isinstance(entries, list):
+                    return None
+                total, limit, size = page.get("totalSize"), page.get("limit"), page.get("size")
+                # A full page, a larger total, a next link or a size that is not the list's may hide principals: read them in full instead.
+                if (isinstance(size, int) and size != len(entries)) or (isinstance(total, int) and total > len(entries)) or (isinstance(limit, int) and 0 < limit <= len(entries)) \
+                        or (page.get("_links") or {}).get("next"):
+                    return None
+                merged[kind] = {"results": entries}
+            out.append({"operation": operation, "restrictions": merged})
+        return out
+
+    async def _fetch_page_permissions(
+        self, page_id: str, listed: Optional[dict[str, Any]] = None
+    ) -> Optional[list[Permission]]:
         """
         Fetch permissions for a Confluence page using v1 API.
 
         Args:
             page_id: The page ID
+            listed: the item as a listing returned it; its inline restrictions save the read when complete
 
         Returns:
             List of Permission objects, or None when the restrictions could not be
@@ -1046,7 +1081,9 @@ class ConfluenceCloudPermissionsMixin:
         try:
             self.logger.debug(f"Fetching permissions for page: {page_id}")
 
-            restrictions = await self._read_all_restrictions(page_id)
+            restrictions = self._listed_restrictions(listed)
+            if restrictions is None:
+                restrictions = await self._read_all_restrictions(page_id)
             if restrictions is None:
                 return None
 
@@ -1547,7 +1584,9 @@ class ConfluenceCloudPermissionsMixin:
                             self._pending_inactive_ids.add(account_id)
                         continue
                     if email:
-                        self._pending_active_emails.add(email.lower())
+                        accounts = self._pending_active_emails.setdefault(email.lower(), set())
+                        if account_id:
+                            accounts.add(account_id)
                         member_emails.append(email)
                     elif account_id:
                         member_account_ids.append(account_id)

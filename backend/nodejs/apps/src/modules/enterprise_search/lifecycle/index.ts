@@ -9,6 +9,7 @@ import {
   createLegacyConversationDropTask,
   defaultPurgeSteps,
 } from './janitor-tasks';
+import { createInterruptedChatsTask } from './interrupted-chats-task';
 import { createTemporaryChatSweepTask } from './temporary-chat-task';
 
 /** Which legacy collections the chat sessions migration finished copying; a read that fails throws (nothing is dropped). */
@@ -39,5 +40,6 @@ export function createChatJanitorTasks(deps: {
     createDeletedAtBackfillTask(),
     createLegacyConversationDropTask(() => legacyCopiesMigrated(deps.kv)),
     createTemporaryChatSweepTask(deps.appConfig),
+    createInterruptedChatsTask(),
   ];
 }

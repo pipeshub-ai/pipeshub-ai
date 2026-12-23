@@ -37,6 +37,7 @@ from app.api.middlewares.token_policy import (
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
 from app.config.replace_unreadable import bind_grant as bind_replace_unreadable_grant
+from app.core.db.uow import reserved_lane
 from app.core.org_context import OrgContext, set_request_context
 from app.utils import error_class
 from app.utils.logging_fields import log_once
@@ -571,10 +572,11 @@ def confirmed_role(caller: CallerRole) -> CallerRole:
 
 async def _read_session_end(config_service: ConfigurationService, key: str) -> object:
     try:
-        return await asyncio.wait_for(
-            config_service.get_config(key, use_cache=False, raise_on_error=True, keep_in_cache=False),
-            timeout=SESSION_ENDED_READ_TIMEOUT_SECONDS,
-        )
+        with reserved_lane():      # not behind the chats' statements in the main pool: under load that wait alone passed the timeout
+            return await asyncio.wait_for(
+                config_service.get_config(key, use_cache=False, raise_on_error=True, keep_in_cache=False),
+                timeout=SESSION_ENDED_READ_TIMEOUT_SECONDS,
+            )
     except Exception as exc:  # a timeout or any store failure is "cannot confirm"
         # Node's remembered answers are not trusted while the store holding the records does not answer.
         _session_checks.drop_answers()

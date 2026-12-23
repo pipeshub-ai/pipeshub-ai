@@ -23,6 +23,7 @@ import json
 from typing import TYPE_CHECKING, Any, cast
 
 from app.models.citation_source import is_live_record_id
+from app.utils.record_access import read_as_agent
 from app.web.addresses import WEB_ADDRESSES_KEY, WebAddresses, web_addresses
 from harness_core.contracts import canonical_digest
 from harness_core.kernel.core.usage_source import MAIN_SOURCE
@@ -295,8 +296,11 @@ class CitationJournal:
         *,
         registry: Any = None,  # noqa: ANN401 - the run's ToolRegistry
         log: HarnessLog | None = None,
+        names_reader: bool = False,
     ) -> None:
+        """``names_reader``: the claim's journal accepts ``asAgent`` (``AGENT_READS``), whose records these are."""
         self._context = context
+        self._names_reader = names_reader
         self._registry = registry
         self._log = log or HarnessLog.named("app.harness.citations")
         self._refs = 0
@@ -411,6 +415,8 @@ class CitationJournal:
         self._request_state_delta(state, data)
         if not data:
             return None
+        if self._names_reader and read_as_agent(state):
+            data["asAgent"] = True
         if call_id is not None:
             data["callId"] = call_id
         if bounded:
@@ -418,7 +424,7 @@ class CitationJournal:
         self._log.debug(
             "citations.recorded",
             callId=call_id,
-            **{field: len(value) for field, value in data.items() if field != "callId"},
+            **{field: len(value) for field, value in data.items() if field not in ("callId", "asAgent")},
         )
         return cast("dict[str, JsonValue]", data)
 

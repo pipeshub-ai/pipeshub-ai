@@ -1278,8 +1278,8 @@ export const useKnowledgeBaseStore = create<KnowledgeBaseStore>()(
           } else {
             // Name what was kept, and say why when the server refused it.
             const failedNames = items.filter((_, i) => results[i].status === 'rejected').map((item) => item.name);
-            const refused = results.some((r) => {
-              if (r.status !== 'rejected') return false;
+            const refused = results.every((r) => {
+              if (r.status !== 'rejected') return true;
               const err = r.reason as { statusCode?: number; response?: { status?: number } };
               return (err?.statusCode ?? err?.response?.status) === 403;
             });

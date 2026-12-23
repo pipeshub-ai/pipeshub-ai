@@ -7,6 +7,7 @@ import { KnowledgeHubApi } from '@/app/(main)/knowledge-base/api';
 import { DemoDataApi, type DemoDataStatus } from './api';
 import type { Connector, ConnectorScope } from '../types';
 import { onSessionEnd } from '@/lib/api/session-cache';
+import { fetchAllActiveConnectors } from '../utils/fetch-all-active-connectors';
 import { demoConnectorsIn, hasIndexedRecords, otherConnectorsIn } from './demo-data';
 
 interface DemoDataState {
@@ -63,7 +64,7 @@ async function hasIndexedCollectionRecord(): Promise<boolean> {
 
 async function connectorsIn(scope: ConnectorScope): Promise<Connector[]> {
   try {
-    return (await ConnectorsApi.getActiveConnectors(scope)).connectors ?? [];
+    return (await fetchAllActiveConnectors(scope)).connectors;
   } catch {
     return [];
   }
