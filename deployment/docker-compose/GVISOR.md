@@ -101,8 +101,9 @@ To stop PipesHub using gVisor without removing it from Docker, set `SANDBOX_WITH
 ## Syscall filter
 
 gVisor answers every system call a sandbox makes from its own kernel, the Sentry, and only the Sentry talks to the
-host. Without `--oci-seccomp` the sandbox's processes have no syscall filter of their own (`grep Seccomp
-/proc/self/status` reads `0` inside): they may, for example, make user and network namespaces inside the Sentry. Those
+host. With `--oci-seccomp` off, which is the default before release 20261123.1, the sandbox's processes have no
+syscall filter of their own (`grep Seccomp /proc/self/status` reads `0` inside): they may, for example, make user and
+network namespaces inside the Sentry. Those
 reach nothing outside, but they are kernel surface a sandbox does not need. With `--oci-seccomp`, gVisor applies
 Docker's default seccomp profile inside the Sentry too, as runc does on the host: a denied call gets the profile's
 `EPERM` and no namespace can be made. That is a second layer, and the installer registers it by default. From release
