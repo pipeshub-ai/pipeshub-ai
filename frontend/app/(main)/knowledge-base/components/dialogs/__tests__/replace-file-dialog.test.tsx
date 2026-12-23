@@ -22,9 +22,9 @@ function setLimit(mb: number) {
   limits.maxFileSizeBytes = mb * MB;
 }
 
-const dialog = () => (
+const dialog = (item = ITEM) => (
   <Theme>
-    <ReplaceFileDialog open onOpenChange={() => {}} item={ITEM} onReplace={onReplace} />
+    <ReplaceFileDialog open onOpenChange={() => {}} item={item} onReplace={onReplace} />
   </Theme>
 );
 
@@ -112,5 +112,26 @@ describe('replace file dialog, wrong type then a new limit', () => {
     setLimit(100);
     view.rerender(dialog());
     expect(screen.queryByRole('alert')).toBeTruthy();
+  });
+});
+
+describe('replace file dialog, macro-enabled and template Office files', () => {
+  it.each([
+    ['pptm', 'application/vnd.ms-powerpoint.presentation.macroEnabled.12'],
+    ['xlsm', 'application/vnd.ms-excel.sheet.macroEnabled.12'],
+    ['docm', 'application/vnd.ms-word.document.macroEnabled.12'],
+    ['potx', 'application/vnd.openxmlformats-officedocument.presentationml.template'],
+    ['dotx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.template'],
+  ])('replaces a .%s file with one of its own type, and not with a PDF', (extension, type) => {
+    const item = { ...ITEM, extension } as KnowledgeHubNode;
+    render(dialog(item));
+    pick(file('new.pdf', 'application/pdf', 1));
+    expect(screen.getByRole('alert').textContent).toBe(testI18n.t('kb.replaceFileWrongType', { extension }));
+
+    const good = file(`new.${extension}`, type, 1);
+    pick(good);
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(save());
+    expect(onReplace).toHaveBeenCalledWith(item, good);
   });
 });

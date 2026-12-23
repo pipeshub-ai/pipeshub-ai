@@ -35,6 +35,10 @@ const startsWith =
     sigs.some((s) => b.subarray(0, s.length / 2).equals(Buffer.from(s, 'hex')));
 const ZIP = startsWith('504b0304');
 const OLE = startsWith('d0cf11e0a1b11ae1');
+const ENCRYPTED_PACKAGE = Buffer.from('EncryptedPackage', 'utf16le');
+// With an open password, Office wraps the ZIP in an OLE file that names this stream. Indexing says it needs the password.
+const OOXML = (b: Buffer): boolean =>
+  ZIP(b) || (OLE(b) && b.includes(ENCRYPTED_PACKAGE));
 export const CONTENT_MISMATCH_MESSAGE =
   "This file's content doesn't match its type. Upload the original file.";
 const CONTENT_SIGNATURES: Record<string, (b: Buffer) => boolean> = {
@@ -54,6 +58,14 @@ const CONTENT_SIGNATURES: Record<string, (b: Buffer) => boolean> = {
   'application/msword': OLE,
   'application/vnd.ms-excel': OLE,
   'application/vnd.ms-powerpoint': OLE,
+  // .docm, .xlsm, .pptm, .dotx, .potx
+  'application/vnd.ms-word.document.macroEnabled.12': OOXML,
+  'application/vnd.ms-excel.sheet.macroEnabled.12': OOXML,
+  'application/vnd.ms-powerpoint.presentation.macroEnabled.12': OOXML,
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.template':
+    OOXML,
+  'application/vnd.openxmlformats-officedocument.presentationml.template':
+    OOXML,
 };
 
 /** Whether `mimeType` has a known signature, so `contentMatchesType` really checks it. */
@@ -259,7 +271,19 @@ export class FileProcessorService implements IFileUploadService {
       const ext = getFileExtension(file.originalname);
       return !!ext && allowedExtensions.includes(ext);
     }
-    return this.configuration.allowedMimeTypes.includes(file.mimetype);
+    return this.allowedMimeType(file) !== undefined;
+  }
+
+  /**
+   * The allowed type this file was sent as, in the spelling of the allowlist.
+   * Case carries no meaning in a MIME type and the multipart parser lower-cases
+   * it, while the names Office registered (`macroEnabled`) do not.
+   */
+  private allowedMimeType(file: Express.Multer.File): string | undefined {
+    const sent = file.mimetype.toLowerCase();
+    return this.configuration.allowedMimeTypes.find(
+      (allowed) => allowed.toLowerCase() === sent,
+    );
   }
 
   private getRejectionList(req: Request): RejectedFileInfo[] {
@@ -320,8 +344,9 @@ export class FileProcessorService implements IFileUploadService {
    * report with empty/generic MIME — .md, .csv — still carry a valid MIME).
    */
   private effectiveMimeType(file: Express.Multer.File): string {
-    if (this.configuration.allowedMimeTypes.includes(file.mimetype)) {
-      return file.mimetype;
+    const allowed = this.allowedMimeType(file);
+    if (allowed !== undefined) {
+      return allowed;
     }
     const ext = getFileExtension(file.originalname);
     const resolved = ext ? this.configuration.resolveMimeType?.(ext) : null;
