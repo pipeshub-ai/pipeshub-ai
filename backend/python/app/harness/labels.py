@@ -53,7 +53,7 @@ from harness_core.engines.durable.ledger import HARNESS_OUTCOMES
 from harness_core.kernel.durable.slots import PRE_RUN_SLOT_PREFIX
 from harness_core.kernel.fold import FoldIncompatible, fold_run
 from harness_core.provenance.ledger import ProvenanceFact, ProvenanceLedger
-from harness_core.provenance.rules import CONNECTOR_FAILED
+from harness_core.provenance.rules import is_failed_connector_call
 from harness_core.provenance.stamp import PROVENANCE_EVENT
 from harness_core.provenance.types import (
     NO_ATTRIBUTES,
@@ -1008,7 +1008,7 @@ class SessionSourceLedger:
         events = [event for run in self.provenance.runs for event in self.provenance.events_of(run)]
         return self._inherited_unnamed or _unmarked_attempts(events) or any(
             event.type == "child.spawned"
-            or (event.type == PROVENANCE_EVENT and event.data.get("rule") == CONNECTOR_FAILED)
+            or (event.type == PROVENANCE_EVENT and is_failed_connector_call(event.data))
             or (event.type in (CITATIONS_EVENT, MEMORY_RECALLED_EVENT) and brought_unnamed_reads(event.data))
             for event in events
         )

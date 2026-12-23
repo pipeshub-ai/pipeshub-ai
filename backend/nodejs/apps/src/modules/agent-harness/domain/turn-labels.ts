@@ -178,13 +178,18 @@ const PROVENANCE_EVENT = 'x.pipeshub.provenance.recorded';
 
 /**
  * Whether the event records a connector's call that went out and failed: it counts as something the run read that no
- * list names.
+ * list names. An older worker records it and a refused one alike as `connector`, naming readers: an answered call has
+ * none.
  */
 export const isFailedConnectorCall = ({
   type,
   data,
 }: Pick<JournalEvent, 'type' | 'data'>): boolean =>
-  type === PROVENANCE_EVENT && data?.['rule'] === 'connector_failed';
+  type === PROVENANCE_EVENT &&
+  (data?.['rule'] === 'connector_failed' ||
+    (data?.['rule'] === 'connector' &&
+      (data['provenance'] as { readers?: unknown } | undefined)?.readers !==
+        'unknown'));
 
 /**
  * Whether what these events gave a model may rest on reads no label names: a skill or a memory whose label does not

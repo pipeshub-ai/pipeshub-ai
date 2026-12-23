@@ -1483,13 +1483,20 @@ export class MemoryService {
     return visible;
   }
 
-  /** The memories whose label passes for the viewer, one batch, nothing cached. */
+  /**
+   * The memories whose label passes for the viewer, one batch, nothing cached. One that may rest on reads its label
+   * does not name passes for its owner alone.
+   */
   protected async passing(
     viewer: MemoryViewer,
     entries: readonly MemoryEntry[],
     sessionId?: string,
   ): Promise<Set<string>> {
-    const labelled = entries.filter((entry) => entry.label?.complete === true);
+    const labelled = entries.filter(
+      (entry) =>
+        entry.label?.complete === true &&
+        (entry.unnamedReads !== true || entry.ownerId === viewer.userId),
+    );
     if (labelled.length === 0) return new Set();
     return this.access.passingTurns(
       {

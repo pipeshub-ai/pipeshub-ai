@@ -22,6 +22,7 @@ from harness_core.journal.types import NewEvent
 from harness_core.logs import HarnessLog
 from harness_core.provenance.rules import (
     CONNECTOR_FAILED,
+    CONNECTOR_REFUSED,
     CONNECTOR_RULE,
     ProvenanceRule,
     ResultFacts,
@@ -153,9 +154,9 @@ class ProvenanceStamp:
         rule = self._rule(name)
         decided = provenance if provenance is not None else self.provenance(name, execution)
         named = rule.name if rule is not None else "undeclared"
-        # A call a hook refused has no error code: it never went out.
-        if rule is CONNECTOR_RULE and execution.status != "ok" and execution.error_code is not None:
-            named = CONNECTOR_FAILED
+        if rule is CONNECTOR_RULE and execution.status != "ok":
+            # A call a hook refused has no error code: it never went out.
+            named = CONNECTOR_FAILED if execution.error_code is not None else CONNECTOR_REFUSED
         data: dict[str, JsonValue] = {
             "invocationId": invocation_id,
             "toolId": tool_id,

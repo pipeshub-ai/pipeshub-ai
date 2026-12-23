@@ -1,7 +1,12 @@
 import { getConversationRepository } from '../../../libs/repositories/conversation';
+import type { CountedAnswers } from '../../agent-harness/ports/collaborator-turns';
 import type { ShownAnswers } from '../../agent-harness/ports/session-forks';
 import type { AppConfig } from '../../tokens_manager/config/config';
-import { redactConversationFor, viewerOf } from '../utils/viewer-redaction';
+import {
+  labelMayLack,
+  redactConversationFor,
+  viewerOf,
+} from '../utils/viewer-redaction';
 
 /**
  * The answers of a chat its page shows a person, by the page's own decision (`redactConversationFor`), for a copy of it.
@@ -45,3 +50,31 @@ export const answersShownTo =
         .map((row) => String(row._id)),
     );
   };
+
+/**
+ * The runs whose answer's steps and list allow it to a reader who did not ask (`labelMayLack`). Every asked answer after
+ * one that is left out is left out too: it was made with that one.
+ */
+export const countedAnswers: CountedAnswers = async ({
+  orgId,
+  sessionId,
+  runIds,
+}) => {
+  const asked = new Set(runIds);
+  const rows = await getConversationRepository().listMessagesOfRuns(
+    orgId,
+    [sessionId],
+    [...asked],
+  );
+  const out = new Set<string>();
+  const inOrder = [...rows].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  for (const row of inOrder) {
+    if (row.runId === undefined || !asked.has(row.runId)) continue;
+    // A removed answer keeps no steps to ask.
+    if (row.removedAt !== undefined) continue;
+    // A harness run's label says nothing of an agent's own sign-in.
+    if (labelMayLack(row, { tagset: 0, direct: { agents: [] } })) break;
+    out.add(row.runId);
+  }
+  return out;
+};

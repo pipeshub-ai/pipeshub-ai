@@ -177,9 +177,13 @@ describe('agent-harness: turn labels (P2.5a)', () => {
   });
 
   it("a connector's call that failed counts as an unnamed read, not one that answered or was refused", () => {
-    const call = (rule: string) => [{ type: 'x.pipeshub.provenance.recorded', data: { invocationId: 'i1', rule } }];
+    const call = (rule: string, readers = 'public') =>
+      [{ type: 'x.pipeshub.provenance.recorded', data: { invocationId: 'i1', rule, provenance: { readers, integrity: 'first_party', sources: [] } } }];
     expect(mayLackReads(call('connector_failed'))).to.equal(true);
-    expect(mayLackReads(call('connector'))).to.equal(false);
+    expect(mayLackReads(call('connector_refused'))).to.equal(false);
+    expect(mayLackReads(call('connector', 'unknown'))).to.equal(false);
+    // An older worker's: failed or refused, it doesn't say.
+    expect(mayLackReads(call('connector'))).to.equal(true);
   });
 
   it('reads a label may leave out: an attempt that took something in and never said that it marks what no id names', () => {

@@ -638,9 +638,10 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       })
     }
 
-    it('the answers after one with a label go by it, whatever its steps are called', async () => {
-      const steps = [tool('jira__search_issues'), text]
+    it('the answers after one with a label go by its label and its steps: both must allow it', async () => {
+      const steps = [tool('knowledgegraph__navigate'), text]
       expect((await hidden(CAROL, settled('rec-1'), await chat(steps, { label: COMPLETE }, {}))).slice(1)).to.deep.equal([undefined, undefined])
+      expect((await hidden(CAROL, settled('rec-1'), await chat([tool('jira__search_issues'), text], { label: COMPLETE }, {}))).slice(1)).to.deep.equal([UNNAMED, UNNAMED])
       expect((await hidden(CAROL, settled('rec-1'), await chat(steps, { label: { ...COMPLETE, complete: false } }, {}))).slice(1)).to.deep.equal([UNNAMED, UNNAMED])
     })
 
@@ -689,12 +690,13 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(named({})).to.equal(true)
     expect(named({ sourcesRead: FROM_1, parts: [{ type: 'text', content: 'x' }, step('knowledgegraph__search'), step('web_search')] })).to.equal(true)
     expect(named({ sourcesRead: FROM_1, sourcesGiven: NONE, parts: [step('knowledgegraph__navigate'), step('fetch_tools')] })).to.equal(true)
-    expect(named({ sourcesRead: NONE, parts: [step('jira__search')], label: label(true) })).to.equal(true)
+    expect(named({ sourcesRead: NONE, parts: [step('knowledgegraph__navigate')], label: label(true) })).to.equal(true)
     for (const [why, over] of Object.entries({
       'a connector action': { sourcesRead: NONE, parts: [step('jira__search')] },
       'a sub-agent': { sourcesRead: NONE, parts: [{ type: 'sub_agent' }] },
       'an engine’s work': { sourcesRead: NONE, parts: [{ type: 'engine_task' }] },
       'steps left out': { sourcesRead: NONE, activityWithheld: true },
+      'a connector action beside a complete label': { sourcesRead: NONE, parts: [step('jira__search')], label: label(true) },
       'an incomplete label': { sourcesRead: FROM_1, label: label(false) },
       'an incomplete list': { sourcesRead: { recordIds: ['rec-1'], complete: false } },
       'a live item': { sourcesRead: { recordIds: ['live:1'], complete: true } },

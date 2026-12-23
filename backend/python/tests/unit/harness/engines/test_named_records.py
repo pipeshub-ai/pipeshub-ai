@@ -993,15 +993,15 @@ def test_a_connector_call_that_failed_leaves_the_session_s_later_files_unnamed_a
         sessions.apply(stream.events)
         return sessions
 
-    # One refused before it went out keeps the plain rule.
-    for named in (ledger(), ledger("connector")):
+    for named in (ledger(), ledger("connector_refused")):
         assert not named.unnamed_reads(ENGINE)
         assert named.every_source(ENGINE, accounted=adds_no_content) == {"rec-1"}
-    failed = ledger("connector_failed")
-    assert failed.unnamed_reads(ENGINE)
-    assert failed.every_source(ENGINE, accounted=adds_no_content) is None and file_records(failed, ENGINE) is None
-    assert failed.context_label(ENGINE)["unnamedReads"] is True
-    assert failed.label_for(ENGINE) == ledger().label_for(ENGINE)
+    # An older worker recorded a failed call by the plain rule, as it did a refused one.
+    for failed in (ledger("connector_failed"), ledger("connector")):
+        assert failed.unnamed_reads(ENGINE)
+        assert failed.every_source(ENGINE, accounted=adds_no_content) is None and file_records(failed, ENGINE) is None
+        assert failed.context_label(ENGINE)["unnamedReads"] is True
+        assert failed.label_for(ENGINE) == ledger().label_for(ENGINE)
 
 
 @pytest.mark.parametrize(("entries", "sites", "said"), [

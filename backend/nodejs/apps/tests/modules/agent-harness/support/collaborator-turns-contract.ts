@@ -6,6 +6,7 @@
  * (`collaborator-turns.mongo.itest.ts`, real replica set) and PostgreSQL
  * (`execution-store.pg.itest.ts`, behind PgBouncer).
  */
+import type { CountedAnswers } from '../../../../src/modules/agent-harness/ports/collaborator-turns';
 import { expect } from 'chai';
 import { randomUUID } from 'crypto';
 import { Types } from 'mongoose';
@@ -90,6 +91,8 @@ export function describeCollaboratorTurnsContract(
 
     let records: InMemoryRecordReadAccess;
     let labelCheck: Pick<SharedCitationService, 'passingTurns'>;
+    /** The runs whose stored answer's own steps allow it; undefined: no chat module is bound. */
+    let counted: CountedAnswers | undefined;
     /** What the earlier answers of the chat used, by who asks; undefined: no check of them is bound. */
     let givenTo: ((actorId: string) => SourcesGiven) | undefined;
 
@@ -103,6 +106,7 @@ export function describeCollaboratorTurnsContract(
         roles: backend.roles,
         collaboratorTurns: { enabled: async () => enabled },
         turnLabels: labelCheck,
+        ...(counted !== undefined && { countedAnswers: counted }),
         senderHistory: () => {
           const given = givenTo;
           return given === undefined ? undefined : async ({ actorId }) => ({ given: given(actorId) });
@@ -183,6 +187,7 @@ export function describeCollaboratorTurnsContract(
       records = new InMemoryRecordReadAccess();
       labelCheck = new SharedCitationService(records);
       givenTo = undefined;
+      counted = undefined;
     });
 
     describe('admission as the sender (CA)', () => {
@@ -655,6 +660,28 @@ export function describeCollaboratorTurnsContract(
         const pinned = await backend.executionStore.readClaimSubject(orgId, mine.run.runId);
         const audience = (pinned?.pinned?.spec?.extensions?.['x.pipeshub'] as Record<string, unknown>)['audience'];
         expect(audience).to.deep.include({ visibleRuns: [first.run.runId] });
+      });
+
+      it("S2-1c: a turn whose stored answer's own steps do not allow it never reaches another person's model", async () => {
+        records.grant(`Bearer ${bob}`, 'r1');
+        const first = await sharedSession();
+        await answer(first, labelOf('r1'));
+        const second = await send(alice, { sessionId: first.sessionId });
+        await answer(second, labelOf('r1'));
+        const asked: unknown[] = [];
+        counted = async (scope) => {
+          asked.push({ ...scope, runIds: [...scope.runIds].sort() });
+          return new Set([first.run.runId]);
+        };
+        const mine = await send(bob, { sessionId: first.sessionId });
+        expect(await visibleOf(mine)).to.deep.equal([first.run.runId]);
+        expect(asked).to.deep.equal([{ orgId, sessionId: first.sessionId, runIds: [first.run.runId, second.run.runId].sort() }]);
+        await answer(mine, labelOf('r1'));
+        // Not read: none.
+        counted = async () => {
+          throw new Error('the chat cannot be read');
+        };
+        expect(await visibleOf(await send(bob, { sessionId: first.sessionId }))).to.equal(undefined);
       });
 
       it('S2-1b: a turn whose host pinned its earlier turns is never passed whole to another person\'s later run', async () => {

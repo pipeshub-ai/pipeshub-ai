@@ -236,6 +236,18 @@ export const withCallsCounted = (
       };
 
 /**
+ * `label` as the answer stores it beside `read`: unknown where the run, or a sub-agent, read something that list says it
+ * can't name.
+ */
+export const labelWithRead = (
+  label: TurnLabel,
+  read: SourcesRead | undefined,
+): TurnLabel =>
+  read === undefined || read.complete || !label.complete
+    ? label
+    : { ...label, complete: false, sources: [] };
+
+/**
  * What `runId`'s own tool calls read, from its journal; `children` are its child runs' (`sourcesReadOfRun` each, or
  * null for a child that can't say what it read). Undefined when the run read no record.
  */

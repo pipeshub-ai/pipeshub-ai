@@ -105,6 +105,7 @@ import {
 } from '../domain/turn-labels';
 import { leftInputs } from '../domain/steering';
 import {
+  labelWithRead,
   SourcesRead,
   readNothingOf,
   sourcesReadOfRun,
@@ -1671,7 +1672,6 @@ export class ExecutionService {
     const transcript = runTranscript(events, run.runId);
     if (transcript === null) return undefined;
     const work = await this.workLabel(run, events);
-    const label = await this.turnLabel(run, events, work);
     // What the run's tools read, cited or not, goes on its answer as a classic turn's does, and on its failure.
     const read = withCallsCounted(
       withAllNamed(
@@ -1685,6 +1685,7 @@ export class ExecutionService {
       events,
       run.runId,
     );
+    const label = labelWithRead(await this.turnLabel(run, events, work), read);
     if (transcript.kind !== 'answer') {
       return {
         ...transcript,

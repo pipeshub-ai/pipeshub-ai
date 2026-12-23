@@ -36,7 +36,10 @@ import {
   profileExecutor,
 } from '../domain/run-spec';
 import { SessionRoleLookup } from '../ports/session-roles';
-import { CollaboratorTurnsSetting } from '../ports/collaborator-turns';
+import {
+  CollaboratorTurnsSetting,
+  CountedAnswers,
+} from '../ports/collaborator-turns';
 import {
   elapsedMs,
   harnessLogMeta,
@@ -321,6 +324,8 @@ export interface RunAdmissionServiceOptions {
    * the sender's own credential. Absent: none does; every one stays a stub.
    */
   turnLabels?: Pick<SharedCitationService, 'passingTurns'>;
+  /** What the stored answers of those turns say beside their labels. Absent: only the labels decide (no chat module). */
+  countedAnswers?: CountedAnswers;
   /** The run's root span (P9, `HARNESS_OTEL`); absent: none is recorded. */
   tracer?: HarnessTracer;
   /**
@@ -394,6 +399,7 @@ export class RunAdmissionService {
   private readonly roles?: SessionRoleLookup;
   private readonly collaboratorTurns?: CollaboratorTurnsSetting;
   private readonly turnLabels?: Pick<SharedCitationService, 'passingTurns'>;
+  private readonly countedAnswers?: CountedAnswers;
   private readonly repin?: (context: PolicyContext) => Promise<void>;
   private readonly quotaCaps?: AdmissionQuotaCapsSource;
   private readonly codingEngine?: RunAdmissionServiceOptions['codingEngine'];
@@ -476,6 +482,8 @@ export class RunAdmissionService {
     this.roles = options.roles;
     this.collaboratorTurns = options.collaboratorTurns;
     this.turnLabels = options.turnLabels;
+    if (options.countedAnswers !== undefined)
+      this.countedAnswers = options.countedAnswers;
     this.repin = options.repin;
     this.codingEngine = options.codingEngine;
     this.repositories = options.repositories;
@@ -1008,7 +1016,7 @@ export class RunAdmissionService {
 
   /**
    * The other participants' finished turns whose label passes for the sender
-   * (P2.5a), decided now with the sender's own credential and never
+   * (P2.5a) and whose answer's own steps allow it too, decided now with the sender's own credential and never
    * remembered: the run pins them, the next admission asks again. Read before
    * the store's transaction (the check is a call to the record authority); a
    * turn that ends after this read is simply not among them. Any failure
@@ -1030,6 +1038,14 @@ export class RunAdmissionService {
         request.sessionId,
         request.actorId,
       );
+      if (candidates.length > 0 && this.countedAnswers !== undefined) {
+        const counted = await this.countedAnswers({
+          orgId: request.orgId,
+          sessionId: request.sessionId,
+          runIds: candidates.map((turn) => turn.id),
+        });
+        candidates = candidates.filter((turn) => counted.has(turn.id));
+      }
     } catch (error) {
       this.logger.warn(
         'turn_labels.read_failed',

@@ -476,6 +476,8 @@ export function describeMemoryAdmissionContract(
       const agentMemory = await seed({ ownerId: bob, scope: 'agent', agentKey: 'agent-1', label: labelOf('r1') });
       await seed({ ownerId: bob, scope: 'agent', agentKey: 'agent-1', label: labelOf('r9') });
       await seed({ ownerId: bob, scope: 'agent', agentKey: 'agent-2' });
+      // One that may rest on reads its label does not name is its owner's alone.
+      await seed({ ownerId: bob, scope: 'agent', agentKey: 'agent-1', label: labelOf('r1'), unnamedReads: true });
       const agentRun = await send(alice, { agentKey: 'agent-1' });
       expect(await pinOf(agentRun)).to.deep.equal({ recalled: [agentMemory.memoryId], writeScopes: ['user', 'session', 'agent'] });
       await h.claim(agentRun.run);

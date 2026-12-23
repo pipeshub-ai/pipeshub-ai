@@ -118,7 +118,10 @@ import {
   PlatformCollaboratorTurns,
   PlatformHarnessRolloutSettings,
 } from './adapters/configuration/platform-rollout-settings';
-import { CollaboratorTurnsSetting } from './ports/collaborator-turns';
+import {
+  CollaboratorTurnsSetting,
+  CountedAnswers,
+} from './ports/collaborator-turns';
 import { NextRunService } from './application/next-run-service';
 import { AiModelsFamilyResolver } from './adapters/configuration/ai-models-family-resolver';
 import type { OrgSettings } from './ports/org-settings';
@@ -510,6 +513,8 @@ export interface AgentHarnessDependencies {
   roles?: SessionRoleLookup;
   /** Whether an org lets collaborators send turns (SS2); absent: no org does. */
   collaboratorTurns?: CollaboratorTurnsSetting;
+  /** What the chat's stored answers say beside their labels (`CountedAnswers`); absent: only the labels decide. */
+  countedAnswers?: CountedAnswers;
   /** The LiveBus the workers publish token deltas to; absent: journal-only streams. */
   liveBus?: LiveBus | null;
   /**

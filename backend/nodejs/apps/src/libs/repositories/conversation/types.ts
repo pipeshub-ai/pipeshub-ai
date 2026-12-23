@@ -386,6 +386,7 @@ export interface MessageLabelRow {
   labelVer?: string;
   provenance?: unknown;
   labelHistory?: unknown[];
+  sourcesRead?: unknown;
   requestedBy?: string;
   authorUserId?: string;
   runId?: string;

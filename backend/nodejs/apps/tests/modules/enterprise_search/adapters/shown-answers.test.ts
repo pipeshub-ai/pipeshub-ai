@@ -3,7 +3,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call';
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
-import { answersShownTo } from '../../../../src/modules/enterprise_search/adapters/shown-answers';
+import { answersShownTo, countedAnswers } from '../../../../src/modules/enterprise_search/adapters/shown-answers';
 import { resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils';
@@ -199,5 +199,48 @@ describe('the answers a copy of a chat may take', () => {
     expect(await shownTo(CAROL, OTHER_ORG)).to.deep.equal([]);
     accessStatus = 503;
     expect(await shownTo(CAROL)).to.deep.equal([]);
+  });
+});
+
+describe("the runs whose answer another person's model may be given", () => {
+  const step = (toolName: string, status = 'completed') => ({ type: 'tool_call', toolCallId: `c-${toolName}`, toolName, status });
+  const text = { type: 'text', content: 'ok' };
+  let rows: Row[];
+  let asked: unknown[];
+  const counted = async (...runIds: string[]) => [...(await countedAnswers({ orgId: ORG, sessionId: CHAT, runIds }))];
+
+  beforeEach(() => {
+    asked = [];
+    setConversationRepository({
+      listMessagesOfRuns: async (...args: unknown[]) => {
+        asked.push(args);
+        return rows;
+      },
+    } as never);
+  });
+  afterEach(() => setConversationRepository());
+
+  it('leaves out one that used a connector or MCP tool, answered or failed, an old one too, and every one after it', async () => {
+    const whole = { parts: [step('knowledgegraph__search'), text], sourcesRead: read('rec-open') };
+    for (const over of [
+      { parts: [step('jira__search_issues', 'failed'), text], sourcesRead: read('rec-open') },
+      { parts: [step('mcp_tracker__list'), text] },
+      { parts: [text], sourcesRead: { recordIds: [], complete: false, callsCounted: true } },
+    ]) {
+      rows = [
+        row(6, 'bot_response', { runId: 'run-3', ...whole }),
+        row(2, 'bot_response', { runId: 'run-1', ...whole }),
+        row(4, 'bot_response', { runId: 'run-2', ...over }),
+      ];
+      expect(await counted('run-1', 'run-2', 'run-3'), JSON.stringify(over)).to.deep.equal(['run-1']);
+    }
+    expect(asked[0]).to.deep.equal([ORG, [CHAT], ['run-1', 'run-2', 'run-3']]);
+    rows = [row(2, 'bot_response', { runId: 'run-1', ...whole }), row(4, 'bot_response', { runId: 'run-2', ...whole })];
+    expect(await counted('run-1', 'run-2')).to.deep.equal(['run-1', 'run-2']);
+  });
+
+  it('leaves out one with no answer to ask: none stored, another run\'s, or one removed', async () => {
+    rows = [row(2, 'bot_response', { runId: 'run-9', parts: [text] }), row(4, 'bot_response', { runId: 'run-1', removedAt: new Date(5), parts: [] })];
+    expect(await counted('run-1', 'run-2')).to.deep.equal([]);
   });
 });

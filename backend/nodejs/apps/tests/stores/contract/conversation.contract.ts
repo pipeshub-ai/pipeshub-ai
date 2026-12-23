@@ -1555,7 +1555,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       for (const run of ['run-a', 'run-b', 'run-c']) expect(await ofRun(run), run).to.deep.equal([a._id]);
     });
 
-    it('listMessageLabels reads what the reader check reads: the label, the text and steps it is hashed over, and nothing of the sources, tool output or files', async () => {
+    it('listMessageLabels reads what the reader check reads: the label, the text and steps it is hashed over, what its run read, and nothing of the citations, tool output or files', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);
       const [cit] = await repo.createCitations([{ content: 'c', chunkIndex: 1, citationType: 't', metadata: { orgId: org, mimeType: 'm', recordId: 'rec', recordName: 'n', origin: 'o' } }]);
@@ -1568,11 +1568,13 @@ export function describeConversationContract(fx: ConversationFixture): void {
             followUpQuestions: [{ question: 'And Q4?', confidence: 'High' }],
             reasoning: [{ content: 'read R first' }],
             tools: [{ toolName: 'jira__search_issues', toolResult: { rows: 3 } }],
+            sourcesRead: { recordIds: ['rec'], complete: false, callsCounted: true },
           } as NewMessage,
         ]),
         1,
       ) as [MessageDto];
       const row = (await repo.listMessageLabels(org, [a._id])).get(a._id);
+      expect(row!.sourcesRead).to.deep.equal({ recordIds: ['rec'], complete: false, callsCounted: true });
       expect(row).to.be.an('object');
       expect(row).to.include({ _id: a._id, sessionId: s._id, seq: a.seq, messageType: 'bot_response', content: 'Revenue grew.', labelVer: a.labelVer });
       expect(row!.parts).to.deep.equal([{ type: 'text', content: 'Revenue grew.' }]);

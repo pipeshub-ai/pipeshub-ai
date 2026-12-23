@@ -313,8 +313,8 @@ export interface Readable {
   deadline?: number;
   /** Put to the query service in this read without an answer: not asked again, and still unknown. */
   unsettled?: Set<string>;
-  /** The answers in this read whose own label let the reader have them: the label counted every call of their runs. */
-  byLabel?: ReadonlySet<string>;
+  /** The answers whose label let the reader have them once their steps and list were held against it (`labelMayLack`). */
+  heldAgainstSteps?: ReadonlySet<string>;
   /** Nothing is put to the query service in this read: what it has not settled stays unknown. Its reader is no one. */
   askNoOne?: true;
   /**
@@ -1272,9 +1272,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     if (!isAnswer(m) || !whole) return { ids: [], unknown: false };
     const stored = (m as { sourcesRead?: unknown }).sourcesRead;
     // Its steps count beside its list, whenever it was stored: both must allow it.
-    // The label that let the reader have it counted its run's calls, and is not doubted here.
-    const byLabel = opts.known?.byLabel?.has(idOfValue(m._id) ?? '') === true;
-    const unnamed = !byLabel && usedUnnamed(m);
+    // Where its label decided it, the same was asked there already, with what the label itself names taken into account.
+    const asked =
+      opts.known?.heldAgainstSteps?.has(idOfValue(m._id) ?? '') === true;
+    const unnamed = !asked && usedUnnamed(m);
     const copied = (m as { copied?: unknown }).copied === true;
     // A copy made before copies kept what its run read and was given can't say either.
     if (copied && m.messageType === 'bot_response' && givenOf(m) === undefined)
@@ -1296,10 +1297,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     );
     return {
       ids: read.recordIds.filter((id) => !id.startsWith(LIVE_RECORD_ID_PREFIX)),
-      unknown:
-        unnamed ||
-        live ||
-        (!read.complete && !(byLabel && read.callsCounted === true)),
+      unknown: unnamed || live || (!read.complete && !asked),
     };
   };
 
@@ -3098,6 +3096,7 @@ const NO_RESULTS: ReadonlySet<string> = new Set([
 const stepsUseUnnamed = (
   parts: ReadonlyArray<object | null>,
   counted: boolean,
+  named: (tool: string) => boolean = () => false,
 ): boolean =>
   parts.some((entry) => {
     if (entry === null) return false;
@@ -3110,7 +3109,7 @@ const stepsUseUnnamed = (
     if (NO_RESULTS.has(String(part.type))) return false;
     if (part.type !== 'tool_call')
       return Array.isArray(part.parts) && part.parts.length > 0
-        ? stepsUseUnnamed(part.parts as Array<object | null>, counted)
+        ? stepsUseUnnamed(part.parts as Array<object | null>, counted, named)
         : !counted;
     if (
       part.status === 'blocked' ||
@@ -3131,9 +3130,73 @@ const stepsUseUnnamed = (
       KNOWLEDGE_TOOL.test(tool) ||
       OPEN_TOOLS.has(tool) ||
       QUIET_TOOLS.has(tool) ||
-      TOLD_TOOLS.has(tool)
+      TOLD_TOOLS.has(tool) ||
+      conversationExtensions().views.readsNothing?.(tool) === true ||
+      named(tool)
     );
   });
+
+/**
+ * The tools an answer's label counts by itself and that reach no connector or MCP server: code in the sandbox, SQL over
+ * indexed tables, the code graph, and the agent's writes to its skills. Their results are on no list of names, so of
+ * them the label is asked, never of a tool that is not here.
+ */
+const NAMED_BY_LABEL =
+  /^(run_code|install_packages|read_sandbox_file|skill_manage|coding_sandbox__.+|codegraph__.+|database_sandbox__execute_sqlite|sql__(execute_sql_query|discover_related_tables|get_table_relations))$/;
+
+/** Whether one of these steps, or of their sub-agents', called a tool only the label speaks for. */
+const callsNamedByLabel = (parts: ReadonlyArray<object | null>): boolean =>
+  parts.some((entry) => {
+    const part = entry as { type?: unknown; parts?: unknown } | null;
+    return part?.type === 'tool_call'
+      ? NAMED_BY_LABEL.test(toolNameOf(part))
+      : Array.isArray(part?.parts) &&
+          callsNamedByLabel(part.parts as Array<object | null>);
+  });
+
+/**
+ * The first `tagset` whose labels say of every call of a service agent's run on whose sign-in it was made. Earlier ones,
+ * and a harness run's, don't say it for certain.
+ */
+const SIGN_INS_SAID_SINCE = 3;
+
+/**
+ * Whether an answer's steps and what it stores of its reads (`sourcesRead`) keep it from a reader who did not ask,
+ * whatever its `label` allows: a connector's or an MCP server's call, answered or failed, or a tool nobody looked at.
+ * For such a reader the label and the steps must both allow it. The label alone decides for the tools it names itself
+ * (`NAMED_BY_LABEL`), and for a service agent's calls on the agent's own sign-in, where it says for certain that they
+ * were: what they read goes to the people who can use the agent.
+ */
+export const labelMayLack = (
+  row: object,
+  label: { tagset: number; direct: { agents: ReadonlyArray<unknown> } },
+): boolean => {
+  const m = row as ViewerMessage & { sourcesRead?: unknown };
+  if (
+    label.tagset >= SIGN_INS_SAID_SINCE &&
+    label.direct.agents.some(
+      (agent) => (agent as { kind?: unknown } | null)?.kind === 'service',
+    )
+  )
+    return false;
+  const stored = m.sourcesRead ?? null;
+  const read = parseSourcesRead(stored);
+  if (
+    stored !== null &&
+    (read === undefined ||
+      read.recordIds.some((id) => id.startsWith(LIVE_RECORD_ID_PREFIX)))
+  )
+    return true;
+  const short = read?.complete === false;
+  const counted = read?.callsCounted === true && !short;
+  if (counted && read.allNamed === true) return false;
+  const parts = m.parts ?? [];
+  return (
+    stepsUseUnnamed(parts, counted, (tool) => NAMED_BY_LABEL.test(tool)) ||
+    // A list that is not whole keeps it too, unless a call the label speaks for made it so.
+    (short && !callsNamedByLabel(parts))
+  );
+};
 
 /**
  * Whether an answer's run used something nothing names, by its steps: `sourcesRead` says so too where the build that
@@ -3193,7 +3256,9 @@ export const namesAllItRead = (row: object): boolean => {
     const label = parseTurnLabel(m.label);
     return (
       label?.complete === true &&
-      label.sources.every((source) => source.kind !== 'live')
+      label.sources.every((source) => source.kind !== 'live') &&
+      // For a reader who did not ask, the label and the steps must both allow it.
+      !usedUnnamed(m)
     );
   }
   if (m.copied === true || m.messageType === 'error' || m.status === 'stopped')

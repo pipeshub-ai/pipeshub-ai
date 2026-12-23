@@ -140,7 +140,7 @@ describe('sourcesRead: what a durable run read', () => {
       expect(sourcesReadOfRun([failed('connector_failed')], 'r')).to.deep.equal({ recordIds: [], complete: false });
       expect(sourcesReadOfRun([read], 'r', [sourcesReadOfRun([failed('connector_failed', 'child')], 'child')])).to.deep.equal({ recordIds: ['rec-b'], complete: false });
       // A refused call is recorded by its own rule, another run's says nothing here.
-      expect(sourcesReadOfRun([read, failed('connector'), failed('connector_failed', 'other')], 'r')).to.deep.equal({ recordIds: ['rec-b'], complete: true });
+      expect(sourcesReadOfRun([read, failed('connector_refused'), failed('connector_failed', 'other')], 'r')).to.deep.equal({ recordIds: ['rec-b'], complete: true });
     });
 
     it("the worker's own word that not all it read is named leaves it incomplete; a skill that can't say does not", () => {
@@ -324,7 +324,28 @@ describe('sourcesRead: what a durable run read', () => {
       for (const transcript of [await ending([search], undefined, false), await ending([search, failed]), await ending([failed, search])]) {
         if (transcript.kind !== 'answer') throw new Error('expected an answer');
         expect(transcript.completion.sourcesRead).to.deep.equal(incomplete);
+        // Whoever goes by the answer's label alone is told the same.
+        expect(transcript.label).to.include({ complete: false }).and.to.have.property('sources').that.is.empty;
       }
+    });
+
+    it("a website an engine's own shell read, or an older worker's failed call, leaves the answer's label unknown", async () => {
+      const said = (unnamedReads: boolean) =>
+        workerEvent('x.pipeshub.citations.recorded', { skillLabels: [{ skill: 'harness/call_read/websites', label: { complete: true, sources: [], unnamedReads } }] }, { critical: false });
+      const older = workerEvent('x.pipeshub.provenance.recorded', { invocationId: 'i9', toolId: 'tracker@1/search', rule: 'connector', provenance: { readers: 'public', integrity: 'first_party', sources: [] } }, { critical: false });
+      const complete = async (event: Parameters<typeof ending>[0][number]) => (await ending([event])).label?.complete;
+      expect(await complete(said(true))).to.equal(false);
+      expect(await complete(older)).to.equal(false);
+      expect(await complete(said(false))).to.equal(true);
+    });
+
+    it("a sub-agent's connector call that failed leaves its parent's answer label unknown; one refused does not", async () => {
+      const call = (rule: string) =>
+        workerEvent('x.pipeshub.provenance.recorded', { invocationId: 'c9', toolId: 'tracker@1/search', rule, provenance: { readers: 'public', integrity: 'first_party', sources: [] } }, { critical: false });
+      const whole = workerEvent('x.pipeshub.answer.finalized', { answerMarkdown: 'Found.', citations: [], label: { complete: true, sources: [] } });
+      const parents = async (rule: string) => (await ending([], [call(rule), whole])).label?.complete;
+      expect(await parents('connector_failed')).to.equal(false);
+      expect(await parents('connector_refused')).to.equal(true);
     });
 
     it('an answer written from a memory alone, with no tool call, carries what the memory was learned from', async () => {

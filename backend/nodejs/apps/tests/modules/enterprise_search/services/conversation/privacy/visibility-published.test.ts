@@ -54,7 +54,7 @@ const answer = (over: Record<string, unknown> = {}): ReaderRow & Record<string, 
 }
 
 /** What the page gives `userId` of the answer: that it is shown, or why not. */
-const seenBy = async (userId: string, said: { open?: string[]; published?: string[]; publishedUnread?: string[] }, row = answer()) => {
+const seenBy = async (userId: string, said: { open?: string[]; published?: string[]; publishedUnread?: string[]; agents?: boolean }, row = answer(), before: ReaderRow[] = []) => {
   const deps: Partial<VisibilityDeps> = {
     readable: async (_who, ids) => ({
       readable: new Set(said.open),
@@ -65,7 +65,8 @@ const seenBy = async (userId: string, said: { open?: string[]; published?: strin
       failed: false,
       validUntil: Date.now() + 30_000,
     }),
-    labels: async (_org, ids) => new Map(ids.includes(String(row._id)) ? [[String(row._id), row]] : []),
+    labels: async (_org, ids) => new Map([row, ...before].filter((r) => ids.includes(String(r._id))).map((r) => [String(r._id), r])),
+    canUseAgent: async () => said.agents,
     audiences: async (_org, ids) => new Map(ids.map((id) => [id, 0])),
     runs: async () => [],
     sharedText: (text) => text,
@@ -119,17 +120,17 @@ describe('a labelled answer made from a published record', () => {
     expect(await seenBy(OTHER, { published: ['rec-1'] }, nobodys())).to.equal('no_access')
   })
 
-  it('one made with code or a tool no list names stays as its label decided: the label names such a call', async () => {
+  it('one made with code or SQL stays as its label decided: the label names such a call itself', async () => {
     const text = { type: 'text', content: TEXT }
-    for (const toolName of ['coding_sandbox__run_code', 'sql__execute_sql_query']) {
+    for (const toolName of ['run_code', 'coding_sandbox__execute_python', 'sql__execute_sql_query', 'codegraph__search_code']) {
       const parts = [{ type: 'tool_call', toolCallId: 't1', toolName, status: 'completed' }, text]
       const row = answer({ parts, sourcesRead: { recordIds: ['rec-1'], complete: false, callsCounted: true } })
       row.provenance = { ...(row.provenance as object), contentHash: labelContentHash(TEXT, parts) }
       expect(await seenBy(OTHER, { open: ['rec-1'] }, row), toolName).to.equal('shown')
       expect(await seenBy(OTHER, {}, row), toolName).to.equal('no_access')
     }
-    // A list that is short for another reason still counts.
-    expect(await seenBy(OTHER, { open: ['rec-1'] }, answer({ sourcesRead: { recordIds: ['rec-1'], complete: false } }))).to.equal('sources_not_known')
+    // A list that is not whole, with no such call.
+    expect(await seenBy(OTHER, { open: ['rec-1'] }, answer({ sourcesRead: { recordIds: ['rec-1'], complete: false } }))).to.equal('personal')
   })
 
   it('for a reader who did not ask, the label and the steps must both allow it, whatever the label', async () => {
@@ -152,6 +153,67 @@ describe('a labelled answer made from a published record', () => {
     for (const [name, provenance] of Object.entries(cases))
       expect(await seenBy(OTHER, { open: ['rec-1'] }, answer({ ...base, provenance })), name).to.not.equal('shown')
     expect(await seenBy(ASKER, { open: ['rec-1'] }, answer({ ...base, provenance: cases['that names the asker'] }))).to.equal('shown')
+  })
+
+  describe('an answer whose label allows it and whose steps do not', () => {
+    const text = { type: 'text', content: TEXT }
+    const CODE = { type: 'tool_call', toolCallId: 't2', toolName: 'run_code', status: 'completed' }
+    const live = (toolName: string, status = 'completed') => ({ type: 'tool_call', toolCallId: 't1', toolName, status })
+    /** The answer with these steps, its label bound to them. */
+    const made = (parts: object[], over: Record<string, unknown> = {}, label: Record<string, unknown> = {}) => {
+      const row = answer({ parts: [...parts, text], ...over })
+      row.provenance = { ...(row.provenance as object), contentHash: labelContentHash(TEXT, [...parts, text]), ...label }
+      return row
+    }
+    const direct = (over: object) => ({ direct: { ...(answer().provenance as { direct: object }).direct, ...over } })
+    const SHORT = { sourcesRead: { recordIds: ['rec-1'], complete: false, callsCounted: true } }
+    const open = { open: ['rec-1'] }
+
+    it('is read by its asker alone, whether the call answered or failed, new or stored earlier', async () => {
+      const cases: Record<string, ReturnType<typeof answer>> = {
+        'an MCP server’s call': made([live('mcp_tracker__list')], SHORT),
+        'a connector’s call that failed': made([live('jira__search_issues', 'failed')], SHORT),
+        'stored earlier': made([live('jira__search_issues')]),
+        'stored with no list': made([live('jira__search_issues')], { sourcesRead: undefined }),
+        'in a sub-agent': made([{ type: 'sub_agent', runId: 'run-2', parts: [live('mcp_tracker__list')] }]),
+        'beside code': made([CODE, live('mcp_tracker__list')], SHORT),
+        'in a run whose steps are not here': made([{ type: 'sub_agent', runId: 'run-2' }, CODE], SHORT),
+        'with no step to show for it': made([], SHORT),
+        'a live item': made([], { sourcesRead: { recordIds: ['rec-1', 'live:1'], complete: true, callsCounted: true } }),
+      }
+      for (const [name, row] of Object.entries(cases)) {
+        expect(await seenBy(OTHER, open, row), name).to.equal('personal')
+        expect(await seenBy(ASKER, open, row), name).to.equal('shown')
+      }
+      // A call that never went out read nothing.
+      expect(await seenBy(OTHER, open, made([live('jira__create_issue', 'blocked')]))).to.equal('shown')
+    })
+
+    it('hides the later answers built on it from everybody but their asker', async () => {
+      const first = made([live('jira__search_issues')])
+      const later = {
+        ...answer({ _id: '00000000000000000000000b', seq: 4 }),
+        provenance: { ...(answer().provenance as object), parents: [{ id: String(first._id), ver: VER, mode: 'full' }] },
+      }
+      for (const [parent, shown] of [[first, 'no_access'], [answer(), 'shown']] as const) {
+        expect(await seenBy(OTHER, open, later, [parent])).to.equal(shown)
+        expect(await seenBy(ASKER, open, later, [parent])).to.equal('shown')
+      }
+    })
+
+    it('a service agent’s call on its own sign-in goes to who can use the agent, only where the label says so for certain', async () => {
+      const agent = direct({ agents: [{ key: 'agent-1', kind: 'service' }] })
+      const calls = [live('jira__search_issues')]
+      const uses = { ...open, agents: true }
+      expect(await seenBy(OTHER, uses, made(calls, SHORT, { ...agent, tagset: 3 }))).to.equal('shown')
+      expect(await seenBy(OTHER, { ...open, agents: false }, made(calls, SHORT, { ...agent, tagset: 3 }))).to.equal('agent')
+      // An older label, or one of no service agent, does not say for certain.
+      expect(await seenBy(OTHER, uses, made(calls, SHORT, { ...agent, tagset: 2 }))).to.equal('personal')
+      expect(await seenBy(OTHER, uses, made(calls, SHORT, { tagset: 3 }))).to.equal('personal')
+      // The asker's own call in the same run is named by the label.
+      const both = direct({ agents: [{ key: 'agent-1', kind: 'service' }], personal: [ASKER] })
+      expect(await seenBy(OTHER, uses, made(calls, SHORT, { ...both, tagset: 3 }))).to.equal('personal')
+    })
   })
 
   it('while it cannot be read whether it is published, it is unconfirmed for its asker, and closed to anyone else', async () => {

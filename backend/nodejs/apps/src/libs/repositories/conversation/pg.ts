@@ -179,10 +179,11 @@ const MESSAGE_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.co
   m.requested_by, m.in_reply_to, m.change_rev, m.consent`;
 /**
  * What the reader check reads of a message (`MESSAGE_LABEL_FIELDS`): the label and its archive, the text and steps it
- * is hashed over, who asked, the run that wrote it, and its share with whom it covers. Never returned to a client.
+ * is hashed over, who asked, the run that wrote it and what that read, and its share with whom it covers. Never returned to a client.
  */
 const LABEL_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.parts, m.label_ver, m.provenance, m.label_history,
-  m.created_at, m.removed_at, m.requested_by, m.author_user_id, m.harness->>'runId' AS run_id, m.consent, m.consent_to`;
+  m.created_at, m.removed_at, m.requested_by, m.author_user_id, m.harness->>'runId' AS run_id, m.harness->'sourcesRead' AS sources_read,
+  m.consent, m.consent_to`;
 interface LabelSqlRow {
   id: string;
   session_id: string;
@@ -198,6 +199,7 @@ interface LabelSqlRow {
   requested_by: string | null;
   author_user_id: string | null;
   run_id: string | null;
+  sources_read: unknown;
   consent: unknown;
   consent_to: unknown[];
 }
@@ -217,6 +219,7 @@ const labelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow => ({
   ...(r.requested_by !== null && { requestedBy: r.requested_by }),
   ...(r.author_user_id !== null && { authorUserId: r.author_user_id }),
   ...(r.run_id !== null && { runId: r.run_id }),
+  ...(r.sources_read !== null && { sourcesRead: r.sources_read }),
   ...(r.consent !== null && { consent: r.consent }),
   ...(r.consent_to.length > 0 && { consentTo: r.consent_to }),
 });

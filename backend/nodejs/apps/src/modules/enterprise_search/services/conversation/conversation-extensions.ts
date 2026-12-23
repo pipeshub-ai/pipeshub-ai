@@ -61,6 +61,8 @@ export interface ConversationViewExtension {
     viewerId?: string,
     ownerId?: string,
   ): T;
+  /** Whether a tool the edition adds brings a run nothing but what every reader of its chat sees. Left out, none does. */
+  readsNothing?(tool: string): boolean;
   /** A stored conversation, without its messages, as `viewerId` may see it; left out, as anyone may. */
   viewConversation<T extends object>(conversation: T, viewerId?: string): T;
   /**

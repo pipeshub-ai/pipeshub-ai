@@ -614,7 +614,7 @@ describe('the reader check: who may see an answer', () => {
     // With the collaborative-chats flag off no turn holds a lease, so no answer is stamped with its run: the run is
     // named only by the answer's own steps. A shared chat's reader must still see an answer built on the file.
     describe('an answer saved without a lease names its run only in its steps', () => {
-      const steps = (runId: string) => [{ type: 'text', content: 'Making it.', runId }, { type: 'tool_call', toolName: 'pdf', runId }]
+      const steps = (runId: string) => [{ type: 'text', content: 'Making it.', runId }, { type: 'tool_call', toolName: 'artifacts__save_artifact', runId }]
 
       it('the answer that wrote the file is found by its steps, and the later answer is shown', async () => {
         const wrote = answer('Created five_jokes.pdf.', { parts: steps('run-wrote') }, { pub: true })
@@ -632,7 +632,7 @@ describe('the reader check: who may see an answer', () => {
       })
 
       it("a sub-agent's step is passed over for the answer's own run", async () => {
-        const wrote = answer('Delegated.', { parts: [{ type: 'sub_agent', runId: 'run-child' }, ...steps('run-root')] }, { pub: true })
+        const wrote = answer('Delegated.', { parts: [{ type: 'sub_agent', runId: 'run-child', parts: [{ type: 'text', content: 'Making it.' }] }, ...steps('run-root')] }, { pub: true })
         const later = answer('Built on the file.', {}, { parents: [fileParent('run-root')] }, CAROL)
         const w = world([wrote, later])
         w.deps.runs = async () => [wrote]
@@ -1938,6 +1938,7 @@ describe('the reader check: who may see an answer', () => {
         {
           runId: 'run-dana-1',
           inReplyTo: asked._id,
+          sourcesRead: { recordIds: [R], complete: true, callsCounted: true },
           feedback: [{ isHelpful: true, runId: 'run-dana-1', userId: DANA }],
           parts: [
             { type: 'text', content: 'It is about the budget.', isFinal: true, runId: 'run-dana-1' },
