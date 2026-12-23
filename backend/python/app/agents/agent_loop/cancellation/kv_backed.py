@@ -82,9 +82,9 @@ def _user_stop_key(org_id: str, user_id: str) -> str:
     return f"{_USER_KEY_PREFIX}{org_id}:{user_id}:stop"
 
 
-async def stop_runs_of_user(store: "KeyValueStore[str]", org_id: str, user_id: str) -> None:
+async def stop_runs_of_user(kv: "KeyValueStore[str]", org_id: str, user_id: str) -> None:
     """Stop every run of this person, on any worker, within a poll."""
-    await store.create_key(_user_stop_key(org_id, user_id), "1", overwrite=True, ttl=_USER_STOP_TTL_SECONDS)
+    await kv.create_key(_user_stop_key(org_id, user_id), "1", overwrite=True, ttl=_USER_STOP_TTL_SECONDS)
 
 
 class _BatchedReads:
