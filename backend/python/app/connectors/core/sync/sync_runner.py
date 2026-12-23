@@ -496,6 +496,7 @@ async def _finalize(
     access_gate: DataSourceEntitiesProcessor | None = None,
     notice_connector: "BaseConnector | None" = None,
     superseded: bool = False,
+    streak: int | None = None,
 ) -> None:
     """Write IDLE, then release — in that order, in one detached task.
 
@@ -534,6 +535,8 @@ async def _finalize(
 
     ``superseded``: the run's heartbeat found the connector no longer its own (another run started, or another
     process marked it failed). As with a lost lease, its status is not written.
+
+    ``streak``: the failed-syncs count the run's end line was levelled by; None reads it here.
     """
     if access_gate is not None:
         try:
@@ -557,7 +560,8 @@ async def _finalize(
     if isinstance(action_items, list):
         ended[ConnectorStateKeys.ACTION_ITEMS] = action_items_json(action_items)
     # Read first: ownership is judged after this await, right before the write.
-    streak = await _failed_syncs_in_a_row(graph_provider, logger, connector_id, outcome)
+    if streak is None:
+        streak = await _failed_syncs_in_a_row(graph_provider, logger, connector_id, outcome)
     owns_status = not superseded and (lease is None or not lease.lost.is_set())
     if streak is not None:
         ended[ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW] = streak
@@ -1122,6 +1126,27 @@ async def _failed_syncs_in_a_row(
     return next_streak(app.get(ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW), outcome)
 
 
+def _is_incomplete(error: BaseException) -> bool:
+    # The connectors' own types (IncompleteSyncError, SyncIncompleteError, DriveSyncIncomplete, ...) share only the name.
+    return any("Incomplete" in cls.__name__ for cls in type(error).__mro__)
+
+
+async def _incomplete_sync_level(
+    graph_provider: IGraphDBProvider, logger: logging.Logger, connector_id: str, error: BaseException,
+    outcome: SyncRunOutcome,
+) -> tuple[int | None, int | None]:
+    """A sync that wrote what it could but skipped part of the source: WARNING, and ERROR from the
+    ``MAIL_AFTER_FAILED_SYNCS``-th failed run in a row (when its owner is mailed too). None leaves the class's level: any
+    other failure, a class that is not an ERROR anyway, or one a connector stamped (SharePoint's ``internal`` stays ours).
+    Returned with the count it was read from, for the finalizer to store: a run that cannot be counted stays an ERROR."""
+    if not _is_incomplete(error) or error_class.is_stamped(error):
+        return None, None
+    if error_class.level_for(error_class.classify_error(error)) < logging.ERROR:
+        return None, None
+    streak = await _failed_syncs_in_a_row(graph_provider, logger, connector_id, outcome)
+    return logging.ERROR if streak is None or streak >= MAIL_AFTER_FAILED_SYNCS else logging.WARNING, streak
+
+
 async def _finish_then_finalize(
     on_finished: Callable[[str | None], Awaitable[None]] | None,
     failure_reason: str | None,
@@ -1435,8 +1460,16 @@ async def run_sync_task(
             seconds=time.monotonic() - start, stats=run_stats, error=error,
         )
         # The run's one failure line; the task manager then logs the same exception at DEBUG.
+        cancelled_while_ending = False
+        streak: int | None = None
         if error is not None:
-            error_class.log_failure(logger, "sync_run.end", error, reason=stop_cause, **end_fields)
+            try:
+                level, streak = await _incomplete_sync_level(graph_provider, logger, connector_id, error, outcome)
+            except asyncio.CancelledError:
+                # A cancel here must not skip the finalizer below (the coordinator's slot, the lease, the IDLE write):
+                # log at the class's own level and pass the cancel on once the cleanup has run.
+                level, cancelled_while_ending = None, True
+            error_class.log_failure(logger, "sync_run.end", error, level=level, reason=stop_cause, **end_fields)
         elif outcome is SyncRunOutcome.STOPPED:
             log_event(
                 logger, "sync_run.end", level=logging.WARNING if lease_lost else logging.INFO,
@@ -1447,7 +1480,8 @@ async def run_sync_task(
         else:
             partial = outcome is SyncRunOutcome.PARTIAL
             log_event(
-                logger, "sync_run.end", level=logging.WARNING if full_sync_cut_short else logging.INFO,
+                logger, "sync_run.end",
+                level=logging.WARNING if full_sync_cut_short or run_stats.parts_failed else logging.INFO,
                 outcome="partial" if partial else "success", **end_fields,
             )
         # Run the finalizer as its own task: a second cancel (another stop
@@ -1507,6 +1541,7 @@ async def run_sync_task(
                 # only its own mark, and the replacement or the scope keeper stamps.
                 stamp_scopes=not stopped,
                 superseded=superseded,
+                streak=streak,
             ),
             name=f"sync_cleanup_{connector_id}",
         )
@@ -1521,3 +1556,5 @@ async def run_sync_task(
         finally:
             # After the cleanup task copied the context, so its lines keep the run's fields.
             reset_log_fields(fields_token)
+        if cancelled_while_ending:
+            raise asyncio.CancelledError
