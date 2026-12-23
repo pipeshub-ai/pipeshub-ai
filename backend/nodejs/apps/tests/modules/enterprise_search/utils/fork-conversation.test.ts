@@ -612,6 +612,18 @@ describe('copySessionUpToMessage', () => {
       expect(assert.firstCall.args.map(String)).to.deep.equal(['org', 'user', String(projectId), 'viewer'])
     })
 
+    it("never puts an agent chat's fork in a project, without asking the project service", async () => {
+      const projectId = oid()
+      const assert = sinon.stub(ProjectService, 'assertAccess').resolves({} as never)
+      const agentChat = { projectId, sessionType: 'agent' as const }
+      // The source is an agent chat still in a project the caller can see.
+      expect(agentChat.projectId).to.equal(projectId)
+      expect(await resolveForkProjectId(agentChat, 'org', 'user')).to.equal(undefined)
+      expect(assert.called).to.equal(false)
+      // A plain chat in the same project keeps it.
+      expect(String(await resolveForkProjectId({ projectId, sessionType: 'chat' }, 'org', 'user'))).to.equal(String(projectId))
+    })
+
     it('drops the project once the caller cannot see it', async () => {
       const stub = sinon.stub(ProjectService, 'assertAccess')
       stub.onFirstCall().rejects(new NotFoundError('Project not found'))

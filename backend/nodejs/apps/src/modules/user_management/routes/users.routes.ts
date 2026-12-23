@@ -806,6 +806,18 @@ export function createUserRouter(container: Container) {
     ValidationMiddleware.validate(updateUserEmailValidationSchema),
     userAdminOrSelfCheck,
     userExists,
+    // Only the owner gets a mail sent; anyone else is refused, and audited, by the controller.
+    (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
+      if (req.user?.userId !== req.params.id) {
+        next();
+        return;
+      }
+      void smtpConfigCheck(config.cmBackend, config.scopedJwtSecret)(
+        req,
+        res,
+        next,
+      );
+    },
     async (
       req: AuthenticatedUserRequest,
       res: Response,

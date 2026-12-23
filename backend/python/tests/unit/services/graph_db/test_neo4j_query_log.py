@@ -7,13 +7,14 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from neo4j.exceptions import ClientError, Neo4jError, ServiceUnavailable
+from neo4j.exceptions import ClientError, Neo4jError, NotALeader, ServiceUnavailable
 
 from app.exceptions.graph_db_exceptions import GraphMemoryLimitError
 from app.services.graph_db.neo4j import neo4j_client as nc
 from app.services.graph_db.neo4j.neo4j_client import Neo4jClient
 from app.utils import error_class as EC
 from app.utils.logger import log_record_fields
+from tests.support.log_capture import failure_line, logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -94,10 +95,17 @@ class TestExecuteQuery:
     ])
     async def test_classes(self, capture, error: Exception, cls: str, level: int) -> None:
         logger, records = capture
+        autocommit = AsyncMock(side_effect=error)
         with pytest.raises(Neo4jError):
-            await provider_upsert(_client(logger, AsyncMock(side_effect=error)))
-        (record,) = _db(records)
-        assert log_record_fields(record)["error_class"] == cls and record.levelno == level
+            await provider_upsert(_client(logger, autocommit))
+        # Only a moved leader is worth a second try; when that is refused too, the call still ends in one failure record.
+        retried = isinstance(error, NotALeader)
+        lines = _db(records)
+        assert [r.getMessage() for r in lines] == ["db.query.retry"] * retried + ["db.query.failed"]
+        assert autocommit.await_count == 1 + retried
+        if retried:
+            logged_line(lines, logging.WARNING, "db.query.retry")
+        failure_line(lines, "db.query.failed", cls, level)
 
     async def test_lost_connection_retried_on_the_pool_is_a_retry_not_a_failure(self, capture) -> None:
         logger, records = capture

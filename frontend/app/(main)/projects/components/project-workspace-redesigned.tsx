@@ -14,6 +14,7 @@ import { ChatInput } from '@/chat/components/chat-input';
 import { ChatApi } from '@/chat/api';
 import type { AttachmentRef, AppliedFilters } from '@/chat/types';
 import { ProjectApi, projectDetailKey } from '@/chat/project-api';
+import { noteDetailWrite } from '@/chat/project-detail-writes';
 import { writeSwrKey } from '@/lib/api/swr-cache';
 import type { ComposerSendExtra } from '@/chat/chat-extension';
 import type { MentionNode } from '@/chat/utils/node-mentions';
@@ -26,8 +27,10 @@ import { chatContentColumnStyle } from '@/chat/constants';
 import { useProjectScopeHydration } from '@/chat/hooks/use-project-scope-hydration';
 import { useNewChatComposerScope } from '@/chat/hooks/use-new-chat-composer-scope';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
+import { chatSlots } from '@/config';
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
+import { isGoneError } from '@/lib/api/api-error';
 import { DeleteProjectDialog, EditProjectDialog, LeaveProjectDialog } from '@/chat/sidebar/dialogs';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useCanHover } from '@/lib/hooks/use-can-hover';
@@ -106,7 +109,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
     [],
   );
   const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+  /** `gone`: 403/404, deleted or not this person's to open, shown calmly; `failed`: anything else. */
+  const [loadError, setLoadError] = useState<false | 'gone' | 'failed'>(false);
   const [conversationTotal, setConversationTotal] = useState(0);
 
   const [instructionsDraft, setInstructionsDraft] = useState('');
@@ -146,8 +150,9 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       // (`ProjectConversationsSidebar`); only the total is needed here, to keep
       // the projects-list "N chats" badge correct after pin/unpin.
       const [detail, conv] = await Promise.all([
-        ProjectApi.get(projectId),
-        ProjectApi.listConversations(projectId, { page: 1, limit: 1 }),
+        // A project the person can't open is this page's own calm state, not the client's error toast.
+        ProjectApi.get(projectId, { suppressErrorToast: isGoneError }),
+        ProjectApi.listConversations(projectId, { page: 1, limit: 1 }, { suppressErrorToast: isGoneError }),
       ]);
       toolsRef.current = detail.tools ?? [];
       confirmedToolsRef.current = detail.tools ?? [];
@@ -160,8 +165,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
       setProject(detail);
       setInstructionsDraft(detail.instructions ?? '');
       setConversationTotal(conv.pagination.totalCount);
-    } catch {
-      setLoadError(true);
+    } catch (error) {
+      setLoadError(isGoneError(error) ? 'gone' : 'failed');
       setProject(null);
     } finally {
       setIsLoading(false);
@@ -180,7 +185,9 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   // The project chat and the project sidebar read this project from the shared
   // cache: keep it equal to what is on screen here, without asking again.
   useEffect(() => {
-    if (project) writeSwrKey(projectDetailKey(projectId), project);
+    if (!project) return;
+    noteDetailWrite(projectId);
+    writeSwrKey(projectDetailKey(projectId), project);
   }, [project, projectId]);
 
   // Preload org models so the composer's model pill (and the "Chat defaults"
@@ -438,6 +445,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   }, [projectId, applyServerProject, t]);
 
   // ── Composer: hands the message off to /chat via the pending-chat buffer ──
+  const projectComposer = chatSlots.useProjectComposer(projectId);
   const handleSend = useCallback(
     (message: string, attachments?: AttachmentRef[], nodes?: MentionNode[], extra?: ComposerSendExtra) => {
       if (!message.trim() && (!attachments || attachments.length === 0)) return;
@@ -446,17 +454,18 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
         toast.error(t('chat.projects.archivedNoNewChats'));
         return false;
       }
+      const composerExtra = projectComposer.sendExtra();
       usePendingChatStore.getState().setPending({
         message,
         attachments,
-        extra,
+        extra: composerExtra ? { ...extra, ...composerExtra } : extra,
         ...(nodes && nodes.length > 0 ? { mentions: nodes } : {}),
         pageContext: {},
         referrerPage: pathname,
       });
       router.push(buildChatHref({ projectId }));
     },
-    [projectId, pathname, router, isArchived, t],
+    [projectId, pathname, router, isArchived, t, projectComposer],
   );
 
   const handleUploadFile = useCallback(async (file: File, signal: AbortSignal): Promise<AttachmentRef> => {
@@ -501,6 +510,23 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
     return (
       <Flex align="center" justify="center" style={{ width: '100%', padding: 'var(--space-8) 0' }}>
         <LottieLoader autoplay loop style={{ width: 48, height: 48 }} />
+      </Flex>
+    );
+  }
+
+  if (loadError === 'gone') {
+    return (
+      <Flex direction="column" align="center" gap="3" style={{ width: '100%', padding: 'var(--space-8) var(--space-4)', textAlign: 'center' }}>
+        <MaterialIcon name="folder_off" size={32} color="var(--slate-11)" />
+        <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
+          {t('chat.projects.unavailable')}
+        </Text>
+        <Text size="2" style={{ color: 'var(--slate-11)' }}>
+          {t('chat.projects.unavailableBody')}
+        </Text>
+        <Button asChild variant="soft" color="gray">
+          <Link href="/projects/">{t('chat.projects.backToProjects')}</Link>
+        </Button>
       </Flex>
     );
   }
@@ -727,6 +753,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
               aria-disabled={isArchived || undefined}
               style={isArchived ? { opacity: 0.5, pointerEvents: 'none' } : undefined}
             >
+              {projectComposer.accessories}
               <ChatInput
                 variant="full"
                 startsNewChat
@@ -780,28 +807,30 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
           }}
         >
           <Flex direction="column" gap="4">
-            <ProjectSettingsPanel
-              project={project}
-              canEdit={canEdit}
-              isOwner={isOwner}
-              expandedSection={expandedSetupSection}
-              onExpandedSectionChange={setExpandedSetupSection}
-              instructionsDraft={instructionsDraft}
-              isEditingInstructions={isEditingInstructions}
-              isSavingInstructions={isSavingInstructions}
-              onInstructionsDraftChange={setInstructionsDraft}
-              onStartEditInstructions={() => setIsEditingInstructions(true)}
-              onCancelEditInstructions={() => {
-                setInstructionsDraft(project.instructions ?? '');
-                setIsEditingInstructions(false);
-              }}
-              onSaveInstructions={() => void handleSaveInstructions()}
-              onKbCreated={handleKbCreated}
-              onConnectorsChange={(patch) => void handleConnectorsChange(patch)}
-              onCollectionsChange={(patch) => void handleCollectionsChange(patch)}
-              onToolsChange={handleToolsChange}
-              onOpenShare={() => setShareOpen(true)}
-            />
+            <Box data-tour="project-side">
+              <ProjectSettingsPanel
+                project={project}
+                canEdit={canEdit}
+                isOwner={isOwner}
+                expandedSection={expandedSetupSection}
+                onExpandedSectionChange={setExpandedSetupSection}
+                instructionsDraft={instructionsDraft}
+                isEditingInstructions={isEditingInstructions}
+                isSavingInstructions={isSavingInstructions}
+                onInstructionsDraftChange={setInstructionsDraft}
+                onStartEditInstructions={() => setIsEditingInstructions(true)}
+                onCancelEditInstructions={() => {
+                  setInstructionsDraft(project.instructions ?? '');
+                  setIsEditingInstructions(false);
+                }}
+                onSaveInstructions={() => void handleSaveInstructions()}
+                onKbCreated={handleKbCreated}
+                onConnectorsChange={(patch) => void handleConnectorsChange(patch)}
+                onCollectionsChange={(patch) => void handleCollectionsChange(patch)}
+                onToolsChange={handleToolsChange}
+                onOpenShare={() => setShareOpen(true)}
+              />
+            </Box>
             <ChatDefaultsCard />
             <AboutCard project={project} isOwner={isOwner} onOpenShare={() => setShareOpen(true)} />
           </Flex>

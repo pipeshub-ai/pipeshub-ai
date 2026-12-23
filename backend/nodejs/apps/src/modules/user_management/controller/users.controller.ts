@@ -176,6 +176,19 @@ import {
 } from '../services/user-lifecycle.service';
 import { ProjectKnowledgeBaseService } from '../../projects/services/project-kb.service';
 import { withoutHiddenEmail } from '../utils/hide-email';
+import { minuteBucket } from '../../notification/registry/audiences';
+import { notify } from '../../notification/registry/notifier';
+import { eventIsLive } from '../../notification/registry/notification-emitter';
+import {
+  AUTH_ACCOUNT_UNLOCKED,
+  USER_REMOVED,
+} from '../../notification/registry/security-events';
+import {
+  USER_ROLE_CHANGED,
+  USER_ROLE_CHANGED_ADMINS,
+  notifyOwner,
+} from '../../notification/registry/account-events';
+import { notifyConfigChanged } from '../../notification/registry/config-events';
 
 // What the auth service reads from an email lookup: the session and refresh
 // tokens it issues, the sign-in checks, and the first-login update.
@@ -633,6 +646,11 @@ export class UserController {
         targetIsUser: true,
         outcome: 'success',
         reason: 'admin',
+      });
+      void notify(AUTH_ACCOUNT_UNLOCKED, {
+        orgId: orgId as string,
+        recipientUserIds: [userId],
+        data: { userId, bucket: minuteBucket() },
       });
       res.status(200).json({
         message: 'User unblocked successfully',
@@ -1265,6 +1283,7 @@ export class UserController {
         auditUserChange('user.role.change', newUser._id, 'new_admin');
       }
       res.status(201).json(newUser);
+      void this.inviteCreatedUser(req, newUser, orgId);
     } catch (error) {
       auditUserRefusal('user.create', error);
       next(error);
@@ -1642,6 +1661,21 @@ export class UserController {
 
       // Role change: same as password change — invalidate every workspace
       // session for this email, then push force_logout to each connected tab.
+      if (roleChanging && id && orgId) {
+        const change = {
+          subjectId: id,
+          previousRole,
+          role: String(updateFields.role),
+        };
+        notifyOwner(USER_ROLE_CHANGED, orgId as string, id, change);
+        void notifyConfigChanged(
+          USER_ROLE_CHANGED_ADMINS,
+          String(orgId),
+          req.user.userId as string,
+          change,
+        );
+      }
+
       if (roleChanging && id && orgId) {
         try {
           const email = updatedUser.email;
@@ -2174,17 +2208,31 @@ export class UserController {
       }
       auditUserChange('user.delete', userId);
       emitPlatformEvent('user.removed', { orgId, userId });
+      void notify(USER_REMOVED, {
+        orgId,
+        recipientUserIds: [userId],
+        data: { userId, bucket: minuteBucket() },
+        mailData: { toEmail: removed.email || user.email },
+      });
       await getSeatGuard().afterChange();
 
       await this.eventService.start();
       await this.eventService.publishEvent(
-        userDeletedEvent(user, 'delete', {
-          heirUserId,
-          ...(deleteData ? { deleteData: true } : {}),
-          deletedAt: removed.deletedAt
-            ? new Date(removed.deletedAt).getTime()
-            : Date.now(),
-        }),
+        userDeletedEvent(
+          {
+            orgId: user.orgId,
+            _id: user._id,
+            email: removed.email || user.email,
+          },
+          'delete',
+          {
+            heirUserId,
+            ...(deleteData ? { deleteData: true } : {}),
+            deletedAt: removed.deletedAt
+              ? new Date(removed.deletedAt).getTime()
+              : Date.now(),
+          },
+        ),
       );
       await this.eventService.stop();
 
@@ -3109,6 +3157,43 @@ export class UserController {
     };
   }
 
+  /**
+   * A user added one at a time gets the mail a bulk invite sends, but only when the org has SMTP: this route never
+   * required it. A demo account has its own password and no real inbox. Never throws.
+   */
+  protected async inviteCreatedUser(
+    req: AuthenticatedUserRequest,
+    user: { _id: string; email: string },
+    orgId: string,
+  ): Promise<void> {
+    try {
+      if (!eventIsLive('user.invited')) return;
+      if (!user.email || isDemoAccountEmail(user.email)) return;
+      const authResult = await this.authService.passwordMethodEnabled(
+        fetchConfigJwtGenerator(user._id, orgId, this.config.scopedJwtSecret),
+      );
+      // Without the answer the mail could carry the wrong way to sign in.
+      if (authResult.statusCode !== 200) return;
+      await this.sendInviteMail(
+        user.email,
+        user._id,
+        orgId,
+        req.user?.fullName as string | undefined,
+        await getOrgRepository().getLive(orgId),
+        false,
+        Boolean(
+          (authResult.data as { isPasswordAuthEnabled?: boolean } | undefined)
+            ?.isPasswordAuthEnabled,
+        ),
+        true,
+      );
+    } catch (error) {
+      this.logger.warn('Could not send the invite of a created user', {
+        error_class: classifyError(error),
+      });
+    }
+  }
+
   private async sendInviteMail(
     email: string,
     userId: string,
@@ -3117,6 +3202,7 @@ export class UserController {
     org: { registeredName?: string; shortName?: string } | null,
     rejoin: boolean,
     isPasswordAuthEnabled: boolean,
+    ifSmtpConfigured = false,
   ): Promise<number> {
     const subject = `You are invited to ${rejoin ? 're-join' : 'join'} ${org?.registeredName} `;
     const invitee = inviterName;
@@ -3142,6 +3228,7 @@ export class UserController {
           passwordResetLinkFor: { userId, orgId: orgId, email },
         }),
         deliverAsync: true,
+        ...(ifSmtpConfigured && { ifSmtpConfigured }),
       });
       return result.statusCode;
     } catch (error) {

@@ -102,10 +102,10 @@ describe('skills upload routes over HTTP', () => {
       expect(put.firstCall.args[2].params).to.deep.equal({ path: 'assets/big.bin' })
     })
 
-    it('answers one byte past 25 MiB with 413, and sends nothing on', async () => {
-      const r = await send('PUT', '/deck/resource/file?path=a.bin', file('file', FILE_CAP + 1))
+    it('answers one byte past 25 MiB with 413 naming the file, and sends nothing on', async () => {
+      const r = await send('PUT', '/deck/resource/file?path=a.bin', file('file', FILE_CAP + 1, 'big.pdf'))
       expect(r.status).to.equal(413)
-      expect(r.body.error).to.include({ code: 'HTTP_PAYLOAD_TOO_LARGE', message: TOO_LARGE })
+      expect(r.body.error).to.include({ code: 'HTTP_PAYLOAD_TOO_LARGE', message: 'big.pdf: too large (limit 25 MB)' })
       expect(put.called).to.equal(false)
     })
 
@@ -117,11 +117,12 @@ describe('skills upload routes over HTTP', () => {
       expect(put.called).to.equal(false)
     })
 
-    it('answers two files with 413', async () => {
+    it('answers two files with 413 and the generic limit message', async () => {
       const form = file('file', 3)
       form.append('file', new Blob([Buffer.from('b')]), 'g.bin')
       const r = await send('PUT', '/deck/resource/file?path=a.bin', form)
       expect(r.status).to.equal(413)
+      expect(r.body.error.message).to.equal(TOO_LARGE)
       expect(put.called).to.equal(false)
     })
 
@@ -154,7 +155,7 @@ describe('skills upload routes over HTTP', () => {
     it('answers an archive one byte past 50 MiB with 413, and sends nothing on', async () => {
       const r = await send('POST', '/import/upload/save?digest=sha256%3Aa', file('file', ARCHIVE_CAP + 1, 'deck.zip'))
       expect(r.status).to.equal(413)
-      expect(r.body.error.message).to.equal(TOO_LARGE)
+      expect(r.body.error.message).to.equal('deck.zip: too large (limit 50 MB)')
       expect(post.called).to.equal(false)
     })
 
@@ -184,10 +185,17 @@ describe('skills upload routes over HTTP', () => {
       expect(post.firstCall.args[0]).to.equal('http://ai:8000/api/v1/skills/with-files')
     })
 
-    it('answers a file one byte past 25 MiB with 413, and sends nothing on', async () => {
+    it('answers a file one byte past 25 MiB with 413 naming the file, and sends nothing on', async () => {
       const r = await send('POST', '/with-files', create([['notes.md', 5], ['big.bin', FILE_CAP + 1]]))
       expect(r.status).to.equal(413)
-      expect(r.body.error).to.include({ code: 'HTTP_PAYLOAD_TOO_LARGE', message: TOO_LARGE })
+      expect(r.body.error).to.include({ code: 'HTTP_PAYLOAD_TOO_LARGE', message: 'big.bin: too large (limit 25 MB)' })
+      expect(post.called).to.equal(false)
+    })
+
+    it('names the file past the limit when other files follow it', async () => {
+      const r = await send('POST', '/with-files', create([['big.bin', FILE_CAP + 1], ['notes.md', 5], ['later.md', 5]]))
+      expect(r.status).to.equal(413)
+      expect(r.body.error).to.include({ code: 'HTTP_PAYLOAD_TOO_LARGE', message: 'big.bin: too large (limit 25 MB)' })
       expect(post.called).to.equal(false)
     })
 
