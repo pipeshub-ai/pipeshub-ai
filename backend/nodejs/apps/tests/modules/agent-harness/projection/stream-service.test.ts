@@ -877,6 +877,38 @@ describe('agent-harness projection: RunStreamService', () => {
       expect(text(sink.frames())).to.include('25 days');
     });
 
+    it('with a check of 800 ms no source goes away once it was named', async () => {
+      const world = new World('agent_quick_tool_call', 3, true, cited, []);
+      let slow = false;
+      world.openNow.callsFake(async ({ recordIds }) => {
+        if (slow) await new Promise((resolve) => setTimeout(resolve, 800));
+        return new Set(recordIds);
+      });
+      const sink = new Sink();
+      const handle = open(world, sink);
+      await runCiting(world, () => (slow = true));
+      await handle.done;
+      for (const list of named(sink)) expect(list).to.deep.equal(cited);
+      expect(text(sink.frames())).to.include('25 days');
+    }).timeout(10000);
+
+    it('with a check that never answers the stream ends, each word in it once', async () => {
+      const whole = new World('agent_quick_tool_call', 3, true, cited, []);
+      const wholeSink = new Sink();
+      const wholeHandle = open(whole, wholeSink);
+      await runCiting(whole);
+      await wholeHandle.done;
+
+      const world = new World('agent_quick_tool_call', 3, true, cited, []);
+      const sink = new Sink();
+      const handle = open(world, sink);
+      await runCiting(world, () => world.openNow.returns(new Promise(() => undefined)));
+      await handle.done;
+      expect(text(sink.frames())).to.equal(text(wholeSink.frames()));
+      const last = sink.frames().filter((f) => f.type === 'STATE_SNAPSHOT').at(-1)!['snapshot'] as Record<string, unknown>;
+      expect(last['citations']).to.deep.equal([{ chunkIndex: 1, unavailable: true }, { chunkIndex: 2, unavailable: true }, cited[2]]);
+    }).timeout(30000);
+
     it('a stream opened again after the loss repeats nothing of it from what the bus kept', async () => {
       const world = new World('agent_quick_tool_call', 3, true, cited, []);
       await runCiting(world, () => undefined);

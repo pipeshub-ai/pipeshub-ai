@@ -44,6 +44,9 @@ describe('the sources a running answer names to its asker', () => {
   /** What the asker can open now, or the status of a check that fails. */
   let open: string[] | number
   let asked: string[][]
+  /** How long a check takes. */
+  let delayMs: number
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
   beforeEach(() => {
     registerAppUpstreams(appConfig)
@@ -51,6 +54,7 @@ describe('the sources a running answer names to its asker', () => {
     accessCheckBreakers.reset()
     open = ['kept', 'lost']
     asked = []
+    delayMs = 0
   })
   afterEach(() => {
     registerUpstreams({})
@@ -64,9 +68,9 @@ describe('the sources a running answer names to its asker', () => {
       ai.replyWith(/\/chat\/records\/access/, ({ body }) => {
         const ids = (body.recordIds as string[] | undefined) ?? []
         asked.push(ids)
-        if (typeof open === 'number') return { status: open, body: {} }
+        if (typeof open === 'number') return { status: open, body: {}, delayMs }
         const can = open
-        return { status: 200, body: { accessible: ids.filter((id) => can.includes(id)), accessibleUrls: [], unmatchedUrls: [] } }
+        return { status: 200, body: { accessible: ids.filter((id) => can.includes(id)), accessibleUrls: [], unmatchedUrls: [] }, delayMs }
       })
     })
     // What the turn asked before it streamed is not the frames' doing.
@@ -135,6 +139,41 @@ describe('the sources a running answer names to its asker', () => {
       expect(citationsOf(run.res)).to.deep.equal([[placeOf(1)]])
       expect(run.res.eventsOf('TEXT_MESSAGE_CONTENT').map((e) => e.data.delta)).to.deep.equal(['Both.'])
     })
+
+    it(`${flow.name}: a new source with a check of 800 ms takes nothing already shown away`, async () => {
+      const run = await start(flow)
+      run.ai.send('STATE_DELTA', numbered('Bo', [KEPT]))
+      await settle(20)
+      delayMs = 800
+      run.ai.send('STATE_DELTA', numbered('Both', [KEPT, LOST]))
+      run.ai.send('TEXT_MESSAGE_CONTENT', delta('Both.'))
+      await wait(650)
+      expect(citationsOf(run.res)).to.deep.equal([[KEPT], [KEPT, placeOf(2)]])
+      await wait(400)
+      run.ai.send('STATE_DELTA', numbered('Both.', [KEPT, LOST]))
+      run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
+      run.ai.finish()
+      await run.res.ended
+      expect(citationsOf(run.res)).to.deep.equal([[KEPT], [KEPT, placeOf(2)], [KEPT, LOST]])
+      expect(run.res.eventsOf('TEXT_MESSAGE_CONTENT').map((e) => e.data.delta)).to.deep.equal(['Both.'])
+    }).timeout(10000)
+
+    it(`${flow.name}: with a check that never answers the stream ends, each word in it once`, async () => {
+      const run = await start(flow)
+      run.ai.send('STATE_DELTA', numbered('Bo', [KEPT]))
+      run.ai.send('TEXT_MESSAGE_CONTENT', delta('Bo'))
+      await settle(20)
+      delayMs = Infinity
+      run.ai.send('STATE_DELTA', numbered('Both', [KEPT, LOST]))
+      run.ai.send('TEXT_MESSAGE_CONTENT', delta('th.'))
+      run.ai.send('STATE_SNAPSHOT', closing([KEPT, LOST]))
+      run.ai.send('RUN_FINISHED', finalAnswer('Both.'))
+      run.ai.finish()
+      await run.res.ended
+      expect(citationsOf(run.res)).to.deep.equal([[KEPT], [KEPT, placeOf(2)]])
+      expect(closingState(run.res).citations).to.deep.equal([placeOf(1), placeOf(2)])
+      expect(run.res.eventsOf('TEXT_MESSAGE_CONTENT').map((e) => e.data.delta)).to.deep.equal(['Bo', 'th.'])
+    }).timeout(30000)
 
     it(`${flow.name}: what a service agent read is shown as it was found, and the frames don't say so`, async () => {
       open = []

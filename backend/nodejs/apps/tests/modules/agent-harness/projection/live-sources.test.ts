@@ -40,7 +40,8 @@ describe('agent-harness projection: what the asker of a running answer can open 
     expect(check.args.map(([ids]) => ids)).to.deep.equal([['rec-1'], ['rec-1', 'rec-2']]);
     clock.tick(5000);
     open = [];
-    await sources.refresh([]);
+    expect(sources.refresh([])).to.equal(undefined);
+    await clock.tickAsync(0);
     expect(check.callCount).to.equal(3);
     expect([sources.reason(REC_1), sources.reason(REC_2)]).to.deep.equal(['denied', 'denied']);
   });
@@ -63,6 +64,44 @@ describe('agent-harness projection: what the asker of a running answer can open 
     answer(new Set(['rec-1']));
     await clock.tickAsync(0);
     expect(sources.reason(REC_1)).to.equal(undefined);
+  });
+
+  const answersAfter = (ms: number) =>
+    check.callsFake(() => new Promise((resolve) => setTimeout(() => resolve(new Set(open)), ms)));
+
+  for (const again of ['after a while', 'when a reply ends'] as const) {
+    it(`asked about again ${again}, a slow check holds nothing back and changes nothing until it answers`, async () => {
+      await sources.refresh([REC_1, REC_2]);
+      answersAfter(800);
+      open = ['rec-1'];
+      if (again === 'after a while') clock.tick(5000);
+      expect(sources.refresh([REC_1, REC_2], { due: again === 'when a reply ends' })).to.equal(undefined);
+      await clock.tickAsync(799);
+      expect([sources.reason(REC_1), sources.reason(REC_2)]).to.deep.equal([undefined, undefined]);
+      await clock.tickAsync(1);
+      expect([sources.reason(REC_1), sources.reason(REC_2)]).to.deep.equal([undefined, 'denied']);
+    });
+  }
+
+  it('a new source waits for a slow check; those already shown stay', async () => {
+    await sources.refresh([REC_1]);
+    answersAfter(800);
+    const waited = sources.refresh([REC_1, REC_2]);
+    await clock.tickAsync(500);
+    await waited;
+    expect([sources.reason(REC_1), sources.reason(REC_2)]).to.deep.equal([undefined, 'unverifiable']);
+    await clock.tickAsync(300);
+    expect([sources.reason(REC_1), sources.reason(REC_2)]).to.deep.equal([undefined, undefined]);
+  });
+
+  it('a check that never answers hides what was shown once its own limit is over', async () => {
+    await sources.refresh([REC_1]);
+    check.returns(new Promise(() => undefined));
+    expect(sources.refresh([REC_1], { due: true })).to.equal(undefined);
+    await clock.tickAsync(4999);
+    expect(sources.reason(REC_1)).to.equal(undefined);
+    await clock.tickAsync(1);
+    expect(sources.reason(REC_1)).to.equal('unverifiable');
   });
 
   it('an answer that comes after a newer check was heard says nothing', async () => {

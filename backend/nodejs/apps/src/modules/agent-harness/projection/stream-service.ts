@@ -496,8 +496,8 @@ class RunStream implements StreamHandle {
   }
 
   /**
-   * The owner of a run still going: what its answer names is asked about before a frame names it, and again before
-   * the frames that end a reply or the run. A journal read from its start (`reread`) repeats what the tools read, so
+   * The owner of a run still going: what its answer names is asked about before a frame names it, again when a reply
+   * ends, and afresh before the frames that end the run. A journal read from its start (`reread`) repeats what the tools read, so
    * that counts too.
    */
   private async decideLive(
@@ -520,7 +520,8 @@ class RunStream implements StreamHandle {
       if (event.type === 'model.response') replied = true;
     }
     await live.refresh(named, {
-      afresh: reread || ended || replied,
+      afresh: reread || ended,
+      due: replied,
       ...((reread || ended) && { waitMs: LAST_WAIT_MS }),
     });
   }

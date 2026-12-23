@@ -14,14 +14,18 @@ export type OwnSourceCheck = (asked: {
 
 /** How long the words of an answer wait for the check of a source they cite for the first time. */
 const LIVE_WAIT_MS = 500;
-/** How long the end of an answer waits for its last check: no word comes after it. */
+/**
+ * How long a check may take before nothing it asked about counts as open any more, and how long the end of an answer
+ * waits for its last one: no word comes after it.
+ */
 export const LAST_WAIT_MS = 5000;
 /** Frames repeat the sources of an answer, so while it is written they are asked about again this often. */
 const ASK_AGAIN_MS = 5000;
 
 /**
  * What the asker of an answer being written can open of its sources: a source is in a frame only once the check has
- * said it is open. Until then, and when nothing can say it, its place is empty; the saved answer fills it in.
+ * said it is open. Until then, and when nothing can say it, its place is empty; the saved answer fills it in. One
+ * already shown stays while it is asked about again, until that is answered or took too long.
  */
 export class LiveSources implements SourceAccess {
   /** By record id: an answer cites a record under more than one source key. */
@@ -48,13 +52,14 @@ export class LiveSources implements SourceAccess {
   }
 
   /**
-   * Asks about the sources named so far, `citations` among them, where that is due: at once for a new one or when
-   * `afresh` (nothing said before counts then), else now and then. Settles when that is answered, or after `waitMs`
-   * with every source it asked about hidden until the answer comes. Undefined when there is nothing to wait for.
+   * Asks about the sources named so far, `citations` among them, where that is due: at once for a new one, when `due`
+   * or when `afresh` (nothing said before counts then), else now and then. Only new sources and `afresh` are waited
+   * for: settles when that is answered, or after `waitMs`, with what is not known by then hidden until the answer
+   * comes. Undefined when there is nothing to wait for.
    */
   refresh(
     citations: readonly unknown[],
-    { afresh = false, waitMs = LIVE_WAIT_MS } = {},
+    { afresh = false, due = false, waitMs = LIVE_WAIT_MS } = {},
   ): Promise<void> | undefined {
     let isNew = false;
     for (const id of recordsOf(citations)) {
@@ -66,7 +71,8 @@ export class LiveSources implements SourceAccess {
       (id) => !this.asAgent.has(id),
     );
     if (asking.length === 0) return undefined;
-    if (!afresh && !isNew && this.now() - this.askedAt < ASK_AGAIN_MS)
+    const waits = afresh || isNew;
+    if (!waits && !due && this.now() - this.askedAt < ASK_AGAIN_MS)
       return undefined;
     this.askedAt = this.now();
     this.asked += 1;
@@ -83,19 +89,24 @@ export class LiveSources implements SourceAccess {
       }
     };
     if (afresh) settle(null);
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
+    const limit = setTimeout(() => {
+      settle(null);
+    }, LAST_WAIT_MS);
+    limit.unref();
+    const answered = this.check(asking)
+      .then(settle, () => {
         settle(null);
+      })
+      .finally(() => {
+        clearTimeout(limit);
+      });
+    if (!waits) return undefined;
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, waitMs);
+      void answered.then(() => {
+        clearTimeout(timer);
         resolve();
-      }, waitMs);
-      void this.check(asking)
-        .then(settle, () => {
-          settle(null);
-        })
-        .finally(() => {
-          clearTimeout(timer);
-          resolve();
-        });
+      });
     });
   }
 
