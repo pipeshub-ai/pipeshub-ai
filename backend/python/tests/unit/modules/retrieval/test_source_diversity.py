@@ -365,8 +365,13 @@ async def _search(
         )
     with patch.object(mod, "SEARCH_CONTAINER_FILTER", containers):
         response = await service.search_with_filters(list(queries), "alice", ORG, **kwargs)
+    # The arm takes the route it names: the store saw a container filter, or only record-id filters.
+    by_container = [bool(r.filter["should"].get(CONNECTOR_IDS_FIELD)) for r in store.requests]
     if containers:
-        service.graph_provider.get_accessible_containers.assert_awaited()  # the arm takes the route it names
+        service.graph_provider.get_accessible_containers.assert_awaited()
+        assert any(by_container), "the container arm fell back to record ids before its first read"
+    else:
+        assert not any(by_container), "the record-scoped arm sent a container filter"
     return response
 
 
