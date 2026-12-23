@@ -166,7 +166,10 @@ from app.models.entities import (
     get_epoch_timestamp_in_ms,
 )
 from app.models.permission import EntityType, Permission
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    in_connector_trash,
+)
 from app.services.notification.types import (
     NotificationSeverity,
     NotificationType,
@@ -4883,12 +4886,15 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     external_record_id=issue_id
                 )
 
-                if stored_only and (existing_record is None or existing_record.is_placeholder):
+                # One that went to the trash with its project is not stored: read again now that the project is back, it
+                # is written as new, with the grants read here. An access pass leaves it, as no filter applies there.
+                is_new = existing_record is None or in_connector_trash(existing_record)
+
+                if stored_only and (is_new or existing_record.is_placeholder):
                     skipped_unchanged_count += 1
                     continue
 
                 record_id = existing_record.id if existing_record else str(uuid4())
-                is_new = existing_record is None
                 # Stub created by _handle_parent_record when a child arrived before this
                 # ancestor was in scope — promote it like a new record so revision/content
                 # replace the placeholder breadcrumb.
