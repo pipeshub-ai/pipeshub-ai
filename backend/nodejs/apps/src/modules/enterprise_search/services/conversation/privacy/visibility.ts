@@ -6617,7 +6617,7 @@ export interface ReaderViewOptions extends VisibleRowsOptions {
     rows: M[],
     known: Readable,
     appConfig: AppConfig | undefined,
-    /** What the read knows of the chat that the per-record view needs: whether it is an agent's (`RedactOptions.agentChat`). */
+    /** What the read knows of the chat that the per-record view needs: whether it is an agent's or a project's (`RedactOptions.agentChat`). */
     chat: { agentChat: boolean },
   ) => Promise<M[]>;
   /**
@@ -6676,7 +6676,12 @@ export async function readerView<M extends object>(
       : verdicts.get(id)?.absent === true;
   };
   const appConfig = opts.appConfig ?? appConfigOf?.();
-  const chat = { agentChat: idOf(session?.agentKey) !== undefined };
+  // A project's sources fill its questions' filters as an agent's knowledge does, and a member may not open all of them.
+  const chat = {
+    agentChat:
+      idOf(session?.agentKey) !== undefined ||
+      idOf(session?.projectId) !== undefined,
+  };
   const perRecord =
     opts.perRecordView ??
     (async <R extends object>(list: R[], settled: Readable): Promise<R[]> =>

@@ -231,7 +231,7 @@ describe("a service agent's answer in its asker's conversation (redactConversati
   })
 
   /** The live case: the agent's knowledge in the question's filters, no citation, a label only its asker may rely on. */
-  const read = async (agents: Array<{ key: string; kind: string }>) => {
+  const read = async (agents: Array<{ key: string; kind: string }>, chat: Record<string, unknown> = { sessionType: 'agent', agentKey: SVC }) => {
     const store = new InMemoryChatStore()
     store.install()
     const backend = new FakeAIBackend()
@@ -241,7 +241,7 @@ describe("a service agent's answer in its asker's conversation (redactConversati
       status: 200,
       body: { accessible: [], accessibleUrls: [], unmatchedUrls: [] },
     }))
-    const session = store.addSession({ orgId: ORG_ID, userId: ASKER_ID, initiator: ASKER_ID, sessionType: 'agent', agentKey: SVC, isShared: false, sharedWith: [], aclVersion: 0 })
+    const session = store.addSession({ orgId: ORG_ID, userId: ASKER_ID, initiator: ASKER_ID, ...chat, isShared: false, sharedWith: [], aclVersion: 0 })
     store.addMessage(session, { messageType: 'user_query', content: 'What changed in the launch plan?', authorUserId: ASKER_ID, appliedFilters: AGENT_FILTERS })
     const labelVer = new Types.ObjectId().toHexString()
     const written = store.addMessage(session, {
@@ -264,6 +264,17 @@ describe("a service agent's answer in its asker's conversation (redactConversati
 
     expect(shown).to.not.have.property('answerHidden')
     expect(shown?.content).to.equal(TEXT)
+  })
+
+  it('shows a project member their own answer when the project has a source they cannot open', async () => {
+    const shown = await read([], { projectId: new Types.ObjectId().toHexString() })
+
+    expect(shown).to.not.have.property('answerHidden')
+    expect(shown?.content).to.equal(TEXT)
+  })
+
+  it('hides it in a chat of neither an agent nor a project: the asker picked those sources', async () => {
+    expect(await read([], {})).to.have.property('answerHidden')
   })
 
   it('shows the asker an ordinary agent’s answer too: in an agent’s chat its filters are the agent’s knowledge', async () => {
