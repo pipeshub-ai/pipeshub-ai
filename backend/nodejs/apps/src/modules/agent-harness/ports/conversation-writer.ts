@@ -24,6 +24,13 @@ export interface UserTurn {
   hostFields?: Record<string, unknown>;
 }
 
+/** A question taken back to be asked again, and whose it was. */
+export interface RetractedQuestion extends UserTurn {
+  questionId: string;
+  /** Who asked it; absent when the row names no one: the chat owner's. */
+  askedBy?: string;
+}
+
 export type ConversationStatus = 'Complete' | 'Failed';
 
 /**
@@ -93,7 +100,7 @@ export interface ConversationWriter<Tx = unknown> {
     ref: ConversationRef,
     answerId: string,
     tx: Tx,
-  ): Promise<UserTurn | null>;
+  ): Promise<RetractedQuestion | null>;
 
   /**
    * Persists the final answer for a completed run. False when the run's

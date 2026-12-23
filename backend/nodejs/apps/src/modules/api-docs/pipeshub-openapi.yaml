@@ -61816,6 +61816,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            None of the sources the question was asked with is open to the caller
+            (`HTTP_UNPROCESSABLE_ENTITY`). A regenerate searches what the stored question
+            was asked with, never more. On a stream that has begun, an error frame with the
+            same text.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '424':
           $ref: '#/components/responses/SetupRequired'
         '503':
@@ -68151,6 +68161,16 @@ paths:
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
             Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            None of the sources the question was asked with is open to the caller
+            (`HTTP_UNPROCESSABLE_ENTITY`). A regenerate searches what the stored question
+            was asked with, never more. On a stream that has begun, an error frame with the
+            same text.
           content:
             application/json:
               schema:

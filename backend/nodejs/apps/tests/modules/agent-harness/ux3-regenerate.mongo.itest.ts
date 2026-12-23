@@ -9,6 +9,8 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import { sessionMessages } from './support/session-messages';
 import sinon from 'sinon';
+import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema';
+import { turnAskedAgain } from '../../../src/modules/agent-harness/domain/asked-again';
 import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { appendMessages } from '../../../src/modules/enterprise_search/utils/utils';
 import { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
@@ -128,6 +130,54 @@ describe('UX3 durable regenerate on a MongoDB replica set', function () {
       .submit({ sessionId, regenerate: { messageId: await lastAnswerId(String(other._id)) }, ...text('q') })
       .catch((e: unknown) => e);
     expect(refused).to.be.instanceOf(HarnessNotFoundError);
+  });
+
+  it("another person's question not made ready for the actor is refused, and nothing is removed", async () => {
+    const h = harness();
+    const sessionId = await conversation(h);
+    const all = (await sessionMessages(sessionId)) as Array<IMessage & { _id: unknown }>;
+    const question = [...all].reverse().find((m) => m.messageType === 'user_query');
+    await ChatSessionMessage.updateOne({ _id: question?._id }, { $set: { authorUserId: 'e'.repeat(24) } });
+    const before = await messages(sessionId);
+    const refused = await h
+      .submit({ sessionId, regenerate: { messageId: await lastAnswerId(sessionId) }, ...text('q') })
+      .catch((e: unknown) => e);
+    expect((refused as HarnessConflictError).code).to.equal('REGENERATE_NOT_LAST');
+    expect(await messages(sessionId)).to.deep.equal(before);
+  });
+
+  describe('turnAskedAgain', () => {
+    const [OWNER, OTHER] = ['1'.repeat(24), 'e'.repeat(24)];
+    const stored = {
+      questionId: 'q-1',
+      query: 'stored words',
+      chatMode: 'quick',
+      appliedFilters: { apps: [{ id: 'app-closed', name: 'Plans' }] },
+      attachments: [{ recordId: 'f-1' }, { recordId: 'f-2' }],
+      filesPutBy: [{ recordId: 'f-1', userId: OTHER }, { recordId: 'f-2', userId: OTHER }],
+    };
+    const command = (asked?: object) =>
+      ({ actorId: OWNER, input: { ...text('').input, filters: { apps: [] } }, regenerate: { messageId: 'a-1', ...(asked && { asked }) } }) as never;
+
+    it("asks another person's question only as it was made ready", () => {
+      const ready = { questionId: 'q-1', query: 'words', appliedFilters: { apps: [{ redacted: true, name: 'Restricted source' }] }, attachments: [{ recordId: 'f-1' }], filters: {} };
+      const { turn, input } = turnAskedAgain(command(ready), { ...stored, askedBy: OTHER }, OWNER);
+      for (const it of [turn, input]) {
+        expect(it).to.deep.include({ query: 'words', appliedFilters: ready.appliedFilters, attachments: ready.attachments });
+        expect(it).to.not.have.property('askedBy');
+        expect(it).to.not.have.property('questionId');
+      }
+      expect(turn.filesPutBy).to.deep.equal([{ recordId: 'f-1', userId: OTHER }]);
+      expect(() => turnAskedAgain(command(), { ...stored, askedBy: OTHER }, OWNER)).to.throw(HarnessConflictError);
+      expect(() => turnAskedAgain(command(), stored, OTHER), 'a row that names no one is the owner’s').to.throw(HarnessConflictError);
+      expect(() => turnAskedAgain(command({ ...ready, questionId: 'q-2' }), stored, OWNER)).to.throw(HarnessConflictError);
+    });
+
+    it("asks the actor's own question as stored", () => {
+      const { turn, input } = turnAskedAgain(command(), stored, OWNER);
+      expect(turn).to.deep.include({ query: stored.query, appliedFilters: stored.appliedFilters, attachments: stored.attachments, filesPutBy: stored.filesPutBy });
+      expect(input).to.deep.include({ query: stored.query, appliedFilters: stored.appliedFilters });
+    });
   });
 
   it('RG-5: while a run is active, regenerate is refused, never queued as steering', async () => {

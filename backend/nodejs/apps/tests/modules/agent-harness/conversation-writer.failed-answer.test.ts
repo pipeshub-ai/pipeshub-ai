@@ -97,6 +97,15 @@ describe('Try again on a failed answer, as the PostgreSQL conversation writer ta
     expect(asked).to.deep.include({ attachments: [{ recordId: 'file-1' }], filesPutBy: putBy });
   });
 
+  it('the question asked again says which one it is and who asked it, by any name its row gives', async () => {
+    for (const by of ['senderId', 'authorUserId', 'requestedBy'] as const) {
+      chat([{ ...question(1, 'What does it say?'), [by]: id(77) }, row(2, 'bot_response', 'This.')]);
+      expect(await writer.retractLastAnswer(ref, id(2), TX)).to.deep.include({ questionId: id(1), askedBy: id(77) });
+    }
+    chat([question(1, 'What does it say?'), row(2, 'bot_response', 'This.')]);
+    expect(await writer.retractLastAnswer(ref, id(2), TX)).to.not.have.property('askedBy');
+  });
+
   it('a failure a later answer followed is not the last answer: nothing is taken back', async () => {
     const held = chat([
       question(1, 'What is the leave policy?'),

@@ -1,4 +1,6 @@
 import type { AdmissionQuotaCapsSource } from '../ports/admission-quota-caps';
+import type { AskedAgain, AskedAgainFor } from '../ports/asked-again';
+import { TURN_DATE_KEYS } from '../../../libs/validators/turn-dates';
 import { quotaCapsOfPin } from '../domain/admission-quotas';
 import { admittedGates, answerGates } from '../domain/run-gates';
 import type { AnsweredRun } from '../domain/answered-run';
@@ -318,6 +320,19 @@ export interface RunAdmissionServiceOptions {
    * tries again. Must not throw or wait.
    */
   capabilityRepair?: CapabilityRepairOnTurn;
+  /** The question a regenerate asks again, as its actor may ask it. Absent: an actor regenerates only their own. */
+  askedAgain?: AskedAgainFor;
+}
+
+/** A regenerate's input, searching what its question was asked with (`AskedAgain`). */
+function searchingAs(
+  input: RunInputSnapshot,
+  { filters, dates }: AskedAgain,
+): RunInputSnapshot {
+  const next: RunInputSnapshot = { ...input, filters };
+  if (dates === undefined) return next;
+  for (const key of TURN_DATE_KEYS) delete next[key];
+  return { ...next, ...dates };
 }
 
 export interface CapabilityRepairOnTurn {
@@ -343,6 +358,7 @@ export class RunAdmissionService {
   private readonly repositories?: RunAdmissionServiceOptions['repositories'];
   private readonly placement?: RunPlacement;
   private readonly questionAnswered?: QuestionAnswered;
+  private readonly askedAgain?: AskedAgainFor;
   private readonly capabilityRepair?: CapabilityRepairOnTurn;
 
   constructor(options: RunAdmissionServiceOptions) {
@@ -423,6 +439,7 @@ export class RunAdmissionService {
     this.repositories = options.repositories;
     this.placement = options.placement;
     this.questionAnswered = options.questionAnswered;
+    this.askedAgain = options.askedAgain;
   }
 
   /**
@@ -462,9 +479,10 @@ export class RunAdmissionService {
   }
 
   private async decide(
-    request: SubmitDurableRun,
+    submitted: SubmitDurableRun,
     timing: AdmissionTiming,
   ): Promise<SubmitOutcome> {
+    let request = submitted;
     let step = performance.now();
     const decision = await this.gate.decide(request);
     const rollout = decision.routing;
@@ -488,6 +506,13 @@ export class RunAdmissionService {
       return legacy;
     }
     this.capabilityRepair?.noteTurn(request.orgId);
+    const asked = await this.questionFor(request);
+    if (asked !== undefined && command.regenerate !== undefined) {
+      const input = searchingAs(request.input, asked);
+      request = { ...request, input };
+      command.input = structuredClone(input);
+      command.regenerate.asked = asked;
+    }
     if (this.placement !== undefined) {
       try {
         await this.placement.place(request.orgId);
@@ -574,6 +599,36 @@ export class RunAdmissionService {
       });
     }
     return { route: 'durable', admission };
+  }
+
+  /** The question a regenerate asks again, made ready before its admission: that holds no access check. */
+  private async questionFor(
+    request: SubmitDurableRun,
+  ): Promise<AskedAgain | undefined> {
+    const { regenerate, sessionId, agentKey, authorization } = request;
+    if (
+      this.askedAgain === undefined ||
+      regenerate === undefined ||
+      sessionId === undefined
+    )
+      return undefined;
+    try {
+      return await this.askedAgain(
+        {
+          userId: request.actorId,
+          orgId: request.orgId,
+          ...(authorization !== undefined ? { authorization } : {}),
+        },
+        {
+          sessionId,
+          answerId: regenerate.messageId,
+          ...(agentKey !== undefined ? { agentKey } : {}),
+        },
+        request.input.filters,
+      );
+    } catch (error) {
+      throw refusal(error, 'question');
+    }
   }
 
   /**

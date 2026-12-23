@@ -217,6 +217,12 @@ describe('restoreAppliedFilters: an agent chat with no scope of its own', () => 
     }
   });
 
+  it('sends again only the sources that have an id', () => {
+    const closed = { redacted: true, name: 'Restricted source' } as unknown as AppliedFilterNode;
+    const applied: AppliedFilters = { apps: [closed, node('jira-1', 'Jira', 'app', 'Jira')], kb: [closed] };
+    expect(resendScope(applied, false)).toEqual({ apps: ['jira-1'], kb: [] });
+  });
+
   it("inherits a left-out list with the nodes its limited sources are searched as, and only those of that kind", () => {
     useChatStore.setState({
       agentKnowledgeDefaults: { apps: ['jira-1'], kb: ['kb-9'], recordGroups: ['kb-folder'], records: ['drive-r1'] },

@@ -1110,8 +1110,8 @@ const copyOf = (row: MessageRow, authorId?: string): NewMessage =>
     authorId,
   ) as unknown as NewMessage;
 
-/** Whose a row of the caller's chat is, as its Compare branch copies it. */
-const compareAskerOf = (
+/** Whose a row of the caller's chat is, as its Compare branch copies it and a question is asked again. */
+export const compareAskerOf = (
   dto: ReaderRow,
   ownerId: string | undefined,
 ): string | undefined =>
@@ -1151,7 +1151,7 @@ const compareCopyOf =
  * not show, or shows only as failed or through a share, is a stub, as when continuing privately; so is one that could
  * not be checked. A stub stays in its row's place: the branch keeps as many rows as it was copied from.
  */
-async function compareRowsFor(
+export async function compareRowsFor(
   source: ChatSessionDto,
   rows: MessageRow[],
   ownerId: string | undefined,

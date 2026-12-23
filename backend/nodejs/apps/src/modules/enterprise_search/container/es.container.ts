@@ -21,6 +21,7 @@ import { MailService as AuthMailService } from '../../auth/services/mail.service
 import { Logger } from '../../../libs/services/logger.service';
 import { redactRunConversationFor } from '../utils/utils';
 import { sourcesForCopier } from '../utils/fork-conversation';
+import { askedAgainFor } from '../utils/question-asked-again';
 import { ConfigurationManagerConfig } from '../../configuration_manager/config/config';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
@@ -454,6 +455,7 @@ export class EnterpriseSearchAgentContainer {
             streams: () => recordEventStreams(isRedisBroker(), laneCount()),
           },
         },
+        askedAgain: askedAgainFor,
         forks: {
           store: createSessionForkStore(),
           sources: sourcesForCopier,

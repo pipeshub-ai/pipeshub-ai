@@ -41,7 +41,7 @@ import {
 } from '../../../../modules/agent-harness/domain/admission';
 import { MongoHeadRevisions } from '../../../../modules/control-plane';
 import { pinnedHarnessMajor } from '../../../../modules/agent-harness/domain/rollout';
-import { keepsTypedOnly } from '../../../../modules/agent-harness/domain/commands';
+import { turnAskedAgain } from '../../../../modules/agent-harness/domain/asked-again';
 import {
   CompactRequest,
   CompactRequests,
@@ -447,24 +447,11 @@ export class MongoRunAdmissionStore
             mongoTx(mongoSession),
           );
           if (asked === null) throw notLastAnswer();
-          // The stored question, never the browser's copy of it.
-          turn = { ...asked, chatMode: command.input.model.chatMode };
-          input = {
-            ...command.input,
-            // A `/review` message keeps only what was typed: the route expanded it again (LC2FIX).
-            query:
-              keepsTypedOnly(asked.command) &&
-              command.regenerate.query !== undefined
-                ? command.regenerate.query
-                : asked.query,
-            attachments: asked.attachments,
-            ...(asked.command !== undefined ? { command: asked.command } : {}),
-            ...(asked.appliedFilters !== undefined
-              ? {
-                  appliedFilters: asked.appliedFilters,
-                }
-              : {}),
-          };
+          ({ turn, input } = turnAskedAgain(
+            command,
+            asked,
+            (binding as SessionBinding).ownerId,
+          ));
         }
         if (command.sessionId !== null) {
           // Capture history inside the admission transaction, before the new

@@ -29,7 +29,7 @@ import {
   durableSessionTitle,
 } from '../../../../modules/agent-harness/domain/admission';
 import { pinnedHarnessMajor } from '../../../../modules/agent-harness/domain/rollout';
-import { keepsTypedOnly } from '../../../../modules/agent-harness/domain/commands';
+import { turnAskedAgain } from '../../../../modules/agent-harness/domain/asked-again';
 import {
   CompactRequest,
   CompactRequests,
@@ -469,24 +469,11 @@ export class PgRunAdmissionStore
         tx,
       );
       if (asked === null) throw notLastAnswer();
-      // The stored question, never the browser's copy of it.
-      turn = { ...asked, chatMode: command.input.model.chatMode };
-      input = {
-        ...command.input,
-        // A `/review` message keeps only what was typed: the route expanded it again (LC2FIX).
-        query:
-          keepsTypedOnly(asked.command) &&
-          command.regenerate.query !== undefined
-            ? command.regenerate.query
-            : asked.query,
-        attachments: asked.attachments,
-        ...(asked.command !== undefined ? { command: asked.command } : {}),
-        ...(asked.appliedFilters !== undefined
-          ? {
-              appliedFilters: asked.appliedFilters,
-            }
-          : {}),
-      };
+      ({ turn, input } = turnAskedAgain(
+        command,
+        asked,
+        (binding as SessionBinding).ownerId,
+      ));
     }
     if (command.sessionId !== null) {
       // History is captured in the admission's unit, before the new user message is appended: the worker receives

@@ -92,9 +92,12 @@ export function scopeOf(
   };
 }
 
-/** A stored question's scope as it is sent again (Ask again, Regenerate, Try again). */
+/**
+ * A stored question's scope as it is sent again (Ask again, Regenerate, Try again). A source shown without its id
+ * can't be named; the server reads it back from the question.
+ */
 export const resendScope = (applied: Partial<AppliedFilters>, forAgent: boolean): ChatKnowledgeFilters =>
-  scopeOf(applied, (bucket) => (applied[bucket] ?? []).map((node) => node.id), forAgent);
+  scopeOf(applied, (bucket) => (applied[bucket] ?? []).flatMap((node) => node?.id || []), forAgent);
 
 /**
  * The selection a stored message carried, as chat filters. Collections that an

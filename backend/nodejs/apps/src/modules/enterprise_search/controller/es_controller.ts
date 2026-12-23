@@ -41,6 +41,7 @@ import { detachAgentFromSlackBots } from '../../configuration_manager/controller
 import {
   getConversationRepository,
   type ChatSessionDto,
+  type MessageDto,
   type ConversationListPart,
   type EditionRowFilter,
   type EditionSessionFilter,
@@ -253,6 +254,8 @@ import {
   resolveForks,
   resolveForkProjectId,
 } from '../utils/fork-conversation';
+import { TURN_DATE_KEYS } from '../../../libs/validators/turn-dates';
+import { questionAskedAgain } from '../utils/question-asked-again';
 import { ArtifactCopier, ArtifactCopyOutcome } from '../utils/fork-artifacts';
 import { withForeignRunsDetached } from '../utils/copied-runs';
 import { executeConnectorCommand } from '../../tokens_manager/utils/connector.utils';
@@ -3089,12 +3092,37 @@ async function regenerateAnswersInternal(
       Array.isArray(editBody.attachments)
         ? uniqueAttachmentFiles(editBody.attachments as IChatAttachmentRef[])
         : undefined;
+    // Another person's question, as whoever asks now may take it; undefined: asked as stored.
+    const asked = await questionAskedAgain(
+      { userId: String(userId), orgId: String(orgId) },
+      validationResult.conversation as unknown as ChatSessionDto,
+      shownQuestion as unknown as MessageDto,
+      ((req.body as { filters?: Record<string, unknown> }).filters ??
+        {}) as Record<string, unknown>,
+      {
+        identity: callerIdentityOf(req),
+        ownWords: requestedQuery !== '' || replacementAnswers !== undefined,
+      },
+    );
+    if (asked !== undefined) {
+      req.body = {
+        ...(req.body as object),
+        ...(asked.dates && {
+          ...Object.fromEntries(TURN_DATE_KEYS.map((key) => [key, undefined])),
+          ...asked.dates,
+        }),
+        filters: asked.filters,
+      };
+    }
+    const shownText = asked?.query ?? shownQuestion.content;
+    const shownFiles =
+      (asked?.attachments as unknown as IChatAttachmentRef[] | undefined) ??
+      shownQuestion.attachments;
     const textChanged =
-      Boolean(requestedQuery) &&
-      requestedQuery !== shownQuestion.content.trim();
+      Boolean(requestedQuery) && requestedQuery !== shownText.trim();
     const attachmentsChanged =
       requestedAttachments !== undefined &&
-      !sameAttachmentFiles(requestedAttachments, shownQuestion.attachments);
+      !sameAttachmentFiles(requestedAttachments, shownFiles);
     // An unchanged edit is a plain regenerate; only a real change rewrites the stored question.
     const isEdit = textChanged || attachmentsChanged;
     if (isEdit && replacementAnswers) {
@@ -3112,13 +3140,12 @@ async function regenerateAnswersInternal(
         'Can only edit the last question in the conversation',
       );
     }
-    const editedQuery = isEdit ? requestedQuery || shownQuestion.content : null;
+    const editedQuery = isEdit ? requestedQuery || shownText : null;
     // A card turn is asked again from its first question, edited or not: redoing only the reply to
     // the stored answers would keep the old card and its answers, with no way to choose again.
     // Changed answers (`replacementAnswers`) redo the reply to the card instead, so they keep the turn.
     const turnQuery =
-      editedQuery ??
-      (cardEdit && !replacementAnswers ? shownQuestion.content : null);
+      editedQuery ?? (cardEdit && !replacementAnswers ? shownText : null);
     const editedAttachments = attachmentsChanged
       ? requestedAttachments
       : undefined;
@@ -3144,8 +3171,20 @@ async function regenerateAnswersInternal(
     // The history is what came before the question being answered again; the turn itself (its
     // question, its answer and any `tool_call` rows beside them) is left out by position.
     // A card turn asked again starts from its first question, so its card rows are not history.
-    const askedQuestion =
+    const storedQuestion =
       turnQuery !== null && cardEdit ? shownQuestion : userQuery;
+    const askedQuestion: TurnRow =
+      asked === undefined
+        ? storedQuestion
+        : {
+            ...storedQuestion,
+            content: replacementAnswers ?? asked.query,
+            attachments: shownFiles,
+            appliedFilters:
+              asked.appliedFilters as unknown as IMessage['appliedFilters'],
+            // What it replies to, and refers to, was its author's pick.
+            ...{ replyTo: undefined, referenceData: undefined },
+          };
     const regenHistory = await deps.feed.historyBefore(
       existingConversation._id,
       askedQuestion.seq,
@@ -3363,8 +3402,11 @@ async function regenerateAnswersInternal(
       content: string;
       command?: IMessage['command'];
     }): string =>
-      (keepsTypedOnly(question.command) ? regenerateQuery(res) : undefined) ??
-      question.content;
+      asked !== undefined && asked.query !== shownQuestion.content
+        ? asked.query
+        : ((keepsTypedOnly(question.command)
+            ? regenerateQuery(res)
+            : undefined) ?? question.content);
 
     // Prepare AI payload
     const aiPayload: Record<string, unknown> = {
@@ -3380,7 +3422,9 @@ async function regenerateAnswersInternal(
       // The files of the question being asked: the edit's, else those stored with it.
       attachments:
         editedAttachments ??
-        (turnQuery !== null ? shownQuestion : userQuery).attachments ??
+        (turnQuery !== null || asked !== undefined
+          ? shownFiles
+          : userQuery.attachments) ??
         [],
       // New fields for multi-model support
       modelKey: req.body.modelKey || null,
