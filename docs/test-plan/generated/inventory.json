@@ -25205,6 +25205,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/fetch-all-active-connectors.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/folder-path-rules.test.ts",
      "level": "unit",
      "markers": []
@@ -25246,6 +25251,11 @@
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/sync-toggle-feedback.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/team-visibility-warning.test.ts",
      "level": "unit",
      "markers": []
     },
