@@ -24060,12 +24060,12 @@ components:
             accepted, and the stored host is kept.
           example: smtp.gmail.com
         port:
-          type: number
+          type: integer
           minimum: 1
+          maximum: 65535
           description: |
             SMTP server port. Common ports are 25 (unencrypted), 465 (SSL), 587 (TLS/STARTTLS).
-            Only "a number of at least 1" is checked: neither the 65535 upper bound nor whole
-            numbers are enforced, so `70000` or `587.5` is stored and echoed as sent.
+            Anything but a whole number from 1 to 65535 is refused with `400` on `body.port`.
           example: 587
         username:
           type: string
@@ -24085,7 +24085,9 @@ components:
           pattern: '\S'
           description: |
             Default sender email address that appears in the "From" field of outgoing emails.
-            The format is not checked: any non-blank string is stored as sent.
+            An address (`name@host`) or a display name with one (`PipesHub <name@host>`); anything
+            else is refused with `400` on `body.fromEmail`. On a write, the masked placeholder
+            `****************` keeps the stored sender.
           example: noreply@yourcompany.com
         enabled:
           type: boolean

@@ -159,14 +159,32 @@ export const storageValidationSchema = z.object({
     }),
 });
 
+/** `name@host` or `Display Name <name@host>`, as a From header takes it; the host may be a local name. */
+const isSender = (value: string): boolean =>
+  /^(?:[^<>]*<[^\s@<>]+@[^\s@<>]+>|[^\s@<>]+@[^\s@<>]+)$/.test(value.trim());
+
 export const smtpConfigSchema = z.object({
   body: z
     .object({
       host: z.string().trim().min(1, { message: 'SMTP host is required' }),
-      port: z.number().min(1, { message: 'SMTP port is required' }),
+      port: z
+        .number()
+        .min(1, 'SMTP port is required')
+        .max(65535, 'SMTP port must be 65535 or lower')
+        .check(integerCheck('SMTP port must be a whole number')),
       username: z.string().optional(),
       password: z.string().optional(),
-      fromEmail: z.string().min(1, { message: 'SMTP from is required' }),
+      // The settings form sends the placeholder back for an unchanged sender.
+      fromEmail: z
+        .string()
+        .min(1, 'SMTP from is required')
+        .refine(
+          (from) =>
+            from === '' ||
+            from === CONFIG_SECRET_PLACEHOLDER ||
+            isSender(from),
+          'SMTP from must be an email address',
+        ),
     })
     .transform((body, ctx) => {
       // The settings form sends the placeholder back for an unchanged host;

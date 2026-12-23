@@ -212,19 +212,19 @@
 {"id":"createConfigurationManagerRouter POST /storageConfig #0 params-empty","derive":"params-empty","expected":{"ok":"a1957626d9b7ccf2"}}
 ]},
 {"key":"createConfigurationManagerRouter POST /smtpConfig #0","cases":[
-{"id":"createConfigurationManagerRouter POST /smtpConfig #0 valid","payload":{"body":{"host":"test","port":1,"username":"test","password":"test","fromEmail":"test"}},"expected":{"ok":"94bd727f4d13bdcb"}},
-{"id":"createConfigurationManagerRouter POST /smtpConfig #0 minimal","payload":{"body":{"host":"test","port":1,"fromEmail":"test"}},"expected":{"ok":"21fb2b17f2c14a68"}},
+{"id":"createConfigurationManagerRouter POST /smtpConfig #0 valid","payload":{"body":{"host":"test","port":1,"username":"test","password":"test","fromEmail":"test@example.com"}},"expected":{"ok":"facad97a3e96b252"}},
+{"id":"createConfigurationManagerRouter POST /smtpConfig #0 minimal","payload":{"body":{"host":"test","port":1,"fromEmail":"test@example.com"}},"expected":{"ok":"39adaa4e3cfe56d3"}},
 {"id":"createConfigurationManagerRouter POST /smtpConfig #0 empty-all","payload":{},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
 {"id":"createConfigurationManagerRouter POST /smtpConfig #0 body=[]","payload":{"body":[]},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request must be a group of fields.","errors":[["INVALID_TYPE","body","The request must be a group of fields."]]}},
 {"id":"createConfigurationManagerRouter POST /smtpConfig #0 obj-empty@body","payload":{"body":{}},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"Host is required.\nPort is required.\nFrom email is required.","errors":[["INVALID_TYPE","body.host","Host is required."],["INVALID_TYPE","body.port","Port is required."],["INVALID_TYPE","body.fromEmail","From email is required."]]}},
-{"id":"createConfigurationManagerRouter POST /smtpConfig #0 extra@body","payload":{"body":{"host":"test","port":1,"username":"test","password":"test","fromEmail":"test","__qaExtra":"x"}},"expected":{"ok":"94bd727f4d13bdcb"}},
-{"id":"createConfigurationManagerRouter POST /smtpConfig #0 num:5@body.port","payload":{"body":{"host":"test","port":"5","username":"test","password":"test","fromEmail":"test"}},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"Port must be a number.","errors":[["INVALID_TYPE","body.port","Port must be a number."]]}},
-{"id":"createConfigurationManagerRouter POST /smtpConfig #0 missing@body.password","payload":{"body":{"host":"test","port":1,"username":"test","fromEmail":"test"}},"expected":{"ok":"853869053ac6966a"}},
+{"id":"createConfigurationManagerRouter POST /smtpConfig #0 extra@body","payload":{"body":{"host":"test","port":1,"username":"test","password":"test","fromEmail":"test@example.com","__qaExtra":"x"}},"expected":{"ok":"facad97a3e96b252"}},
+{"id":"createConfigurationManagerRouter POST /smtpConfig #0 num:5@body.port","payload":{"body":{"host":"test","port":"5","username":"test","password":"test","fromEmail":"test@example.com"}},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"Port must be a number.","errors":[["INVALID_TYPE","body.port","Port must be a number."]]}},
+{"id":"createConfigurationManagerRouter POST /smtpConfig #0 missing@body.password","payload":{"body":{"host":"test","port":1,"username":"test","fromEmail":"test@example.com"}},"expected":{"ok":"448341bd7a03ca8e"}},
 {"id":"createConfigurationManagerRouter POST /smtpConfig #0 combo@body.password+body","payload":{"body":"null"},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request must be a group of fields.","errors":[["INVALID_TYPE","body","The request must be a group of fields."]]}},
 {"id":"createConfigurationManagerRouter POST /smtpConfig #0 body-absent","derive":"body-absent","expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
 {"id":"createConfigurationManagerRouter POST /smtpConfig #0 body-empty","derive":"body-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"Host is required.\nPort is required.\nFrom email is required.","errors":[["INVALID_TYPE","body.host","Host is required."],["INVALID_TYPE","body.port","Port is required."],["INVALID_TYPE","body.fromEmail","From email is required."]]}},
-{"id":"createConfigurationManagerRouter POST /smtpConfig #0 query-empty","derive":"query-empty","expected":{"ok":"94bd727f4d13bdcb"}},
-{"id":"createConfigurationManagerRouter POST /smtpConfig #0 params-empty","derive":"params-empty","expected":{"ok":"94bd727f4d13bdcb"}}
+{"id":"createConfigurationManagerRouter POST /smtpConfig #0 query-empty","derive":"query-empty","expected":{"ok":"facad97a3e96b252"}},
+{"id":"createConfigurationManagerRouter POST /smtpConfig #0 params-empty","derive":"params-empty","expected":{"ok":"facad97a3e96b252"}}
 ]},
 {"key":"createConfigurationManagerRouter PUT /smtpConfig/enabled #0","cases":[
 {"id":"createConfigurationManagerRouter PUT /smtpConfig/enabled #0 empty-all","payload":{},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
