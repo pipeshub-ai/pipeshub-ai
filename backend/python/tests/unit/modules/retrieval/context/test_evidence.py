@@ -874,6 +874,134 @@ class TestRerankTimeBudgetOnAFakeClock:
         assert spy.seen == [ranking_text_of(u, records) for u in rank_units(units)][:MAX_RERANK_DOCUMENTS]
 
 
+def _hosted(limit: int, **overrides: object) -> EvidencePlan:
+    """The standard mode's plan, as ``evidence_plan_for`` builds it for a caller that asked for ``limit`` results."""
+    return _plan(
+        first_stage=max(50, limit), rerank_top_n=None, keep_max=limit, evidence_tokens=None, hosted=True, **overrides,
+    )
+
+
+class TestHostedRerank:
+    """The standard mode's optional rerank changes the order and nothing else: any language, one call, the caller's
+    count, and the retrieval order whenever the service does not answer in time."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("language", ["en", "de", "und"])
+    async def test_the_first_stage_is_scored_in_one_call_in_any_language_and_the_callers_count_is_kept(self, language) -> None:
+        units, records, access = _world(readable=40, denied=0)
+        # Retrieval ranks it 35th, outside the 10 the caller asked for; it is the only passage with both query words.
+        units[35] = _unit("r35", 1, "the tides follow the moon", 0.5 - 35 / 1000)
+        spy = SpyReranker()
+        chosen = await select_evidence(
+            units, readable=access, records=records, plan=_hosted(10, reranker=spy, language=language),
+        )
+        assert [len(batch) for batch in spy.batches] == [40]
+        assert chosen.reranked and len(chosen.units) == 10
+        assert chosen.units[0]["virtual_record_id"] == "r35"
+        # The rest tie on the reranker's score, so they keep the order retrieval gave them.
+        assert chosen.units[1:] == [{**u, RERANK_SCORE_KEY: 1.0} for u in rank_units(units)[:9]]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("spy", "counted"),
+        [(SpyReranker(fail=RerankerError("down tides")), "errors"), (SpyReranker(hang=True), "timeouts")],
+        ids=["error", "timeout"],
+    )
+    async def test_a_reranker_that_fails_or_is_late_keeps_the_retrieval_order_and_the_count(self, spy, counted, caplog) -> None:
+        units, records, access = _world(readable=40, denied=0)
+        with caplog.at_level(logging.INFO, logger="app.modules.retrieval.context.evidence"):
+            chosen = await select_evidence(
+                units, readable=access, records=records, plan=_hosted(10, reranker=spy, rerank_timeout_s=0.05),
+            )
+        assert chosen.units == rank_units(units, 10)
+        assert not chosen.reranked and chosen.top_score is None
+        [line] = [r for r in caplog.records if r.getMessage() == "evidence.selected"]
+        assert (line.rerank_documents, line.rerank_scored, getattr(line, f"rerank_{counted}")) == (40, 0, 1)
+        assert isinstance(line.rerank_ms, int) and line.units_kept == 10
+        assert_not_logged(caplog.records, "tides", "passage")
+
+    @pytest.mark.asyncio
+    async def test_no_passage_is_dropped_for_its_score_and_not_found_is_never_read_from_it(self) -> None:
+        from app.modules.retrieval.context.evidence import (
+            TurnFacts,
+            is_nothing_relevant,
+        )
+
+        units, records, access = _world(readable=12, denied=0)
+        # Nothing matches the query: a local mode's floor would call this "nothing relevant".
+        chosen = await select_evidence(
+            units, readable=access, records=records, plan=_hosted(12, reranker=SpyReranker(), query="zebra"),
+        )
+        assert chosen.reranked and chosen.top_score == 0.0
+        assert len(chosen.units) == 12 and chosen.evidence_tokens is None
+        assert not chosen.all_below_floor
+        assert not is_nothing_relevant(chosen, TurnFacts(**TestNothingRelevant._TURN))
+
+    @pytest.mark.asyncio
+    async def test_passages_past_what_one_call_takes_follow_the_scored_ones_in_retrieval_order(self) -> None:
+        from app.modules.reranker.local_model import MAX_RERANK_DOCUMENTS
+
+        units, records, access = _world(readable=100, denied=0)
+        units[60] = _unit("r60", 1, "the tides follow the moon", 0.5 - 60 / 1000)
+        spy = SpyReranker()
+        chosen = await select_evidence(units, readable=access, records=records, plan=_hosted(100, reranker=spy))
+        first_stage = rank_units(units)
+        assert [len(batch) for batch in spy.batches] == [MAX_RERANK_DOCUMENTS]
+        assert len(chosen.units) == 100 and chosen.units[0]["virtual_record_id"] == "r60"
+        assert chosen.units[MAX_RERANK_DOCUMENTS:] == first_stage[MAX_RERANK_DOCUMENTS:]
+
+    @pytest.mark.asyncio
+    async def test_a_passage_outside_the_permission_answer_is_never_sent_to_the_service(self) -> None:
+        units, records, access = _world(readable=5, denied=3)
+        spy = SpyReranker()
+        chosen = await select_evidence(units, readable=access, records=records, plan=_hosted(10, reranker=spy))
+        assert len(spy.seen) == 5 and not any("SECRET" in doc for doc in spy.seen)
+        assert chosen.unreadable_dropped == 3 and len(chosen.units) == 5
+
+    @pytest.mark.asyncio
+    async def test_a_few_passages_get_the_whole_ceiling_not_the_local_models_per_passage_budget(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from app.modules.retrieval.context import evidence
+
+        clock = _FakeClock()
+        monkeypatch.setattr(evidence, "_now", clock)
+        units, records, access = _world(readable=3, denied=0)
+        cost = 1.0
+        assert rerank_time_budget_s(3, ceiling_s=1.8) < cost
+        local = await select_evidence(
+            units, readable=access, records=records, plan=_plan(reranker=_TimedReranker(clock, cost), rerank_timeout_s=1.8),
+        )
+        hosted = await select_evidence(
+            units, readable=access, records=records,
+            plan=_hosted(3, reranker=_TimedReranker(clock, cost), rerank_timeout_s=1.8),
+        )
+        assert not local.reranked and hosted.reranked
+
+    @pytest.mark.asyncio
+    async def test_the_builder_keeps_the_callers_count_and_adds_neighbours_as_without_a_plan(self) -> None:
+        records = {v: _record(v) for v in "abc"}
+        access = dict.fromkeys(records, {})
+        units = [_unit("a", 4, "a4", 0.9), _unit("b", 2, "b2 tides", 0.5), _unit("c", 6, "c6 tides moon", 0.1)]
+        build = TestBuilder()._build
+
+        plain = await build(units, records, access, max_units=3)
+        knowledge = await build(units, records, access, max_units=3, evidence=_hosted(2, reranker=SpyReranker()))
+        # ``max_units`` is the builder's caller's count; the plan's own (one search's limit) gives way to it.
+        hits = [u for u in knowledge.ranked if "score" in u]
+        assert [u["virtual_record_id"] for u in hits] == ["c", "b", "a"]
+        assert sorted(map(repr, knowledge.ranked)) != sorted(map(repr, plain.ranked))  # the hits carry their scores
+        assert len(knowledge.ranked) == len(plain.ranked) == 3
+        assert knowledge.selection is not None and knowledge.selection.evidence_tokens is None
+
+        # Without ``max_units`` (the first-turn search) the plan's count holds, and the neighbours are not capped.
+        two = await build(units, records, access, evidence=_hosted(2, reranker=SpyReranker()))
+        assert [u["virtual_record_id"] for u in two.ranked if "score" in u] == ["c", "b"]
+        expected = expand_neighbours([u for u in two.ranked if "score" in u], records, limit=None)
+        assert two.ranked == expected and len(two.ranked) > 2
+        assert set(two.virtual_record_id_to_result) == {"b", "c"}
+
+
 def test_a_shared_word_with_a_digit_counts_twice_and_a_common_one_less() -> None:
     # "wx-7" (a digit) in one text, "widget" in one text, "moon" in both.
     assert overlap_scores("widget WX-7 moon", ["widget moon", "WX-7 moon", "nothing"]) == [1.5, 2.5, 0]

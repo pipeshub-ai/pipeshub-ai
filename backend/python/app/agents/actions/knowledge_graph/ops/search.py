@@ -1183,9 +1183,14 @@ async def _execute_search(
                         continue
                     any_success = True
                     incomplete = incomplete or raw.get("searchIncomplete") or None
+                    hits = raw.get("searchResults", [])
+                    if getattr(raw.get("evidencePlan"), "hosted", False):
+                        # A hosted rerank keeps one search's count and a fan-out has one per source: each source
+                        # keeps the hits it was asked for, and the merged list is not reranked (see the build below).
+                        hits = hits[:limit]
                     per_source.append(CollectionResults(
                         collection_name=f"source-{len(per_source)}",
-                        results=raw.get("searchResults", []),
+                        results=hits,
                     ))
                     attempt_map.update(raw.get("virtual_to_record_map", {}))
 
@@ -1319,7 +1324,7 @@ async def _execute_search(
             is_multimodal_llm=is_multimodal_llm,
             # A fan-out already gave each source its own limit.
             max_units=None if per_source_fan_out else adjusted_limit,
-            evidence=evidence_plan,
+            evidence=None if per_source_fan_out and getattr(evidence_plan, "hosted", False) else evidence_plan,
         )
         ranked = code_first(knowledge.ranked, virtual_to_record_map)
         reaches_repository = ranked is not knowledge.ranked

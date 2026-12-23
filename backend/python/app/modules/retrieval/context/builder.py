@@ -8,11 +8,14 @@ through ``KnowledgeContextBuilder.build``, so they cannot drift apart:
 With an ``EvidencePlan`` (an org in a Private mode) the rank step is ``select_evidence``: rerank and cut to the
 evidence budget, on the units of the records retrieval admitted, and no neighbours are added past that budget. The
 enriched units are cut to that budget once more, so FK tables and graph headers cannot take the evidence past it.
+
+A ``hosted`` plan (the standard mode's optional rerank) changes the order only: the caller's count is kept and
+neighbours are added as without a plan.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from app.modules.retrieval.context.evidence import fit_to_budget, select_evidence
@@ -98,7 +101,15 @@ class KnowledgeContextBuilder:
         )
         units = [unit for unit in units if records.get(unit.get("virtual_record_id")) is not None]
         selection: SelectedEvidence | None = None
-        if evidence is not None:
+        if evidence is not None and evidence.hosted:
+            # ``max_units`` is this caller's count for the merged results; the plan's is one search's.
+            cap = max_units if max_units is not None else evidence.keep_max
+            selection = await select_evidence(
+                units, readable=virtual_to_record_map, records=records, plan=replace(evidence, keep_max=cap),
+            )
+            spare = None if max_units is None else max(max_units - len(selection.units), 0)
+            ranked = expand_neighbours(selection.units, records, limit=spare)
+        elif evidence is not None:
             selection = await select_evidence(
                 units, readable=virtual_to_record_map, records=records, plan=evidence,
             )

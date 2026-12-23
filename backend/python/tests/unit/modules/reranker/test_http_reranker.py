@@ -129,3 +129,168 @@ async def test_the_cpu_reranker_asks_the_orgs_placement_rule(monkeypatch) -> Non
     with pytest.raises(Refused):
         await reranker.rerank("q", ["p"])
     assert asked == [("default", "reranker", "embedding")]
+
+
+# The standard mode's hosted reranker: named by the deployment's environment, asked only through the org's placement
+# rule, never reached from a Private mode, and its key only ever a header.
+_HOSTED = "https://rerank.example/v2/rerank"
+_KEY = "sk-rerank-never-logged"
+
+
+@pytest.fixture
+def hosted_env(monkeypatch):  # noqa: ANN201
+    from tests.support.ai_mode_world import clear_proxy_env
+
+    clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("RERANKER_URL", _HOSTED)
+    monkeypatch.setenv("RERANKER_MODEL", "rerank-v3.5")
+    monkeypatch.setenv("RERANKER_API_KEY", _KEY)
+    monkeypatch.delenv("RERANKER_WIRE_FORMAT", raising=False)
+
+
+@pytest.fixture
+def wire(monkeypatch):  # noqa: ANN201
+    """Every request the hosted client puts on the wire, after its request hooks ran; ``wire.answer`` is what the
+    service answers."""
+    class Wire(list):
+        answer = staticmethod(lambda: httpx.Response(200, json={"results": [
+            {"index": 1, "relevance_score": 0.9}, {"index": 0, "relevance_score": 0.2},
+        ]}))
+
+    sent = Wire()
+
+    async def handle(self, request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return sent.answer()
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    return sent
+
+
+def _mode(mode: str):  # noqa: ANN202
+    from app.ai_mode import runtime
+    from tests.support.ai_mode_world import ModeConfig
+
+    config = ModeConfig(mode)
+    runtime.remember_config_service(config)
+    return config
+
+
+@pytest.mark.parametrize(
+    "env",
+    [{}, {"RERANKER_URL": _HOSTED}, {"RERANKER_MODEL": "rerank-v3.5"},
+     {"RERANKER_URL": _HOSTED, "RERANKER_MODEL": "rerank-v3.5", "RERANKER_WIRE_FORMAT": "unknown"}],
+    ids=["nothing", "url-only", "model-only", "unknown-wire-format"],
+)
+def test_the_deployment_names_no_hosted_reranker_without_a_url_a_model_and_a_known_wire_format(monkeypatch, env) -> None:
+    from app.modules.reranker.factory import standard_reranker
+
+    for name in ("RERANKER_URL", "RERANKER_MODEL", "RERANKER_API_KEY", "RERANKER_WIRE_FORMAT"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert standard_reranker(config_service=object()) is None
+
+
+@pytest.mark.asyncio
+async def test_the_hosted_reranker_sends_the_key_as_a_bearer_header_through_the_guarded_client(hosted_env, wire) -> None:
+    from app.modules.reranker.factory import standard_reranker
+
+    reranker = standard_reranker(_mode("cloud"))
+    assert reranker is not None and reranker.model_name == "rerank-v3.5"
+    hits = await reranker.rerank("q", ["a", "b"])
+    assert [h.index for h in hits] == [1, 0]
+    [request] = wire
+    assert request.url == _HOSTED and request.headers["Authorization"] == f"Bearer {_KEY}"
+    async with reranker._client_factory(_HOSTED, 5.0) as client:
+        assert client.follow_redirects is False
+        assert isinstance(client._transport._pool._network_backend, VettedAsyncBackend)
+
+
+@pytest.mark.asyncio
+async def test_the_voyage_wire_format_is_spoken_when_named(hosted_env, wire, monkeypatch) -> None:
+    import json
+
+    from app.modules.reranker.factory import standard_reranker
+
+    monkeypatch.setenv("RERANKER_WIRE_FORMAT", "Voyage")
+    wire.answer = lambda: httpx.Response(200, json={"data": [{"index": 0, "relevance_score": 0.5}]})
+    hits = await standard_reranker(_mode("cloud")).rerank("q", ["a"], top_n=1)
+    assert [h.index for h in hits] == [0]
+    assert json.loads(wire[0].content)["top_k"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["status", "transport", "not-json"])
+async def test_a_failed_hosted_rerank_keeps_the_retrieval_order_and_logs_neither_key_nor_text(
+    hosted_env, wire, caplog, failure,
+) -> None:
+    import logging
+
+    from app.modules.reranker.factory import standard_reranker
+    from app.modules.retrieval.context.evidence import EvidencePlan, select_evidence
+    from app.modules.retrieval.context.ranking import rank_units
+    from tests.support.log_capture import assert_not_logged
+    from tests.unit.modules.retrieval.context.test_evidence import _world
+
+    def answer() -> httpx.Response:
+        if failure == "transport":
+            raise httpx.ConnectError(f"refused {_KEY}")
+        return httpx.Response(401 if failure == "status" else 200, text=f"bad key {_KEY}: passage about tides")
+
+    wire.answer = answer
+    reranker = standard_reranker(_mode("cloud"))
+    with pytest.raises(RerankerError) as raised:
+        await reranker.rerank("tides", ["passage about tides"])
+    assert _KEY not in str(raised.value) and "passage" not in str(raised.value)
+
+    units, records, access = _world(readable=20, denied=0)
+    plan = EvidencePlan(
+        query="tides moon", language="de", first_stage=50, rerank_top_n=None, keep_max=10, evidence_tokens=None,
+        reranker=reranker, hosted=True,
+    )
+    with caplog.at_level(logging.DEBUG):
+        chosen = await select_evidence(units, readable=access, records=records, plan=plan)
+    assert chosen.units == rank_units(units, 10) and not chosen.reranked
+    assert chosen.rerank == {"documents": 20, "scored": 0, "unscored": 20, "timeouts": 0, "errors": 1, "loading": 0}
+    [line] = [r for r in caplog.records if r.getMessage() == "evidence.rerank_failed"]
+    assert line.levelno == logging.WARNING and line.exc_info is None
+    assert_not_logged(caplog.records, _KEY, "passage about tides")
+
+
+@pytest.mark.asyncio
+async def test_the_hosted_reranker_asks_the_orgs_placement_rule_and_a_refusal_sends_nothing(hosted_env, wire, monkeypatch) -> None:
+    from app.modules.reranker.factory import standard_reranker
+
+    asked = []
+
+    async def placement(config_service, provider, config, model_name=None, *, what="AI model", model_type="llm") -> None:
+        asked.append((provider, config["configuration"], model_name, what, model_type))
+        raise Refused
+
+    monkeypatch.setattr("app.utils.llm.require_placement", placement)
+    with pytest.raises(Refused):
+        await standard_reranker(config_service=object()).rerank("q", ["p"])
+    assert asked == [("reranker", {"endpoint": _HOSTED, "model": "rerank-v3.5"}, "rerank-v3.5", "reranker", "reranker")]
+    assert wire == []
+
+
+@pytest.mark.asyncio
+async def test_a_private_mode_never_reaches_the_hosted_reranker(hosted_env, wire) -> None:
+    from app.ai_mode.guard import LocalityRefused
+    from app.modules.reranker.factory import standard_reranker
+    from app.utils.llm import ModelNotAllowedError
+
+    config = _mode("cpu")
+    reranker = standard_reranker(config)
+    # The placement check refuses before a client is built ...
+    with pytest.raises(ModelNotAllowedError):
+        await reranker.rerank("q", ["secret passage"])
+    # ... and a client built anyway (one that outlived a switch of mode) refuses every request.
+    async with reranker._client_factory(_HOSTED, 5.0) as client:
+        with pytest.raises(LocalityRefused):
+            await client.post(_HOSTED, json={"documents": ["secret passage"]})
+    assert wire == []
+    config.set_mode("cloud")
+    assert await reranker.rerank("q", ["a", "b"])
+    assert len(wire) == 1

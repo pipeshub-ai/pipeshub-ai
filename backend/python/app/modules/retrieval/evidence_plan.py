@@ -1,6 +1,8 @@
 """The evidence plan for a query: what the org's AI mode says about reranking and cutting its search results.
 
-Cloud (and any deployment without a Private mode) gets no plan, so search and chat behave exactly as before.
+Cloud (and any deployment without a Private mode) gets no plan, so search and chat behave exactly as before, unless
+the deployment names a hosted rerank service and an admin turned ``ENABLE_SEARCH_RERANK`` on: then the plan reorders
+the first stage with that service and keeps the count the caller asked for.
 
 The contract's override keys this module reads, through the resolver's policy: ``rerankTopN`` and ``keepMax``.
 """
@@ -13,7 +15,7 @@ from app.ai_mode.budget import budget_for
 from app.modules.retrieval.context.evidence import EvidencePlan, floor_for
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from app.ai_mode.budget import BudgetProbe
     from app.ai_mode.resolver import ResolvedMode
@@ -40,9 +42,26 @@ async def evidence_plan_for(
     *,
     reranker_for: Callable[[str], IReranker | None],
     probe: BudgetProbe | None = None,
+    limit: int | None = None,
+    standard_reranker: Callable[[], Awaitable[IReranker | None]] | None = None,
 ) -> EvidencePlan | None:
+    """``limit``: how many results the caller asked for. ``standard_reranker``: the hosted reranker for the standard
+    mode, None from it while the deployment names none or the Labs flag is off; never asked in a Private mode."""
     if not resolved.private:
-        return None
+        reranker = await standard_reranker() if standard_reranker is not None and limit else None
+        if reranker is None:
+            return None
+        # None of a Private mode's cuts: they are tuned for small local models. Only the order changes.
+        return EvidencePlan(
+            query=query,
+            language=query_language(query),
+            first_stage=max(FIRST_STAGE_PASSAGES, limit),
+            rerank_top_n=None,
+            keep_max=limit,
+            evidence_tokens=None,
+            reranker=reranker,
+            hosted=True,
+        )
     policy = resolved.policy
     budget = await budget_for(resolved, probe=probe)
     language = query_language(query)

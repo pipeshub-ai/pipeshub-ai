@@ -385,6 +385,58 @@ class TestExecuteSearchFanOut:
 
     @pytest.mark.asyncio
     @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
+    async def test_fan_out_keeps_each_sources_own_hits_under_a_hosted_rerank_plan(self, mock_parse) -> None:
+        """The standard mode's rerank plan keeps one search's count; a fan-out has one per source, so each source
+        keeps the hits it was asked for and the merged list goes to the builder without the plan, as before."""
+        from app.modules.retrieval.context.builder import KnowledgeContextBuilder
+        from app.modules.retrieval.context.evidence import EvidencePlan
+
+        plan = EvidencePlan(
+            query="test query", language="en", first_stage=60, rerank_top_n=None, keep_max=50, evidence_tokens=None,
+            reranker=MagicMock(), hosted=True,
+        )
+
+        def response(vrid: str) -> dict:
+            return {
+                "status_code": 200,
+                # Ten past the 50 each source is asked for: the first stage's over-fetch.
+                "searchResults": [
+                    {"score": 1 - i / 100, "metadata": {"virtualRecordId": vrid, "blockId": f"{vrid}{i}"}}
+                    for i in range(60)
+                ],
+                "virtual_to_record_map": {vrid: {"id": vrid}},
+                "evidencePlan": plan,
+            }
+
+        retrieval = AsyncMock()
+        retrieval.search_with_filters.side_effect = [response("a"), response("b")]
+        state = {
+            "logger": MagicMock(),
+            "retrieval_service": retrieval,
+            "graph_provider": AsyncMock(),
+            "config_service": MagicMock(),
+            "org_id": "o1",
+            "user_id": "u1",
+            "filters": {"apps": [], "kb": ["kb-1", "kb-2"]},
+        }
+        built: dict = {}
+
+        async def build(self, search_results, virtual_to_record_map, **kwargs) -> None:
+            built.update(hits=search_results, **kwargs)
+            raise RuntimeError("stop after the fan-out")
+
+        with patch("app.agents.actions.knowledge_graph.ops.search.BlobStorage"), patch.object(
+            KnowledgeContextBuilder, "build", build,
+        ):
+            await execute_search(state, "test query", source_ids=["kb-1", "kb-2"])
+
+        assert retrieval.search_with_filters.await_args.kwargs["limit"] == 50
+        assert len(built["hits"]) == 100
+        assert {h["metadata"]["blockId"] for h in built["hits"]} == {f"{v}{i}" for v in "ab" for i in range(50)}
+        assert built["evidence"] is None and built["max_units"] is None
+
+    @pytest.mark.asyncio
+    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
     async def test_retrieval_status_202_treated_as_error(self, mock_parse) -> None:
         retrieval = AsyncMock()
         retrieval.search_with_filters.return_value = {

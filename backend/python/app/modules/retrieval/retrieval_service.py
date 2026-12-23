@@ -224,6 +224,7 @@ _STORE_CHUNKS_MAX_ORGS = 1000
 
 
 if TYPE_CHECKING:
+    from app.modules.reranker.interface import IReranker
     from app.modules.retrieval.context.evidence import EvidencePlan
 
 
@@ -1016,12 +1017,22 @@ class RetrievalService:
         except Exception as exc:  # the shadow must never cost a search
             self.logger.warning("acl shadow comparison not started: %s", type(exc).__name__)
 
-    async def evidence_plan(self, org_id: str, query: str) -> "EvidencePlan | None":
+    async def evidence_plan(self, org_id: str, query: str, limit: int | None = None) -> "EvidencePlan | None":
         """How the chat path should rerank and cut this query's results; None (today's behaviour) outside a Private
-        mode. Raises what chat raises when the org's mode cannot be read: nothing is sent while it is unknown."""
+        mode, unless the deployment names a rerank service and the org's admin turned ``ENABLE_SEARCH_RERANK`` on
+        (then the ``limit`` results the caller asked for are reordered). Raises what chat raises when the org's mode
+        cannot be read: nothing is sent while it is unknown."""
         from app.ai_mode.probe import CapsBudgetProbe
-        from app.modules.reranker.factory import reranker_for_class
+        from app.modules.reranker.factory import reranker_for_class, standard_reranker
         from app.modules.retrieval.evidence_plan import evidence_plan_for
+        from app.services.featureflag.platform_settings import is_search_rerank_enabled
+
+        async def hosted() -> "IReranker | None":
+            # The environment first: a deployment that names no service reads no flag.
+            reranker = standard_reranker(self.config_service)
+            if reranker is None or not await is_search_rerank_enabled(self.config_service):
+                return None
+            return reranker
 
         if self._ai_mode_resolver is None:
             from app.ai_mode.runtime import shared_resolver
@@ -1031,7 +1042,7 @@ class RetrievalService:
         resolved = await self._ai_mode_resolver.resolve_for_chat(org_id)
         return await evidence_plan_for(
             resolved, query, reranker_for=lambda cls: reranker_for_class(cls, self.config_service),
-            probe=CapsBudgetProbe(self.config_service),
+            probe=CapsBudgetProbe(self.config_service), limit=limit, standard_reranker=hosted,
         )
 
     @property
@@ -1874,7 +1885,7 @@ class RetrievalService:
             # retrieved context and no visible error.
             if limit is None:
                 limit = DEFAULT_SEARCH_LIMIT
-            evidence_plan = await self.evidence_plan(org_id, evidence_for) if evidence_for else None
+            evidence_plan = await self.evidence_plan(org_id, evidence_for, limit) if evidence_for else None
             if evidence_plan is not None:
                 # The first stage is a count of readable passages: the permission filter below fills it.
                 limit = max(limit, evidence_plan.search_limit)
