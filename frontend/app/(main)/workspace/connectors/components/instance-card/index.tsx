@@ -15,6 +15,7 @@ import {
   ConnectButton,
   SyncButton,
   FullSyncButton,
+  isSyncRunning,
 } from './primitives';
 import { InlineEditableName } from '../inline-editable-name';
 import { ConnectorLicenseBadge } from '@/app/components/license-notices/connector-license-badge';
@@ -85,12 +86,17 @@ export function InstanceCard({
   const enabledByName = shortUserName(updatedBy?.name);
   const enabledByAvatar = updatedBy?.profilePicture;
 
-  usePollInstanceWhileSyncing(instance._key, instance.status);
   // Restarted when the status flips (a Sync click, a run ending), so the line never lags the buttons.
   const progress = useConnectorProgress(
     instance.supportsSync ? instance._key : undefined,
     'summary',
     instance.status,
+  );
+  // A sync this page did not start (a schedule, another tab) shows in the progress answer first; the stored
+  // status, which the buttons follow, is then read until it agrees.
+  usePollInstanceWhileSyncing(
+    instance._key,
+    isSyncRunning(instance.status) ? instance.status : (progress?.status ?? instance.status),
   );
 
   // Being removed: every action on the card is off (the server refuses them now), and says why.

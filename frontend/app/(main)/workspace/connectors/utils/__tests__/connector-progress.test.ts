@@ -264,11 +264,11 @@ describe('etaLabel', () => {
 });
 
 describe('nextPollMs', () => {
-  it('polls often while syncing, slowly while indexing drains, and not at rest', () => {
+  it('polls often while syncing, slowly while indexing drains, and once a minute at rest', () => {
     expect(nextPollMs(view({ status: 'SYNCING', run: run() }))).toBe(5_000);
     expect(
       nextPollMs(view({ indexing: { waiting: 4, inProgress: 0, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: true } })),
     ).toBe(30_000);
-    expect(nextPollMs(view())).toBeNull();
+    expect(nextPollMs(view())).toBe(60_000);
   });
 });

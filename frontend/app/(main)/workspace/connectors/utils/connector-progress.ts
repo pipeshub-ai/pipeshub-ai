@@ -288,10 +288,12 @@ export function describeConnectorProgress(
   };
 }
 
-/** How often to ask again: often while something moves, rarely while indexing drains, not at all at rest. */
-export function nextPollMs(view: ConnectorProgress | null | undefined): number | null {
+/** How often to ask again: often while something moves, rarely while indexing drains, once a minute at rest. */
+export function nextPollMs(view: ConnectorProgress | null | undefined): number {
   if (!view) return 5_000;
   if (view.run || view.status === 'QUEUED' || view.status === 'SYNCING' || view.status === 'FULL_SYNCING') return 5_000;
   if (view.indexing.waiting + view.indexing.inProgress > 0) return 30_000;
-  return null;
+  // Never "not at all": a sync this page did not start (a schedule, another tab) would not show, and the line
+  // kept saying "Up to date · synced 27 minutes ago" through three later syncs.
+  return 60_000;
 }
