@@ -242,6 +242,20 @@ describe('RunSweeper: sandboxes of expired engine runs are reaped (E1)', () => {
       }),
     ).to.equal('http://env:8095');
     expect(await sandboxBrokerEndpoint(store(null), {})).to.equal(null);
+    // A store that cannot be read is not "no broker": only the environment's address answers then.
+    const down = {
+      get: () => Promise.reject(new Error('store unreadable')),
+    } as never;
+    expect(
+      await sandboxBrokerEndpoint(down, {
+        SANDBOX_BROKER_BACKEND: 'http://env:8095',
+      }),
+    ).to.equal('http://env:8095');
+    let unread: unknown;
+    await sandboxBrokerEndpoint(down, {}).catch(
+      (error: unknown) => (unread = error),
+    );
+    expect((unread as Error | undefined)?.message).to.equal('store unreadable');
     // An older Python writer stored the document as a JSON string of JSON (main #6363): read both forms.
     const doubled = { get: async () => JSON.stringify(JSON.stringify({ sandboxBroker: { endpoint: 'http://b2:8095' } })) } as never;
     expect(await sandboxBrokerEndpoint(doubled, {})).to.equal('http://b2:8095');
