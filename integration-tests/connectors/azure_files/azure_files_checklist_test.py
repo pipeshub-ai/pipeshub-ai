@@ -13,8 +13,8 @@ connector, against the real storage account.
   TC-KEY-REJECTED     — a wrong account key is refused on Enable, naming the rejected
                         credentials, and the owner is notified
   TC-LIST-ONLY-SAS    — a List-only SAS is refused on Enable, naming the Read permission
-  TC-ENDPOINT         — a connection string pointing at a private address or plain http
-                        is refused on Enable
+  TC-ENDPOINT         — a connection string pointing at a private address is refused when
+                        the connector is created, one over plain http on Enable
   TC-SHARE-GONE-GROUP — a deleted selected share takes its record group too, and the
                         owner is told once
   TC-FOLDER-PARENTS   — with a folder filter, the chosen folder and those above it are
@@ -49,7 +49,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
+from pipeshub_client import PipeshubClient, PipeshubClientError  # type: ignore[import-not-found]
 
 from connectors.azure_files.azure_files_storage_helper import (  # type: ignore[import-not-found]
     AzureFilesStorageHelper,
@@ -105,6 +105,14 @@ def _wrong_key_connection_string() -> str:
     return (
         f"DefaultEndpointsProtocol=https;AccountName={parts['AccountName']};AccountKey={wrong};"
         f"EndpointSuffix={parts.get('EndpointSuffix', 'core.windows.net')}"
+    )
+
+
+def _endpoint_connection_string(endpoint: str) -> str:
+    parts = _connection_parts()
+    return (
+        f"AccountName={parts['AccountName']};AccountKey={parts['AccountKey']};"
+        f"FileEndpoint={endpoint.format(account=parts['AccountName'])}"
     )
 
 
@@ -278,20 +286,21 @@ class TestAzureFilesChecklist:
         text = _enable_refused(pipeshub_client, connector_id)
         assert "needs the Read permission" in text, text[:300]
 
-    @pytest.mark.parametrize(
-        "endpoint,reason",
-        [("https://127.0.0.1:9/", "not a public address"), ("http://{account}.file.core.windows.net/", "https")],
-    )
-    async def test_tc_endpoint(self, scratch, pipeshub_client, graph_provider, endpoint: str, reason: str) -> None:
+    async def test_tc_endpoint_private_address(self, scratch, pipeshub_client: PipeshubClient) -> None:
+        _, _, made = scratch
+        name = f"azure-files-check-{uuid.uuid4().hex[:8]}"
+        with pytest.raises(PipeshubClientError, match="HTTP 400 .*127.0.0.1 isn't allowed: it must be a public address"):
+            made["connectors"].append(pipeshub_client.create_connector(
+                "Azure Files", name, config=_config(["any"], _endpoint_connection_string("https://127.0.0.1:9/")),
+            ).connector_id)
+        assert not pipeshub_client.list_connectors(search=name)["connectors"], "the refused connector was stored"
+
+    async def test_tc_endpoint_http(self, scratch, pipeshub_client: PipeshubClient) -> None:
         _, make_connector, _ = scratch
-        parts = _connection_parts()
-        connection_string = (
-            f"AccountName={parts['AccountName']};AccountKey={parts['AccountKey']};"
-            f"FileEndpoint={endpoint.format(account=parts['AccountName'])}"
-        )
+        connection_string = _endpoint_connection_string("http://{account}.file.core.windows.net/")
         connector_id, _ = make_connector(["any"], connection_string=connection_string, enable=False)
         text = _enable_refused(pipeshub_client, connector_id)
-        assert reason in text, text[:300]
+        assert "https" in text, text[:300]
 
     async def test_tc_share_gone_group(self, scratch, azure_files_storage, pipeshub_client, graph_provider) -> None:
         make_share, make_connector, _ = scratch
@@ -445,7 +454,7 @@ class TestAzureFilesChecklist:
         assert resp.status_code == 202, f"delete: HTTP {resp.status_code} {resp.text[:300]}"
         made["connectors"].remove(connector_id)
         again = pipeshub_client.request("DELETE", f"/api/v1/connectors/{connector_id}")
-        assert again.status_code == 409 and "already in progress" in again.text, (
+        assert again.status_code == 409 and "being deleted" in again.text, (
             f"a second delete must be refused while the first runs; got HTTP {again.status_code} {again.text[:300]}"
         )
         shown = pipeshub_client.request("GET", f"/api/v1/connectors/{connector_id}")

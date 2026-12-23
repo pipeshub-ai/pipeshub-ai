@@ -176,7 +176,7 @@ class TestS3Lifecycle:
         second = pipeshub_client.request("DELETE", f"/api/v1/connectors/{cid}")
         if second.status_code != 404:  # 404 once the delete already finished
             assert second.status_code == 409, f"a second delete must be refused; got HTTP {second.status_code}"
-            assert "already in progress" in second.text
+            assert "being deleted" in second.text, second.text[:300]
 
         await graph_provider.assert_connector_graph_fully_cleaned(cid, timeout=300)
         # The stopped sync writes nothing after the delete.

@@ -32,6 +32,7 @@ from typing import Any
 import pytest
 
 import connectors.scenario_matrix as sm
+import helper.graph_provider_utils as gpu
 from app.config.constants.arangodb import Connectors, OriginTypes
 from app.models.entities import FileRecord, RecordType
 from connectors.scenario_matrix import (
@@ -409,6 +410,53 @@ async def test_vectors_that_still_hold_the_old_text_do_not_count(monkeypatch) ->
     src.vectors[view.virtual_record_id] = ["new mxnew", "leftover mxold"]
     with pytest.raises(AssertionError, match=r"old text still present: \['mxold'\]"):
         await run.wait_vectors_hold(item, "mxnew", absent=["mxold"], timeout=1)
+
+
+class _QueuedGraph(_Graph):
+    """Indexing works through records synced before the item, one per look at the queue, then the item."""
+
+    def __init__(self, source: _Source, ahead: int, *, stops_after: int | None = None) -> None:
+        super().__init__(source)
+        self.ahead, self.stops_after, self.indexed = ahead, stops_after, 0
+
+    async def fetch_records_by_type(self, connector_id: str, record_type: str) -> list[dict[str, Any]]:
+        if self.stops_after is None or self.indexed < self.stops_after:
+            self.indexed += 1
+        item, = self.source.graph.values()
+        item["indexingStatus"] = "COMPLETED" if self.indexed > self.ahead else "QUEUED"
+        return [_node(indexingStatus="COMPLETED" if n < self.indexed else "QUEUED") for n in range(self.ahead)] + [item]
+
+
+async def _queued_item(monkeypatch: pytest.MonkeyPatch, **queue: int) -> tuple[MatrixRun, SourceItem, SimpleNamespace]:
+    """An item the sync left QUEUED, on a clock that only the wait's own sleeps move."""
+    clock = SimpleNamespace(now=0.0)
+
+    async def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    monkeypatch.setattr(gpu, "time", SimpleNamespace(time=lambda: clock.now))
+    monkeypatch.setattr(gpu, "asyncio", SimpleNamespace(sleep=sleep))
+    src = _Source()
+    run = _run(src, _NO_SHARE_OR_FILTER)
+    item = await run.adapter.create_item(Role.KEEP, "text", "mx1")
+    src.sync()
+    src.graph[item.external_id]["indexingStatus"] = "QUEUED"
+    run.graph = _QueuedGraph(src, **queue)  # type: ignore[assignment]
+    return run, item, clock
+
+
+async def test_an_item_queued_behind_the_first_sync_gets_its_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    run, item, clock = await _queued_item(monkeypatch, ahead=200)
+    view = await run.wait_indexed(item)
+    assert view.indexing_status == "COMPLETED"
+    assert clock.now > sm.INDEX_TIMEOUT_SEC, "the queue was short enough for a fixed wait, so this proves nothing"
+
+
+async def test_an_item_whose_queue_stands_still_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    run, item, clock = await _queued_item(monkeypatch, ahead=200, stops_after=20)
+    with pytest.raises(AssertionError, match=r"was not indexed \(status QUEUED\).*20 done ahead of it and none in the last 300s"):
+        await run.wait_indexed(item)
+    assert clock.now < 2 * sm.INDEX_TIMEOUT_SEC
 
 
 class _WebLikeAdapter(_Adapter):
