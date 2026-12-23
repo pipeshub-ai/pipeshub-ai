@@ -15,6 +15,7 @@ import {
 } from '../../../../src/modules/user_management/services/principal-deletion.service';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
+import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import type { PrincipalErasureJob } from '../../../../src/modules/agent-harness/domain/principal-erasure';
 
 const ORG = new Types.ObjectId().toHexString();
@@ -75,10 +76,18 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       sinon.stub(ChatSession, 'find').returns(query([mine, sharedOne, sharedFlagOnly]));
       const findAdmin = sinon.stub(Users, 'findOne').returns(query({ _id: new Types.ObjectId(ADMIN) }));
       const updates = sinon.stub(ChatSession, 'updateMany').resolves({} as never);
+      const stamped = sinon.stub(ChatSessionMessage.collection, 'updateMany').resolves({} as never);
       const jobs = jobsStub();
       const { svc, sessions } = service(jobs);
 
       expect(await svc.handOverUser(ORG, USER, BY)).to.deep.equal({ erased: 2, transferred: 1 });
+      // The moved conversation's turns that name no author keep the user as their author, for the memory parts registry.
+      expect(stamped.callCount).to.equal(1);
+      const [which, stamp, stampOptions] = stamped.firstCall.args as unknown as [Record<string, unknown>, unknown, unknown];
+      // (the stubbed `find` answers every query with all three, so the moved one is among them)
+      expect((which['sessionId'] as { $in: unknown[] }).$in.map(String)).to.include(String(sharedOne._id));
+      expect(JSON.stringify(stamp)).to.contain(`"partAuthorId":"${USER}"`);
+      expect(stampOptions).to.deep.equal({ session: TX });
 
       const [adminFilter] = findAdmin.firstCall.args as unknown as [Record<string, unknown>];
       expect(adminFilter).to.deep.include({ role: 'admin', isDeleted: false, isDisabled: { $ne: true }, kind: { $ne: 'service' } });

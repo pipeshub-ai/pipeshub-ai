@@ -76,6 +76,11 @@ import {
 
 const repo = () => getConversationRepository();
 
+const partAuthorOf = (metadata: unknown): { partAuthorId?: string } => {
+  const value = (metadata as Record<string, unknown> | undefined)?.['partAuthorId'];
+  return typeof value === 'string' ? { partAuthorId: value } : {};
+};
+
 for (const bin of pgBins()) {
   pgSuite(
     `agent harness session forks on PostgreSQL (${bin}) behind PgBouncer`,
@@ -227,6 +232,8 @@ for (const bin of pgBins()) {
               repo().listMessages(sessionId, { orgId, withCitations: true, withLabels: true }),
             );
             return rows.map(({ dto }): StoredMessage => ({
+              ...(dto.createdAt !== undefined ? { saidAt: new Date(dto.createdAt).getTime() } : {}),
+              ...partAuthorOf(dto.metadata),
               messageType: dto.messageType,
               content: dto.content,
               senderId: dto.senderId ?? null,
@@ -259,7 +266,7 @@ for (const bin of pgBins()) {
 
       describe('the SS3 contract', () => {
         after(pgAuditLinksIdle);
-        describeSessionForkContract('postgres', pgForkBackend);
+        describeSessionForkContract('postgres', pgForkBackend, { keepsSaidAt: true, keepsPartAuthor: true });
       });
 
       const forks = scopedStore(new PgHarnessSessionForkStore());

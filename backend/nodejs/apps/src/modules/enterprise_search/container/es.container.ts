@@ -1,3 +1,9 @@
+import { hostname } from 'os';
+import {
+  PART_CONSUMER_TUNING,
+  PART_REGISTRY_GROUP,
+  partConsumerCount,
+} from '../../agent-harness/application/memory-parts/part-change-consumer';
 import { AGENT_HARNESS_CLASSIC_TURNS } from '../../agent-harness/binders/tokens';
 import {
   type ClassicTurnPipelines,
@@ -456,6 +462,18 @@ export class EnterpriseSearchAgentContainer {
           },
         },
         askedAgain: askedAgainFor,
+        // MEM-V2 V1.1: the parts registry reads conversation changes in its own group, trimmed behind on Redis.
+        memoryParts: {
+          consumer: (index) =>
+            createDedicatedMessageConsumer(
+              appConfig,
+              container.get<Logger>('Logger'),
+              `${PART_REGISTRY_GROUP}-${hostname()}-${String(process.pid)}-${String(index)}`,
+              PART_REGISTRY_GROUP,
+              PART_CONSUMER_TUNING,
+            ),
+          concurrency: partConsumerCount(),
+        },
         forks: {
           store: createSessionForkStore(),
           sources: sourcesForCopier,

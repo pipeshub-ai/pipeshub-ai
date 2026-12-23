@@ -149,6 +149,7 @@ import {
   SessionExistsError,
 } from './types';
 import { orgOfCall } from './mongo-org';
+import { PART_AUTHOR_FIELD } from '../../../modules/agent-harness/domain/memory-parts';
 
 const DUPLICATE_KEY = 11000;
 
@@ -2572,9 +2573,9 @@ export class MongoConversationRepository implements ConversationRepository {
         newContent,
         unit,
         opts?.sealed,
-        (ids, changed) => {
+        (ids, changed, said) => {
           previous = ids;
-          text.changed = changed;
+          text.changed = changed || said;
         },
       );
       if (replaced) {
@@ -3399,7 +3400,21 @@ export class MongoConversationRepository implements ConversationRepository {
     if (ids.length === 0) return [];
     const rows = await ChatSessionMessage.find(
       { _id: { $in: oids(ids) }, orgId: org },
-      { _id: 1, sessionId: 1, contentRev: 1, removedAt: 1 },
+      {
+        _id: 1,
+        sessionId: 1,
+        contentRev: 1,
+        removedAt: 1,
+        content: 1,
+        parts: 1,
+        messageType: 1,
+        createdAt: 1,
+        senderId: 1,
+        authorUserId: 1,
+        requestedBy: 1,
+        foreignTurn: 1,
+        metadata: 1,
+      },
     )
       .read('primary')
       .lean<
@@ -3408,6 +3423,15 @@ export class MongoConversationRepository implements ConversationRepository {
           sessionId: mongoose.Types.ObjectId;
           contentRev?: number;
           removedAt?: Date;
+          content?: string;
+          parts?: unknown;
+          messageType?: string;
+          createdAt?: Date;
+          senderId?: mongoose.Types.ObjectId | string | null;
+          authorUserId?: mongoose.Types.ObjectId | string | null;
+          requestedBy?: mongoose.Types.ObjectId | string | null;
+          foreignTurn?: boolean;
+          metadata?: Record<string, unknown> | null;
         }>
       >();
     if (rows.length === 0) return [];
@@ -3464,6 +3488,23 @@ export class MongoConversationRepository implements ConversationRepository {
           messageId: String(row._id),
           sessionId: String(row.sessionId),
           contentRev: row.contentRev ?? 0,
+          content: row.content ?? '',
+          messageType: row.messageType ?? '',
+          ...(row.createdAt != null
+            ? { createdAt: new Date(row.createdAt).getTime() }
+            : {}),
+          ...(row.senderId != null ? { senderId: String(row.senderId) } : {}),
+          ...(row.authorUserId != null
+            ? { authorUserId: String(row.authorUserId) }
+            : {}),
+          ...(row.requestedBy != null
+            ? { requestedBy: String(row.requestedBy) }
+            : {}),
+          ...(row.foreignTurn === true ? { foreignTurn: true } : {}),
+          ...(row.metadata != null ? { metadata: row.metadata } : {}),
+          ...(row.parts !== undefined && row.parts !== null
+            ? { parts: row.parts }
+            : {}),
           removed: row.removedAt != null,
           session: {
             live: session.isDeleted !== true,
@@ -4541,6 +4582,32 @@ export class MongoConversationRepository implements ConversationRepository {
         { ...owned, archivedBy: oid(fromUserId) },
         { $set: { archivedBy: to } },
         opts(unit),
+      );
+      // row-writer-exempt: who wrote the turns that name no author, kept for the memory parts registry only (their text, revision and readers do not change); before the owner moves, so a standalone retry still finds the old owner
+      await ChatSessionMessage.collection.updateMany(
+        {
+          orgId: oid(orgId),
+          sessionId: { $in: oids(ids) },
+          senderId: null,
+          'metadata.partAuthorId': null,
+          $or: [
+            { messageType: 'user_query', authorUserId: null },
+            { messageType: 'bot_response', requestedBy: null },
+          ],
+        },
+        [
+          {
+            $set: {
+              metadata: {
+                $mergeObjects: [
+                  { $ifNull: ['$metadata', {}] },
+                  { [PART_AUTHOR_FIELD]: fromUserId },
+                ],
+              },
+            },
+          },
+        ],
+        opts(unit) ?? {},
       );
       const result = await ChatSession.updateMany(
         owned,

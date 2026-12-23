@@ -318,6 +318,10 @@ import {
   bindEngineProfiles,
 } from './binders/policy-settings';
 import { bindDirectoryCaches } from './binders/directory-caches';
+import {
+  bindMemoryParts,
+  type MemoryPartServices,
+} from './binders/memory-parts';
 import { chatModelGroupsOf } from './binders/group-access';
 import type {
   ActorGroupMembership,
@@ -377,6 +381,7 @@ import {
   AGENT_HARNESS_MEMORIES,
   AGENT_HARNESS_NEXT_RUNS,
   AGENT_HARNESS_RETENTION_SWEEPER,
+  AGENT_HARNESS_MEMORY_PARTS,
   AGENT_HARNESS_RUN_ADMISSION_SERVICE,
   AGENT_HARNESS_ADMISSION_STORE,
   AGENT_HARNESS_EXECUTION_STORE,
@@ -680,6 +685,15 @@ export interface AgentHarnessDependencies {
    * `teamMembershipChanged` / `agentChanged` drop the directory caches, and the
    * directory those caches front. Absent: no directory caches are bound.
    */
+  /**
+   * MEM-V2 V1.1: the `conversation-changes` consumers of the parts layer (one per index, all in the group
+   * `memory-part-registry`). Absent: no registry consumer or reconciler runs.
+   */
+  memoryParts?: {
+    consumer: (index: number) => IMessageConsumer;
+    /** Consumers per process; absent: 32. */
+    concurrency?: number;
+  };
   directory?: {
     events: () => IMessageConsumer;
     membership: MembershipPort;
@@ -1016,6 +1030,7 @@ export const AGENT_HARNESS_BINDERS: readonly HarnessBinder[] = [
   bindRunLists,
   bindPublications,
   bindDirectoryCaches,
+  bindMemoryParts,
   bindControlPlaneAdmin,
   bindRunFeedback,
   bindInbox,
@@ -1455,6 +1470,7 @@ export function startAgentHarnessBackgroundServices(
     recordCapabilitySettlement(() => capabilities.settled());
   }
   startCapabilityRepair(container);
+  startMemoryParts(container);
   const sweeper = new RunSweeper({
     executions: container.get<ExecutionService>(
       AGENT_HARNESS_EXECUTION_SERVICE,
@@ -1510,6 +1526,20 @@ export function startAgentHarnessBackgroundServices(
       .toConstantValue(linkWatch);
     startEditionWorkers(container);
   }
+}
+
+/** MEM-V2 V1.1: the parts registry's change consumer and its hourly reconciler; a consumer that cannot start is logged and the reconciler still repairs. */
+function startMemoryParts(container: Container): void {
+  if (!container.isBound(AGENT_HARNESS_MEMORY_PARTS)) return;
+  const parts = container.get<MemoryPartServices>(AGENT_HARNESS_MEMORY_PARTS);
+  parts.reconciler.start();
+  parts.consumer.start().catch((error: unknown) => {
+    container
+      .get<Logger>('Logger')
+      .error('memory_parts.consumer_start_failed', {
+        errorType: error instanceof Error ? error.name : typeof error,
+      });
+  });
 }
 
 /** Seals the plaintext queries stored before LCFIX and drops `/review` diffs from messages (LC2FIX); a failure is logged and the next boot resumes it. */
@@ -1711,6 +1741,11 @@ async function stopBackgroundServicesOnce(container: Container): Promise<void> {
   }
   if (container.isBound(AGENT_HARNESS_RUN_SWEEPER)) {
     await container.get<RunSweeper>(AGENT_HARNESS_RUN_SWEEPER).stop();
+  }
+  if (container.isBound(AGENT_HARNESS_MEMORY_PARTS)) {
+    const parts = container.get<MemoryPartServices>(AGENT_HARNESS_MEMORY_PARTS);
+    await parts.consumer.stop();
+    await parts.reconciler.stop();
   }
   if (container.isBound(AGENT_HARNESS_ERASURE_WORKER)) {
     await container
