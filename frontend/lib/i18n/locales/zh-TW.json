@@ -2382,7 +2382,8 @@
       "remove": "移除從 {{name}} 選擇的工具",
       "unknown": "工具"
     },
-    "copyFailed": "無法複製。請選取文字後手動複製。"
+    "copyFailed": "無法複製。請選取文字後手動複製。",
+    "shareChat": "分享聊天"
   },
   "workspaceMenu": {
     "appearance": "外觀",
@@ -7784,7 +7785,8 @@
       }
     },
     "previewConversionFailed": "預覽轉換失敗。您仍然可以下載該檔案。",
-    "missingRecordId": "缺少記錄 ID"
+    "missingRecordId": "缺少記錄 ID",
+    "deleteFailed": "無法刪除此記錄"
   },
   "oauthConsent": {
     "workspace": "工作區：{{name}}",

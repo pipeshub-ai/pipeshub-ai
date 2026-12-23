@@ -2427,7 +2427,8 @@
       "remove": "Quitar las herramientas elegidas de {{name}}",
       "unknown": "Herramientas"
     },
-    "copyFailed": "No se pudo copiar. Selecciona el texto y cópialo manualmente."
+    "copyFailed": "No se pudo copiar. Selecciona el texto y cópialo manualmente.",
+    "shareChat": "Compartir chat"
   },
   "workspaceMenu": {
     "appearance": "Apariencia",
@@ -7904,7 +7905,8 @@
       }
     },
     "previewConversionFailed": "La conversión de la vista previa ha fallado. Aun así puede descargar el archivo.",
-    "missingRecordId": "Falta el id del registro"
+    "missingRecordId": "Falta el id del registro",
+    "deleteFailed": "No se pudo eliminar este registro"
   },
   "oauthConsent": {
     "workspace": "Espacio de trabajo: {{name}}",

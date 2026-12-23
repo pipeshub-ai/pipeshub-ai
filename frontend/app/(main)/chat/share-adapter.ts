@@ -132,11 +132,13 @@ export function createChatShareAdapter(
   return {
     entityType: 'conversation',
     entityId: conversationId,
-    sidebarTitle: 'Share Chat',
+    // Getters, so the sidebar translates on each render and follows a language switch.
+    get sidebarTitle() {
+      return i18next.t('chat.shareChat');
+    },
     supportsRoles: false,
     supportsTeams: false,
     // The agent itself is not shared with the chat: a recipient reads the chat but cannot open the agent.
-    // A getter, so the sidebar translates it on each render and follows a language switch.
     get notice() {
       return agentId ? i18next.t('chat.sharedAgentChatNotice') : undefined;
     },

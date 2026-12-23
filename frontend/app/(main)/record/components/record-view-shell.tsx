@@ -31,6 +31,7 @@ import {
   requiresForceReindexConfirmation,
 } from '@/app/(main)/knowledge-base/utils/reindex-label';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { isProcessedError } from '@/lib/api/api-error';
 import { asSentence, describeFailure } from '@/lib/api/error-description';
 import { NoAccessPage } from '@/app/components/feedback';
@@ -464,6 +465,8 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
       await KnowledgeBaseApi.deleteRecord(recordId);
       setIsDeleteOpen(false);
       goBack();
+    } catch (e) {
+      toastApiFailure(e, t('recordView.deleteFailed'));
     } finally {
       setIsDeleting(false);
     }
@@ -495,6 +498,8 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
   );
 
   const isConnectorRecord = recordDetails?.record?.origin === 'CONNECTOR';
+  // The server lets only owners and editors of the collection delete.
+  const canDelete = !isConnectorRecord && ['OWNER', 'WRITER'].includes(recordDetails?.permissions?.[0]?.relationship ?? '');
   const isAttachment = recordDetails?.record?.connectorName?.toUpperCase() === 'ATTACHMENTS';
 
   const canPreview = recordDetails
@@ -583,7 +588,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                 {!isMobile && reindexButtonLabel}
               </Button>
               )}
-              {!isConnectorRecord && (
+              {canDelete && (
                 <Button
                   variant="outline"
                   color="red"

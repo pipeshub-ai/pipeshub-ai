@@ -2449,7 +2449,8 @@
     "copyFailed": "Impossibile copiare. Seleziona il testo e copialo manualmente.",
     "sourceRemoved": {
       "notice": "Questa risposta è stata rimossa perché un file che utilizzava è stato eliminato."
-    }
+    },
+    "shareChat": "Condividi chat"
   },
   "workspaceMenu": {
     "appearance": "Aspetto",
@@ -7926,7 +7927,8 @@
       "ticketDescription": "Descrizione"
     },
     "previewConversionFailed": "Conversione dell'anteprima non riuscita. Puoi comunque scaricare il file.",
-    "missingRecordId": "ID record mancante"
+    "missingRecordId": "ID record mancante",
+    "deleteFailed": "Impossibile eliminare questo record"
   },
   "oauthConsent": {
     "workspace": "Area di lavoro: {{name}}",

@@ -2496,7 +2496,8 @@
       "remove": "Odebrat nástroje vybrané z {{name}}",
       "unknown": "Nástroje"
     },
-    "copyFailed": "Kopírování se nezdařilo. Vyberte text a zkopírujte ho ručně."
+    "copyFailed": "Kopírování se nezdařilo. Vyberte text a zkopírujte ho ručně.",
+    "shareChat": "Sdílet chat"
   },
   "workspaceMenu": {
     "appearance": "Vzhled",
@@ -8016,7 +8017,8 @@
       "ticketDescription": "Popis"
     },
     "previewConversionFailed": "Převod náhledu se nezdařil. Soubor si přesto můžete stáhnout.",
-    "missingRecordId": "Chybí ID záznamu"
+    "missingRecordId": "Chybí ID záznamu",
+    "deleteFailed": "Záznam se nepodařilo smazat"
   },
   "oauthConsent": {
     "workspace": "Pracovní prostor: {{name}}",

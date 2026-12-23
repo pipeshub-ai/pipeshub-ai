@@ -975,7 +975,32 @@ describe('Knowledge base page — inside a collection', () => {
     openAt('/knowledge-base?nodeType=app&nodeId=kb-gone');
 
     await waitFor(() => expect(currentUrl()).not.toContain('kb-gone'));
+    expect(toastTexts()).toEqual([
+      "You don't have access to this item — It may have been moved, deleted or restricted. Ask the owner, or open it where it came from if you have the link.",
+    ]);
     expect(await screen.findByRole('row', { name: 'Engineering' })).toBeTruthy();
+  });
+});
+
+describe('Knowledge base page — find in Collections', () => {
+  it('keeps the search box while a new word is typed after a search without results', async () => {
+    api.hub.getNavigationNodes.mockImplementation(async (params: { q?: string }) => hubResponse(params?.q ? [] : [ENGINEERING, SALES]));
+    openAt('/knowledge-base');
+    await screen.findByRole('row', { name: 'Engineering' });
+    fireEvent.click(screen.getByRole('button', { name: /Find/ }));
+    const box = screen.getByPlaceholderText('eg: Sales Docs');
+    typeInto(box, 'zzzz');
+    await waitFor(() => expect(queryRow('Engineering')).toBeNull());
+
+    // One letter is no search yet, and the list is still the empty one.
+    api.hub.getNavigationNodes.mockImplementation(() => new Promise(() => {}));
+    typeInto(box, 'b');
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(screen.getByPlaceholderText('eg: Sales Docs')).toBe(box);
+    expect((box as HTMLInputElement).value).toBe('b');
   });
 });
 
