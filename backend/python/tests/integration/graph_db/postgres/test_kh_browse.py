@@ -1046,6 +1046,7 @@ def _record_prologues(monkeypatch, ran: list[tuple[object, str, tuple]]) -> None
     async def prologue(self, con, tx, *a, **kw) -> None:
         await real(self, _Recorded(con, tx), tx, *a, **kw)
     monkeypatch.setattr(uow.KernelDB, "_prologue", prologue)
+    monkeypatch.setattr(uow, "read_begin_sql", lambda *_a, **_k: None)      # a prologue sent in one text with BEGIN cannot be replayed in a transaction: every unit sends its own
 
 
 async def _children_rows_read(org: str, statements: list[tuple[object, str, tuple]]) -> dict[str, int]:

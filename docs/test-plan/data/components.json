@@ -3725,6 +3725,7 @@
         "backend/python/tests/unit/harness/testinfra/test_g49_seeded_tenant.py",
         "backend/python/tests/unit/harness/testinfra/test_loopback_fakes.py",
         "backend/python/tests/unit/harness/test_testinfra_hang_guards.py",
+        "backend/python/tests/unit/harness/test_testinfra_setup_timeout.py",
         "backend/python/tests/unit/harness/test_sbxleak_exit_paths.py",
         "backend/python/tests/unit/harness/sandbox_broker/test_sbxleak_docker.py",
         "backend/python/tests/unit/harness/sandbox_broker/sbxleak_inner.py",

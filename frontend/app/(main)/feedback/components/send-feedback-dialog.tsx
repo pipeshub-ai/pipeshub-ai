@@ -256,9 +256,6 @@ export function SendFeedbackDialog() {
           maxHeight: 'min(680px, calc(100vh - 40px))',
           display: 'flex',
           flexDirection: 'column',
-          borderRadius: 16,
-          border: '1px solid var(--olive-a4)',
-          boxShadow: '0 16px 48px rgba(0, 0, 0, 0.28)',
           overflow: 'hidden',
         }}
       >
@@ -277,7 +274,7 @@ export function SendFeedbackDialog() {
               style={{
                 width: 32,
                 height: 32,
-                borderRadius: 10,
+                borderRadius: 'var(--radius-2)',
                 backgroundColor: 'var(--accent-a3)',
                 flexShrink: 0,
               }}
@@ -285,7 +282,7 @@ export function SendFeedbackDialog() {
               <MaterialIcon name="feedback" size={18} color="var(--accent-11)" />
             </Flex>
             <Flex direction="column" minWidth="0">
-              <Dialog.Title size="3" weight="medium" mb="0">
+              <Dialog.Title mb="0">
                 {t('feedback.title')}
               </Dialog.Title>
               <Text size="1" color="gray">
