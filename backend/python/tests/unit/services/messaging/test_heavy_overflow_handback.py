@@ -316,6 +316,21 @@ async def test_queue_age_reaches_the_governor_waiting_block_and_warns(caplog: py
     logged_line(caplog.records, logging.WARNING, "indexing.queue_age_high", "lane=record-events")
 
 
+@pytest.mark.parametrize(("not_before_in_s", "said"), [(120, "yes"), (-5, "no"), (None, "no")])
+async def test_the_queue_age_warning_tells_a_retry_delay_from_a_backlog(
+    not_before_in_s: int | None, said: str, caplog: pytest.LogCaptureFixture,
+) -> None:
+    consumer = _consumer()
+    now_ms = int(time.time() * 1000)
+    oldest = {"recordId": "a", **({} if not_before_in_s is None else {"_retry_not_before": time.time() + not_before_in_s})}
+    # The younger entry waits out a delay too: only the oldest one decides.
+    younger = {"recordId": "b", "_retry_not_before": time.time() + 120}
+    _undelivered(consumer, [(f"{now_ms - 600_000}-0", oldest), (f"{now_ms - 5_000}-0", younger)])
+    with caplog.at_level(logging.WARNING, logger="test.heavy_overflow"):
+        await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
+    logged_line(caplog.records, logging.WARNING, "indexing.queue_age_high", f"oldest_in_retry_delay={said}")
+
+
 async def test_a_running_event_is_not_counted_as_not_started() -> None:
     """Nothing buffered, queued at the gate or unread: the age is zero however long a record has been running."""
     consumer = _consumer()
