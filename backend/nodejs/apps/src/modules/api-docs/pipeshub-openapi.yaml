@@ -92291,6 +92291,7 @@ paths:
       operationId: listSlackIdentityLinks
       security:
         - bearerAuth: []
+        - oauth2: [config:read]
       responses:
         '200':
           description: The links
@@ -92331,7 +92332,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Forbidden - Admin access required; or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
+          description: Forbidden - Admin access required; or a token without `config:read`; or this edition serves one organization and the deployment has several ("Slack access is limited to single-organization deployments on this edition")
           content:
             application/json:
               schema:
@@ -106430,7 +106431,8 @@ paths:
       description: |
         Whether this instance can send email (SMTP is set up and turned on), the address requests
         go to (`SUPPORT_EMAIL`, else the product's support address), the workspace name, and the
-        details the form lists as sent with every request. Returns no secrets.
+        details the form lists as sent with every request. Returns no secrets. Only an interactive
+        user session can read it, not an OAuth or personal access token.
       operationId: getSupportContext
       security:
         - bearerAuth: []
@@ -106471,6 +106473,12 @@ paths:
                           example: Ada Lovelace (ada@example.com)
         '401':
           description: Missing or invalid token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Called with an OAuth or personal access token
           content:
             application/json:
               schema:
