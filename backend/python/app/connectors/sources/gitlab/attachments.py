@@ -31,6 +31,7 @@ from app.connectors.utils.record_ids import new_record_id
 from app.models.entities import FileRecord, Record, RecordGroupType, RecordType
 from app.models.blocks import ChildRecord, ChildType, CommentAttachment
 from app.modules.parsers.code_parser.secret_scan import redact_secrets
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.sources.client.gitlab.gitlab import read_rate_limit_headers
 
@@ -220,7 +221,8 @@ class AttachmentsHelper:
             existing_record = await c.data_entities_processor.get_record_by_external_id(
                 c.connector_id, full_attachment_url
             )
-            if existing_record:
+            # One in the trash with its removed parent is written again, under its own id, which brings it back.
+            if existing_record and not in_connector_trash(existing_record):
                 child_records.append(ChildRecord(
                     child_id=existing_record.id, child_type=ChildType.RECORD,
                     child_name=existing_record.record_name,
@@ -252,7 +254,7 @@ class AttachmentsHelper:
             existing_record = await c.data_entities_processor.get_record_by_external_id(
                 c.connector_id, full_attachment_url
             )
-            if existing_record:
+            if existing_record and not in_connector_trash(existing_record):  # as for the files of a description
                 comment_attachments.append(CommentAttachment(name=existing_record.record_name, id=existing_record.id))
             else:
                 remaining = await self.make_file_records_from_list([attach], record)
