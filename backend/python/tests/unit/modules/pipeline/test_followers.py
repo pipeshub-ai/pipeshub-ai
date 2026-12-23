@@ -7,6 +7,7 @@ import pytest
 
 from app.config.constants.arangodb import ProgressStatus
 from app.models.blocks import SemanticMetadata
+from app.modules.pipeline.coordinator import FollowerRedrive
 from app.modules.pipeline.followers import RevisionState, SettleResult
 from app.modules.pipeline.stages.classify import (
     RESOLUTION_SNAPSHOT_KEY,
@@ -236,3 +237,23 @@ async def test_an_output_that_resolved_nothing_settles_a_copy_with_no_twin_witho
     assert world.resolver_calls == 0
     assert ("copy-000", "classify") in world.outputs
     assert "classifyOwed" not in _row(world)
+
+
+@pytest.mark.asyncio
+async def test_a_revision_whose_visit_fails_keeps_no_other_from_its_turn() -> None:
+    world = World(copies=0)
+    world.add_copy("copy-a", rev="rev-bad", stages=("classify", "entities"))
+    world.add_copy("copy-b", rev="rev-good", stages=("classify", "entities"))
+    world.clock.now_ms = max(int(r["classifyOwedDueAt"]) for r in world.graph.rows.values())
+    asked: list[tuple[str, str]] = []
+
+    async def redrive(vrid: str, rev: str, stage: str, representative: object) -> FollowerRedrive:
+        asked.append((rev, stage))
+        if rev == "rev-bad":
+            raise RuntimeError(stage)
+        return FollowerRedrive.CLAIMED
+
+    world.redriver.redrive_for_followers = redrive  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="classify"):
+        await world.sweep.run_org("org-1")
+    assert asked == [("rev-bad", "classify"), ("rev-good", "classify"), ("rev-bad", "entities"), ("rev-good", "entities")]

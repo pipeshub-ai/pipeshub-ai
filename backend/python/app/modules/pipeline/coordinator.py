@@ -261,11 +261,11 @@ class Coordinator:
             ))
         ):
             return FollowerRedrive.REFUSED
-        if not getattr(target, "runs_when_not_applicable", False) and not target.applies(
-            view, self._policy_for(view.org_id)
-        ):
-            await self._skip_for_followers(target, view, existing)
-            return FollowerRedrive.SKIPPED
+        if not getattr(target, "runs_when_not_applicable", False):
+            policy = await self._policy(view.org_id)
+            if not target.applies(view, policy):
+                await self._skip_for_followers(target, view, existing, policy.skip_reason(target.name))
+                return FollowerRedrive.SKIPPED
         job = self._job_for(
             target.name, target.version, view, priority=Priority.BULK, trigger="followers", force=False
         )
@@ -277,11 +277,12 @@ class Coordinator:
             _ = await self._headlines.set_headline(view.record_ids, target.headline, ProgressStatus.QUEUED, rev=view.rev)
         return FollowerRedrive.CLAIMED
 
-    async def _skip_for_followers(self, stage: Stage[Any], view: RecordView, existing: StageState | None) -> None:
+    async def _skip_for_followers(
+        self, stage: Stage[Any], view: RecordView, existing: StageState | None, reason: str
+    ) -> None:
         """End the stage SKIPPED (not superseded) for a revision it does not apply to, as a terminal outcome:
         ``followers_due`` is written with it, so the copies settle as genuinely SKIPPED."""
         job = self._job_for(stage.name, stage.version, view, priority=Priority.BULK, trigger="followers", force=False)
-        reason = "not applicable to this record"
         marks = StageStatePatch(
             reason=reason, superseded=False, followers_due=True, followers_after_key=None, published_at_ms=None
         )

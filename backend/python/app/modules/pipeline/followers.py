@@ -974,8 +974,10 @@ class FollowerSweep:
         self._page = page
 
     async def run_org(self, org_id: str) -> int:
-        """One pass for one org (the caller binds it): at most one page of due copies per stage. Returns visits."""
+        """One pass for one org (the caller binds it): at most one page of due copies per stage. Returns visits.
+        A revision whose visit fails keeps none of the others from theirs; the first failure is raised at the end."""
         visits = 0
+        failure: Exception | None = None
         now = self._clock_ms()
         for stage in FOLLOWER_STAGES:
             rows = await self._graph.owed_copies_due(org_id, stage, now, None, self._page)
@@ -984,7 +986,12 @@ class FollowerSweep:
                 groups.setdefault((str(row.get("virtualRecordId") or ""), str(row.get("contentRev") or "")), []).append(row)
             for (vrid, rev), members in groups.items():
                 visits += len(members)
-                await self._visit_group(org_id, stage, vrid, rev, members)
+                try:
+                    await self._visit_group(org_id, stage, vrid, rev, members)
+                except Exception as exc:
+                    failure = failure or exc
+        if failure is not None:
+            raise failure
         return visits
 
     async def settle_copy(self, copy_id: str, stage: str) -> SettleResult | None:
