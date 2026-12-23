@@ -236,6 +236,18 @@ describe('CM Validators', () => {
       expect(result.success).to.be.true
     })
 
+    for (const tenantId of [undefined, '', '  ']) {
+      it(`azureAdConfigSchema should read tenant ID ${JSON.stringify(tenantId)} as common`, () => {
+        const result = azureAdConfigSchema.safeParse({ body: { clientId: 'abc', tenantId } })
+        expect(result.data?.body.tenantId).to.equal('common')
+      })
+    }
+
+    it('azureAdConfigSchema should keep a given tenant ID', () => {
+      const result = azureAdConfigSchema.safeParse({ body: { clientId: 'abc', tenantId: 'acme' } })
+      expect(result.data?.body.tenantId).to.equal('acme')
+    })
+
     it('googleAuthConfigSchema should accept valid config', () => {
       const result = googleAuthConfigSchema.safeParse({ body: { clientId: 'gid' } })
       expect(result.success).to.be.true
