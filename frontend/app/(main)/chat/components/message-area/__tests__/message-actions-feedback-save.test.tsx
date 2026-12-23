@@ -1,4 +1,4 @@
-/** Like and Dislike show as pressed only once the rating is saved: a failed save leaves the button as it was. */
+/** Like and Dislike show as set only once the rating is saved: a failed save leaves the rating as it was. */
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
@@ -53,10 +53,15 @@ const renderActions = () =>
     </Theme>,
   );
 
+/** Rates from ⋯, where an unset rating waits; a set one is on the row. */
 const rate = async (button: 'chat.like' | 'chat.dislike', chip: string) => {
-  fireEvent.click(screen.getByLabelText(button));
+  fireEvent.keyDown(screen.getByTestId('answer-more'), { key: 'Enter' });
+  fireEvent.click(screen.getByRole('menuitem', { name: button }));
   fireEvent.click(await screen.findByText(chip));
 };
+/** Whether the rating shows as set: its button is on the row and pressed. */
+const pressed = (button: 'chat.like' | 'chat.dislike') =>
+  screen.queryByLabelText(button)?.getAttribute('aria-pressed') === 'true';
 
 afterEach(cleanup);
 beforeEach(() => {
@@ -70,7 +75,7 @@ describe('a rating that could not be saved', () => {
     renderActions();
     await rate('chat.like', 'chat.feedbackCategoryExcellentAnswer');
     await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('chat.feedbackError', expect.anything()));
-    expect(screen.getByLabelText('chat.like').getAttribute('aria-pressed')).toBe('false');
+    expect(pressed('chat.like')).toBe(false);
     expect(h.toastSuccess).not.toHaveBeenCalled();
   });
 
@@ -78,11 +83,11 @@ describe('a rating that could not be saved', () => {
     h.submitFeedback.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('down'));
     renderActions();
     await rate('chat.like', 'chat.feedbackCategoryExcellentAnswer');
-    await waitFor(() => expect(screen.getByLabelText('chat.like').getAttribute('aria-pressed')).toBe('true'));
+    await waitFor(() => expect(pressed('chat.like')).toBe(true));
     await rate('chat.dislike', 'chat.feedbackCategoryIncorrectInfo');
     await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('chat.feedbackError', expect.anything()));
-    expect(screen.getByLabelText('chat.dislike').getAttribute('aria-pressed')).toBe('false');
-    expect(screen.getByLabelText('chat.like').getAttribute('aria-pressed')).toBe('true');
+    expect(pressed('chat.dislike')).toBe(false);
+    expect(pressed('chat.like')).toBe(true);
   });
 });
 
@@ -108,7 +113,7 @@ describe('a rating that was saved', () => {
     h.submitAgentFeedback.mockResolvedValue(undefined);
     renderActions();
     await rate('chat.like', 'chat.feedbackCategoryExcellentAnswer');
-    await waitFor(() => expect(screen.getByLabelText('chat.like').getAttribute('aria-pressed')).toBe('true'));
+    await waitFor(() => expect(pressed('chat.like')).toBe(true));
     expect(h.submitAgentFeedback).toHaveBeenCalledWith('ops-quokka', 'conv-1', 'msg-1', { isHelpful: true, categories: ['excellent_answer'] });
     expect(h.submitFeedback).not.toHaveBeenCalled();
   });
