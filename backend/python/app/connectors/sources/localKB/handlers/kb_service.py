@@ -496,6 +496,14 @@ def _trash_cursor_position(cursor: str, kb_id: str, *, files_only: bool) -> tupl
     return deleted_at, batch_id
 
 
+class _MoveRefused(Exception):
+    """A move that a write since its first check made impossible; nothing was moved. ``answer`` is the caller's."""
+
+    def __init__(self, answer: dict) -> None:
+        super().__init__("the move was refused")
+        self.answer = answer
+
+
 class KnowledgeBaseService:
     """Data handler for knowledge base operations."""
 
@@ -567,12 +575,17 @@ class KnowledgeBaseService:
             "reason": folder_in_trash((folder or {}).get("recordName"), action),
         }
 
-    async def _exceeds_folder_depth(self, parent_folder_id: Optional[str], added_levels: int) -> bool:
+    async def _exceeds_folder_depth(
+        self, parent_folder_id: Optional[str], added_levels: int, transaction: str | None = None
+    ) -> bool:
         """Would adding *added_levels* folder levels under *parent_folder_id*
         (None = collection root) go past KB_MAX_FOLDER_DEPTH?"""
         if added_levels <= 0:
             return False
-        base = await self.graph_provider.get_folder_depth(parent_folder_id) if parent_folder_id else 0
+        base = (
+            await self.graph_provider.get_folder_depth(parent_folder_id, transaction=transaction)
+            if parent_folder_id else 0
+        )
         return base + added_levels > KB_MAX_FOLDER_DEPTH
 
     def _validation_failure(self, result: object, action: str) -> dict:
@@ -744,6 +757,7 @@ class KnowledgeBaseService:
         parent_folder_id: Optional[str],
         folder_name: str,
         exclude_record_id: str,
+        transaction: str | None = None,
     ) -> Optional[Dict]:
         """
         Check for folder name conflicts with siblings in the same parent.
@@ -755,6 +769,7 @@ class KnowledgeBaseService:
             folder_name=folder_name,
             parent_folder_id=parent_folder_id,
             exclude_folder_id=exclude_record_id,
+            transaction=transaction,
         )
         
         if existing_folder:
@@ -782,6 +797,7 @@ class KnowledgeBaseService:
         file_name: str,
         mime_type: str,
         exclude_record_id: str,
+        transaction: str | None = None,
     ) -> Optional[Dict]:
         """
         Check for file name conflicts with siblings in the same parent.
@@ -794,6 +810,7 @@ class KnowledgeBaseService:
             mime_type=mime_type,
             parent_folder_id=parent_folder_id,
             exclude_record_id=exclude_record_id,
+            transaction=transaction,
         )
         
         if existing_file:
@@ -3534,6 +3551,47 @@ class KnowledgeBaseService:
             return {**deleting, "valid": False}
         return result
 
+    async def _move_refusal(
+        self,
+        kb_id: str,
+        record_id: str,
+        new_parent_id: str | None,
+        name: str,
+        *,
+        is_folder: bool,
+        file_mime_type: str | None,
+        transaction: str | None = None,
+    ) -> dict | None:
+        """Why the record cannot go under *new_parent_id* (None: the collection root), or None when it can.
+
+        ``file_mime_type`` is None for a record that is no file: its name is not compared.
+        """
+        if is_folder:
+            if new_parent_id is not None:
+                if await self.graph_provider.is_record_descendant_of(
+                    record_id=new_parent_id, ancestor_id=record_id, transaction=transaction
+                ):
+                    return {
+                        "success": False,
+                        "code": 400,
+                        "reason": "Cannot move a folder into one of its own sub-folders (circular reference)",
+                    }
+                subtree_height = await self.graph_provider.get_folder_subtree_height(
+                    record_id, folder_mime_types=FOLDER_MIME_TYPES, transaction=transaction
+                )
+                if await self._exceeds_folder_depth(new_parent_id, 1 + subtree_height, transaction):
+                    return {"success": False, "code": 400, "reason": FOLDER_DEPTH_LIMIT_REASON}
+            return await self._assert_no_folder_sibling_conflict(
+                kb_id=kb_id, parent_folder_id=new_parent_id, folder_name=name,
+                exclude_record_id=record_id, transaction=transaction,
+            )
+        if file_mime_type is None:
+            return None
+        return await self._assert_no_file_sibling_conflict(
+            kb_id=kb_id, parent_folder_id=new_parent_id, file_name=name, mime_type=file_mime_type,
+            exclude_record_id=record_id, transaction=transaction,
+        )
+
     async def move_record(
         self,
         kb_id: str,
@@ -3624,57 +3682,34 @@ class KnowledgeBaseService:
                     "newParentId": new_parent_id,
                 }
 
-            if new_parent_id is not None:
-                # Circular-reference guard (only relevant when moving a folder)
-                if new_parent_id == record_id:
-                    return {"success": False, "code": 400, "reason": "Cannot move a folder into itself"}
+            if new_parent_id == record_id:
+                return {"success": False, "code": 400, "reason": "Cannot move a folder into itself"}
 
-                record_is_folder = await self.graph_provider.is_record_folder(record_id)
-                if record_is_folder:
-                    is_circular = await self.graph_provider.is_record_descendant_of(
-                        record_id=new_parent_id,
-                        ancestor_id=record_id,
-                    )
-                    if is_circular:
-                        return {
-                            "success": False,
-                            "code": 400,
-                            "reason": "Cannot move a folder into one of its own sub-folders (circular reference)",
-                        }
-                    subtree_height = await self.graph_provider.get_folder_subtree_height(
-                        record_id, folder_mime_types=FOLDER_MIME_TYPES
-                    )
-                    if await self._exceeds_folder_depth(new_parent_id, 1 + subtree_height):
-                        return {"success": False, "code": 400, "reason": FOLDER_DEPTH_LIMIT_REASON}
-
-            # ── 6.5. Check for destination sibling name conflicts ────────────
-            record_name = moving_record.get("recordName", "")
+            # ── 6.5. Circular reference, depth and sibling names at the destination ──
             is_folder = await self.graph_provider.is_record_folder(record_id)
-            
-            if is_folder:
-                # Check for folder name conflict in destination
-                conflict_err = await self._assert_no_folder_sibling_conflict(
-                    kb_id=kb_id,
-                    parent_folder_id=new_parent_id,
-                    folder_name=record_name,
-                    exclude_record_id=record_id,
-                )
-                if conflict_err:
-                    return conflict_err
-            else:
-                # Check for file name conflict in destination
-                file_doc = await self.graph_provider.get_document(record_id, "files")
-                if file_doc and file_doc.get("isFile"):
-                    mime_type = self._file_mime_type(moving_record, file_doc)
-                    conflict_err = await self._assert_no_file_sibling_conflict(
-                        kb_id=kb_id,
-                        parent_folder_id=new_parent_id,
-                        file_name=record_name,
-                        mime_type=mime_type,
-                        exclude_record_id=record_id,
-                    )
-                    if conflict_err:
-                        return conflict_err
+            file_doc = None if is_folder else await self.graph_provider.get_document(record_id, "files")
+            placing = {
+                "kb_id": kb_id,
+                "record_id": record_id,
+                "new_parent_id": new_parent_id,
+                "name": moving_record.get("recordName", ""),
+                "is_folder": is_folder,
+                "file_mime_type": (
+                    self._file_mime_type(moving_record, file_doc) if file_doc and file_doc.get("isFile") else None
+                ),
+            }
+            if (refusal := await self._move_refusal(**placing)):
+                return refusal
+
+            async def check(tx_store: "TransactionStore") -> None:
+                # Moves in one collection are written one after the other, and each is checked
+                # against what the one before it wrote: two at once could make a cycle.
+                if not await tx_store.lock_app_if_unchanged(kb_id, {"type": Connectors.KNOWLEDGE_BASE.value}):
+                    raise _MoveRefused({
+                        "success": False, "code": 404, "reason": "The record was not found in this knowledge base.",
+                    })
+                if (refusal := await self._move_refusal(**placing, transaction=tx_store.txn)):
+                    raise _MoveRefused(refusal)
 
             # ── 7. Move through the shared processor ─────────────────────────
             # Validation above stays here. The processor refreshes the apps anchor,
@@ -3691,7 +3726,7 @@ class KnowledgeBaseService:
             old_external_id = record.external_record_id
             record.parent_external_record_id = new_parent_id  # None => KB root (no edge)
             processor = await self.processor_for_kb(kb_id)
-            await processor.on_records_moved([(old_external_id, await self._keep_creator(record), [])])
+            await processor.on_records_moved([(old_external_id, await self._keep_creator(record), [])], check=check)
 
             self.logger.info(f"✅ Record {record_id} moved → {destination}")
             return {
@@ -3702,6 +3737,8 @@ class KnowledgeBaseService:
                 "previousParentId": current_parent_id,
             }
 
+        except _MoveRefused as refused:
+            return refused.answer
         except MoveDestinationMissing:
             # The target folder was deleted or put in the trash after step 6 found it;
             # nothing was moved. The write cannot say which, so it is looked up again.
