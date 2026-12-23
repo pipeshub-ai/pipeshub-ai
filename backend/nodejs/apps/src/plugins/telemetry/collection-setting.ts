@@ -5,6 +5,7 @@
  */
 import { detachedInterval } from '../../libs/context/orgContext';
 import { EncryptionService } from '../../libs/encryptor/encryptor';
+import { readConfig } from '../../libs/secrets/updateConfig';
 import type { KeyValueStoreService } from '../../libs/services/keyValueStore.service';
 import type { Logger } from '../../libs/services/logger.service';
 import { loadConfigurationManagerConfig } from '../../modules/configuration_manager/config/config';
@@ -25,26 +26,15 @@ export const COLLECTION_SETTING_REREAD_MS = COLLECTION_NEEDS_CONSENT
   ? 5_000
   : 300_000;
 
-function storedSwitch(raw: string | null | undefined): boolean {
-  if (raw == null || raw === '') return METRICS_CONSENT_DEFAULT;
-  let serialized = raw;
-  try {
-    const cfg = loadConfigurationManagerConfig();
-    serialized = EncryptionService.getInstance(
-      cfg.algorithm,
-      cfg.secretKey,
-    ).decrypt(raw);
-  } catch {
-    // Stored in the clear.
-  }
-  let value: unknown;
-  try {
-    value = (JSON.parse(serialized) as Record<string, unknown> | null)?.[
-      keyValues.ENABLE_METRIC_COLLECTION
-    ];
-  } catch {
-    return METRICS_CONSENT_DEFAULT;
-  }
+/** The stored switch; the edition default when it was never set. A stored value that cannot be read throws. */
+async function storedSwitch(kv: KeyValueStoreService): Promise<boolean> {
+  const cfg = loadConfigurationManagerConfig();
+  const { value: stored } = await readConfig<Record<string, unknown>>(
+    kv,
+    EncryptionService.getInstance(cfg.algorithm, cfg.secretKey),
+    configPaths.metricsCollection,
+  );
+  const value = stored?.[keyValues.ENABLE_METRIC_COLLECTION];
   if (typeof value === 'boolean') return value;
   if (typeof value === 'string' && value.trim() !== '')
     return value.trim().toLowerCase() === 'true';
@@ -53,15 +43,13 @@ function storedSwitch(raw: string | null | undefined): boolean {
 
 /**
  * Reads the stored setting once and applies it, unless `mayApply` refuses (a newer read was
- * applied meanwhile). A failed read throws: an outage is not the edition default.
+ * applied meanwhile). A failed or unreadable read throws: neither is the edition default.
  */
 export async function applyStoredCollectionSetting(
   kv: KeyValueStoreService,
   mayApply: () => boolean = () => true,
 ): Promise<void> {
-  const enabled = storedSwitch(
-    await kv.get<string>(configPaths.metricsCollection),
-  );
+  const enabled = await storedSwitch(kv);
   // Reads can complete out of order (PostgreSQL); an older one must not undo a newer one.
   if (!mayApply()) return;
   setCollectionConsent(enabled);
