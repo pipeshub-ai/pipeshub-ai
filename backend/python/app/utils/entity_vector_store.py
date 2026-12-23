@@ -9,6 +9,9 @@ from __future__ import annotations
 import inspect
 from typing import Any
 
+from app.services.model_identity.call_context import ModelCallContext, bind_call_context
+from app.services.model_identity.principal import service_principal
+from app.services.model_identity.workload import Workload
 from app.utils.error_class import error_text
 
 
@@ -51,7 +54,9 @@ async def warm_up_entity_vector_store(container: Any, logger_: Any) -> None:  # 
     await _wait_for_the_bundled_embedder(container, logger_)
     try:
         logger_.info("Warming up entity vector store in background")
-        await store.embedding_fingerprint()
+        # The service's own work, with no org: unbound, it reads as a request that lost its org.
+        with bind_call_context(ModelCallContext(principal=service_principal("warmup"), workload=Workload.SYSTEM)):
+            await store.embedding_fingerprint()
         logger_.info("Entity vector store warmup complete")
     except Exception as exc:
         logger_.warning("Entity vector store warmup failed (a later search retries): %s", error_text(exc))

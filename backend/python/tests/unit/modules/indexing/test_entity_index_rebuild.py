@@ -35,6 +35,9 @@ from app.modules.transformers.entity_vectorstore import (
     EntityPointRef,
     EntityWriteOutcome,
 )
+from app.services.model_identity.call_context import ModelCallContext, peek_call_context
+from app.services.model_identity.principal import PrincipalKind
+from app.services.model_identity.workload import Workload
 from tests.support.entity_vector_db import recreate_lock_redis
 
 if TYPE_CHECKING:
@@ -1145,6 +1148,37 @@ class TestLoop:
         assert store.recreate_requests == []
         assert await _rebuilder(graph, store).tick() == "idle"
         assert store.recreate_requests == [True]
+
+    async def test_the_shared_model_is_read_as_the_services_own_work_and_the_passes_are_not(self) -> None:
+        """The fingerprint and the stamp have no org; unbound, they would read as a request that lost its org. The
+        binding ends with them: a pass runs for the org it belongs to."""
+        seen: dict[str, ModelCallContext | None] = {}
+
+        class _Store(FakeStore):
+            async def embedding_fingerprint(self, *, recreate: bool = False) -> str:
+                seen["fingerprint"] = peek_call_context()
+                return await super().embedding_fingerprint(recreate=recreate)
+
+            async def collection_stamp(self) -> str:
+                seen["stamp"] = peek_call_context()
+                return await super().collection_stamp()
+
+            async def recreate_stale_collection(self, org_id: str) -> None:
+                seen["pass"] = peek_call_context()
+                await super().recreate_stale_collection(org_id)
+
+        graph = FakeGraph()
+        graph.docs[ORGS]["org-1"] = _org()
+
+        assert await _rebuilder(graph, _Store()).tick() == "taxonomy"
+
+        for call in ("fingerprint", "stamp"):
+            ctx = seen[call]
+            assert ctx is not None, call
+            assert (ctx.workload, ctx.principal.kind, ctx.principal.org_id) == (
+                Workload.SYSTEM, PrincipalKind.SERVICE, "",
+            )
+        assert seen["pass"] is None
 
     async def test_store_unavailable_skips_the_tick(self) -> None:
         sleeps: list[float] = []
