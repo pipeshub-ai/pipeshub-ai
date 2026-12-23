@@ -381,10 +381,11 @@ export function buildStreamChatRequestForSlot(
   // A plain chat never sends a source the person can't open any more: its answer would be kept from them too. With
   // nothing else picked or named the question is not sent, since without a source it would ask everything.
   const plain = isPlainChat(currentState, slotId, effectiveAgentId);
-  const resent = plain && stored ? openTurnScope(stored, isWebSearch) : stored;
+  const noSource = isWebSearch || (isUniversalAgentMode && !currentState.settings.agentCapabilities.internalSearch);
+  const resent = plain && stored ? openTurnScope(stored, noSource) : stored;
   if (resent === null) return null;
   const allClosed =
-    plain && !resent && !isWebSearch && mentionIds.size === 0 && nothingOpenIn(currentState.settings.filters, metaCache);
+    plain && !resent && !noSource && mentionIds.size === 0 && nothingOpenIn(currentState.settings.filters, metaCache);
   // Declining a tool always goes through, in the sources as picked: closed ones find nothing, none would be everything.
   if (allClosed && toolApproval?.decision !== 'deny') {
     sayNothingOpen('picked');

@@ -917,6 +917,16 @@ describe("regenerating in a plain chat whose source the person can't open any mo
     expect(sentBody().filters).toEqual({ apps: ['open'], kb: [] });
   });
 
+  it('goes out without the closed one when internal search is off', async () => {
+    const { settings } = useChatStore.getState();
+    useChatStore.setState({
+      settings: { ...settings, queryMode: 'agent', agentCapabilities: { ...settings.agentCapabilities, internalSearch: false } },
+    });
+    fetchMock.mockResolvedValueOnce(sseResponse([frame('RUN_FINISHED', { result: {} })]));
+    await streamRegenerateForSlot(newSlot(), 'a1', MODEL, { apps: ['lost'], kb: [] });
+    expect(sentBody()).toMatchObject({ filters: { apps: [], kb: [] }, agentCapabilities: { internalSearch: false } });
+  });
+
   it('sends nothing when no other is left, and gives an edit back to the box', async () => {
     const slotId = newSlot();
     await streamRegenerateForSlot(slotId, 'a1', MODEL, { apps: ['lost'], kb: [] }, { query: 'New question' });

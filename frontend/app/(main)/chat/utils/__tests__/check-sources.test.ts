@@ -16,7 +16,7 @@ import { useChatStore } from '@/chat/store';
 import { useToastStore } from '@/lib/store/toast-store';
 import type { AppliedFilterNode } from '@/chat/types';
 import { checkSources, sourceChecksDone } from '../check-sources';
-import { isPlainChat, nothingOpenIn, openTurnScope, withoutClosedSources } from '../open-scope';
+import { isPlainChat, nothingOpenIn, openTurnScope, picksAreClosed, withoutClosedSources } from '../open-scope';
 
 const refusal = (statusCode: number) => ({ type: ErrorType.NOT_FOUND, message: 'no', statusCode });
 const meta = () => useChatStore.getState().collectionMetaCache;
@@ -111,6 +111,30 @@ describe('the scope a plain chat asks in', () => {
     expect(isPlainChat(useChatStore.getState(), slotId, 'agent-1')).toBe(false);
     useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
     expect(plain()).toBe(false);
+  });
+
+  it('a closed source holds up nothing that looks in no source: web search, and agent mode with internal search off', () => {
+    useChatStore.setState({ collectionMetaCache: { lost: closed } });
+    pick(['lost']);
+    const held = (
+      queryMode: 'agent' | 'chat' | 'web-search',
+      internalSearch: boolean,
+      mode: 'chat' | 'search' = 'chat'
+    ) => {
+      const { settings } = useChatStore.getState();
+      useChatStore.setState({
+        settings: { ...settings, mode, queryMode, agentCapabilities: { ...settings.agentCapabilities, internalSearch } },
+      });
+      const blocked = picksAreClosed(useChatStore.getState());
+      if (mode === 'chat') expect(openTurnScope({ apps: [node('lost')], kb: [] })).toEqual(blocked ? null : { apps: [], kb: [] });
+      return blocked;
+    };
+    expect(held('agent', true)).toBe(true);
+    expect(held('agent', false)).toBe(false);
+    expect(held('web-search', true)).toBe(false);
+    // The switch is not sent in this mode, and the search view searches whatever it says.
+    expect(held('chat', false)).toBe(true);
+    expect(held('agent', false, 'search')).toBe(true);
   });
 
   it('asks a stored question again in what is left of it, else in what is picked now, never in everything', () => {
