@@ -53,7 +53,7 @@ class TestPersonalCapReached:
 
 
 class TestWhichSourcesAreCapped:
-    @pytest.mark.parametrize("connector_type", ["Drive", "Gmail", "Slack", "Dropbox", "Notion", "Jira"])
+    @pytest.mark.parametrize("connector_type", ["Drive", "Gmail", "Slack", "Dropbox", "Nextcloud", "Notion", "Jira"])
     def test_sources_that_bring_in_shared_content_are_capped(self, connector_type: str) -> None:
         assert personal_cap_applies(connector_type)
 

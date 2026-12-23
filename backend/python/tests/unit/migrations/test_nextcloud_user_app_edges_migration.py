@@ -112,3 +112,26 @@ async def test_a_failed_read_leaves_the_flag_unset() -> None:
 
     assert result["success"] is False
     assert config.values == {}
+
+
+async def test_a_team_connector_keeps_its_links_and_never_holds_the_migration_up() -> None:
+    graph, config = FakeGraph("neo4j"), FakeConfig()
+    # The admin who created it has left: nobody to look up, and nothing to look them up for.
+    graph.apps.append({"_key": "nc-team", "type": "Nextcloud", "createdBy": "mongo-gone", "orgId": "org-1", "scope": "team"})
+    graph.edges |= {("all_org-1", "nc-team"), ("u-bob", "nc-team")}
+
+    result = await NextcloudUserAppEdgesMigrationService(graph, config, logging.getLogger("t")).migrate()
+
+    assert result == {"success": True, "removed": 1}
+    assert graph.deleted == [("u-bob", "nc-1")]
+    assert {("all_org-1", "nc-team"), ("u-bob", "nc-team")} <= graph.edges
+
+
+@pytest.mark.parametrize("scope", ["personal", None, "Team"])
+async def test_any_other_scope_is_treated_as_personal(scope: str | None) -> None:
+    graph, config = FakeGraph("neo4j"), FakeConfig()
+    graph.apps[0]["scope"] = scope
+
+    await NextcloudUserAppEdgesMigrationService(graph, config, logging.getLogger("t")).migrate()
+
+    assert graph.deleted == [("u-bob", "nc-1")]

@@ -94,7 +94,7 @@ async def nextcloud_connector(
         connector_name=f"nextcloud-lifecycle-test-{uuid.uuid4().hex[:8]}",
         connector_config=config,
         expected_records=len(seeded),
-        # Nextcloud is registered for personal scope only.
+        # The team connector has a test of its own (nextcloud_team_connector_test.py).
         scope="personal",
     )
 

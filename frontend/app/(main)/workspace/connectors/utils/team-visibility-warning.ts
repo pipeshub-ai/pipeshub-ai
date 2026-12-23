@@ -16,6 +16,7 @@ export const TEAM_CONNECTOR_VISIBILITY_WARNINGS: Readonly<Record<string, { hasPe
   'Cloudflare R2': { hasPersonal: true },
   Snowflake: { hasPersonal: true },
   SMB: { hasPersonal: true },
+  Nextcloud: { hasPersonal: true },
   Web: { hasPersonal: true },
   RSS: { hasPersonal: true },
 };

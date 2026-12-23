@@ -2,6 +2,7 @@ from typing import Any
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.core.org_jobs import for_each_org, of_org
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.encryption.encryption_service import SecretUnavailable
@@ -18,12 +19,13 @@ def _edge_source_key(edge: dict) -> str:
 
 
 class NextcloudUserAppEdgesMigrationService:
-    """Removes the user-to-app edges Nextcloud syncs wrote for anyone but the connector's creator.
+    """Removes the user-to-app edges syncs of a personal Nextcloud connector wrote for anyone but its creator.
 
     Every full sync used to link the PipesHub user whose email matched the Nextcloud profile
-    email to the app, and a Nextcloud app is personal and app-level: that user could read the
-    creator's whole drive. The connector now links only the creator; this takes away the
-    edges earlier syncs left. Uses only generic provider calls, so it runs on Neo4j and Arango.
+    email to the app, and access is app-level: that user could read the creator's whole drive.
+    The connector now links only the creator; this takes away the edges earlier syncs left.
+    Team connectors came after that fix and are the whole organization's, so they are left alone.
+    Uses only generic provider calls, so it runs on Neo4j and Arango.
 
     Idempotent. An app whose creator can't be looked up keeps its edges and leaves the flag
     unset, so the next startup tries again.
@@ -65,6 +67,8 @@ class NextcloudUserAppEdgesMigrationService:
                 CollectionNames.APPS.value, {"type": CONNECTOR_TYPE}, raise_on_error=True
             ), org_id)
             for app in apps:
+                if app.get("scope") == ConnectorScope.TEAM.value:
+                    continue
                 app_key = app.get("_key") or app.get("id")
                 creator = await self._creator_key(app)
                 if not app_key or not creator:

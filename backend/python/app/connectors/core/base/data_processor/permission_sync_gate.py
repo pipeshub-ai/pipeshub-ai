@@ -28,7 +28,7 @@ _licence_answers: "weakref.WeakKeyDictionary[ConfigurationService, tuple[float, 
 
 OPEN_CONNECTOR_TYPES = frozenset(c.value for c in (
     Connectors.S3, Connectors.MINIO, Connectors.CLOUDFLARE_R2, Connectors.GCS, Connectors.AZURE_BLOB, Connectors.AZURE_FILES,
-    Connectors.SMB, Connectors.CIFS, Connectors.POSTGRESQL, Connectors.MARIADB, Connectors.SNOWFLAKE,
+    Connectors.SMB, Connectors.CIFS, Connectors.NEXTCLOUD, Connectors.POSTGRESQL, Connectors.MARIADB, Connectors.SNOWFLAKE,
     Connectors.WEB, Connectors.RSS,
     # Not a source: collections, whose access is given in PipesHub itself.
     Connectors.KNOWLEDGE_BASE,
@@ -109,8 +109,9 @@ PERSONAL_CONNECTOR_CAP = 5
 
 # Sources whose personal connectors bring in only the owner's own content (or no
 # copied access at all), so the cap's reason does not apply. "LOCAL FS" is the
-# registered name of the local-folder connector, not a Connectors value.
-_UNCAPPED_PERSONAL_TYPES = OPEN_CONNECTOR_TYPES | {Connectors.LOCAL_REPO.value, "LOCAL FS"}
+# registered name of the local-folder connector, not a Connectors value. Nextcloud
+# stays capped: a person's account also holds what others shared with them.
+_UNCAPPED_PERSONAL_TYPES = (OPEN_CONNECTOR_TYPES - {Connectors.NEXTCLOUD.value}) | {Connectors.LOCAL_REPO.value, "LOCAL FS"}
 
 
 class PersonalConnectorCapReachedError(ValueError):
