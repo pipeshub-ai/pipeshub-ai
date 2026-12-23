@@ -1190,6 +1190,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness_core/context/test_notes.py` unit
 - `backend/python/tests/unit/harness_core/context/test_pairing.py` unit
 - `backend/python/tests/unit/harness_core/context/test_provider_layouts.py` unit
+- `backend/python/tests/unit/harness_core/context/test_quoted_selection.py` unit
 - `backend/python/tests/unit/harness_core/context/test_quoting_property.py` unit
 - `backend/python/tests/unit/harness_core/context/test_request_too_large.py` unit
 - `backend/python/tests/unit/harness_core/context/test_resolved_notes.py` unit
