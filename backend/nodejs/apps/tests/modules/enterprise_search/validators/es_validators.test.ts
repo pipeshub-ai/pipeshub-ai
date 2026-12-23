@@ -51,6 +51,8 @@ import {
   updateAgentSchema,
   listAgentsQuerySchema,
   REASONING_EFFORT_VALUES,
+  agentCreateConversationSchema,
+  agentAddMessageSchema,
 } from '../../../../src/modules/enterprise_search/validators/es_validators'
 
 describe('enterprise_search/validators/es_validators', () => {
@@ -726,20 +728,10 @@ describe('enterprise_search/validators/es_validators', () => {
       })
     })
 
-    it('should reject search with XSS patterns', () => {
-      const result = listAgentsQuerySchema.safeParse({
-        query: { search: '<script>alert(1)</script>' },
-      })
-
-      expect(result.success).to.be.false
-    })
-
-    it('should reject search with format specifiers', () => {
-      const result = listAgentsQuerySchema.safeParse({
-        query: { search: 'hello %s' },
-      })
-
-      expect(result.success).to.be.false
+    it('takes any text as a search word: it is only compared with names', () => {
+      for (const search of ['<b>', 'onboarding=2026', '50 %x']) {
+        expect(listAgentsQuerySchema.safeParse({ query: { search } }).data?.query.search).to.equal(search)
+      }
     })
   })
 
@@ -826,6 +818,10 @@ describe('enterprise_search/validators/es_validators', () => {
       const data = { body: { query: '' } }
       const result = enterpriseSearchSearchSchema.safeParse(data)
       expect(result.success).to.be.false
+    })
+
+    it('rejects a query of only spaces', () => {
+      expect(enterpriseSearchSearchSchema.safeParse({ body: { query: '  \n ' } }).success).to.be.false
     })
 
     it('keeps a projectId, so a search can run inside a project', () => {
@@ -1574,6 +1570,25 @@ describe('enterprise_search/validators/es_validators', () => {
       })
       expect(result.success).to.be.false
     })
+  })
+
+  it('refuses more than 1024 actions on every turn schema, before a turn is stored', () => {
+    const params = { agentKey: 'a1', conversationId: '507f1f77bcf86cd799439011' }
+    const tools = Array.from({ length: 1025 }, (_, i) => `t.${i}`)
+    for (const schema of [
+      enterpriseSearchStreamCreateSchema,
+      addMessageStreamParamsSchema,
+      agentStreamCreateSchema,
+      agentAddMessageParamsSchema,
+      agentCreateConversationSchema,
+      agentAddMessageSchema,
+    ]) {
+      expect(schema.safeParse({ params, body: { query: 'q', tools: tools.slice(1) } }).success).to.be.true
+      const refused = schema.safeParse({ params, body: { query: 'q', tools } })
+      expect(refused.error?.issues[0]?.message).to.equal(
+        'Too many actions: maximum 1024 actions are allowed per request.',
+      )
+    }
   })
 
   describe('agent stream schemas — attachments', () => {

@@ -2695,6 +2695,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                   "VECTOR_INDEXING_CONCURRENCY" $vdb.indexingConcurrency
                   "VECTOR_SEARCH_CONCURRENCY" $vdb.searchConcurrency
                   "VECTOR_SLOW_CALL_SECONDS" $vdb.slowCallSeconds
+                  "VECTOR_SLOW_SEARCH_MS" $vdb.slowSearchMs
+                  "VECTOR_SLOW_WRITE_MS" $vdb.slowWriteMs
                   "QDRANT_OVERSAMPLING" $vdb.qdrantOversampling
                   "QDRANT_WAL_CAPACITY_MB" $vdb.qdrantWalCapacityMb
                   "QDRANT_MAX_SEGMENT_SIZE_KB" $vdb.qdrantMaxSegmentSizeKb

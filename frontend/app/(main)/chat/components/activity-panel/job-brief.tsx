@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
-import { Box, Button, Flex, Spinner, Text } from '@radix-ui/themes';
+import { Box, Button, Flex, Text } from '@radix-ui/themes';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+import { Fold } from '@/app/components/ui/fold';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useTranslation } from 'react-i18next';
@@ -62,7 +64,7 @@ function Rows({ label, rows }: { label: string; rows: ReadonlyArray<BriefRow> })
 }
 
 /** A fold of the brief: closed by default, its row a native button (44 px on the phone). */
-function Fold({
+function BriefSection({
   label,
   testId,
   touch,
@@ -95,11 +97,11 @@ function Fold({
           {label}
         </Text>
       </button>
-      {open ? (
+      <Fold open={open}>
         <Box id={contentId} data-testid={testId} style={{ paddingTop: 'var(--space-1)' }}>
           {children}
         </Box>
-      ) : null}
+      </Fold>
     </Box>
   );
 }
@@ -112,8 +114,8 @@ function History({ run, touch }: { run: DurableAgentRunHandle; touch: boolean })
   const { state, retry } = useRead<JobBriefHistory>(read, open);
   const view = state.status === 'ready' ? briefHistoryView(state.value, words) : null;
   return (
-    <Fold label={t('jobPanel.howItChanged')} testId="job-brief-history" touch={touch} open={open} onToggle={() => setOpen((v) => !v)}>
-      {state.status === 'loading' ? <Spinner size="1" /> : null}
+    <BriefSection label={t('jobPanel.howItChanged')} testId="job-brief-history" touch={touch} open={open} onToggle={() => setOpen((v) => !v)}>
+      {state.status === 'loading' ? <ListSkeleton variant="text" count={2} /> : null}
       {state.status === 'failed' ? <Failed onRetry={retry} /> : null}
       {view ? (
         view.changes.length ? (
@@ -124,7 +126,7 @@ function History({ run, touch }: { run: DurableAgentRunHandle; touch: boolean })
           </Text>
         )
       ) : null}
-    </Fold>
+    </BriefSection>
   );
 }
 
@@ -260,7 +262,7 @@ function StartedWith({ task, touch }: { task: BriefTaskView; touch: boolean }) {
   const [open, setOpen] = useState(false);
   if (!task.carried.length && !task.earlier) return null;
   return (
-    <Fold label={t('jobPanel.startedWith')} testId="job-brief-started" touch={touch} open={open} onToggle={() => setOpen((v) => !v)}>
+    <BriefSection label={t('jobPanel.startedWith')} testId="job-brief-started" touch={touch} open={open} onToggle={() => setOpen((v) => !v)}>
       <Flex direction="column" gap="3" style={{ paddingTop: 'var(--space-1)' }}>
         <Rows label={t('jobPanel.alreadyDone')} rows={task.carried} />
         {task.earlier ? (
@@ -272,7 +274,7 @@ function StartedWith({ task, touch }: { task: BriefTaskView; touch: boolean }) {
           </Flex>
         ) : null}
       </Flex>
-    </Fold>
+    </BriefSection>
   );
 }
 
@@ -296,12 +298,9 @@ export function JobBriefBody({ run, touch = false }: { run: DurableAgentRunHandl
   const [given, setGiven] = useState(false);
   if (state.status === 'loading') {
     return (
-      <Flex align="center" gap="2" data-testid="job-brief-loading">
-        <Spinner size="1" />
-        <Text size="1" color="gray">
-          {t('jobPanel.briefLoading')}
-        </Text>
-      </Flex>
+      <Box data-testid="job-brief-loading">
+        <ListSkeleton variant="text" statusLabel={t('jobPanel.briefLoading')} />
+      </Box>
     );
   }
   if (state.status === 'failed') return <Failed onRetry={retry} />;
@@ -312,14 +311,14 @@ export function JobBriefBody({ run, touch = false }: { run: DurableAgentRunHandl
       <Flex direction="column" gap="1">
         <StartedWith task={view.task} touch={touch} />
         {/* What it was given (design `worker-panel.tsx`: "What it was given ▸"): sent, kept back, reach, one click down. */}
-        <Fold label={t('jobPanel.whatItWasGiven')} testId="job-brief-given" touch={touch} open={given} onToggle={() => setGiven((v) => !v)}>
+        <BriefSection label={t('jobPanel.whatItWasGiven')} testId="job-brief-given" touch={touch} open={given} onToggle={() => setGiven((v) => !v)}>
           <Flex direction="column" gap="3" style={{ paddingTop: 'var(--space-1)' }}>
             <Rows label={t('jobPanel.sent')} rows={view.sent} />
             <Rows label={t('jobPanel.keptBack')} rows={view.withheld} />
             <Rows label={t('jobPanel.canReach')} rows={view.reach} />
             <Rows label={t('jobPanel.connectedSources')} rows={view.sources} />
           </Flex>
-        </Fold>
+        </BriefSection>
         <History run={run} touch={touch} />
       </Flex>
     </Flex>

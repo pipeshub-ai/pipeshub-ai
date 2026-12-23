@@ -74,6 +74,7 @@ interface RecordDetailData {
     externalRecordId?: string;
     externalRevisionId?: string;
     mimeType?: string;
+    recordName?: string;
   };
   knowledgeBase?: { id?: string };
 }
@@ -118,6 +119,30 @@ const changedOr = (changed: unknown, asked: string[]): string[] =>
 const logger = Logger.getInstance({
   service: 'Knowledge Base Controller',
 });
+
+/** What a notification says about a collection: its name, left out if it cannot be read, and where it opens. */
+const collectionShown = async (
+  req: AuthenticatedUserRequest,
+  appConfig: AppConfig,
+  kbId: string,
+): Promise<{ subjectId: string; name?: string; link: string }> => {
+  const link = `/knowledge-base/?nodeType=app&nodeId=${encodeURIComponent(kbId)}`;
+  try {
+    const { data } = await executeConnectorCommand<{ name?: unknown }>(
+      `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}`,
+      HttpMethod.GET,
+      req.headers as Record<string, string>,
+    );
+    const name = data?.name;
+    return {
+      subjectId: kbId,
+      ...(typeof name === 'string' ? { name } : {}),
+      link,
+    };
+  } catch {
+    return { subjectId: kbId, link };
+  }
+};
 
 const KNOWLEDGE_HUB_MIN_QUERY_LENGTH = 2;
 const KNOWLEDGE_HUB_MAX_QUERY_LENGTH = 500;
@@ -246,7 +271,6 @@ export const getKnowledgeHubNodes =
         connectorIds: 'connector_ids',
         authorIds: 'author_ids',
         modifierIds: 'modifier_ids',
-        kbIds: 'kb_ids',
         indexingStatus: 'indexing_status',
         createdAt: 'created_at',
         updatedAt: 'updated_at',
@@ -1136,6 +1160,14 @@ const streamKbUpload = async (opts: {
           size,
         };
         try {
+          // Before anything is stored: storage reads a backslash as a folder, and refuses these.
+          if (
+            fileName.split('\\').some((part) => part === '..' || part === '.')
+          ) {
+            throw new BadRequestError(
+              'A file name cannot have ".\\" or "..\\" in it. Rename the file, then upload it again.',
+            );
+          }
           const placeholderResult = await createPlaceholderDocument(
             req,
             file,
@@ -1379,6 +1411,7 @@ export const updateRecord =
       const { recordId } = req.params as { recordId: string };
       const { userId, orgId } = req.user || {};
       let { recordName } = req.body || {};
+      const nameSent = Boolean(recordName);
 
       if (!userId || !orgId) {
         throw new BadRequestError('User authentication is required');
@@ -1430,8 +1463,8 @@ export const updateRecord =
           receivedAt: Date.now(),
         };
 
-        // Get filename without extension to use as record name
-        if (originalname && originalname.includes('.')) {
+        // Get filename without extension to use as record name, unless the caller named the record
+        if (!nameSent && originalname && originalname.includes('.')) {
           const lastDotIndex = originalname.lastIndexOf('.');
           if (lastDotIndex > 0) {
             const fileNameWithoutExt = originalname.substring(0, lastDotIndex);
@@ -1507,6 +1540,21 @@ export const updateRecord =
           );
         }
 
+        // The connector checks the new name when it saves, after the file is stored: a refusal
+        // must come before that, while the old file is still in place.
+        const currentName = recordDetail.record?.recordName;
+        if (currentName && currentName !== updatedData.recordName) {
+          const nameCheck = await executeConnectorCommand(
+            `${appConfig.connectorBackend}/api/v1/kb/record/${encodeURIComponent(recordId)}`,
+            HttpMethod.PUT,
+            req.headers as Record<string, string>,
+            { updates: updatedData, checkOnly: true },
+          );
+          if (nameCheck.statusCode < 200 || nameCheck.statusCode >= 300) {
+            throw handleBackendError(nameCheck, 'update record');
+          }
+        }
+
         logger.debug('Uploading new version of file to storage', {
           fileSize: size,
           mimeType: mimetype,
@@ -1569,9 +1617,8 @@ export const updateRecord =
         },
       );
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        // A file replaced in place has no earlier version to fall back to. The connector answers a 4xx before it
-        // saves anything, so the old bytes go back; after a 5xx or no answer the update may have been saved, so the
-        // new bytes stay with it.
+        // The connector answers a 4xx before it saves anything, so the old bytes go back; after a 5xx or no
+        // answer the update may have been saved, so the new bytes stay with it.
         if (restorePreviousFile && response.statusCode < 500) {
           try {
             await restorePreviousFile();
@@ -1996,32 +2043,25 @@ export const createKBPermission =
 
       const { addedUsers, addedTeams, updatedUsers, ...shown } =
         permissionResult as Record<string, unknown>;
-      const told = { subjectId: kbId, bucket: minuteBucket() };
-      notifyAccess(
-        COLLECTION_SHARED,
-        getCurrentOrgId(),
-        changedOr(addedUsers, userIds),
-        req.user?.userId,
-        told,
-      );
-      notifyAccess(
-        COLLECTION_ACCESS_CHANGED,
-        getCurrentOrgId(),
-        changedOr(updatedUsers, []),
-        req.user?.userId,
-        { subjectId: kbId },
-      );
-      void resolveTeamUserIds(
-        req,
-        appConfig,
-        changedOr(addedTeams, teamIds),
-      ).then((members) => {
-        notifyAccess(
+      const bucket = minuteBucket();
+      void collectionShown(req, appConfig, kbId).then(async (shownAs) => {
+        const notifyOf = (type: string, people: string[]): void =>
+          notifyAccess(
+            type,
+            getCurrentOrgId(),
+            people,
+            req.user?.userId,
+            { ...shownAs, bucket },
+          );
+        notifyOf(COLLECTION_SHARED, changedOr(addedUsers, userIds));
+        notifyOf(COLLECTION_ACCESS_CHANGED, changedOr(updatedUsers, []));
+        notifyOf(
           COLLECTION_SHARED,
-          getCurrentOrgId(),
-          members,
-          req.user?.userId,
-          told,
+          await resolveTeamUserIds(
+            req,
+            appConfig,
+            changedOr(addedTeams, teamIds),
+          ),
         );
       });
 
@@ -2095,16 +2135,18 @@ export const updateKBPermission =
 
       const updateResult = response.data as any;
 
-      notifyAccess(
-        COLLECTION_ACCESS_CHANGED,
-        getCurrentOrgId(),
-        changedOr(
-          (updateResult as Record<string, unknown> | undefined)?.changedUsers,
-          userIds,
-        ),
-        req.user?.userId,
-        { subjectId: kbId },
-      );
+      void collectionShown(req, appConfig, kbId).then((shownAs) => {
+        notifyAccess(
+          COLLECTION_ACCESS_CHANGED,
+          getCurrentOrgId(),
+          changedOr(
+            (updateResult as Record<string, unknown> | undefined)?.changedUsers,
+            userIds,
+          ),
+          req.user?.userId,
+          shownAs,
+        );
+      });
 
       res.status(200).json({
         kbId: kbId,
@@ -2156,32 +2198,25 @@ export const removeKBPermission =
       }
 
       const removeResult = response.data as any;
-      const told = { subjectId: kbId, bucket: minuteBucket() };
+      const bucket = minuteBucket();
 
-      notifyAccess(
-        COLLECTION_ACCESS_REMOVED,
-        getCurrentOrgId(),
-        changedOr(
-          (removeResult as Record<string, unknown> | undefined)?.removedUsers,
-          userIds,
-        ),
-        req.user?.userId,
-        told,
-      );
-      void resolveTeamUserIds(
-        req,
-        appConfig,
-        changedOr(
-          (removeResult as Record<string, unknown> | undefined)?.teamIds,
-          teamIds,
-        ),
-      ).then((members) => {
-        notifyAccess(
-          COLLECTION_ACCESS_REMOVED,
-          getCurrentOrgId(),
-          members,
-          req.user?.userId,
-          told,
+      const removed = removeResult as Record<string, unknown> | undefined;
+      void collectionShown(req, appConfig, kbId).then(async ({ name }) => {
+        const notifyOf = (people: string[]): void =>
+          notifyAccess(
+            COLLECTION_ACCESS_REMOVED,
+            getCurrentOrgId(),
+            people,
+            req.user?.userId,
+            { subjectId: kbId, name, bucket },
+          );
+        notifyOf(changedOr(removed?.removedUsers, userIds));
+        notifyOf(
+          await resolveTeamUserIds(
+            req,
+            appConfig,
+            changedOr(removed?.teamIds, teamIds),
+          ),
         );
       });
 

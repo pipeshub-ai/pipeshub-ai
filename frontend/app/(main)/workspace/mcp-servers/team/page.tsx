@@ -49,6 +49,7 @@ function TeamMcpServersPageContent() {
   // an empty catalog, and offers the one recovery, deleting the unreadable records (their ids cannot be reused).
   const [storedSettingsError, setStoredSettingsError] = useState<StoredSettingsErrorKind | null>(null);
   const [storeUnavailable, setStoreUnavailable] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [confirmDeleteUnreadable, setConfirmDeleteUnreadable] = useState(false);
   const [isDeletingUnreadable, setIsDeletingUnreadable] = useState(false);
   // The agents that had a deleted unreadable server attached: shown until dismissed, so the admin can reattach the
@@ -121,12 +122,14 @@ function TeamMcpServersPageContent() {
       s.setInstances(orgInstancesWithStatus(allInstancesRes.instances, myServersRes.instances));
       setStoredSettingsError(null);
       setStoreUnavailable(false);
+      setLoadFailed(false);
     } catch (error: unknown) {
       if (requestId !== loadRequestIdRef.current) return;
       const kind = claimStoredSettingsError(error);
       setStoredSettingsError(kind);
       const outage = !kind && isStoreUnavailableError(error);
       setStoreUnavailable(outage);
+      setLoadFailed(!kind && !outage);
       if (!kind && !outage) toastApiFailure(error, t('workspace.mcpServers.toasts.loadError'));
     } finally {
       if (requestId === loadRequestIdRef.current) s.setLoading(false);
@@ -299,6 +302,7 @@ function TeamMcpServersPageContent() {
           onEdit={(instance) => (canEdit(instance) ? store.openEditInstance(instance) : openServer(instance))}
           onAdd={store.openCreateFromTemplate}
           listUnavailable={storedSettingsError === 'unreadable' || storeUnavailable}
+          onRetry={loadFailed ? refresh : undefined}
           notice={
             storedSettingsError || storeUnavailable || agentsThatLostAServer.length > 0 ? (
               <Flex direction="column" gap="3">

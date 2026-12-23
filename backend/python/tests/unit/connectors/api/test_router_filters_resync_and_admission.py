@@ -193,7 +193,7 @@ class TestTheOtherWaysToSaveAFilter:
         registry = AsyncMock()
         fields = [{"name": SyncFilterKey.PINNED_REVISIONS.value}, {"name": SyncFilterKey.INCLUDE_PATHS.value}]
         registry.get_connector_metadata = AsyncMock(return_value={"config": {"filters": {"sync": {"schema": {"fields": fields}}}}})
-        values = {SyncFilterKey.INCLUDE_PATHS.value: {"operator": "in", "value": ["o/r:src/"]}}
+        values = {SyncFilterKey.INCLUDE_PATHS.value: {"operator": "in", "type": "list", "value": ["o/r:src/"]}}
         await _validate_sync_filter_selections(
             registry, "GitHub Teams", {"filters": {"sync": {"values": values}}}, "saving", stored_sync_values={}, new_folder_rules=True,
         )
@@ -215,8 +215,8 @@ class TestTheOtherWaysToSaveAFilter:
 
         real = {"GitHub Teams": GithubConnector, "GitLab": GitLabConnector, "GitLab Personal": GitLabPersonalConnector}[connector_type]
         registry.get_connector_metadata = AsyncMock(return_value=real._connector_metadata)  # the real schema, not a stand-in
-        required = {f["name"]: {"operator": "in", "value": ["1"]} for f in real._connector_metadata["config"]["filters"]["sync"]["schema"]["fields"] if f.get("required")}
-        values = {**required, SyncFilterKey.PINNED_REVISIONS.value: {"operator": "in", "value": ["grp/sub/proj@v1"]}}
+        required = {f["name"]: {"operator": "in", "type": f["filterType"], "value": ["1"]} for f in real._connector_metadata["config"]["filters"]["sync"]["schema"]["fields"] if f.get("required")}
+        values = {**required, SyncFilterKey.PINNED_REVISIONS.value: {"operator": "in", "type": "list", "value": ["grp/sub/proj@v1"]}}
         save = _validate_sync_filter_selections(
             registry, connector_type, {"filters": {"sync": {"values": values}}}, "saving", stored_sync_values={}, new_folder_rules=True,
         )
