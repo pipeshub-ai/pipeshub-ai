@@ -24,6 +24,7 @@ from app.agents.agent_loop.skills.graph_store import (
     SkillVisibility,
     erase_skill_author,
 )
+from tests.support.skill_stores import delete_keeping_history
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
@@ -222,7 +223,7 @@ class TestTheColumns:
         assert await store.get_resources("empty") == {}
 
         await store.update_skill(_NAME, _EDITED, resources={"notes.md": "m", "assets/deck.pptx": _BINARY})
-        await store.delete_skill(_NAME)
+        await delete_keeping_history(store, _NAME)  # the versions as a delete leaves them before its cleanup
         assert skill_blobs.puts == 3  # the deck once
         versions = sorted(
             await graph.get_nodes_by_filters(_VERSIONS, {"orgId": org, "name": _NAME}), key=lambda v: v["version"],
@@ -296,7 +297,7 @@ class TestErasure:
         first = GraphSkillStore(graph, org, "user-1")
         await first.create_skill(_NAME, _SKILL_MD, resources={"notes.md": "user 1"})
         await first.update_skill(_NAME, _EDITED)
-        await first.delete_skill(_NAME)
+        await delete_keeping_history(first, _NAME)
         await asyncio.sleep(0.005)
         second = GraphSkillStore(graph, org, "user-2")
         await second.create_skill(_NAME, _SKILL_MD, resources={"notes.md": "user 2"})

@@ -66,6 +66,7 @@ import { StoreType } from '../src/libs/keyValueStore/constants/KeyValueStoreType
 
 // Route factory modules — stubbed so configureRoutes() doesn't resolve real DI services
 import * as healthRoutes from '../src/modules/tokens_manager/routes/health.routes';
+import * as buildInfoRoutes from '../src/modules/tokens_manager/routes/build-info.routes';
 import * as userRoutes from '../src/modules/user_management/routes/users.routes';
 import * as userGroupRoutes from '../src/modules/user_management/routes/userGroups.routes';
 import * as orgRoutes from '../src/modules/user_management/routes/org.routes';
@@ -214,6 +215,9 @@ function stubAllRouteFactories(sandbox: sinon.SinonSandbox) {
   const dummyRouter = express.Router();
 
   sandbox.stub(healthRoutes, 'createHealthRouter').returns(dummyRouter);
+  // Its probe timer would outlive the test and call real URLs.
+  sandbox.stub(healthRoutes, 'watchServiceOutages').returns(undefined as never);
+  sandbox.stub(buildInfoRoutes, 'createBuildInfoRouter').returns(dummyRouter);
   sandbox.stub(userRoutes, 'createUserRouter').returns(dummyRouter);
   sandbox.stub(userGroupRoutes, 'createUserGroupRouter').returns(dummyRouter);
   sandbox.stub(orgRoutes, 'createOrgRouter').returns(dummyRouter);
@@ -353,6 +357,9 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
 
   for (const { cls, name } of containerClasses) {
     const c = createMockInversifyContainer();
+    // configureRoutes reads it to start the service watcher.
+    if (name === 'token')
+      c.bind('AppConfig').toConstantValue(createMockAppConfig());
     containers[name] = c;
     sandbox.stub(cls, 'initialize').resolves(c);
   }
@@ -1219,7 +1226,7 @@ describe('Application', () => {
           send: sinon.stub(),
           json: sinon.stub(),
         };
-        layer.route.stack[0].handle({ path: reqPath }, res, () => {});
+        layer.route.stack[0].handle({ method: 'GET', path: reqPath }, res, () => {});
         return res;
       };
 
@@ -1257,6 +1264,28 @@ describe('Application', () => {
           });
         });
       }
+
+      it('answers JSON for every method on an unknown path and for a path that cannot be decoded', async () => {
+        const server = expressApp.listen(0, '127.0.0.1');
+        try {
+          await new Promise((resolve) => server.once('listening', resolve));
+          const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+          for (const [method, path, status] of [
+            ['POST', '/api/v1/does-not-exist', 404],
+            ['PUT', '/mcp/nope', 404],
+            ['DELETE', '/.well-known/nope', 404],
+            ['GET', '/api/v1/%', 400],
+            ['POST', '/api/v1/%', 400],
+          ] as const) {
+            const res = await fetch(origin + path, { method });
+            expect(res.status, `${method} ${path}`).to.equal(status);
+            expect(res.headers.get('content-type'), `${method} ${path}`).to.match(/application\/json/);
+            expect((await res.json()).error, `${method} ${path}`).to.have.property('message');
+          }
+        } finally {
+          server.close();
+        }
+      });
 
       for (const reqPath of ['/sign-in', '/mcp-servers', '/MCP-servers', '/api-toolsets', '/apiary']) {
         it(`still serves the root shell for ${reqPath}`, () => {

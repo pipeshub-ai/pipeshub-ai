@@ -97,6 +97,13 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors",
         "tests/unit/connectors/sources/google",
     ),
+    # The git-host connectors' suites (GitHub and GitLab, out of connectors-b, which outgrew the bound). They start many git
+    # processes; beside connectors-c they slowed its whole-tree scans past the 60 s test limit.
+    "git-hosts": (
+        "tests/unit/connectors/sources/test_github_teams",
+        "tests/unit/connectors/sources/test_gitlab",
+        "tests/unit/connectors/sources/gitlab_behaviour",
+    ),
     # The record consumer's replay and sweep suites, the connector core, the deployment checks and the parsing service.
     "messaging": (
         "tests/unit/services/messaging",

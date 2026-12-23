@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor, act, within } from '@testing-library/react';
-import { Theme } from '@radix-ui/themes';
+import { Dialog, Theme } from '@radix-ui/themes';
 
 import '@/lib/__tests__/test-i18n';
 import type { ConversationMessage } from '../types';
@@ -17,6 +17,7 @@ const routerReplace = vi.fn();
 const router = { push: (...args: unknown[]) => routerPush(...args), replace: (...args: unknown[]) => routerReplace(...args) };
 vi.mock('next/navigation', () => ({
   useSearchParams: () => searchParams,
+  usePathname: () => '/chat/',
   useRouter: () => router,
 }));
 
@@ -122,8 +123,8 @@ vi.mock('@/chat/utils/fetch-models-for-context', () => ({
 }));
 
 vi.mock('@/app/components/file-preview', () => ({
-  FilePreviewInlinePanel: ({ file, onClose }: { file: { name: string }; onClose: () => void }) => (
-    <aside aria-label="Preview panel">
+  FilePreviewInlinePanel: ({ file, onClose }: { file: { name: string; rangeSource?: unknown }; onClose: () => void }) => (
+    <aside aria-label="Preview panel" data-range-read={file.rangeSource ? 'yes' : 'no'}>
       {file.name}
       <button type="button" onClick={onClose}>Close preview</button>
     </aside>
@@ -176,11 +177,28 @@ vi.mock('@/app/(main)/workspace/users/api', () => ({
 
 const getProject = vi.fn();
 vi.mock('@/chat/project-api', () => ({
-  ProjectApi: { get: (...args: unknown[]) => getProject(...args) },
+  // As the real call, always a promise, also where a test sets no answer.
+  ProjectApi: { get: (...args: unknown[]) => Promise.resolve(getProject(...args)) },
   projectDetailKey: (id: string) => ['projects/detail', id] as const,
 }));
 vi.mock('@/chat/hooks/use-project-scope-hydration', () => ({ useProjectScopeHydration: () => {} }));
 vi.mock('@/chat/hooks/use-hydrate-unread-conversations', () => ({ useHydrateUnreadConversations: () => {} }));
+
+// The setup chat has its own tests; here only where the page puts it.
+let setupChatVisible = false;
+vi.mock('../setup-chat/use-setup-chat', () => ({
+  useSetupChat: () => ({
+    visible: setupChatVisible,
+    current: 'model',
+    lines: [],
+    mailDone: false,
+    close: vi.fn(),
+    skip: vi.fn(),
+    refresh: vi.fn(),
+  }),
+}));
+vi.mock('../setup-chat/setup-conversation', () => ({ SetupConversation: () => <div>Setup conversation</div> }));
+vi.mock('../setup-chat/setup-step-card', () => ({ SetupStepCard: () => <div>Setup step card</div> }));
 
 const toastError = vi.fn();
 vi.mock('@/lib/store/toast-store', () => ({
@@ -199,7 +217,7 @@ import { chatExtension } from '@/config';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { processError } from '@/lib/api/api-error';
 import { showErrorToast } from '@/lib/api/error-toast';
-import { useChatStore } from '../store';
+import { ASSISTANT_CTX, useChatStore } from '../store';
 import { useUserStore } from '@/lib/store/user-store';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
@@ -320,6 +338,7 @@ beforeEach(() => {
   useServicesHealthStore.setState({ apiServerReachable: true });
   demoDataActive = false;
   demoDataStatus = null;
+  setupChatVisible = false;
   window.history.replaceState(null, '', '/chat/');
   fetchConversations.mockResolvedValue({ conversations: [], pagination: PAGINATION });
   fetchModelsForContext.mockResolvedValue(undefined);
@@ -360,6 +379,43 @@ describe('Chat page — new chat', () => {
     expect(screen.getByText('Hey, Asha Rao 👋')).toBeTruthy();
     expect(screen.getByText('What do you want to explore today?')).toBeTruthy();
     expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+  });
+
+  it('a workspace still being set up shows the setup chat in place of the greeting, its question above the composer', () => {
+    setupChatVisible = true;
+    renderPage();
+    expect(screen.getByText('Setup conversation')).toBeTruthy();
+    expect(screen.getByText('Setup step card')).toBeTruthy();
+    expect(screen.queryByText('What do you want to explore today?')).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+  });
+
+  it('a project chat keeps its own new-chat view, without the setup chat', () => {
+    setupChatVisible = true;
+    useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as never);
+    renderPage('projectId=p1');
+    expect(screen.queryByText('Setup conversation')).toBeNull();
+    expect(screen.queryByText('Setup step card')).toBeNull();
+  });
+
+  it('tells a member what they can ask on their first new chat only; an admin never gets that line', () => {
+    const member = (text: string) => text.startsWith('Ask about your team\'s docs, tickets and conversations.');
+    const base = { firstName: 'Sam', lastName: null, fullName: 'Sam', email: 'sam@acme.test', avatarUrl: null, hasLoggedIn: true };
+    window.localStorage.removeItem('pipeshub:member-welcome:seen:member-1');
+    useUserStore.setState({ profile: { ...base, userId: 'member-1', isAdmin: false } });
+    renderPage();
+    expect(screen.getByText(member)).toBeTruthy();
+    cleanup();
+
+    renderPage();
+    expect(screen.queryByText(member)).toBeNull();
+    cleanup();
+
+    window.localStorage.removeItem('pipeshub:member-welcome:seen:admin-1');
+    useUserStore.setState({ profile: { ...base, userId: 'admin-1', isAdmin: true } });
+    renderPage();
+    expect(screen.queryByText(member)).toBeNull();
+    expect(window.localStorage.getItem('pipeshub:member-welcome:seen:admin-1')).toBeNull();
   });
 
   it('falls back to the email name, then to a neutral greeting', () => {
@@ -503,7 +559,7 @@ describe('Chat page — opening a conversation', () => {
 
     renderPage('conversationId=conv-1');
 
-    expect(screen.getByRole('status').textContent).toBe('Loading');
+    expect(screen.getByRole('status').textContent).toBe('Loading…');
     await waitFor(() => expect(fetchConversation).toHaveBeenCalledWith('conv-1', undefined, undefined, expect.anything()));
 
     await act(async () => resolve(conversationDetail()));
@@ -682,6 +738,43 @@ describe('Chat page — opening a conversation', () => {
     expect(fetchConversation).toHaveBeenCalledTimes(5);
   });
 
+  describe('the reasoning effort of the last question', () => {
+    const askedWith = (reasoningEffort?: string, isOwner = true) => {
+      fetchConversation.mockResolvedValue(conversationDetail({
+        isOwner,
+        messages: [
+          apiMessage({ _id: 'u1', content: 'Why?', modelInfo: { chatMode: 'standard', reasoningEffort } as ConversationMessage['modelInfo'] }),
+          apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'Because.' }),
+        ],
+      }));
+    };
+    const effortAfterLoad = async () => {
+      renderPage('conversationId=conv-1');
+      await screen.findByText('Because.');
+      return useChatStore.getState().settings.reasoningEffort[ASSISTANT_CTX];
+    };
+
+    it('is chosen again after a reload', async () => {
+      askedWith('high');
+      expect(await effortAfterLoad()).toBe('high');
+    });
+
+    it('does not replace one chosen since the page opened', async () => {
+      askedWith('high');
+      act(() => useChatStore.getState().setReasoningEffortForCtx(ASSISTANT_CTX, 'low'));
+      expect(await effortAfterLoad()).toBe('low');
+    });
+
+    it('stays unset for a question sent without one, and for a reader of a shared chat', async () => {
+      askedWith(undefined);
+      expect(await effortAfterLoad()).toBeUndefined();
+      cleanup();
+      act(() => useChatStore.getState().reset());
+      askedWith('high', false);
+      expect(await effortAfterLoad()).toBeUndefined();
+    });
+  });
+
   it('restores what the last question was scoped to, at every level of the hierarchy', async () => {
     fetchConversation.mockResolvedValue(
       conversationDetail({
@@ -835,9 +928,12 @@ describe('Chat page — opening a conversation', () => {
 
     await waitFor(() => expect(fetchConversation).toHaveBeenCalled());
     expect(screen.queryByRole('textbox', { name: 'Message composer' })).toBeNull();
+    // Its empty box holds the place, so nothing moves when the chat arrives.
+    expect(screen.getByTestId('composer-skeleton')).toBeTruthy();
 
     await act(async () => finishLoading(conversationDetail({ isOwner: false })));
     await screen.findByText('You get 25 days a year.');
+    expect(screen.queryByTestId('composer-skeleton')).toBeNull();
     expect(screen.queryByRole('textbox', { name: 'Message composer' })).toBeNull();
   });
 
@@ -848,9 +944,12 @@ describe('Chat page — opening a conversation', () => {
 
     await waitFor(() => expect(fetchConversation).toHaveBeenCalled());
     expect(screen.queryByRole('textbox', { name: 'Message composer' })).toBeNull();
+    // Its empty box holds the place, so nothing moves when the chat arrives.
+    expect(screen.getByTestId('composer-skeleton')).toBeTruthy();
 
     await act(async () => finishLoading(conversationDetail({ isOwner: true })));
     expect(await screen.findByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+    expect(screen.queryByTestId('composer-skeleton')).toBeNull();
   });
 
   describe('access views from the server', () => {
@@ -1254,6 +1353,28 @@ describe('Chat page — keyboard shortcuts and the address bar', () => {
     expect(screen.queryByRole('dialog', { name: 'Search chats' })).toBeNull();
   });
 
+  it('leaves the shortcuts alone while another dialog is open', () => {
+    renderPage();
+    const dialog = render(
+      <Theme>
+        <Dialog.Root open>
+          <Dialog.Content aria-describedby={undefined}>
+            <Dialog.Title>Send feedback</Dialog.Title>
+          </Dialog.Content>
+        </Dialog.Root>
+      </Theme>,
+    );
+    ctrl('k');
+    expect(screen.queryByRole('dialog', { name: 'Search chats' })).toBeNull();
+    ctrl('K', true);
+    ctrl('n');
+    expect(routerReplace).not.toHaveBeenCalled();
+
+    dialog.unmount();
+    ctrl('k');
+    expect(screen.getByRole('dialog', { name: 'Search chats' })).toBeTruthy();
+  });
+
   it('opens the chat search when another part of the app asks for it', () => {
     renderPage();
     act(() => useCommandStore.getState().dispatch('openCommandPalette'));
@@ -1370,6 +1491,17 @@ describe('Chat page — agent chats', () => {
     expect(getAgent).toHaveBeenCalledWith('agent-7', { quiet: true });
     // The composer (`ChatInputWrapper`) loads the agent's models; the page no longer forces a second fetch.
     expect(fetchModelsForContext).not.toHaveBeenCalled();
+  });
+
+  it("greets with the agent's own starting message, line breaks kept", async () => {
+    const startMessage = 'Hi, I know our leave policy.\nAsk me about days off.';
+    getAgent.mockResolvedValue({ agent: { _key: 'agent-7', name: 'Leave helper', startMessage, toolsets: [] }, toolFullNames: [] });
+    renderPage('agentId=agent-7');
+
+    const greeting = await screen.findByText(/I know our leave policy/);
+    expect(greeting.textContent).toBe(startMessage);
+    expect(greeting.style.whiteSpace).toBe('pre-wrap');
+    expect(screen.queryByText('What do you want to explore today?')).toBeNull();
   });
 
   it('reuses the loaded agent when the user comes back within 60 s', async () => {
@@ -1787,7 +1919,7 @@ describe('Chat page — projects and previews', () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledWith('Failed to load this project'));
   });
 
-  it('treats a project deleted or left in this tab as gone: one toast, back to a plain chat, no request', async () => {
+  it('treats a project deleted or left in this tab as gone: back to a plain chat, no toast, no request', async () => {
     useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as Partial<ReturnType<typeof useFeatureFlagsStore.getState>>);
     getProject.mockResolvedValue({ id: 'p-1', name: 'Launch plan', color: '#f00' });
     renderPage('projectId=p-1');
@@ -1799,9 +1931,19 @@ describe('Chat page — projects and previews', () => {
     renderPage('projectId=p-1');
 
     await waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/chat/'));
-    expect(toastError).toHaveBeenCalledTimes(1);
-    expect(toastError).toHaveBeenCalledWith('Failed to load this project');
+    expect(toastError).not.toHaveBeenCalled();
     expect(getProject).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([403, 404])('a project the person cannot open (%i): back to a plain chat, with no error toast', async (status) => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as Partial<ReturnType<typeof useFeatureFlagsStore.getState>>);
+    getProject.mockRejectedValue(httpFailure(status));
+
+    renderPage('projectId=p-1');
+
+    await waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/chat/'));
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    expect(toastError).not.toHaveBeenCalled();
   });
 
   it('reports each project that fails to load, not only the first', async () => {
@@ -1836,7 +1978,66 @@ describe('Chat page — projects and previews', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
     // It slides out before it goes.
+    expect(screen.getByRole('complementary', { name: 'Preview panel' }).textContent).toContain('handbook.pdf');
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull());
+  });
+
+  it.each(['sidebar', 'fullscreen'] as const)('Escape closes the %s preview, unless something on top used the key', async (previewMode) => {
+    renderPage();
+    act(() =>
+      useChatStore.setState({
+        previewFile: { id: 'f1', name: 'handbook.pdf', url: '', type: 'application/pdf', size: 1 },
+        previewMode,
+      } as Partial<ReturnType<typeof useChatStore.getState>>),
+    );
+    const settle = () => act(() => new Promise<void>((resolve) => { setTimeout(resolve, 5); }));
+
+    const onTop = (e: KeyboardEvent) => e.preventDefault();
+    window.addEventListener('keydown', onTop);
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await settle();
+    window.removeEventListener('keydown', onTop);
+    expect(useChatStore.getState().previewFile).not.toBeNull();
+
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await settle();
+    expect(useChatStore.getState().previewFile).toBeNull();
+  });
+
+  it('a Close in fullscreen right after leaving the docked pane does not mount the docked viewer again', () => {
+    renderPage();
+    const rangeSource = { length: 1, destroy: vi.fn() };
+    act(() =>
+      useChatStore.setState({
+        previewFile: { id: 'f1', name: 'big.pdf', url: '', type: 'application/pdf', size: 1, rangeSource },
+        previewMode: 'sidebar',
+      } as Partial<ReturnType<typeof useChatStore.getState>>),
+    );
+    act(() => useChatStore.getState().setPreviewMode('fullscreen'));
+
+    // Inside the docked pane's slide-out: the Close has destroyed the range source the docked viewer would read.
+    act(() => useChatStore.getState().clearPreview());
+
+    expect(screen.queryByLabelText('Fullscreen preview')).toBeNull();
+    expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull();
+  });
+
+  it('moving a range-read file to fullscreen leaves one viewer: the docked panel goes in the same render', () => {
+    renderPage();
+    const rangeSource = { length: 1, destroy: vi.fn() };
+    act(() =>
+      useChatStore.setState({
+        previewFile: { id: 'f1', name: 'big.pdf', url: '', type: 'application/pdf', size: 1, rangeSource },
+        previewMode: 'sidebar',
+      } as Partial<ReturnType<typeof useChatStore.getState>>),
+    );
+    expect(screen.getByRole('complementary', { name: 'Preview panel' }).getAttribute('data-range-read')).toBe('yes');
+
+    act(() => useChatStore.getState().setPreviewMode('fullscreen'));
+
+    // No waiting for the slide-out: two viewers would share the file's one byte-range connection.
+    expect(screen.getByLabelText('Fullscreen preview').textContent).toBe('big.pdf');
+    expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull();
   });
 
   it('shows the fullscreen preview when asked for it', () => {
@@ -1848,6 +2049,335 @@ describe('Chat page — projects and previews', () => {
       } as Partial<ReturnType<typeof useChatStore.getState>>),
     );
     expect(screen.getByLabelText('Fullscreen preview').textContent).toBe('handbook.pdf');
+  });
+});
+
+describe('Chat page — a project chat opens in its project', () => {
+  const PROJECT = { _id: 'p-1', id: 'p-1', name: 'Launch plan', color: '#f00', isArchived: false };
+
+  /** The chat's history as the server sends it, in `projectId` (or in none). */
+  function chatIn(projectId: string | null, base = conversationDetail()) {
+    return { ...base, conversation: { ...base.conversation, ...(projectId ? { projectId } : {}) } };
+  }
+
+  /** Opens the page at `/chat/?<params>`, the address bar included (the rewrite keeps what else it carries). */
+  function openAt(params: string) {
+    window.history.replaceState(null, '', `/chat/?${params}`);
+    return renderPage(params);
+  }
+
+  /** What the app shows once the address it was moved to is followed. */
+  function follow(rerender: (ui: React.ReactElement) => void, href: string) {
+    searchParams = new URL(href, 'http://app.invalid').searchParams;
+    rerender(<Theme><ChatPage /></Theme>);
+  }
+
+  beforeEach(() => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as Partial<ReturnType<typeof useFeatureFlagsStore.getState>>);
+  });
+
+  it('opens a project chat reached by a bare link in its project, replacing the address', async () => {
+    fetchConversation.mockResolvedValue(chatIn('p-1'));
+    getProject.mockResolvedValue(PROJECT);
+    const entries = window.history.length;
+
+    const { rerender } = openAt('conversationId=conv-1');
+
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    await waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/chat/?projectId=p-1&conversationId=conv-1'));
+    expect(getProject).toHaveBeenCalledWith('p-1', expect.anything());
+    expect(window.location.pathname + window.location.search).toBe('/chat/?projectId=p-1&conversationId=conv-1');
+    // Replaced, never pushed: Back does not come back to the bare link.
+    expect(routerPush).not.toHaveBeenCalled();
+    expect(window.history.length).toBe(entries);
+
+    follow(rerender, '/chat/?projectId=p-1&conversationId=conv-1');
+    // The project's view: the page and its sidebar read the project from the address.
+    await waitFor(() => expect(useChatStore.getState().activeProjectId).toBe('p-1'));
+    expect(screen.getByText('You get 25 days a year.')).toBeTruthy();
+    // The project's detail is read once: the view that follows uses the same read.
+    expect(getProject).toHaveBeenCalledTimes(1);
+    expect(routerReplace).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays in the plain view for someone the project refuses, showing nothing of it', async () => {
+    fetchConversation.mockResolvedValue(chatIn('p-1'));
+    getProject.mockRejectedValue(httpFailure(403));
+
+    openAt('conversationId=conv-1');
+
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    await waitFor(() => expect(getProject).toHaveBeenCalledWith('p-1', expect.anything()));
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?conversationId=conv-1');
+    expect(useChatStore.getState().activeProjectId).toBeNull();
+    expect(toastError).not.toHaveBeenCalled();
+    expect(getProject).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays in the plain view when the project is gone (404)', async () => {
+    fetchConversation.mockResolvedValue(chatIn('p-1'));
+    getProject.mockRejectedValue(httpFailure(404));
+
+    openAt('conversationId=conv-1');
+
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    await waitFor(() => expect(getProject).toHaveBeenCalledTimes(1));
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?conversationId=conv-1');
+    expect(screen.queryByText('Launch plan')).toBeNull();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('opens a chat in an archived project in that project, as its members open it from the Projects page', async () => {
+    fetchConversation.mockResolvedValue(chatIn('p-1'));
+    getProject.mockResolvedValue({ ...PROJECT, isArchived: true });
+
+    openAt('conversationId=conv-1');
+
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    await waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/chat/?projectId=p-1&conversationId=conv-1'));
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('with Projects turned off, asks for no project and never rewrites the address', async () => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: false } } as Partial<ReturnType<typeof useFeatureFlagsStore.getState>>);
+    fetchConversation.mockResolvedValue(chatIn('p-1'));
+    getProject.mockResolvedValue(PROJECT);
+
+    openAt('conversationId=conv-1');
+
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?conversationId=conv-1');
+    expect(useChatStore.getState().activeProjectId).toBeNull();
+  });
+
+  it('a 500 on the project a link names keeps the address and grants nothing: not read as no access', async () => {
+    fetchConversation.mockResolvedValue(chatIn('p-1'));
+    getProject.mockRejectedValue(httpFailure(500));
+
+    openAt('projectId=p-1&conversationId=conv-1&messageId=m-7');
+
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith('Failed to load this project'));
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?projectId=p-1&conversationId=conv-1&messageId=m-7');
+    // The plain view: no project scope, no project header.
+    expect(useChatStore.getState().activeProjectId).toBeNull();
+    expect(screen.queryByText('Launch plan')).toBeNull();
+  });
+
+  it('a link naming the chat’s project: neither the chat nor the project until its history and the project both say so, then the project', async () => {
+    let answerProject: (p: unknown) => void = () => {};
+    fetchConversation.mockResolvedValue(chatIn('p-1'));
+    getProject.mockImplementation(() => new Promise((r) => { answerProject = r; }));
+    const seen: (string | null)[] = [];
+    const unsubscribe = useChatStore.subscribe((s, prev) => {
+      if (s.activeProjectId !== prev.activeProjectId) seen.push(s.activeProjectId);
+    });
+
+    openAt('projectId=p-1&conversationId=conv-1');
+
+    await waitFor(() => expect(Object.values(useChatStore.getState().slots).some((s) => s.convId === 'conv-1' && s.isInitialized)).toBe(true));
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    expect(screen.queryByText('You get 25 days a year.')).toBeNull();
+    expect(useChatStore.getState().activeProjectId).toBeNull();
+    expect(screen.queryByText('Launch plan')).toBeNull();
+
+    await act(async () => { answerProject(PROJECT); });
+    await waitFor(() => expect(useChatStore.getState().activeProjectId).toBe('p-1'));
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    expect(seen).toEqual(['p-1']);
+    expect(routerReplace).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it('leaves a chat in no project alone, and asks for no project', async () => {
+    fetchConversation.mockResolvedValue(chatIn(null));
+
+    openAt('conversationId=conv-1');
+
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(getProject).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?conversationId=conv-1');
+  });
+
+  it('drops the project of an old link whose chat is in none any more', async () => {
+    fetchConversation.mockResolvedValue(chatIn(null));
+    getProject.mockResolvedValue(PROJECT);
+
+    openAt('projectId=p-1&conversationId=conv-1');
+
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    await waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/chat/?conversationId=conv-1'));
+    expect(window.location.search).toBe('?conversationId=conv-1');
+  });
+
+  it('follows a move made in this tab: out of the project drops it, into another keeps the chat there', async () => {
+    fetchConversation.mockResolvedValue(chatIn('p-1'));
+    getProject.mockImplementation(async (id: string) => ({ ...PROJECT, _id: id, id, name: id === 'p-2' ? 'Ops' : 'Launch plan' }));
+
+    const { rerender } = openAt('projectId=p-1&conversationId=conv-1');
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    await waitFor(() => expect(getProject).toHaveBeenCalledWith('p-1', expect.anything()));
+    expect(routerReplace).not.toHaveBeenCalled();
+
+    // Moved out of its project from the row's menu while open.
+    act(() => useChatStore.getState().moveConversationToProject('conv-1', null));
+    await waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/chat/?conversationId=conv-1'));
+    follow(rerender, '/chat/?conversationId=conv-1');
+
+    // Moved into another project, then opened from that project's rail: it stays there.
+    act(() => useChatStore.getState().moveConversationToProject('conv-1', 'p-2'));
+    await waitFor(() => expect(routerReplace).toHaveBeenLastCalledWith('/chat/?projectId=p-2&conversationId=conv-1'));
+    window.history.replaceState(null, '', '/chat/?projectId=p-2&conversationId=conv-1');
+    follow(rerender, '/chat/?projectId=p-2&conversationId=conv-1');
+    await waitFor(() => expect(useChatStore.getState().activeProjectId).toBe('p-2'));
+    const calls = routerReplace.mock.calls.length;
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(routerReplace).toHaveBeenCalledTimes(calls);
+    expect(fetchConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the + on Your chats’ choice of a private chat, though the page still draws the chat it left once more', async () => {
+    fetchConversation.mockResolvedValue(chatIn('p-1'));
+    getProject.mockResolvedValue({ ...PROJECT, _id: 'p-1', id: 'p-1' });
+    const { rerender } = openAt('projectId=p-1&conversationId=conv-1');
+    await waitFor(() => expect(useChatStore.getState().activeProjectId).toBe('p-1'));
+
+    // What the + does; the router hands the page the new address a render later.
+    act(() => {
+      useChatStore.getState().clearActiveSlot();
+      window.history.replaceState(null, '', '/chat/?projectId=p-1&onlyMe=1');
+      useChatStore.setState({ onlyMeChatIn: 'p-1' });
+    });
+    follow(rerender, '/chat/?projectId=p-1&onlyMe=1');
+    expect(useChatStore.getState().onlyMeChatIn).toBe('p-1');
+    expect(useChatStore.getState().activeSlotId).toBeNull();
+
+    // New chat above it asks for no such thing.
+    act(() => useChatStore.getState().clearActiveSlot());
+    follow(rerender, '/chat/?projectId=p-1');
+    expect(useChatStore.getState().onlyMeChatIn).toBeNull();
+  });
+
+  it('a reload of that new chat is still a chat only its author can see', async () => {
+    getProject.mockResolvedValue({ ...PROJECT, _id: 'p-1', id: 'p-1' });
+    openAt('projectId=p-1&onlyMe=1');
+    await waitFor(() => expect(useChatStore.getState().activeProjectId).toBe('p-1'));
+    expect(useChatStore.getState().onlyMeChatIn).toBe('p-1');
+  });
+
+  it('corrects a wrong project in the address to the chat’s own', async () => {
+    fetchConversation.mockResolvedValue(chatIn('p-1'));
+    getProject.mockImplementation(async (id: string) => ({ ...PROJECT, _id: id, id, name: id === 'p-9' ? 'Old home' : 'Launch plan' }));
+
+    openAt('projectId=p-9&conversationId=conv-1');
+
+    await waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/chat/?projectId=p-1&conversationId=conv-1'));
+    expect(window.location.search).toBe('?projectId=p-1&conversationId=conv-1');
+  });
+
+  it('drops a wrong project from the address when the chat’s own refuses the viewer', async () => {
+    fetchConversation.mockResolvedValue(chatIn('p-1'));
+    getProject.mockImplementation(async (id: string) => {
+      if (id === 'p-1') throw httpFailure(403);
+      return { ...PROJECT, _id: id, id, name: 'Old home' };
+    });
+
+    openAt('projectId=p-9&conversationId=conv-1');
+
+    await waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/chat/?conversationId=conv-1'));
+    expect(routerReplace).not.toHaveBeenCalledWith(expect.stringContaining('projectId=p-1'));
+  });
+
+  it('never puts an agent chat in a project', async () => {
+    getAgent.mockResolvedValue({ agent: AGENT_WITH_TOOLS, toolFullNames: [] });
+    fetchAgentConversation.mockResolvedValue(chatIn('p-1'));
+    getProject.mockResolvedValue(PROJECT);
+
+    openAt('agentId=agent-a&conversationId=conv-1');
+
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    // Another reader of the chat (a header) may look its stray project up; the page never moves it there.
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?agentId=agent-a&conversationId=conv-1');
+    expect(useChatStore.getState().activeProjectId).toBeNull();
+  });
+
+  it('never puts an agent chat reached by a bare link in a project', async () => {
+    const base = conversationDetail();
+    fetchConversation.mockResolvedValue({
+      ...base,
+      conversation: { ...base.conversation, sessionType: 'agent', agentKey: 'agent-a', projectId: 'p-1' },
+    });
+    getProject.mockResolvedValue(PROJECT);
+
+    openAt('conversationId=conv-1');
+
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?conversationId=conv-1');
+    expect(useChatStore.getState().activeProjectId).toBeNull();
+  });
+
+  it('does not carry the project of the chat being left to the next one opened', async () => {
+    const other = { ...conversationDetail(), conversation: { ...conversationDetail().conversation, id: 'conv-2' } };
+    fetchConversation.mockImplementation(async (id: string) => (id === 'conv-1' ? chatIn('p-1') : chatIn(null, other)));
+    getProject.mockResolvedValue(PROJECT);
+    const { rerender } = openAt('projectId=p-1&conversationId=conv-1');
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    await waitFor(() => expect(getProject).toHaveBeenCalledTimes(1));
+
+    window.history.replaceState(null, '', '/chat/?conversationId=conv-2');
+    follow(rerender, '/chat/?conversationId=conv-2');
+
+    await waitFor(() => expect(fetchConversation).toHaveBeenCalledWith('conv-2', undefined, undefined, expect.anything()));
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?conversationId=conv-2');
+  });
+
+  it('keeps the message and the other params when it adds the project', async () => {
+    fetchConversation.mockResolvedValue(chatIn('p-1'));
+    getProject.mockResolvedValue(PROJECT);
+
+    openAt('conversationId=conv-1&messageId=m-7&orgId=o-1');
+
+    await waitFor(() =>
+      expect(routerReplace).toHaveBeenCalledWith('/chat/?projectId=p-1&conversationId=conv-1&messageId=m-7&orgId=o-1'),
+    );
+  });
+
+  it('a link naming a project the viewer can’t open falls back to the plain view quietly, keeping the message', async () => {
+    fetchConversation.mockResolvedValue(chatIn('p-1'));
+    getProject.mockRejectedValue(httpFailure(403));
+
+    openAt('projectId=p-1&conversationId=conv-1&messageId=m-7');
+
+    await waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/chat/?conversationId=conv-1&messageId=m-7'));
+    expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+    expect(toastError).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalledWith(expect.stringContaining('projectId'));
+  });
+
+  it("an old share notice's link (the toast's Open chat, the Inbox row) lands in the project", async () => {
+    fetchConversation.mockResolvedValue(chatIn('p-1'));
+    getProject.mockResolvedValue(PROJECT);
+
+    // What `sharedChatLink` built before it named the project.
+    openAt('conversationId=conv-1&orgId=o-1');
+
+    await waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/chat/?projectId=p-1&conversationId=conv-1&orgId=o-1'));
   });
 });
 

@@ -193,6 +193,13 @@ describe('what this module writes reaches the client', () => {
     expect(sendThroughMiddleware(mapped).message).to.equal(detail)
   })
 
+  it('passes the sentence for a reindex the queue refused', () => {
+    const detail = "We couldn't start reindexing this file. Please try again; if it keeps failing, contact your admin."
+    const mapped = handleBackendError({ statusCode: 503, data: { detail } }, 'reindex record')
+
+    expect(sendThroughMiddleware(mapped).message).to.equal(detail)
+  })
+
   it("passes search's sentence for a permission read that failed", () => {
     // Without it the reader sees "briefly unavailable" and no reason why
     // search came back empty.
@@ -210,6 +217,7 @@ describe('what this module writes reaches the client', () => {
     // An embedding provider account with no credit: "briefly unavailable, try again" would be wrong advice.
     "Search can't run because the embedding model's provider account is out of credit. An admin can add credit with the provider, or choose another embedding model in Workspace > AI Models.",
     "Search is busy right now because the embedding model's provider is limiting requests, so no results are shown. Please try again in a minute.",
+    "Search can't run because the embedding model's provider refused the request. If your search is very long, try a shorter one; otherwise, an admin can check the embedding model in Workspace > AI Models.",
   ]) {
     it(`passes search's sentence for a vector store that did not answer: ${message}`, () => {
       // Search sends it as `message` in its own body, not as `detail`.

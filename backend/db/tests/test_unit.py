@@ -1,6 +1,7 @@
 """Unit tests: no database needed."""
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -156,6 +157,125 @@ def test_lint_accepts(tmp_path, sql):
     f = tmp_path / "0001_x.sql"
     f.write_text(sql)
     assert lint.lint_file(f) == []
+
+
+_LP = "LEAKPROOF"
+
+
+@pytest.mark.parametrize("sql,rule", [
+    ("ALTER SYSTEM SET work_mem = '64MB'", "portable-alter-system"),
+    ("LOAD 'auto_explain'", "portable-load"),
+    ("COPY a.b FROM PROGRAM 'curl http://x'", "portable-server-file"),
+    ("COPY a.b TO '/tmp/out.csv'", "portable-server-file"),
+    ("CREATE TABLESPACE fast LOCATION '/mnt/fast'", "portable-tablespace"),
+    ("CREATE TABLE a.b (id text) TABLESPACE fast", "portable-tablespace"),
+    (f"CREATE FUNCTION a.f(text) RETURNS boolean LANGUAGE sql IMMUTABLE {_LP} AS $$ SELECT true $$", "portable-leakproof"),
+    ("ALTER FUNCTION a.f(text) LEAKPROOF", "portable-leakproof"),
+    ("CREATE EVENT TRIGGER t ON ddl_command_end EXECUTE FUNCTION a.f()", "portable-event-trigger"),
+    ("CREATE FUNCTION a.f() RETURNS int LANGUAGE plpython3u AS $$ return 1 $$", "portable-untrusted-language"),
+    ("CREATE FUNCTION a.f() RETURNS int AS 'lib', 'f' LANGUAGE c", "portable-untrusted-language"),
+    ("CREATE LANGUAGE plperlu", "portable-language"),
+    ("ALTER ROLE pipeshub_jobs SUPERUSER", "portable-superuser-role"),
+    ("CREATE ROLE r LOGIN REPLICATION", "portable-superuser-role"),
+    ("GRANT SET ON PARAMETER work_mem TO pipeshub_app", "portable-parameter-privilege"),
+    ("CREATE EXTENSION postgis", "portable-extension"),
+    ("CREATE EXTENSION pg_trgm", "portable-extension"),                                   # an allowed one, but without IF NOT EXISTS
+    ("DO $$ BEGIN CREATE EXTENSION IF NOT EXISTS pg_cron; END $$", "portable-extension"),
+    ("SET session_replication_role = replica", "portable-superuser-setting"),
+    ("ALTER ROLE pipeshub_app SET log_statement = 'all'", "portable-superuser-setting"),
+    ("SELECT set_config('log_min_duration_statement', '0', true)", "portable-superuser-setting"),
+    ("CREATE FUNCTION a.f() RETURNS int LANGUAGE sql SET pg_stat_statements.track = 'none' AS $$ SELECT 1 $$", "portable-superuser-setting"),
+    ("SELECT pg_advisory_lock(42)", "portable-session-advisory-lock"),
+    ("CREATE FUNCTION a.f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_try_advisory_lock_shared(1, 2); END $$",
+     "portable-session-advisory-lock"),                                                    # a body runs through the pooler
+    ("SET LOCAL lock_timeout = 0", "portable-timeout-off"),
+    ("SET statement_timeout TO '0'", "portable-timeout-off"),
+    ("SET LOCAL lock_timeout = '0ms'", "portable-timeout-off"),
+    ("SELECT set_config('lock_timeout', '0', true)", "portable-timeout-off"),
+    # quoted identifiers are the same names; a '--' inside a string is no comment
+    ('SELECT pg_catalog."pg_advisory_lock"(42)', "portable-session-advisory-lock"),
+    ('SET "lock_timeout" = 0', "portable-timeout-off"),
+    ('SET "session_replication_role" = replica', "portable-superuser-setting"),
+    ("SELECT '--', set_config('lock_timeout', '0', true)", "portable-timeout-off"),
+    ("SELECT '/*', set_config('session_replication_role', 'replica', true), '*/'", "portable-superuser-setting"),
+    # what a dynamic EXECUTE is given may run
+    ("DO $$ BEGIN EXECUTE 'SET lock_timeout = 0'; END $$", "portable-timeout-off"),
+    ("DO $$ BEGIN EXECUTE $q$SELECT pg_advisory_lock(1)$q$; END $$", "portable-session-advisory-lock"),
+    # '$' inside a name starts no dollar quote; an IF's condition and a FOR's query run; a quoted body runs as a dollar-quoted one does
+    ("SELECT foo$tag$, pg_advisory_lock(1), bar$tag$ FROM a.b", "portable-session-advisory-lock"),
+    ("DO $$ BEGIN IF pg_try_advisory_lock(1) THEN NULL; END IF; END $$", "portable-session-advisory-lock"),
+    ("DO $$ DECLARE r record; BEGIN FOR r IN SELECT pg_advisory_lock(1) LOOP NULL; END LOOP; END $$", "portable-session-advisory-lock"),
+    ("DO 'BEGIN SET LOCAL lock_timeout = 0; END'", "portable-timeout-off"),
+    ("CREATE FUNCTION a.f() RETURNS int AS 'SET lock_timeout = 0' LANGUAGE sql", "portable-timeout-off"),
+])
+def test_portable_rules_reject(sql, rule):
+    assert rule in [r for r, _ in lint.portable_findings(sql)], lint.portable_findings(sql)
+
+
+@pytest.mark.parametrize("sql", [
+    f"CREATE FUNCTION a.f(text) RETURNS boolean LANGUAGE sql IMMUTABLE NOT {_LP} AS $$ SELECT true $$",
+    "SELECT pg_advisory_xact_lock(42)",
+    "CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA ext; CREATE EXTENSION IF NOT EXISTS btree_gin WITH SCHEMA ext",
+    "SELECT p.proleakproof, t.spcname FROM pg_proc p, pg_tablespace t",                    # catalog reads name no command
+    "SELECT 'ALTER SYSTEM; LEAKPROOF; pg_advisory_lock(1)'; -- CREATE EXTENSION postgis",
+    "SET LOCAL lock_timeout = '2s'; SELECT set_config('lock_timeout', p_lock_timeout, true); SET search_path = pg_catalog",
+    "ALTER ROLE r NOSUPERUSER NOREPLICATION; UPDATE a.b SET n = 0",
+    "COPY a.b FROM STDIN",
+    f"CREATE FUNCTION a.f(text) RETURNS boolean LANGUAGE sql IMMUTABLE NOT  {_LP} AS $$ SELECT true $$",
+    f"CREATE FUNCTION a.f(text) RETURNS boolean LANGUAGE sql IMMUTABLE NOT\n{_LP} AS $$ SELECT true $$",
+    "SELECT 'SET lock_timeout = 0'",                                                       # string data runs nothing
+    "SELECT $$pg_advisory_lock(42)$$",
+    "COMMENT ON TABLE a.b IS $$SET session_replication_role = replica$$",
+    "DO $$ BEGIN -- PERFORM pg_advisory_lock(1)\n NULL; /* SET lock_timeout = 0 */ END $$",  # a comment in a body is no code
+    "CREATE TRIGGER t BEFORE INSERT ON a.b FOR EACH ROW EXECUTE FUNCTION a.f('SELECT pg_advisory_lock(1)')",   # a trigger's arguments are data
+])
+def test_portable_rules_accept(sql):
+    assert lint.portable_findings(sql) == []
+
+
+@pytest.mark.parametrize("sql,rule", [
+    ("ALTER TABLE a.b ADD COLUMN at timestamp", "prefer-timestamp-tz"),
+    ("ALTER TABLE a.b ALTER COLUMN n TYPE bigint", "changing-column-type"),
+    ("ALTER TABLE a.b ADD COLUMN n int", "prefer-bigint-over-int"),
+    ("ALTER TABLE a.b RENAME COLUMN n TO m", "renaming-column"),
+])
+def test_squawk_reports_a_planted_expand_contract_break(tmp_path, sql, rule):
+    f = tmp_path / "0001_x.sql"
+    f.write_text(sql)
+    assert rule in [r for _, r, _ in lint.squawk_findings({f: sql})]
+
+
+def test_a_planted_revision_fails_the_ratchet_until_its_finding_is_in_the_baseline(tmp_path):
+    loc = tmp_path / "mod"
+    loc.mkdir()
+    bad = loc / "0001_x.sql"
+    bad.write_text("ALTER SYSTEM SET work_mem = '64MB';\nALTER TABLE a.b ADD COLUMN n int;\n")
+    root = lambda f: tmp_path                                                             # noqa: E731
+    found = lint.portable_ratchet([bad], root_of=root)
+    assert any("portable-alter-system" in m for m in found) and any("prefer-bigint-over-int" in m for m in found)
+    assert lint.main([str(bad)]) == 1                                                     # outside every location: an empty baseline
+    (tmp_path / lint.BASELINE).write_text(json.dumps({"mod/0001_x.sql": {"portable-alter-system": 1, "prefer-bigint-over-int": 1}}))
+    assert lint.portable_ratchet([bad], root_of=root) == []
+    bad.write_text(bad.read_text() + "ALTER TABLE a.b ADD COLUMN m int;\n")                # one more of a counted rule
+    assert any("prefer-bigint-over-int: 2 found, baseline 1" in m for m in lint.portable_ratchet([bad], root_of=root))
+    assert lint.portable_ratchet([bad], update=True, root_of=root)                         # the update never raises a count
+    assert json.loads((tmp_path / lint.BASELINE).read_text())["mod/0001_x.sql"]["prefer-bigint-over-int"] == 1
+    bad.write_text("ALTER TABLE a.b ADD COLUMN n int;\n")                                  # fixed: the update lowers it
+    assert lint.portable_ratchet([bad], update=True, root_of=root) == []
+    assert json.loads((tmp_path / lint.BASELINE).read_text()) == {"mod/0001_x.sql": {"prefer-bigint-over-int": 1}}
+
+
+def test_the_portable_ratchet_reads_the_sql_of_a_python_revision(tmp_path):
+    rev = tmp_path / "0001_x.py"
+    rev.write_text('revision = "m_0001"\ndown_revision = None\n\n\ndef upgrade():\n    op.execute("ALTER SYSTEM SET work_mem = \'1MB\'")\n')
+    assert any("portable-alter-system" in m for m in lint.portable_ratchet([rev], root_of=lambda f: None))
+
+
+def test_squawk_is_the_version_the_lock_pins_and_the_runner_sets_the_timeouts_it_skips():
+    lock = (Path(lint.__file__).parent / "requirements-test.lock").read_text()
+    assert f"squawk-cli=={lint.SQUAWK_VERSION} " in lock
+    env = (Path(lint.__file__).parent / "env.py").read_text()                            # why require-lock/statement-timeout are excluded
+    assert re.search(r"-c lock_timeout=[1-9]", env) and re.search(r"-c statement_timeout=[1-9]", env)
 
 
 def test_lint_allows_destructive_change_in_a_contract_revision(tmp_path):
