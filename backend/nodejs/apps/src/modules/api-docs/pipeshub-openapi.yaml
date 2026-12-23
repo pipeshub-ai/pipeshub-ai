@@ -13967,6 +13967,11 @@ components:
         mentioned:
           type: boolean
           description: True when the node was picked with an @ mention in the message
+        picked:
+          type: boolean
+          description: |
+            True when a node named with @ (`mentioned`) was also part of the chat's own selection, so a reopened chat
+            goes on with it. Never used for retrieval. Absent otherwise and on older messages.
         deleted:
           type: boolean
           readOnly: true
@@ -14027,7 +14032,7 @@ components:
           description: |
             Project chats only: whether the chat's sources were narrowed when the question was asked. A reopened chat
             goes on with the project's own sources when `false`, and with the lists here, less the sources the question
-            named (`mentioned`), when `true`. Never used for retrieval. Absent on older messages and in other chats.
+            named with @ only (`mentioned` without `picked`), when `true`. Never used for retrieval. Absent on older messages and in other chats.
         people:
           type: array
           maxItems: 5

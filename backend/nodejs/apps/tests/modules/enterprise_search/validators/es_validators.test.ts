@@ -1226,6 +1226,16 @@ describe('enterprise_search/validators/es_validators', () => {
       if (result.success) expect(result.data.body.appliedFilters).to.deep.equal(appliedFilters)
     })
 
+    it('should keep which sources named with @ were picked for the chat too', () => {
+      const appliedFilters = { apps: [{ id: 'a1', mentioned: true, picked: true }], kb: [] }
+      const result = addMessageParamsSchema.safeParse({
+        params: { conversationId: '507f1f77bcf86cd799439011' },
+        body: { query: 'follow up', appliedFilters },
+      })
+      expect(result.success).to.be.true
+      if (result.success) expect(result.data.body.appliedFilters).to.deep.equal(appliedFilters)
+    })
+
     it('should accept attachments and chatMode with query', () => {
       const data = {
         params: { conversationId: '507f1f77bcf86cd799439011' },

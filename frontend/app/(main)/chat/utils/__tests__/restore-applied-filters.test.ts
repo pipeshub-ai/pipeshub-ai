@@ -38,6 +38,25 @@ describe('filtersFromAppliedFilters', () => {
     expect(useChatStore.getState().settings.filters.apps).toEqual([]);
   });
 
+  it('keeps a source the question named with @ that the chat had selected too', () => {
+    const both = { ...node('eng', 'Engineering Handbook', 'app', 'KB'), mentioned: true, picked: true };
+    const named = { ...node('file-2', 'runbook.md', 'record', 'KB'), mentioned: true };
+    const applied: AppliedFilters = { apps: [both], kb: [], records: [named] };
+    restoreAppliedFilters(applied, false);
+    expect(useChatStore.getState().settings.filters).toMatchObject({ apps: ['eng'], records: [] });
+    expect(useChatStore.getState().collectionNamesCache.eng).toBe('Engineering Handbook');
+
+    useChatStore.getState().setAgentKnowledgeScope(null);
+    restoreAppliedFilters(applied, true);
+    expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: ['eng'], kb: [] });
+
+    // It says what a project chat was on, so no older question is asked.
+    const latest: AppliedFilters = { apps: [both], kb: [] };
+    expect(filtersToRestore([{ apps: [], kb: [] }, latest], true)).toBe(latest);
+    restoreAppliedFilters({ ...latest, narrowed: true }, false, 'project-1');
+    expect(useChatStore.getState().projectKnowledgeScope).toEqual({ apps: ['eng'], kb: [] });
+  });
+
   it('leaves out a source that was deleted since', () => {
     const gone = { ...node('old', 'Old handbook', 'app', 'KB'), deleted: true };
     restoreAppliedFilters({ apps: [gone, node('jira-1', 'Jira', 'app', 'Jira')], kb: [] }, false);

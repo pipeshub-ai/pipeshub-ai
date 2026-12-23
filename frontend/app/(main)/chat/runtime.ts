@@ -37,7 +37,7 @@ import {
   type StreamChatRequest,
   type ToolApprovalAnswer,
 } from './types';
-import { hasAnyFilter } from './utils/tree-selection';
+import { hasAnyFilter, SELECTION_KEYS } from './utils/tree-selection';
 import { withMentionedIds } from './utils/node-mentions';
 import {
   composerFiltersOffered,
@@ -382,10 +382,11 @@ export function buildStreamChatRequestForSlot(
     : Boolean(projectScope && !isWebSearch && currentState.projectKnowledgeScope === null);
   // Try again sends a failed question with the scope it was sent with (`retryTurnMessage`), whatever is selected now.
   const resent = outgoingMessage?.metadata?.custom?.resendFilters as AppliedFilters | undefined;
+  const ownPicks: ChatKnowledgeFilters = unnarrowed ? { apps: [], kb: [] } : chatFilters;
   const placeFilters: ChatKnowledgeFilters = resent
     ? resendScope(resent, isAgent)
     : mentionIds.size > 0
-      ? withMentionedIds(unnarrowed ? { apps: [], kb: [] } : chatFilters, [...mentionIds], (id) => metaCache[id]?.nodeType)
+      ? withMentionedIds(ownPicks, [...mentionIds], (id) => metaCache[id]?.nodeType)
       : chatFilters;
   const turnFilters = resent ? (turnComposerScope(resent)?.filters ?? {}) : (composerApi?.filters ?? {});
   const resolvedFilters: ChatKnowledgeFilters = { ...placeFilters, ...turnFilters };
@@ -402,8 +403,8 @@ export function buildStreamChatRequestForSlot(
     !isWebSearch &&
     mentionIds.size === 0 &&
     (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(projectPick)));
-  const buildAppliedFilterNodes = (ids: string[]): AppliedFilterNode[] =>
-    ids
+  const buildAppliedFilterNodes = (key: (typeof SELECTION_KEYS)[number]): AppliedFilterNode[] =>
+    (resolvedFilters[key] ?? [])
       .filter((id) => id.trim().length > 0)
       .map((id) => {
         const meta = metaCache[id];
@@ -415,22 +416,24 @@ export function buildStreamChatRequestForSlot(
           ...(meta?.extension ? { extension: meta.extension } : {}),
           ...(meta?.mimeType ? { mimeType: meta.mimeType } : {}),
           mentioned: mentionIds.has(id),
+          // Picked for the chat as well: a reopened chat goes on with it.
+          ...(mentionIds.has(id) && ownPicks[key]?.includes(id) ? { picked: true } : {}),
         };
       });
 
   const hasFilters = hasAnyFilter(resolvedFilters);
   const placeApplied: AppliedFilters | undefined = hasFilters
     ? {
-        apps: buildAppliedFilterNodes(resolvedFilters.apps),
-        kb: buildAppliedFilterNodes(resolvedFilters.kb),
+        apps: buildAppliedFilterNodes('apps'),
+        kb: buildAppliedFilterNodes('kb'),
         ...(resolvedFilters.recordGroups?.length
-          ? { recordGroups: buildAppliedFilterNodes(resolvedFilters.recordGroups) }
+          ? { recordGroups: buildAppliedFilterNodes('recordGroups') }
           : {}),
         ...(resolvedFilters.records?.length
-          ? { records: buildAppliedFilterNodes(resolvedFilters.records) }
+          ? { records: buildAppliedFilterNodes('records') }
           : {}),
         ...(resolvedFilters.recordsExact?.length
-          ? { recordsExact: buildAppliedFilterNodes(resolvedFilters.recordsExact) }
+          ? { recordsExact: buildAppliedFilterNodes('recordsExact') }
           : {}),
       }
     : isAgent || hasComposerFilters || noSources

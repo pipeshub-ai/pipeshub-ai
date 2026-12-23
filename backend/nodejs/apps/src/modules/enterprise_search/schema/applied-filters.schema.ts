@@ -9,6 +9,7 @@ const filterItemSchema = new Schema(
     extension: String,
     mimeType: String,
     mentioned: Boolean,
+    picked: Boolean,
   },
   { _id: false },
 );

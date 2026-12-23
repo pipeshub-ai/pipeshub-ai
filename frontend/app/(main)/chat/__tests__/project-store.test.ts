@@ -380,6 +380,14 @@ describe('buildStreamChatRequestForSlot — project scope', () => {
       useChatStore.getState().setProjectKnowledgeScope({ apps: ['app-1'], kb: [] });
       expect(reopenAfter(['kb-1'])?.filters).toEqual({ apps: ['app-1'], kb: [] });
     });
+
+    it('a source left on, when the question named that same one', () => {
+      useChatStore.getState().setProjectScope(makeScope({ projectId: 'p1' }));
+      useChatStore.getState().setProjectKnowledgeScope({ apps: ['app-1'], kb: [] });
+      const next = reopenAfter(['app-1']);
+      expect(next?.filters).toEqual({ apps: ['app-1'], kb: [] });
+      expect(next).not.toHaveProperty('noSources');
+    });
   });
 
   /** The project page hands its picks over, and the chat page asks before it has read the project. */

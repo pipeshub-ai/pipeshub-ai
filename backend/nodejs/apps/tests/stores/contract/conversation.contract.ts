@@ -128,6 +128,15 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(row!.dto.appliedFilters).to.deep.equal({ apps: [], kb: [] });
     });
 
+    it('appliedFilters keep which sources named with @ were picked for the chat too', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const node = { name: 'Plans', nodeType: 'app', connector: 'KB', mentioned: true };
+      const applied = { apps: [{ id: 'both', ...node, picked: true }, { id: 'named', ...node }], kb: [] };
+      const s = await open(org, user, {}, { ...userMsg('asked'), appliedFilters: applied });
+      const [row] = await repo.listMessages(s._id, { orgId: org });
+      expect(row!.dto.appliedFilters).to.deep.equal(applied);
+    });
+
     it('appliedFilters stored before people existed read back with exactly the stored keys', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user, {}, userMsg('old'));

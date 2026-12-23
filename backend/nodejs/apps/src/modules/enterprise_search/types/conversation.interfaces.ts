@@ -110,6 +110,8 @@ export interface IAppliedFilterNode {
   extension?: string;
   mimeType?: string;
   mentioned?: boolean;
+  /** Named with @ and also part of the chat's own selection; absent otherwise and on older rows. */
+  picked?: boolean;
   /** Only when read back: the source was deleted since. */
   deleted?: boolean;
 }

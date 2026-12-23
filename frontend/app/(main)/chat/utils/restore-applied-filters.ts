@@ -16,14 +16,14 @@ const LEGACY_COLLECTIONS_APP_PREFIX = 'knowledgeBase_';
 const selectable = (node: AppliedFilterNode | null | undefined): node is AppliedFilterNode =>
   typeof node?.id === 'string' && node.id !== '' && node.deleted !== true;
 
-// A source the question named with @ scoped that question only: it was never part of the chat's selection.
-const selected = (nodes: AppliedFilterNode[]): AppliedFilterNode[] => nodes.filter((node) => node.mentioned !== true);
+// A source the question only named with @ scoped that question alone. One the chat had selected too (`picked`) stays.
+const isSelected = (node: AppliedFilterNode | null | undefined): boolean => node?.mentioned !== true || node.picked === true;
 
 function restorable(applied: AppliedFilters): AppliedFilters {
   const kept = { ...applied };
   for (const bucket of BUCKETS) {
     const nodes = applied[bucket];
-    if (nodes) kept[bucket] = selected(nodes.filter(selectable));
+    if (nodes) kept[bucket] = nodes.filter(selectable).filter(isSelected);
   }
   return {
     ...kept,
@@ -115,7 +115,7 @@ export function filtersFromAppliedFilters(applied: AppliedFilters): ChatKnowledg
 /** The question holds only sources named with @, which scoped that question and say nothing about the chat's own. */
 const namesOnly = (applied: AppliedFilters): boolean => {
   const nodes = BUCKETS.flatMap((bucket) => applied[bucket] ?? []);
-  return nodes.length > 0 && nodes.every((node) => node?.mentioned === true);
+  return nodes.length > 0 && !nodes.some(isSelected);
 };
 
 /**
@@ -151,7 +151,7 @@ export function restoreAppliedFilters(
   }
   const kept = restorable(applied);
   // A node the viewer cannot read (no id) still counts: the chat was narrowed, only not to anything they can see.
-  const narrowed = BUCKETS.some((bucket) => (applied[bucket] ?? []).some((node) => node?.mentioned !== true));
+  const narrowed = BUCKETS.some((bucket) => (applied[bucket] ?? []).some(isSelected));
   // Every list empty, on a row stored before a missing list was kept absent: those rows hold the lists below app
   // level too, which the web app never sends empty. Questions sent through the API without filters were stored
   // this way, so an agent chat reopens on the agent's own sources. The cost: an older chat in which someone
