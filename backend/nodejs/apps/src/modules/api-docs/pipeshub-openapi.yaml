@@ -72293,9 +72293,9 @@ paths:
         '503':
           description: |
             Connector service unavailable or connection refused. Also sent, with `Retry-After` (5 seconds), when a
-            budgeted read (any of `maxChars`, `startBlock`, `startRecord`, `query`, `mode` or `extract` given) could
-            not check access, or when a budgeted read in record mode failed in a store; the record may well exist, so
-            retry rather than treat it as missing. A read with none of those parameters answers `No record found`
+            read, budgeted or not, could not check access, or when a budgeted read (any of `maxChars`, `startBlock`,
+            `startRecord`, `query`, `mode` or `extract` given) in record mode failed in a store; the record may well
+            exist, so retry rather than treat it as missing. A read with none of those parameters answers `No record found`
             for a store failure (see `200`). In thread mode a reply whose content could not be loaded is listed in
             `unreadableRecordIds` instead.
           headers:
