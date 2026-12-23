@@ -558,7 +558,7 @@ class TestUserUpdated:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("held", "active", "stored"), [
         ("removed+u-1@removed.invalid", False, "removed+u-1@removed.invalid"),  # gave its address up: keeps what it got
-        ("removed+u-1@removed.invalid", True, "alice@test.com"),  # restored since
+        ("removed+u-1@removed.invalid", True, "removed+u-1@removed.invalid"),  # its removal is not applied yet
         ("old@test.com", False, "alice@test.com"),
     ])
     async def test_a_late_update_leaves_a_given_up_address_alone(self, held: str, active: bool, stored: str) -> None:
