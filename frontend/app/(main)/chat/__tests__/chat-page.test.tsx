@@ -522,6 +522,8 @@ describe('Chat page — new chat', () => {
   });
 
   it('asks a question from a project page of the sources left on there, before the project has loaded here', async () => {
+    // The project page opens only with Projects on; with it off this page is a plain chat, whatever the address says.
+    useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as never);
     usePendingChatStore.getState().setPending({
       message: 'what changed?',
       projectPick: { knowledge: { apps: ['app-1'], kb: [] }, tools: null },
