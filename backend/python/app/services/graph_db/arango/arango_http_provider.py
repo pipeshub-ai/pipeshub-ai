@@ -10507,6 +10507,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         raise_on_error: bool = False,
         org_id: str | None = None,
+        transaction: str | None = None,
     ) -> dict | None:
         """
         Get user by user ID; with ``org_id``, only the user's own node in that organisation (``aql_user_in_org``):
@@ -10527,7 +10528,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             """
             result = await self.http_client.execute_aql(
                 query,
-                bind_vars={"user_id": user_id, **({"org_id": org_id} if scoped else {})}
+                bind_vars={"user_id": user_id, **({"org_id": org_id} if scoped else {})},
+                txn_id=transaction,
             )
             return result[0] if result else None
         except Exception as e:
@@ -12352,6 +12354,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         app_type: str | None = None,
         raise_on_error: bool = False,
         app_ids: list[str] | None = None,
+        transaction: str | None = None,
     ) -> list[dict]:
         """
         Get organization apps. No organization has none (a blank start vertex is an error in AQL).
@@ -12377,7 +12380,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if app_ids is not None:
                 bind_vars["app_ids"] = app_ids
 
-            results = await self.http_client.execute_aql(query, bind_vars=bind_vars)
+            results = await self.http_client.execute_aql(query, bind_vars=bind_vars, txn_id=transaction)
             return results if results else []
         except Exception as e:
             if raise_on_error:

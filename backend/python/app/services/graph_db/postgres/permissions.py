@@ -910,7 +910,7 @@ class PermissionsMixin(PgBase):
         cannot read. A failed read raises, never an answer of None."""
         if org_id != current_org_id():
             return None
-        user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
+        user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id, transaction=transaction)
         user_key = (user or {}).get("id") or (user or {}).get("_key")
         if not user_key:
             return None

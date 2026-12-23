@@ -257,13 +257,15 @@ class IdentityMixin(PgBase):
     @org_optional
     @_soft(None, flag=True)
     async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False,
-                                  org_id: str | None = None) -> dict | None:
+                                  org_id: str | None = None, transaction: str | None = None) -> dict | None:
         if org_id == "" or not self._mine(org_id):      # an empty org matches no user, as on the other stores
             return None
         org = current_org_id()
         # Read once per chat turn (app.utils.turn_memo), as on Neo4j, each caller with a copy of its own. It names the user; what they may read is still decided from the
         # graph by every check. A user who is not there is not remembered: the caller may be about to have them written (user_lookup.get_caller_user).
-        d = await memo_if(("user_by_user_id", org, user_id), lambda: _user_doc_row(self._one, org, user_id), bool)
+        # In a caller's transaction it is read there: a shared answer would wait on a connection of its own.
+        d = await _user_doc_row(functools.partial(self._one, transaction=transaction), org, user_id) if transaction else \
+            await memo_if(("user_by_user_id", org, user_id), lambda: _user_doc_row(self._one, org, user_id), bool)
         return _arango(copy.deepcopy(d), "users") if d else None
 
     @_soft(None, flag=True)
@@ -321,14 +323,14 @@ class IdentityMixin(PgBase):
         return [_arango(_doc(r["doc"]), "organizations") for r in rows]
 
     async def get_org_apps(self, org_id: str, *, active_only: bool = True, app_type: str | None = None, raise_on_error: bool = False,
-                           app_ids: list[str] | None = None) -> list[dict]:
+                           app_ids: list[str] | None = None, transaction: str | None = None) -> list[dict]:
         if not self._mine(org_id):    # never another org's apps, and not under a system context (current_org_id refuses it)
             return []
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_org_apps */ SELECT a.doc FROM graph.edges e JOIN graph.nodes a
             ON a.org_id = e.org_id AND a.coll = 'apps' AND a.id = e.to_id WHERE e.org_id = $1 AND e.coll = 'orgAppRelation' AND e.from_id = $1
             AND (NOT $2 OR coalesce((a.doc->>'isActive')::boolean, false)) AND ($3::text IS NULL OR a.doc->>'type' = $3)
             AND ($4::text[] IS NULL OR a.id = ANY($4::text[]))""",
-                                                  current_org_id(), active_only, app_type, app_ids), None)
+                                                  current_org_id(), active_only, app_type, app_ids), transaction)
         return [_arango(_doc(r["doc"]), "apps") for r in rows]
 
     async def batch_upsert_orgs(self, orgs: list[dict], transaction: str | None = None) -> None:
@@ -593,7 +595,7 @@ class IdentityMixin(PgBase):
         app = await self.get_document(connector_id, CollectionNames.APPS.value, transaction=transaction)
         created_by = (app or {}).get("createdBy")
         # A blank orgId (an app the backfill has not reached) reads in the bound org, the partition the app was read from.
-        user = await self.get_user_by_user_id(user_id=created_by, org_id=app.get("orgId") or None) if created_by else None
+        user = await self.get_user_by_user_id(user_id=created_by, org_id=app.get("orgId") or None, transaction=transaction) if created_by else None
         return User.from_arango_user(user) if user else None
 
     async def get_app_users(self, org_id: str, connector_id: str, *, raise_on_error: bool = False) -> list[dict]:
@@ -1324,7 +1326,7 @@ class IdentityMixin(PgBase):
                     raise GraphUserEmailConflictError("Email already belongs to another login user in the graph", conflicting_user_id=str(peer.get("userId") or ""))
                 if kind == "stub" and (key := graph_user_key(peer)):
                     stubs.append(key)
-            connector_ids = await connector_ids_of_users(self, stubs)
+            connector_ids = await connector_ids_of_users(self, stubs, transaction=tid)
             for stub in stubs:
                 await self._absorb_user_stub(keep_key, stub, tid)
             await self.batch_upsert_nodes([{"id": keep_key, "userId": user_id, "orgId": org, "email": email, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}], "users", tid)

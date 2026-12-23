@@ -4641,14 +4641,15 @@ class DataSourceEntitiesProcessor:
         title_changes: dict[str, Record] = {}
         pending_moves: list[PendingMove] = []
         await self.limit_if_licence_lapsed(record.connector_id for record, _ in batch_slice)
+        # Before the transaction: it reads on its own connection.
+        deindex = await load_deindex_scope(
+            getattr(self.data_store_provider, "graph_provider", None), self.config_service, batch_slice, self.logger,
+        )
         async with self._drop_access_after(narrowed_connectors), self._sync_transaction(explicit=_SLICE_EXPLICIT) as store:
             tx_store = lookups = await _BatchLookups.prefetched(store, [record for record, _ in batch_slice])
             # Per slice, not for the whole batch: the slices before this one
             # have moved their blobs, so the stored paths are where they are.
             old_path_map = await self._snapshot_old_paths(batch_slice, tx_store)
-            deindex = await load_deindex_scope(
-                getattr(self.data_store_provider, "graph_provider", None), self.config_service, batch_slice, self.logger,
-            )
             for record, permissions in batch_slice:
                 pre_old_path = old_path_map.get(
                     record.external_record_id, _NO_OLD_PATH,
@@ -4918,8 +4919,10 @@ class DataSourceEntitiesProcessor:
                 self._preserve_indexing_state(processed, Record.from_arango_base_record(existing))
                 await tx_store.batch_upsert_records([processed])
             # A push opened before the delete's marker read the KB as live in its snapshot (Arango).
-            # Read it again outside the transaction, so a marker committed since is seen.
-            await self._refuse_if_kb_not_live(record.connector_id)
+            # Read it again outside the transaction, so a marker committed since is seen. A store whose
+            # transactions see it reads it in this one: a second connection per push can use up the pool.
+            sees_marker = getattr(self.data_store_provider.graph_provider, "transaction_sees_later_commits", False) is True
+            await self._refuse_if_kb_not_live(record.connector_id, transaction=tx_store.txn if sees_marker else None)
             event = "newRecord" if expected is None else "updateRecord"
             # moved files first (see _write_records_slice)
             published = content_changed and not pending_moves and await self._publish_with_commit(
@@ -4940,10 +4943,11 @@ class DataSourceEntitiesProcessor:
         await self._mark_queued_after_publish([record.id])
         return PushOutcome(event=event, published=True)
 
-    async def _refuse_if_kb_not_live(self, kb_id: str) -> None:
+    async def _refuse_if_kb_not_live(self, kb_id: str, *, transaction: str | None = None) -> None:
         """Raise ``PushClaimRefused`` when the KB is gone or being deleted. A failed read raises as is."""
         graph = self.data_store_provider.graph_provider
-        kb = await graph.get_document(kb_id, CollectionNames.APPS.value, raise_on_error=True)
+        scope = {"transaction": transaction} if transaction else {}
+        kb = await graph.get_document(kb_id, CollectionNames.APPS.value, raise_on_error=True, **scope)
         if kb is None:
             raise PushClaimRefused(PushClaim.KB_MISSING)
         if kb.get("status") == KB_DELETING_STATUS:
@@ -5703,6 +5707,8 @@ class DataSourceEntitiesProcessor:
         # record live and searchable but in no folder.
         result: dict | None = None
         trashed = published = False
+        # Before the transaction: it reads and writes on its own connection.
+        await self._remember_deleted_code_files([record_id])
         async with self._delete_transaction(explicit=True) as tx_store:
             # A failed read must raise: None would read as "already gone", and
             # the caller does not deliver this delete again. The value is the
@@ -5713,7 +5719,6 @@ class DataSourceEntitiesProcessor:
                 return False
             trashed = bool(existing) and not is_live_record(existing)
             if not trashed:
-                await self._remember_deleted_code_files([{**existing, "_key": record_id}])
                 orphans = await self._collect_orphans(tx_store, existing, record_id)
                 result = await tx_store.delete_single_record(record_id)
                 if not (result or {}).get("success", False):
@@ -5777,7 +5782,9 @@ class DataSourceEntitiesProcessor:
                                     "files among them will ask for a full code edge build",
                                     exc_info=True)
                 return
-        await deleted_files.remember(graph_provider, records, self.logger)
+        await deleted_files.remember(
+            graph_provider, [r for r in records or () if not _owned_elsewhere(r, self.org_id)], self.logger,
+        )
 
     @retry_on_deadlock()
     async def on_records_detached_from_parent(self, record_ids: list[str]) -> None:
