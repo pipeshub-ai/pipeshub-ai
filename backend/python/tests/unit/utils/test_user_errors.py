@@ -24,6 +24,7 @@ from app.exceptions.indexing_exceptions import (
 )
 from app.exceptions.storage_exceptions import StorageRequestRejectedError
 from app.utils import user_errors as ue
+from app.utils.api_call import ApiCallError
 from app.utils.llm import LLMNotConfiguredError
 
 _REQUEST = httpx.Request("POST", "https://api.example.com/v1/embeddings")
@@ -467,6 +468,22 @@ class TestSyncedItems:
         assert "upload" not in synced.lower()
         assert "from Jira" in synced
         assert not _JARGON.search(synced), synced
+
+    @pytest.mark.parametrize(
+        ("record_type", "connector", "what", "step"),
+        [
+            (RecordTypes.CODE_FILE.value, Connectors.GITLAB.value, "file", "Reindex the whole repository from the knowledge hub later"),
+            (RecordTypes.TICKET.value, Connectors.GITLAB.value, "ticket", "Reindex the whole repository from the knowledge hub later"),
+            (RecordTypes.FILE.value, "DRIVE", "file", "Try Reindex later"),
+            ("SOMETHING_NEW", None, "item", "Try Reindex later"),
+        ],
+    )
+    def test_a_source_that_was_down_is_named(self, record_type: str, connector: str | None, what: str, step: str) -> None:
+        error = _wrapped(Exception("x"), ApiCallError("status 502", status_code=502, source_outage=True))
+        reason = ue.to_user_reason(error, record=_synced(record_type, connector), source="Acme")
+        assert reason.startswith(f"PipesHub couldn't get this {what} from Acme, which could not be reached")
+        assert f"{step}; if it keeps failing" in reason
+        assert not _JARGON.search(reason), reason
 
     def test_an_unknown_source_still_reads_as_a_sentence(self) -> None:
         assert ue.for_synced_item(ue.UNREADABLE_FILE, RecordTypes.TICKET.value, None).startswith(

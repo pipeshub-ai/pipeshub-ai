@@ -72,6 +72,11 @@ FILE_TOO_LARGE = "This file is too large to index. Split it into smaller files a
 SOURCE_FILE_TOO_LARGE = (
     "This file is over its connector's size limit, so its content is not indexed. It can still be found by its name."
 )
+# The connector's source failed or did not answer on every try. ``for_synced_item`` names the source.
+SOURCE_UNAVAILABLE = (
+    "The source this file comes from could not be reached or did not respond properly, so the file isn't "
+    "searchable. Try Reindex later; if it keeps failing, ask your admin for help."
+)
 PROCESSING_TIMED_OUT = (
     "This file took too long to process. Try Reindex; if it keeps failing, split it "
     "into smaller files and upload them."
@@ -462,13 +467,20 @@ def for_synced_item(
     """``reason`` for an item a connector synced from ``source``.
 
     The reasons below tell someone to upload the file again, which they never
-    did and can't do for a synced item. Any other reason is returned as it is.
+    did and can't do for a synced item, or leave out which source failed. Any
+    other reason is returned as it is.
     ``connector`` is the record's connector type, which decides whether the
     item can be reindexed on its own.
     """
     src = source or "the source"
     code_repo = (connector or "").strip().upper() in _CODE_REPO_CONNECTORS
     retry = "Reindex the whole repository from the knowledge hub" if code_repo else "Try Reindex"
+    if reason == SOURCE_UNAVAILABLE:
+        what = "file" if record_type in _SYNCED_FILE_TYPES else _SYNCED_ITEM_KINDS.get(record_type or "", "item")
+        return (
+            f"PipesHub couldn't get this {what} from {src}, which could not be reached or did not respond "
+            f"properly, so it isn't searchable. {retry} later; if it keeps failing, ask your admin for help."
+        )
     if record_type in _SYNCED_FILE_TYPES:
         return {
             UNREADABLE_FILE: (
@@ -1001,6 +1013,8 @@ def _reason(exc: BaseException | None) -> str:
         # The source refused the item, and the connector said why in its own words.
         if isinstance(e, ApiCallError) and e.source_reason:
             return e.source_reason
+        if isinstance(e, ApiCallError) and e.source_outage:
+            return SOURCE_UNAVAILABLE
         if isinstance(e, PasswordProtectedError):
             return PASSWORD_PROTECTED
         # ParseError raised in-process, or ParsingClientError carrying the

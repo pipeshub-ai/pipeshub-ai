@@ -10,10 +10,14 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.config.constants.arangodb import EventTypes, ProgressStatus
+from app.config.constants.arangodb import CollectionNames, EventTypes, ProgressStatus
 from app.connectors.core.base.error.stream_errors import (
+    SOURCE_OUTAGE_HEADER,
     SOURCE_REFUSAL_HEADER,
+    internal_service_status,
     map_source_status,
+    to_internal_service_error,
+    to_stream_error,
 )
 from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.services.messaging.error_classifier import (
@@ -65,9 +69,25 @@ class TestMapSourceStatusMarksRefusals:
     def test_every_refusal_is_marked(self, status: int) -> None:
         assert map_source_status(status, connector="Drive").headers[SOURCE_REFUSAL_HEADER] == "1"
 
-    @pytest.mark.parametrize("status", [408, 500, 503, 504])
-    def test_an_outage_at_the_source_is_not_marked(self, status: int) -> None:
-        assert not (map_source_status(status, connector="Drive").headers or {})
+    @pytest.mark.parametrize("status", [408, 500, 502, 503, 504])
+    def test_an_outage_at_the_source_is_marked_as_one_not_as_a_refusal(self, status: int) -> None:
+        assert map_source_status(status, connector="Drive").headers == {SOURCE_OUTAGE_HEADER: "1"}
+
+    @pytest.mark.parametrize("failure", [TimeoutError(), ConnectionError("refused")])
+    def test_a_source_that_never_answered_is_marked_only_when_it_is_named(self, failure: Exception) -> None:
+        assert to_stream_error(failure, connector="Drive").headers == {SOURCE_OUTAGE_HEADER: "1"}
+        # The route's own catch-all names no connector: a graph or config store can fail there too.
+        assert not to_stream_error(failure).headers
+
+    @pytest.mark.parametrize("status", [500, 502, 503, 504])
+    def test_a_failure_of_pipeshubs_own_storage_is_not_marked(self, status: int) -> None:
+        assert not internal_service_status(status).headers
+        assert not to_internal_service_error(ApiCallError("storage down", status_code=status)).headers
+
+    def test_an_outage_keeps_the_connectors_own_words(self) -> None:
+        exc = map_source_status(503, connector="Web", reason="The page returned an error.")
+        assert (exc.status_code, exc.detail) == (502, "The page returned an error.")
+        assert exc.headers == {SOURCE_OUTAGE_HEADER: "1"}
 
     @pytest.mark.parametrize("status", [None, "400", 200, 302, 999])
     def test_no_usable_status_is_not_marked(self, status: object) -> None:
@@ -113,21 +133,63 @@ class TestClassification:
         assert user_errors.to_user_reason(exc) == user_errors.GENERIC_FAILURE
 
 
+class TestSourceOutageReason:
+    """A source that was down on every try is named in the reason; nothing else about the failure changes."""
+
+    @staticmethod
+    def _outage(status: int = 502) -> ApiCallError:
+        return ApiCallError(f"API call failed with status {status}", status_code=status, source_outage=True)
+
+    @pytest.mark.parametrize("status", [502, 504])
+    def test_it_is_still_retried_and_is_not_a_refusal(self, status: int) -> None:
+        exc = _wrapped(self._outage(status))
+        assert MessageErrorClassifier.classify_by_exception(exc) == MessageErrorType.TRANSIENT
+        assert not is_source_refusal(exc)
+
+    @pytest.mark.asyncio
+    async def test_the_failed_record_names_the_source_and_a_step_that_works(self) -> None:
+        _, updates = await TestHandlerLogging()._fail_download(
+            self._outage(), is_final=True, record_fields={"connectorId": "c1", "connectorName": "GITLAB"},
+            connector={"name": "Engineering GitLab", "isActive": True},
+        )
+        assert updates["indexingStatus"] == ProgressStatus.FAILED.value
+        assert updates["reason"] == (
+            "PipesHub couldn't get this file from Engineering GitLab, which could not be reached or did not respond "
+            "properly, so it isn't searchable. Reindex the whole repository from the knowledge hub later; if it "
+            "keeps failing, ask your admin for help."
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_unmarked_502_does_not_blame_the_source(self) -> None:
+        # PipesHub's storage or a proxy answered it, not the source.
+        _, updates = await TestHandlerLogging()._fail_download(
+            ApiCallError("API call failed with status 502", status_code=502), is_final=True,
+        )
+        assert updates["reason"] == user_errors.GENERIC_FAILURE
+
+
 class TestHandlerLogging:
-    async def _fail_download(self, error: Exception, *, update_node=None) -> tuple[logging.Logger, dict | None]:
+    async def _fail_download(
+        self, error: Exception, *, update_node=None, is_final: bool = False, record_fields: dict | None = None,
+        connector: dict | None = None,
+    ) -> tuple[logging.Logger, dict | None]:
         # A real logger: lines written through log_failure/log_event never reach a mock's .error/.warning.
         logger = logging.getLogger("test.p6.source_refusal")
         handler = _make_handler(logger=logger)
         gp = handler.event_processor.graph_provider
         record = {"_key": "r1", "virtualRecordId": "vr1", "origin": "CONNECTOR", "recordType": "FILE",
-                  "indexingStatus": ProgressStatus.NOT_STARTED.value, "mimeType": "text/html"}
-        gp.get_document = AsyncMock(return_value=record)
+                  "indexingStatus": ProgressStatus.NOT_STARTED.value, "mimeType": "text/html", **(record_fields or {})}
+        gp.get_document = AsyncMock(
+            side_effect=lambda _key, collection, *_a, **_k: (
+                connector if connector is not None and collection == CollectionNames.APPS.value else record
+            ),
+        )
         gp.update_node = update_node or AsyncMock(return_value=True)
         gp.write_attempt_start = attempt_start_via(gp)
         handler._propagate_primary_failure_to_queued_duplicates = AsyncMock()
         handler._trigger_next_queued_duplicate = AsyncMock()
         payload = {"recordId": "r1", "virtualRecordId": "vr1", "orgId": "org-1",
-                   "mimeType": "text/html", "extension": "html", "is_final_failure": False}
+                   "mimeType": "text/html", "extension": "html", "is_final_failure": is_final}
         handler.config_service.get_config = AsyncMock(return_value={"connectors": {"endpoint": "http://c"}})
         with patch.object(record_module, "generate_jwt", new_callable=AsyncMock, return_value="t"), \
              patch.object(record_module, "make_api_call", new_callable=AsyncMock, side_effect=error):
