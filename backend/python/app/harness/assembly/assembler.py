@@ -191,6 +191,7 @@ from harness_core.engines.outcome.loop import loop_settled
 from harness_core.gates.spec import dry_run, verify_gate
 from harness_core.ids import RandomIds
 from harness_core.journal.types import (
+    AGENT_READS,
     ATTACHMENT_COUNT,
     OUTCOME_LEDGER,
     OUTCOME_WORDS,
@@ -716,7 +717,8 @@ class PipesHubRuntimeAssembler:
                 await write_identity_port().prepare(run, env, policy, log)
                 tools = await load_run_tools(
                     self._services, container, env, run, claim, memory=memory, workspace=workspace, log=log,
-                    lazy_mcp=mcp_at_first_use(policy.tool_disclosure(), deep=run.deep),
+                    # A sub-agent has the fixed tools its parent named and no search to list a server's with.
+                    lazy_mcp=mcp_at_first_use(policy.tool_disclosure(), deep=run.deep or run.sub_agent is not None),
                 )
                 built = await self._parts(
                     claim, run, env, model, tools, memory, child_budget, governance, log,
@@ -1537,7 +1539,9 @@ def _shape(
         withheld=sum(1 for t in tools.sourced if not t.hidden) - len(composed.flat_names),
         **{f"from_{name}": count for name, count in sorted(tools.by_source.items())},
     )
-    citations = CitationJournal(env.context, registry=registry, log=log)
+    citations = CitationJournal(
+        env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS)
+    )
     presenter = PipesHubPresenter(
         env.context,
         registry,

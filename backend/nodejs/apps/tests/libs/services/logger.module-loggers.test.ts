@@ -2,6 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import winston from 'winston'
+import { EventEmitter } from 'node:events'
 import { AxiosError } from 'axios'
 import { Logger, formatTextValue } from '../../../src/libs/services/logger.service'
 import * as seam from '../../../src/libs/services/structured-logging'
@@ -9,7 +10,7 @@ import { bindLogContext, runWithRequestContext, setContextIdentity } from '../..
 import { ForbiddenError, NotFoundError } from '../../../src/libs/errors/http.errors'
 import { withLogMessage } from '../../../src/libs/errors/base.error'
 import { PgError } from '../../../src/libs/db/errors'
-import { mochaHooks } from '../../helpers/logger-isolation-global'
+import { mochaGlobalSetup, mochaHooks } from '../../helpers/logger-isolation-global'
 import { assertNotLogged } from '../../helpers/mock-logger'
 
 const MESSAGE = Symbol.for('message')
@@ -128,6 +129,46 @@ describe('Logger: per-module service, error fields and log context', () => {
       mochaHooks.afterEach.call({ currentTest: { fullTitle: () => 'assigning test' } } as any)
       expect(Object.prototype.hasOwnProperty.call(a, 'warn')).to.equal(false)
       expect(() => mochaHooks.afterAll()).to.throw(/"assigning test" left warn replaced/)
+    })
+
+    const fileEnd = (file: string) => ({ test: { parent: { suites: [{ file }] } } }) as any
+    it('the isolation hook reports a file that leaves a shared root at another level, and puts it back', () => {
+      const winstonRoot = (Logger.getInstance() as any).logger
+      const level = winstonRoot.level
+      mochaHooks.beforeAll()
+      Logger.getInstance({ service: 'test', level: 'error' })
+      expect(() => mochaHooks.afterAll.call(fileEnd('leaky.test.ts'))).to.throw(
+        /leaky\.test\.ts left a shared logger root at level "error"/,
+      )
+      expect(winstonRoot.level).to.equal(level)
+    })
+
+    it('in a serial run the isolation hook puts the level back when the leaking file ends, before the next file', () => {
+      const winstonRoot = (Logger.getInstance() as any).logger
+      const level = winstonRoot.level
+      const runner = Object.assign(new EventEmitter(), { isParallelMode: () => false }) as any
+      mochaGlobalSetup.call(runner)
+      const root = { root: true, suites: [] as any[] }
+      const [leakyA, leakyB, next] = ['leaky.test.ts', 'leaky.test.ts', 'next.test.ts'].map((file) => ({ file, parent: root }))
+      root.suites.push(leakyA, leakyB, next)
+      runner.emit('suite', leakyA)
+      Logger.getInstance({ service: 'test', level: 'error' })
+      runner.emit('suite end', leakyA)
+      expect(winstonRoot.level).to.equal('error')
+      runner.emit('suite end', leakyB)
+      expect(winstonRoot.level).to.equal(level)
+      expect(() => mochaHooks.afterAll.call(fileEnd('next.test.ts'))).to.throw(
+        /^leaky\.test\.ts left a shared logger root at level "error"[^\n]*$/,
+      )
+    })
+
+    it('the isolation hook passes a file that puts the level back', () => {
+      const winstonRoot = (Logger.getInstance() as any).logger
+      mochaHooks.beforeAll()
+      const level = winstonRoot.level
+      winstonRoot.level = 'debug'
+      winstonRoot.level = level
+      expect(() => mochaHooks.afterAll.call(fileEnd('tidy.test.ts'))).to.not.throw()
     })
   })
 

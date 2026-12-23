@@ -16,6 +16,27 @@ import { extraRequestParams } from './listing-extras';
 /** Must match backend `MIN_SEARCH_QUERY_LENGTH` in `knowledge_hub_router.py`. */
 export const KB_MIN_SEARCH_QUERY_LENGTH = 2;
 
+/** A page of a search with the collections of that name before its first row; the later pages only count them. */
+export function withCollectionsInFront(
+  page: KnowledgeHubApiResponse,
+  collections: KnowledgeHubApiResponse['items'],
+): KnowledgeHubApiResponse {
+  const n = collections.length;
+  if (n === 0) return page;
+  const { pagination } = page;
+  const first = !pagination.hasPrev;
+  return {
+    ...page,
+    items: first ? [...collections, ...page.items] : page.items,
+    pagination: {
+      ...pagination,
+      totalItems: pagination.totalItems + n,
+      startIndex: first ? 1 : (pagination.startIndex ?? 0) + n,
+      endIndex: (pagination.endIndex ?? page.items.length) + n,
+    },
+  };
+}
+
 /** Filters that require flattened/search mode on the knowledge-hub nodes API. */
 export function hasKnowledgeHubFlatteningFilters(
   filter: Pick<

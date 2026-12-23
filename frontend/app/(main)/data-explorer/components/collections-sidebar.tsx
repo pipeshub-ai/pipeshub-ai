@@ -1,9 +1,10 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Box, Flex, ScrollArea, Skeleton, Text, TextField } from '@radix-ui/themes';
+import { Box, Flex, ScrollArea, Text, TextField } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { FoldButton } from './fold-button';
 import { colourFor } from '../engine/palette';
 import type { CollectionCount, GraphSchema } from '../types';
@@ -33,7 +34,7 @@ export function CollectionsSidebar({ schema, loading, active, onOpen, onRefresh,
   return (
     <Flex direction="column" style={{ height: '100%', minHeight: 0 }}>
       <Flex align="center" justify="between" px="3" pt="3" pb="2">
-        <Text size="1" weight="bold" color="gray" style={{ textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+        <Text size="1" weight="medium" color="gray">
           {t('dataExplorer.sidebar.title')}
         </Text>
         <Flex align="center" gap="1">
@@ -71,7 +72,7 @@ export function CollectionsSidebar({ schema, loading, active, onOpen, onRefresh,
             {schema && !nodes.length ? <Text as="p" size="1" color="gray" ml="2">{t('dataExplorer.sidebar.none')}</Text> : null}
           </Section>
           <Section title={t('dataExplorer.sidebar.edges')} icon="trending_flat">
-            {loading && !schema ? <Skeletons /> : null}
+            {loading && !schema ? <Skeletons announce={false} /> : null}
             {edges.map((c) => <Row key={c.name} c={c} active={false} edge />)}
             {schema && !edges.length ? <Text as="p" size="1" color="gray" ml="2">{t('dataExplorer.sidebar.none')}</Text> : null}
           </Section>
@@ -126,10 +127,7 @@ function Row({ c, active, swatch, edge, onClick, hint }: {
   );
 }
 
-function Skeletons() {
-  return (
-    <Flex direction="column" gap="2" px="2" py="1">
-      {[70, 55, 80, 60].map((w) => <Skeleton key={w} height="16px" width={`${w}%`} />)}
-    </Flex>
-  );
+/** Rows at the collection row's 32px height; the second list skips the status the first one gives. */
+function Skeletons({ announce = true }: { announce?: boolean }) {
+  return <ListSkeleton variant="menu-row" count={4} glyphSize={10} glyphShape="circle" announce={announce} />;
 }

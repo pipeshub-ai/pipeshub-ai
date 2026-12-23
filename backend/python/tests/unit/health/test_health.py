@@ -179,9 +179,9 @@ class TestHealthCheckConnectorService:
                 await Health.health_check_connector_service(container)
 
         info_messages = [call.args[0] for call in logger.info.call_args_list]
-        assert info_messages.count(f"⚠️ {expected}") == 2
+        assert info_messages.count(expected) == 2
         logger.warning.assert_not_called()
-        logger.error.assert_called_once_with(f"❌ {expected}")
+        logger.error.assert_called_once_with(expected)
 
     @pytest.mark.asyncio
     async def test_non_200_answer_keeps_warning(self) -> None:
@@ -206,7 +206,7 @@ class TestHealthCheckConnectorService:
                 await Health.health_check_connector_service(container)
 
         logger.warning.assert_called_once_with(
-            "❌ Connector service health check failed with status 503: Service Unavailable"
+            "Connector service health check failed with status 503: Service Unavailable"
         )
 
 
