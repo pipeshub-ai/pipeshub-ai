@@ -2985,8 +2985,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const { org, ann, bob, carries } = world();
         const own = await open(org, ann, {}, naming('ann-1'));
         await open(org, ann, {}, naming('ann-2', { authorUserId: ann }));
-        const read = [{ userId: ann, accessLevel: 'read' as const }];
-        const theirs = await open(org, bob, { isShared: true, sharedWith: read } as Partial<NewSession>, naming('ann-1'));
+        const theirs = await open(org, bob, {}, naming('ann-1'));
+        await repo.setSharing(CHAT, theirs._id, { isShared: true, sharedWith: [{ userId: ann, accessLevel: 'read' }] });
         await repo.appendMessages(theirs._id, org, [
           naming('ann-3'),
           naming('ann-4', { authorUserId: bob }),
@@ -3058,7 +3058,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
         // Ann's first question is still there; her second one was written again as the chat owner's.
         await repo.appendMessages(chat._id, org, [{ ...userMsg('first'), senderId: ann } as NewMessage, naming('ann-1')]);
         // Ann's only question in this chat was: that she may write there is all that is left.
-        await open(org, bob, { isShared: true, sharedWith: [{ userId: ann, accessLevel: 'write' }] } as Partial<NewSession>, naming('ann-2', { authorUserId: bob }));
+        const shared = await open(org, bob, {}, naming('ann-2', { authorUserId: bob }));
+        await repo.setSharing(CHAT, shared._id, { isShared: true, sharedWith: [{ userId: ann, accessLevel: 'write' }] });
         for (const gone of [false, true]) {
           if (gone) accounts.delete(ann);
           expect(await carries('ann-1')).to.equal(true);
