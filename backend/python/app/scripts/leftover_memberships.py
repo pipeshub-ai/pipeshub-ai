@@ -44,24 +44,29 @@ EXIT_FAILED = 2
 PAGE_SIZE = 200
 _APPS = CollectionNames.APPS.value
 _USERS = CollectionNames.USERS.value
+_KB = Connectors.KNOWLEDGE_BASE.value
 _MEMBERSHIP = CollectionNames.USER_APP_RELATION.value
 
 
+def _key(doc: dict[str, Any]) -> str:
+    return str(doc.get("id") or doc.get("_key") or "")
+
+
 async def kept_because(
-    graph: IGraphDBProvider, org_id: str, kb_id: str, user_key: str, transaction: str | None = None,
+    graph: IGraphDBProvider, org_id: str, kb: dict[str, Any], user_key: str, transaction: str | None = None,
 ) -> str | None:
-    """Why the person's membership of the collection stays; None: nothing explains it."""
-    kb = await graph.get_document(kb_id, _APPS, transaction, raise_on_error=True)
-    if not kb or kb.get("orgId") != org_id or kb.get("type") != Connectors.KNOWLEDGE_BASE.value:
-        return "not_a_collection_of_the_organization"
+    """Why the person's membership of the organization's collection stays; None: nothing explains it."""
+    kb_id = _key(kb)
     if not kb.get("createdBy"):
         return "no_known_creator"
     if kb.get("accessLimit") is not None:
         return "access_limit"
-    user = await graph.get_document(user_key, _USERS, transaction, raise_on_error=True)
-    if not user or not user.get("userId") or user.get("orgId") != org_id:
+    user_id = (await graph.get_document(user_key, _USERS, transaction, raise_on_error=True) or {}).get("userId")
+    # Asked for by organization: a user of another one is not found.
+    user = await graph.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id) if user_id else None
+    if not user or _key(user) != user_key:
         return "not_a_known_user_of_the_organization"
-    if kb["createdBy"] in (user_key, user["userId"]):
+    if kb["createdBy"] in (user_key, user_id):
         return "creator"
     edge = await graph.get_edge(user_key, _USERS, kb_id, _APPS, _MEMBERSHIP, transaction, raise_on_error=True)
     if not edge:
@@ -91,13 +96,15 @@ async def remove_leftover_memberships(
             "finished": finished,
         }
 
-    async def remove(kb_id: str, user_key: str) -> str | None:
+    async def remove(kb: dict[str, Any], user_key: str) -> str | None:
+        kb_id = _key(kb)
+
         async def write(tx_store: Any) -> str | None:  # noqa: ANN401
-            kb = await graph.get_document(kb_id, _APPS, tx_store.txn, raise_on_error=True) or {}
-            # Locks the collection, so its creator cannot change before this commits.
-            if not await tx_store.lock_app_if_unchanged(kb_id, {f: kb.get(f) for f in ("orgId", "createdBy")}):
+            # Locks the organization's collection as it was listed, so its creator cannot change before this commits.
+            listed = {"orgId": org_id, "type": _KB, "createdBy": kb.get("createdBy"), "accessLimit": kb.get("accessLimit")}
+            if not await tx_store.lock_app_if_unchanged(kb_id, listed):
                 return "changed_meanwhile"
-            reason = await kept_because(graph, org_id, kb_id, user_key, tx_store.txn)
+            reason = await kept_because(graph, org_id, kb, user_key, tx_store.txn)
             if reason is None:
                 await tx_store.batch_delete_edges(
                     [{"from_id": user_key, "from_collection": _USERS, "to_id": kb_id, "to_collection": _APPS}], _MEMBERSHIP,
@@ -111,21 +118,19 @@ async def remove_leftover_memberships(
             await notify_principals_changed(org_id, user_ids=[u for u in [user.get("userId")] if u])
         return reason
 
-    kbs = await graph.get_nodes_by_filters(
-        _APPS, {"orgId": org_id, "type": Connectors.KNOWLEDGE_BASE.value}, raise_on_error=True,
-    )
-    keys = sorted(k for kb in kbs if (k := str(kb.get("id") or kb.get("_key") or "")) and (after is None or k > after))
+    kbs = {_key(kb): kb for kb in await graph.get_nodes_by_filters(_APPS, {"orgId": org_id, "type": _KB}, raise_on_error=True)}
+    keys = sorted(k for k in kbs if k and (after is None or k > after))
     for start in range(0, len(keys), PAGE_SIZE):
         page = keys[start:start + PAGE_SIZE]
         members = await graph.edge_neighbors(_APPS, page, match=EdgeSpec(_MEMBERSHIP, "in", _USERS))
         for kb_id in page:
             for holder in sorted(set(members.get(kb_id, []))):
                 user_key = holder.partition("/")[2]
-                reason = await kept_because(graph, org_id, kb_id, user_key)
+                reason = await kept_because(graph, org_id, kbs[kb_id], user_key)
                 if reason is None and len(found) >= limit:
                     return report(finished=False)
                 if reason is None and apply:
-                    reason = await remove(kb_id, user_key)
+                    reason = await remove(kbs[kb_id], user_key)
                     removed += reason is None
                 if reason is None:
                     found.append({"collection": kb_id, "user": user_key})

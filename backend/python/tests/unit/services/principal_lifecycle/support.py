@@ -52,8 +52,10 @@ class FakeGraph:
     async def lock_external_app_memberships(self, grants: list, transaction: str | None = None, *, lock: bool = True) -> list:
         return []
 
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False, **_: Any) -> dict | None:  # noqa: ANN401
-        return next((dict(d) for d in self.docs.get("users", {}).values() if d.get("userId") == user_id), None)
+    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None, **_: Any) -> dict | None:  # noqa: ANN401
+        """A user put without an organization is one of any."""
+        users = self.docs.get("users", {}).values()
+        return next((dict(d) for d in users if d.get("userId") == user_id and d.get("orgId", org_id) == org_id), None)
 
     async def get_document(self, key: str, coll: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         doc = self.docs.get(coll, {}).get(key)
