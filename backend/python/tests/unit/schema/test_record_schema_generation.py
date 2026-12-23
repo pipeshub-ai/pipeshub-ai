@@ -60,11 +60,13 @@ PINNED = {
     # here only; 17 is above both.
     17: "7e0187fba3fd8daa876887c06c08152851fe2dedec33d8f9d7d8c4f6880d3b87",  # 16 + ocrLayerDocumentId, ocrLayerRev (the OCR text layer's layered copy)
     18: "39144a9eaf9e40a7a75552f04e2e87b6e6c14b43d883a41f04d96c51c2103892",  # + indexedRevisionId
+    19: "a6c87411d3dff446d9242e08ded83bd9a901b2630f886a0f1ff5f3cc470c92f7",  # + BOX PERSONAL connectorName
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
     1: "dc77da539f5b1945ade1c17b978919b1eea54a4ad46b0a210670978ef85114d6",  # + repoKey
-    2: "1630bea3625dd9d960fd17327f18aad33071f49c1068c857afacf5ecebe79fda",  # + hideWeburl
+    2: "dca9132d25e5109d8e5297f64fc30ce5080db23ce356888bd04205be58e6b77d",  # + BOX PERSONAL connectorName
+    3: "b8b8121def2dddc0fc7c66e1a0311299e9c96cedd46e7e90ae7283f0df6b87a9",  # + hideWeburl
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {

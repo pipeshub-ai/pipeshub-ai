@@ -901,6 +901,11 @@
    "unmatchedSourceGlobs": [],
    "testFiles": [
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/actions-off-definition.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/ai-mode-pin.test.ts",
      "level": "unit",
      "markers": []
@@ -8183,7 +8188,9 @@
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
    "unmatchedTestGlobs": [
-    "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json"
+    "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json",
+    "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-slices.v1.json",
+    "backend/nodejs/apps/tests/modules/agent-harness/support/memory-recall-*.ts"
    ],
    "unmatchedSourceGlobs": [],
    "testFiles": [
@@ -8219,6 +8226,16 @@
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-ranking.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-recall-slices.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-recall-worlds.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -15918,7 +15935,17 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/artifacts/test_agent_file_writers.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/artifacts/test_artifacts.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/artifacts/test_reshown_file_marker.py",
      "level": "unit",
      "markers": []
     },
@@ -16528,6 +16555,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_search_schema_session_pin.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_search_scope.py",
      "level": "unit",
      "markers": []
@@ -16579,6 +16611,11 @@
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_filters_by_id.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_people_gate_probes.py",
      "level": "unit",
      "markers": []
     },
@@ -20436,6 +20473,21 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/__tests__/chat-open-in-project.entry-points.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/chat-open-in-project.model.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/chat-open.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/__tests__/chat-page.test.tsx",
      "level": "unit",
      "markers": []
@@ -20636,6 +20688,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/__tests__/only-me-project-chat.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/__tests__/pasted-secret-dialog.test.tsx",
      "level": "unit",
      "markers": []
@@ -20672,6 +20729,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/project-share-adapter.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/project-source-names-withheld.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -20787,6 +20849,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/saved-agent-capabilities.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/saved-tool-switches.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -20952,6 +21019,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/tool-result-view.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/tool-switches-request.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -21201,6 +21273,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/components/__tests__/mention-menu-project.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/components/__tests__/mention-menu-requests.test.tsx",
      "level": "unit",
      "markers": []
@@ -21211,7 +21288,17 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/components/__tests__/mobile-query-options-sheet-project.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/components/__tests__/mobile-query-options-sheet.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/__tests__/model-picker-harness-off.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -21331,6 +21418,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/components/answer-panel/__tests__/sources-button.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/components/background-agents/__tests__/background-agents.test.tsx",
      "level": "unit",
      "markers": []
@@ -21357,6 +21449,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/components/chat-panel/__tests__/chat-input-wrapper.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/chat-panel/__tests__/tool-switches.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -21421,7 +21518,17 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/components/chat-panel/expansion-panels/connectors-collections/__tests__/use-node-places-batches.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/components/chat-panel/expansion-panels/connectors-collections/__tests__/use-node-places-session.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/chat-panel/expansion-panels/connectors-collections/__tests__/use-node-places-sign-out.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -22351,6 +22458,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/components/search-results/__tests__/phone-card-name.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/components/search-results/__tests__/record-provenance.test.tsx",
      "level": "unit",
      "markers": []
@@ -22441,6 +22553,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/hooks/__tests__/use-project-scope-names.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/hooks/__tests__/use-rotating-hint.test.ts",
      "level": "unit",
      "markers": []
@@ -22526,6 +22643,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/sidebar/__tests__/chat-section-project-menu.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/sidebar/__tests__/chat-section-streaming-guard.test.tsx",
      "level": "unit",
      "markers": []
@@ -22576,6 +22698,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/sidebar/__tests__/more-chats-project.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/sidebar/__tests__/more-chats-reuse.test.tsx",
      "level": "unit",
      "markers": []
@@ -22591,7 +22718,27 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-active.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-cache.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-row-menus.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-section-events.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-sections.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -22641,6 +22788,16 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/sidebar/__tests__/use-rail-focus.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/sidebar/__tests__/use-sidebar-conversations-section-events.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/sidebar/__tests__/use-sidebar-conversations.test.tsx",
      "level": "unit",
      "markers": []
@@ -22652,6 +22809,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/sidebar/dialogs/__tests__/delete-chat-dialog.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/sidebar/dialogs/__tests__/move-to-project-dialog-focus.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -22762,6 +22924,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/utils/__tests__/process-markdown-content.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/utils/__tests__/project-mention-scope.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -22906,6 +23073,11 @@
      "markers": []
     },
     {
+     "path": "frontend/lib/api/__tests__/refused-search.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/lib/api/__tests__/session-cache.test.ts",
      "level": "unit",
      "markers": []
@@ -22982,6 +23154,11 @@
     },
     {
      "path": "frontend/lib/auth/__tests__/edition-refresh-credential.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/lib/auth/__tests__/post-sign-in-return.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -24669,6 +24846,11 @@
     },
     {
      "path": "frontend/app/(main)/workspace/components/__tests__/searchable-checkbox-dropdown-escape.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/workspace/components/__tests__/searchable-checkbox-dropdown-keyboard.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -27205,6 +27387,11 @@
     },
     {
      "path": "backend/python/tests/unit/harness/test_testinfra_hang_guards.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/harness/test_testinfra_setup_timeout.py",
      "level": "unit",
      "markers": []
     },

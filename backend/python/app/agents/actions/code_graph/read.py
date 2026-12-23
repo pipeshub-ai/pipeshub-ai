@@ -9,6 +9,7 @@ from app.agents.agent_loop.public_error import public_error
 from app.models.entities import shown_weburl
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.parsers.code_parser.models import FILLER_KINDS
+from app.utils.error_class import error_text
 
 from .ops import (
     _RECORDS,
@@ -218,7 +219,7 @@ async def _load_blob(
     try:
         record = await record_artifact_reader(blob_store).read_record(virtual_record_id, org_id)
     except Exception as exc:
-        logger.warning("Blob fetch failed for %s: %s", virtual_record_id, exc)
+        logger.warning("Blob fetch failed for %s: %s", virtual_record_id, error_text(exc))
         return {"error": f"Failed to read stored content for {file_path!r}"}
     if not record:
         return {"error": f"No stored content for {file_path!r}"}

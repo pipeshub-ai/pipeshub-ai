@@ -1672,7 +1672,7 @@ export class UserController {
           USER_ROLE_CHANGED_ADMINS,
           String(orgId),
           req.user.userId as string,
-          change,
+          { ...change, name: updatedUser.fullName?.slice(0, 100) },
         );
       }
 

@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 # Their source user ids may change without the address changing hands.
 NOT_SOURCE_ACCOUNTS = frozenset({
     Connectors.GOOGLE_DRIVE, Connectors.GOOGLE_MAIL, Connectors.OUTLOOK_INDIVIDUAL, Connectors.NOTION_PERSONAL,
-    Connectors.SLACK, Connectors.DROPBOX_PERSONAL, Connectors.GITHUB, Connectors.GITLAB_PERSONAL,
+    Connectors.SLACK, Connectors.DROPBOX_PERSONAL, Connectors.BOX_PERSONAL, Connectors.GITHUB, Connectors.GITLAB_PERSONAL,
     Connectors.JIRA_PERSONAL, Connectors.JIRA_CLOUD_PERSONAL, Connectors.JIRA_DATA_CENTER_PERSONAL,
     Connectors.CONFLUENCE_DATA_CENTER_PERSONAL, Connectors.NEXTCLOUD, Connectors.KNOWLEDGE_BASE,
     Connectors.S3, Connectors.MINIO, Connectors.GCS, Connectors.AZURE_BLOB, Connectors.AZURE_FILES, Connectors.SMB,

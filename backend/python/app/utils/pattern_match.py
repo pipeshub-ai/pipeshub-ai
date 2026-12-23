@@ -71,6 +71,7 @@ from app.utils.llm import get_llm_for_role
 from app.utils.run_model_scope import run_model_scope_bound
 from app.utils.storage_path import build_record_group_prefix_from_chain
 from app.utils.turn_memo import memo
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.harness.knowledge.read_gate import PublicationReads
@@ -701,7 +702,7 @@ async def generate_grep_command_via_llm(
     try:
         structured_llm = _apply_structured_output(llm, schema=GrepCommandResult, include_raw=True)
     except Exception as exc:
-        logger_instance.warning("generate_grep_command_via_llm: LLM setup failed: %s", exc)
+        logger_instance.warning("generate_grep_command_via_llm: LLM setup failed: %s", error_text(exc))
         return None
     opik_callbacks = build_langchain_opik_callbacks()
     config = {"callbacks": opik_callbacks} if opik_callbacks else {}
@@ -930,7 +931,7 @@ async def _grep_generation_llm(
         )
         return fallback
     except Exception as exc:
-        logger.info("pattern_match: no low-effort LLM for grep generation, using the chat's: %s", exc)
+        logger.info("pattern_match: no low-effort LLM for grep generation, using the chat's: %s", error_text(exc))
         return fallback
     if shared:
         _grep_llm_cache[org_id] = llm
@@ -951,7 +952,7 @@ async def check_pattern_match_eligible(
         raise
     except Exception as exc:
         logger_instance.warning(
-            "Could not read storage config for pattern match: %s", exc
+            "Could not read storage config for pattern match: %s", error_text(exc)
         )
         return False
 
@@ -2961,7 +2962,7 @@ async def _fetch_pattern_record(
             frontend_url,
         )
     except Exception as e:
-        logger_instance.warning("Failed to fetch PM record %s: %s", vrid, e)
+        logger_instance.warning("Failed to fetch PM record %s: %s", vrid, error_text(e))
 
 
 def _build_synthetic_search_results(
