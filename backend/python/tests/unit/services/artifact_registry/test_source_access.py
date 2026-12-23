@@ -40,7 +40,13 @@ from app.services.artifact_registry.source_access import withheld_versions
 from app.services.artifact_registry.viewer_access import artifact_viewer_access
 from app.services.record_content.authorizer import TieredRecordAuthorizer
 from app.services.record_content.models import RecordAccessDeniedError
-from tests.support.knowledge_publications import NOW, publications_over, publish
+from tests.support.knowledge_publications import (
+    DISCLOSED_READS,
+    NOW,
+    FailingReads,
+    publications_over,
+    publish,
+)
 
 from .fakes import FakeBlobStore, FakeGraphProvider
 
@@ -619,6 +625,37 @@ async def test_a_report_takes_over_the_sources_of_the_one_it_was_made_from_over_
     assert [await world.opens(a) for a in (first, second, third)] == [True, True, True]
 
 
+async def test_sources_of_a_file_taken_in_that_cannot_be_read_are_not_known(world: World) -> None:
+    first = await world.make(["src"], name="first.md")
+    report = await world.make(["other"], recorded=False)
+    world.graph.failing.add("get_nodes_by_field_in")
+    await world.record(report, 1, ["other"], input_artifacts=[ArtifactVersionPin(artifact_id=first, version=1)])
+    world.graph.failing.clear()
+    await world.give(report)
+    [entry] = await world.registry.lineage.provenance_of(report)
+    assert (entry.source_record_ids, entry.named_record_ids) == (None, ["other"])
+    assert await world.opens(report, MAKER)
+    assert not await world.opens(report, READER)
+
+
+@pytest.mark.parametrize("who", [MAKER, READER], ids=["maker", "reader"])
+async def test_a_permission_that_cannot_be_read_is_not_a_missing_one(world: World, who: Actor) -> None:
+    report = await world.make(["src"])
+    await world.give(report)
+    real = world.graph.get_edge
+
+    async def down(**asked: Any) -> dict | None:  # noqa: ANN401
+        if asked.get("raise_on_error"):
+            raise ConnectionError("graph down")
+        return None
+
+    world.graph.get_edge = down  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        await world.content(report, who)
+    world.graph.get_edge = real  # type: ignore[method-assign]
+    assert await world.opens(report, who)
+
+
 async def test_only_the_version_that_was_read_counts(world: World) -> None:
     first = await world.make(["src"], name="first.md")
     _ = await world.make(["other"], name="first.md", content=b"v2")
@@ -798,6 +835,24 @@ async def test_a_published_source_of_an_earlier_answer_is_named(world: World, pu
     [entry] = await world.registry.lineage.provenance_of(report)
     assert entry.named_record_ids == ["src"]
     await published.directory.revoke(ORG, "p1", by="owner", now_ms=NOW)
+    assert not await world.opens(report)
+
+
+@pytest.mark.parametrize(
+    ("container", "read"),
+    [(container, read) for container, reads in DISCLOSED_READS.items() for read in reads],
+)
+async def test_a_failed_read_while_the_file_is_written_leaves_no_source_out(
+    world: World, container: str, read: str,
+) -> None:
+    """`shared` is closed to the maker and may be published to them: when that can't be read, the file needs it."""
+    world.graph.nodes[CollectionNames.USERS.value]["maker"] = {"_key": "maker", "userId": "maker"}
+    world.graph.add_record("shared", org_id=ORG)
+    service = FailingReads(container, read.replace("user:reader", "user:maker"), reader="maker").publications()
+    with patch("app.harness.knowledge.service.KnowledgePublications", return_value=service):
+        report = await world.make([], given_record_ids=["shared"])
+    [entry] = await world.registry.lineage.provenance_of(report)
+    assert entry.named_record_ids == ["shared"]
     assert not await world.opens(report)
 
 

@@ -138,7 +138,12 @@ class LineageTracker:
         named: set[str] = set(owner_sources(earlier, agent_made=agent_made)) if earlier is not None else set()
         if not provenance.read_as_agent:
             named |= owner_sources(provenance, agent_made=False)
-        named |= await self._given_sources(artifact_id, str(doc.get("orgId") or ""), provenance)
+        given, all_read = await self._given_sources(artifact_id, org_of(doc) or "", provenance)
+        named |= given
+        if not all_read:
+            # What a file it took in was made from is not known: not known here, and its owner needs all that is named.
+            named |= set(sources or ())
+            sources = None
         entry = provenance.model_copy(update={
             "version": version,
             "source_record_ids": sources,
@@ -169,36 +174,40 @@ class LineageTracker:
             artifact_id, version, "unknown" if sources is None else len(sources),
         )
 
-    async def _given_sources(self, artifact_id: str, org_id: str, provenance: ArtifactProvenance) -> frozenset[str]:
+    async def _given_sources(
+        self, artifact_id: str, org_id: str, provenance: ArtifactProvenance,
+    ) -> tuple[frozenset[str], bool]:
         """What reached the run without it reading a record: the sources of the artifact versions it took in, over
         every step they were made in, and those of the chat's earlier answers. Of these only the ones the artifact's
         owner can open now, or that are published to them: any other is no access they had to lose, unless they could
         open it when the run started (`opened_record_ids`) and the record is still there. Of what a service agent's run
         took in, only those, which the owner brought to the chat, and what the owner of each artifact had to be able to
-        open."""
+        open. With it, whether what the versions it took in were made from could be read."""
         as_agent = provenance.read_as_agent
         could_open = frozenset(provenance.opened_record_ids)
         given = {*could_open, *(() if as_agent else provenance.given_record_ids)}
         pins = {(pin.artifact_id, pin.version) for pin in provenance.input_artifacts}
+        all_read = not pins
         try:
             for entry, agent_made in await self._entries_of(org_id, pins):
                 given |= owner_sources(entry, agent_made=agent_made) if as_agent else every_source(entry)
+            all_read = True
             if not given:
-                return frozenset()
+                return frozenset(), True
             edges = await self._graph_provider.get_edges_to_node(
                 f"{_RECORDS}/{artifact_id}", CollectionNames.PERMISSION.value, raise_on_error=True,
             )
             owner = next((_endpoint(e, "from") for e in edges if e.get("role") == "OWNER"), None)
             if owner is None:
-                return frozenset(given)
+                return frozenset(given), True
             check = await self._graph_provider.check_access(owner, org_id, node_ids=sorted(given))
             opened = frozenset(check.node_ids) & given
             opened |= await self._published_to(owner, org_id, given - opened)
-            return opened | await self._live_records(org_id, could_open - opened)
+            return opened | await self._live_records(org_id, could_open - opened), True
         except Exception:
             # The rest of the entry is still written: without it the version would say nothing of what it read.
             logger.warning("artifacts.provenance_given_unchecked artifactId=%s", artifact_id, exc_info=True)
-            return frozenset(given)
+            return frozenset(given), all_read
 
     async def _published_to(self, owner: str, org_id: str, ids: frozenset[str] | set[str]) -> frozenset[str]:
         """Those of `ids` published to the user whose graph key is `owner`. I/O errors propagate."""
@@ -236,7 +245,7 @@ class LineageTracker:
         found: list[tuple[ArtifactProvenance, bool]] = []
         for doc in docs:
             aid = str(doc.get("_key") or doc.get("id") or "")
-            if doc.get("orgId") == org_id:
+            if org_of(doc) == org_id:
                 found += [
                     (entry, doc.get("serviceAgentRun") is True)
                     for entry in parse_provenance(aid, doc.get("provenance")) if (aid, entry.version) in pins

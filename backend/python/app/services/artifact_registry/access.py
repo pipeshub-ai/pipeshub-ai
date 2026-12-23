@@ -282,6 +282,8 @@ class AccessPolicy:
             to_id=artifact_id,
             to_collection=CollectionNames.RECORDS.value,
             collection=CollectionNames.PERMISSION.value,
+            # A failed read is not "no edge": the caller says it couldn't be checked, never that access is gone.
+            raise_on_error=True,
         )
         access = self._chat_access or get_chat_content_access()
         return bool(edge) and (edge.get("role") == "OWNER" or access.graph_grants_chat_content)
@@ -303,6 +305,8 @@ class AccessPolicy:
             to_id=artifact_id,
             to_collection=CollectionNames.RECORDS.value,
             collection=CollectionNames.PERMISSION.value,
+            # A failed read is not "no edge": the caller says it couldn't be checked, never that access is gone.
+            raise_on_error=True,
         )
         access = self._chat_access or get_chat_content_access()
         if not require_owner and edge and edge.get("role") != "OWNER" and not access.graph_grants_chat_content:
