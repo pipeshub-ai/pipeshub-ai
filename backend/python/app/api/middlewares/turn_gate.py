@@ -17,11 +17,14 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from app.api.middlewares.request_log import mark_request_failure
+from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from app.api.middlewares.request_log import ASGIApp, Message, Receive, Scope
+
+logger = create_logger(__name__)
 
 TURNS_ENV = "QUERY_MAX_TURNS_PER_WORKER"      # 0: no limit
 DEFAULT_TURNS = 40
@@ -34,7 +37,9 @@ def turns_per_worker() -> int:
     if not raw:
         return DEFAULT_TURNS
     if not raw.isdigit():
-        raise ValueError(f"{TURNS_ENV} must be a whole number, 0 for no limit: {raw!r}")
+        # Raising here would restart every worker for ever, with the reason only in the log.
+        logger.warning("%s must be a whole number, 0 for no limit, got %r: using %d", TURNS_ENV, raw, DEFAULT_TURNS)
+        return DEFAULT_TURNS
     return int(raw)
 
 
