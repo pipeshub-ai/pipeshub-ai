@@ -109,7 +109,7 @@ describe('sign-in provider secrets', () => {
       const mail = { host: 'smtp.example.com', port: 587, username: 'u', password: 'p-1' }
       const read = async (user: Record<string, unknown>) => {
         const res = response()
-        await getSmtpConfig(store(mail))({ ...request(), user: { userId: 'u1', orgId: 'o1', ...user } } as never, res, sinon.stub<unknown[]>())
+        await getSmtpConfig(store(mail))({ ...request(), user: { ...request().user, ...user } } as never, res, sinon.stub<unknown[]>())
         return res.json.firstCall.args[0].password
       }
       expect(await read({ isOAuth: true })).to.equal(CONFIG_SECRET_PLACEHOLDER)
