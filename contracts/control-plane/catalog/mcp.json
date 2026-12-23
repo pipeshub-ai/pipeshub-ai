@@ -2047,6 +2047,85 @@
     },
     {
       "schemaVersion": 1,
+      "ref": "mcp:pipeshub/magic_hour@c.8b3aa760613e",
+      "kind": "mcp",
+      "publisher": "pipeshub",
+      "name": "magic_hour",
+      "version": "c.8b3aa760613e",
+      "orgId": null,
+      "provenance": "release",
+      "source": {
+        "type": "release"
+      },
+      "display": {
+        "name": "Magic Hour",
+        "description": "Create and edit images, video and speech. Creating media uses Magic Hour credits.",
+        "icon": "/icons/connectors/magic-hour.svg",
+        "categories": [
+          "image",
+          "video",
+          "audio",
+          "media",
+          "marketing"
+        ],
+        "hidden": false
+      },
+      "riskClass": "write-external",
+      "configSchema": {
+        "transport": "streamable_http",
+        "defaultAuthMode": "api_token",
+        "supportedAuthModes": [
+          "api_token"
+        ],
+        "command": null,
+        "args": [],
+        "requiredEnv": [],
+        "optionalEnv": [],
+        "defaultUrl": "https://mcp.magichour.ai/?profile=core",
+        "urlEditable": false,
+        "requireOauthClient": false,
+        "authorizationUrl": null,
+        "tokenUrl": null,
+        "defaultScopes": [],
+        "authorizationParams": {},
+        "clientSecretPrefix": null,
+        "supportsDcr": false,
+        "documentationUrl": "https://docs.magichour.ai/integration/model-context-protocol",
+        "authHint": {
+          "label": "Magic Hour API key",
+          "placeholder": "Enter your Magic Hour API key",
+          "helpText": "Create an API key at https://magichour.ai/developer"
+        },
+        "category": "design",
+        "capabilities": [
+          "Generate and edit images",
+          "Create videos from text or images",
+          "Translate and lip sync videos",
+          "Generate voiceovers"
+        ],
+        "readOnly": false,
+        "replacedBy": null
+      },
+      "credentialRequirements": [
+        {
+          "mode": "api_token",
+          "owners": [
+            "agent",
+            "user"
+          ],
+          "provider": null
+        }
+      ],
+      "descriptors": {
+        "kind": "tool",
+        "items": []
+      },
+      "descriptorSetDigest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "deprecated": false,
+      "createdAt": 0
+    },
+    {
+      "schemaVersion": 1,
       "ref": "mcp:pipeshub/microsoft_learn@c.9d487ddf1822",
       "kind": "mcp",
       "publisher": "pipeshub",
