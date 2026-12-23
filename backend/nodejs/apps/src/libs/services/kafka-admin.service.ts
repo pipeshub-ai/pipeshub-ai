@@ -48,9 +48,14 @@ const NEW_TOPIC_CONFIG = [
 /** What a managed broker answers when it does not let a client set a topic config. */
 const CONFIG_REFUSED = new Set(['INVALID_CONFIG', 'POLICY_VIOLATION']);
 
-function refusesTopicConfig(error: any): boolean {
-  const errors = Array.isArray(error?.errors) ? error.errors : [error];
-  return errors.some((e: any) => CONFIG_REFUSED.has(e?.type));
+/** Whether a caught value is that answer, alone or inside the aggregate error kafkajs throws for several topics. */
+function refusesTopicConfig(error: unknown): boolean {
+  const causes = (error as { errors?: unknown } | null | undefined)?.errors;
+  const errors: unknown[] = Array.isArray(causes) ? causes : [error];
+  return errors.some((e) => {
+    const type = (e as { type?: unknown } | null | undefined)?.type;
+    return typeof type === 'string' && CONFIG_REFUSED.has(type);
+  });
 }
 
 /** Message from a caught value, which is not necessarily an Error. */
@@ -226,7 +231,9 @@ export class KafkaAdminService implements IMessageAdmin {
         replicationFactor: t.replicationFactor ?? 1,
       }));
 
-      const create = (configEntries?: typeof NEW_TOPIC_CONFIG) =>
+      const create = (
+        configEntries?: typeof NEW_TOPIC_CONFIG,
+      ): Promise<boolean> =>
         this.admin.createTopics({
           topics: topicConfigs.map((t) =>
             configEntries ? { ...t, configEntries } : t,
