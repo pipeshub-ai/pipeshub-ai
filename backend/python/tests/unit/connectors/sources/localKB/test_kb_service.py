@@ -231,7 +231,7 @@ class TestCreateKnowledgeBase:
         )
 
         assert result["success"] is True
-        assert result["userRole"] == "WRITER"
+        assert result["userRole"] == "READER"
         kb_data = service.graph_provider.batch_upsert_nodes.call_args[0][0][0]
         assert kb_data["createdBy"] == "owner-1"
         assert kb_data["isHidden"] is True
@@ -241,10 +241,8 @@ class TestCreateKnowledgeBase:
             for call in service.graph_provider.batch_create_edges.call_args_list
             if call.kwargs.get("collection") == CollectionNames.PERMISSION.value
         )
-        assert {edge["from_id"]: edge["role"] for edge in perm_edges} == {
-            "ok1": "OWNER",
-            "ek1": "WRITER",
-        }
+        # In the project only through a team: the team's grant is all they get.
+        assert {edge["from_id"]: edge["role"] for edge in perm_edges} == {"ok1": "OWNER"}
 
     @pytest.mark.asyncio
     async def test_owner_user_id_is_rejected_unless_the_kb_is_hidden(self, service) -> None:
@@ -362,6 +360,31 @@ class TestCreateKnowledgeBase:
         share = service.create_kb_permissions.await_args_list[0]
         assert share.args[2] == ["viewer-1"]
         assert share.args[4] == "READER"
+
+    @pytest.mark.asyncio
+    async def test_a_direct_viewer_who_creates_a_hidden_kb_keeps_the_viewer_role(self, service) -> None:
+        async def lookup(user_id: str, **_kwargs: object) -> dict | None:
+            users = {"viewer-1": {"id": "vk1", "orgId": "org1"}, "owner-1": {"id": "ok1", "orgId": "org1"}}
+            return users.get(user_id)
+
+        service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=lookup)
+        service.graph_provider.get_graph_user_keys_by_mongo_user_ids = AsyncMock(side_effect=_mock_mongo_to_graph)
+        service.graph_provider.begin_transaction = AsyncMock(return_value="txn1")
+        service.graph_provider.batch_upsert_nodes = AsyncMock(return_value=True)
+        service.graph_provider.batch_create_edges = AsyncMock(return_value=True)
+        service.graph_provider.commit_transaction = AsyncMock()
+
+        result = await service.create_knowledge_base(
+            "viewer-1", "org1", "project:x", is_hidden=True, owner_user_id="owner-1", reader_user_ids=["viewer-1"],
+        )
+
+        assert result["userRole"] == "READER"
+        perm_edges = next(
+            call.args[0]
+            for call in service.graph_provider.batch_create_edges.call_args_list
+            if call.kwargs.get("collection") == CollectionNames.PERMISSION.value
+        )
+        assert {edge["from_id"]: edge["role"] for edge in perm_edges} == {"ok1": "OWNER", "vk1": "READER"}
 
     @pytest.mark.asyncio
     async def test_owner_user_id_matching_the_caller_stays_owner(self, service) -> None:
@@ -787,11 +810,13 @@ class TestDeleteKnowledgeBase:
         assert result["code"] == 403
 
     @pytest.mark.asyncio
-    async def test_the_initiator_can_delete_an_empty_hidden_kb(self, service) -> None:
+    @pytest.mark.parametrize("role", ["WRITER", "READER", None])
+    async def test_the_initiator_can_delete_an_empty_hidden_kb(self, service, role: str | None) -> None:
+        """An editor through a team holds no writer role on the copy they made."""
         service.graph_provider.get_user_by_user_id = AsyncMock(return_value={
             "id": "ek1", "fullName": "Ed",
         })
-        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="WRITER")
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value=role)
         service.graph_provider.get_document = AsyncMock(
             return_value={"isHidden": True, "initiatedBy": "editor-1"},
         )
@@ -805,11 +830,12 @@ class TestDeleteKnowledgeBase:
         assert result["code"] == 200
 
     @pytest.mark.asyncio
-    async def test_another_writer_cannot_delete_a_hidden_orphan(self, service) -> None:
+    @pytest.mark.parametrize(("role", "code"), [("WRITER", 403), ("READER", 403), (None, 404)])
+    async def test_nobody_else_can_delete_a_hidden_orphan(self, service, role: str | None, code: int) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(return_value={
             "id": "ek2", "fullName": "Other",
         })
-        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="WRITER")
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value=role)
         service.graph_provider.get_document = AsyncMock(
             return_value={"isHidden": True, "initiatedBy": "editor-1"},
         )
@@ -817,7 +843,7 @@ class TestDeleteKnowledgeBase:
 
         result = await service.delete_knowledge_base("kb-orphan", "editor-2", "org1")
         assert result["success"] is False
-        assert result["code"] == 403
+        assert result["code"] == code
         service.graph_provider.delete_connector_instance.assert_not_called()
 
     @pytest.mark.asyncio

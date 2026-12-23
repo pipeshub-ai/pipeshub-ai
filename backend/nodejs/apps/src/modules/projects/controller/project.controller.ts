@@ -174,6 +174,15 @@ export const getProjectById =
         'viewer',
         callerTeamIds,
       );
+      // The Files area opens with the project. In the background: it never
+      // throws, and the owner must not wait for it.
+      if (role === 'owner') {
+        void ProjectKnowledgeBaseService.reconcileUserGrants(
+          appConfig,
+          req.headers as Record<string, string>,
+          project,
+        );
+      }
       res.status(200).json({
         project: await shownProject(appConfig, req, orgId, project, role),
       });
@@ -242,6 +251,13 @@ export const updateProject =
       // the grant lands. Grant is a no-op if the edge already exists.
       if (patch.visibility === 'org' && project.linkedKnowledgeBaseId) {
         await ProjectKnowledgeBaseService.syncMemberPermissions(
+          appConfig,
+          headers,
+          project,
+        );
+      }
+      if (patch.visibility) {
+        await ProjectKnowledgeBaseService.reconcileUserGrants(
           appConfig,
           headers,
           project,
@@ -657,6 +673,13 @@ export const upsertProjectMembers =
           req.headers as Record<string, string>,
           project,
         );
+        if (members.some((member) => member.principalType === 'team')) {
+          await ProjectKnowledgeBaseService.reconcileUserGrants(
+            appConfig,
+            req.headers as Record<string, string>,
+            project,
+          );
+        }
       }
 
       const added = members.filter(
@@ -726,6 +749,14 @@ export const removeProjectMember =
           ),
       );
 
+      if (removed && effectivePrincipalType === 'team') {
+        await ProjectKnowledgeBaseService.reconcileUserGrants(
+          appConfig,
+          req.headers as Record<string, string>,
+          project,
+        );
+      }
+
       // An org-visible project stays readable by everyone, so nobody lost it.
       if (removed && project.visibility !== 'org') {
         let unsure = false;
@@ -788,7 +819,6 @@ export const ensureProjectKnowledgeBase =
         req.headers as Record<string, string>,
         orgId,
         projectId,
-        userId,
       );
       res.status(200).json({ kbId });
     } catch (error) {
